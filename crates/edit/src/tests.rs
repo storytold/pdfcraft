@@ -1722,6 +1722,152 @@ fn a_paste_steps_past_copies_of_itself_only() {
     assert_eq!(paste_place([&turned], &image, page), step(0.0), "the same picture turned or cropped otherwise isn't a copy");
 }
 
+/// Bundled Cyrillic remains editable after saving without an optional font checkout.
+#[test]
+fn added_cyrillic_text_is_drawable_without_craft_fonts() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Привет, мир! Ёжик № 123 / Hello".into(), ..AddedText::default() };
+    assert_eq!(first_undrawable(&text), None);
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let doc = reopen(&doc);
+    let added = list_added(&doc);
+    let Content::Text(saved) = &added[0].content else { panic!() };
+    assert_eq!(saved.text, text.text);
+}
+
+/// The editor identifies the unsupported mark before offering to place the text box.
+#[test]
+fn cyrillic_draft_identifies_an_unsupported_combining_mark() {
+    let text = AddedText { text: "е\u{0305}".into(), ..AddedText::default() };
+    assert_eq!(first_undrawable(&text), Some('\u{0305}'));
+    assert_eq!(first_undrawable(&AddedText { text: "Йод и\u{0306}од".into(), ..text }), None);
+}
+
+/// Without the optional Arabic face, a saved text box stays editable with the existing fallback.
+#[test]
+fn cyrillic_update_keeps_the_missing_arabic_face_fallback() {
+    if pdfcraft_fonts::document_arabic_font().is_some() {
+        return;
+    }
+    let mut doc = fixture();
+    let original = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Привет".into(), ..AddedText::default() };
+    let index = add_content(&mut doc, 0, &Content::Text(original)).unwrap();
+    let mut doc = reopen(&doc);
+    let Content::Text(original) = list_added(&doc)[index].content.clone() else { panic!("the saved item must be a text box") };
+    let mixed = Content::Text(AddedText { text: "Привет مرحبا".into(), ..original });
+    assert!(add_content(&mut doc, 0, &mixed).unwrap_err().to_string().contains("CRAFT_FONTS_DIR"));
+    update_content(&mut doc, 0, index, &mixed).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(list_added(&doc)[index].content, mixed);
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|line| line.text.contains("Привет")));
+    assert!(streams(&doc, 0).iter().any(|stream| stream.contains("(?????) Tj")), "the unavailable Arabic glyphs use visible placeholders");
+}
+
+/// Soft wrapping must keep word separators in both PDF ActualText and extracted text.
+#[test]
+fn wrapped_cyrillic_actual_text_retains_word_separators() {
+    for original in ["Привет мир", "Привет  мир ещё", "Привет Hello мир", "  Привет мир  ", "Привет\nмир", "Привет\n\nмир"]
+    {
+        let mut doc = fixture();
+        let text = AddedText { text: original.into(), rect: [72.0, 550.0, 115.0, 700.0], ..AddedText::default() };
+        assert!(added::lines(&text).len() > 1, "the regression must wrap: {original}");
+        add_content(&mut doc, 0, &Content::Text(text)).unwrap();
+        let doc = reopen(&doc);
+        let actual: String = streams(&doc, 0)
+            .iter()
+            .flat_map(|s| pdfcraft_content::parse(s.as_bytes()).ops)
+            .filter(|op| op.is("BDC"))
+            .filter_map(|op| {
+                op.operands.get(1).and_then(Object::as_dict).and_then(|d| d.get(b"ActualText")).and_then(Object::as_string).map(|s| s.to_text())
+            })
+            .collect();
+        // Explicit paragraph breaks already have separate visual lines; do not invent a space.
+        let expected = original.replace('\n', "");
+        assert_eq!(actual, expected, "wrapped ActualText must preserve the logical phrase");
+        let extracted: String = text::text_lines(&doc, 0).unwrap().into_iter().filter(|line| line.text != "Hi").map(|line| line.text).collect();
+        assert_eq!(extracted, expected, "copy/search text must retain wrapped separators");
+    }
+}
+
+/// Wrapping and alignment measure the same Cyrillic advances that the PDF writer uses.
+#[test]
+fn cyrillic_wrapping_and_alignment_use_the_written_glyph_advances() {
+    let word = "Ширина";
+    let size = 20.0;
+    let glyph_width = pdfcraft_fonts::shape_latin(word).unwrap().iter().map(|c| c.advance).sum::<f64>() * size;
+    for char_spacing in [-0.5, 0.0, 1.25] {
+        let width = glyph_width + char_spacing * word.chars().count() as f64;
+        let mut text =
+            AddedText { text: format!("{word} {word}"), size, char_spacing, rect: [10.0, 100.0, 10.0 + width + 0.1, 200.0], ..AddedText::default() };
+        assert_eq!(added::lines(&text), [word, word]);
+        assert!((added::text_width(&AddedText { text: word.into(), ..text.clone() }) - width).abs() < 0.001);
+        for align in [Align::Center, Align::Right, Align::Justify] {
+            let mut doc = fixture();
+            text.align = align;
+            add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+            let stream = streams(&doc, 0).into_iter().find(|s| s.contains("/PCAr")).unwrap();
+            let matrices: Vec<_> = pdfcraft_content::parse(stream.as_bytes()).ops.into_iter().filter(|op| op.is("Tm")).collect();
+            let expected = match align {
+                Align::Center => text.rect[0] + (text.rect[2] - text.rect[0] - width) / 2.0,
+                Align::Right => text.rect[2] - width,
+                _ => text.rect[0],
+            };
+            // Neither line draws the logical wrap separator. Both start at the same x;
+            // a justified single-word line has no painted spaces to stretch.
+            for matrix in [&matrices[0], &matrices[word.chars().count()]] {
+                let x = matrix.operands[4].as_f64().unwrap();
+                assert!((x - expected).abs() < 0.001, "{align:?}, Tc={char_spacing}: {x} vs {expected}");
+            }
+        }
+        text.text = format!("{word} {word} {word}");
+        text.align = Align::Justify;
+        let space = text.family.width(" ", size, false, false) + char_spacing;
+        text.rect[2] = text.rect[0] + 2.0 * width + space + 10.0;
+        assert_eq!(added::lines(&text), [format!("{word} {word}"), word.into()]);
+        let mut doc = fixture();
+        add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+        let stream = streams(&doc, 0).into_iter().find(|s| s.contains("/PCAr")).unwrap();
+        let matrices: Vec<_> = pdfcraft_content::parse(stream.as_bytes()).ops.into_iter().filter(|op| op.is("Tm")).collect();
+        let second_word_x = matrices[word.chars().count() + 1].operands[4].as_f64().unwrap();
+        assert!((second_word_x - (text.rect[2] - width)).abs() < 0.001, "justify must stretch only the painted space, Tc={char_spacing}");
+    }
+}
+
+/// Every soft-wrapped row uses the alignment of its own hard-break paragraph after reopening.
+#[test]
+fn wrapped_cyrillic_keeps_per_paragraph_alignment() {
+    let mut doc = fixture();
+    let word = "Мир";
+    let size = 20.0;
+    let start = 50.0;
+    let end = 100.0;
+    let t = AddedText {
+        text: format!("{word} {word}\n{word} {word}"),
+        size,
+        rect: [start, 550.0, end, 700.0],
+        aligns: vec![None, Some(Align::Right)],
+        ..AddedText::default()
+    };
+    assert_eq!(added::lines(&t), [word; 4]);
+    let width = added::text_width(&AddedText { text: word.into(), ..t.clone() });
+    add_content(&mut doc, 0, &Content::Text(t.clone())).unwrap();
+    let doc = reopen(&doc);
+    let Content::Text(saved) = &list_added(&doc)[0].content else { panic!() };
+    assert_eq!(saved.aligns, t.aligns);
+    let stream = streams(&doc, 0).into_iter().find(|s| s.contains("/PCAr")).unwrap();
+    let positions: Vec<_> = pdfcraft_content::parse(stream.as_bytes())
+        .ops
+        .into_iter()
+        .filter(|op| op.is("Tm"))
+        .step_by(word.chars().count())
+        .map(|op| op.operands[4].as_f64().unwrap())
+        .collect();
+    assert_eq!(positions.len(), 4);
+    for (x, expected) in positions.into_iter().zip([start, start, end - width, end - width]) {
+        assert!((x - expected).abs() < 0.001, "{x} vs {expected}");
+    }
+}
+
 #[test]
 fn added_arabic_text_is_shaped_in_display_order_and_stays_searchable() {
     let mut doc = fixture();

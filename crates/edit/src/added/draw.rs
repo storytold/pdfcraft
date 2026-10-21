@@ -1,6 +1,4 @@
-use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
-};
+use super::layout::{Piece, latin_width, norm, script_error, shaped_arabic, shaped_layout, text_rect, uses_shaped_writer, wrapped};
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
     Content, Dict, Document, EditError, GlyphError, GlyphOutline, Object, PdfString, ShapedScript, align_code, literal, matrix_number, n,
@@ -15,8 +13,7 @@ fn font_name(base: &str) -> String {
 #[cfg(test)]
 pub(super) use pdfcraft_fonts::shaped_text::GLYPHS_PER_FONT;
 
-/// A line of a shaped-text item after layout: its text, whether its paragraph runs right to left,
-/// its paragraph, its pieces in drawing order and its width at the item's size.
+/// A shaped line's logical text (including wrap separators), direction, paragraph, painted pieces and width.
 pub(super) type LaidLine = (String, bool, usize, Vec<Piece>, f64);
 
 /// Where line `i` (`w` wide unstretched, with `spaces` spaces) starts in the box `r`, and its word
@@ -37,13 +34,13 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
     (x, tw)
 }
 
-/// Draw a text item that has Arabic, Hebrew or Thai in it. Each line is laid out in display order; their glyphs
-/// come from Type 3 fonts drawn from the craft-fonts face's outlines (no font file is embedded),
+/// Draw a text item that has Arabic, Hebrew, Thai or Cyrillic in it. Each line is laid out in display order; glyphs
+/// come from Type 3 fonts drawn from the matching face's outlines (no font file is embedded),
 /// with a ToUnicode map for copy and search. Other text uses the item's standard font.
 fn draw_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, fonts: &mut Dict, out: &mut Vec<u8>) -> Result<(), EditError> {
     let laid = wrapped(t)
         .into_iter()
-        .map(|(line, rtl, paragraph)| shaped_layout(t, &line, rtl).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
+        .map(|line| shaped_layout(t, &line.text, line.rtl).map(|(pieces, w)| (line.logical, line.rtl, line.paragraph, pieces, w)))
         .collect::<Result<Vec<_>, _>>()?;
     draw_laid_shaped(doc, t, &laid, taken, fonts, out, shaped_glyph)
 }
@@ -65,12 +62,7 @@ pub(super) fn draw_laid_shaped(
         ShapedFonts::new(shaped_text::clusters(laid.iter().map(|(_, _, _, pieces, _)| pieces.as_slice())), outline, taken, fonts, "PCAr", &mut |o| {
             Object::Ref(doc.add(o))
         })
-        .map_err(|(e, c)| match c.script {
-            ShapedScript::Arabic => arabic_error(e, &c.text),
-            ShapedScript::Hebrew => hebrew_error(e, &c.text),
-            ShapedScript::Thai => thai_error(e, &c.text),
-            ShapedScript::Latin => EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &c.text)),
-        })?;
+        .map_err(|(e, c)| script_error(c.script, e, &c.text))?;
     out.extend(format!("BT {}\n", t.fill_op()).bytes());
     if t.char_spacing != 0.0 {
         out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
@@ -81,7 +73,7 @@ pub(super) fn draw_laid_shaped(
         // explicitly, including marks, ligatures, digits and mixed-script punctuation.
         let logical: String = line.encode_utf16().map(|u| format!("{u:04X}")).collect();
         out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\n").bytes());
-        let spaces = line.matches(' ').count();
+        let spaces = painted_spaces(pieces);
         let (x, tw) = placed(t, r, &paragraphs, i, *w, spaces, *rtl);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
         let mut pen = x;
@@ -101,6 +93,25 @@ pub(super) fn draw_laid_shaped(
         out.extend_from_slice(b"EMC\n");
     }
     out.extend_from_slice(b"ET\n");
+    Ok(())
+}
+
+/// Justification expands only the spaces that actually move the pen.
+fn painted_spaces(pieces: &[Piece]) -> usize {
+    pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Latin(s) => s.matches(' ').count(),
+            Piece::Shaped(clusters) => clusters.iter().filter(|c| c.text == " ").count(),
+        })
+        .sum()
+}
+
+/// New Arabic items require their face; existing items can still use the standard-font fallback.
+fn require_arabic_face(t: &AddedText, existing: bool) -> Result<(), EditError> {
+    if !existing && pdfcraft_fonts::document_arabic_font().is_none() && t.text.chars().any(shaped_arabic) {
+        return Err(script_error(ShapedScript::Arabic, GlyphError::NoFont, &t.text));
+    }
     Ok(())
 }
 
@@ -282,11 +293,8 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
             }
             let mut fonts = Dict::new();
             fonts.set(name.clone().into_bytes(), Object::Dict(font));
-            let face_or_new = |has: fn(char) -> bool, face: bool| t.text.chars().any(has) && (face || !existing);
-            if t.text.chars().any(is_thai)
-                || face_or_new(is_arabic, pdfcraft_fonts::document_arabic_font().is_some())
-                || face_or_new(is_hebrew, pdfcraft_fonts::document_hebrew_font(false).is_some())
-            {
+            require_arabic_face(t, existing)?;
+            if uses_shaped_writer(t) {
                 draw_shaped(doc, t, taken, &mut fonts, &mut out)?;
                 res.set(b"Font".to_vec(), Object::Dict(fonts));
                 out.extend_from_slice(b"Q\n");
@@ -299,8 +307,9 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
             }
             let all = wrapped(t);
-            let paragraphs: Vec<usize> = all.iter().map(|(_, _, p)| *p).collect();
-            for (i, (line, ..)) in all.iter().enumerate() {
+            let paragraphs: Vec<usize> = all.iter().map(|line| line.paragraph).collect();
+            for (i, wrapped) in all.iter().enumerate() {
+                let line = &wrapped.text;
                 let w = latin_width(t, line);
                 // Baseline: 0.8 em below the line top.
                 let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
@@ -415,7 +424,7 @@ pub(crate) fn thai_glyph_resources(
         let id = glyph.id.to_u32();
         let key = (ShapedScript::Thai, id);
         if let std::collections::hash_map::Entry::Vacant(entry) = outlines.entry(key) {
-            entry.insert(shaped_glyph(ShapedScript::Thai, id).map_err(|e| thai_error(e, &glyph.text))?);
+            entry.insert(shaped_glyph(ShapedScript::Thai, id).map_err(|e| script_error(ShapedScript::Thai, e, &glyph.text))?);
         }
         let at = *index.entry((id, glyph.text.as_str())).or_insert_with(|| {
             let at = clusters.len();
