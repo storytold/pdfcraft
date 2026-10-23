@@ -23,6 +23,8 @@ pub enum ObjectKind {
     Added,
     Text,
     Image,
+    /// A vector path (line, rectangle, curve) painted by the page's own content streams.
+    Path,
 }
 
 impl ObjectKind {
@@ -31,6 +33,7 @@ impl ObjectKind {
             Self::Added => "added",
             Self::Text => "text",
             Self::Image => "image",
+            Self::Path => "path",
         }
     }
 }
@@ -93,6 +96,18 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
             text: None,
         });
     }
+    let paths = crate::paths::selectable_paths(doc, page, &excluded)?;
+    // A drawing with more paths than the inventory holds keeps its text and images selectable.
+    if objects.len().saturating_add(paths.len()) <= MAX_PAGE_OBJECTS {
+        for (index, path) in paths {
+            objects.push(EditableObject {
+                target: ObjectTarget { kind: ObjectKind::Path, index },
+                rect: path.rect,
+                content_type: "path",
+                text: None,
+            });
+        }
+    }
     if objects.len() > MAX_PAGE_OBJECTS {
         return Err(EditError::Invalid("this page has too many objects to select together".into()));
     }
@@ -126,12 +141,33 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     }
     let indexes = |kind| targets.iter().filter(|t| t.kind == kind).map(|t| t.index).collect::<Vec<_>>();
     let mut work = doc.clone();
+    // Paths first: shifting their coordinates adds and removes no operators, so the other
+    // kinds' inventories still read the same afterwards.
+    crate::paths::translate_paths(&mut work, page, &indexes(ObjectKind::Path), offset)?;
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
     editable_objects(&work, page)?;
+    *doc = work;
+    Ok(())
+}
+
+/// Change the shape of path `index` of `page` by the user-space affine `map` as one atomic
+/// operation ([`crate::paths::transform_path`]): the path must be in the page's inventory, and the
+/// page's objects must still be selectable together afterwards. A refusal changes nothing.
+pub fn transform_path(doc: &mut Document, page: usize, index: usize, map: [f64; 6]) -> Result<(), EditError> {
+    let target = ObjectTarget { kind: ObjectKind::Path, index };
+    if !editable_objects(doc, page)?.iter().any(|o| o.target == target) {
+        return Err(EditError::Invalid("the selected path no longer exists; select it again".into()));
+    }
+    let mut work = doc.clone();
+    crate::paths::transform_path(&mut work, page, index, map)?;
+    let after = editable_objects(&work, page)?;
+    if !after.iter().any(|o| o.target == target) {
+        return Err(EditError::Invalid("the changed path would draw nothing".into()));
+    }
     *doc = work;
     Ok(())
 }

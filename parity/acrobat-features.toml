@@ -2254,11 +2254,11 @@ title = "Select, move, scale, recolour and delete vector paths"
 area = "C"
 tier = "P1"
 milestone = "M7"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["edit.edit_text"]
+tools = ["object_list", "object_move", "object_copy"]
+evidence = ["crates/edit/src/tests.rs::vector_paths_are_listed_and_move_alone_without_adding_operators", "crates/edit/src/tests.rs::vector_paths_move_by_user_space_offsets_under_transforms", "crates/edit/src/tests.rs::path_hit_testing_follows_strokes_and_fills", "crates/edit/src/tests.rs::deleting_a_path_removes_only_its_operators", "crates/edit/src/tests.rs::a_copied_path_draws_itself_and_not_its_neighbours", "crates/engine/src/object_clip_tests.rs::drawn_paths_are_hit_and_deleted_in_one_step", "crates/automation/tests/it/automation.rs::a_drawn_path_moves_through_tools_alone_and_undoes", "crates/ui-egui/tests/it/object_selection.rs::a_drawn_line_is_picked_up_on_its_stroke_and_dragged_as_one_undo_step", "crates/ui-egui/tests/it/object_selection.rs::a_marquee_takes_whole_lines_and_delete_removes_them_in_one_step", "crates/edit/src/tests.rs::a_resized_rectangle_keeps_its_stroke_and_stays_a_rectangle", "crates/edit/src/tests.rs::a_line_end_drag_turns_it_about_its_other_end", "crates/ui-egui/tests/it/object_selection.rs::a_selected_line_end_drags_on_its_own", "crates/ui-egui/tests/it/object_selection.rs::a_selected_shape_resizes_by_its_corner"]
+notes = "Select, move, resize, turn, copy and delete. Paths the page's own content streams paint (lines, rectangles, curves; stroked and/or filled) join the Edit a PDF mixed selection: a click on the stroke or inside the fill selects one (over a picture too), a drag or the arrow keys move it, a marquee takes paths wholly inside it, Shift/Command-click toggles one. One selected straight line shows a handle at each end, dragged on its own; any other shape a box whose corner and side handles resize it (Shift keeps proportions) and whose knob turns it, its stroke keeping its width. A move shifts the path's coordinates in place (no added operators, colours and other bytes kept); Delete removes its construction and painting operators and keeps any state set among them; Copy carries it with the state it is drawn in. Each is one undo step with any other selected objects. Clipping paths, paths that paint nothing, paths inside text objects or with a transform inside them are not listed; paths inside Form XObjects move with that grouped artwork. A page painting more than 5000 paths offers none. Still missing: resize/turn through an automation tool, recolour, splitting one multi-subpath path into its parts, hover feedback on paths, Acrobat-observed behaviour."
 
 [[feature]]
 id = "edit.edit-object-tool"
@@ -2270,7 +2270,7 @@ status = "partial"
 commands = ["edit.edit_text"]
 tools = ["object_list", "object_move"]
 evidence = ["crates/ui-egui/tests/it/object_selection.rs::marquee_and_mixed_group_drag_move_once_and_undo_together", "crates/automation/tests/it/automation.rs::mixed_objects_move_through_tools_with_generation_and_one_undo", "crates/edit/src/tests.rs::group_moves_preserve_glyph_bytes_and_unselected_text_state", "crates/engine/src/tests.rs::mixed_object_moves_are_one_undo_step_and_survive_save_reopen", "crates/ui-egui/tests/it/editing.rs::a_paragraph_selected_by_its_frame_deletes_with_one_key"]
-notes = "Same-page mixed selection (#844): Shift/Ctrl/Command-click toggles, empty-space marquee (additive with modifiers), drag previews and one atomic undo step for existing paragraphs, Image/Form XObjects and added text/images. Source glyph bytes, fonts and kerning retained; unselected text and shared Form resources stay put. Delete or Backspace removes the selection (a paragraph selected by its frame, or a group) as one undo step. Generation-scoped references with optional automation guard; count and geometry bounded; unsupported vertical/clipping text refused without partial changes. Still missing: arbitrary paths, inline images, cross-page movement, group resizing, arrange/align and a general object editor. See docs/editing-multiple-objects.md."
+notes = "Same-page mixed selection (#844): Shift/Ctrl/Command-click toggles, empty-space marquee (additive with modifiers), drag previews and one atomic undo step for existing paragraphs, Image/Form XObjects and added text/images. Source glyph bytes, fonts and kerning retained; unselected text and shared Form resources stay put. Delete or Backspace removes the selection (a paragraph selected by its frame, or a group) as one undo step. Generation-scoped references with optional automation guard; count and geometry bounded; unsupported vertical/clipping text refused without partial changes. Vector paths join the selection (select, move, resize, copy and delete; see edit.vector-edit). The selection outline is drawn again (it had stopped showing). Still missing: inline images, cross-page movement, group resizing, arrange/align and a general object editor. See docs/editing-multiple-objects.md."
 
 [[feature]]
 id = "edit.object-properties"

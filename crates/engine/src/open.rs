@@ -391,6 +391,7 @@ impl Session {
             form: Arc::new(form),
             marker_scan: OnceLock::new(),
             links: OnceLock::new(),
+            path_cache: Default::default(),
             signatures: Arc::new(signatures),
             trust: context.trust.clone(),
             captions: context.captions.clone(),

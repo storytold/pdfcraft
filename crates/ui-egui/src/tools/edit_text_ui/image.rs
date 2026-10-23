@@ -615,6 +615,7 @@ fn picture_change(
 ///
 /// A picture with transparency is picked only where it shows: with the pointer at `pointer` over
 /// one of its see-through parts, it has no part this pass, so the press goes to what lies below.
+/// So it is with the pointer on a line or shape the page draws: the press picks that up.
 pub(crate) fn picture_parts(
     session: &PageSession,
     doc: &pdfcraft_engine::Document,
@@ -644,7 +645,7 @@ pub(crate) fn picture_parts(
             let see_through = selected != Some(index)
                 && pointer.is_some_and(|at| {
                     let (x, y) = screen_to_user(&xf, &doc.info, page, at);
-                    shape.hit(at) && !doc.image_shows_at(image, [x, y])
+                    shape.hit(at) && (!doc.image_shows_at(image, [x, y]) || crate::object_ui::path_at(doc, &doc.info, page, &xf, at).is_some())
                 });
             (!see_through).then(|| PagePart::new(Owner::Picture { index }, page, shape, PageLayer::Picture).cursor(icon))
         })

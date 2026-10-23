@@ -3,15 +3,17 @@
 
 use std::collections::HashMap;
 
-use craft::behavior::CursorIcon;
+use craft::behavior::geometry::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
 use craft::behavior::hit::HitShape;
 use craft::behavior::item_marquee::MarqueeSelect;
-use craft::behavior::kurbo::BezPath;
+use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect};
 use craft::behavior::press::{PressPhase, PressStart};
+use craft::behavior::{CursorIcon, EditEvent, GesturePhase};
+use craft::draw::ui::transform::{LineEnd, LineEnds, LineLook, RotateZone, TransformBox};
 use craft::keymap::Mods;
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::ui::canvas_controls::SelectionOutline;
-use craft::ui::contract::Show as _;
+use craft::ui::contract::{Bind, Show as _};
 use egui::{Pos2, Rect, Ui, Vec2};
 use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
 use pdfcraft_render::DocInfo;
@@ -34,6 +36,14 @@ pub(crate) struct ObjectSelection {
     select_paragraph: Option<(usize, usize)>,
     /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
     marquee_mods: Mods,
+    /// A press on the canvas background picked up a drawn path ([`path_press_at`]): how far its drag has gone
+    /// (screen), until the release moves the selection by it.
+    path_drag: Option<Vec2>,
+    /// A path whose shape our own edit changes: selected again by its reference once the document has it, as its
+    /// box is not known before.
+    reshaped: Option<ObjectTarget>,
+    /// The end of the selected line being dragged, and where it is (document units), until its release.
+    line_drag: Option<(LineEnd, Point)>,
 }
 
 impl ObjectSelection {
@@ -100,6 +110,9 @@ impl ObjectSelection {
         self.selected.clear();
         self.pending = None;
         self.select_paragraph = None;
+        self.path_drag = None;
+        self.reshaped = None;
+        self.line_drag = None;
     }
 
     /// Select paragraph `block` of `page` as an object at the next `prepare`, as Acrobat does
@@ -118,23 +131,29 @@ impl ObjectSelection {
         if self.generation != Some(generation) {
             self.cache.clear();
             let expected = self.pending.take();
-            let remapped = self.page.zip(expected).and_then(|(page, expected)| {
-                let inventory = doc.editable_objects(page).ok()?;
-                let mut out = Vec::new();
-                for old in expected {
-                    let mut matches = inventory.iter().filter(|o| {
-                        o.target.kind == old.target.kind
-                            && o.content_type == old.content_type
-                            && o.text == old.text
-                            && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
-                    });
-                    let object = matches.next()?;
-                    if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
-                        return None;
+            let reshaped = self.reshaped.take().and_then(|target| {
+                let object = doc.editable_objects(self.page?).ok()?.into_iter().find(|o| o.target == target)?;
+                Some(vec![object])
+            });
+            let remapped = reshaped.or_else(|| {
+                self.page.zip(expected).and_then(|(page, expected)| {
+                    let inventory = doc.editable_objects(page).ok()?;
+                    let mut out = Vec::new();
+                    for old in expected {
+                        let mut matches = inventory.iter().filter(|o| {
+                            o.target.kind == old.target.kind
+                                && o.content_type == old.content_type
+                                && o.text == old.text
+                                && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                        });
+                        let object = matches.next()?;
+                        if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
+                            return None;
+                        }
+                        out.push(object.clone());
                     }
-                    out.push(object.clone());
-                }
-                Some(out)
+                    Some(out)
+                })
             });
             if let Some(objects) = remapped {
                 self.selected = objects;
@@ -145,6 +164,7 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.reshaped = None;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)
@@ -178,6 +198,17 @@ impl ObjectSelection {
 
 fn screen(xf: &PageXform, info: &DocInfo, page: usize, object: &EditableObject) -> Rect {
     xf.user_rect(info, page, object.rect.map(|v| v as f32))
+}
+
+/// How far a selected drawn path's outline and grip reach past its painted box (screen points). A line's box is only
+/// as wide as its stroke: an outline round that alone would hide under the line, and a grip of it alone would be
+/// hard to take again.
+const PATH_PAD: f32 = 4.0;
+
+/// `object`'s box on screen as its selection shows it and a drag takes it: a drawn path's with [`PATH_PAD`] round it.
+fn selected_rect(xf: &PageXform, info: &DocInfo, page: usize, object: &EditableObject) -> Rect {
+    let r = screen(xf, info, page, object);
+    if object.target.kind == ObjectKind::Path { r.expand(PATH_PAD) } else { r }
 }
 
 fn single(session: &PageSession, page: usize) -> Option<ObjectTarget> {
@@ -216,14 +247,91 @@ pub(crate) fn select_all(view: &mut DocView, doc: &Document) {
     }
 }
 
-/// The object under `p` among the page's `objects`: added content over text over pictures, so a
-/// page-sized background picture does not hide editable labels or added notes, and within each
-/// kind the last, as the single-item tools take it.
-fn object_at(xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObject], p: Pos2) -> Option<ObjectTarget> {
-    [ObjectKind::Added, ObjectKind::Text, ObjectKind::Image]
-        .into_iter()
-        .find_map(|kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)))
-        .map(|o| o.target)
+/// How far from a drawn line a press still picks it up (screen points).
+const PATH_REACH: f32 = 4.0;
+
+/// The topmost drawn path of `page` under `p` (screen): on its stroke, within [`PATH_REACH`], or inside its fill.
+/// Its [`ObjectKind::Path`] index.
+pub(crate) fn path_at(doc: &Document, info: &DocInfo, page: usize, xf: &PageXform, p: Pos2) -> Option<usize> {
+    let (vx, vy) = xf.screen_to_view(p);
+    let u = info.pages.get(page)?.view_to_user(vx, vy);
+    let tolerance = f64::from(PATH_REACH / xf.zoom().max(1e-3));
+    doc.path_at(page, [f64::from(u[0]), f64::from(u[1])], tolerance)
+}
+
+/// The object under `p` among the page's `objects`: added content over text over drawn paths over pictures, so a
+/// page-sized background picture does not hide editable labels, added notes or the lines drawn over it, and within
+/// each kind the last, as the single-item tools take it. A path is under `p` on its stroke or inside its fill, not
+/// anywhere in its box, so the inside of a drawn frame stays free.
+fn object_at(doc: &Document, xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObject], p: Pos2) -> Option<ObjectTarget> {
+    let in_box = |kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)).map(|o| o.target);
+    let on_path = || {
+        let target = ObjectTarget { kind: ObjectKind::Path, index: path_at(doc, info, page, xf, p)? };
+        objects.iter().any(|o| o.target == target).then_some(target)
+    };
+    in_box(ObjectKind::Added).or_else(|| in_box(ObjectKind::Text)).or_else(on_path).or_else(|| in_box(ObjectKind::Image))
+}
+
+/// An unmodified press at `p` on `page` that no part took: on a drawn path, it selects the path (or keeps the
+/// selection it is in) and its drag moves the selection, as a press on a picture does. A path has no single-item
+/// tool of its own. Returns whether the press was taken; `false` (an area selection begins) away from every path,
+/// and while text is being typed, whose area selection finishes it.
+pub(crate) fn path_press_at(session: &mut PageSession, doc: &Document, info: &DocInfo, page: usize, xf: &PageXform, p: Pos2) -> bool {
+    if session.content.draft.is_some() || session.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
+        return false;
+    }
+    let Some(index) = path_at(doc, info, page, xf, p) else { return false };
+    let target = ObjectTarget { kind: ObjectKind::Path, index };
+    let Some(object) = session.objects.inventory(doc, page).ok().and_then(|objects| objects.into_iter().find(|o| o.target == target)) else {
+        return false;
+    };
+    leave_single(session);
+    let s = &mut session.objects;
+    if !(s.page == Some(page) && s.selected.iter().any(|o| o.target == target)) {
+        s.clear();
+        s.page = Some(page);
+        s.selected.push(object);
+    }
+    s.path_drag = Some(Vec2::ZERO);
+    session.pending_page = Some((page, None));
+    true
+}
+
+/// The drag of a path [`path_press_at`] picked up has reached `offset` (screen) from its press.
+pub(crate) fn drag_path(session: &mut PageSession, offset: Vec2) {
+    if let Some(drag) = &mut session.objects.path_drag {
+        *drag = offset;
+    }
+}
+
+/// The drag of a path [`path_press_at`] picked up ends without a move (Escape, or the canvas lost the press).
+pub(crate) fn cancel_path_drag(session: &mut PageSession) {
+    session.objects.path_drag = None;
+}
+
+/// The press [`path_press_at`] took comes up at `pos`, having gone down at `start`: the move of the selection, when
+/// it went past 3 points. `None` (and nothing to do) for a press that picked up no path.
+pub(crate) fn end_path_drag(session: &mut PageSession, doc: &Document, start: Pos2, pos: Pos2, geo: PageGeometry<'_>) -> Option<Option<Edit>> {
+    session.objects.path_drag.take()?;
+    let page = session.objects.page?;
+    Some(move_selection(session, doc, page, start, pos, geo))
+}
+
+/// The objects selected together on `page` dragged from `start` to `pos` (screen): their move, when it went past
+/// 3 points and no other edit waits.
+fn move_selection(session: &mut PageSession, doc: &Document, page: usize, start: Pos2, pos: Pos2, geo: PageGeometry<'_>) -> Option<Edit> {
+    if start.distance(pos) <= 3.0 || session.pending_edit.is_some() {
+        return None;
+    }
+    let xf = session.page_xform(page, geo)?;
+    let (a, b) = (xf.screen_to_view(start), xf.screen_to_view(pos));
+    match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
+        Ok(offset) => Some(session.objects.move_by(page, offset)),
+        Err(_) => {
+            session.objects.notice = Some(tl!("These objects could not be moved. Select them again and try a smaller move.").into());
+            None
+        }
+    }
 }
 
 /// A press with Shift or ⌘ at `p` on `page`, whatever lies there: the object under it among the
@@ -240,7 +348,7 @@ pub(crate) fn modified_press_at(session: &mut PageSession, doc: &Document, info:
         }
         ModifiedTarget::Objects(objects) => objects,
     };
-    let Some(object) = object_at(xf, info, page, &objects, p).and_then(|t| objects.iter().find(|o| o.target == t)) else {
+    let Some(object) = object_at(doc, xf, info, page, &objects, p).and_then(|t| objects.iter().find(|o| o.target == t)) else {
         return false;
     };
     if session.objects.page != Some(page) {
@@ -275,7 +383,7 @@ pub(crate) fn modified_press(session: &mut PageSession, doc: &Document, info: &D
         _ => press.phase.start().is_some_and(|start| match modified_target(session, doc, press.page, &xf, start.origin) {
             ModifiedTarget::None => false,
             ModifiedTarget::Refused(_) => true,
-            ModifiedTarget::Objects(objects) => object_at(&xf, info, press.page, &objects, start.origin).is_some(),
+            ModifiedTarget::Objects(objects) => object_at(doc, &xf, info, press.page, &objects, start.origin).is_some(),
         }),
     }
 }
@@ -353,7 +461,12 @@ pub(crate) fn end_marquee(
     };
     let area = rect.intersect(xf.rect);
     let sweeps = area.width() > 3.0 && area.height() > 3.0;
-    let items = objects.iter().filter(|_| sweeps).map(|o| (o.target, screen(&xf, info, page, o)));
+    // A path joins only when wholly inside: a frame or background rectangle round the area stays out.
+    let items = objects
+        .iter()
+        .filter(|_| sweeps)
+        .map(|o| (o.target, screen(&xf, info, page, o)))
+        .filter(|(t, r)| t.kind != ObjectKind::Path || area.contains_rect(*r));
     let targets = sweep.selection(items);
     if targets.len() > MAX_MOVE_OBJECTS {
         session.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into());
@@ -407,10 +520,12 @@ pub(crate) fn object_controls(
     ui: &mut Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
+    doc: &Document,
     info: &DocInfo,
     presses: &[PagePress],
     geo: PageGeometry<'_>,
 ) -> Option<Edit> {
+    let mut edit = None;
     for placed in body.pages {
         let page = placed.page;
         let xf = geo.xform_of(placed);
@@ -425,17 +540,161 @@ pub(crate) fn object_controls(
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(*pos - start.origin),
                 _ => None,
             })
+            .or(s.path_drag)
             .unwrap_or(Vec2::ZERO);
-        let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o)).collect();
+        // One drawn path selected and still: its handles, as Acrobat shows them.
+        if s.selected.len() == 1
+            && offset == Vec2::ZERO
+            && let Some(object) = s.selected.first().filter(|o| o.target.kind == ObjectKind::Path).cloned()
+            && let Some((bounds, line)) = doc.path_shape(page, object.target.index)
+            && let Some(made) = path_handles(ui, body, session, &xf, info, page, object.target, bounds, line)
+        {
+            edit = edit.or(made);
+            continue;
+        }
+        let s = &session.objects;
+        let rects: Vec<Rect> = s.selected.iter().map(|o| selected_rect(&xf, info, page, o)).collect();
         let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
-        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show(ui);
+        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show_at(ui, body.rect);
         if rects.len() > 1 {
             let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r)).translate(offset).expand(4.0);
             let group = [outline_path(body, union)];
-            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show(ui);
+            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show_at(ui, body.rect);
         }
     }
-    None
+    edit
+}
+
+/// The smallest side, in user-space points, a shape's box has for resize handles: a flatter one (a run of level
+/// segments) keeps only its outline, as scaling it across would mean nothing.
+const LEAST_SHAPE_SIDE: f64 = 0.5;
+
+/// The handles of drawn path `target`, the one object selected on `page`, as Acrobat's: a straight line's two ends,
+/// each dragged on its own, or round any other shape a box whose corners and sides resize it (⇧ keeps its
+/// proportions) and whose knob turns it. A drag inside stays the selection's move ([`objects_press`]). `None` when
+/// the path takes no handles (the caller outlines it); else the change a release makes, if any.
+#[allow(clippy::too_many_arguments)]
+fn path_handles(
+    ui: &mut Ui,
+    body: &PageBody<'_>,
+    session: &mut PageSession,
+    xf: &PageXform,
+    info: &DocInfo,
+    page: usize,
+    target: ObjectTarget,
+    bounds: [f64; 4],
+    line: Option<[[f64; 2]; 2]>,
+) -> Option<Option<Edit>> {
+    let view = &body.view;
+    let to_doc = |[x, y]: [f64; 2]| view.to_doc(crate::edit_text_ui::user_to_screen(xf, info, page, x, y));
+    let to_user = |p: Point| {
+        let (vx, vy) = xf.screen_to_view(view.to_screen(p));
+        info.pages.get(page).map(|p| p.view_to_user(vx, vy)).map(|u| [f64::from(u[0]), f64::from(u[1])])
+    };
+    if let Some([from, to]) = line {
+        let (a, b) = (to_doc(from), to_doc(to));
+        let (a, b) = match session.objects.line_drag {
+            Some((LineEnd::From, at)) => (at, b),
+            Some((LineEnd::To, at)) => (a, at),
+            _ => (a, b),
+        };
+        let mut shown = BezPath::new();
+        shown.move_to(a);
+        shown.line_to(b);
+        SelectionOutline::solid(tl!("Selected object"), &[shown]).color(accent_ink(ui, 1.0)).show_at(ui, body.rect);
+        let rect = DocRect::from_points(a, b);
+        let out = TransformBox::new(tl!("Line"), Bind::given(BoxState::new(corners(rect), rect.center())), rect, 0.0)
+            .line(LineLook::new(a, b).ends(LineEnds::Free))
+            .inside_moves(false)
+            .reference_point(false)
+            .session_arrows(false)
+            .show_at(ui, body.rect);
+        let Some(drag) = out.line_end else { return Some(None) };
+        return Some(match drag.phase {
+            GesturePhase::Begin | GesturePhase::Update => {
+                session.objects.line_drag = Some((drag.end, drag.at));
+                None
+            }
+            GesturePhase::Commit => {
+                session.objects.line_drag = None;
+                let (fixed, moved) = match drag.end {
+                    LineEnd::From => (to, from),
+                    _ => (from, to),
+                };
+                let map = turn_about(fixed, moved, to_user(drag.at)?)?;
+                (session.pending_edit.is_none()).then(|| reshape(session, page, target, map))
+            }
+            _ => {
+                session.objects.line_drag = None;
+                None
+            }
+        });
+    }
+    let [x0, y0, x1, y1] = bounds;
+    if x1 - x0 < LEAST_SHAPE_SIDE || y1 - y0 < LEAST_SHAPE_SIDE {
+        return None;
+    }
+    let rect = DocRect::from_points(to_doc([x0, y0]), to_doc([x1, y1]));
+    let quad = corners(rect);
+    let rules = BoxRules::in_mode(TransformMode::Free).with_scale(ScaleRule::Free).with_allow(BoxAllow::new(true, false, false));
+    let out = TransformBox::new(tl!("Shape"), Bind::given(BoxState::new(quad, rect.center())), rect, 0.0)
+        .rules(rules)
+        .reference_point(false)
+        .rotate_zone(RotateZone::Knob)
+        .round_handles(true)
+        .inside_moves(false)
+        .session_arrows(false)
+        .show_at(ui, body.rect);
+    let mut edit = None;
+    for event in out.edit.events.iter() {
+        if let EditEvent::Commit { after, .. } = event
+            && session.pending_edit.is_none()
+            && let Some(map) = quad_map(quad, after.quad, &to_user)
+        {
+            edit = Some(reshape(session, page, target, map));
+        }
+    }
+    Some(edit)
+}
+
+/// `r`'s corners clockwise from the top left, as a box's quad has them.
+fn corners(r: DocRect) -> [Point; 4] {
+    [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)]
+}
+
+/// The user-space affine map taking quad `start` to quad `end` (document units, mapped to user space by `to_user`),
+/// by three of their corners; `None` for a flat quad or one that did not change.
+fn quad_map(start: [Point; 4], end: [Point; 4], to_user: &dyn Fn(Point) -> Option<[f64; 2]>) -> Option<[f64; 6]> {
+    let user = |q: [Point; 4]| -> Option<[[f64; 2]; 4]> { Some([to_user(q[0])?, to_user(q[1])?, to_user(q[2])?, to_user(q[3])?]) };
+    let (s, e) = (user(start)?, user(end)?);
+    // The frame of a quad: its corner 3 as the origin, its sides to corners 2 and 0 as the axes.
+    let frame =
+        |c: [[f64; 2]; 4]| pdfcraft_content::Matrix([c[2][0] - c[3][0], c[2][1] - c[3][1], c[0][0] - c[3][0], c[0][1] - c[3][1], c[3][0], c[3][1]]);
+    let map = frame(s).invert()?.then(&frame(e)).0;
+    let unchanged = map.iter().zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9);
+    (map.iter().all(|v| v.is_finite()) && !unchanged).then_some(map)
+}
+
+/// The user-space map that keeps `fixed` and takes `moved` to `to`: a turn and scale about `fixed`, as a line's end
+/// drag makes. `None` when either end would meet the other.
+fn turn_about(fixed: [f64; 2], moved: [f64; 2], to: [f64; 2]) -> Option<[f64; 6]> {
+    let (vx, vy) = (moved[0] - fixed[0], moved[1] - fixed[1]);
+    let (wx, wy) = (to[0] - fixed[0], to[1] - fixed[1]);
+    let len = vx * vx + vy * vy;
+    if len < 1e-12 || wx * wx + wy * wy < 1e-6 {
+        return None;
+    }
+    // w / v as complex numbers: the turn and scale.
+    let (p, q) = ((wx * vx + wy * vy) / len, (wy * vx - wx * vy) / len);
+    let (a, b, c, d) = (p, q, -q, p);
+    let map = [a, b, c, d, fixed[0] - (a * fixed[0] + c * fixed[1]), fixed[1] - (b * fixed[0] + d * fixed[1])];
+    map.iter().all(|v| v.is_finite()).then_some(map)
+}
+
+/// The change of path `target`'s shape by `map`, with the path selected again once it is made.
+fn reshape(session: &mut PageSession, page: usize, target: ObjectTarget, map: [f64; 6]) -> Edit {
+    session.objects.reshaped = Some(target);
+    Edit::TransformPath { page, index: target.index, map }
 }
 
 /// The parts of the objects selected together on each page shown: one per object that a drag moves, and the frame
@@ -474,7 +733,17 @@ pub(crate) fn page_parts(
             continue;
         }
         out.extend(s.selected.iter().enumerate().map(|(index, o)| {
-            PagePart::new(Owner::Objects { index }, page, HitShape::Rect(screen(&xf, info, page, o)), PageLayer::Placed).cursor(CursorIcon::Move)
+            // A straight line is taken along itself, not anywhere in its box, as its handles show it.
+            let line = (o.target.kind == ObjectKind::Path).then(|| doc.path_shape(page, o.target.index)).flatten().and_then(|(_, line)| line);
+            let shape = match line {
+                Some(ends) => HitShape::polyline_within(
+                    ends.iter().map(|[x, y]| crate::edit_text_ui::user_to_screen(&xf, info, page, *x, *y)).collect(),
+                    false,
+                    PATH_REACH + PATH_PAD,
+                ),
+                None => HitShape::Rect(selected_rect(&xf, info, page, o)),
+            };
+            PagePart::new(Owner::Objects { index }, page, shape, PageLayer::Placed).cursor(CursorIcon::Move)
         }));
     }
 }
@@ -501,20 +770,7 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
             }
             None
         }
-        PressPhase::Release { start, pos, .. } => {
-            if start.origin.distance(pos) <= 3.0 || session.pending_edit.is_some() {
-                return None;
-            }
-            let xf = session.page_xform(page, geo)?;
-            let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos));
-            match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
-                Ok(offset) => Some(session.objects.move_by(page, offset)),
-                Err(_) => {
-                    session.objects.notice = Some(tl!("These objects could not be moved. Select them again and try a smaller move.").into());
-                    None
-                }
-            }
-        }
+        PressPhase::Release { start, pos, .. } => move_selection(session, doc, page, start.origin, pos, geo),
         _ => None,
     }
     // `info` is the page geometry every press handler takes; the move itself needs none.
@@ -595,6 +851,23 @@ mod tests {
         let once = [t(ObjectKind::Added, 0), t(ObjectKind::Text, 1), t(ObjectKind::Image, 0)];
         assert!(matches!(&edit, Edit::DeleteObjects { page: 0, objects } if *objects == once), "{edit:?}");
         assert_eq!(edit.label().wording, "Delete content");
+    }
+
+    /// A selected line's outline stands clear of its stroke, so it shows; other objects keep their own box.
+    #[test]
+    fn a_selected_path_is_outlined_and_gripped_clear_of_its_stroke() {
+        let page = pdfcraft_render::PageInfo { width: 400.0, height: 500.0, label: String::new(), crop: [0.0, 0.0, 400.0, 500.0], rotation: 0 };
+        let info = DocInfo { pages: vec![page], ..Default::default() };
+        let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 500.0)), rot: 0, pw: 400.0, ph: 500.0 };
+        let object = |kind| EditableObject { target: t(kind, 0), rect: [50.0, 249.0, 350.0, 251.0], content_type: "path", text: None };
+        let line = object(ObjectKind::Path);
+        let stroke = screen(&xf, &info, 0, &line);
+        assert!((stroke.height() - 2.0).abs() < 1e-3, "{stroke:?}");
+        let shown = selected_rect(&xf, &info, 0, &line);
+        assert_eq!(shown, stroke.expand(PATH_PAD));
+        assert!(shown.height() >= stroke.height() + 2.0 * PATH_PAD - 1e-3);
+        let text = object(ObjectKind::Text);
+        assert_eq!(selected_rect(&xf, &info, 0, &text), screen(&xf, &info, 0, &text));
     }
 
     #[test]

@@ -13066,6 +13066,45 @@ fn mixed_objects_move_through_tools_with_generation_and_one_undo() {
     assert!(page_text(&mut a, reopened)[0].contains("Added label"));
 }
 
+/// A line the page draws itself is listed as a path, moves alone by its reference, and the
+/// move is one undo step.
+#[test]
+fn a_drawn_path_moves_through_tools_alone_and_undoes() {
+    let dir = workdir("path-object-move");
+    // The same length as the text it replaces, so the fixture's cross-reference still holds.
+    let text = "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET";
+    let drawing = format!("{:<width$}", "10 20 m 110 20 l S 60 0 m 60 80 l S", width = text.len());
+    let source = String::from_utf8(fixture(1)).unwrap().replacen(text, &drawing, 1);
+    std::fs::write(dir.join("drawing.pdf"), source).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"drawing.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let paths: Vec<_> = before["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "path").cloned().collect();
+    assert_eq!(paths.len(), 2, "{before}");
+    let line = &paths[0];
+    let moved = ok(
+        &mut a,
+        "object_move",
+        json!({
+            "doc":doc, "page":1, "generation":before["generation"],
+            "objects":[{"kind":"path","index":line["index"]}], "offset":[18,27]
+        }),
+    );
+    assert_eq!(moved["moved"], 1);
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let find = |list: &Value, index: &Value| {
+        list["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "path" && o["index"] == *index).cloned().unwrap()
+    };
+    let (new_line, other) = (find(&after, &line["index"]), find(&after, &paths[1]["index"]));
+    // object_list's rectangles are in displayed points, as the offset is.
+    for (i, shift) in [18.0, 27.0, 18.0, 27.0].into_iter().enumerate() {
+        assert!((new_line["rect"][i].as_f64().unwrap() - line["rect"][i].as_f64().unwrap() - shift).abs() < 0.02, "{line} -> {new_line}");
+    }
+    assert_eq!(other, paths[1], "the other line stays put");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["objects"], before["objects"]);
+}
+
 /// Edit a PDF's ⌘A, ⌘C / ⌘X and ⌘V headlessly: every object of a page copied, pasted into
 /// another document and onto its own page (stepped down and right), and cut as one undo step.
 #[test]
