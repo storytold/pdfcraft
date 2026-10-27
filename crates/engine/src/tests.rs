@@ -8631,6 +8631,28 @@ fn a_form_saved_with_its_pages_that_requires_dynamic_rendering_is_laid_out_unles
     assert_eq!(doc.bytes[..], signed[..], "no revision was appended on open");
 }
 
+/// A filled form whose data has a bare `&` ("Humanitarian & Compassionate" in an IRCC form) is not well-formed XML, though
+/// Adobe's reader takes it: it laid out as nothing, and the form showed only its "Please wait" page.
+#[test]
+fn a_dynamic_xfa_form_whose_data_has_a_bare_ampersand_is_still_laid_out() {
+    let data = "<form><head><familyName>Smith & Sons</familyName></head><table><row><what0>R&D</what0></row></table></form>";
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template_with_data(1, data)));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let doc = s.get(id).unwrap();
+    assert!(doc.xfa.is_some(), "laid out: {:?}", doc.xfa_warnings);
+    let value = |n: &str| doc.form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value("familyName"), vec!["Smith & Sons".to_string()]);
+    assert_eq!(value("what0"), vec!["R&D".to_string()]);
+    // what is saved back is well-formed
+    s.apply(id, Edit::SetFieldValue { name: "familyName".into(), value: FieldValue::Text("Jones & Co".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let xdp = pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp;
+    let data = pdfcraft_xfa::parse_datasets(&xdp).expect("the saved datasets are XML");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].head[0].familyName[0]")), Some("Jones & Co"));
+}
+
 /// #3180: an XFA form with no fields whose configuration says `dynamicRender` is `forbidden` is a
 /// static form: its pages are the form. Opening it used to lay the template out into new pages
 /// and write them as a revision, so even a save with no change replaced the pages.
