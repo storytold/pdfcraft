@@ -62,6 +62,8 @@ fn parse(doc: &Document, d: &Dict) -> Option<Content> {
                 // Items written before character spacing have none.
                 char_spacing: d.get(b"CharSpacing").and_then(Object::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0),
                 font_resource,
+                // Items written before underline have none.
+                underline: matches!(d.get(b"Underline"), Some(Object::Bool(true))),
             };
             // An ink whose look isn't the stored colour (a file edited by hand) is none.
             t.drop_stale_ink();
