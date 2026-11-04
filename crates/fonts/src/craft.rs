@@ -85,6 +85,17 @@ pub fn document_hebrew_font(bold: bool) -> Option<&'static EmbeddedFace> {
     hebrew_face(CRAFT_FONTS, bold)
 }
 
+/// The face for Korean text written into PDFs: the first `Kore` or `Hang` face (craft-fonts has
+/// NanumGothic Regular). `None` without craft-fonts or without a Korean face, and on the web, whose
+/// build carries no Korean face. There is one weight, so bold sources are drawn in Regular.
+pub fn document_korean_font() -> Option<&'static EmbeddedFace> {
+    korean_face(CRAFT_FONTS)
+}
+
+fn korean_face(faces: &[EmbeddedFace]) -> Option<&EmbeddedFace> {
+    faces.iter().find(|f| f.has_script("Kore") || f.has_script("Hang"))
+}
+
 fn hebrew_face(faces: &[EmbeddedFace], bold: bool) -> Option<&EmbeddedFace> {
     let hebr = || faces.iter().filter(|f| f.has_script("Hebr"));
     let style = if bold { "Bold" } else { "Regular" };
@@ -307,6 +318,20 @@ mod tests {
         assert!(hebrew_face(&faces[..1], false).is_none());
         assert_eq!(ui_hebrew_fonts().len(), CRAFT_FONTS.iter().filter(|f| f.has_script("Hebr")).count());
         assert_eq!(document_hebrew_font(false).is_some(), CRAFT_FONTS.iter().any(|f| f.has_script("Hebr")));
+    }
+
+    #[test]
+    fn korean_document_face_is_the_first_kore_or_hang_face() {
+        let faces = [
+            EmbeddedFace { family: "BIZ UDPGothic", style: "Regular", scripts: &["Jpan"], index: 0, bytes: b"japanese", role: None },
+            EmbeddedFace { family: "FakeHangul", style: "Regular", scripts: &["Hang"], index: 0, bytes: b"hang", role: None },
+            EmbeddedFace { family: "FakeKorean", style: "Regular", scripts: &["Hang", "Kore"], index: 0, bytes: b"kore", role: None },
+        ];
+        assert_eq!(korean_face(&faces).map(|f| f.bytes), Some(&b"hang"[..]));
+        assert_eq!(korean_face(&faces[2..]).map(|f| f.bytes), Some(&b"kore"[..]));
+        // Never a face of another script, even a CJK one.
+        assert!(korean_face(&faces[..1]).is_none());
+        assert_eq!(document_korean_font().is_some(), CRAFT_FONTS.iter().any(|f| f.has_script("Kore") || f.has_script("Hang")));
     }
 
     /// `build.rs` embeds the Japanese CJK faces whole and any other CJK face only up to
