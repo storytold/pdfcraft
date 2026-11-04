@@ -6435,8 +6435,10 @@ name = "pdfcraft-filters"
 version = "0.23.1"
 dependencies = [
  "craft-pdf",
+ "hayro-jpeg2000",
  "proptest",
  "weezl 0.2.1",
+ "zune-jpeg",
 ]
 
 [[package]]
