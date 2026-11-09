@@ -780,6 +780,7 @@ impl Automation {
             "doc_print" => self.doc_print(&a)?,
             "doc_fix_hairlines" => self.fix_hairlines(&a)?,
             "doc_rename_ink" => self.rename_ink(&a)?,
+            "doc_convert_colors" => self.doc_convert_colors(&a)?,
             "attachment_add" => {
                 let path = self.resolve(a.str("path")?, false)?;
                 let bytes = read_input(&path)?;
