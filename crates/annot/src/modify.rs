@@ -1252,7 +1252,7 @@ fn replace_text_partners(doc: &Document, page: usize, entry: &Object) -> Result<
 /// its caret only.
 fn partner_change(doc: &Document, o: ObjRef, change: &StyleChange) -> StyleChange {
     let caret = annot_dict(doc, o).name(b"Subtype") == Some(b"Caret");
-    StyleChange { color: change.color, opacity: change.opacity, width: change.width.filter(|_| caret), endings: None }
+    StyleChange { color: change.color, opacity: change.opacity, width: change.width.filter(|_| caret), endings: None, round_corners: None }
 }
 
 fn part_unchanged(part: &StyleChange) -> bool {
@@ -1269,7 +1269,7 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
     if !crate::draw::can_draw(doc, d) {
         return Err(AnnotError::Unsupported(subtype));
     }
-    let StyleChange { color, opacity, width, endings } = change;
+    let StyleChange { color, opacity, width, endings, round_corners } = change;
     if color.is_some_and(|c| !finite(&c)) || opacity.is_some_and(|o| !o.is_finite()) || width.is_some_and(|w| !w.is_finite()) {
         return Err(AnnotError::Invalid("invalid style".into()));
     }
@@ -1280,6 +1280,9 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
             return Err(AnnotError::Invalid("this comment has no line endings to change".into()));
         }
     }
+    if round_corners.is_some() && subtype != "Highlight" {
+        return Err(AnnotError::Invalid("only highlights have round corners".into()));
+    }
     refuse_foreign_text(doc, d)
 }
 
@@ -1287,7 +1290,7 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
 fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
     check_style(doc, &d, &change)?;
-    let StyleChange { color, opacity, width, endings } = change;
+    let StyleChange { color, opacity, width, endings, round_corners } = change;
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     let free_text = subtype == "FreeText";
     // The face and size the text is drawn in, which the new colour keeps.
@@ -1343,6 +1346,13 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
                 }
             } else if let (Some(start), Some(end)) = (ends.first(), ends.get(1)) {
                 d.set(b"LE".to_vec(), ending_pair(*start, *end));
+            }
+        }
+        if let Some(round) = round_corners {
+            if round {
+                d.set(b"PCRoundCorners".to_vec(), Object::Bool(true));
+            } else {
+                d.remove(b"PCRoundCorners");
             }
         }
         ensure_ending_room(d);
