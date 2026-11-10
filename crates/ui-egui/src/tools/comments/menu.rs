@@ -290,7 +290,7 @@ pub(crate) fn popover_from(
     ui.memory_mut(|m| m.data.insert_temp(key, open));
 }
 
-/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness.
+/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity, thickness and corner rounding.
 pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &mut CommentPrefs, recent: &RecentColours) -> QuickBarPick {
     let style = prefs.style(tool);
     let mut out = QuickBarPick::default();
@@ -363,6 +363,14 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
                 false
             },
         );
+    }
+    if tool == CommentTool::Highlight {
+        let mut round = style.round_corners;
+        let label = if round { tl!("Round corners: on") } else { tl!("Round corners") };
+        ToggleButton::new(label, Bind::bound(&mut round)).icon(IconId::new("circle")).icon_only().show(ui);
+        if round != style.round_corners {
+            prefs.set_round_corners(tool, round);
+        }
     }
     out
 }
