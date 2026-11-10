@@ -37,18 +37,83 @@ impl TrustStore {
         self.certs.iter().chain(self.lists.iter().flat_map(|l| l.certs.iter()))
     }
 
-    /// What makes `c` trusted to vouch for a signer, if anything. The user's own list wins.
-    pub fn source_of(&self, c: &Certificate) -> Option<TrustSource> {
-        if self.trusts(c) {
-            Some(TrustSource::User)
-        } else {
-            self.lists.iter().find(|l| l.certs.iter().any(|t| t.raw == c.raw)).map(|l| TrustSource::List(l.name.clone()))
-        }
+    /// Whether the trusted certificate `t` anchors `c`.
+    ///
+    /// A trust anchor is a name plus a public key (RFC 5280 §6.1), not one particular encoding
+    /// of them: an authority that reissues or cross-signs its root keeps the same anchor, and a
+    /// chain that runs through such a copy still ends where the user trusted.
+    ///
+    /// A different encoding anchors only when the trusted certificate may issue. Otherwise
+    /// whoever holds a trusted end-entity key could mint a CA-bearing copy of it (same name,
+    /// same key) and anchor a hierarchy of their own under a certificate the user trusted for
+    /// one identity. [`Certificate::may_issue`] is the rule the chain builder applies to an
+    /// issuer, legacy self-signed root included.
+    ///
+    /// The key compared is the parsed `SubjectPublicKeyInfo`: the algorithm (and, for EC, the
+    /// curve) plus the key bits. `PublicKey::from_spki` normalises RSA's integer encoding and
+    /// leaves out the parameters the algorithm itself fixes (NULL for RSA, absent for Ed25519),
+    /// so two certificates compare equal exactly when they carry the same key, not merely the
+    /// same bytes under a different one.
+    fn anchors_cert(t: &Certificate, c: &Certificate) -> bool {
+        t.subject.raw == c.subject.raw && t.public_key == c.public_key && (t.raw == c.raw || t.may_issue())
     }
 
-    /// Whether the user's own list holds `c`. Only that vouches for a time-stamp authority.
-    pub(super) fn trusts(&self, c: &Certificate) -> bool {
-        self.certs.iter().any(|t| t.raw == c.raw)
+    /// The certificate that anchors `c`, and what makes it trusted. The user's own list wins;
+    /// with `lists` false only it is consulted (a loaded list never vouches for a time stamp).
+    fn source_cert_in<'a>(&'a self, c: &Certificate, lists: bool) -> Option<(&'a Certificate, TrustSource)> {
+        if let Some(t) = self.certs.iter().find(|t| Self::anchors_cert(t, c)) {
+            return Some((t, TrustSource::User));
+        }
+        if !lists {
+            return None;
+        }
+        self.lists.iter().find_map(|l| l.certs.iter().find(|t| Self::anchors_cert(t, c)).map(|t| (t, TrustSource::List(l.name.clone()))))
+    }
+
+    /// What makes `c` trusted to vouch for a signer, if anything. The user's own list wins.
+    pub fn source_of(&self, c: &Certificate) -> Option<TrustSource> {
+        self.source_cert_in(c, true).map(|(_, source)| source)
+    }
+
+    /// The trusted certificate that anchors `chain` (leaf first), and what makes it trusted,
+    /// when the chain may be trusted judged by the **trusted** certificate's own fields.
+    ///
+    /// A copy in a document brings only its name and key: its validity, `pathLenConstraint`
+    /// and critical extensions are the writer's to choose, so they are never the ones that
+    /// decide whether the chain is trusted. Without this, a same-key copy of a trusted root
+    /// with a stretched validity or no path length would vouch for a chain the trusted root
+    /// refuses — and the same holds when the copy is the leaf, since the caller's signer
+    /// validity check only ever sees the copy.
+    pub(super) fn anchor_of_chain<'a>(&'a self, chain: &[&Certificate], at: Option<crate::Time>) -> Option<(&'a Certificate, TrustSource)> {
+        self.judge_chain(chain, at, true)
+    }
+
+    /// [`anchor_of_chain`](Self::anchor_of_chain) for a time-stamp authority: trusted time comes
+    /// from the user's own certificates alone, never from a loaded trust list.
+    pub(super) fn tsa_anchor_of_chain<'a>(&'a self, chain: &[&Certificate], at: Option<crate::Time>) -> Option<(&'a Certificate, TrustSource)> {
+        self.judge_chain(chain, at, false)
+    }
+
+    fn judge_chain<'a>(&'a self, chain: &[&Certificate], at: Option<crate::Time>, lists: bool) -> Option<(&'a Certificate, TrustSource)> {
+        for (index, c) in chain.iter().enumerate() {
+            let Some((trusted, source)) = self.source_cert_in(c, lists) else { continue };
+            if index == 0 {
+                // The leaf itself is the anchor the user trusted. When it is the very
+                // certificate the user added, its dates are the caller's signer-validity check,
+                // as they always were; when it is a re-encoded copy, the trusted certificate's
+                // validity decides instead.
+                let same_bytes = c.raw == trusted.raw;
+                return (same_bytes || at.is_none_or(|t| trusted.valid_at(t))).then_some((trusted, source));
+            }
+            // CA certificates between the leaf and the anchor: what its pathLenConstraint limits.
+            let below = index - 1;
+            let fits = trusted.may_issue()
+                && (trusted.unknown_critical.is_empty() || trusted.is_self_signed())
+                && !trusted.path_len.is_some_and(|n| below > n as usize)
+                && at.is_none_or(|t| trusted.valid_at(t));
+            return fits.then_some((trusted, source));
+        }
+        None
     }
 }
 
@@ -276,3 +341,54 @@ pub const WORDINGS: &[&str] = &[
     "Signature validity is unknown",
     "Signature is invalid",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cert(pem: &str) -> Certificate {
+        crate::x509::load_certificates(pem.as_bytes()).unwrap().into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn an_anchor_is_a_name_and_a_key_not_an_encoding() {
+        let root = cert(include_str!("../../tests/data/ca.crt.pem"));
+        let other = cert(include_str!("../../tests/data/rsa.crt.pem"));
+        let store = TrustStore { certs: vec![root.clone()], ..TrustStore::default() };
+        assert_eq!(store.source_of(&root), Some(TrustSource::User), "the trusted certificate itself is the anchor");
+        // A cross-signed or reissued copy of the same root: same subject and key, other bytes.
+        let mut copy = root.clone();
+        copy.raw.push(0);
+        assert_eq!(store.source_of(&copy), Some(TrustSource::User), "the same name and key is the same anchor");
+        assert_eq!(store.source_of(&other), None, "a different subject and key is not the anchor");
+
+        // A trusted end-entity certificate anchors itself, but not a same-key copy: that copy
+        // may claim CA rights and issue a hierarchy under an identity trusted for one signer.
+        let mut end_entity = other.clone();
+        end_entity.is_ca = false;
+        end_entity.has_basic_constraints = true;
+        let store = TrustStore { certs: vec![end_entity.clone()], ..TrustStore::default() };
+        assert_eq!(store.source_of(&end_entity), Some(TrustSource::User), "the exact trusted certificate is its own anchor");
+        let mut ca_copy = end_entity.clone();
+        ca_copy.raw.push(0);
+        assert_eq!(store.source_of(&ca_copy), None, "a trusted end-entity may not anchor a copy of itself");
+
+        // A v3 end entity with no basicConstraints at all: only a self-signed v1 root is the
+        // legacy exception may_issue allows, so this one anchors only as itself.
+        let mut bare = other.clone();
+        bare.is_ca = false;
+        bare.has_basic_constraints = false;
+        bare.version = 2;
+        let store = TrustStore { certs: vec![bare.clone()], ..TrustStore::default() };
+        assert_eq!(store.source_of(&bare), Some(TrustSource::User));
+        let mut bare_copy = bare.clone();
+        bare_copy.raw.push(0);
+        assert_eq!(store.source_of(&bare_copy), None, "a v3 certificate that may not issue cannot anchor a copy");
+
+        // The same key bytes under another algorithm are not the same key.
+        let mut other_algorithm = root.clone();
+        other_algorithm.public_key = crate::keys::PublicKey::Ed25519(root.public_key.key_bits());
+        let root_store = TrustStore { certs: vec![root.clone()], ..TrustStore::default() };
+        assert_eq!(root_store.source_of(&other_algorithm), None, "the same bytes under another algorithm are not the anchor");
+    }
+}

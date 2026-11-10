@@ -579,3 +579,127 @@ fn a_list_vouches_for_a_signer_whose_file_carries_only_its_leaf_and_never_for_a_
     let s = check(&TrustStore { certs: vec![tsa.cert.clone()], lists: vec![list] });
     assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(stamped_at)), "{:?}", s.details);
 }
+
+/// A copy of `owner`'s certificate with the same subject and key but chosen validity and path
+/// length, issued by a fresh key: it carries `owner`'s name and key, but its own signature is
+/// nobody's. It stands for a cross-signed or reissued root, or for a copy a signer writes to
+/// widen what the certificate the user trusted allows.
+fn resealed(owner: &Party, valid: (u32, u32), path_len: Option<u64>) -> Certificate {
+    let forger = PrivateKey::generate_p256().unwrap();
+    let alg = forger.preferred_digest();
+    let sig_alg = forger.signature_algorithm(alg);
+    let exts = [basic_constraints(true, path_len), key_usage(KEY_CERT_SIGN)];
+    let refs: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
+    let mut fields: Vec<Vec<u8>> = vec![der::explicit(0, &der::int(2))];
+    fields.extend([
+        der::uint(&[9]),
+        sig_alg.clone(),
+        owner.name.raw.clone(),
+        der::seq(&[&time(valid.0).encode(), &time(valid.1).encode()]),
+        owner.name.raw.clone(),
+        owner.key.public_key().spki(),
+    ]);
+    fields.push(der::explicit(3, &der::seq(&refs)));
+    let refs: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
+    let tbs = der::seq(&refs);
+    let signature = forger.sign(alg, &tbs).unwrap();
+    Certificate::parse(&der::seq(&[&tbs, &sig_alg, &der::bit_string(&signature)])).unwrap()
+}
+
+/// A differently encoded copy of the issuing certificate `owner`: same subject, key and signing
+/// rights, a chosen validity, and the owner's own signature (so it can sign a document itself).
+fn reissued(owner: &Party, valid: (u32, u32)) -> Certificate {
+    let alg = owner.key.preferred_digest();
+    let sig_alg = owner.key.signature_algorithm(alg);
+    let exts = [basic_constraints(true, Some(0)), key_usage(DIGITAL_SIGNATURE | KEY_CERT_SIGN)];
+    let refs: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
+    let mut fields: Vec<Vec<u8>> = vec![der::explicit(0, &der::int(2))];
+    fields.extend([
+        der::uint(&[7]),
+        sig_alg.clone(),
+        owner.name.raw.clone(),
+        der::seq(&[&time(valid.0).encode(), &time(valid.1).encode()]),
+        owner.name.raw.clone(),
+        owner.key.public_key().spki(),
+    ]);
+    fields.push(der::explicit(3, &der::seq(&refs)));
+    let refs: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
+    let tbs = der::seq(&refs);
+    let signature = owner.key.sign(alg, &tbs).unwrap();
+    Certificate::parse(&der::seq(&[&tbs, &sig_alg, &der::bit_string(&signature)])).unwrap()
+}
+
+fn issuing(cn: &str, valid: (u32, u32)) -> Party {
+    issue(cn, None, valid, &[basic_constraints(true, Some(0)), key_usage(DIGITAL_SIGNATURE | KEY_CERT_SIGN)])
+}
+
+#[test]
+fn a_cross_signed_copy_of_the_trusted_root_anchors_the_chain() {
+    // The root the user trusts is self-signed; the document carries a differently encoded copy
+    // of it with the same name and key (as a cross-signed root is), and the intermediate is
+    // signed by the root's key. The copy reaches the anchor the user trusted (#6221).
+    let r = root();
+    let i = ca("Intermediate", &r, None);
+    let l = end_entity("Leaf", &i);
+    let copy = resealed(&r, FOREVER, None);
+    assert_ne!(copy.raw, r.cert.raw, "a copy has its own encoding");
+    let (status, details) = verdict(l, vec![i.cert, copy], &r.cert);
+    assert_eq!(status, Status::Valid, "{details:?}");
+}
+
+#[test]
+fn a_copy_of_a_trusted_root_cannot_widen_its_own_limits() {
+    // A root that may not vouch for an intermediate (pathLen 0), and a chain that needs it to.
+    let r = issue("Constrained Root", None, FOREVER, &[basic_constraints(true, Some(0)), key_usage(KEY_CERT_SIGN)]);
+    let i = ca("Intermediate", &r, None);
+    let l = end_entity("Leaf", &i);
+
+    // Honestly, the root refuses: the chain stops at the intermediate.
+    let (status, details) = verdict(l, vec![i.cert.clone()], &r.cert);
+    assert_ne!(status, Status::Valid, "{details:?}");
+
+    // A copy of the root with no path length, a stretched validity and a signature nobody can
+    // verify still carries the root's name and key, so the intermediate's signature verifies
+    // with it and the chain reaches it. The trusted root's own limits still decide.
+    let copy = resealed(&r, (2020, 2099), None);
+    let l = end_entity("Leaf", &i);
+    let (status, details) = verdict(l, vec![i.cert, copy], &r.cert);
+    assert_ne!(status, Status::Valid, "the trusted root's own path length still decides: {details:?}");
+
+    // The same shape under a root that does allow it is trusted: the verdict is the trusted
+    // certificate's, not a blanket refusal of copies.
+    let open = issue("Open Root", None, FOREVER, &[basic_constraints(true, Some(1)), key_usage(KEY_CERT_SIGN)]);
+    let i = ca("Open Intermediate", &open, None);
+    let l = end_entity("Open Leaf", &i);
+    let (status, details) = verdict(l, vec![i.cert], &open.cert);
+    assert_eq!(status, Status::Valid, "{details:?}");
+}
+
+#[test]
+fn a_reencoded_leaf_anchor_borrows_the_trusted_certificates_validity() {
+    // A certificate the user trusted whose window closed in 2025: the exact certificate is not
+    // Valid in 2026 either (its own dates are reported by the caller's check).
+    let expired = issuing("Expired Trusted CA", (2020, 2025));
+    let trust = expired.cert.clone();
+    let (status, details) = verdict(expired, vec![], &trust);
+    assert_ne!(status, Status::Valid, "{details:?}");
+
+    // A copy with the same name and key stretched to 2099 must not outlive the trusted one: the
+    // caller's signer-validity check only ever sees the copy, so the trusted certificate's
+    // window has to decide. The copy is the trusted certificate's own key re-encoded, so it
+    // signs the document validly; only its dates were changed.
+    let expired = issuing("Expired Trusted CA", (2020, 2025));
+    let trust = expired.cert.clone();
+    let copy = reissued(&expired, (2020, 2099));
+    let leaf = Party { name: expired.name.clone(), key: expired.key, cert: copy };
+    let (status, details) = verdict(leaf, vec![], &trust);
+    assert_ne!(status, Status::Valid, "a copy does not outlive the certificate the user trusted: {details:?}");
+
+    // In range, a copy of a trusted certificate anchors.
+    let current = issuing("Current Trusted CA", (2020, 2030));
+    let trust = current.cert.clone();
+    let copy = reissued(&current, (2020, 2099));
+    let leaf = Party { name: current.name.clone(), key: current.key, cert: copy };
+    let (status, details) = verdict(leaf, vec![], &trust);
+    assert_eq!(status, Status::Valid, "{details:?}");
+}
