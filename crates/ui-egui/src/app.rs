@@ -488,7 +488,7 @@ impl PdfCraftApp {
             control: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_server: None,
-            control_epoch: 0,
+            control_epoch: (0, false),
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),

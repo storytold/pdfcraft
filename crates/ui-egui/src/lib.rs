@@ -701,7 +701,7 @@ pub struct PdfCraftApp {
     control_server: Option<craft::automation::server::Listening>,
     /// Changes whenever what injected input aims at changes, so the control channel withdraws
     /// input aimed at what was there before.
-    pub(crate) control_epoch: u64,
+    pub(crate) control_epoch: (u64, bool),
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,

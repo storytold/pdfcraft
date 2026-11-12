@@ -459,11 +459,15 @@ impl PdfCraftApp {
 
     /// The console's Run: evaluate the input in the active document.
     pub fn run_console(&mut self, ctx: &egui::Context) {
-        let Some((i, id)) = self.active_ids() else { return };
         let script = self.js_console.input.clone();
         if script.trim().is_empty() {
             return;
         }
+        // The separate console can run before the document's editor commits its text.
+        if !self.commit_form_typing(ctx) {
+            return;
+        }
+        let Some((i, id)) = self.active_ids() else { return };
         self.js_console.log.push(format!("> {}", script.trim()));
         match self.session.run_javascript(id, &script, None) {
             Ok(o) => {
@@ -553,5 +557,68 @@ mod doc_error_notice_tests {
         assert!(app.posted_notices.is_empty());
         assert!(app.script_messages.is_empty());
         assert!(app.js_console.log.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn console_with_form_typing(queued: bool, reject: bool) -> PdfCraftApp {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        if reject {
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::SetFieldScript { name: "name".into(), event: "validate".into(), script: Some("event.rc = false;".into()) }));
+        }
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        let field = form.iter().find(|field| field.name == "name").unwrap();
+        let mut draft = crate::forms_ui::open_focus(field, 0);
+        draft.text = "typed".into();
+        app.views[0].session.forms.focus = Some(draft);
+        if queued {
+            crate::forms_ui::commit(&mut app.views[0].session, &form);
+        }
+        app
+    }
+
+    #[test]
+    fn console_commits_form_typing_before_running_scripts() {
+        for queued in [false, true] {
+            let mut app = console_with_form_typing(queued, false);
+            app.js_console.input =
+                "console.println(getField('name').value); getField('name').value = 'console saw ' + getField('name').value;".into();
+            app.run_console(&egui::Context::default());
+            let doc = app.session.get(app.views[0].id).unwrap();
+            assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["console saw typed"], "queued={queued}");
+            assert!(app.js_console.log.iter().any(|line| line == "typed"), "queued={queued}: {:?}", app.js_console.log);
+            assert!(app.views[0].session.forms.focus.is_none() && app.views[0].session.pending_edit.is_none(), "queued={queued}");
+        }
+    }
+
+    #[test]
+    fn empty_console_script_leaves_form_typing_uncommitted() {
+        let mut app = console_with_form_typing(false, false);
+        app.js_console.input = "  ".into();
+        app.run_console(&egui::Context::default());
+        assert!(app.views[0].session.forms.focus.is_some());
+        assert!(app.js_console.log.is_empty());
+    }
+
+    #[test]
+    fn console_does_not_run_when_form_typing_is_rejected() {
+        for queued in [false, true] {
+            let mut app = console_with_form_typing(queued, true);
+            let id = app.views[0].id;
+            let before = app.session.get(id).unwrap().bytes.clone();
+            app.js_console.log.push("earlier output".into());
+            app.js_console.input = "getField('city').value = 'console ran'; console.println('console ran');".into();
+            app.run_console(&egui::Context::default());
+            assert!(app.session.get(id).unwrap().bytes == before, "a refused draft must prevent console edits, queued={queued}");
+            assert_eq!(app.js_console.log, ["earlier output"], "no console execution or input echo, queued={queued}");
+            let draft = app.views[0].session.forms.focus.as_ref().expect("the rejected text stays editable");
+            assert_eq!(draft.text, "typed", "queued={queued}");
+            assert!(!app.posted_notices.is_empty(), "the rejection is reported, queued={queued}");
+        }
     }
 }

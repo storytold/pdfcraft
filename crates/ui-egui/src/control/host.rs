@@ -6,9 +6,7 @@ use super::Value;
 const STATE_THUMB_SIDE: f32 = 160.0;
 
 impl crate::PdfCraftApp {
-    /// The captured content and the target of synthetic input: active document and open
-    /// dialog/prompt, never keyboard focus (the framework withdraws injected input itself when the
-    /// focus moves).
+    /// The document and modal UI captured in a screenshot.
     pub(crate) fn capture_epoch(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -25,6 +23,12 @@ impl crate::PdfCraftApp {
         )
         .hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// A modeless console can cover the input target when embedded, while the document captured
+    /// by the screenshot channel stays the same. The framework handles window and keyboard focus.
+    pub(crate) fn input_epoch(&self) -> (u64, bool) {
+        (self.capture_epoch(), self.console_open())
     }
 
     /// `ui.panel`: the dock's panel request.
@@ -209,5 +213,24 @@ impl crate::PdfCraftApp {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn open(&mut self, _path: &str) -> Result<Value, String> {
         Err("ui.open needs a file system; on the web, drop the file on the page".into())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    #[test]
+    fn console_visibility_changes_input_target_but_not_capture() {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let closed_input = app.input_epoch();
+        let capture = app.capture_epoch();
+
+        crate::js_dialogs::open_console(&mut app, &ctx);
+        assert_ne!(app.input_epoch(), closed_input);
+        assert_eq!(app.capture_epoch(), capture);
+
+        app.close_console();
+        assert_eq!(app.input_epoch(), closed_input);
+        assert_eq!(app.capture_epoch(), capture);
     }
 }
