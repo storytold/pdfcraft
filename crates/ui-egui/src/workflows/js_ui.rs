@@ -14,6 +14,10 @@ use crate::PdfCraftApp;
 pub struct JsConsole {
     pub input: String,
     pub log: Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) viewport: Option<egui::ViewportId>,
 }
 
 /// Most form script messages that wait for a notice; past it, more are left out and counted, and
@@ -467,8 +471,14 @@ impl PdfCraftApp {
                     self.views[i].document_changed(ctx, &info);
                 }
                 let (error, result) = (o.error.clone(), o.result.clone());
+                #[cfg(not(target_arch = "wasm32"))]
+                let has_alerts = !o.alerts.is_empty();
                 let out = JsOutput { alerts: o.alerts, console: o.console, requests: o.requests, errors: Vec::new(), doc_errors: Vec::new() };
                 self.handle_js(ctx, id, out);
+                #[cfg(not(target_arch = "wasm32"))]
+                if (has_alerts || self.modal_open()) && self.console_open() {
+                    super::js_dialogs::restore_and_focus(ctx, egui::ViewportId::ROOT);
+                }
                 match error {
                     Some(e) => self.js_console.log.push(format!("Error: {e}")),
                     None => self.js_console.log.extend(result),

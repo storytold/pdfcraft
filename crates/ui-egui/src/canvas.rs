@@ -788,7 +788,7 @@ fn apply_notice(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, notice
         }
         Some(Notice::Signatures) => crate::side_panels::set_panel_visible(app, RightPanel::Signatures.into(), true),
         Some(Notice::FieldHighlights(on)) => app.highlight_fields = on,
-        Some(Notice::Console) => crate::js_dialogs::open_console(app),
+        Some(Notice::Console) => crate::js_dialogs::open_console(app, ctx),
         // Back on in Preferences ▸ General.
         Some(Notice::HideSecured) => app.show_secured_notice = false,
         // Handled by the app with the other view actions (`ViewAction`).

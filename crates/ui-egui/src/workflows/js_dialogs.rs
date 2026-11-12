@@ -1,7 +1,7 @@
-//! The JavaScript console and Document JavaScripts dialogs: one open at a time, held in `PdfCraftApp::js_dialog`.
+//! The independent desktop console and the modal JavaScript dialogs.
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
-use craft::ui::contract::{Bind, CollectionEvent, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
@@ -28,9 +28,52 @@ pub enum JsDialog {
     DocumentScripts(DocJsDraft),
 }
 
-/// Opens the JavaScript console.
-pub(crate) fn open_console(app: &mut PdfCraftApp) {
-    app.js_dialog = Some(JsDialog::Console);
+/// Opens the console, bringing an existing native window to the front.
+pub(crate) fn open_console(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.js_dialog = Some(JsDialog::Console);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(viewport) = app.js_console.viewport {
+            restore_and_focus(ctx, viewport);
+        }
+        app.js_console.open = true;
+    }
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn restore_and_focus(ctx: &egui::Context, viewport: egui::ViewportId) {
+    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+}
+
+impl PdfCraftApp {
+    /// The console has its own visibility on desktop and uses the JavaScript dialog on the web.
+    pub fn console_open(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.js_dialog == Some(JsDialog::Console)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.js_console.open
+        }
+    }
+
+    pub(crate) fn close_console(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if self.js_dialog == Some(JsDialog::Console) {
+            self.js_dialog = None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.js_console.open = false;
+            self.js_console.viewport = None;
+        }
+    }
 }
 
 /// Opens Document JavaScripts with an empty draft.
@@ -38,14 +81,22 @@ pub(crate) fn open_document_scripts(app: &mut PdfCraftApp) {
     app.js_dialog = Some(JsDialog::DocumentScripts(DocJsDraft::default()));
 }
 
-/// Shows the open JavaScript dialog, if any, and carries out the button it was closed or answered with.
+/// Shows the JavaScript windows and applies their actions.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.console_open() {
+        let mut open = true;
+        console(app, ui, &mut open, true);
+        if !open {
+            app.close_console();
+        }
+    }
     // Taken out so the body may borrow the app; put back below unless the dialog closed.
     let Some(dialog) = app.js_dialog.take() else { return };
     let mut open = true;
     let dialog = match dialog {
         JsDialog::Console => {
-            console(app, ui, &mut open);
+            console(app, ui, &mut open, false);
             JsDialog::Console
         }
         JsDialog::DocumentScripts(mut draft) => {
@@ -68,17 +119,41 @@ enum Action {
     Close,
 }
 
-fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool) {
+fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool, separate: bool) {
+    let document = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| doc.name.as_str());
+    let can_run = document.is_some() && !app.modal_open();
     let actions = [
-        (Action::Run, FooterButton::new(tl!("Run"), DialogRole::Accept).stays_open(true)),
+        (Action::Run, FooterButton::new(tl!("Run"), DialogRole::Accept).enabled(can_run).stays_open(true)),
         (Action::Clear, FooterButton::new(tl!("Clear"), DialogRole::Other).stays_open(true)),
         (Action::Close, FooterButton::new(tl!("Close"), DialogRole::Cancel)),
     ];
     let buttons: Vec<FooterButton> = actions.iter().map(|(_, b)| b.clone()).collect();
     let javascript = app.session.javascript();
     let mut submitted = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut native_close_requested = false;
     let console = &mut app.js_console;
-    let shown = Dialog::new(tl!("JavaScript Console")).opened(Bind::bound(&mut *open)).buttons(buttons).show(ui, |ui, _cx| {
+    let mut dialog = Dialog::new(tl!("JavaScript Console")).opened(Bind::bound(&mut *open)).buttons(buttons);
+    if separate {
+        dialog = dialog
+            .id(egui::Id::new("pdfcraft-js-console"))
+            .modeless()
+            .resizable(true)
+            .overlay(|overlay| overlay.size(egui::vec2(680.0, 440.0)).min_size(egui::vec2(450.0, 300.0)))
+            .viewport();
+    }
+    let shown = dialog.show(ui, |ui, _cx| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if separate {
+            let viewport = ui.ctx().viewport_id();
+            console.viewport = (viewport != egui::ViewportId::ROOT).then_some(viewport);
+            native_close_requested = console.viewport.is_some() && ui.input(|input| input.viewport().close_requested());
+        }
+        if let Some(document) = document {
+            Text::new(document).shade(Shade::Muted).show(ui);
+        } else {
+            Text::new(tl!("Open a document first")).shade(Shade::Muted).show(ui);
+        }
         if !javascript {
             Text::new(tl!("JavaScript is turned off (Preferences ▸ JavaScript).")).shade(Shade::Muted).show(ui);
         }
@@ -90,6 +165,7 @@ fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool) {
             }
         });
         let input = TextField::new(tl!("JavaScript"), Bind::bound(&mut console.input))
+            .enabled(can_run)
             .lines(4)
             .mono()
             .tab_inserts(true)
@@ -98,12 +174,17 @@ fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool) {
             .show(ui);
         submitted = input.submitted;
     });
+    // Closing the tool window can leave an unrelated modal open in the document window.
+    #[cfg(not(target_arch = "wasm32"))]
+    if native_close_requested {
+        *open = false;
+    }
     let picked = shown.output.picked.and_then(|at| actions.get(at)).map(|(a, _)| *a);
     let ctx = ui.ctx().clone();
     match picked {
         Some(Action::Run) => app.run_console(&ctx),
         Some(Action::Clear) => app.js_console.log.clear(),
-        _ if submitted => app.run_console(&ctx),
+        _ if can_run && submitted => app.run_console(&ctx),
         _ => {}
     }
 }
@@ -169,5 +250,82 @@ fn document_scripts(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool, d
             *draft = DocJsDraft::default();
         }
         _ => {}
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_a_minimized_console_restores_then_focuses_it() {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("console test");
+        let mut app = PdfCraftApp::for_unit_tests();
+        open_console(&mut app, &ctx);
+        app.js_console.viewport = Some(viewport);
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(viewport, egui::ViewportInfo { minimized: Some(true), ..Default::default() });
+        let output = ctx.run_logic(&input, |ctx| open_console(&mut app, ctx));
+        assert_eq!(output.viewport_commands[&viewport], [egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus]);
+    }
+
+    #[test]
+    fn native_console_close_request_closes_only_the_console() {
+        use craft::host::target::{Caps, Os, ShellInfo};
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        let shell = ShellInfo::default().caps(Caps::native(Os::Linux));
+        let spec = craft::ui::InstallSpec::new(shell, Arc::new(craft::window::system::NoWindows));
+        craft::ui::shell::embed::install(&ctx, spec, &crate::fonts::ui_fonts(crate::i18n::Lang::EN)).unwrap();
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, immediate| {
+            let viewport = immediate.ids.this;
+            let mut child_info = egui::ViewportInfo::default();
+            child_info.events.push(egui::ViewportEvent::Close);
+            let mut draw = immediate.viewport_ui_cb;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    viewport_id: viewport,
+                    viewports: [(viewport, child_info)].into_iter().collect(),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(680.0, 440.0))),
+                    ..Default::default()
+                },
+                |ui| draw(ui),
+            );
+        });
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_preferences();
+        open_console(&mut app, &ctx);
+        let _ = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() },
+            |ui| show(&mut app, ui),
+        );
+        assert!(!app.console_open());
+        assert!(app.preferences.is_some());
+    }
+
+    #[test]
+    fn minimum_console_size_can_scroll_the_close_button_into_view() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(450.0, 300.0))
+            .with_context_setup(PdfCraftApp::install_runtime)
+            .build_ui_state(
+                |ui, app| {
+                    let mut open = true;
+                    console(app, ui, &mut open, true);
+                },
+                app,
+            );
+        h.get_by_label("Close").scroll_to_me();
+        h.run();
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(450.0, 300.0));
+        let close = h.get_by_label("Close").rect();
+        assert!(viewport.contains_rect(close), "Close at {close:?} must fit within {viewport:?}");
     }
 }
