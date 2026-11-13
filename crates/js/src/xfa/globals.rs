@@ -410,7 +410,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "DataView",
         "Intl",
     ];
-    let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
+    let mut defined: HashSet<String> = RESERVED.iter().chain(SOM_SHORTCUTS).map(ToString::to_string).collect();
     for scope in scopes {
         let kids: Vec<(usize, String, bool)> = {
             let h = host(ctx)?.borrow();
@@ -456,6 +456,9 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     }
     Ok(())
 }
+
+/// The SOM shortcuts `install` defines as variables: a node of the same name doesn't take them.
+const SOM_SHORTCUTS: &[&str] = &["$", "$form", "$record", "$data", "$host", "$layout", "$template", "$event"];
 
 /// A name a script can write bare. JavaScript names take any Unicode letter, and forms name
 /// fields in their own language (`Prénom`); these are the letters the FormCalc lexer accepts.
