@@ -128,6 +128,23 @@ fn console_alert_restores_and_focuses_the_document_window() {
 }
 
 #[test]
+fn modal_console_run_waits_for_other_prompts() {
+    let mut h = harness();
+    h.state_mut().js_dialog = Some(JsDialog::Console);
+    h.state_mut().js_console.input = "6 * 7".into();
+    h.run_steps(2);
+    h.get_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled());
+    h.state_mut().request_document_url("https://example.com/confirm", pdfcraft_ui_egui::LinkOrigin::Script);
+    h.run_steps(3);
+    assert!(h.query_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled()).is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    h.get_by_label("Run").click();
+    h.run_steps(2);
+    assert!(h.state().js_console.log.iter().any(|line| line == "42"), "the modal console runs after the prompt closes");
+}
+
+#[test]
 fn native_script_prompt_stays_usable_with_the_console_open() {
     for open_first in [true, false] {
         let mut h = harness();

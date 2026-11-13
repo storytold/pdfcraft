@@ -631,6 +631,15 @@ impl PdfCraftApp {
     /// on the document underneath it. The full-screen prompt covers the pages (`covers_pages`)
     /// while leaving the menus on, as production's `pending_full_screen` did.
     pub(crate) fn modal_open(&self) -> bool {
+        self.modal_open_including_console(true)
+    }
+
+    /// The web console's own modal layer can run scripts while other dialogs keep their input.
+    pub(crate) fn modal_open_except_console(&self) -> bool {
+        self.modal_open_including_console(false)
+    }
+
+    fn modal_open_including_console(&self, include_console: bool) -> bool {
         // Dialogs other than the full-screen prompt (which leaves the menus on) and the startup recovery offer.
         let fs_open = self.prompts.full_screen.is_some_and(|(id, _)| self.dialogs.open_dialogs().iter().any(|d| d.id == id));
         self.dialogs.open_dialogs().len() > usize::from(fs_open) + usize::from(self.dialogs.is_open::<craft::ui::dialog::RecoveryDialog>())
@@ -645,7 +654,7 @@ impl PdfCraftApp {
             || self.hidden_draft.is_some()
             || self.sign_draft.is_some()
             || self.cert_viewer.is_some()
-            || self.js_dialog.is_some()
+            || self.js_dialog.as_ref().is_some_and(|dialog| include_console || !matches!(dialog, crate::JsDialog::Console))
             || self.comment_props.is_some()
             || self.stamp_dialog.is_some()
     }

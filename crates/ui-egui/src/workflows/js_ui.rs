@@ -467,6 +467,12 @@ impl PdfCraftApp {
         if !self.commit_form_typing(ctx) {
             return;
         }
+        // Committing a field can open a prompt that needs an answer before the script runs.
+        if self.modal_open_except_console() {
+            #[cfg(not(target_arch = "wasm32"))]
+            super::js_dialogs::restore_and_focus(ctx, egui::ViewportId::ROOT);
+            return;
+        }
         let Some((i, id)) = self.active_ids() else { return };
         self.js_console.log.push(format!("> {}", script.trim()));
         match self.session.run_javascript(id, &script, None) {
@@ -564,12 +570,15 @@ mod doc_error_notice_tests {
 mod tests {
     use super::*;
 
-    fn console_with_form_typing(queued: bool, reject: bool) -> PdfCraftApp {
+    fn console_with_form_typing(queued: bool, validation: Option<&str>) -> PdfCraftApp {
         let ctx = egui::Context::default();
         let mut app = PdfCraftApp::for_unit_tests();
         app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
-        if reject {
-            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::SetFieldScript { name: "name".into(), event: "validate".into(), script: Some("event.rc = false;".into()) }));
+        if let Some(script) = validation {
+            assert!(app.apply_edit(
+                &ctx,
+                pdfcraft_engine::Edit::SetFieldScript { name: "name".into(), event: "validate".into(), script: Some(script.into()) },
+            ));
         }
         let form = app.session.get(app.views[0].id).unwrap().form.clone();
         let field = form.iter().find(|field| field.name == "name").unwrap();
@@ -585,7 +594,7 @@ mod tests {
     #[test]
     fn console_commits_form_typing_before_running_scripts() {
         for queued in [false, true] {
-            let mut app = console_with_form_typing(queued, false);
+            let mut app = console_with_form_typing(queued, None);
             app.js_console.input =
                 "console.println(getField('name').value); getField('name').value = 'console saw ' + getField('name').value;".into();
             app.run_console(&egui::Context::default());
@@ -598,7 +607,7 @@ mod tests {
 
     #[test]
     fn empty_console_script_leaves_form_typing_uncommitted() {
-        let mut app = console_with_form_typing(false, false);
+        let mut app = console_with_form_typing(false, None);
         app.js_console.input = "  ".into();
         app.run_console(&egui::Context::default());
         assert!(app.views[0].session.forms.focus.is_some());
@@ -608,7 +617,7 @@ mod tests {
     #[test]
     fn console_does_not_run_when_form_typing_is_rejected() {
         for queued in [false, true] {
-            let mut app = console_with_form_typing(queued, true);
+            let mut app = console_with_form_typing(queued, Some("event.rc = false;"));
             let id = app.views[0].id;
             let before = app.session.get(id).unwrap().bytes.clone();
             app.js_console.log.push("earlier output".into());
@@ -620,5 +629,42 @@ mod tests {
             assert_eq!(draft.text, "typed", "queued={queued}");
             assert!(!app.posted_notices.is_empty(), "the rejection is reported, queued={queued}");
         }
+    }
+
+    fn assert_console_waits_for_commit_prompt(dialog: Option<crate::JsDialog>) {
+        for queued in [false, true] {
+            let mut app = console_with_form_typing(queued, Some("app.launchURL('https://example.com/confirm');"));
+            app.js_dialog = dialog.clone();
+            app.js_console.input = "getField('city').value = 'console ran'; console.println('console ran');".into();
+            app.js_console.log.push("earlier output".into());
+            let ctx = egui::Context::default();
+            let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.run_console(ctx));
+
+            assert_eq!(app.pending_link.as_ref().map(|link| link.url.as_str()), Some("https://example.com/confirm"), "queued={queued}");
+            let doc = app.session.get(app.views[0].id).unwrap();
+            assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["typed"], "the field commits, queued={queued}");
+            assert!(
+                doc.form.iter().find(|field| field.name == "city").unwrap().value.iter().all(String::is_empty),
+                "the console waits, queued={queued}"
+            );
+            assert_eq!(app.js_console.log, ["earlier output"], "no execution or input echo, queued={queued}");
+            assert_eq!(app.js_dialog, dialog);
+            if cfg!(not(target_arch = "wasm32")) {
+                assert_eq!(
+                    output.viewport_commands[&egui::ViewportId::ROOT],
+                    [egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_console_waits_for_a_prompt_opened_by_form_commit() {
+        assert_console_waits_for_commit_prompt(None);
+    }
+
+    #[test]
+    fn modal_console_waits_for_a_prompt_opened_by_form_commit() {
+        assert_console_waits_for_commit_prompt(Some(crate::JsDialog::Console));
     }
 }

@@ -121,7 +121,7 @@ enum Action {
 
 fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool, separate: bool) {
     let document = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| doc.name.as_str());
-    let can_run = document.is_some() && !app.modal_open();
+    let can_run = document.is_some() && !app.modal_open_except_console();
     let actions = [
         (Action::Run, FooterButton::new(tl!("Run"), DialogRole::Accept).enabled(can_run).stays_open(true)),
         (Action::Clear, FooterButton::new(tl!("Clear"), DialogRole::Other).stays_open(true)),
