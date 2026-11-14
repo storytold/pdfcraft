@@ -21,6 +21,7 @@ use craft::window::policy::TitleBarPref;
 use egui::Ui;
 
 use crate::PdfCraftApp;
+use crate::canvas::MiddleButton;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
 use crate::i18n::{self, Lang};
@@ -82,6 +83,7 @@ struct PrefsDraft {
     text_links: bool,
     units: Unit,
     scroll_speed: ScrollSpeed,
+    middle_button: MiddleButton,
     invert_middle_drag: bool,
     author: String,
     hide_empty_highlight_hover: bool,
@@ -118,6 +120,7 @@ impl PrefsDraft {
             text_links: app.text_links,
             units: app.units,
             scroll_speed: app.scroll_speed,
+            middle_button: app.middle_button,
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
             hide_empty_highlight_hover: app.comment_prefs.hide_empty_highlight_hover,
@@ -159,6 +162,7 @@ impl PrefsDraft {
             text_links: true,
             units: Unit::default(),
             scroll_speed: ScrollSpeed::default(),
+            middle_button: MiddleButton::default(),
             invert_middle_drag: false,
             author: prefs.author,
             hide_empty_highlight_hover: prefs.hide_empty_highlight_hover,
@@ -372,6 +376,13 @@ fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
     ]
 }
 
+fn middle_button_table<'a>() -> Table<'a, MiddleButton> {
+    vec![
+        (MiddleButton::Autoscroll, "autoscroll", tl_ctx!("middle button", MiddleButton::Autoscroll.label())),
+        (MiddleButton::Pan, "pan", tl_ctx!("middle button", MiddleButton::Pan.label())),
+    ]
+}
+
 /// The reading-colour presets by the id `ReadingColors::mode_name` gives them.
 fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 5] {
     [
@@ -478,6 +489,7 @@ impl PreferencesModel for Prefs<'_> {
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
+            ("view.middle_button", PrefValue::Choice(id)) => d.middle_button = lookup(&middle_button_table(), &id).unwrap_or(d.middle_button),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
             ("comment.author", PrefValue::Text(v)) => d.author = v.chars().take(crate::MAX_AUTHOR_CHARS).collect(),
             ("comment.hide_hover", PrefValue::Bool(v)) => d.hide_empty_highlight_hover = v,
@@ -569,6 +581,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.text_links = fresh.text_links;
                 d.units = fresh.units;
                 d.scroll_speed = fresh.scroll_speed;
+                d.middle_button = fresh.middle_button;
                 d.invert_middle_drag = fresh.invert_middle_drag;
             }
             "comment" => {
@@ -647,6 +660,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.text_links = d.text_links;
         self.app.units = d.units;
         self.app.scroll_speed = d.scroll_speed;
+        self.app.middle_button = d.middle_button;
         self.app.invert_middle_drag = d.invert_middle_drag;
         self.app.comment_prefs.author = d.author;
         self.app.comment_prefs.hide_empty_highlight_hover = d.hide_empty_highlight_hover;
@@ -783,6 +797,8 @@ impl Prefs<'_> {
                 .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
+            choice_row("view.middle_button", tl!("Middle button"), d.middle_button, &middle_button_table())
+                .help(tl!("Autoscroll: click, or hold and drag, then move the pointer to scroll. Pan: drag the page while the button is held.")),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),
         ];
