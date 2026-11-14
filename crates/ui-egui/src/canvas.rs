@@ -40,12 +40,14 @@ mod navigation;
 pub(crate) mod organize;
 // PLAN: no sheet assigns the `mod` lines of the four new page-body files (pdf-canvas-w9 `page_parts.rs`,
 // `page_tools.rs`; pdf-canvas-w10 `pictures.rs`; pdf-canvas-w15 `page_overlays.rs`); the host writes them here.
+pub mod middle_button;
 pub(crate) mod page_overlays;
 pub(crate) mod page_parts;
 pub(crate) mod page_tools;
 pub(crate) mod pictures;
 mod presenter;
 pub mod rulers;
+pub use middle_button::MiddleButton;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
@@ -1726,8 +1728,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // No dialog, close prompt or palette over the page: only then does page input count.
     let unobstructed = !app.modal_open() && !app.palette_open;
     if app.views[index].organize {
-        let invert_middle = app.navigation_options().invert_middle;
-        organize_grid(&mut app.views[index], doc, &mut organize::GridCx { ui, session: &app.session, zoom: &mut app.organize_zoom, invert_middle });
+        let navigation = app.navigation_options();
+        let (invert_middle, middle) = (navigation.invert_middle, navigation.middle_button);
+        organize_grid(
+            &mut app.views[index],
+            doc,
+            &mut organize::GridCx { ui, session: &app.session, zoom: &mut app.organize_zoom, invert_middle, middle },
+        );
         return None;
     }
     // The room under the notice bars, inside the rect the caller gave.
