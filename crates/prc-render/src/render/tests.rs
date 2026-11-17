@@ -408,3 +408,65 @@ fn unusable_saved_views_are_refused() {
     let nan = [f64::NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
     assert!(Camera::from_view(nan, 1.0, lens, [1.0, 1.0], [0.0; 3]).is_err());
 }
+
+#[test]
+fn drawing_on_several_cores_gives_the_same_picture_as_on_one() {
+    // A field of small overlapping triangles at many depths, some see-through, so ties, depth
+    // order and blending all matter, cut into runs and bands at awkward places.
+    let mut meshes = Vec::new();
+    for k in 0..40u32 {
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for i in 0..60u32 {
+            let f = f64::from(k * 60 + i);
+            let (x, y, z) = ((f * 0.37).sin() * 1.5, (f * 0.53).cos() * 1.5, (f * 0.11).sin());
+            let n = u32::try_from(positions.len()).unwrap();
+            positions.extend([[x, y, z], [x + 0.6, y + 0.1, z + 0.2], [x + 0.2, y + 0.7, z - 0.1]]);
+            triangles.push([n, n + 1, n + 2]);
+        }
+        let alpha = if k % 5 == 0 { 120 } else { 255 };
+        meshes.push(painted(WorldMesh::new(mesh(positions, triangles)), Some([(k * 6) as u8, 200, 90, alpha])));
+    }
+    let options = RenderOptions { width: 61, height: 47, ..RenderOptions::default() };
+    for camera in
+        [ortho(5.0), Camera { eye: [1.0, -2.0, 6.0], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Perspective { fov_y: 50.0 } }]
+    {
+        let one = render_in(&meshes, &camera, &options, Some(1), MAX_RENDER_WORK).unwrap();
+        for workers in [2, 3, 7] {
+            assert_eq!(render_in(&meshes, &camera, &options, Some(workers), MAX_RENDER_WORK).unwrap(), one, "{workers} workers");
+        }
+    }
+}
+
+#[test]
+fn an_exact_tie_between_layers_keeps_the_earlier_triangle() {
+    // The same triangle twice, red then blue: with two workers each is alone in its own layer.
+    let triangle = |colour| painted(WorldMesh::new(mesh(vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]])), Some(colour));
+    let meshes = [triangle([200, 0, 0, 255]), triangle([0, 0, 200, 255])];
+    let options = RenderOptions { width: 40, height: 40, ..RenderOptions::default() };
+    let one = render_in(&meshes, &ortho(4.0), &options, Some(1), MAX_RENDER_WORK).unwrap();
+    assert!(pixel(&one, 20, 20)[0] > pixel(&one, 20, 20)[2], "the first one shows");
+    assert_eq!(render_in(&meshes, &ortho(4.0), &options, Some(2), MAX_RENDER_WORK).unwrap(), one);
+}
+
+#[test]
+fn the_work_limit_is_the_same_on_any_number_of_cores() {
+    // Tall triangles, opaque and see-through, that cross every band of rows.
+    let tall = |z: f64, alpha| {
+        let corners = vec![[-1.5, -1.8, z], [1.5, -1.8, z], [0.0, 1.8, z]];
+        painted(WorldMesh::new(mesh(corners, vec![[0, 1, 2]; 9])), Some([90, 120, 200, alpha]))
+    };
+    let meshes = [tall(0.0, 255), tall(0.5, 120)];
+    let options = RenderOptions { width: 40, height: 40, ..RenderOptions::default() };
+    let draws = |workers, most| render_in(&meshes, &ortho(4.0), &options, Some(workers), most).is_ok();
+    // The least allowance one worker can draw it with.
+    let (mut short, mut enough) = (0, MAX_RENDER_WORK);
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if draws(1, middle) { enough = middle } else { short = middle }
+    }
+    assert!(short > 0);
+    for workers in [2, 3, 7] {
+        assert!(draws(workers, enough), "{workers} workers draw it with what one needs");
+        assert!(!draws(workers, short), "{workers} workers are refused what one is");
+    }
+}
