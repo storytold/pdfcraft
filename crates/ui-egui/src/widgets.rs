@@ -635,14 +635,8 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
 /// The name under which the logo placeholders are read out, until PdfCraft has a logo of its own.
 pub(crate) const LOGO_PLACEHOLDER: &str = "PdfCraft logo";
 
-/// Where PdfCraft's wordmark goes, `height` points tall: an empty outlined box of a wordmark's
-/// proportions (about 9.3 : 1), so the layout around it stays as it will be with the real one.
-/// A placeholder: nothing third-party is drawn here.
-pub fn app_wordmark(ui: &mut egui::Ui, height: f32) -> Response {
-    logo_placeholder(ui, vec2(height * 9.3, height), 3)
-}
-
-/// Where PdfCraft's mark goes, `size` points square: an empty outlined box, as [`app_wordmark`].
+/// Where PdfCraft's mark goes, `size` points square: an empty outlined box, so the layout
+/// around it stays as it will be with the real one. A placeholder: nothing third-party is drawn.
 pub fn app_mark(ui: &mut egui::Ui, size: f32) -> Response {
     logo_placeholder(ui, vec2(size, size), 8)
 }
