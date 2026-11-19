@@ -32,7 +32,6 @@ pub const SCENES: &[(&str, &str, &str, &[&str])] = &[
     ("pdfcraft-properties", "Document properties", "README: metadata", &["--dialog", "properties", "--notice", "off"]),
     ("pdfcraft-palette", "Command palette", "README: tools", &["--palette", "page", "--notice", "off"]),
     ("pdfcraft-split", "Split dialog", "README: split", &["--organize", "on", "--panel", "none", "--dialog", "split", "--notice", "off"]),
-    ("pdfcraft-tools", "All tools", "README: tool catalogue", &["--tools", "expanded", "--home", "on"]),
     (
         "pdfcraft-twoup",
         "Two-up reading",

@@ -26,14 +26,12 @@ fn home_screen_links() {
     assert_eq!(h.state().last_opened_url.as_deref(), Some("https://github.com/storytold/pdfcraft"));
 }
 
-/// No Discord or getartcraft.com link is offered anywhere: not as a link, nor as a command.
+/// The only community link is the project's own repository.
 #[test]
-fn no_discord_or_artcraft_site_links() {
+fn every_link_is_the_github_repository() {
+    assert_eq!(links::LINKS.len(), 1);
     for l in links::LINKS {
-        assert!(!l.url.contains("discord") && !l.url.contains("getartcraft"), "{}", l.url);
-    }
-    for id in ["help.discord", "help.app_page", "help.website"] {
-        assert!(pdfcraft_engine::commands::command(id).is_none(), "{id} is gone");
+        assert_eq!(l.url, links::GITHUB);
     }
 }
 
@@ -59,7 +57,6 @@ fn about_dialog_shows_the_logo_placeholders_and_links() {
         app.dialog = Some(Dialog::About);
     });
     assert_eq!(h.query_all_by_label("PdfCraft logo").count(), 2, "the mark and the wordmark keep their places");
-    assert_eq!(h.query_all_by_label("ArtCraft").count(), 0, "no ArtCraft logo is drawn");
     h.get_by_label("PdfCraft on GitHub").click();
     h.run_steps(2);
     assert_eq!(h.state().last_opened_url.as_deref(), Some(links::GITHUB));
