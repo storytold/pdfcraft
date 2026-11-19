@@ -1,11 +1,17 @@
-//! Help ▸ Check for updates and the check at start, through `craft_update`: the flow itself is its
-//! `Updater`; this module supplies the suite and the quit path, and shows the result in
-//! `craft_update`'s `CheckResultDialog`.
+//! Help ▸ Check for updates and the check at start. Freakreader asks its own GitHub repository for
+//! the newest release (`craft_update::check_for_update`) and offers it for download only: it never
+//! installs an update in place. craft-update's in-place installer assumes the Craft suite's app ids
+//! (`ai.storyteller.<id>`) and Windows folders (`Program Files\ArtCraft\<App>`), which Freakreader
+//! doesn't use, so a copy installed there could be looked for, or moved, in the wrong place. The
+//! prompt and the result window are craft-update's, with Update and Restart never offered.
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft_update::updater::{Action, CheckSource, Status, Updater};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
 #[cfg(not(target_arch = "wasm32"))]
-use craft_update::{CheckResultDialog, CheckResultResponse};
+use craft_update::updater::{CheckSource, Status};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_update::{CheckResultDialog, CheckResultResponse, Release, StartupPrompt, StartupPromptResponse};
 
 use crate::FreakreaderApp;
 
@@ -16,9 +22,12 @@ pub const RELEASES_PAGE: &str = "https://github.com/SourishManiyar/freakreader/r
 #[cfg(not(target_arch = "wasm32"))]
 pub type UpdateSource = CheckSource;
 
+/// What a check came to: a newer release, nothing newer, or why it failed.
+#[cfg(not(target_arch = "wasm32"))]
+type Checked = Result<Option<Release>, String>;
+
+#[derive(Default)]
 pub(crate) struct Updates {
-    #[cfg(not(target_arch = "wasm32"))]
-    updater: Updater,
     /// The Updates dialog is showing.
     pub(crate) open: bool,
     /// Ask for a newer release at start, unless Preferences says not to; the desktop app turns
@@ -27,12 +36,20 @@ pub(crate) struct Updates {
     startup_check: bool,
     #[cfg(not(target_arch = "wasm32"))]
     check_requested: bool,
-    /// How many times `on_exit` called [`Updates::exiting`].
-    #[cfg(test)]
-    exits: u32,
-    /// Stands in for the close that a finished installation queues in the `Updater`.
-    #[cfg(test)]
-    close_queued: bool,
+    /// Replaces the network (tests).
+    #[cfg(not(target_arch = "wasm32"))]
+    source: Option<UpdateSource>,
+    /// The check running on its own thread, and whether Help ▸ Check for updates asked for it
+    /// (then its outcome shows in the Updates dialog; the check at start stays quiet unless it
+    /// finds a release).
+    #[cfg(not(target_arch = "wasm32"))]
+    check: Option<(Receiver<Checked>, bool)>,
+    /// What the last requested check came to, for the Updates dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    status: Option<Status>,
+    /// The prompt offering a newer release for download.
+    #[cfg(not(target_arch = "wasm32"))]
+    prompt: Option<StartupPrompt>,
 }
 
 impl Updates {
@@ -42,7 +59,7 @@ impl Updates {
     pub(crate) fn prompt_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.updater.prompt_open()
+            self.prompt.is_some()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -51,62 +68,115 @@ impl Updates {
     }
 }
 
-impl Default for Updates {
-    fn default() -> Self {
-        Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")),
-            open: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            startup_check: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            check_requested: false,
-            #[cfg(test)]
-            exits: 0,
-            #[cfg(test)]
-            close_queued: false,
+#[cfg(not(target_arch = "wasm32"))]
+impl Updates {
+    fn status(&self) -> &Status {
+        self.status.as_ref().unwrap_or(&Status::Idle)
+    }
+
+    /// Starts a check on its own thread. One already running carries on; a request makes it
+    /// report in the Updates dialog.
+    fn start_check(&mut self, ctx: &egui::Context, requested: bool) {
+        if requested {
+            self.status = Some(Status::Checking);
+        }
+        if let Some((_, asked)) = &mut self.check {
+            *asked |= requested;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (source, ctx) = (self.source.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
+            let ask = || match source {
+                Some(ask) => ask(),
+                None => {
+                    let app = &crate::UPDATE_APP;
+                    craft_update::Http::new(&format!("{}/Update", app.name))
+                        .and_then(|http| craft_update::check_for_update(app, &http, env!("CARGO_PKG_VERSION")))
+                }
+            };
+            let answer =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or_else(|_| Err("the update check failed unexpectedly".into()));
+            let _ = tx.send(answer);
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.check = Some((rx, requested)),
+            Err(e) => self.finish_check(Err(format!("couldn't start the update check ({e})")), requested),
+        }
+    }
+
+    /// Picks up the answer of a running check.
+    fn tick(&mut self) {
+        let Some((rx, requested)) = &self.check else { return };
+        let (answer, requested) = match rx.try_recv() {
+            Ok(answer) => (answer, *requested),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => (Err("the update check stopped unexpectedly".into()), *requested),
+        };
+        self.check = None;
+        self.finish_check(answer, requested);
+    }
+
+    fn finish_check(&mut self, answer: Checked, requested: bool) {
+        match answer {
+            Ok(Some(release)) => {
+                log::info!("update check found {}", release.tag);
+                if self.prompt.is_none() {
+                    self.prompt = Some(download_prompt(release));
+                }
+                // The prompt answers a requested check, not the Updates dialog.
+                if requested {
+                    self.status = None;
+                }
+            }
+            Ok(None) if requested => self.status = Some(Status::UpToDate),
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("update check failed: {e}");
+                if requested {
+                    self.status = Some(Status::Failed(e));
+                }
+            }
+        }
+    }
+
+    /// Draws the prompt; the address to open when the user chose Download.
+    fn show_prompt(&mut self, ctx: &egui::Context) -> Option<String> {
+        let prompt = self.prompt.as_mut()?;
+        match prompt.show(ctx) {
+            StartupPromptResponse::Pending => None,
+            StartupPromptResponse::Download => {
+                let url = download_url(&prompt.release);
+                self.prompt = None;
+                Some(url)
+            }
+            // Update and Restart is never offered (`download_prompt`); were it answered, it would
+            // install nothing either.
+            StartupPromptResponse::Later | StartupPromptResponse::UpdateAndRestart => {
+                self.prompt = None;
+                None
+            }
         }
     }
 }
 
-impl Updates {
-    /// Starts the helper of an update that waits for the app to exit. Later calls do nothing.
-    pub(crate) fn exiting(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.updater.start_pending_update();
-        #[cfg(test)]
-        {
-            self.exits += 1;
-        }
-    }
+/// craft-update's prompt for `release`, with Download in place of Update and Restart whatever the
+/// installation is.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_prompt(release: Release) -> StartupPrompt {
+    let mut prompt = StartupPrompt::new(&crate::UPDATE_APP, release, env!("CARGO_PKG_VERSION"));
+    prompt.is_self_updating = false;
+    prompt.is_ready = false;
+    prompt
+}
 
-    /// Draws the startup prompt and returns what it asks for. `can_start` is false while unsaved
-    /// work holds back a ready update.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn show_prompt(&mut self, ctx: &egui::Context, can_start: bool) -> Action {
-        #[cfg(test)]
-        if can_start && std::mem::take(&mut self.close_queued) {
-            return Action::Close;
-        }
-        self.updater.show_if(ctx, can_start)
-    }
-
-    /// Asks the next frame that may close to close the app, so that a ready update installs.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn queue_close(&mut self) {
-        self.updater.restart_to_update();
-        #[cfg(test)]
-        {
-            self.close_queued = true;
-        }
-    }
-
-    /// Takes the close that a finished installation queued, so a save after Cancel does not close
-    /// the app. `show_prompt` draws an open startup prompt, so this is for when none is open.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn take_queued_close(&mut self, ctx: &egui::Context) {
-        let _ = self.show_prompt(ctx, true);
-    }
+/// The release's own page when it is one of Freakreader's, else the list of releases.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_url(release: &Release) -> String {
+    let page = &release.html_url;
+    let ours = page.strip_prefix(RELEASES_PAGE).is_some_and(|rest| rest.starts_with('/') && !rest.contains(['?', '#', '\\', ' ']));
+    if ours { page.clone() } else { RELEASES_PAGE.to_string() }
 }
 
 impl FreakreaderApp {
@@ -119,7 +189,7 @@ impl FreakreaderApp {
     /// Replaces the network with `source` (tests).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_update_source(&mut self, source: UpdateSource) {
-        self.updates.updater = Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_source(source);
+        self.updates.source = Some(source);
     }
 
     /// Help ▸ Check for updates: ask for the latest release and show the outcome.
@@ -144,36 +214,30 @@ impl FreakreaderApp {
             let at_start = std::mem::take(&mut self.updates.startup_check) && self.update_check_at_start;
             let updates = &mut self.updates;
             if std::mem::take(&mut updates.check_requested) {
-                updates.updater.check_now(&ctx);
+                updates.start_check(&ctx, true);
             } else if at_start {
-                updates.updater.check_at_start(&ctx);
+                updates.start_check(&ctx, false);
             }
-            updates.updater.tick(&ctx);
+            updates.tick();
         }
     }
 }
 
-/// The startup prompt, and the Updates dialog that answers Help ▸ Check for updates.
+/// The prompt offering a newer release, and the Updates dialog that answers Help ▸ Check for updates.
 pub(crate) fn dialog(app: &mut FreakreaderApp, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
-        let clean = app.first_dirty().is_none();
-        match app.updates.show_prompt(ctx, clean) {
-            Action::None => {}
-            Action::OpenUrl(url) => app.open_url(&url),
-            Action::Close => {
-                app.request_quit(ctx);
-            }
+        if let Some(url) = app.updates.show_prompt(ctx) {
+            app.open_url(&url);
         }
         // A requested check that found a release is answered by the prompt, not by this dialog.
-        if app.updates.open && !app.updates.check_requested && matches!(app.updates.updater.status(), Status::Idle) {
+        if app.updates.open && !app.updates.check_requested && matches!(app.updates.status(), Status::Idle) {
             app.updates.open = false;
         }
         if app.updates.open {
             let dialog = CheckResultDialog::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION"));
-            let response = dialog.show(ctx, app.updates.updater.status());
-            answer_result(app, ctx, response);
+            let response = dialog.show(ctx, app.updates.status());
+            answer_result(app, response);
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -182,162 +246,90 @@ pub(crate) fn dialog(app: &mut FreakreaderApp, ctx: &egui::Context) {
 
 /// Carries out the answer to the Updates dialog.
 #[cfg(not(target_arch = "wasm32"))]
-fn answer_result(app: &mut FreakreaderApp, ctx: &egui::Context, response: CheckResultResponse) {
+fn answer_result(app: &mut FreakreaderApp, response: CheckResultResponse) {
     match response {
         CheckResultResponse::None => {}
-        CheckResultResponse::Close => {
-            app.updates.open = false;
-            app.updates.updater.dismiss_status();
-        }
         CheckResultResponse::CheckAgain => app.updates.check_requested = true,
-        CheckResultResponse::RestartToUpdate => restart_to_update(app, ctx),
+        // Restart to Update needs an update installed in place, which never happens here.
+        CheckResultResponse::Close | CheckResultResponse::RestartToUpdate => {
+            app.updates.open = false;
+            app.updates.status = None;
+        }
     }
-}
-
-/// Restart to Update. With unsaved changes the Updates dialog closes and the quit path asks about
-/// them; Cancel there leaves the update ready. An open startup prompt keeps its own Restart to
-/// Update and save-first note, so the app stays open.
-#[cfg(not(target_arch = "wasm32"))]
-fn restart_to_update(app: &mut FreakreaderApp, ctx: &egui::Context) {
-    if app.first_dirty().is_none() {
-        app.updates.queue_close();
-        return;
-    }
-    app.updates.open = false;
-    app.updates.updater.dismiss_status();
-    if app.updates.updater.prompt_open() {
-        return;
-    }
-    app.updates.take_queued_close(ctx);
-    app.request_quit(ctx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CloseRequest;
-    use crate::editing::SaveTarget;
-    use eframe::App as _;
-    use freakreader_engine::{Edit, FieldValue};
-    use std::path::PathBuf;
     use std::sync::Arc;
 
-    /// An app with one open document holding a form, and with `dirty` an unsaved change to it.
-    fn app(dirty: bool) -> FreakreaderApp {
-        let mut app = FreakreaderApp::new();
-        app.open_bytes("source.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
-        if dirty {
-            assert!(app.apply_edit(Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text("Changed".into()) }));
-            assert!(app.first_dirty().is_some());
+    fn release(html_url: &str) -> Release {
+        Release { tag: "v99.0.0".into(), version: craft_update::parse_version("99.0.0"), html_url: html_url.into(), ..Default::default() }
+    }
+
+    /// Runs `updates`' checks until the running one has answered.
+    fn settle(updates: &mut Updates) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while updates.check.is_some() {
+            updates.tick();
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for the update check");
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        app.updates.open = true;
-        app
-    }
-
-    /// An app with an unsaved change to a document in a new temporary folder, which Save writes
-    /// without asking where. Returns the document's path too.
-    fn app_with_file(test: &str) -> (FreakreaderApp, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("freakreader-ui-updates-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("source.pdf");
-        let bytes = include_bytes!("../../tests/data/form.pdf").to_vec();
-        std::fs::write(&path, &bytes).unwrap();
-        let mut app = FreakreaderApp::new();
-        app.open_bytes("source.pdf", Some(path.to_string_lossy().into_owned()), bytes).unwrap();
-        assert!(app.apply_edit(Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text("Changed".into()) }));
-        app.updates.open = true;
-        (app, path)
     }
 
     #[test]
-    fn restart_to_update_with_unsaved_changes_opens_the_save_prompt() {
-        let mut app = app(true);
-        let ctx = egui::Context::default();
-        answer_result(&mut app, &ctx, CheckResultResponse::RestartToUpdate);
-        assert!(!app.updates.open, "the modal Updates dialog closes");
-        assert_eq!(app.close_request, Some(CloseRequest::Quit), "the save prompt opens");
-        assert!(!app.allow_quit);
-        app.resolve_close(&ctx, None);
-        assert!(app.close_request.is_none(), "Cancel closes the prompt");
-        assert!(!app.allow_quit, "Cancel keeps the app open");
-    }
-
-    #[test]
-    fn restart_to_update_with_unsaved_changes_dismisses_the_check_result() {
-        let mut app = app(true);
-        app.set_update_source(Arc::new(|| Ok(None)));
-        let ctx = egui::Context::default();
-        app.updates.updater.check_now(&ctx);
-        assert!(!matches!(app.updates.updater.status(), Status::Idle));
-        answer_result(&mut app, &ctx, CheckResultResponse::RestartToUpdate);
-        assert!(matches!(app.updates.updater.status(), Status::Idle));
-    }
-
-    #[test]
-    fn saving_at_the_restart_prompt_writes_the_file_and_quits() {
-        let (mut app, path) = app_with_file("save");
-        let ctx = egui::Context::default();
-        answer_result(&mut app, &ctx, CheckResultResponse::RestartToUpdate);
-        app.resolve_close(&ctx, Some(true));
-        assert!(app.allow_quit, "the app quits once the document is saved");
-
-        let mut reopened = FreakreaderApp::new();
-        reopened.open_bytes("source.pdf", Some(path.to_string_lossy().into_owned()), std::fs::read(&path).unwrap()).unwrap();
-        let doc = reopened.session.get(reopened.views[0].id).unwrap();
-        let name = doc.form.iter().find(|f| f.name == "name").and_then(|f| f.value.first().cloned());
-        assert_eq!(name.as_deref(), Some("Changed"), "the change is in the file");
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn saving_after_canceling_the_restart_keeps_the_app_open() {
-        let (mut app, path) = app_with_file("cancel");
-        app.updates.close_queued = true;
-        let ctx = egui::Context::default();
-        answer_result(&mut app, &ctx, CheckResultResponse::RestartToUpdate);
-        app.resolve_close(&ctx, None);
-        assert!(app.save_active(SaveTarget::InPlace));
-        assert!(app.first_dirty().is_none());
-        dialog(&mut app, &ctx);
-        assert!(!app.allow_quit, "the save does not close the app");
-        assert!(app.close_request.is_none());
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn restart_to_update_with_nothing_unsaved_leaves_the_close_to_the_updater() {
-        let mut app = app(false);
-        let ctx = egui::Context::default();
-        answer_result(&mut app, &ctx, CheckResultResponse::RestartToUpdate);
-        assert!(app.updates.open, "the dialog stays until the updater closes the app");
-        assert!(app.close_request.is_none());
-        assert!(!app.allow_quit);
-        dialog(&mut app, &ctx);
-        assert!(app.allow_quit, "the next frame closes the app");
-    }
-
-    #[test]
-    fn restart_to_update_with_the_startup_prompt_open_leaves_the_app_open() {
-        let mut app = app(true);
-        app.updates.updater.offer(craft_update::Release {
-            tag: "v99.0.0".into(),
-            version: craft_update::parse_version("99.0.0"),
-            name: "Freakreader 99.0.0".into(),
-            html_url: "https://github.com/SourishManiyar/freakreader/releases/tag/v99.0.0".into(),
+    fn a_newer_release_is_offered_for_download_only() {
+        let mut updates = Updates {
+            source: Some(Arc::new(|| Ok(Some(release("https://github.com/SourishManiyar/freakreader/releases/tag/v99.0.0"))))),
             ..Default::default()
-        });
-        assert!(app.updates.updater.prompt_open());
-        answer_result(&mut app, &egui::Context::default(), CheckResultResponse::RestartToUpdate);
-        assert!(!app.updates.open, "the result dialog closes");
-        assert!(app.updates.updater.prompt_open(), "the prompt stays");
-        assert!(app.close_request.is_none(), "the prompt carries the restart");
+        };
+        updates.start_check(&egui::Context::default(), true);
+        settle(&mut updates);
+        let prompt = updates.prompt.as_ref().expect("the release is offered");
+        assert!(!prompt.is_self_updating, "never Update and Restart");
+        assert!(!prompt.is_ready);
+        assert!(matches!(updates.status(), Status::Idle), "the prompt answers the request");
     }
 
     #[test]
-    fn on_exit_calls_the_update_exit_hook_once() {
+    fn a_requested_check_reports_up_to_date_and_failures() {
+        let ctx = egui::Context::default();
+        let mut updates = Updates { source: Some(Arc::new(|| Ok(None))), ..Default::default() };
+        updates.start_check(&ctx, true);
+        settle(&mut updates);
+        assert_eq!(updates.status(), &Status::UpToDate);
+        let mut updates = Updates { source: Some(Arc::new(|| Err("offline".into()))), ..Default::default() };
+        updates.start_check(&ctx, false);
+        settle(&mut updates);
+        assert_eq!(updates.status(), &Status::Idle, "the check at start stays quiet");
+        updates.start_check(&ctx, true);
+        settle(&mut updates);
+        assert_eq!(updates.status(), &Status::Failed("offline".into()));
+        assert!(updates.prompt.is_none());
+    }
+
+    #[test]
+    fn download_opens_only_freakreader_release_pages() {
+        let ours = "https://github.com/SourishManiyar/freakreader/releases/tag/v99.0.0";
+        assert_eq!(download_url(&release(ours)), ours);
+        for other in [
+            "https://github.com/storytold/pdfcraft/releases/tag/v99.0.0",
+            "https://github.com/SourishManiyar/freakreader/releases.evil.example/x",
+            "https://github.com/SourishManiyar/freakreader/releases/tag/v1?x=1",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert_eq!(download_url(&release(other)), RELEASES_PAGE, "{other}");
+        }
+    }
+
+    #[test]
+    fn restart_to_update_closes_the_dialog_and_installs_nothing() {
         let mut app = FreakreaderApp::new();
-        app.on_exit(None);
-        assert_eq!(app.updates.exits, 1);
+        app.updates.open = true;
+        app.updates.status = Some(Status::UpToDate);
+        answer_result(&mut app, CheckResultResponse::RestartToUpdate);
+        assert!(!app.updates.open);
+        assert!(app.close_request.is_none() && !app.allow_quit, "the app stays open");
     }
 }

@@ -72,6 +72,3 @@ winit = { version = "0.30", default-features = false }
 [build-dependencies]
 # Icon + VERSIONINFO for freakreader.exe; build.rs only uses it when targeting Windows.
 winresource = "0.1"
-
-[target.'cfg(windows)'.dependencies]
-craft-update = { workspace = true }

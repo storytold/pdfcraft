@@ -422,7 +422,7 @@ The summary is in **[ROADMAP.md](ROADMAP.md)**; the full assessment by dimension
 
 ## Downloads
 
-**New to Freakreader?** Download the build for your platform from the [latest release](https://github.com/SourishManiyar/freakreader/releases/latest) on GitHub.
+**New to Freakreader?** Download the build for your platform from the [latest release](https://github.com/SourishManiyar/freakreader/releases/latest) on GitHub. Help ▸ Check for updates tells you when a newer one is out and opens its page; Freakreader never installs an update by itself.
 
 **Want a specific build or format?** On GitHub, the [latest release](https://github.com/SourishManiyar/freakreader/releases/latest) has every build listed below, and [all releases](https://github.com/SourishManiyar/freakreader/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
 

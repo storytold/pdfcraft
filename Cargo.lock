@@ -2340,7 +2340,6 @@ name = "freakreader"
 version = "0.21.1"
 dependencies = [
  "chrono",
- "craft-update",
  "eframe",
  "egui",
  "fmv-macos-events",

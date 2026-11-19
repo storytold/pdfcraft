@@ -5630,6 +5630,8 @@ fn selected_square_under_the_update_prompt() -> Harness<'static, FreakreaderApp>
     let answer = found.clone();
     let mut h = harness(move |app| {
         app.set_startup_update_check(true);
+        // Off by default, so a start makes no network call.
+        app.update_check_at_start = true;
         app.set_update_source(Arc::new(move || {
             // Not forever: a test that fails before the square is selected leaves no thread behind.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
