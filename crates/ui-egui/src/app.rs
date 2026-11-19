@@ -521,6 +521,16 @@ impl PdfCraftApp {
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
+            replace_draft: None,
+            number_draft: NumberDraft { from: 1, to: 1, style: pdfcraft_engine::LabelStyle::Decimal, prefix: String::new(), start: 1 },
+            word_count_draft: word_count_ui::Draft::default(),
+            printer_marks_draft: Default::default(),
+            convert_colours_draft: Default::default(),
+            hairlines_draft: Default::default(),
+            cloud: cloud::CloudFiles::new(),
+            cloud_page: None,
+            sharing: craft_ui::share::ShareDialog::new(),
+            presence: craft_ui::presence::PresenceBar::new(),
         }
     }
 
@@ -847,8 +857,21 @@ impl PdfCraftApp {
         if self.ocr_verify.awaiting_models.is_some() {
             workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll_models);
         }
+        // So may a page or region re-read's worker.
+        if self.ocr_verify.reread.is_some() {
+            workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll_reread);
+        }
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
+        // Drain answers from a connected cloud backend. A no-op today: nothing connects one
+        // (crates/ui-egui/src/cloud.rs's module doc explains why). `cloud::open_bytes`'s own
+        // `CloudApp` implementation dismisses `cloud_page` once a read actually lands, so there
+        // is no tab-count heuristic to run here.
+        cloud::pump(self, ctx);
+        // Call unconditionally: both self-gate on their own state (nothing draws, and the
+        // share dialog's own answers still get collected, while neither is open).
+        cloud::conflict_modal(self, ctx);
+        self.sharing.show(ctx);
         self.sync_titles(ctx);
     }
 

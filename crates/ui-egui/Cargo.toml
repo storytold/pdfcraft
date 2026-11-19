@@ -14,6 +14,9 @@ workspace = true
 craft = { workspace = true, features = ["ui", "ui-app","draw", "pages", "print", "review", "docpath", "font-catalog", "text", "text-font-picker", "text-find", "font-manager", "theme-store", "imaging", "window", "settings", "platform", "platform-clipboard", "atomic", "automation", "keymap", "menu", "quit", "web-host"] }
 edit-session = { workspace = true }
 craft-ui = { workspace = true }
+# Entry, EntryKind, Identity and Capability: the vendor-neutral types craft-ui's cloud and share
+# pages pass through. No IO and no vendor; this crate never learns what a connected backend reaches.
+craft-cloud = { workspace = true }
 # The menus: native on macOS, an egui bar elsewhere, from one definition (menus.rs).
 craft-menu = { workspace = true }
 craft-keymap = { workspace = true }
