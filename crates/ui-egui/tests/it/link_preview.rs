@@ -6,8 +6,8 @@ use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::canvas::link_peek::{HOVER_DELAY, HOVER_GRACE, PeekSource, Trigger};
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
+use freakreader_ui_egui::canvas::link_peek::{HOVER_DELAY, HOVER_GRACE, PeekSource, Trigger};
+use freakreader_ui_egui::{FreakreaderApp, QuickTool};
 
 /// Two letter pages. Page 1 has a link to page 2 at `/XYZ 72 500` (object 6) and a web link
 /// (object 7); page 2 has a black bar just below the destination's line.
@@ -37,9 +37,9 @@ fn fixture() -> Vec<u8> {
     pdf
 }
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, FreakreaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("refs.pdf", None, fixture()).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -50,18 +50,18 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 /// The point (x, y), in points from the top-left of page 1, on screen.
-fn on_page(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+fn on_page(h: &Harness<'static, FreakreaderApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 612.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
 /// Inside the in-document link (user rect 72 700 300 716: 76 to 92 points from the top).
-fn the_link(h: &Harness<'static, PdfCraftApp>) -> Pos2 {
+fn the_link(h: &Harness<'static, FreakreaderApp>) -> Pos2 {
     on_page(h, 150.0, 84.0)
 }
 
-fn right_click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
+fn right_click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
@@ -70,7 +70,7 @@ fn right_click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
 }
 
 /// Run frames until the preview's picture has come back from its render thread.
-fn wait_drawn(h: &mut Harness<'static, PdfCraftApp>) {
+fn wait_drawn(h: &mut Harness<'static, FreakreaderApp>) {
     for _ in 0..600 {
         let peek = h.state().views[0].link_peek.as_ref().expect("the preview is open");
         assert!(!peek.failed(), "the preview could not be drawn");
@@ -85,13 +85,13 @@ fn wait_drawn(h: &mut Harness<'static, PdfCraftApp>) {
 }
 
 /// The preview window's picture, by its accessible name.
-fn picture(h: &Harness<'static, PdfCraftApp>) -> Option<egui::Rect> {
+fn picture(h: &Harness<'static, FreakreaderApp>) -> Option<egui::Rect> {
     h.query_by_role_and_label(Role::Image, "Go to page 2").map(|n| n.rect())
 }
 
 /// A point on the part of the picture the window shows: just under its caption. (The picture is
 /// the target page's whole height; the window shows part of it.)
-fn in_window(h: &Harness<'static, PdfCraftApp>) -> Pos2 {
+fn in_window(h: &Harness<'static, FreakreaderApp>) -> Pos2 {
     let caption = h.get_by_role_and_label(Role::Label, "Go to page 2").rect();
     egui::pos2(caption.center().x, caption.bottom() + 30.0)
 }
@@ -197,7 +197,7 @@ fn an_edit_closes_the_preview() {
 }
 
 /// Wait until the preview's render thread has exited.
-fn wait_stopped(watch: &pdfcraft_render::PoolWatch, what: &str) {
+fn wait_stopped(watch: &freakreader_render::PoolWatch, what: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !watch.stopped() {
         assert!(std::time::Instant::now() < deadline, "{what}: the preview's render thread never exited");
@@ -244,12 +244,12 @@ fn frames(seconds: f64) -> usize {
     (seconds * 60.0).ceil() as usize + 1
 }
 
-fn rest_on(h: &mut Harness<'static, PdfCraftApp>, p: Pos2, seconds: f64) {
+fn rest_on(h: &mut Harness<'static, FreakreaderApp>, p: Pos2, seconds: f64) {
     h.hover_at(p);
     h.run_steps(frames(seconds));
 }
 
-fn peek_trigger(h: &Harness<'static, PdfCraftApp>) -> Option<Trigger> {
+fn peek_trigger(h: &Harness<'static, FreakreaderApp>) -> Option<Trigger> {
     h.state().views[0].link_peek.as_ref().map(|p| p.trigger())
 }
 
@@ -362,10 +362,10 @@ fn paper(name: &str) -> Vec<u8> {
     std::fs::read(path).expect("the test paper is committed")
 }
 
-fn paper_harness(name: &str) -> Harness<'static, PdfCraftApp> {
+fn paper_harness(name: &str) -> Harness<'static, FreakreaderApp> {
     let bytes = paper(name);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("paper.pdf", None, bytes.clone()).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -376,7 +376,7 @@ fn paper_harness(name: &str) -> Harness<'static, PdfCraftApp> {
 }
 
 /// The centre on screen of the first link on page 1 that goes through the destination `name`.
-fn link_to(h: &Harness<'static, PdfCraftApp>, name: &str) -> (usize, Pos2) {
+fn link_to(h: &Harness<'static, FreakreaderApp>, name: &str) -> (usize, Pos2) {
     let app = h.state();
     let doc = app.session.get(app.views[0].id).expect("open");
     let link = doc.info.links.iter().find(|l| l.page == 0 && l.dest_name.as_deref() == Some(name)).unwrap_or_else(|| panic!("a link to {name}"));
@@ -385,7 +385,7 @@ fn link_to(h: &Harness<'static, PdfCraftApp>, name: &str) -> (usize, Pos2) {
 }
 
 /// Rest on the link to `name` until its preview is drawn; the area shown and the caption.
-fn hover_preview(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> ([f32; 4], bool, String) {
+fn hover_preview(h: &mut Harness<'static, FreakreaderApp>, name: &str) -> ([f32; 4], bool, String) {
     let (index, at) = link_to(h, name);
     // Away first, so the rest starts afresh.
     let away = on_page(h, 590.0, 780.0);
@@ -402,7 +402,7 @@ fn hover_preview(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> ([f32; 4]
 
 /// Frames until the document's reference graph is built (in the background): a citation link
 /// previews its entry once it is.
-fn wait_graph(h: &mut Harness<'static, PdfCraftApp>) -> std::sync::Arc<pdfcraft_engine::references::ReferenceGraph> {
+fn wait_graph(h: &mut Harness<'static, FreakreaderApp>) -> std::sync::Arc<freakreader_engine::references::ReferenceGraph> {
     for _ in 0..2000 {
         let app = h.state();
         let generation = app.session.get(app.views[0].id).map(|d| d.edit_generation()).unwrap();
@@ -422,8 +422,8 @@ fn a_papers_references_preview_the_block_they_name() {
         let g = wait_graph(&mut h);
         // What the engine finds for each destination, from the same page's glyphs.
         let bytes = std::sync::Arc::new(paper(name));
-        let info = pdfcraft_render::inspect(bytes.clone(), None).unwrap();
-        let mut renderer = pdfcraft_render::PageRenderer::new(bytes, Default::default());
+        let info = freakreader_render::inspect(bytes.clone(), None).unwrap();
+        let mut renderer = freakreader_render::PageRenderer::new(bytes, Default::default());
         for (dest, caption) in [
             ("equation.2.2", "Equation 2.2 · page 1"),
             ("theorem.2.3", "Go to page 1"),
@@ -444,7 +444,7 @@ fn a_papers_references_preview_the_block_they_name() {
                 assert_eq!(shown.as_str(), caption, "{name} {dest}");
                 continue;
             }
-            let mut expected = pdfcraft_engine::link_preview::link_preview(&info, 0, link.index).unwrap();
+            let mut expected = freakreader_engine::link_preview::link_preview(&info, 0, link.index).unwrap();
             expected.fit(&info.pages[expected.page], &renderer.glyph_details(expected.page).unwrap());
             assert!(fitted, "{name} {dest}: the block, not the band");
             assert_eq!((area, shown.as_str()), (expected.area, caption), "{name} {dest}");

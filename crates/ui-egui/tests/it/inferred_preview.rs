@@ -5,15 +5,15 @@
 
 use egui::Pos2;
 use egui_kittest::Harness;
-use pdfcraft_engine::references::{ReferenceGraph, Source};
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::canvas::link_peek::{HOVER_DELAY, PeekSource, Trigger};
+use freakreader_engine::references::{ReferenceGraph, Source};
+use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::canvas::link_peek::{HOVER_DELAY, PeekSource, Trigger};
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, FreakreaderApp> {
     let path = format!("{}/../render/tests/data/refs/oracle/art10_traps.pdf", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(path).expect("the oracle paper is committed");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("traps.pdf", None, bytes.clone()).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -24,7 +24,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 /// Frames until the document's reference graph is built (in the background).
-fn graph(h: &mut Harness<'static, PdfCraftApp>) -> std::sync::Arc<ReferenceGraph> {
+fn graph(h: &mut Harness<'static, FreakreaderApp>) -> std::sync::Arc<ReferenceGraph> {
     for _ in 0..1000 {
         let app = h.state();
         let generation = app.session.get(app.views[0].id).map(|d| d.edit_generation()).unwrap();
@@ -38,7 +38,7 @@ fn graph(h: &mut Harness<'static, PdfCraftApp>) -> std::sync::Arc<ReferenceGraph
 }
 
 /// The middle of the first inferred mention on page 1 saying `text`, on screen.
-fn mention(h: &Harness<'static, PdfCraftApp>, g: &ReferenceGraph, text: &str) -> (usize, Pos2) {
+fn mention(h: &Harness<'static, FreakreaderApp>, g: &ReferenceGraph, text: &str) -> (usize, Pos2) {
     let m = g.mentions.iter().find(|m| m.text == text && m.page() == 0 && m.source == Source::Inferred).unwrap_or_else(|| panic!("{text} on page 1"));
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 612.0;
@@ -46,7 +46,7 @@ fn mention(h: &Harness<'static, PdfCraftApp>, g: &ReferenceGraph, text: &str) ->
     (m.id, r.min + egui::vec2((e[0] + e[2]) / 2.0 * k, (e[1] + e[3]) / 2.0 * k))
 }
 
-fn rest(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
+fn rest(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(((HOVER_DELAY * 60.0) as usize) + 4);
 }

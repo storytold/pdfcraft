@@ -7,13 +7,13 @@ use std::sync::{
     mpsc,
 };
 
-use pdfcraft_engine::{
+use freakreader_engine::{
     DocId,
     export::ExportSource,
     word_count::{self, Options, Report},
 };
 
-use crate::{PdfCraftApp, widgets};
+use crate::{FreakreaderApp, widgets};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
@@ -104,7 +104,7 @@ impl Draft {
     }
 }
 
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) -> bool {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp) -> bool {
     ui.heading(tl!("Word count"));
     let Some((view, id)) = app.active_ids() else { return true };
     let Some(doc) = app.session.get(id) else { return true };
@@ -165,16 +165,16 @@ mod tests {
     #[test]
     fn word_count_dialog_counts_changes_pages_and_closes() {
         for inline in [true, false] {
-            let bytes = pdfcraft_engine::Session::new().create_from_text("Words", "Hello world\u{c}Another three words").unwrap();
+            let bytes = freakreader_engine::Session::new().create_from_text("Words", "Hello world\u{c}Another three words").unwrap();
             let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|_| {
-                let mut app = PdfCraftApp::new();
+                let mut app = FreakreaderApp::new();
                 app.run_inline = inline;
                 app.set_option("language", "en").unwrap();
                 app.open_bytes("words.pdf", None, bytes.as_ref().clone()).unwrap();
                 app.run_command("file.word_count");
                 app
             });
-            let wait = |h: &mut Harness<'_, PdfCraftApp>| {
+            let wait = |h: &mut Harness<'_, FreakreaderApp>| {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while h.state().word_count_draft.result.is_none() {
                     assert!(std::time::Instant::now() < deadline, "word-count worker timed out");
@@ -190,7 +190,7 @@ mod tests {
             h.run_steps(1);
             wait(&mut h);
             assert_eq!(h.state().word_count_draft.result.as_ref().unwrap().as_ref().unwrap().total.words, 2);
-            h.state_mut().apply_edit(pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
+            h.state_mut().apply_edit(freakreader_engine::Edit::DeletePages { pages: vec![0] });
             h.run_steps(1);
             wait(&mut h);
             assert_eq!(h.state().word_count_draft.result.as_ref().unwrap().as_ref().unwrap().total.words, 3);
@@ -213,7 +213,7 @@ mod tests {
         };
         draft.cancel();
         assert!(cancel.load(Ordering::Relaxed));
-        let bytes = pdfcraft_engine::Session::new().create_blank(200.0, 300.0, 1).unwrap();
+        let bytes = freakreader_engine::Session::new().create_blank(200.0, 300.0, 1).unwrap();
         let source = || ExportSource { bytes: bytes.clone(), pages: 1, sizes: vec![(200.0, 300.0)], config: Default::default() };
         draft.update(key, source, &egui::Context::default(), true);
         assert!(draft.result.is_none()); // still one worker, no competing replacement

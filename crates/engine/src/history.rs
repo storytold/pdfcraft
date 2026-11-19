@@ -122,12 +122,12 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
 }
 
 /// One undo/redo step: its label, the document state, its passwords, and what it changed.
-pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope);
+pub(crate) type Snapshot = (Label, freakreader_cos::Document, Keys, Scope);
 
 /// Editing state of a document (absent when the document cannot be edited yet, e.g. encrypted).
 #[derive(Clone)]
 pub(crate) struct Editor {
-    pub(crate) cos: pdfcraft_cos::Document,
+    pub(crate) cos: freakreader_cos::Document,
     /// The file as last opened or saved. Incremental saves append to it, and Revert opens it.
     /// Undo may restore a snapshot whose own base is an earlier revision; this does not follow it.
     pub(crate) saved: Arc<Vec<u8>>,
@@ -146,21 +146,21 @@ pub(crate) struct Editor {
     pub(crate) appearances: AppearanceCache,
     /// Display appearances drawn for form fields the file leaves to the viewer (#3470), reused
     /// for each widget while the objects it was drawn from are unchanged; see
-    /// [`pdfcraft_forms::FieldAppearanceCache`].
-    pub(crate) field_appearances: pdfcraft_forms::FieldAppearanceCache,
+    /// [`freakreader_forms::FieldAppearanceCache`].
+    pub(crate) field_appearances: freakreader_forms::FieldAppearanceCache,
     /// The text blocks last computed for one page, reused while the document is unchanged.
     pub(crate) text_blocks: TextBlocksCache,
 }
 
-/// One page's text blocks ([`pdfcraft_edit::text_blocks`]) and the document state they were read
+/// One page's text blocks ([`freakreader_edit::text_blocks`]) and the document state they were read
 /// from. Opening a paragraph and applying its edit both need them, and grouping a long page is not
-/// cheap. The state ([`pdfcraft_cos::ReadState`]) changes with every edit and save and returns
+/// cheap. The state ([`freakreader_cos::ReadState`]) changes with every edit and save and returns
 /// with undo, so a stale entry never matches, also after the document has been edited.
 #[derive(Default)]
 pub(crate) struct TextBlocksCache(std::sync::Mutex<Option<CachedTextBlocks>>);
 
 /// The document state, the page (0-based) and its text blocks.
-type CachedTextBlocks = (pdfcraft_cos::ReadState, usize, Arc<Vec<pdfcraft_edit::TextBlock>>);
+type CachedTextBlocks = (freakreader_cos::ReadState, usize, Arc<Vec<freakreader_edit::TextBlock>>);
 
 impl Clone for TextBlocksCache {
     fn clone(&self) -> Self {
@@ -171,7 +171,7 @@ impl Clone for TextBlocksCache {
 
 impl Editor {
     /// The text blocks on `page` (0-based), from the cache when the document hasn't changed.
-    pub(crate) fn text_blocks(&self, page: usize) -> Result<Arc<Vec<pdfcraft_edit::TextBlock>>, EditError> {
+    pub(crate) fn text_blocks(&self, page: usize) -> Result<Arc<Vec<freakreader_edit::TextBlock>>, EditError> {
         if let Ok(cache) = self.text_blocks.0.lock()
             && let Some((state, p, blocks)) = cache.as_ref()
             && *p == page
@@ -179,7 +179,7 @@ impl Editor {
         {
             return Ok(blocks.clone());
         }
-        let blocks = Arc::new(pdfcraft_edit::text_blocks(&self.cos, page)?);
+        let blocks = Arc::new(freakreader_edit::text_blocks(&self.cos, page)?);
         if let Ok(mut cache) = self.text_blocks.0.lock() {
             *cache = Some((self.cos.read_state(), page, blocks.clone()));
         }

@@ -1,6 +1,6 @@
-# pdfcraft-oracle
+# freakreader-oracle
 
-The external programs PdfCraft checks its own output against, and one rule: **a missing oracle is
+The external programs Freakreader checks its own output against, and one rule: **a missing oracle is
 either a declared skip or a failure, never a silent pass.**
 
 - **Layer:** test support (`Class::Testkit` in `xtask/src/layers.rs`). A dev-dependency only, never
@@ -24,11 +24,11 @@ does not go through our own code.
 
 ```rust
 // In a test: bind the oracle, or return after saying why it was skipped.
-let qpdf = pdfcraft_oracle::or_skip!(pdfcraft_oracle::qpdf());
+let qpdf = freakreader_oracle::or_skip!(freakreader_oracle::qpdf());
 let out = qpdf.command().arg("--check").arg(&path).output()?;
 
 // Elsewhere (xtask), handle the absence yourself.
-match pdfcraft_oracle::pdftotext() {
+match freakreader_oracle::pdftotext() {
     Ok(tool) => { /* tool.command() */ }
     Err(absent) => bail!("{absent}"),
 }
@@ -46,16 +46,16 @@ Each returns `Result<Oracle, Absent>`. `Oracle::command()` hands back a fresh `C
 
 ## The gate
 
-`PDFCRAFT_ORACLES_REQUIRED` (any value, including `0` — the same convention as
+`FREAKREADER_ORACLES_REQUIRED` (any value, including `0` — the same convention as
 `CRAFT_FONTS_REQUIRED`) turns absence from a skip into a failure. CI sets it on the runners that
 install the tools, so a skip notice there becomes a red build.
 
 ```
-$ cargo test -p pdfcraft-cos --test it encryption::qpdf_agrees
+$ cargo test -p freakreader-cos --test it encryption::qpdf_agrees
 test result: ok. 1 passed            # qpdf absent: skipped, with a notice on stderr
 
-$ PDFCRAFT_ORACLES_REQUIRED=1 cargo test -p pdfcraft-cos --test it encryption::qpdf_agrees
-oracle `qpdf` is required but is not on PATH (program not found): PDFCRAFT_ORACLES_REQUIRED is
+$ FREAKREADER_ORACLES_REQUIRED=1 cargo test -p freakreader-cos --test it encryption::qpdf_agrees
+oracle `qpdf` is required but is not on PATH (program not found): FREAKREADER_ORACLES_REQUIRED is
 set, so this is a failure rather than a skip (apt install qpdf / brew install qpdf)
 test result: FAILED. 1 failed
 ```
@@ -76,7 +76,7 @@ painted the wrong colour, has no near match and is counted. The test runs in bot
 reports the worse result, so neither argument order flatters the blurrier renderer.
 
 `decode_pgm` reads what `pdftoppm -gray` writes; `decode_pam_gray` reads what
-`pdfcraft-cli render --out x.pam` writes, compositing premultiplied alpha over white first so a
+`freakreader-cli render --out x.pam` writes, compositing premultiplied alpha over white first so a
 transparent margin is not scored as black.
 
 `cargo xtask render-oracle` drives it over the corpus. It reports; it does not gate.

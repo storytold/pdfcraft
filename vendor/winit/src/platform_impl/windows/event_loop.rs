@@ -2306,7 +2306,7 @@ unsafe fn public_window_callback_inner(
             }
 
             let new_outer_rect: RECT;
-            // PdfCraft patch: from Windows 11 (build 22000) on, apply the rect Windows suggests, as
+            // Freakreader patch: from Windows 11 (build 22000) on, apply the rect Windows suggests, as
             // winit master does since 488c036a (rust-windowing/winit#4341). The adjustment below
             // asks `MonitorFromWindow`, which during a drag still answers with the monitor being
             // left: it nudges the window back onto that monitor, which sends another WM_DPICHANGED,

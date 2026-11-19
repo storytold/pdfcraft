@@ -2336,6 +2336,616 @@ dependencies = [
 ]
 
 [[package]]
+name = "freakreader"
+version = "0.21.1"
+dependencies = [
+ "chrono",
+ "craft-update",
+ "eframe",
+ "egui",
+ "fmv-macos-events",
+ "freakreader-engine",
+ "freakreader-platform",
+ "freakreader-ui-egui",
+ "log",
+ "pollster 1.0.1",
+ "raw-window-handle",
+ "serde_json",
+ "uds_windows",
+ "wayland-client",
+ "wayland-protocols",
+ "windows",
+ "winit",
+ "winresource",
+ "winsafe",
+]
+
+[[package]]
+name = "freakreader-a11y"
+version = "0.21.1"
+dependencies = [
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-fonts",
+ "freakreader-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-annot"
+version = "0.21.1"
+dependencies = [
+ "freakreader-cos",
+ "freakreader-fonts",
+ "freakreader-geom",
+ "freakreader-model",
+ "hayro-syntax",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-audit"
+version = "0.21.1"
+dependencies = [
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-edit",
+ "freakreader-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-automation"
+version = "0.21.1"
+dependencies = [
+ "base64 0.23.1",
+ "craft-cms",
+ "flate2",
+ "freakreader-cos",
+ "freakreader-engine",
+ "freakreader-fonts",
+ "freakreader-model",
+ "freakreader-organize",
+ "freakreader-platform",
+ "freakreader-prc",
+ "freakreader-prc-render",
+ "freakreader-render",
+ "freakreader-xfa",
+ "image",
+ "png 0.18.1",
+ "rustix 1.1.6",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
+name = "freakreader-cli"
+version = "0.21.1"
+dependencies = [
+ "base64 0.23.1",
+ "freakreader-audit",
+ "freakreader-automation",
+ "freakreader-cos",
+ "freakreader-engine",
+ "freakreader-platform",
+ "freakreader-preflight",
+ "freakreader-render",
+ "png 0.18.1",
+ "rustix 1.1.6",
+ "serde_json",
+ "winresource",
+]
+
+[[package]]
+name = "freakreader-compare"
+version = "0.21.1"
+
+[[package]]
+name = "freakreader-content"
+version = "0.21.1"
+dependencies = [
+ "freakreader-cos",
+ "hayro-syntax",
+]
+
+[[package]]
+name = "freakreader-cos"
+version = "0.21.1"
+dependencies = [
+ "chrono",
+ "freakreader-crypt",
+ "freakreader-filters",
+ "freakreader-oracle",
+ "freakreader-testkit",
+ "hayro-syntax",
+ "js-sys",
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "freakreader-create"
+version = "0.21.1"
+dependencies = [
+ "encoding_rs",
+ "freakreader-cos",
+ "freakreader-filters",
+ "freakreader-fonts",
+ "freakreader-model",
+ "freakreader-xfa",
+ "hayro-ccitt",
+ "hayro-syntax",
+ "image",
+ "png 0.18.1",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+ "tiff",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "freakreader-crypt"
+version = "0.21.1"
+dependencies = [
+ "aes",
+ "md-5",
+ "proptest",
+ "sha2 0.11.1",
+ "stringprep",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "freakreader-edit"
+version = "0.21.1"
+dependencies = [
+ "freakreader-annot",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-fonts",
+ "freakreader-model",
+ "freakreader-render",
+ "hayro-syntax",
+ "icu_segmenter",
+ "kurbo 0.13.1",
+ "proptest",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "unicode-bidi",
+]
+
+[[package]]
+name = "freakreader-engine"
+version = "0.21.1"
+dependencies = [
+ "chrono",
+ "craft-cms",
+ "craft-docpath",
+ "freakreader-a11y",
+ "freakreader-annot",
+ "freakreader-audit",
+ "freakreader-compare",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-create",
+ "freakreader-edit",
+ "freakreader-export",
+ "freakreader-filters",
+ "freakreader-fonts",
+ "freakreader-forms",
+ "freakreader-geom",
+ "freakreader-js",
+ "freakreader-measure",
+ "freakreader-model",
+ "freakreader-ocr",
+ "freakreader-optimize",
+ "freakreader-organize",
+ "freakreader-preflight",
+ "freakreader-print",
+ "freakreader-redact",
+ "freakreader-render",
+ "freakreader-sign",
+ "freakreader-testkit",
+ "freakreader-xfa",
+ "freakreader-xfdf",
+ "getrandom 0.4.3",
+ "icu_properties",
+ "idna",
+ "image",
+ "png 0.18.1",
+ "thiserror 2.0.21",
+ "tiff",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
+name = "freakreader-export"
+version = "0.21.1"
+dependencies = [
+ "flate2",
+]
+
+[[package]]
+name = "freakreader-filters"
+version = "0.21.1"
+dependencies = [
+ "fax",
+ "flate2",
+ "hayro-ccitt",
+ "hayro-jbig2",
+ "proptest",
+ "thiserror 2.0.21",
+ "weezl 0.2.1",
+]
+
+[[package]]
+name = "freakreader-fonts"
+version = "0.21.1"
+dependencies = [
+ "freakreader-cos",
+ "harfrust",
+ "skrifa 0.44.0",
+ "unicode-bidi",
+]
+
+[[package]]
+name = "freakreader-forms"
+version = "0.21.1"
+dependencies = [
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-fonts",
+ "freakreader-model",
+ "hayro-syntax",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-geom"
+version = "0.21.1"
+
+[[package]]
+name = "freakreader-js"
+version = "0.21.1"
+dependencies = [
+ "boa_engine",
+ "chrono",
+]
+
+[[package]]
+name = "freakreader-measure"
+version = "0.21.1"
+dependencies = [
+ "freakreader-annot",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-model",
+ "freakreader-testkit",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-model"
+version = "0.21.1"
+dependencies = [
+ "freakreader-cos",
+]
+
+[[package]]
+name = "freakreader-ocr"
+version = "0.21.1"
+dependencies = [
+ "freakreader-fonts",
+ "ocrs",
+ "png 0.18.1",
+ "rten",
+ "rten-imageproc",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-ocr-worker"
+version = "0.21.1"
+dependencies = [
+ "freakreader-ocr",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "freakreader-optimize"
+version = "0.21.1"
+dependencies = [
+ "freakreader-annot",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-filters",
+ "freakreader-model",
+ "freakreader-render",
+ "image",
+ "proptest",
+ "thiserror 2.0.21",
+ "thread-priority",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "freakreader-oracle"
+version = "0.21.1"
+
+[[package]]
+name = "freakreader-organize"
+version = "0.21.1"
+dependencies = [
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-oracle",
+ "hayro-syntax",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-platform"
+version = "0.21.1"
+dependencies = [
+ "async-channel",
+ "futures-lite",
+ "log",
+ "rustix 1.1.6",
+ "zbus",
+]
+
+[[package]]
+name = "freakreader-prc"
+version = "0.21.1"
+dependencies = [
+ "flate2",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-prc-render"
+version = "0.21.1"
+dependencies = [
+ "flate2",
+ "freakreader-prc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-preflight"
+version = "0.21.1"
+dependencies = [
+ "flate2",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-model",
+ "roxmltree 0.21.2",
+]
+
+[[package]]
+name = "freakreader-print"
+version = "0.21.1"
+dependencies = [
+ "craft-cms",
+ "craft-print",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-model",
+ "freakreader-render",
+ "log",
+ "skrifa 0.44.0",
+ "thiserror 2.0.21",
+ "winprint 0.2.1 (git+https://github.com/storytold/winprint.rs?rev=5f80b9baf6b58937c401656634e42d33f00ddf49)",
+]
+
+[[package]]
+name = "freakreader-redact"
+version = "0.21.1"
+dependencies = [
+ "aho-corasick",
+ "freakreader-annot",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-edit",
+ "freakreader-filters",
+ "freakreader-fonts",
+ "freakreader-forms",
+ "freakreader-geom",
+ "freakreader-model",
+ "freakreader-render",
+ "freakreader-testkit",
+ "freakreader-xfa",
+ "regex",
+ "roxmltree 0.21.2",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "freakreader-render"
+version = "0.21.1"
+dependencies = [
+ "bytemuck",
+ "flate2",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-fonts",
+ "freakreader-geom",
+ "freakreader-oracle",
+ "freakreader-testkit",
+ "getrandom 0.4.3",
+ "hayro",
+ "hayro-syntax",
+ "kurbo 0.13.1",
+ "log",
+ "lopdf",
+ "serde",
+ "serde_json",
+ "skrifa 0.44.0",
+ "thiserror 2.0.21",
+ "unicode-bidi",
+ "url",
+]
+
+[[package]]
+name = "freakreader-sign"
+version = "0.21.1"
+dependencies = [
+ "aes",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bp256",
+ "bp384",
+ "cbc",
+ "chrono",
+ "crypto-bigint",
+ "des",
+ "ecdsa",
+ "ed25519-dalek",
+ "freakreader-annot",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-fonts",
+ "freakreader-model",
+ "freakreader-testkit",
+ "getrandom 0.4.3",
+ "hmac",
+ "p256",
+ "p384",
+ "p521",
+ "pbkdf2",
+ "rc2",
+ "ripemd",
+ "rsa",
+ "rustls-cng",
+ "security-framework",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "sha3",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "freakreader-testkit"
+version = "0.21.1"
+
+[[package]]
+name = "freakreader-ui-egui"
+version = "0.21.1"
+dependencies = [
+ "arboard",
+ "base64 0.23.1",
+ "block2 0.6.2",
+ "bytemuck",
+ "chrono",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-menu",
+ "craft-quit",
+ "craft-ui",
+ "craft-update",
+ "edit-session",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "egui_kittest",
+ "flate2",
+ "fontconfig-parser",
+ "freakreader-content",
+ "freakreader-cos",
+ "freakreader-engine",
+ "freakreader-fonts",
+ "freakreader-model",
+ "freakreader-ocr",
+ "freakreader-platform",
+ "freakreader-render",
+ "freakreader-xfa",
+ "getrandom 0.4.3",
+ "image",
+ "js-sys",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "plist",
+ "png 0.18.1",
+ "pollster 1.0.1",
+ "proptest",
+ "rfd",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "skrifa 0.44.0",
+ "sys-locale",
+ "unicode-bidi",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "winsafe",
+ "xattr",
+ "zeroize",
+]
+
+[[package]]
+name = "freakreader-web"
+version = "0.21.1"
+dependencies = [
+ "craft-web-api",
+ "craft-web-host",
+ "eframe",
+ "egui",
+ "freakreader-ui-egui",
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "freakreader-xfa"
+version = "0.21.1"
+dependencies = [
+ "base64 0.23.1",
+ "freakreader-cos",
+ "freakreader-fonts",
+ "image",
+ "png 0.18.1",
+ "roxmltree 0.21.2",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "freakreader-xfdf"
+version = "0.21.1"
+dependencies = [
+ "base64 0.23.1",
+ "freakreader-annot",
+ "freakreader-cos",
+ "freakreader-forms",
+ "freakreader-model",
+ "proptest",
+ "roxmltree 0.21.2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4276,616 +4886,6 @@ checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
  "hmac",
-]
-
-[[package]]
-name = "pdfcraft"
-version = "0.21.1"
-dependencies = [
- "chrono",
- "craft-update",
- "eframe",
- "egui",
- "fmv-macos-events",
- "log",
- "pdfcraft-engine",
- "pdfcraft-platform",
- "pdfcraft-ui-egui",
- "pollster 1.0.1",
- "raw-window-handle",
- "serde_json",
- "uds_windows",
- "wayland-client",
- "wayland-protocols",
- "windows",
- "winit",
- "winresource",
- "winsafe",
-]
-
-[[package]]
-name = "pdfcraft-a11y"
-version = "0.21.1"
-dependencies = [
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-annot"
-version = "0.21.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-geom",
- "pdfcraft-model",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-audit"
-version = "0.21.1"
-dependencies = [
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-edit",
- "pdfcraft-model",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-automation"
-version = "0.21.1"
-dependencies = [
- "base64 0.23.1",
- "craft-cms",
- "flate2",
- "image",
- "pdfcraft-cos",
- "pdfcraft-engine",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-organize",
- "pdfcraft-platform",
- "pdfcraft-prc",
- "pdfcraft-prc-render",
- "pdfcraft-render",
- "pdfcraft-xfa",
- "png 0.18.1",
- "rustix 1.1.6",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
-]
-
-[[package]]
-name = "pdfcraft-cli"
-version = "0.21.1"
-dependencies = [
- "base64 0.23.1",
- "pdfcraft-audit",
- "pdfcraft-automation",
- "pdfcraft-cos",
- "pdfcraft-engine",
- "pdfcraft-platform",
- "pdfcraft-preflight",
- "pdfcraft-render",
- "png 0.18.1",
- "rustix 1.1.6",
- "serde_json",
- "winresource",
-]
-
-[[package]]
-name = "pdfcraft-compare"
-version = "0.21.1"
-
-[[package]]
-name = "pdfcraft-content"
-version = "0.21.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-cos",
-]
-
-[[package]]
-name = "pdfcraft-cos"
-version = "0.21.1"
-dependencies = [
- "chrono",
- "hayro-syntax",
- "js-sys",
- "pdfcraft-crypt",
- "pdfcraft-filters",
- "pdfcraft-oracle",
- "pdfcraft-testkit",
- "proptest",
- "serde_json",
- "thiserror 2.0.21",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "pdfcraft-create"
-version = "0.21.1"
-dependencies = [
- "encoding_rs",
- "hayro-ccitt",
- "hayro-syntax",
- "image",
- "pdfcraft-cos",
- "pdfcraft-filters",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-xfa",
- "png 0.18.1",
- "rustix 1.1.6",
- "thiserror 2.0.21",
- "tiff",
- "zune-jpeg",
-]
-
-[[package]]
-name = "pdfcraft-crypt"
-version = "0.21.1"
-dependencies = [
- "aes",
- "md-5",
- "proptest",
- "sha2 0.11.1",
- "stringprep",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "pdfcraft-edit"
-version = "0.21.1"
-dependencies = [
- "hayro-syntax",
- "icu_segmenter",
- "kurbo 0.13.1",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-render",
- "proptest",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "unicode-bidi",
-]
-
-[[package]]
-name = "pdfcraft-engine"
-version = "0.21.1"
-dependencies = [
- "chrono",
- "craft-cms",
- "craft-docpath",
- "getrandom 0.4.3",
- "icu_properties",
- "idna",
- "image",
- "pdfcraft-a11y",
- "pdfcraft-annot",
- "pdfcraft-audit",
- "pdfcraft-compare",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-create",
- "pdfcraft-edit",
- "pdfcraft-export",
- "pdfcraft-filters",
- "pdfcraft-fonts",
- "pdfcraft-forms",
- "pdfcraft-geom",
- "pdfcraft-js",
- "pdfcraft-measure",
- "pdfcraft-model",
- "pdfcraft-ocr",
- "pdfcraft-optimize",
- "pdfcraft-organize",
- "pdfcraft-preflight",
- "pdfcraft-print",
- "pdfcraft-redact",
- "pdfcraft-render",
- "pdfcraft-sign",
- "pdfcraft-testkit",
- "pdfcraft-xfa",
- "pdfcraft-xfdf",
- "png 0.18.1",
- "thiserror 2.0.21",
- "tiff",
- "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "pdfcraft-export"
-version = "0.21.1"
-dependencies = [
- "flate2",
-]
-
-[[package]]
-name = "pdfcraft-filters"
-version = "0.21.1"
-dependencies = [
- "fax",
- "flate2",
- "hayro-ccitt",
- "hayro-jbig2",
- "proptest",
- "thiserror 2.0.21",
- "weezl 0.2.1",
-]
-
-[[package]]
-name = "pdfcraft-fonts"
-version = "0.21.1"
-dependencies = [
- "harfrust",
- "pdfcraft-cos",
- "skrifa 0.44.0",
- "unicode-bidi",
-]
-
-[[package]]
-name = "pdfcraft-forms"
-version = "0.21.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-geom"
-version = "0.21.1"
-
-[[package]]
-name = "pdfcraft-js"
-version = "0.21.1"
-dependencies = [
- "boa_engine",
- "chrono",
-]
-
-[[package]]
-name = "pdfcraft-measure"
-version = "0.21.1"
-dependencies = [
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
- "pdfcraft-testkit",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-model"
-version = "0.21.1"
-dependencies = [
- "pdfcraft-cos",
-]
-
-[[package]]
-name = "pdfcraft-ocr"
-version = "0.21.1"
-dependencies = [
- "ocrs",
- "pdfcraft-fonts",
- "png 0.18.1",
- "rten",
- "rten-imageproc",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-ocr-worker"
-version = "0.21.1"
-dependencies = [
- "js-sys",
- "pdfcraft-ocr",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "pdfcraft-optimize"
-version = "0.21.1"
-dependencies = [
- "image",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-filters",
- "pdfcraft-model",
- "pdfcraft-render",
- "proptest",
- "thiserror 2.0.21",
- "thread-priority",
- "zune-jpeg",
-]
-
-[[package]]
-name = "pdfcraft-oracle"
-version = "0.21.1"
-
-[[package]]
-name = "pdfcraft-organize"
-version = "0.21.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-oracle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-platform"
-version = "0.21.1"
-dependencies = [
- "async-channel",
- "futures-lite",
- "log",
- "rustix 1.1.6",
- "zbus",
-]
-
-[[package]]
-name = "pdfcraft-prc"
-version = "0.21.1"
-dependencies = [
- "flate2",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-prc-render"
-version = "0.21.1"
-dependencies = [
- "flate2",
- "pdfcraft-prc",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-preflight"
-version = "0.21.1"
-dependencies = [
- "flate2",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
- "roxmltree 0.21.2",
-]
-
-[[package]]
-name = "pdfcraft-print"
-version = "0.21.1"
-dependencies = [
- "craft-cms",
- "craft-print",
- "log",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
- "pdfcraft-render",
- "skrifa 0.44.0",
- "thiserror 2.0.21",
- "winprint 0.2.1 (git+https://github.com/storytold/winprint.rs?rev=5f80b9baf6b58937c401656634e42d33f00ddf49)",
-]
-
-[[package]]
-name = "pdfcraft-redact"
-version = "0.21.1"
-dependencies = [
- "aho-corasick",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-edit",
- "pdfcraft-filters",
- "pdfcraft-fonts",
- "pdfcraft-forms",
- "pdfcraft-geom",
- "pdfcraft-model",
- "pdfcraft-render",
- "pdfcraft-testkit",
- "pdfcraft-xfa",
- "regex",
- "roxmltree 0.21.2",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "unicode-normalization",
-]
-
-[[package]]
-name = "pdfcraft-render"
-version = "0.21.1"
-dependencies = [
- "bytemuck",
- "flate2",
- "getrandom 0.4.3",
- "hayro",
- "hayro-syntax",
- "kurbo 0.13.1",
- "log",
- "lopdf",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-geom",
- "pdfcraft-oracle",
- "pdfcraft-testkit",
- "serde",
- "serde_json",
- "skrifa 0.44.0",
- "thiserror 2.0.21",
- "unicode-bidi",
- "url",
-]
-
-[[package]]
-name = "pdfcraft-sign"
-version = "0.21.1"
-dependencies = [
- "aes",
- "aws-lc-rs",
- "base64 0.23.1",
- "bp256",
- "bp384",
- "cbc",
- "chrono",
- "crypto-bigint",
- "des",
- "ecdsa",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hmac",
- "p256",
- "p384",
- "p521",
- "pbkdf2",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-testkit",
- "rc2",
- "ripemd",
- "rsa",
- "rustls-cng",
- "security-framework",
- "sha1 0.11.0",
- "sha2 0.11.1",
- "sha3",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "pdfcraft-testkit"
-version = "0.21.1"
-
-[[package]]
-name = "pdfcraft-ui-egui"
-version = "0.21.1"
-dependencies = [
- "arboard",
- "base64 0.23.1",
- "block2 0.6.2",
- "bytemuck",
- "chrono",
- "craft-i18n",
- "craft-keymap",
- "craft-menu",
- "craft-quit",
- "craft-ui",
- "craft-update",
- "edit-session",
- "eframe",
- "egui",
- "egui_extras",
- "egui_kittest",
- "flate2",
- "fontconfig-parser",
- "getrandom 0.4.3",
- "image",
- "js-sys",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-engine",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-ocr",
- "pdfcraft-platform",
- "pdfcraft-render",
- "pdfcraft-xfa",
- "plist",
- "png 0.18.1",
- "pollster 1.0.1",
- "proptest",
- "rfd",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "skrifa 0.44.0",
- "sys-locale",
- "unicode-bidi",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "winsafe",
- "xattr",
- "zeroize",
-]
-
-[[package]]
-name = "pdfcraft-web"
-version = "0.21.1"
-dependencies = [
- "craft-web-api",
- "craft-web-host",
- "eframe",
- "egui",
- "js-sys",
- "pdfcraft-ui-egui",
- "serde_json",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "pdfcraft-xfa"
-version = "0.21.1"
-dependencies = [
- "base64 0.23.1",
- "image",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "png 0.18.1",
- "roxmltree 0.21.2",
- "sha2 0.11.1",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-xfdf"
-version = "0.21.1"
-dependencies = [
- "base64 0.23.1",
- "pdfcraft-annot",
- "pdfcraft-cos",
- "pdfcraft-forms",
- "pdfcraft-model",
- "proptest",
- "roxmltree 0.21.2",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8588,9 +8588,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "freakreader-cos",
+ "freakreader-oracle",
  "lopdf",
- "pdfcraft-cos",
- "pdfcraft-oracle",
  "png 0.18.1",
  "serde",
  "serde_json",

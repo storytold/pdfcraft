@@ -1,10 +1,10 @@
 //! Link tools: list, add, edit and delete links; create links from URLs in the text; remove
 //! all links. Rectangles are points from the top-left of the displayed page.
 
-use pdfcraft_engine::{
+use freakreader_engine::{
     Edit, LinkAction, LinkHighlight, LinkStyle, LinkZoom, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
 };
-use pdfcraft_render::{DestView, LinkTarget, RemoteDestination};
+use freakreader_render::{DestView, LinkTarget, RemoteDestination};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -14,11 +14,11 @@ use crate::{Args, Automation, Result, ToolError, failed};
 /// Where `destination` puts `doc`, a document just opened from a link or with open parameters:
 /// whether it applies, the destination as reported, and a warning when it doesn't. A named
 /// destination is looked up in the document, as the app does.
-pub(crate) fn destination_report(doc: &pdfcraft_engine::Document, destination: RemoteDestination) -> (bool, Value, Option<&'static str>) {
+pub(crate) fn destination_report(doc: &freakreader_engine::Document, destination: RemoteDestination) -> (bool, Value, Option<&'static str>) {
     let (name, page, view) = match destination {
         RemoteDestination::Default => return (true, json!({ "kind": "default" }), None),
         RemoteDestination::Page { page, view } => (None, page, view),
-        RemoteDestination::Named(name) => match pdfcraft_render::named_destination(doc.bytes.clone(), doc.password.as_deref(), &name) {
+        RemoteDestination::Named(name) => match freakreader_render::named_destination(doc.bytes.clone(), doc.password.as_deref(), &name) {
             Some((page, view)) => (Some(name), page, view),
             None => return (false, json!({ "kind": "named", "name": name }), Some("The PDF opened, but the named destination was not applied.")),
         },
@@ -97,7 +97,7 @@ impl Automation {
 
     pub(crate) fn link_list(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
-        let viewed: std::collections::HashMap<(usize, usize), &pdfcraft_render::Link> =
+        let viewed: std::collections::HashMap<(usize, usize), &freakreader_render::Link> =
             doc.info.links.iter().map(|t| ((t.page, t.index), t)).collect();
         let items: Vec<Value> = doc
             .links()
@@ -143,7 +143,7 @@ impl Automation {
                         let opened = match link.map(|t| &t.target) {
                             Some(LinkTarget::Uri(kept)) => Some(kept.clone()),
                             Some(_) => None,
-                            None => pdfcraft_render::resolve_uri(doc.info.uri_base.as_deref(), u),
+                            None => freakreader_render::resolve_uri(doc.info.uri_base.as_deref(), u),
                         };
                         if let Some(opened) = opened.filter(|o| o != u) {
                             v["resolved_url"] = json!(opened);
@@ -164,7 +164,7 @@ impl Automation {
                         if let Some(name) = link.and_then(|t| t.dest_name.as_deref()) {
                             v["named"] = json!(true);
                             v["dest_name"] = json!(name);
-                            let reference = pdfcraft_engine::link_preview::ref_name(name);
+                            let reference = freakreader_engine::link_preview::ref_name(name);
                             v["dest_kind"] = json!(reference.kind.as_str());
                             if let Some(n) = reference.number {
                                 v["dest_number"] = json!(n);
@@ -206,7 +206,7 @@ impl Automation {
                 .map(|(page, l)| {
                     let mut v = json!({ "page": page + 1, "rects": l.rects, "url": l.uri });
                     // What the viewer does on a click: the same check every document link gets.
-                    if let Err(e) = pdfcraft_engine::links::document_url(&l.uri) {
+                    if let Err(e) = freakreader_engine::links::document_url(&l.uri) {
                         v["blocked"] = json!(e.to_string());
                     }
                     v
@@ -399,7 +399,7 @@ impl Automation {
                 .filter(|n| (1..=MAX_DEST_LIST_LIMIT).contains(n))
                 .ok_or_else(|| bad(format!("limit must be from 1 to {MAX_DEST_LIST_LIMIT}")))?,
         };
-        let found = pdfcraft_render::named_destinations(doc.display.clone(), doc.password.as_deref())
+        let found = freakreader_render::named_destinations(doc.display.clone(), doc.password.as_deref())
             .ok_or_else(|| failed("the document's named destinations could not be read"))?;
         let total = found.list.len();
         let items: Vec<Value> = found
@@ -408,7 +408,7 @@ impl Automation {
             .skip(from)
             .take(limit)
             .map(|d| {
-                let reference = pdfcraft_engine::link_preview::ref_name(&d.name);
+                let reference = freakreader_engine::link_preview::ref_name(&d.name);
                 let page = doc.info.pages.get(d.page);
                 let mut v = json!({ "name": d.name, "page": d.page + 1, "kind": reference.kind.as_str() });
                 if let Some(page) = page {
@@ -448,9 +448,9 @@ impl Automation {
             (Some(_), true) => return Err(bad("pass dest, or page and index, not both")),
             (Some(name), false) => {
                 let doc = self.doc(a)?;
-                let (page, view) = pdfcraft_render::named_destination(doc.display.clone(), doc.password.as_deref(), name)
+                let (page, view) = freakreader_render::named_destination(doc.display.clone(), doc.password.as_deref(), name)
                     .ok_or_else(|| bad(format!("the document has no named destination {name:?} that goes to one of its pages (see dest_list)")))?;
-                pdfcraft_engine::link_preview::dest_preview(&doc.info, page, view, Some(name))
+                freakreader_engine::link_preview::dest_preview(&doc.info, page, view, Some(name))
                     .ok_or_else(|| bad(format!("the named destination {name:?} goes to page {}, which the document does not have", page + 1)))?
             }
             (None, _) => {
@@ -461,7 +461,7 @@ impl Automation {
                     .and_then(|n| n.checked_sub(1))
                     .ok_or_else(|| ToolError::InvalidArgs("index must be a positive link index from link_list".into()))?;
                 let doc = self.doc(a)?;
-                match pdfcraft_engine::link_preview::link_preview(&doc.info, page, index) {
+                match freakreader_engine::link_preview::link_preview(&doc.info, page, index) {
                     Some(preview) => preview,
                     None => {
                         let exists = doc.info.links.iter().any(|l| l.page == page && l.index == index);
@@ -490,7 +490,7 @@ impl Automation {
         let label = page_info.label.clone();
         let scale = (dpi / 72.0) as f32;
         let [x0, y0, x1, y1] = preview.area;
-        let tile = pdfcraft_render::Tile {
+        let tile = freakreader_render::Tile {
             x: (x0 * scale).floor().max(0.0) as u32,
             y: (y0 * scale).floor().max(0.0) as u32,
             w: ((x1 - x0) * scale).ceil().max(1.0) as u32,
@@ -504,7 +504,7 @@ impl Automation {
                 tile.w, tile.h
             )));
         }
-        let request = pdfcraft_render::RenderRequest { page: preview.page, tile: Some(tile), scale, ..Default::default() };
+        let request = freakreader_render::RenderRequest { page: preview.page, tile: Some(tile), scale, ..Default::default() };
         let out = self.renderer(id)?.render(request);
         if let Some(e) = out.error {
             return Err(failed(format!("page {} could not be rendered: {e}", preview.page + 1)));

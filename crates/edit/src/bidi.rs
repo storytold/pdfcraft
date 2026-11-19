@@ -300,7 +300,7 @@ mod tests {
             "קובץ PDF חדש",
             "שלום (עולם)",
             "ראו [1] ו-[2]",
-            "גרסה 2.0 של PdfCraft נוסחה",
+            "גרסה 2.0 של Freakreader נוסחה",
             "hello שלום עולם world",
             "abc שלום def",
             "שלום abc def עולם",

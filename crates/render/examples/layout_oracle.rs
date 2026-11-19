@@ -10,8 +10,8 @@
 #[path = "../tests/it/layout_oracle/harness.rs"]
 mod harness;
 
+use freakreader_oracle::tex::layout::{Kind, matches};
 use harness::{ANALYSERS, Analyser, analyser, found_blocks, grouped, load, papers, set_name};
-use pdfcraft_oracle::tex::layout::{Kind, matches};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -62,7 +62,7 @@ fn main() {
         for (set, t) in grouped(&papers, a.as_ref(), set_name) {
             println!("{}", t.render(&set, true));
         }
-        let by = |f: fn(&pdfcraft_oracle::tex::layout::PaperInfo) -> String| {
+        let by = |f: fn(&freakreader_oracle::tex::layout::PaperInfo) -> String| {
             for (key, t) in grouped(&papers, a.as_ref(), f) {
                 print!("{}", t.render(&key, false));
             }

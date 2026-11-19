@@ -1,7 +1,7 @@
 //! `page_layout` and `doc_sections` end to end, on the layout oracle's papers (TeX-typeset, with
 //! known structure; `crates/render/tests/data/layout/oracle`).
 
-use pdfcraft_automation::{Automation, Content, ToolError};
+use freakreader_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {

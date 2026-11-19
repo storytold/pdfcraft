@@ -3,7 +3,7 @@
 
 use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, pos2, vec2};
 
-use crate::PdfCraftApp;
+use crate::FreakreaderApp;
 use crate::canvas::{Fit, PageLayout, ViewDefaults};
 use crate::motion::AnimationEffects;
 use crate::scroll_speed::ScrollSpeed;
@@ -388,7 +388,7 @@ fn picker_text_is_drawable(ui: &egui::Ui, text: &str) -> bool {
 }
 
 /// The date picker's displayed name.
-pub(crate) fn date_language_picker_name(l: &pdfcraft_engine::dates::DateLanguage, drawable: impl FnOnce(&str) -> bool) -> &'static str {
+pub(crate) fn date_language_picker_name(l: &freakreader_engine::dates::DateLanguage, drawable: impl FnOnce(&str) -> bool) -> &'static str {
     match crate::i18n::Lang::from_code(l.code) {
         Some(language) => language.picker_name(drawable),
         None => l.name,
@@ -462,9 +462,9 @@ fn preference_search_box_at(ui: &mut egui::Ui, t: &Tokens, query: &mut String, m
 
 /// Top header for Preferences: Title on the left, search box and match count badge on the right.
 pub(crate) fn preferences_header(ui: &mut egui::Ui, t: &Tokens) {
-    let search_id = egui::Id::unique("pdfcraft_preferences_search_query");
+    let search_id = egui::Id::unique("freakreader_preferences_search_query");
     let mut query: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
-    let matches_id = egui::Id::unique("pdfcraft_preferences_search_matches");
+    let matches_id = egui::Id::unique("freakreader_preferences_search_matches");
     let last_matches: usize = ui.data(|d| d.get_temp(matches_id)).unwrap_or(0);
 
     // Top Header: Title on the left, Search bar on the right.
@@ -491,12 +491,12 @@ pub(crate) fn preferences_header(ui: &mut egui::Ui, t: &Tokens) {
 }
 
 /// The body of the Preferences dialog with card layout and browser-style in-situ text scanning.
-pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) {
-    let search_id = egui::Id::unique("pdfcraft_preferences_search_query");
+pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) {
+    let search_id = egui::Id::unique("freakreader_preferences_search_query");
     let query: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
-    let matches_id = egui::Id::unique("pdfcraft_preferences_search_matches");
+    let matches_id = egui::Id::unique("freakreader_preferences_search_matches");
     let last_matches: usize = ui.data(|d| d.get_temp(matches_id)).unwrap_or(0);
-    let last_scrolled_id = egui::Id::unique("pdfcraft_pref_last_scrolled_query");
+    let last_scrolled_id = egui::Id::unique("freakreader_pref_last_scrolled_query");
     let last_scrolled_query: String = ui.data(|d| d.get_temp(last_scrolled_id)).unwrap_or_default();
 
     let should_scroll = !query.trim().is_empty() && query != last_scrolled_query;
@@ -557,7 +557,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tok
 }
 
 /// Content for Card 1: General & Interface
-fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_general(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Interface language"), t);
         let (selected, picker) = {
@@ -654,13 +654,13 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
     ui.add_space(6.0);
 
     #[cfg(not(target_arch = "wasm32"))]
-    ctx.checkbox(ui, &mut app.reopen_last_session, tl!("Reopen the files that were open when PdfCraft last closed"), t);
+    ctx.checkbox(ui, &mut app.reopen_last_session, tl!("Reopen the files that were open when Freakreader last closed"), t);
     #[cfg(not(target_arch = "wasm32"))]
     ctx.checkbox(ui, &mut app.restore_last_view, tl!("Restore the last view (page, zoom and page display) when a document is opened again"), t);
     #[cfg(not(target_arch = "wasm32"))]
     ctx.checkbox(ui, &mut app.reload_changed_files, tl!("Reload documents when their files change on disk"), t);
     #[cfg(not(target_arch = "wasm32"))]
-    ctx.checkbox(ui, &mut app.update_check_at_start, tl!("Check for updates when PdfCraft starts"), t);
+    ctx.checkbox(ui, &mut app.update_check_at_start, tl!("Check for updates when Freakreader starts"), t);
     ctx.checkbox(ui, &mut app.show_secured_notice, tl!("Show a notice when a document is secured"), t);
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -680,7 +680,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
 }
 
 /// Content for Card 2: Appearance & Theme
-fn card_appearance(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_appearance(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     if ctx.checkbox(ui, &mut app.show_page_edge_shadows, tl!("Show Page Edge Shadows"), t).changed() {
         ui.ctx().request_repaint();
     }
@@ -698,7 +698,7 @@ fn card_appearance(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &m
         let options: Vec<(crate::theme::UiFont, &str)> = crate::theme::UiFont::offered().into_iter().map(|f| (f, f.label())).collect();
         ctx.pill_choice(ui, t, &mut app.ui_font, &options);
     });
-    ctx.label_secondary(ui, tl!("Fonts that come with PdfCraft. Characters a font lacks are drawn in Inter."), t);
+    ctx.label_secondary(ui, tl!("Fonts that come with Freakreader. Characters a font lacks are drawn in Inter."), t);
     ui.add_space(4.0);
     crate::appearance::preferences_section_with_context(ui, app, t, ctx);
     ui.add_space(8.0);
@@ -761,7 +761,7 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
 }
 
 /// Content for Card 3: Documents and View
-fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_documents_and_view(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         ctx.label_primary(ui, tl!("Default workspace mode"), t);
         ctx.pill_choice(
@@ -840,7 +840,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
         apply_view_pref_changes(&mut app.views[i], &defaults, ViewPrefChanges { always_reset: false, ..changes });
     }
     ctx.checkbox(ui, &mut app.text_links, tl!("Open web and email addresses written in the page text"), t);
-    ctx.label_secondary(ui, tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links."), t);
+    ctx.label_secondary(ui, tl!("Only web (http, https) and email addresses open, and Freakreader asks first, as for other links."), t);
     ui.add_space(6.0);
 
     ui.horizontal(|ui| {
@@ -875,7 +875,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
 }
 
 /// The scroll speed and the middle button's direction, in Card 3.
-fn scrolling(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn scrolling(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         ctx.label_primary(ui, tl!("Scroll speed (mouse wheel and arrow keys)"), t);
         ctx.pill_choice(
@@ -895,7 +895,7 @@ fn scrolling(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut Pre
 }
 
 /// Content for Card 4: Identity
-fn card_identity(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_identity(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Name on new comments"), t);
         ui.add(crate::widgets::line(&mut app.comment_prefs.author).desired_width(240.0).char_limit(crate::MAX_AUTHOR_CHARS)).labelled_by(label.id);
@@ -904,7 +904,7 @@ fn card_identity(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut
 }
 
 /// Content for Card 5: Fill & Sign
-fn card_fill_and_sign(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_fill_and_sign(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ctx.checkbox(ui, &mut app.flatten_fill_sign_on_save, tl!("Flatten Fill & Sign when saving"), t);
     ui.add_enabled_ui(!app.flatten_fill_sign_on_save, |ui| {
         ctx.checkbox(ui, &mut app.ask_to_lock_signatures, tl!("Otherwise, ask on the first save after a signature is placed"), t);
@@ -915,7 +915,7 @@ fn card_fill_and_sign(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx:
 }
 
 /// Content for Card 6: JavaScript
-fn card_javascript(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_javascript(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     let mut on = app.session.javascript();
     if ctx.checkbox(ui, &mut on, tl!("Enable Acrobat JavaScript"), t).changed() {
         app.session.set_javascript(on);
@@ -944,10 +944,10 @@ pub(crate) fn preferences_buttons(ui: &mut egui::Ui) -> bool {
 }
 
 /// Fill & Sign date pattern and date language picker.
-fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    use pdfcraft_engine::dates::{DATE_FORMATS, DATE_LANGUAGES, MAX_DATE_FORMAT_CHARS};
+fn date_format(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+    use freakreader_engine::dates::{DATE_FORMATS, DATE_LANGUAGES, MAX_DATE_FORMAT_CHARS};
     ctx.label(ui, tl!("Date format"), theme::semibold(12.5), t.text);
-    let sample = |app: &PdfCraftApp, f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
+    let sample = |app: &FreakreaderApp, f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Fill & Sign dates"), t);
         let current = app.session.date_format().to_string();
@@ -974,7 +974,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
             let _ = app.session.set_date_format(&text);
             app.date_format_draft = Some(text.clone());
         }
-        if !edit.has_focus() && pdfcraft_engine::dates::check_date_format(&text).is_ok() {
+        if !edit.has_focus() && freakreader_engine::dates::check_date_format(&text).is_ok() {
             app.date_format_draft = None;
         }
         match app.date_text(Some(&text)) {
@@ -987,7 +987,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
             }
         };
     });
-    let bad = app.date_text(None).map(|today| pdfcraft_engine::dates::unwritable(&today)).unwrap_or_default();
+    let bad = app.date_text(None).map(|today| freakreader_engine::dates::unwritable(&today)).unwrap_or_default();
     if !bad.is_empty() {
         let bad_msg = crate::i18n::fmt(
             tl!("{chars} can't be written into the PDF yet: Fill & Sign text is Western European only. Pick a numeric format such as dd.mm.yyyy."),
@@ -1036,19 +1036,19 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
 }
 
 /// Reading colours settings: presets, preview and custom replacement options.
-fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn reading_colours_section(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ctx.label(ui, tl!("Reading colours"), theme::semibold(13.0), t.text);
     let mode = app.reading_colors.mode_name();
     ui.horizontal_wrapped(|ui| {
         for (name, label, colors) in [
-            ("off", "Off", pdfcraft_render::ReadingColors::default()),
-            ("dark", "Dark mode", pdfcraft_render::ReadingColors::dark(app.dark_gamma)),
-            ("black-on-white", "Black on white", pdfcraft_render::ReadingColors::BLACK_ON_WHITE),
-            ("white-on-black", "White on black", pdfcraft_render::ReadingColors::WHITE_ON_BLACK),
-            ("yellow-on-black", "Yellow on black", pdfcraft_render::ReadingColors::YELLOW_ON_BLACK),
-            ("green-on-black", "Green on black", pdfcraft_render::ReadingColors::GREEN_ON_BLACK),
+            ("off", "Off", freakreader_render::ReadingColors::default()),
+            ("dark", "Dark mode", freakreader_render::ReadingColors::dark(app.dark_gamma)),
+            ("black-on-white", "Black on white", freakreader_render::ReadingColors::BLACK_ON_WHITE),
+            ("white-on-black", "White on black", freakreader_render::ReadingColors::WHITE_ON_BLACK),
+            ("yellow-on-black", "Yellow on black", freakreader_render::ReadingColors::YELLOW_ON_BLACK),
+            ("green-on-black", "Green on black", freakreader_render::ReadingColors::GREEN_ON_BLACK),
         ] {
-            let params = colors.params.unwrap_or(pdfcraft_render::ReadingParams {
+            let params = colors.params.unwrap_or(freakreader_render::ReadingParams {
                 text: [0, 0, 0],
                 background: [255, 255, 255],
                 only_black: false,
@@ -1075,7 +1075,7 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
     if mode == "dark" {
         ui.horizontal(|ui| {
             let label = ctx.label_primary(ui, tl!("Gamma"), t);
-            let (lo, hi) = pdfcraft_render::DARK_GAMMA_RANGE;
+            let (lo, hi) = freakreader_render::DARK_GAMMA_RANGE;
             let mut gamma = f32::from(app.dark_gamma) / 100.0;
             let slider = egui::Slider::new(&mut gamma, f32::from(lo) / 100.0..=f32::from(hi) / 100.0).step_by(0.05).fixed_decimals(2);
             if ui.add(slider).labelled_by(label.id).changed() {
@@ -1101,7 +1101,7 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
         ctx.label_primary(ui, tl!("Original"), t);
     }
     egui::CollapsingHeader::new(tl!("Custom")).default_open(mode == "custom").show(ui, |ui| {
-        let mut colors = if app.reading_colors.params.is_some() { app.reading_colors } else { pdfcraft_render::ReadingColors::BLACK_ON_WHITE };
+        let mut colors = if app.reading_colors.params.is_some() { app.reading_colors } else { freakreader_render::ReadingColors::BLACK_ON_WHITE };
         let mut changed = false;
         if let Some(params) = colors.params.as_mut() {
             ui.horizontal(|ui| {

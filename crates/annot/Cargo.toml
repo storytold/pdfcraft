@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-annot"
+name = "freakreader-annot"
 description = "Annotations (comments): builders, appearance streams and edits, ISO 32000-2 §12.5"
 version.workspace = true
 edition.workspace = true
@@ -9,11 +9,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-cos = { workspace = true }
-pdfcraft-fonts = { workspace = true }
+freakreader-cos = { workspace = true }
+freakreader-fonts = { workspace = true }
 # The usable-quad rule `/QuadPoints` readers share.
-pdfcraft-geom = { workspace = true }
-pdfcraft-model = { workspace = true }
+freakreader-geom = { workspace = true }
+freakreader-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

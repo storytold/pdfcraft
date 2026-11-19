@@ -15,7 +15,7 @@ struct Context<F> {
     get_cmap: F,
 }
 
-/// PdfCraft patch (3): most unreadable tokens one CMap may step over before its scan stops.
+/// Freakreader patch (3): most unreadable tokens one CMap may step over before its scan stops.
 pub(crate) const MAX_SKIPPED: usize = 1024;
 
 pub(crate) fn parse_inner<'a>(
@@ -52,21 +52,21 @@ pub(crate) fn parse_inner<'a>(
     let mut writing_mode = None;
     let mut last_name: Option<Vec<u8>> = None;
 
-    // PdfCraft patch: track whether the scan was cut short. A CMap with an
+    // Freakreader patch: track whether the scan was cut short. A CMap with an
     // unparseable tail, including one that ends inside a `begin…` block,
     // keeps the entries read so far (the block parsers push into the shared
     // lists as they go) instead of being discarded wholesale; one that
     // yielded nothing still reports failure.
     let mut truncated = false;
 
-    // PdfCraft patch: track a `usecmap` reference that could not be resolved
+    // Freakreader patch: track a `usecmap` reference that could not be resolved
     // or parsed. When the stream yields no mappings of its own, the caller
     // must see failure rather than an empty map, so its encoding fallback
     // paths run exactly as they did before the tolerant-usecmap change.
     let mut usecmap_failed = false;
     let mut skipped = 0usize;
     while !scanner.at_end() {
-        // PdfCraft patch (3): a token that can't be read (a stray `>` after a CMap name, a
+        // Freakreader patch (3): a token that can't be read (a stray `>` after a CMap name, a
         // name with spaces in it, both written into ToUnicode CMaps) is stepped over, so the
         // mappings after it are still read; it used to end the scan before any of them.
         // At most `MAX_SKIPPED` such tokens: a failed read may scan to the end of the data (an
@@ -151,7 +151,7 @@ pub(crate) fn parse_inner<'a>(
                     }
                 }
                 Some("usecmap") => {
-                    // PdfCraft patch: an unresolvable or unparseable `usecmap`
+                    // Freakreader patch: an unresolvable or unparseable `usecmap`
                     // reference drops only the base, not the whole CMap, but
                     // is remembered so a stream that then yields no mappings
                     // at all still reports failure.
@@ -198,7 +198,7 @@ pub(crate) fn parse_inner<'a>(
         writing_mode,
     };
 
-    // PdfCraft patch: a CMap that was cut short or whose `usecmap` base could
+    // Freakreader patch: a CMap that was cut short or whose `usecmap` base could
     // not be resolved, and that yielded no mappings of its own, still reports
     // failure, so callers fall back to the font's own encoding exactly as
     // before.
@@ -249,7 +249,7 @@ fn parse_codespace_range<F>(
             return Some(());
         }
 
-        // PdfCraft patch: a malformed codespace entry is skipped, not fatal.
+        // Freakreader patch: a malformed codespace entry is skipped, not fatal.
         let Some(low) = extract_u32_code(&obj, &mut ctx.buf) else { continue };
         let Ok(n_bytes) = u8::try_from(ctx.buf.len()) else { continue };
         let Some(high) = read_u32_code(scanner, &mut ctx.buf) else { continue };
@@ -279,7 +279,7 @@ fn parse_range<F>(
             return Some(());
         }
 
-        // PdfCraft patch: a malformed range entry is skipped, not fatal.
+        // Freakreader patch: a malformed range entry is skipped, not fatal.
         let Some(start) = extract_u32_code(&obj, &mut ctx.buf) else { continue };
         let byte_len = ctx.buf.len();
         let Some(end) = read_u32_code(scanner, &mut ctx.buf) else { continue };
@@ -308,7 +308,7 @@ fn parse_char<F>(
             return Some(());
         }
 
-        // PdfCraft patch: a malformed char entry is skipped, not fatal.
+        // Freakreader patch: a malformed char entry is skipped, not fatal.
         let Some(code) = extract_u32_code(&obj, &mut ctx.buf) else { continue };
         let byte_len = ctx.buf.len();
         let Some(cid_start) = scanner.parse_number().ok().and_then(|n| u32::try_from(n.as_i32()).ok()) else { continue };
@@ -338,7 +338,7 @@ fn parse_bf_char<F>(
             return Some(());
         }
 
-        // PdfCraft patch: a malformed bfchar entry (e.g. a non-hex destination)
+        // Freakreader patch: a malformed bfchar entry (e.g. a non-hex destination)
         // is skipped, not fatal - the entries after it still apply.
         let Some(code) = extract_u32_code(&obj, &mut ctx.buf) else {
             // The malformed code is still followed by its destination
@@ -346,7 +346,7 @@ fn parse_bf_char<F>(
             let _ = scanner.parse_object();
             continue;
         };
-        // PdfCraft patch (4): 1 to 4 (`extract_u32_code` checked).
+        // Freakreader patch (4): 1 to 4 (`extract_u32_code` checked).
         let code_len = u8::try_from(ctx.buf.len()).unwrap_or(0);
         let Ok(dst) = scanner.parse_string() else { continue };
         if dst.decode_into(&mut ctx.buf).is_err() { continue }
@@ -375,7 +375,7 @@ fn parse_bf_range<F>(
             return Some(());
         }
 
-        // PdfCraft patch: a malformed bfrange entry is skipped, not fatal.
+        // Freakreader patch: a malformed bfrange entry is skipped, not fatal.
         let Some(start) = extract_u32_code(&obj, &mut ctx.buf) else {
             // Skip the range's end and destination objects too, so later
             // entries stay aligned.
@@ -383,7 +383,7 @@ fn parse_bf_range<F>(
             let _ = scanner.parse_object();
             continue;
         };
-        // PdfCraft patch (4): 1 to 4 (`extract_u32_code` checked).
+        // Freakreader patch (4): 1 to 4 (`extract_u32_code` checked).
         let code_len = u8::try_from(ctx.buf.len()).unwrap_or(0);
         let Some(end) = read_u32_code(scanner, &mut ctx.buf) else {
             // Skip the destination object as well to stay aligned.

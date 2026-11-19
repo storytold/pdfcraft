@@ -11,7 +11,7 @@
 //! `crates/render/tests/data/hyperref`; a page they don't fit (no text, a scan, text not running
 //! left to right) gives no block, and the caller shows its fixed band instead.
 
-use pdfcraft_render::text::math::MathPage;
+use freakreader_render::text::math::MathPage;
 
 use super::names::RefKind;
 
@@ -429,7 +429,7 @@ fn section_end(bands: &[Band], first: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use pdfcraft_render::text::math::{GlyphDetail, MathPage};
+    use freakreader_render::text::math::{GlyphDetail, MathPage};
 
     use super::*;
 

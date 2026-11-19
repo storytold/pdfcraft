@@ -1,21 +1,23 @@
-//! pdfcraft-ui-egui — the first PdfCraft shell (L7).
+//! freakreader-ui-egui — the first Freakreader shell (L7).
 //!
 //! Layout grammar follows plan/acrobat/02-ui-ux.md §1: tab strip, mode bar, left tool panel,
 //! floating quick-action bar, document area, right panel + right rail with page navigation.
 //! Everything here is presentation: documents, rendering and the tool catalogue live in
-//! `pdfcraft-engine`.
+//! `freakreader-engine`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
 
-/// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
-/// prompt shows both, and an AppImage's menu entry gets the icon.
+/// Freakreader for craft-update: releases come only from its own repository, the update prompt
+/// names its own developer, and it shows its 128 px icon and accent colour (an AppImage's menu
+/// entry gets the icon too). craft-update's suite list has no Freakreader, so it is described here.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png")),
+    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/io.github.sourishmaniyar.freakreader.png")),
     accent: Some([0xb7, 0x02, 0x28]),
-    ..craft_update::suite::PDFCRAFT
+    developer: "the Freakreader authors",
+    ..craft_update::app::App::new("freakreader", "Freakreader", "Reading, organizing and protecting PDFs", "SourishManiyar/freakreader")
 };
 
 use crate::control::Host as _;
@@ -70,7 +72,7 @@ pub mod theme;
 pub mod viewer_prefs;
 mod widgets;
 
-use pdfcraft_engine::{DocId, Session};
+use freakreader_engine::{DocId, Session};
 
 pub use canvas::{DocView, RasterMemory};
 #[doc(hidden)]
@@ -214,7 +216,7 @@ use workflows::web_print;
 
 /// Files dropped on a document's page grid or its Pages panel.
 struct GridDrop {
-    doc: pdfcraft_engine::DocId,
+    doc: freakreader_engine::DocId,
     /// Dropped on the Pages panel (its gap decides where they go), not the page grid.
     panel: bool,
     files: Vec<GridFile>,
@@ -272,7 +274,7 @@ struct PendingOpen {
     path: Option<String>,
     stamp: Option<file_watch::Stamp>,
     activate: bool,
-    after_open: Option<pdfcraft_render::RemoteDestination>,
+    after_open: Option<freakreader_render::RemoteDestination>,
     recovered: Option<RecoveryMeta>,
     then: Option<&'static str>,
     display_override: Option<(canvas::PageLayout, bool)>,
@@ -285,7 +287,7 @@ struct PendingOpen {
 #[cfg(not(target_arch = "wasm32"))]
 struct DeferredOpen {
     path: String,
-    after_open: Option<pdfcraft_render::RemoteDestination>,
+    after_open: Option<freakreader_render::RemoteDestination>,
     then: Option<&'static str>,
     display_override: Option<(canvas::PageLayout, bool)>,
 }
@@ -300,10 +302,10 @@ pub type HtmlClipboard = Box<dyn FnMut(&str, &str) -> bool>;
 struct PendingDestination {
     doc: DocId,
     name: String,
-    receiver: std::sync::mpsc::Receiver<Option<(usize, pdfcraft_render::DestView)>>,
+    receiver: std::sync::mpsc::Receiver<Option<(usize, freakreader_render::DestView)>>,
 }
 
-pub struct PdfCraftApp {
+pub struct FreakreaderApp {
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
     /// Tools side and pane widths; which panes are open is `left_open` and `right`.
@@ -372,7 +374,7 @@ pub struct PdfCraftApp {
     pub theme_preference: ThemePreference,
     /// The reading-colours preference (Preferences ▸ Reading colours): applied to every open
     /// document, and documents open with it (Acrobat's Replace Document Colors).
-    pub reading_colors: pdfcraft_render::ReadingColors,
+    pub reading_colors: freakreader_render::ReadingColors,
     /// The documents' dark mode's gamma in hundredths (Preferences ▸ Reading colours), kept
     /// while the dark mode is off so turning it back on brings the same tones.
     pub dark_gamma: u16,
@@ -380,7 +382,7 @@ pub struct PdfCraftApp {
     pub show_page_edge_shadows: bool,
     /// The Linux portal is enabled only by the native host, and starts on the first System choice.
     #[cfg(target_os = "linux")]
-    desktop_theme: Option<pdfcraft_platform::desktop_theme::DesktopTheme>,
+    desktop_theme: Option<freakreader_platform::desktop_theme::DesktopTheme>,
     #[cfg(target_os = "linux")]
     desktop_theme_enabled: bool,
     /// How far a mouse-wheel notch scrolls.
@@ -423,26 +425,26 @@ pub struct PdfCraftApp {
     pub ask_to_lock_signatures: bool,
     /// Documents with a Fill & Sign signature placed since their last save, asked about on
     /// saving (#2149). Not part of the recovery data: a recovered document isn't asked.
-    pub(crate) placed_signatures: std::collections::HashSet<pdfcraft_engine::DocId>,
+    pub(crate) placed_signatures: std::collections::HashSet<freakreader_engine::DocId>,
     /// A save waiting behind [`Dialog::LockSignatures`], and its Don't ask again box.
     pub(crate) pending_lock: Option<editing::PendingLock>,
     /// The document whose lock question was just answered: the save that follows the answer
     /// doesn't ask again. The placed-signature mark itself stays until that save succeeds, so a
     /// save that fails or is cancelled asks again next time.
-    pub(crate) lock_answered: Option<pdfcraft_engine::DocId>,
+    pub(crate) lock_answered: Option<freakreader_engine::DocId>,
     pub(crate) lock_remember: bool,
     /// Point size for new Fill & Sign text and dates, kept across launches.
     pub fill_text_size: f64,
     pub fill_tool: fill_sign::FillTool,
     /// Colour for new Fill & Sign text and dates, kept across launches.
     pub fill_text_color: [f64; 3],
-    /// Border around new Fill & Sign text and dates, in points (0: none), until PdfCraft quits:
+    /// Border around new Fill & Sign text and dates, in points (0: none), until Freakreader quits:
     /// each launch starts from [`Self::fill_text_default`].
     pub fill_text_border: f64,
     /// That border's own colour (`None`: the text's).
-    pub fill_text_border_color: Option<pdfcraft_engine::Rgb>,
+    pub fill_text_border_color: Option<freakreader_engine::Rgb>,
     /// That border's shape (an oval or a circle goes around the text).
-    pub fill_text_border_shape: pdfcraft_engine::BorderShape,
+    pub fill_text_border_shape: freakreader_engine::BorderShape,
     /// The border new Fill & Sign text starts each launch with, kept across launches: what Make
     /// Current Properties Default last took from typed text (none at first).
     pub fill_text_default: fill_sign::TextBorder,
@@ -471,15 +473,15 @@ pub struct PdfCraftApp {
     pub recent: Vec<RecentFile>,
     /// How many recent files to keep, 0 for no list (Preferences ▸ Documents and view, #5572).
     pub recent_limit: usize,
-    /// Preferences: reopen the files that were open when PdfCraft last closed (#442).
+    /// Preferences: reopen the files that were open when Freakreader last closed (#442).
     pub reopen_last_session: bool,
     /// Restore last view settings when reopening documents (Preferences ▸ Documents and view;
     /// #1767): the page, zoom and page display a file was last shown with. On by default.
     pub restore_last_view: bool,
     /// How files were last shown, most recent first (see `last_view`).
     pub last_views: Vec<last_view::LastView>,
-    /// The files open when PdfCraft last closed, read from the settings for
-    /// [`PdfCraftApp::reopen_last_files`].
+    /// The files open when Freakreader last closed, read from the settings for
+    /// [`FreakreaderApp::reopen_last_files`].
     pub last_session: last_session::LastSession,
     /// Quitting closes unsaved tabs one by one: what was open when the quit began.
     quit_session: Option<last_session::LastSession>,
@@ -537,10 +539,10 @@ pub struct PdfCraftApp {
     pub toast: Option<(String, f64)>,
     /// The form script message the toast shows now, if it shows one: drawn with its title and
     /// icon (#4293).
-    pub toast_script: Option<pdfcraft_engine::js::Message>,
+    pub toast_script: Option<freakreader_engine::js::Message>,
     /// Form script messages waiting for the toast, in the order the scripts showed them: each
     /// takes the toast when the one before it is gone, so every one is seen (#4294).
-    pub script_messages: std::collections::VecDeque<pdfcraft_engine::js::Message>,
+    pub script_messages: std::collections::VecDeque<freakreader_engine::js::Message>,
     /// Form script messages the waiting queue had no room for, since the toast last said how many.
     pub script_messages_dropped: u64,
     /// The left-out count the toast is saying now ([`Self::next_script_message`]): put back to be
@@ -597,7 +599,7 @@ pub struct PdfCraftApp {
     /// Attachment description being edited: (document, name-tree key, description).
     pub attachment_description_draft: Option<(DocId, u64, String, String, String, bool)>,
     /// Document Properties ▸ Initial View (and reading options) being edited.
-    pub view_draft: Option<(DocId, pdfcraft_engine::InitialView)>,
+    pub view_draft: Option<(DocId, freakreader_engine::InitialView)>,
     /// Document Properties ▸ Custom being edited.
     pub custom_draft: Option<(DocId, CustomDraft)>,
     /// Original values and document revision for the editable Properties tabs.
@@ -617,7 +619,7 @@ pub struct PdfCraftApp {
     pub extract_draft: ExtractDraft,
     pub rotate_draft: RotateDraft,
     /// Summarize Comments: sort order.
-    pub summary_sort: pdfcraft_engine::SummarySort,
+    pub summary_sort: freakreader_engine::SummarySort,
     /// The signing dialogs' state.
     pub sign_draft: Option<SignDraft>,
     /// A dynamic form's preSign step, run when signing a field began: the document and its undo
@@ -656,7 +658,7 @@ pub struct PdfCraftApp {
     panic_next: Option<frame_guard::FramePart>,
     /// Action Wizard: the user's actions, the dialog state, the running action and (tests) the
     /// files to use instead of a picker.
-    pub custom_actions: Vec<pdfcraft_engine::actions::Action>,
+    pub custom_actions: Vec<freakreader_engine::actions::Action>,
     pub wizard: actions_ui::Wizard,
     pub action_run: Option<std::sync::Arc<std::sync::Mutex<actions_ui::RunProgress>>>,
     pub action_files_override: Option<Vec<String>>,
@@ -675,13 +677,13 @@ pub struct PdfCraftApp {
     pub a11y: a11y_ui::A11yState,
     pub(crate) tags_state: tags_ui::State,
     /// Rules skipped by hand, for the document they were skipped in.
-    pub a11y_skipped: std::collections::HashSet<(DocId, pdfcraft_engine::a11y::Rule)>,
+    pub a11y_skipped: std::collections::HashSet<(DocId, freakreader_engine::a11y::Rule)>,
     pub alt_draft: a11y_ui::AltDraft,
     /// List the OS key store's signing identities among the digital IDs (the desktop app).
     pub os_key_store_ids: bool,
     pub cert_viewer: Option<sign_ui::CertViewer>,
     /// The last space audit.
-    pub space_audit: Vec<pdfcraft_engine::optimize::SpaceUse>,
+    pub space_audit: Vec<freakreader_engine::optimize::SpaceUse>,
     /// The document and edit generation `space_audit` was measured from.
     pub(crate) space_audit_of: Option<(DocId, u64)>,
     /// Combine files: the files staged so far.
@@ -695,7 +697,7 @@ pub struct PdfCraftApp {
     /// Combine files as thumbnails or as the table (kept in the settings).
     pub combine_view: combine_ui::CombineView,
     /// How large the Combine grid draws its cards (1.0 = the usual; kept in the settings). Set
-    /// with [`PdfCraftApp::set_combine_zoom`].
+    /// with [`FreakreaderApp::set_combine_zoom`].
     pub combine_zoom: f32,
     /// How large Organize pages draws its grid, for every document (1.0 = the usual; kept in
     /// the settings).
@@ -721,14 +723,14 @@ pub struct PdfCraftApp {
     /// Copied comments (XFDF), to paste into this or another document (M14).
     pub comment_clipboard: Option<CommentClip>,
     /// Objects copied together in Edit a PDF, to paste into this or another document (#5989).
-    pub object_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
+    pub object_clipboard: Option<freakreader_engine::ObjectClipboard>,
     /// What copying them put on the system clipboard (see [`app::ObjectClipMark`]).
     pub(crate) object_clip_mark: app::ObjectClipMark,
     /// Files dropped on the page grid, waiting for the pointer to say which gap they go to.
     grid_drop: Option<GridDrop>,
     /// The last snapshot (width, height, RGBA); `system_clipboard` also puts it on the
     /// system clipboard (tests turn that off).
-    pub last_snapshot: Option<(u32, u32, pdfcraft_render::Pixels)>,
+    pub last_snapshot: Option<(u32, u32, freakreader_render::Pixels)>,
     /// What `last_snapshot` was taken of: (document, page, rectangle in page view points).
     last_snapshot_of: Option<(DocId, usize, [f32; 4])>,
     /// The last image copied with Copy Image (width, height, straight RGBA), also put on the
@@ -805,13 +807,13 @@ pub struct PdfCraftApp {
     pub bookmark_rename: Option<(Vec<usize>, String)>,
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
-    pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,
+    pub bookmark_clipboard: Option<Vec<freakreader_engine::OutlineNode>>,
     /// The Bookmarks panel's list editors (Edit bookmarks as a list, Create table of contents),
     /// one per document, kept across tab switches until applied or cancelled.
-    pub bookmark_lists: std::collections::HashMap<pdfcraft_engine::DocId, crate::panels::BookmarkList>,
+    pub bookmark_lists: std::collections::HashMap<freakreader_engine::DocId, crate::panels::BookmarkList>,
     /// Create table of contents running off the UI thread, one per document, until its result
     /// is shown, it is stopped, or its document closes.
-    pub toc_runs: std::collections::HashMap<pdfcraft_engine::DocId, crate::panels::TocRun>,
+    pub toc_runs: std::collections::HashMap<freakreader_engine::DocId, crate::panels::TocRun>,
     /// Tests: the next Create table of contents waits until this receives or its sender is
     /// dropped before it reads the document, so a test can act while it runs.
     #[doc(hidden)]
@@ -865,7 +867,7 @@ pub struct PdfCraftApp {
     pub print_draft: PrintDraft,
     pub link_draft: Option<LinkDraft>,
     /// The style new text gets (Edit a PDF ▸ Format text).
-    pub text_style: pdfcraft_engine::AddedText,
+    pub text_style: freakreader_engine::AddedText,
     /// The Replace Pages dialog's state.
     pub replace_draft: Option<files::ReplaceDraft>,
     /// The last web link the app asked the system to open (tests and automation).

@@ -2,10 +2,10 @@
 //! proofs, numbered headings, displays and floats, and bibliography entries when asked),
 //! `doc_references` (where the text mentions or cites them, from links and from the text) and
 //! `doc_bibliography` (the reference list, its entries and their fields, and the citations of each),
-//! see `pdfcraft_engine::references`.
+//! see `freakreader_engine::references`.
 
-use pdfcraft_engine::references::{BlockKind, Extent, RefBlock, RefMention, ReferenceGraph, Source, reference_graph};
-use pdfcraft_render::text::page_layout::bib::{Entry, Field};
+use freakreader_engine::references::{BlockKind, Extent, RefBlock, RefMention, ReferenceGraph, Source, reference_graph};
+use freakreader_render::text::page_layout::bib::{Entry, Field};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};

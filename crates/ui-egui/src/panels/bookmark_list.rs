@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use egui::{Key, Modifiers, Sense, Stroke, vec2};
-use pdfcraft_engine::toc::{PageRef, TocError, TocProposal, TocSource};
-use pdfcraft_engine::{OutlineRow, RowTarget};
-use pdfcraft_render::DocInfo;
+use freakreader_engine::toc::{PageRef, TocError, TocProposal, TocSource};
+use freakreader_engine::{OutlineRow, RowTarget};
+use freakreader_render::DocInfo;
 
 use super::Tokens;
 use crate::{icons, theme};
@@ -63,9 +63,9 @@ pub struct EditRow {
     /// Where on the page, in user space; `None` keeps the reader's position that way.
     pub left: Option<f64>,
     pub top: Option<f64>,
-    pub origin: Option<pdfcraft_cos::ObjRef>,
+    pub origin: Option<freakreader_cos::ObjRef>,
     pub original: Option<Original>,
-    pub element: Option<pdfcraft_cos::ObjRef>,
+    pub element: Option<freakreader_cos::ObjRef>,
     /// The page number a table of contents printed, and whether the title was found on the
     /// page it was mapped to.
     pub printed: Option<(String, bool)>,
@@ -89,7 +89,7 @@ pub enum Origin {
 /// The list editor's state for one document.
 #[derive(Clone, Debug)]
 pub struct BookmarkList {
-    pub doc: pdfcraft_engine::DocId,
+    pub doc: freakreader_engine::DocId,
     pub rows: Vec<EditRow>,
     pub selected: usize,
     pub origin: Origin,
@@ -127,7 +127,7 @@ pub enum ListAction {
 }
 
 /// Rows from the document's bookmarks, each keeping its bookmark.
-pub fn rows_of(bookmarks: Vec<pdfcraft_engine::OutlineBookmark>, info: &DocInfo, next_key: &mut u64) -> Vec<EditRow> {
+pub fn rows_of(bookmarks: Vec<freakreader_engine::OutlineBookmark>, info: &DocInfo, next_key: &mut u64) -> Vec<EditRow> {
     bookmarks
         .into_iter()
         .map(|b| {
@@ -181,7 +181,7 @@ pub fn parse_page(info: &DocInfo, text: &str) -> Result<Option<usize>, String> {
 }
 
 impl BookmarkList {
-    pub fn new(doc: pdfcraft_engine::DocId, rows: Vec<EditRow>, next_key: u64) -> Self {
+    pub fn new(doc: freakreader_engine::DocId, rows: Vec<EditRow>, next_key: u64) -> Self {
         Self {
             doc,
             rows,
@@ -1069,10 +1069,10 @@ impl Drop for TocRun {
     }
 }
 
-impl crate::PdfCraftApp {
+impl crate::FreakreaderApp {
     /// Open the Bookmarks panel's list editor on document `id`'s outline (or show the one
     /// already open for it).
-    pub fn open_bookmark_list(&mut self, id: pdfcraft_engine::DocId) {
+    pub fn open_bookmark_list(&mut self, id: freakreader_engine::DocId) {
         self.right = Some(crate::RightPanel::Bookmarks);
         if self.bookmark_lists.contains_key(&id) {
             return;
@@ -1083,7 +1083,7 @@ impl crate::PdfCraftApp {
     }
 
     /// A list editor holding document `id`'s outline as it is, or `None` with the reason shown.
-    fn read_bookmark_list(&mut self, id: pdfcraft_engine::DocId) -> Option<BookmarkList> {
+    fn read_bookmark_list(&mut self, id: freakreader_engine::DocId) -> Option<BookmarkList> {
         let doc = self.session.get(id)?;
         if !(doc.allows_assembly() && doc.read_only_reason.is_none()) {
             self.notify_tr("This document's bookmarks can't be changed.");
@@ -1108,7 +1108,7 @@ impl crate::PdfCraftApp {
     /// its headings) off the UI thread, showing progress in the Bookmarks panel; what was found
     /// opens in the list editor for review, after the existing bookmarks ([`Self::poll_toc_runs`]).
     /// Inline (tests, the web build) it is found before this returns.
-    pub fn create_toc(&mut self, id: pdfcraft_engine::DocId) {
+    pub fn create_toc(&mut self, id: freakreader_engine::DocId) {
         self.right = Some(crate::RightPanel::Bookmarks);
         if self.toc_runs.contains_key(&id) {
             return; // already running: its progress shows in the panel
@@ -1141,7 +1141,7 @@ impl crate::PdfCraftApp {
         };
         #[cfg(not(target_arch = "wasm32"))]
         if !self.run_inline {
-            match std::thread::Builder::new().name("pdfcraft-create-toc".into()).spawn(work) {
+            match std::thread::Builder::new().name("freakreader-create-toc".into()).spawn(work) {
                 Ok(_) => {
                     self.toc_runs.insert(id, run);
                 }
@@ -1156,7 +1156,7 @@ impl crate::PdfCraftApp {
 
     /// Stop Create table of contents on document `id`, if it is running: nothing it found is
     /// shown.
-    pub fn stop_create_toc(&mut self, id: pdfcraft_engine::DocId) {
+    pub fn stop_create_toc(&mut self, id: freakreader_engine::DocId) {
         // Dropping the run tells its thread to stop at its next page.
         self.toc_runs.remove(&id);
     }
@@ -1167,7 +1167,7 @@ impl crate::PdfCraftApp {
         if self.toc_runs.is_empty() {
             return;
         }
-        let ids: Vec<pdfcraft_engine::DocId> = self.toc_runs.keys().copied().collect();
+        let ids: Vec<freakreader_engine::DocId> = self.toc_runs.keys().copied().collect();
         for id in ids {
             let outcome = match self.toc_runs.get(&id).map(|run| run.receiver.try_recv()) {
                 None | Some(Err(mpsc::TryRecvError::Empty)) => continue,
@@ -1193,7 +1193,7 @@ impl crate::PdfCraftApp {
 
     /// Open `proposal` in document `id`'s list editor for review, after the existing bookmarks
     /// (and after the changes of a list already open).
-    fn show_toc(&mut self, id: pdfcraft_engine::DocId, proposal: &TocProposal) {
+    fn show_toc(&mut self, id: freakreader_engine::DocId, proposal: &TocProposal) {
         let list = match self.bookmark_lists.remove(&id) {
             Some(list) => Some(list),
             None => self.read_bookmark_list(id),
@@ -1207,7 +1207,7 @@ impl crate::PdfCraftApp {
     }
 
     /// Carry out what the list editor asked for.
-    pub fn bookmark_list_action(&mut self, id: pdfcraft_engine::DocId, action: ListAction) {
+    pub fn bookmark_list_action(&mut self, id: freakreader_engine::DocId, action: ListAction) {
         match action {
             ListAction::Cancel => {
                 self.bookmark_lists.remove(&id);
@@ -1233,14 +1233,14 @@ impl crate::PdfCraftApp {
                 if self.active_ids().map(|(_, active)| active) != Some(id) {
                     return;
                 }
-                match self.session.get(id).map(|d| pdfcraft_organize_check(d, &rows)) {
+                match self.session.get(id).map(|d| freakreader_organize_check(d, &rows)) {
                     Some(Err(why)) => {
                         if let Some(list) = self.bookmark_lists.get_mut(&id) {
                             list.message = Some(why);
                         }
                     }
                     _ => {
-                        if self.apply_edit(pdfcraft_engine::Edit::EditBookmarks { rows, toc }) {
+                        if self.apply_edit(freakreader_engine::Edit::EditBookmarks { rows, toc }) {
                             self.bookmark_lists.remove(&id);
                         } else if let Some(list) = self.bookmark_lists.get_mut(&id) {
                             list.message = Some(tl!("The bookmarks were not changed.").to_string());
@@ -1250,7 +1250,7 @@ impl crate::PdfCraftApp {
             }
             ListAction::PasteOutline(text, printed) => {
                 let Some(doc) = self.session.get(id) else { return };
-                let entries = pdfcraft_engine::toc::parse_outline_text(&text);
+                let entries = freakreader_engine::toc::parse_outline_text(&text);
                 if entries.is_empty() {
                     return;
                 }
@@ -1297,9 +1297,12 @@ impl crate::PdfCraftApp {
 }
 
 /// Rows the engine would refuse, said before the edit is tried (the engine checks again).
-fn pdfcraft_organize_check(doc: &pdfcraft_engine::Document, rows: &[OutlineRow]) -> Result<(), String> {
-    if rows.len() > pdfcraft_engine::MAX_OUTLINE_ROWS {
-        return Err(crate::i18n::fmt(tl!("At most {n} bookmarks can be written at once."), &[("n", &pdfcraft_engine::MAX_OUTLINE_ROWS.to_string())]));
+fn freakreader_organize_check(doc: &freakreader_engine::Document, rows: &[OutlineRow]) -> Result<(), String> {
+    if rows.len() > freakreader_engine::MAX_OUTLINE_ROWS {
+        return Err(crate::i18n::fmt(
+            tl!("At most {n} bookmarks can be written at once."),
+            &[("n", &freakreader_engine::MAX_OUTLINE_ROWS.to_string())],
+        ));
     }
     if !(doc.allows_assembly() && doc.read_only_reason.is_none()) {
         return Err(tl!("This document's bookmarks can't be changed.").to_string());
@@ -1332,7 +1335,7 @@ mod tests {
                 }
             })
             .collect();
-        BookmarkList::new(pdfcraft_engine::DocId(1), rows, key)
+        BookmarkList::new(freakreader_engine::DocId(1), rows, key)
     }
 
     fn shape(e: &BookmarkList) -> Vec<(String, usize)> {
@@ -1407,7 +1410,7 @@ mod tests {
 
 #[cfg(test)]
 mod apply_cost {
-    use crate::PdfCraftApp;
+    use crate::FreakreaderApp;
 
     /// A document of `pages` empty pages, each with its own page object.
     fn pdf(pages: usize) -> Vec<u8> {
@@ -1426,7 +1429,7 @@ mod apply_cost {
     /// Apply on a list with a row that needs fixing (an empty title), best of five rounds, on a
     /// document of `pages` pages: everything Apply does before the edit.
     fn held_apply(pages: usize) -> std::time::Duration {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.open_bytes("pages.pdf", None, pdf(pages)).expect("opens");
         let id = app.active_ids().expect("active").1;
         app.open_bookmark_list(id);

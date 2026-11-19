@@ -121,8 +121,8 @@ pub(crate) fn content_streams_within(doc: &Document, page: &Dict, budget: &mut D
 pub(crate) fn show_side_effects(op: &Op) -> Vec<Op> {
     let mut out = Vec::new();
     if op.is("\"") {
-        out.extend(op.num(0).map(|aw| Op::new("Tw", vec![pdfcraft_content::num(aw)])));
-        out.extend(op.num(1).map(|ac| Op::new("Tc", vec![pdfcraft_content::num(ac)])));
+        out.extend(op.num(0).map(|aw| Op::new("Tw", vec![freakreader_content::num(aw)])));
+        out.extend(op.num(1).map(|ac| Op::new("Tc", vec![freakreader_content::num(ac)])));
     }
     if op.is("'") || op.is("\"") {
         out.push(Op::new("T*", vec![]));
@@ -150,7 +150,7 @@ pub(crate) fn dropped_side_effects(ops: &[Op], i: usize, keep: bool, split_at: O
 /// alone by that advance. Only an advance along a horizontal baseline is expressible that way;
 /// one that isn't (a vertical run's, or one at a zero size) leaves the pen at the line matrix.
 pub(crate) fn reopen_text_object(tlm: [f64; 6], tm: [f64; 6], size: Option<f64>, scale: f64) -> Vec<Op> {
-    let n = pdfcraft_content::num;
+    let n = freakreader_content::num;
     let mut out = vec![Op::new("BT", vec![]), Op::new("Tm", tlm.iter().map(|v| n(*v)).collect())];
     // tm = [1 0 0 1 tx ty] x tlm: solve for the advance (tx, ty) in text space.
     let (dx, dy) = (tm[4] - tlm[4], tm[5] - tlm[5]);
@@ -203,7 +203,7 @@ pub(crate) fn dropped_advances_within(
         let denominator = s.state.size * s.state.scale;
         let adjustment = -1000.0 * s.advance / denominator;
         if denominator != 0.0 && adjustment.is_finite() {
-            out.entry(s.op).or_insert_with(|| Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
+            out.entry(s.op).or_insert_with(|| Op::new("TJ", vec![Object::Array(vec![freakreader_content::num(adjustment)])]));
         }
     }
     out
@@ -391,8 +391,8 @@ pub(crate) fn rewritten_contents(doc: &mut Document, streams: &[ContentStream], 
     })
 }
 
-pub(crate) fn page_dict(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
-    pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
+pub(crate) fn page_dict(doc: &Document, page: usize) -> Result<freakreader_model::Page, EditError> {
+    freakreader_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
 }
 
 fn fill_color(fill: &[Op]) -> [f64; 3] {
@@ -444,13 +444,13 @@ pub(crate) fn word_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, E
 /// page draws, not what its marked-content metadata says the glyphs mean. For checks that must
 /// not trust that metadata (the redaction audit). Takes the page itself, so a caller going
 /// through every page doesn't walk the page tree again for each.
-pub fn glyph_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<Vec<TextLine>, EditError> {
+pub fn glyph_text_lines(doc: &Document, page: &freakreader_model::Page) -> Result<Vec<TextLine>, EditError> {
     text_lines_in(doc, page, false, false)
 }
 
 /// [`text_lines`] of `p`; with `actual_text`, `/ActualText` replaces the glyphs it spans, and with
 /// `invisible_apart`, no show of invisible text joins the one before it.
-fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, invisible_apart: bool) -> Result<Vec<TextLine>, EditError> {
+fn text_lines_in(doc: &Document, p: &freakreader_model::Page, actual_text: bool, invisible_apart: bool) -> Result<Vec<TextLine>, EditError> {
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut cache = HashMap::new();
     let mut lines: Vec<TextLine> = Vec::new();
@@ -709,7 +709,7 @@ impl FormBudget {
 /// CTM at the `Do`, and the clip its `/BBox` makes (page space, under that same matrix, so a
 /// turned form keeps its turned box; a box of no area hides everything) if it has a valid one.
 pub(crate) struct FormCall {
-    pub(crate) obj: Option<pdfcraft_cos::ObjRef>,
+    pub(crate) obj: Option<freakreader_cos::ObjRef>,
     pub(crate) data: Vec<u8>,
     /// The form, and its `/Resources` when they are an object of their own, which is what
     /// [`FormCall::resources`] reads.
@@ -755,7 +755,7 @@ pub(crate) fn form_call(
     resources: &Dict,
     name: &[u8],
     ctm: Matrix,
-    path: &[pdfcraft_cos::ObjRef],
+    path: &[freakreader_cos::ObjRef],
     budget: &mut FormBudget,
 ) -> Option<FormCall> {
     let limited = path.len() >= MAX_FORM_DEPTH || budget.visits >= MAX_FORM_VISITS || budget.decode.remaining() == 0;
@@ -814,7 +814,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         doc: &'a Document,
         lines: Vec<TextLine>,
         next_stream: usize,
-        path: Vec<pdfcraft_cos::ObjRef>,
+        path: Vec<freakreader_cos::ObjRef>,
         budget: FormBudget,
     }
     /// `stream` gives the stream number of the operator at an index of `ops`.

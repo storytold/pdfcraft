@@ -64,11 +64,11 @@ pub(crate) fn strip_subset_prefix(name: &str) -> &str {
     }
 }
 
-/// PdfCraft patch (math extraction): the longest `/BaseFont` (bytes) a glyph reports; a hostile
+/// Freakreader patch (math extraction): the longest `/BaseFont` (bytes) a glyph reports; a hostile
 /// file can name a font in megabytes, and every glyph of it would carry the name.
 const MAX_BASE_FONT_LEN: usize = 256;
 
-/// PdfCraft patch (math extraction): the name of the font program a font dictionary draws with,
+/// Freakreader patch (math extraction): the name of the font program a font dictionary draws with,
 /// as `/BaseFont` gives it. A Type 0 font's own `/BaseFont` may carry its CMap's name after the
 /// font's (`CMMI10-Identity-H`), so the descendant's is read. A Type 3 font has no `/BaseFont`;
 /// the obsolete `/Name` stands in for it.
@@ -110,7 +110,7 @@ impl Glyph<'_> {
     /// 1. `ToUnicode` cmap
     /// 2. Glyph name → Unicode (via Adobe Glyph List)
     /// 3. Unicode naming conventions (e.g., "uni0041", "u0041")
-    /// 4. PdfCraft patch (100), Type1 and CFF fonts only: a name that only numbers its glyph, as
+    /// 4. Freakreader patch (100), Type1 and CFF fonts only: a name that only numbers its glyph, as
     ///    for Type3 fonts below
     ///
     /// **For CID Fonts (Type0):**
@@ -119,10 +119,10 @@ impl Glyph<'_> {
     ///
     /// **For Type3 Fonts:**
     /// 1. `ToUnicode` cmap
-    /// 2. PdfCraft patch: the `/Encoding` glyph name → Unicode (an Annex D.2 alias code reads as
+    /// 2. Freakreader patch: the `/Encoding` glyph name → Unicode (an Annex D.2 alias code reads as
     ///    the ordinary character)
-    /// 3. PdfCraft patch: a printable ASCII code (32–126) as itself
-    /// 4. PdfCraft patch (100): above 126, a name that only numbers its glyph (`C174`) as the
+    /// 3. Freakreader patch: a printable ASCII code (32–126) as itself
+    /// 4. Freakreader patch (100): above 126, a name that only numbers its glyph (`C174`) as the
     ///    code's Latin-1 character, when the number is that code and every numbered name in the
     ///    font names its own code
     ///
@@ -137,7 +137,7 @@ impl Glyph<'_> {
         }
     }
 
-    /// PdfCraft patch (math extraction): the character code the content stream showed (one byte
+    /// Freakreader patch (math extraction): the character code the content stream showed (one byte
     /// for a simple font, the CMap's code for a Type 0 font). TeX math fonts (CMMI, CMSY, CMEX)
     /// identify their symbols by this code.
     pub fn char_code(&self) -> u32 {
@@ -147,7 +147,7 @@ impl Glyph<'_> {
         }
     }
 
-    /// PdfCraft patch (math extraction): identifies the glyph's font, whatever its kind; glyphs
+    /// Freakreader patch (math extraction): identifies the glyph's font, whatever its kind; glyphs
     /// of one font share it (what [`OutlineGlyph::font_cache_key`] gives for outline fonts).
     pub fn font_cache_key(&self) -> u128 {
         match self {
@@ -156,7 +156,7 @@ impl Glyph<'_> {
         }
     }
 
-    /// PdfCraft patch (math extraction): the font program (kind and bytes) of an outline glyph;
+    /// Freakreader patch (math extraction): the font program (kind and bytes) of an outline glyph;
     /// `None` for a Type 3 glyph, which is drawn by its own procedures.
     pub fn font_program(&self) -> Option<FontProgram> {
         match self {
@@ -165,7 +165,7 @@ impl Glyph<'_> {
         }
     }
 
-    /// PdfCraft patch (math extraction): the font dictionary's `/BaseFont`, as written, subset
+    /// Freakreader patch (math extraction): the font dictionary's `/BaseFont`, as written, subset
     /// prefix included (`ABCDEF+CMMI10`); for a Type 0 font the descendant's, which names the
     /// font program. `None` for a Type 3 font (it has none) and for a font that names none.
     pub fn base_font(&self) -> Option<&str> {
@@ -175,7 +175,7 @@ impl Glyph<'_> {
         }
     }
 
-    /// PdfCraft patch (math extraction): the glyph's name, as the font's `/Encoding` (with its
+    /// Freakreader patch (math extraction): the glyph's name, as the font's `/Encoding` (with its
     /// `/Differences`) or built-in encoding gives it for the character code (`alpha`, `summationtext`).
     /// `None` when the font has no name for the code, as a Type 0 font has none.
     pub fn glyph_name(&self) -> Option<String> {
@@ -205,7 +205,7 @@ pub struct OutlineGlyph {
     pub(crate) id: GlyphId,
     pub(crate) font: OutlineFont,
     pub(crate) char_code: u32,
-    /// PdfCraft patch (math extraction): the font dictionary's `/BaseFont`, see [`Glyph::base_font`].
+    /// Freakreader patch (math extraction): the font dictionary's `/BaseFont`, see [`Glyph::base_font`].
     pub(crate) base_font: Option<Arc<str>>,
 }
 
@@ -246,23 +246,23 @@ impl OutlineGlyph {
         self.id
     }
 
-    /// PdfCraft patch (math extraction): the character code the content stream showed.
+    /// Freakreader patch (math extraction): the character code the content stream showed.
     pub fn char_code(&self) -> u32 {
         self.char_code
     }
 
-    /// PdfCraft patch (math extraction): see [`Glyph::base_font`].
+    /// Freakreader patch (math extraction): see [`Glyph::base_font`].
     pub fn base_font(&self) -> Option<&str> {
         self.base_font.as_deref()
     }
 
-    /// PdfCraft patch (math extraction): see [`Glyph::glyph_name`]. A CFF font program without
+    /// Freakreader patch (math extraction): see [`Glyph::glyph_name`]. A CFF font program without
     /// an encoding entry for the code names the glyph by its charset.
     pub fn glyph_name(&self) -> Option<String> {
         self.font.glyph_name(self.char_code, self.id)
     }
 
-    /// PdfCraft patch (math extraction): the font program this glyph is drawn from, of whatever
+    /// Freakreader patch (math extraction): the font program this glyph is drawn from, of whatever
     /// kind. Unlike [`font_data`](Self::font_data), which stays `None` for a Type 1 font so that
     /// every caller of it still gets an OpenType or CFF program, this names the kind of the bytes
     /// (a Type 1 program is not an sfnt and no parser for one may be given it) and holds
@@ -271,7 +271,7 @@ impl OutlineGlyph {
         self.font.font_program()
     }
 
-    /// PdfCraft patch: whether this glyph belongs to a vertical-writing Type0 font.
+    /// Freakreader patch: whether this glyph belongs to a vertical-writing Type0 font.
     /// The glyph outline stays upright; text extraction must follow the font's advance axis.
     pub fn is_vertical(&self) -> bool {
         matches!(&self.font, OutlineFont::Type0(font) if !font.is_horizontal())
@@ -285,7 +285,7 @@ impl OutlineGlyph {
         self.font.glyph_advance_width(self.char_code)
     }
 
-    /// PdfCraft patch: for a glyph of a vertical-writing Type0 font, its width w0 (the
+    /// Freakreader patch: for a glyph of a vertical-writing Type0 font, its width w0 (the
     /// horizontal displacement from `/W` or `/DW`), which is how wide the glyph sits across the
     /// column (ISO 32000-2 §9.7.4.3). `None` for horizontal writing, where
     /// [`advance_width`](Self::advance_width) gives it.
@@ -319,7 +319,7 @@ pub struct Type3Glyph<'a> {
     pub(crate) settings: InterpreterSettings,
     pub(crate) nesting_depth: u32,
     pub(crate) char_code: u32,
-    /// PdfCraft patch (math extraction): the font's `/Name`, see [`Type3Glyph::base_font`].
+    /// Freakreader patch (math extraction): the font's `/Name`, see [`Type3Glyph::base_font`].
     pub(crate) base_font: Option<Arc<str>>,
 }
 
@@ -339,36 +339,36 @@ impl<'a> Type3Glyph<'a> {
 
     /// Returns the Unicode code point for this glyph, if available: the `ToUnicode` cmap, then
     /// the `/Encoding` glyph name, a printable ASCII code, and a numbered glyph name at its own
-    /// code (PdfCraft patches).
+    /// code (Freakreader patches).
     ///
     /// See [`Glyph::as_unicode`] for details on the fallback chain used.
     pub fn as_unicode(&self) -> Option<BfString> {
         self.font.char_code_to_unicode(self.char_code)
     }
 
-    /// PdfCraft patch: the advance width in glyph space (1000 units per em), from `/Widths`.
+    /// Freakreader patch: the advance width in glyph space (1000 units per em), from `/Widths`.
     pub fn advance_width(&self) -> Option<f32> {
         u8::try_from(self.char_code).ok().map(|c| self.font.glyph_width(c))
     }
 
-    /// PdfCraft patch (math extraction): the character code the content stream showed.
+    /// Freakreader patch (math extraction): the character code the content stream showed.
     pub fn char_code(&self) -> u32 {
         self.char_code
     }
 
-    /// PdfCraft patch (math extraction): a Type 3 font dictionary has no `/BaseFont` (Table 110),
+    /// Freakreader patch (math extraction): a Type 3 font dictionary has no `/BaseFont` (Table 110),
     /// so this is the `/Name` it may carry (obsolete, but TeX's dvips writes one), or `None`.
     pub fn base_font(&self) -> Option<&str> {
         self.base_font.as_deref()
     }
 
-    /// PdfCraft patch (math extraction): identifies the font (not the glyph, as the
+    /// Freakreader patch (math extraction): identifies the font (not the glyph, as the
     /// [`CacheKey`] of the glyph does), as [`OutlineGlyph::font_cache_key`] does for outline fonts.
     pub fn font_cache_key(&self) -> u128 {
         self.font.cache_key()
     }
 
-    /// PdfCraft patch (math extraction): the glyph name `/Encoding` gives the code, which is also
+    /// Freakreader patch (math extraction): the glyph name `/Encoding` gives the code, which is also
     /// the name of its glyph procedure in `/CharProcs`.
     pub fn glyph_name(&self) -> Option<String> {
         u8::try_from(self.char_code).ok().and_then(|c| self.font.glyph_name(c)).map(str::to_string)
@@ -390,7 +390,7 @@ impl<'a> Font<'a> {
         font_resolver: &FontResolverFn,
         cmap_resolver: &CMapResolverFn,
     ) -> Option<Self> {
-        // PdfCraft patch (94): a font dictionary whose `/Subtype` is missing or the empty name
+        // Freakreader patch (94): a font dictionary whose `/Subtype` is missing or the empty name
         // (`/Subtype /`) is read as a Type 1 font, so its `/BaseFont` still picks the font: a
         // `/Courier-Bold` was drawn in the Helvetica fallback (PDFBOX-1988). `/Subtype` is
         // required (ISO 32000-2 §9.6.2.1, Table 109); other readers fall back to Type 1 this way.
@@ -423,7 +423,7 @@ impl<'a> Font<'a> {
         Some(Self(cache_key, f_type, base_font_name(dict, subtype)))
     }
 
-    /// PdfCraft patch (90): whether this is a Type 3 font without `/Widths` (or
+    /// Freakreader patch (90): whether this is a Type 3 font without `/Widths` (or
     /// `/FirstChar`/`/LastChar`), whose glyphs advance by their `d0`/`d1` widths.
     pub(crate) fn type3_widths_missing(&self) -> bool {
         matches!(&self.1, FontType::Type3(t) if t.widths_missing())
@@ -611,7 +611,7 @@ impl Encoding {
         }
     }
 
-    /// PdfCraft patch: the glyph name an Annex D.2 *alias code* reads as when the glyph is taken
+    /// Freakreader patch: the glyph name an Annex D.2 *alias code* reads as when the glyph is taken
     /// as text rather than looked up in a font program; `None` for every other code.
     ///
     /// Annex D.2 gives WinAnsiEncoding codes 0xA0 and 0xAD the glyph names `space` and `hyphen`,
@@ -733,7 +733,7 @@ impl FallbackFontQuery {
         Self::with_descriptor(dict, dict.get::<Dict<'_>>(FONT_DESC))
     }
 
-    /// PdfCraft patch: the query for the font `dict` names, with its style read from
+    /// Freakreader patch: the query for the font `dict` names, with its style read from
     /// `descriptor`. A Type 0 font has no font descriptor of its own; its descendant CIDFont
     /// has it (ISO 32000-2 §9.7.4.1, §9.7.6.1).
     pub(crate) fn with_descriptor(dict: &Dict<'_>, descriptor: Option<Dict<'_>>) -> Self {
@@ -842,7 +842,7 @@ pub(crate) fn glyph_name_to_unicode(name: &str) -> Option<char> {
     })
 }
 
-/// PdfCraft patch: the text of a glyph name `glyph_name_to_unicode` doesn't know, by the
+/// Freakreader patch: the text of a glyph name `glyph_name_to_unicode` doesn't know, by the
 /// Adobe Glyph List Specification's full mapping: drop everything from the first `.`
 /// (`hyphen.case`, `a.sc`), split the rest on `_` into components (`f_i`, `f_f_l`), and map each
 /// one through the glyph list, as `uniXXXX[XXXX…]` (BMP values, four hex digits each) or as
@@ -885,7 +885,7 @@ pub(crate) fn glyph_name_to_text(name: &str) -> Option<BfString> {
     }
 }
 
-/// PdfCraft patch: the numbers a glyph name that only numbers its glyph gives (`C39`, `G27`,
+/// Freakreader patch: the numbers a glyph name that only numbers its glyph gives (`C39`, `G27`,
 /// `MT174`: one to three ASCII letters, then one to six decimal or hexadecimal digits), for
 /// every split into letters and digits, read in decimal and in hexadecimal (`GA9` is `G` with
 /// hex `A9`); nothing for any other name. Everything from the first `.` is dropped first, as
@@ -912,7 +912,7 @@ fn glyph_name_numbers(name: &str) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-/// PdfCraft patch: whether every glyph name in a simple font's encoding that only numbers its
+/// Freakreader patch: whether every glyph name in a simple font's encoding that only numbers its
 /// glyph (see `glyph_name_numbers`) names the very code it sits at, in decimal or hexadecimal.
 /// Names the glyph list or its `uni`/`u` forms read are not numbered names. A font whose names
 /// number something else (`/Differences [1 /C70 /C105 …]`, a glyph's order in the subset)
@@ -938,7 +938,7 @@ pub(crate) fn numbered_names_name_their_codes<'a>(
         })
 }
 
-/// PdfCraft patch: the text of a glyph name outside the glyph list that only numbers its glyph
+/// Freakreader patch: the text of a glyph name outside the glyph list that only numbers its glyph
 /// (see `glyph_name_numbers`) when that number is the very code the glyph is shown with: the
 /// code's Latin-1 character, for codes above 127 too (`C174` reads `®`), as pdftotext, PDFium
 /// and MuPDF read it. The name and the code then agree, so nothing is guessed from an
@@ -955,7 +955,7 @@ pub(crate) fn numbered_glyph_name_at_its_code(name: &str, code: u8) -> Option<Bf
         .then_some(BfString::Char(c))
 }
 
-/// PdfCraft patch (92): the character a `uniXXXX` or `uXXXX` to `uXXXXXX` glyph name stands
+/// Freakreader patch (92): the character a `uniXXXX` or `uXXXX` to `uXXXXXX` glyph name stands
 /// for, by the Adobe Glyph List Specification: `uni` and exactly four uppercase hex digits, or
 /// `u` and four to six; a value in the surrogate range or past U+10FFFF is no character. The
 /// text of a glyph goes by this rule, so `uni65`, `uni20ac` and `u41` read as nothing, as they
@@ -976,7 +976,7 @@ pub(crate) fn agl_unicode_from_name(name: &str) -> Option<char> {
 }
 
 /// Upstream's lenient reading of a `uni…` or `u…` name (any number of hex digits, either case),
-/// kept for finding a glyph in a font: PdfCraft patch (92) reads text by
+/// kept for finding a glyph in a font: Freakreader patch (92) reads text by
 /// [`agl_unicode_from_name`] instead.
 pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
     let convert = |input: &str| u32::from_str_radix(input, 16).ok().and_then(char::from_u32);

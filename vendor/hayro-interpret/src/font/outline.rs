@@ -27,7 +27,7 @@ pub struct OutlineFontData {
     pub is_monospace: bool,
 }
 
-/// PdfCraft patch (math extraction): which kind of program a [`FontProgram`] holds.
+/// Freakreader patch (math extraction): which kind of program a [`FontProgram`] holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontProgramKind {
     /// A Type 1 program (`/FontFile`: PFA/PFB-style cleartext and an eexec section). Not an sfnt.
@@ -40,7 +40,7 @@ pub enum FontProgramKind {
     Standard,
 }
 
-/// PdfCraft patch (math extraction): the program a glyph's font draws from.
+/// Freakreader patch (math extraction): the program a glyph's font draws from.
 #[derive(Clone)]
 pub struct FontProgram {
     /// What `data` is.
@@ -147,7 +147,7 @@ impl OutlineFont {
         }
     }
 
-    /// PdfCraft patch (math extraction): the glyph's name, see `Glyph::glyph_name`.
+    /// Freakreader patch (math extraction): the glyph's name, see `Glyph::glyph_name`.
     pub(crate) fn glyph_name(&self, code: u32, gid: GlyphId) -> Option<String> {
         match self {
             Self::Type1(t) => t.glyph_name(code, gid),
@@ -156,7 +156,7 @@ impl OutlineFont {
         }
     }
 
-    /// PdfCraft patch (math extraction): the font program of whatever kind, see
+    /// Freakreader patch (math extraction): the font program of whatever kind, see
     /// `OutlineGlyph::font_program`.
     pub(crate) fn font_program(&self) -> FontProgram {
         match self {

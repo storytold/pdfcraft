@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::PdfCraftApp;
+use crate::FreakreaderApp;
 use egui_kittest::{Harness, kittest::Queryable};
 
 thread_local! {
@@ -87,7 +87,7 @@ impl Drop for ClipboardProbe {
     }
 }
 
-fn input(h: &mut Harness<'_, PdfCraftApp>, events: impl IntoIterator<Item = egui::Event>) {
+fn input(h: &mut Harness<'_, FreakreaderApp>, events: impl IntoIterator<Item = egui::Event>) {
     h.input_mut().events.extend(events);
     let ctx = h.ctx.clone();
     let mut raw = std::mem::take(h.input_mut());
@@ -99,13 +99,13 @@ fn input(h: &mut Harness<'_, PdfCraftApp>, events: impl IntoIterator<Item = egui
 #[test]
 fn copying_text_then_opening_the_page_menu_never_reads_the_native_clipboard() {
     let probe = ClipboardProbe::new();
-    let bytes = pdfcraft_engine::Session::new().create_from_text("Clipboard", "Hello clipboard").unwrap();
+    let bytes = freakreader_engine::Session::new().create_from_text("Clipboard", "Hello clipboard").unwrap();
     // A selection is copied with its formatting (HTML with a plain-text alternative) through a
     // clipboard the app keeps open; this stands in for it, so the test writes nothing native.
     let rich = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let seen = rich.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("clipboard.pdf", None, bytes.as_ref().clone()).unwrap();
         app.system_clipboard = true;
@@ -162,7 +162,7 @@ fn copying_text_then_opening_the_page_menu_never_reads_the_native_clipboard() {
     assert_eq!(probe.accesses(), 0, "opening the menu must not enter a native clipboard call that can block on Wayland");
     h.run_steps(5);
     assert_eq!(probe.accesses(), 0, "keeping the menu open must not poll the clipboard");
-    if let Some(path) = std::env::var_os("PDFCRAFT_CLIPBOARD_MENU_SHOT") {
+    if let Some(path) = std::env::var_os("FREAKREADER_CLIPBOARD_MENU_SHOT") {
         h.render().unwrap().save(path).unwrap();
     }
     // An unavailable system clipboard must not fall back to a stale cached image.
@@ -178,10 +178,10 @@ fn copying_text_then_opening_the_page_menu_never_reads_the_native_clipboard() {
     assert!(!doc.dirty, "a rejected paste does not modify the document");
 }
 
-fn harness(image: bool) -> Harness<'static, PdfCraftApp> {
-    let bytes = pdfcraft_engine::Session::new().create_from_text("Clipboard", "Hello clipboard").unwrap();
+fn harness(image: bool) -> Harness<'static, FreakreaderApp> {
+    let bytes = freakreader_engine::Session::new().create_from_text("Clipboard", "Hello clipboard").unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("clipboard.pdf", None, bytes.as_ref().clone()).unwrap();
         if image {
@@ -196,7 +196,7 @@ fn harness(image: bool) -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn menu(h: &mut Harness<'_, PdfCraftApp>, point: egui::Pos2) {
+fn menu(h: &mut Harness<'_, FreakreaderApp>, point: egui::Pos2) {
     for pressed in [true, false] {
         input(
             h,
@@ -209,7 +209,7 @@ fn menu(h: &mut Harness<'_, PdfCraftApp>, point: egui::Pos2) {
     h.run_steps(2);
 }
 
-fn paste_from_menu(h: &mut Harness<'_, PdfCraftApp>) {
+fn paste_from_menu(h: &mut Harness<'_, FreakreaderApp>) {
     let rect = h.state().views[0].page_screen_rect(0).unwrap();
     menu(h, rect.left_top() + egui::vec2(100.0, 100.0));
     h.get_by_label_contains("Paste").click();
@@ -229,7 +229,7 @@ fn native_clipboard_read_deadline_matches_the_platform() {
     assert_eq!(super::READ_TIMEOUT, expected_read_timeout());
 }
 
-fn timed_out(h: &Harness<'_, PdfCraftApp>, probe: &ClipboardProbe, elapsed: Duration) {
+fn timed_out(h: &Harness<'_, FreakreaderApp>, probe: &ClipboardProbe, elapsed: Duration) {
     assert!(elapsed < expected_read_timeout() + Duration::from_millis(600), "UI frame exceeded the bounded clipboard wait: {elapsed:?}");
     assert_eq!(probe.accesses(), 1, "one read, no duplicate text probe");
     assert!(!probe.backend.first_on_ui.load(Ordering::SeqCst), "read runs off the UI thread");

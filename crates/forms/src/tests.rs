@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, Object, SaveOptions, write_incremental};
+use freakreader_cos::{Document, Object, SaveOptions, write_incremental};
 
 use super::*;
 
@@ -189,7 +189,7 @@ fn script_caption_updates_every_widget_and_survives_save() {
             &mut NoScripts,
         )
         .unwrap();
-        let bytes = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+        let bytes = freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap();
         doc = Document::open(Arc::new(bytes)).unwrap();
         let all = fields(&doc);
         let button = field(&all, "clear_button");
@@ -249,7 +249,7 @@ fn button_caption_preserves_other_widgets_and_shared_dictionaries() {
         }
         let af = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"AcroForm").unwrap();
         doc.update_dict(af, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(parent)]))).unwrap();
-        let original = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+        let original = freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap();
         let original = Document::open(Arc::new(original)).unwrap();
         // Full saves can renumber objects: reacquire references from the reopened model.
         let f = field(&fields(&original), "clear_button").clone();
@@ -264,7 +264,7 @@ fn button_caption_preserves_other_widgets_and_shared_dictionaries() {
             assert_eq!(doc.get(first), untouched, "the other widget and all its appearances are untouched");
             assert_eq!(doc.get(mk), shared_mk, "shared MK is not patched in place");
             let bytes = if full {
-                pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap()
+                freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap()
             } else {
                 let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
                 assert!(bytes.starts_with(original.bytes().as_slice()));
@@ -288,7 +288,7 @@ fn button_caption_preserves_other_widgets_and_shared_dictionaries() {
         }
         let mut doc = original.clone();
         set_props(&mut doc, "clear_button", &FieldProps { caption_all: Some("Continue".into()), ..Default::default() }).unwrap();
-        let doc = Document::open(Arc::new(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let doc = Document::open(Arc::new(freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
         let f = field(&fields(&doc), "clear_button").clone();
         assert_eq!(f.widgets.iter().map(|w| w.caption.as_deref()).collect::<Vec<_>>(), [Some("Continue"), Some("Continue")]);
         assert!(f.widgets.iter().all(|w| ap(&doc, w).contains("(Continue) Tj")));
@@ -300,7 +300,7 @@ fn button_caption_preserves_other_widgets_and_shared_dictionaries() {
             &mut NoScripts,
         )
         .unwrap();
-        let doc = Document::open(Arc::new(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let doc = Document::open(Arc::new(freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
         let f = field(&fields(&doc), "clear_button").clone();
         assert_eq!(f.widgets.iter().map(|w| w.caption.as_deref()).collect::<Vec<_>>(), [Some("Proceed"), Some("Proceed")]);
         assert!(f.widgets.iter().all(|w| ap(&doc, w).contains("(Proceed) Tj")));
@@ -311,10 +311,10 @@ fn button_caption_preserves_other_widgets_and_shared_dictionaries() {
 fn button_caption_rejects_wrong_type_and_index_before_mutation() {
     let mut doc = fixture();
     for (name, wi) in [("name", 0), ("agree", 0), ("go", usize::MAX)] {
-        let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+        let before = freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap();
         let props = FieldProps { caption: Some((wi, "Clear Form".into())), name: Some("renamed".into()), ..Default::default() };
         assert!(set_props(&mut doc, name, &props).is_err());
-        assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
+        assert_eq!(freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
     }
     set_props(&mut doc, "go", &FieldProps { caption: Some((0, "提交".into())), ..Default::default() }).unwrap();
     assert_eq!(field(&fields(&doc), "go").widgets[0].caption.as_deref(), Some("提交"));
@@ -339,10 +339,10 @@ fn field_wide_button_caption_rejects_a_field_without_widgets() {
     let button = field(&all_fields, "empty");
     assert_eq!(button.kind, FieldKind::PushButton);
     assert!(button.widgets.is_empty());
-    let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+    let before = freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap();
     let result = set_props(&mut doc, "empty", &FieldProps { caption_all: Some("Caption".into()), ..Default::default() });
     assert!(result.is_err());
-    assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
+    assert_eq!(freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
 
 /// Read the drawn strings together with the appearance's actual font after saving and reopening.
@@ -354,7 +354,7 @@ fn appearance_text(doc: &Document, w: &Widget, font_name: &[u8]) -> (Object, Vec
     let resources = doc.resolve(stream.dict.get(b"Resources").unwrap());
     let fonts = doc.resolve(resources.as_dict().unwrap().get(b"Font").unwrap());
     let font = doc.resolve(fonts.as_dict().unwrap().get(font_name).unwrap());
-    let shown = pdfcraft_content::parse(&stream.decoded().unwrap())
+    let shown = freakreader_content::parse(&stream.decoded().unwrap())
         .ops
         .into_iter()
         .filter(|op| op.is("Tj"))
@@ -656,7 +656,7 @@ fn a_text_field_says_what_fits_it_as_its_appearance_draws_it() {
         let f = field(&all, name);
         appearance::text_box(&doc, f, &f.widgets[0])
     };
-    let helv = |s: &str, size: f64| pdfcraft_fonts::helvetica_width(s, size);
+    let helv = |s: &str, size: f64| freakreader_fonts::helvetica_width(s, size);
     // Single line at 12 pt: as wide as the 96 pt inside, and no wider.
     let fits_12: String = std::iter::repeat_n('W', (96.0 / helv("W", 12.0)) as usize).collect();
     assert!(tb("one").fits(&fits_12) && !tb("one").fits(&format!("{fits_12}W")), "{}", fits_12.len());
@@ -954,7 +954,7 @@ fn existing_field_font_encoding_keeps_italian_punctuation_visible() {
     assert_eq!(f.value, [value], "the stored value and the drawn text must agree");
     let (font, lines) = appearance_text(&doc, &f.widgets[0], b"Helv");
     assert_eq!(font, original_font, "keep the existing field's font and encoding");
-    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, font.as_dict().unwrap());
+    let metrics = freakreader_fonts::pdf::Metrics::from_dict(&doc, font.as_dict().unwrap());
     let shown = lines.concat();
     assert_eq!(metrics.decode(&shown), value, "decode the appearance with its actual font");
     assert_eq!(shown, b"Citt\xe0 Sant\x90Angelo \x84 qualit\xe0");
@@ -985,7 +985,7 @@ fn unavailable_glyph_uses_an_appearance_font_without_changing_the_source_font() 
     let font = font.as_dict().unwrap();
     assert_eq!(font.name(b"BaseFont"), Some(&b"Helvetica"[..]));
     assert_eq!(font.name(b"Encoding"), Some(&b"WinAnsiEncoding"[..]));
-    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, font);
+    let metrics = freakreader_fonts::pdf::Metrics::from_dict(&doc, font);
     let shown = lines.concat();
     assert_eq!(metrics.decode(&shown), value);
     assert_eq!(shown, b"Citt\xe0 Sant\x92Angelo \x97 qualit\xe0");
@@ -1014,7 +1014,7 @@ fn multiline_wrapping_keeps_encodable_text_without_requiring_ascii_space() {
     let (font, lines) = appearance_text(&doc, &f.widgets[0], b"Helv");
     assert_eq!(font, original_font);
     assert!(lines.len() >= 3 && lines.iter().all(|line| !line.is_empty()));
-    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(&doc, font.as_dict().unwrap());
+    let metrics = freakreader_fonts::pdf::Metrics::from_dict(&doc, font.as_dict().unwrap());
     assert_eq!(metrics.decode(&lines.concat()), value.replace('\n', ""));
 }
 
@@ -1052,7 +1052,7 @@ fn reused_standard_fonts_wrap_and_align_with_their_own_widths() {
         let w = &field(&all, name).widgets[0];
         let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
         let Object::Stream(s) = &*doc.get(n) else { panic!() };
-        let tm = pdfcraft_content::parse(&s.decoded().unwrap()).ops.into_iter().find(|op| op.is("Tm")).unwrap();
+        let tm = freakreader_content::parse(&s.decoded().unwrap()).ops.into_iter().find(|op| op.is("Tm")).unwrap();
         tm.operands[4].as_f64().unwrap()
     };
     assert!((start("code") - 174.0).abs() < 1e-3, "Courier: {}", start("code"));
@@ -1086,7 +1086,7 @@ fn remapped_standard_fonts_are_measured_by_the_glyph_each_code_draws() {
         let w = &field(&all, name).widgets[0];
         let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
         let Object::Stream(s) = &*doc.get(n) else { panic!() };
-        let tm = pdfcraft_content::parse(&s.decoded().unwrap()).ops.into_iter().find(|op| op.is("Tm")).unwrap();
+        let tm = freakreader_content::parse(&s.decoded().unwrap()).ops.into_iter().find(|op| op.is("Tm")).unwrap();
         tm.operands[4].as_f64().unwrap()
     };
     // The text ends at 198 (200 pt box, 2 pt padding): 26.68 pt of A's, or 20 pt by /Widths.
@@ -1171,7 +1171,7 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
         let w = &field(&all, name).widgets[0];
         let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
         let Object::Stream(s) = &*doc.get(n) else { panic!() };
-        let mark = doc.get(w.obj).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
+        let mark = doc.get(w.obj).as_dict().and_then(freakreader_fonts::undrawn_mark);
         (String::from_utf8_lossy(&s.decoded().unwrap()).into_owned(), mark)
     };
     // A WinAnsi field: the Chinese value is kept and marked; Helvetica draws `?` for it.
@@ -1225,7 +1225,7 @@ fn thai_a_field_font_cannot_hold_is_drawn_from_the_thai_face() {
     ];
     let mut doc = document(&objs);
     let thai = "ชื่อ: บุญฤทธิ์ น้ำฎู";
-    if pdfcraft_fonts::document_thai_font().is_none() {
+    if freakreader_fonts::document_thai_font().is_none() {
         let err = set_value(&mut doc, "name", &FieldValue::Text(thai.into())).unwrap_err();
         assert!(matches!(&err, FormError::Invalid(m) if m.contains("Thai") && m.contains("CRAFT_FONTS_DIR")), "{err}");
         assert_eq!(field(&fields(&doc), "name").value, ["Ada"]);
@@ -1237,7 +1237,7 @@ fn thai_a_field_font_cannot_hold_is_drawn_from_the_thai_face() {
     set_value(&mut doc, "note", &FieldValue::Text(format!("น้ำฎู {thai}\nปั้น ฎู"))).unwrap();
     let doc = reopen(&doc);
     assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc));
-    let (lo, hi) = (pdfcraft_fonts::shaped_text::thai_reach("ฎู").unwrap()[0], pdfcraft_fonts::shaped_text::thai_reach("น้ำ").unwrap()[1]);
+    let (lo, hi) = (freakreader_fonts::shaped_text::thai_reach("ฎู").unwrap()[0], freakreader_fonts::shaped_text::thai_reach("น้ำ").unwrap()[1]);
     for (name, height) in [("name", 20.0), ("big", 40.0), ("note", 100.0)] {
         let all = fields(&doc);
         let w = &field(&all, name).widgets[0];
@@ -1318,7 +1318,7 @@ fn check_boxes_and_radios_switch_states() {
     let size = field(&all, "size");
     assert_eq!(size.value, ["L"]);
     assert_eq!(size.widgets.iter().map(|w| w.state.clone().unwrap()).collect::<Vec<_>>(), ["Off", "L"]);
-    // The bare check box got PdfCraft's own appearances and kept its other keys.
+    // The bare check box got Freakreader's own appearances and kept its other keys.
     let bare = field(&all, "bare");
     assert_eq!(bare.value, ["Yes"]);
     assert_eq!(bare.widgets[0].on_state.as_deref(), Some("Yes"));
@@ -1564,7 +1564,7 @@ fn every_field_type_can_be_added_named_and_drawn() {
     {
         // One page.
         let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
-        let mut p = pdfcraft_cos::Dict::new();
+        let mut p = freakreader_cos::Dict::new();
         p.set(b"Type".to_vec(), Object::name("Page"));
         p.set(b"Parent".to_vec(), Object::Ref(pages));
         p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
@@ -1687,7 +1687,7 @@ fn deleting_the_last_kid_removes_the_emptied_ancestors_and_their_values() {
     let mut doc = form("7 0 R", "7 0 R");
     delete_field(&mut doc, "outer.inner.a").unwrap();
     assert_eq!(top(&doc), 0, "the emptied ancestors left /Fields");
-    let saved = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+    let saved = freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap();
     assert!(!saved.windows(6).any(|w| w == b"SECRET"), "the inherited value is gone from a full save");
 
     let mut doc = form("7 0 R 8 0 R", "7 0 R 8 0 R");
@@ -1774,7 +1774,7 @@ fn renaming_a_top_level_field_is_still_checked_against_top_level_names() {
 fn deleting_works_with_a_form_dictionary_inside_the_catalog() {
     let mut doc = fixture();
     let root = doc.root().unwrap();
-    let af = doc.get(pdfcraft_cos::ObjRef::new(4, 0)).as_dict().cloned().unwrap();
+    let af = doc.get(freakreader_cos::ObjRef::new(4, 0)).as_dict().cloned().unwrap();
     doc.update_dict(root, |d| d.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
     let before = fields(&doc).len();
     delete_field(&mut doc, "name").unwrap();
@@ -1786,7 +1786,7 @@ fn deleting_works_with_a_form_dictionary_inside_the_catalog() {
 fn one_page() -> Document {
     let mut doc = Document::new_empty();
     let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
-    let mut p = pdfcraft_cos::Dict::new();
+    let mut p = freakreader_cos::Dict::new();
     p.set(b"Type".to_vec(), Object::name("Page"));
     p.set(b"Parent".to_vec(), Object::Ref(pages));
     p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
@@ -1935,7 +1935,11 @@ fn a_custom_calculation_script_is_written_as_given_and_a_blank_one_removes_it() 
         assert_eq!((&actions.calculate, actions.scripts.calculate.as_deref()), (&Calculate::None, Some(js)), "read back as a script");
         assert!(actions.unsupported.contains(&"calculate"));
         let stored = calculate_action_js(&doc, "barcode").expect("an /AA /C action");
-        assert_eq!(stored.bytes, pdfcraft_cos::PdfString::text(js).bytes, "a text string, so ì isn't UTF-8 bytes another viewer reads as ì's pieces");
+        assert_eq!(
+            stored.bytes,
+            freakreader_cos::PdfString::text(js).bytes,
+            "a text string, so ì isn't UTF-8 bytes another viewer reads as ì's pieces"
+        );
         let order = calculation_order(&doc, &all);
         assert_eq!(order.fields.iter().map(|f| (f.name.as_str(), f.listed)).collect::<Vec<_>>(), [("barcode", true)]);
         assert_eq!(order.fields[0].reads, ["codice"]);
@@ -2491,7 +2495,7 @@ fn rows_and_columns_tab_right_to_left_in_a_document_bound_on_the_right() {
         all.into_iter().map(|x| x.1).collect()
     };
     let root = doc.root().unwrap();
-    let mut prefs = pdfcraft_cos::Dict::new();
+    let mut prefs = freakreader_cos::Dict::new();
     prefs.set(b"Direction".to_vec(), Object::name("R2L"));
     let prefs = doc.add(prefs);
     doc.update_dict(root, |c| c.set(b"ViewerPreferences".to_vec(), Object::Ref(prefs))).unwrap();
@@ -2695,7 +2699,7 @@ fn ordering_tabs_manually() {
     }
     // A comment between the widgets keeps its place.
     let page = page_refs(&doc)[0];
-    let mut note = pdfcraft_cos::Dict::new();
+    let mut note = freakreader_cos::Dict::new();
     note.set(b"Type".to_vec(), Object::name("Annot"));
     note.set(b"Subtype".to_vec(), Object::name("Text"));
     note.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
@@ -2732,7 +2736,7 @@ fn duplicating_a_field_across_pages_shares_its_value() {
     // A second and third page.
     let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
     for _ in 0..2 {
-        let mut p = pdfcraft_cos::Dict::new();
+        let mut p = freakreader_cos::Dict::new();
         p.set(b"Type".to_vec(), Object::name("Page"));
         p.set(b"Parent".to_vec(), Object::Ref(pages));
         p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
@@ -3155,7 +3159,7 @@ fn image_fields_ask_for_a_picture_and_show_it() {
     {
         d.set(k.to_vec(), v);
     }
-    let img = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(d, vec![0; 24])));
+    let img = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(d, vec![0; 24])));
     set_button_icon(&mut doc, &name, img, (4, 2)).unwrap();
     let w = doc.get(f.widgets[0].obj).as_dict().cloned().unwrap();
     let mk = w.get(b"MK").unwrap().as_dict().unwrap().clone();
@@ -3420,12 +3424,12 @@ fn detection_makes_a_row_of_touching_cells_one_comb_field() {
 #[test]
 fn page_shapes_reads_boxes_and_rules() {
     let mut doc = fixture();
-    let page = pdfcraft_model::pages(&doc)[0].obj;
-    let s = doc.add(pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(
+    let page = freakreader_model::pages(&doc)[0].obj;
+    let s = doc.add(freakreader_cos::Object::Stream(freakreader_cos::Stream::flate(
         Default::default(),
         b"q 2 0 0 2 0 0 cm 10 10 6 6 re S 20 50 m 120 50 l S 0 0 m 5 5 l S 30 300 100 0.5 re f Q",
     )));
-    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), pdfcraft_cos::Object::Ref(s))).unwrap();
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), freakreader_cos::Object::Ref(s))).unwrap();
     let sh = crate::detect::page_shapes(&doc, 0);
     assert_eq!(sh.boxes, [[20.0, 20.0, 32.0, 32.0]]);
     assert_eq!(sh.rules, [[40.0, 100.0, 240.0, 100.0], [60.0, 600.5, 260.0, 600.5]]);
@@ -3436,9 +3440,9 @@ fn page_shapes_preserves_content_piece_boundaries() {
     use crate::detect::{Candidate, Kind, Shapes, detect, page_shapes};
     let read = |pieces: &[&[u8]]| {
         let mut doc = one_page();
-        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let page = freakreader_model::pages(&doc)[0].obj;
         let contents =
-            pieces.iter().map(|bytes| Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Default::default(), bytes))))).collect();
+            pieces.iter().map(|bytes| Object::Ref(doc.add(Object::Stream(freakreader_cos::Stream::flate(Default::default(), bytes))))).collect();
         doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(contents))).unwrap();
         page_shapes(&doc, 0)
     };
@@ -3601,7 +3605,7 @@ fn filling_and_authoring_keep_shared_appearances_and_drop_stale_alternates() {
                 d.set(b"Type".to_vec(), Object::name("XObject"));
                 d.set(b"Subtype".to_vec(), Object::name("Form"));
                 d.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 10.into()]));
-                let r = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(d, bytes.to_vec())));
+                let r = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(d, bytes.to_vec())));
                 entries.set(key.to_vec(), Object::Ref(r));
             }
             entries.set(b"VendorState".to_vec(), Object::name("Retained"));
@@ -3622,7 +3626,7 @@ fn filling_and_authoring_keep_shared_appearances_and_drop_stale_alternates() {
                 }
                 assert_eq!(doc.resolve(&source), before, "a shared AP must not change");
                 let bytes = if full {
-                    pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap()
+                    freakreader_cos::write_full(&doc, &SaveOptions::default()).unwrap()
                 } else {
                     assert!(!doc.revisions().is_empty(), "incremental save needs an existing revision");
                     assert!(!doc.encryption_changed() && !doc.full_save_required(), "this edit must not require a full rewrite");
@@ -3676,7 +3680,7 @@ fn filling_and_authoring_keep_shared_appearances_and_drop_stale_alternates() {
 fn pushbutton_redraw_resolves_caption_and_layout_after_save_and_reopen() {
     fn saved(doc: &Document, full: bool) -> Document {
         let bytes = if full {
-            pdfcraft_cos::write_full(doc, &SaveOptions::default()).unwrap()
+            freakreader_cos::write_full(doc, &SaveOptions::default()).unwrap()
         } else {
             assert!(!doc.revisions().is_empty(), "incremental save needs an existing revision");
             assert!(!doc.encryption_changed() && !doc.full_save_required(), "this edit must not require a full rewrite");
@@ -3698,7 +3702,7 @@ fn pushbutton_redraw_resolves_caption_and_layout_after_save_and_reopen() {
                     add_field(&mut doc, 0, [50.0, 600.0, 250.0, 650.0], &NewField::Button { caption: "Original caption".into() }, Some("Picture"))
                         .unwrap();
                 let widget = field(&fields(&doc), &name).widgets[0].obj;
-                let caption = Object::String(pdfcraft_cos::PdfString::literal(b"Original caption".to_vec()));
+                let caption = Object::String(freakreader_cos::PdfString::literal(b"Original caption".to_vec()));
                 let caption = if indirect_caption { Object::Ref(doc.add(caption)) } else { caption };
                 let layout = Object::Int(i64::from(icon_only));
                 let layout = if indirect_layout { Object::Ref(doc.add(layout)) } else { layout };
@@ -3707,7 +3711,7 @@ fn pushbutton_redraw_resolves_caption_and_layout_after_save_and_reopen() {
                 icon_dict.set(b"Subtype".to_vec(), Object::name("Form"));
                 icon_dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 4.into(), 2.into()]));
                 let icon_bytes = b"0 0 4 2 re f\n";
-                let icon = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(icon_dict, icon_bytes.to_vec())));
+                let icon = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(icon_dict, icon_bytes.to_vec())));
                 let mut mk = Dict::new();
                 mk.set(b"CA".to_vec(), caption);
                 mk.set(b"TP".to_vec(), layout);
@@ -3771,7 +3775,7 @@ fn check_box_redraw_keeps_down_states_it_still_draws() {
         let mut d = Dict::new();
         d.set(b"Subtype".to_vec(), Object::name("Form"));
         d.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
-        let r = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(d, b"0 0 20 20 re f\n".to_vec())));
+        let r = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(d, b"0 0 20 20 re f\n".to_vec())));
         down.set(state.to_vec(), Object::Ref(r));
     }
     ap.set(b"D".to_vec(), Object::Dict(down));
@@ -3961,7 +3965,7 @@ fn partial_appearance_keeps_custom_default_appearance_and_font_resources() {
     dr.set(b"Font".to_vec(), Object::Dict(fonts));
     doc.update_dict(af, |d| d.set(b"DR".to_vec(), Object::Dict(dr))).unwrap();
     let da = "/ProjectFont 13 Tf 0.15 g 2 Tc";
-    doc.update_dict(obj, |d| d.set(b"DA".to_vec(), pdfcraft_cos::PdfString::literal(da.as_bytes().to_vec()))).unwrap();
+    doc.update_dict(obj, |d| d.set(b"DA".to_vec(), freakreader_cos::PdfString::literal(da.as_bytes().to_vec()))).unwrap();
 
     let patch = LookPatch { border: Some(Some([1.0, 0.0, 0.0])), width: Some(3.0), ..Default::default() };
     set_props(&mut doc, "name", &FieldProps { appearance: Some(patch), ..Default::default() }).unwrap();
@@ -4015,7 +4019,7 @@ fn repeated_partial_appearance_edits_keep_the_default_appearance_one_operator_ea
 fn a_font_only_edit_leaves_the_widget_and_a_shared_indirect_border_untouched() {
     let mut doc = fixture();
     let widgets = field(&fields(&doc), "size").widgets.clone();
-    let mut mk = pdfcraft_cos::Dict::new();
+    let mut mk = freakreader_cos::Dict::new();
     mk.set(b"BC".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into()]));
     let shared = doc.add(Object::Dict(mk));
     for w in &widgets {
@@ -4043,14 +4047,14 @@ fn partial_appearance_preserves_each_widgets_indirect_colours_and_border_extensi
     let widgets = field(&fields(&doc), "size").widgets.clone();
     let mut refs = Vec::new();
     for (i, widget) in widgets.iter().enumerate() {
-        let mut mk = pdfcraft_cos::Dict::new();
+        let mut mk = freakreader_cos::Dict::new();
         mk.set(b"BG".to_vec(), Object::Array(vec![Object::Real(i as f64), 0.into(), 1.into()]));
         mk.set(b"BC".to_vec(), Object::Array(vec![0.into(), Object::Real(i as f64), 0.into()]));
-        mk.set(b"CA".to_vec(), pdfcraft_cos::PdfString::text("l"));
+        mk.set(b"CA".to_vec(), freakreader_cos::PdfString::text("l"));
         mk.set(b"R".to_vec(), Object::Int(90));
         mk.set(b"VendorKey".to_vec(), Object::Int(71));
         let mk_ref = doc.add(Object::Dict(mk));
-        let mut bs = pdfcraft_cos::Dict::new();
+        let mut bs = freakreader_cos::Dict::new();
         bs.set(b"S".to_vec(), Object::name("D"));
         bs.set(b"W".to_vec(), Object::Real(1.0));
         bs.set(b"D".to_vec(), Object::Array(vec![4.into(), 2.into()]));
@@ -4060,7 +4064,7 @@ fn partial_appearance_preserves_each_widgets_indirect_colours_and_border_extensi
         doc.update_dict(widget.obj, |d| {
             d.set(b"MK".to_vec(), Object::Ref(mk_ref));
             d.set(b"BS".to_vec(), Object::Ref(bs_ref));
-            d.set(b"DA".to_vec(), pdfcraft_cos::PdfString::text(da));
+            d.set(b"DA".to_vec(), freakreader_cos::PdfString::text(da));
         })
         .unwrap();
         refs.push(mk_ref);
@@ -4101,8 +4105,8 @@ fn partial_appearance_preserves_each_widgets_indirect_colours_and_border_extensi
 fn a_whole_look_keeps_the_rest_of_an_indirect_mk() {
     let mut doc = fixture();
     let widget = field(&fields(&doc), "agree").widgets[0].obj;
-    let mut mk = pdfcraft_cos::Dict::new();
-    mk.set(b"CA".to_vec(), pdfcraft_cos::PdfString::text("8"));
+    let mut mk = freakreader_cos::Dict::new();
+    mk.set(b"CA".to_vec(), freakreader_cos::PdfString::text("8"));
     mk.set(b"R".to_vec(), Object::Int(90));
     mk.set(b"VendorKey".to_vec(), Object::Int(71));
     let mk_ref = doc.add(Object::Dict(mk));
@@ -4160,8 +4164,8 @@ fn invalid_appearance_patches_are_refused_before_anything_is_written() {
 fn page_shapes_preserves_closed_path_rectangle_height() {
     let shapes = |content: &[u8]| {
         let mut doc = fixture();
-        let page = pdfcraft_model::pages(&doc)[0].obj;
-        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Default::default(), content)));
+        let page = freakreader_model::pages(&doc)[0].obj;
+        let stream = doc.add(Object::Stream(freakreader_cos::Stream::flate(Default::default(), content)));
         doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
         crate::detect::page_shapes(&doc, 0)
     };
@@ -4175,8 +4179,8 @@ fn page_shapes_preserves_closed_path_rectangle_height() {
 
 fn detection_test_shapes(content: &[u8]) -> crate::detect::Shapes {
     let mut doc = fixture();
-    let page = pdfcraft_model::pages(&doc)[0].obj;
-    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Default::default(), content)));
+    let page = freakreader_model::pages(&doc)[0].obj;
+    let stream = doc.add(Object::Stream(freakreader_cos::Stream::flate(Default::default(), content)));
     doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
     crate::detect::page_shapes(&doc, 0)
 }
@@ -4276,7 +4280,7 @@ fn zero_max_len_is_unlimited_and_overrides_inherited_limit() {
 #[test]
 fn auto_text_size_fits_single_and_multiline_text() {
     use crate::appearance::auto_text_size;
-    use pdfcraft_fonts::{helvetica_width, wrap_with};
+    use freakreader_fonts::{helvetica_width, wrap_with};
     let long = "Weekly progress and diligence: CoBank refi, IL and Redwood Falls";
     // Single line: the height's size for short text, shrunk to the width for long text.
     assert_eq!(auto_text_size("Hi", 94.0, 8.0, false, helvetica_width), 8.0 / 1.15);
@@ -4324,9 +4328,9 @@ fn name_tree_nodes_sharing_one_long_kids_array_queue_it_a_bounded_number_of_time
     let mut doc = Document::new_empty();
     let action = doc.add(dict(vec![
         (b"S", Object::Name(b"JavaScript".to_vec())),
-        (b"JS", Object::String(pdfcraft_cos::PdfString::literal("var ready = true;"))),
+        (b"JS", Object::String(freakreader_cos::PdfString::literal("var ready = true;"))),
     ]));
-    let leaf = doc.add(dict(vec![(b"Names", Object::Array(vec![Object::String(pdfcraft_cos::PdfString::literal("init")), Object::Ref(action)]))]));
+    let leaf = doc.add(dict(vec![(b"Names", Object::Array(vec![Object::String(freakreader_cos::PdfString::literal("init")), Object::Ref(action)]))]));
     let kids = doc.add(Object::Null);
     let nodes: Vec<Object> = (0..10_000).map(|_| Object::Ref(doc.add(dict(vec![(b"Kids", Object::Ref(kids))])))).collect();
     let mut shared = vec![Object::Ref(leaf); 200_000];
@@ -4350,11 +4354,11 @@ fn a_direct_object_in_a_shared_kids_array_is_not_copied_for_every_node() {
     let mut doc = Document::new_empty();
     let action = doc.add(dict(vec![
         (b"S", Object::Name(b"JavaScript".to_vec())),
-        (b"JS", Object::String(pdfcraft_cos::PdfString::literal("var ready = true;"))),
+        (b"JS", Object::String(freakreader_cos::PdfString::literal("var ready = true;"))),
     ]));
-    let leaf = doc.add(dict(vec![(b"Names", Object::Array(vec![Object::String(pdfcraft_cos::PdfString::literal("init")), Object::Ref(action)]))]));
+    let leaf = doc.add(dict(vec![(b"Names", Object::Array(vec![Object::String(freakreader_cos::PdfString::literal("init")), Object::Ref(action)]))]));
     let kids = doc.add(Object::Null);
-    let big = dict(vec![(b"Pad", Object::String(pdfcraft_cos::PdfString::literal("x".repeat(2 << 20))))]);
+    let big = dict(vec![(b"Pad", Object::String(freakreader_cos::PdfString::literal("x".repeat(2 << 20))))]);
     let mut shared = vec![big];
     shared.extend((0..1_000).map(|_| Object::Ref(doc.add(dict(vec![(b"Kids", Object::Ref(kids))])))));
     shared.push(Object::Ref(leaf));
@@ -4552,7 +4556,7 @@ fn the_field_appearance_cache_sees_every_input() {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         "<< /BG [1 1 1] >>".into(),
     ]);
-    let r = |n: u32| pdfcraft_cos::ObjRef::new(n, 0);
+    let r = |n: u32| freakreader_cos::ObjRef::new(n, 0);
     let mut cache = FieldAppearanceCache::default();
     let mut redraw = |doc: &Document| {
         let before = cache.builds();
@@ -4595,7 +4599,7 @@ fn the_field_appearance_cache_sees_indirect_resources() {
         "<< /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >>".into(),
         "(/Helv 12 Tf 0 g)".into(),
     ]);
-    let r = |n: u32| pdfcraft_cos::ObjRef::new(n, 0);
+    let r = |n: u32| freakreader_cos::ObjRef::new(n, 0);
     let mut cache = FieldAppearanceCache::default();
     let mut redraw = |doc: &Document| {
         let before = cache.builds();
@@ -4659,23 +4663,23 @@ fn a_script_reading_many_fields_merges_its_reads_in_one_pass() {
 
 /// 300 fields and 300 document scripts that all name one 1 MiB JavaScript stream.
 fn repeated_script_references() -> Document {
-    use pdfcraft_cos::Stream;
+    use freakreader_cos::Stream;
     let dict = |entries: Vec<(&[u8], Object)>| -> Object { Object::Dict(entries.into_iter().map(|(k, v)| (k.to_vec(), v)).collect()) };
     let mut doc = Document::new_empty();
-    let js = doc.add(Stream::flate(pdfcraft_cos::Dict::new(), &vec![b'x'; 1 << 20]));
+    let js = doc.add(Stream::flate(freakreader_cos::Dict::new(), &vec![b'x'; 1 << 20]));
     let action = doc.add(dict(vec![(b"S", Object::Name(b"JavaScript".to_vec())), (b"JS", Object::Ref(js))]));
     let fields: Vec<Object> = (0..300)
         .map(|i| {
             Object::Ref(doc.add(dict(vec![
                 (b"FT", Object::Name(b"Tx".to_vec())),
-                (b"T", Object::String(pdfcraft_cos::PdfString::literal(format!("f{i}")))),
+                (b"T", Object::String(freakreader_cos::PdfString::literal(format!("f{i}")))),
                 (b"Rect", Object::Array([0, 0, 10, 10].map(Object::from).to_vec())),
                 (b"AA", dict(vec![(b"C", Object::Ref(action))])),
             ])))
         })
         .collect();
     let names: Vec<Object> =
-        (0..300).flat_map(|i| [Object::String(pdfcraft_cos::PdfString::literal(format!("s{i:03}"))), Object::Ref(action)]).collect();
+        (0..300).flat_map(|i| [Object::String(freakreader_cos::PdfString::literal(format!("s{i:03}"))), Object::Ref(action)]).collect();
     let catalog = doc.add(dict(vec![
         (b"Type", Object::Name(b"Catalog".to_vec())),
         (b"AcroForm", dict(vec![(b"Fields", Object::Array(fields))])),
@@ -4831,7 +4835,7 @@ fn a_pdfa_declaration_is_read_from_metadata_within_its_cap() {
     // 3.5 MiB stored as hex, then Flate: its stages decode 7 and 3.5 MiB, each within the cap.
     let xmp = pdfa(7 << 19);
     let hex: Vec<u8> = xmp.bytes().flat_map(|b| [b"0123456789ABCDEF"[usize::from(b >> 4)], b"0123456789ABCDEF"[usize::from(b & 15)]]).collect();
-    let mut stream = pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), &hex);
+    let mut stream = freakreader_cos::Stream::flate(freakreader_cos::Dict::new(), &hex);
     stream.dict.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")]));
     let mut doc = Document::new_empty();
     let metadata = doc.add(Object::Stream(stream));
@@ -5096,7 +5100,7 @@ fn dr_fonts(doc: &Document) -> Dict {
 }
 
 /// #3441: Acrobat shows nothing in a text field it redraws after typing when the field's `/DR`
-/// font is a dictionary written inline. A form PdfCraft makes holds each font as its own object.
+/// font is a dictionary written inline. A form Freakreader makes holds each font as its own object.
 #[test]
 fn a_new_form_holds_its_fonts_as_objects() {
     let mut doc = document(&[
@@ -5172,7 +5176,7 @@ fn an_indirect_resource_dictionary_and_a_complete_inline_set_are_handled() {
 
 /// #3441: fonts the form already has are its own, not replaced by the standard ones: an inline
 /// `/Helv` that is Arial becomes an object that is still Arial, a `/TiRo` object stays that
-/// object, and a form needing no change leaves its `/DR` object unwritten. The fonts PdfCraft
+/// object, and a form needing no change leaves its `/DR` object unwritten. The fonts Freakreader
 /// adds use WinAnsi, as Acrobat's do.
 #[test]
 fn existing_form_fonts_are_kept_and_an_unchanged_resource_dictionary_is_not_rewritten() {
@@ -5188,7 +5192,7 @@ fn existing_form_fonts_are_kept_and_an_unchanged_resource_dictionary_is_not_rewr
     let fonts = dr_fonts(&doc);
     let font = |name: &str| doc.get(fonts.reference(name.as_bytes()).unwrap()).as_dict().cloned().unwrap();
     assert_eq!(font("Helv").name(b"BaseFont"), Some(&b"Arial"[..]), "the form's own Helv");
-    assert_eq!(fonts.reference(b"TiRo"), Some(pdfcraft_cos::ObjRef::new(5, 0)), "the same object");
+    assert_eq!(fonts.reference(b"TiRo"), Some(freakreader_cos::ObjRef::new(5, 0)), "the same object");
     assert_eq!(font("Cour").name(b"Encoding"), Some(&b"WinAnsiEncoding"[..]));
 
     // Every font an object already, /DR an object: adding a field leaves /DR as it was.
@@ -5327,27 +5331,32 @@ fn assert_requested_font_shapes(doc: &Document, acro: &Dict, dr: &Object, fonts:
     let base = |name: &[u8]| fonts.reference(name).and_then(|r| doc.get(r).as_dict().and_then(|f| f.name(b"BaseFont").map(<[u8]>::to_vec)));
     match case.helv {
         "inline" => assert_eq!(base(b"Helv").as_deref(), Some(&b"Arial"[..]), "{}", case.description),
-        "object" => assert_eq!(fonts.reference(b"Helv"), Some(pdfcraft_cos::ObjRef::new(7, 0)), "{}", case.description),
-        "dangling" => assert_eq!(fonts.reference(b"Helv"), Some(pdfcraft_cos::ObjRef::new(99, 0)), "{}", case.description),
+        "object" => assert_eq!(fonts.reference(b"Helv"), Some(freakreader_cos::ObjRef::new(7, 0)), "{}", case.description),
+        "dangling" => assert_eq!(fonts.reference(b"Helv"), Some(freakreader_cos::ObjRef::new(99, 0)), "{}", case.description),
         "null" => assert_eq!(fonts.get(b"Helv"), Some(&Object::Null), "{}", case.description),
         "number" => assert_eq!(fonts.get(b"Helv"), Some(&Object::Int(3)), "{}", case.description),
         _ => assert_eq!(base(b"Helv").as_deref(), Some(&b"Helvetica"[..]), "{}", case.description),
     }
     match case.mine {
         "inline" => assert_eq!(base(b"Mine").as_deref(), Some(&b"Symbol"[..]), "{}", case.description),
-        "object" => assert_eq!(fonts.reference(b"Mine"), Some(pdfcraft_cos::ObjRef::new(8, 0)), "{}", case.description),
+        "object" => assert_eq!(fonts.reference(b"Mine"), Some(freakreader_cos::ObjRef::new(8, 0)), "{}", case.description),
         _ => assert!(!fonts.contains(b"Mine"), "{}", case.description),
     }
     if case.dr == "object" {
-        assert_eq!(acro.reference(b"DR"), Some(pdfcraft_cos::ObjRef::new(5, 0)), "{}: /DR stays its object", case.description);
+        assert_eq!(acro.reference(b"DR"), Some(freakreader_cos::ObjRef::new(5, 0)), "{}: /DR stays its object", case.description);
     }
     if case.fonts == "object" {
-        assert_eq!(dr.as_dict().unwrap().reference(b"Font"), Some(pdfcraft_cos::ObjRef::new(6, 0)), "{}: /Font stays its object", case.description);
+        assert_eq!(
+            dr.as_dict().unwrap().reference(b"Font"),
+            Some(freakreader_cos::ObjRef::new(6, 0)),
+            "{}: /Font stays its object",
+            case.description
+        );
     }
 }
 
 /// #3441 (review follow-up): filling a field converts the form's inline `/DR` fonts, so a form
-/// an earlier PdfCraft made works in Acrobat once it has been filled here. Nothing is added. A
+/// an earlier Freakreader made works in Acrobat once it has been filled here. Nothing is added. A
 /// form a signature covers keeps `/DR` as the signer saw it, and a form whose fonts are objects
 /// already leaves its `/DR` object unwritten.
 #[test]
@@ -5383,7 +5392,7 @@ fn filling_a_field_makes_inline_form_fonts_objects_unless_the_form_is_signed() {
 
     // An empty signature field signs nothing: the form is converted as an unsigned one.
     let mut doc = form(true, &format!("<< /Font << {inline} >> >>"));
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+    doc.update_dict(freakreader_cos::ObjRef::new(6, 0), |d| {
         d.remove(b"V");
     })
     .unwrap();
@@ -5409,7 +5418,7 @@ fn a_signature_value_on_a_parent_field_keeps_the_form_fonts_as_signed() {
         "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <00> >>".into(),
         "<< /Type /Annot /Subtype /Widget /T (s1) /Parent 6 0 R /Rect [0 0 0 0] /P 3 0 R >>".into(),
     ]);
-    let kid = pdfcraft_cos::ObjRef::new(8, 0);
+    let kid = freakreader_cos::ObjRef::new(8, 0);
     assert!(fields(&doc).iter().any(|f| f.obj == kid && f.kind == FieldKind::Signature), "the kid is the signature field");
     set_value(&mut doc, "name", &FieldValue::Text("Ada".into())).unwrap();
     let doc = reopen(&doc);
@@ -5463,7 +5472,7 @@ fn inherited_and_widget_password_values_are_cleared() {
         assert!(value(&doc, n).iter().all(|v| v.is_empty()), "{n} cleared");
     }
     assert_eq!(value(&doc, "grp.plain"), ["shared2"], "the shared value stays for the plain field");
-    let has_v = |doc: &Document, n: u32| doc.get(pdfcraft_cos::ObjRef { num: n, generation: 0 }).as_dict().is_some_and(|d| d.get(b"V").is_some());
+    let has_v = |doc: &Document, n: u32| doc.get(freakreader_cos::ObjRef { num: n, generation: 0 }).as_dict().is_some_and(|d| d.get(b"V").is_some());
     assert!(!has_v(&doc, 5), "an ancestor only password fields inherit from loses its value");
     assert!(!has_v(&doc, 7), "a widget's value is removed");
     assert!(has_v(&doc, 10), "a shared ancestor keeps its value");
@@ -5794,7 +5803,7 @@ fn state_ap(doc: &Document, w: &Widget, state: &str) -> String {
     String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
 }
 
-/// The decoded appearance PdfCraft would save for text or choice field `name` of `doc`.
+/// The decoded appearance Freakreader would save for text or choice field `name` of `doc`.
 fn saved_look(doc: &Document, name: &str) -> String {
     let all = fields(doc);
     let f = field(&all, name);
@@ -6408,7 +6417,7 @@ fn a_group_with_indirect_kids_keeps_its_buttons_when_joined() {
 fn joining_radio_buttons_that_share_a_value_keep_sharing_it() {
     let mut doc = two_radio_groups("Choice1", "Choice1");
     let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
-    let mut p = pdfcraft_cos::Dict::new();
+    let mut p = freakreader_cos::Dict::new();
     p.set(b"Type".to_vec(), Object::name("Page"));
     p.set(b"Parent".to_vec(), Object::Ref(pages));
     p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
@@ -6436,18 +6445,18 @@ fn merged_radios(specs: &[(&str, &str, f64)]) -> Document {
     let af = crate::author::ensure_form(&mut doc).unwrap();
     let mut made = Vec::new();
     for &(name, state, x) in specs {
-        let look = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), b"0 g".to_vec())));
-        let mut n = pdfcraft_cos::Dict::new();
+        let look = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(freakreader_cos::Dict::new(), b"0 g".to_vec())));
+        let mut n = freakreader_cos::Dict::new();
         n.set(state.as_bytes().to_vec(), Object::Ref(look));
         n.set(b"Off".to_vec(), Object::Ref(look));
-        let mut ap = pdfcraft_cos::Dict::new();
+        let mut ap = freakreader_cos::Dict::new();
         ap.set(b"N".to_vec(), Object::Dict(n));
-        let mut d = pdfcraft_cos::Dict::new();
+        let mut d = freakreader_cos::Dict::new();
         d.set(b"Type".to_vec(), Object::name("Annot"));
         d.set(b"Subtype".to_vec(), Object::name("Widget"));
         d.set(b"FT".to_vec(), Object::name("Btn"));
         d.set(b"Ff".to_vec(), Object::Int(i64::from(flags::RADIO)));
-        d.set(b"T".to_vec(), pdfcraft_cos::PdfString::text(name));
+        d.set(b"T".to_vec(), freakreader_cos::PdfString::text(name));
         d.set(b"Rect".to_vec(), Object::Array(vec![x.into(), 600.into(), (x + 14.0).into(), 614.into()]));
         d.set(b"P".to_vec(), Object::Ref(page));
         d.set(b"AP".to_vec(), Object::Dict(ap));
@@ -6495,12 +6504,12 @@ fn a_joined_merged_groups_button_keeps_its_actions() {
     let mut doc = merged_radios(&[("solo", "A", 50.0), ("other", "B", 80.0)]);
     let solo = field(&fields(&doc), "solo").obj;
     let js = |code: &str| {
-        let mut a = pdfcraft_cos::Dict::new();
+        let mut a = freakreader_cos::Dict::new();
         a.set(b"S".to_vec(), Object::name("JavaScript"));
-        a.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text(code));
+        a.set(b"JS".to_vec(), freakreader_cos::PdfString::text(code));
         Object::Dict(a)
     };
-    let mut aa = pdfcraft_cos::Dict::new();
+    let mut aa = freakreader_cos::Dict::new();
     aa.set(b"Fo".to_vec(), js("focus();"));
     aa.set(b"V".to_vec(), js("validate();"));
     let aa = doc.add(Object::Dict(aa));
@@ -6530,12 +6539,12 @@ fn a_joining_merged_button_sheds_its_fields_triggers() {
     let mut doc = merged_radios(&[("solo", "A", 50.0), ("other", "B", 80.0)]);
     let other = field(&fields(&doc), "other").obj;
     let js = |code: &str| {
-        let mut a = pdfcraft_cos::Dict::new();
+        let mut a = freakreader_cos::Dict::new();
         a.set(b"S".to_vec(), Object::name("JavaScript"));
-        a.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text(code));
+        a.set(b"JS".to_vec(), freakreader_cos::PdfString::text(code));
         Object::Dict(a)
     };
-    let mut aa = pdfcraft_cos::Dict::new();
+    let mut aa = freakreader_cos::Dict::new();
     aa.set(b"U".to_vec(), js("up();"));
     aa.set(b"V".to_vec(), js("validate();"));
     aa.set(b"C".to_vec(), js("calc();"));
@@ -6550,7 +6559,7 @@ fn a_joining_merged_button_sheds_its_fields_triggers() {
     assert!(widget_aa.contains(b"U") && !widget_aa.contains(b"V") && !widget_aa.contains(b"C"), "only the widget's trigger stays");
     let mut once = merged_radios(&[("solo", "A", 50.0), ("other", "B", 80.0)]);
     let other = field(&fields(&once), "other").obj;
-    let mut aa = pdfcraft_cos::Dict::new();
+    let mut aa = freakreader_cos::Dict::new();
     aa.set(b"V".to_vec(), js("validate();"));
     once.update_dict(other, |d| d.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
     rename_to(&mut once, "other", "solo").unwrap();
@@ -6568,13 +6577,13 @@ fn a_joining_button_gets_a_free_export_value_when_choice_names_run_long() {
     let mut doc = two_radio_groups("Choice1", "Choice1");
     let group = field(&fields(&doc), "Group1").clone();
     let model = doc.get(group.widgets[0].obj).as_dict().unwrap().clone();
-    let look = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), b"0 g".to_vec())));
+    let look = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(freakreader_cos::Dict::new(), b"0 g".to_vec())));
     let mut kids = vec![Object::Ref(group.widgets[0].obj)];
     for i in 2..=10_000 {
-        let mut n = pdfcraft_cos::Dict::new();
+        let mut n = freakreader_cos::Dict::new();
         n.set(format!("Choice{i}").into_bytes(), Object::Ref(look));
         n.set(b"Off".to_vec(), Object::Ref(look));
-        let mut ap = pdfcraft_cos::Dict::new();
+        let mut ap = freakreader_cos::Dict::new();
         ap.set(b"N".to_vec(), Object::Dict(n));
         let mut w = model.clone();
         w.set(b"AP".to_vec(), Object::Dict(ap));
@@ -6931,7 +6940,8 @@ fn a_page_widget_seen_under_fields_still_has_its_parent_chain_checked() {
 /// can't be switched away from, though the group as a whole is writable.
 #[test]
 fn a_read_only_radio_button_is_neither_picked_nor_left() {
-    let lock = |doc: &mut Document, num: u32| doc.update_dict(pdfcraft_cos::ObjRef::new(num, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
+    let lock =
+        |doc: &mut Document, num: u32| doc.update_dict(freakreader_cos::ObjRef::new(num, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
     let mut doc = radio_group_form();
     lock(&mut doc, 7); // Medium
     assert!(matches!(set_value(&mut doc, "size", &FieldValue::Radio(Some("M".into()))), Err(FormError::ReadOnly(_))));
@@ -6948,7 +6958,7 @@ fn a_read_only_radio_button_is_neither_picked_nor_left() {
 #[test]
 fn a_read_only_radio_button_selected_by_the_group_value_is_not_left() {
     let mut doc = radio_group_form();
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+    doc.update_dict(freakreader_cos::ObjRef::new(6, 0), |d| {
         d.set(b"Ff".to_vec(), Object::Int(1));
         d.set(b"AS".to_vec(), Object::name("Off"));
     })
@@ -6961,8 +6971,8 @@ fn a_read_only_radio_button_selected_by_the_group_value_is_not_left() {
 #[test]
 fn clearing_the_form_goes_on_past_a_group_held_by_a_read_only_button() {
     let mut doc = radio_group_form();
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
-    doc.update_dict(pdfcraft_cos::ObjRef::new(9, 0), |d| d.set(b"DV".to_vec(), pdfcraft_cos::PdfString::text("Bob"))).unwrap();
+    doc.update_dict(freakreader_cos::ObjRef::new(6, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
+    doc.update_dict(freakreader_cos::ObjRef::new(9, 0), |d| d.set(b"DV".to_vec(), freakreader_cos::PdfString::text("Bob"))).unwrap();
     assert_eq!(reset(&mut doc, None).unwrap(), 1);
     let all = fields(&doc);
     assert_eq!(field(&all, "size").value, ["S"]);
@@ -7110,7 +7120,7 @@ fn radio_buttons_without_as_sharing_the_value_show_one_on() {
 #[test]
 fn a_read_only_button_sharing_the_on_state_of_the_selected_one_does_not_block() {
     let mut doc = radio_without_as(49152, "/Ff 1 /AS /Off");
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"AS".to_vec(), Object::name("Yes"))).unwrap();
+    doc.update_dict(freakreader_cos::ObjRef::new(6, 0), |d| d.set(b"AS".to_vec(), Object::name("Yes"))).unwrap();
     set_value(&mut doc, "r", &FieldValue::Radio(Some("No".into()))).expect("the writable selected button may be switched off");
     assert_eq!(on_widgets(&doc, "r").0, [false, false, true]);
 }
@@ -7119,7 +7129,7 @@ fn a_read_only_button_sharing_the_on_state_of_the_selected_one_does_not_block() 
 #[test]
 fn a_read_only_selected_radio_button_is_not_left_by_picking_a_widget() {
     let mut doc = radio_group_form();
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
+    doc.update_dict(freakreader_cos::ObjRef::new(6, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1))).unwrap();
     assert!(matches!(set_value(&mut doc, "size", &FieldValue::Widget(2)), Err(FormError::ReadOnly(_))));
     assert_eq!(field(&fields(&doc), "size").value, ["S"]);
 }
@@ -7474,7 +7484,7 @@ fn a_twin_with_options_in_another_order_gets_the_option_picked() {
     let mut doc = document(&objs);
     set_value(&mut doc, "dup", &FieldValue::ChoiceIndices(vec![1])).unwrap();
     let all = fields(&doc);
-    let twin = all.iter().find(|f| f.obj == pdfcraft_cos::ObjRef::new(7, 0)).unwrap();
+    let twin = all.iter().find(|f| f.obj == freakreader_cos::ObjRef::new(7, 0)).unwrap();
     let i: Vec<i64> = doc
         .get(twin.obj)
         .as_dict()

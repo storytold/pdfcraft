@@ -7,8 +7,8 @@
 
 pub(crate) mod harness;
 
+use freakreader_oracle::tex::layout::{FoundBlock, FoundSection, Kind, LayoutTally};
 use harness::{Analyser, MergeParagraphs, NoColumns, NoRunningHeads, Real, grouped, load, papers, score_paper};
-use pdfcraft_oracle::tex::layout::{FoundBlock, FoundSection, Kind, LayoutTally};
 
 fn dev_and_holdout(analyser: &dyn Analyser) -> (LayoutTally, LayoutTally) {
     let truth = load().unwrap();

@@ -4,13 +4,13 @@
 //! categories; [`sanitize`] removes all of them. Every removal makes the next save a full
 //! rewrite, so the earlier revision (which still holds the data) leaves the file.
 
-use pdfcraft_content::Matrix;
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use freakreader_content::Matrix;
+use freakreader_cos::{Dict, Document, ObjRef, Object};
 
 use crate::interp::{Mode, Scope, process};
 use crate::{RedactError, Report, annots_of, listed_annotations, page_streams, page_streams_within};
 
-/// The categories of Acrobat's Remove Hidden Information panel that PdfCraft handles.
+/// The categories of Acrobat's Remove Hidden Information panel that Freakreader handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hidden {
     /// Document information (`/Info`) and XMP metadata streams.
@@ -463,7 +463,7 @@ fn collect_owned(o: &Object, role: Held, key: &[u8], depth: usize, found: &mut d
 /// A comment as the comments list sees it, less file attachments (removed with Attachments) and
 /// redaction marks.
 fn is_comment(subtype: &[u8]) -> bool {
-    !matches!(subtype, b"FileAttachment" | b"Redact") && pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(subtype))
+    !matches!(subtype, b"FileAttachment" | b"Redact") && freakreader_annot::is_comment_subtype(&String::from_utf8_lossy(subtype))
 }
 
 /// The layers that are off in the default configuration: listed off (or not listed on, under
@@ -631,11 +631,11 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     let mut retired_properties = Vec::new();
     // The page tree is read once, and again only after a page's rewrite (pinning its inherited
     // resources can change its ancestors), not once per page: a scan of many pages stays linear.
-    let mut pages = pdfcraft_model::pages(doc);
+    let mut pages = freakreader_model::pages(doc);
     let n = pages.len();
     for pi in 0..n {
         let Some(page) = pages.get(pi).cloned() else { break };
-        let mut budget = pdfcraft_cos::DecodeBudget::page();
+        let mut budget = freakreader_cos::DecodeBudget::page();
         let Ok((list, data)) = page_streams_within(doc, &page.dict, pi, &mut budget) else {
             if write {
                 return Err(RedactError::Unreadable(pi + 1));
@@ -648,7 +648,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
         let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
         let mut report = Report::default();
         let mode = if write { Mode::Apply } else { Mode::Verify };
-        let mut images = pdfcraft_cos::ImageBudget::new(doc);
+        let mut images = freakreader_cos::ImageBudget::new(doc);
         let mut scope = Scope::new(&[], mode, &mut report, budget, &mut images);
         if text {
             let c = page.crop(doc);
@@ -694,7 +694,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             dict.remove(b"Length");
             // The source text of an added item (Edit ▸ Add content) would keep what was removed.
             dict.remove(b"PCAdded");
-            new_list[i] = Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::flate(dict, &bytes))));
+            new_list[i] = Object::Ref(doc.add(Object::Stream(freakreader_cos::Stream::flate(dict, &bytes))));
             changed = true;
         }
         if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() {
@@ -727,11 +727,11 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             let (changed_ids, empty_ids) = crate::tags::touched(
                 doc,
                 &resources,
-                pdfcraft_content::Pieces::join(&data).data(),
-                pdfcraft_content::Pieces::join(&page_content).data(),
+                freakreader_content::Pieces::join(&data).data(),
+                freakreader_content::Pieces::join(&page_content).data(),
             );
             crate::tags::clean(doc, page.obj, None, &changed_ids, &empty_ids)?;
-            pages = pdfcraft_model::pages(doc);
+            pages = freakreader_model::pages(doc);
         }
         for (old, new, changed, empty) in out.tag_changes {
             crate::tags::clean(doc, page.obj, Some((old, new)), &changed, &empty)?;
@@ -761,7 +761,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
     let annots_read = std::cell::OnceCell::<Vec<Dict>>::new();
     let annots = || {
         annots_read.get_or_init(|| {
-            pdfcraft_model::pages(doc).iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| doc.resolve(&a).as_dict().cloned()).collect()
+            freakreader_model::pages(doc).iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| doc.resolve(&a).as_dict().cloned()).collect()
         })
     };
     let count_sub = |s: &[u8]| annots().iter().filter(|a| a.name(b"Subtype") == Some(s)).count();
@@ -796,7 +796,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 }
                 Hidden::Comments => annots().iter().filter(|a| is_comment(a.name(b"Subtype").unwrap_or(b""))).count(),
                 Hidden::FormFields => {
-                    let n = pdfcraft_forms::fields(doc).len();
+                    let n = freakreader_forms::fields(doc).len();
                     if n > 0 {
                         n
                     } else if cat.contains(b"AcroForm") {
@@ -832,7 +832,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
 pub(crate) fn unshare_unmarked(
     doc: &mut Document,
     before: &std::collections::HashSet<u32>,
-    images: &mut pdfcraft_cos::ImageBudget,
+    images: &mut freakreader_cos::ImageBudget,
 ) -> Result<usize, RedactError> {
     crate::globals::unshare(doc, before, images).map_err(|e| match e {
         RedactError::ImagesPastAllowance => RedactError::SharedJbig2Budget,
@@ -896,7 +896,7 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
     };
     // The annotations to remove, on every page first, so a pop-up listed on another page than
     // its parent goes with it.
-    let pages = pdfcraft_model::pages(doc);
+    let pages = freakreader_model::pages(doc);
     let removed: std::collections::HashSet<ObjRef> = pages
         .iter()
         .flat_map(|p| annots_of(doc, &p.dict))
@@ -961,9 +961,9 @@ pub(crate) fn remove_counted(
     let listed_before = if annotations { listed_annotations(doc) } else { std::collections::HashSet::new() };
     if fields {
         // Fields without appearances get one first, so their values stay visible.
-        pdfcraft_forms::redraw_fields(doc, |doc, f| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP"))))?;
-        let n = pdfcraft_model::pages(doc).len();
-        pdfcraft_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), false, true)?;
+        freakreader_forms::redraw_fields(doc, |doc, f| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP"))))?;
+        let n = freakreader_model::pages(doc).len();
+        freakreader_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), false, true)?;
         doc.update_dict(root, |d| {
             d.remove(b"AcroForm");
         })?;
@@ -1072,7 +1072,7 @@ pub(crate) fn remove_counted(
     }
     // Images stored again without a dictionary, and the dictionaries read to know copies, are
     // decoded within an allowance of their own.
-    unshare_unmarked(doc, &kept_before, &mut pdfcraft_cos::ImageBudget::new(doc))?;
+    unshare_unmarked(doc, &kept_before, &mut freakreader_cos::ImageBudget::new(doc))?;
     // The rewrite drops the revisions that held the removed content, so it is a different file from
     // its source: it gets a new identifier, whoever asked for the removal (the remove-hidden edit
     // and the optimizer's discard option call this function directly, not through [`sanitize`]).

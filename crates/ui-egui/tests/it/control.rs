@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::control::{ControlClient, Reply};
+use freakreader_render::{PageRenderer, RenderRequest, RequestKind};
+use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::control::{ControlClient, Reply};
 use serde_json::{Value, json};
 
 /// The text each page shows, in order, as the app's session holds it.
-fn page_texts(app: &PdfCraftApp) -> Vec<String> {
+fn page_texts(app: &FreakreaderApp) -> Vec<String> {
     let doc = app.session.get(app.views[0].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
     (0..r.page_count())
@@ -47,19 +47,19 @@ fn fixture(n: usize) -> Vec<u8> {
     out
 }
 
-fn harness() -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness() -> (Harness<'static, FreakreaderApp>, ControlClient) {
     harness_pages(5)
 }
 
-fn harness_pages(pages: usize) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_pages(pages: usize) -> (Harness<'static, FreakreaderApp>, ControlClient) {
     harness_pages_at(pages, 1400.0, 1.0)
 }
 
-fn harness_pages_at(pages: usize, width: f32, scale: f32) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_pages_at(pages: usize, width: f32, scale: f32) -> (Harness<'static, FreakreaderApp>, ControlClient) {
     let slot: Arc<Mutex<Option<ControlClient>>> = Arc::default();
     let s = slot.clone();
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).with_pixels_per_point(scale).build_eframe(move |cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         *s.lock().unwrap() = Some(app.attach_control(&cc.egui_ctx));
         app.open_bytes("doc.pdf", None, fixture(pages)).unwrap();
@@ -71,7 +71,7 @@ fn harness_pages_at(pages: usize, width: f32, scale: f32) -> (Harness<'static, P
 }
 
 /// Send a request and run frames until it is answered.
-fn call(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, params: Value) -> Reply {
+fn call(h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient, method: &str, params: Value) -> Reply {
     let rx = c.send(method, params);
     let mut reply = None;
     let answered = crate::support::step_until(h, |_| {
@@ -84,7 +84,7 @@ fn call(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, 
     }
 }
 
-fn ok(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, params: Value) -> Value {
+fn ok(h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient, method: &str, params: Value) -> Value {
     call(h, c, method, params).unwrap_or_else(|e| panic!("{method}: {e}"))
 }
 
@@ -92,7 +92,7 @@ fn ok(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, pa
 /// opens a modal. `ui.set` answers in the input pass, and a font change discards the pass that
 /// applies it, so the modal's labels are not in the accessibility tree until those frames have
 /// been laid out.
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, FreakreaderApp>) {
     h.run_steps(3);
 }
 
@@ -103,7 +103,7 @@ fn comment_pin_is_reported_and_persistent() {
     for pinned in [true, false] {
         ok(&mut h, &c, "ui.set", json!({"key":"comment-tool-pinned","value":pinned}));
         assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["comment_tool_pinned"], pinned);
-        let mut restored = PdfCraftApp::new();
+        let mut restored = FreakreaderApp::new();
         restored.comment_prefs.pinned = !pinned;
         restored.restore(&h.state().persist());
         assert_eq!(restored.comment_prefs.pinned, pinned);
@@ -232,7 +232,7 @@ fn control_focus_traverses_real_widgets_and_keyboard_activates() {
 /// A frame driven in production order: eframe's raw input hook runs before egui's input hooks, so
 /// the control plugin sees the focus/dialog generation produced by the previous UI pass. The
 /// kittest harness does not call `raw_input_hook`, which otherwise hides focus-change bugs.
-fn production_step(h: &mut Harness<'static, PdfCraftApp>) {
+fn production_step(h: &mut Harness<'static, FreakreaderApp>) {
     let ctx = h.ctx.clone();
     let mut raw = std::mem::take(h.input_mut());
     h.state_mut().prepare_raw_input(&ctx, &mut raw);
@@ -240,7 +240,7 @@ fn production_step(h: &mut Harness<'static, PdfCraftApp>) {
     h.step();
 }
 
-fn call_production(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, params: Value) -> Reply {
+fn call_production(h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient, method: &str, params: Value) -> Reply {
     let rx = c.send(method, params);
     for _ in 0..30 {
         production_step(h);
@@ -265,7 +265,14 @@ fn production_key_release_survives_the_focus_change_its_press_causes() {
 #[test]
 fn production_drag_releases_the_button_after_the_press_moves_focus() {
     let (mut h, c) = harness_pages(2);
-    h.state_mut().apply_edit(pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Target".into(), page: 0, left: None, top: None });
+    h.state_mut().apply_edit(freakreader_engine::Edit::AddBookmark {
+        parent: vec![],
+        index: 0,
+        title: "Target".into(),
+        page: 0,
+        left: None,
+        top: None,
+    });
     ok(&mut h, &c, "ui.set", json!({"key": "panel", "value": "bookmarks"}));
     let field = ok(&mut h, &c, "ui.inspect", json!({"query": "Search", "role": "TextInput"}));
     let rect = field["widgets"][0]["rect"].as_array().expect("the search field has a rect");
@@ -298,7 +305,14 @@ fn control_button_focus_preserves_document_undo_redo_shortcuts() {
 #[test]
 fn control_text_focus_retains_text_undo_ownership() {
     let (mut h, c) = harness_pages(2);
-    h.state_mut().apply_edit(pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Target".into(), page: 0, left: None, top: None });
+    h.state_mut().apply_edit(freakreader_engine::Edit::AddBookmark {
+        parent: vec![],
+        index: 0,
+        title: "Target".into(),
+        page: 0,
+        left: None,
+        top: None,
+    });
     ok(&mut h, &c, "ui.command", json!({"id": "page.insert_blank"}));
     ok(&mut h, &c, "ui.set", json!({"key": "panel", "value": "bookmarks"}));
     let widgets = ok(&mut h, &c, "ui.inspect", json!({"query": "Search", "role": "TextInput"}));
@@ -342,7 +356,7 @@ fn control_focus_rejects_missing_ambiguous_disabled_and_nonfocusable_targets() {
     assert!(call(&mut h, &c, "ui.focus", json!({"id": disabled["id"]})).is_err());
 }
 
-fn close_requested(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn close_requested(h: &Harness<'static, FreakreaderApp>) -> bool {
     h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close)))
 }
 
@@ -372,7 +386,7 @@ fn control_quit_preserves_dirty_documents_and_cancel_keeps_them_open() {
 }
 
 /// Run one frame and return the attention requests it sent to the window.
-fn step_attention(h: &mut Harness<'static, PdfCraftApp>) -> Vec<egui::UserAttentionType> {
+fn step_attention(h: &mut Harness<'static, FreakreaderApp>) -> Vec<egui::UserAttentionType> {
     h.step();
     let commands = h.output().viewport_output.values().flat_map(|v| v.commands.iter());
     commands.filter_map(|c| if let egui::ViewportCommand::RequestUserAttention(a) = c { Some(*a) } else { None }).collect()
@@ -380,7 +394,7 @@ fn step_attention(h: &mut Harness<'static, PdfCraftApp>) -> Vec<egui::UserAttent
 
 /// Send a request, run frames until it is answered and three more, and collect every attention
 /// request those frames sent.
-fn attention_during(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, params: Value) -> Vec<egui::UserAttentionType> {
+fn attention_during(h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient, method: &str, params: Value) -> Vec<egui::UserAttentionType> {
     let rx = c.send(method, params);
     let mut sent = Vec::new();
     for _ in 0..30 {
@@ -394,11 +408,11 @@ fn attention_during(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, me
 }
 
 /// Open `name` with an unsaved change, in a tab of its own.
-fn open_unsaved(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn open_unsaved(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
     let app = h.state_mut();
     app.open_bytes(name, None, fixture(1)).unwrap();
     app.active = Some(app.views.len() - 1);
-    app.apply_edit(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    app.apply_edit(freakreader_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
 }
 
 /// An agent quits while another app is in front, then answers the prompts itself. Quitting asks
@@ -443,7 +457,7 @@ fn control_quit_clean_document_requests_normal_window_close() {
 fn bookmark_titles_can_be_searched_over_control() {
     let (mut h, c) = harness();
     for (index, title, page) in [(0, "Background", 0), (1, "Target chapter", 3)] {
-        h.state_mut().apply_edit(pdfcraft_engine::Edit::AddBookmark { parent: vec![], index, title: title.into(), page, left: None, top: None });
+        h.state_mut().apply_edit(freakreader_engine::Edit::AddBookmark { parent: vec![], index, title: title.into(), page, left: None, top: None });
     }
     ok(&mut h, &c, "ui.set", json!({ "key": "panel", "value": "bookmarks" }));
     h.run_steps(3);
@@ -457,14 +471,14 @@ fn bookmark_titles_can_be_searched_over_control() {
     assert!(h.query_by_label("Background").is_none());
     ok(&mut h, &c, "ui.click", json!({ "label": "Target chapter" }));
     assert_eq!(h.state().views[0].current, 3);
-    if let Ok(dir) = std::env::var("PDFCRAFT_BOOKMARK_SHOTS") {
+    if let Ok(dir) = std::env::var("FREAKREADER_BOOKMARK_SHOTS") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/control-filtered-bookmarks.png")).unwrap();
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "Clear" }));
     h.get_by_label("Background");
     h.get_by_label("Target chapter");
-    if let Ok(dir) = std::env::var("PDFCRAFT_BOOKMARK_SHOTS") {
+    if let Ok(dir) = std::env::var("FREAKREADER_BOOKMARK_SHOTS") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/control-cleared-bookmarks.png")).unwrap();
     }
@@ -541,10 +555,10 @@ fn language_switch_preserves_document_and_command_ids() {
     if crate::support::skip_without_catalogs("language_switch_preserves_document_and_command_ids") {
         return;
     }
-    use pdfcraft_ui_egui::i18n;
+    use freakreader_ui_egui::i18n;
     let (mut h, c) = harness();
     let doc = h.state().views[0].id;
-    h.state_mut().session.apply(doc, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    h.state_mut().session.apply(doc, freakreader_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     let documents = ok(&mut h, &c, "ui.state", json!({}))["documents"].clone();
     assert_eq!(documents[0]["dirty"], true);
     let commands = ok(&mut h, &c, "ui.commands", json!({}));
@@ -580,7 +594,7 @@ fn language_switch_preserves_document_and_command_ids() {
 }
 
 #[cfg(target_os = "linux")]
-fn start_autoscroll(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> egui::Pos2 {
+fn start_autoscroll(h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient) -> egui::Pos2 {
     let p = h.state().views[0].viewport_rect().center();
     ok(h, c, "ui.click", json!({ "x": p.x, "y": p.y, "button": "middle" }));
     assert!(h.state().views[0].auto_scrolling());
@@ -598,7 +612,7 @@ struct CanvasPosition {
 
 #[cfg(target_os = "linux")]
 impl CanvasPosition {
-    fn new(h: &Harness<'static, PdfCraftApp>) -> Self {
+    fn new(h: &Harness<'static, FreakreaderApp>) -> Self {
         let grid = h.state().views[0].organize.then(|| {
             let first = h.get_by_label("Page 1").rect().top();
             let (page, next_row) = Self::grid_cells(h).into_iter().find(|(_, top)| *top > first + 1.0).expect("a second grid row");
@@ -607,7 +621,7 @@ impl CanvasPosition {
         Self { grid }
     }
 
-    fn grid_cells(h: &Harness<'static, PdfCraftApp>) -> Vec<(usize, f32)> {
+    fn grid_cells(h: &Harness<'static, FreakreaderApp>) -> Vec<(usize, f32)> {
         use egui_kittest::kittest::NodeT;
         let mut cells: Vec<_> = h
             .query_all_by_label_contains("Page ")
@@ -620,7 +634,7 @@ impl CanvasPosition {
         cells
     }
 
-    fn top(&self, h: &Harness<'static, PdfCraftApp>) -> f32 {
+    fn top(&self, h: &Harness<'static, FreakreaderApp>) -> f32 {
         match self.grid {
             Some((columns, row_pitch)) => {
                 let (page, top) = Self::grid_cells(h).into_iter().next().expect("a rendered grid cell");
@@ -676,7 +690,7 @@ fn moving_before_middle_button_release_keeps_scrolling_without_starting_page_too
     h.state_mut().views[0].go_to_page(0);
     h.run_steps(2);
     // A middle drag must not also draw with a selected tool (egui accepts any drag button).
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Crop;
+    h.state_mut().quick_tool = freakreader_ui_egui::QuickTool::Crop;
     let p = h.state().views[0].viewport_rect().center();
     let top = h.state().views[0].page_screen_rect(0).unwrap().top();
     ok(&mut h, &c, "ui.drag", json!({ "from": [p.x, p.y], "to": [p.x, p.y + 60.0], "steps": 12, "button": "middle" }));
@@ -726,7 +740,7 @@ fn farther_from_the_click_scrolls_faster_in_the_viewer_and_page_grid() {
         h.state_mut().views[0].organize = organize;
         h.run_steps(3);
         let position = CanvasPosition::new(&h);
-        let top = |h: &Harness<'static, PdfCraftApp>| position.top(h);
+        let top = |h: &Harness<'static, FreakreaderApp>| position.top(h);
         let p = start_autoscroll(&mut h, &c);
         ok(&mut h, &c, "ui.move", json!({ "x": p.x, "y": p.y + 30.0 }));
         let before_near = top(&h);
@@ -759,8 +773,8 @@ fn autoscroll_uses_elapsed_frame_time_and_preserves_fractional_motion_in_both_vi
             h.run_steps(3);
             assert_eq!(h.ctx.pixels_per_point(), scale);
             let position = CanvasPosition::new(&h);
-            let top = |h: &Harness<'static, PdfCraftApp>| position.top(h);
-            let step = |h: &mut Harness<'static, PdfCraftApp>| {
+            let top = |h: &Harness<'static, FreakreaderApp>| position.top(h);
+            let step = |h: &mut Harness<'static, FreakreaderApp>| {
                 // Deliberately differ from the harness's predicted frame interval: scrolling
                 // must follow the elapsed time rather than the display's predicted rate.
                 h.input_mut().time = Some(h.ctx.input(|i| i.time) + 1.0 / f64::from(frames));
@@ -864,7 +878,7 @@ fn autoscroll_is_scoped_to_the_active_view_and_cannot_start_under_a_dialog() {
     h.run_steps(2);
     assert!(!h.state().views[0].auto_scrolling(), "returning to the tab must not resume");
     start_autoscroll(&mut h, &c);
-    h.state_mut().dialog = Some(pdfcraft_ui_egui::Dialog::About);
+    h.state_mut().dialog = Some(freakreader_ui_egui::Dialog::About);
     h.run_steps(2);
     assert!(!h.state().views[0].auto_scrolling());
     ok(&mut h, &c, "ui.click", json!({ "x": p.x, "y": p.y, "button": "middle" }));
@@ -938,7 +952,7 @@ fn middle_button_pans_while_held_outside_linux() {
     h.run_steps(3);
     h.state_mut().views[0].go_to_page(1);
     h.run_steps(2);
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Crop;
+    h.state_mut().quick_tool = freakreader_ui_egui::QuickTool::Crop;
     let p = h.state().views[0].viewport_rect().center();
     let top = h.state().views[0].page_screen_rect(1).unwrap().top();
     ok(&mut h, &c, "ui.drag", json!({ "from": [p.x, p.y], "to": [p.x, p.y - 60.0], "steps": 12, "button": "middle" }));
@@ -1089,14 +1103,14 @@ fn ukrainian_preferences_and_search_keep_command_ids() {
         ok(&mut h, &c, "ui.key", json!({ "key": "Escape" }));
         h.state_mut().palette_query.clear();
     }
-    for (dialog, label) in [("properties", "Властивості документа"), ("protect", "Захистити паролем"), ("about", "Учасники")]
+    for (dialog, label) in [("properties", "Властивості документа"), ("protect", "Захистити паролем"), ("about", "Версія")]
     {
         ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": dialog }));
         let found = ok(&mut h, &c, "ui.inspect", json!({ "query": label }));
         assert!(found["count"].as_u64().unwrap() > 0, "{dialog}: {found}");
     }
     ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "none" }));
-    assert!(!h.state_mut().apply_edit(pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    assert!(!h.state_mut().apply_edit(freakreader_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
     let state = ok(&mut h, &c, "ui.state", json!({}));
     assert_eq!(state["language"], "uk");
     assert_eq!(state["notice"], "Помилка «Видалити сторінки»: a document must keep at least one page");
@@ -1122,8 +1136,8 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     // Titles and rows carry their mnemonic ("編集(E)", "環境設定(P)…"), so match by the start of
     // the label.
     let (menu, preferences) = if cfg!(target_os = "macos") {
-        let ja = pdfcraft_ui_egui::i18n::Lang::from_code("ja").unwrap();
-        ("PdfCraft", pdfcraft_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
+        let ja = freakreader_ui_egui::i18n::Lang::from_code("ja").unwrap();
+        ("Freakreader", freakreader_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
     } else {
         ("編集", "環境設定")
     };
@@ -1188,13 +1202,13 @@ fn japanese_dialogs_errors_and_custom_action_names() {
         assert!(found["count"].as_u64().unwrap() > 0, "{dialog}: {found}");
     }
     ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "none"}));
-    assert!(!h.state_mut().apply_edit(pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    assert!(!h.state_mut().apply_edit(freakreader_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
     let state = ok(&mut h, &c, "ui.state", json!({}));
     // The frame is translated; the engine's own error text is shown as it is.
     assert_eq!(state["notice"], "操作「ページを削除」に失敗しました: a document must keep at least one page");
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["name"], "doc.pdf");
 
-    h.state_mut().custom_actions.push(pdfcraft_engine::actions::Action {
+    h.state_mut().custom_actions.push(freakreader_engine::actions::Action {
         name: "Save".to_string(),
         description: "Print".to_string(),
         steps: Vec::new(),
@@ -1209,11 +1223,11 @@ fn japanese_dialogs_errors_and_custom_action_names() {
 }
 
 #[test]
-fn simplified_chinese_about_tabs_and_credit_controls() {
-    if crate::support::skip_without_catalogs("simplified_chinese_about_tabs_and_credit_controls") {
+fn simplified_chinese_about_has_no_credit_tabs() {
+    if crate::support::skip_without_catalogs("simplified_chinese_about_has_no_credit_tabs") {
         return;
     }
-    if crate::support::skip_without_glyphs("simplified_chinese_about_tabs_and_credit_controls", "zh-hans", "") {
+    if crate::support::skip_without_glyphs("simplified_chinese_about_has_no_credit_tabs", "zh-hans", "") {
         return;
     }
     let (mut h, c) = harness();
@@ -1222,24 +1236,12 @@ fn simplified_chinese_about_tabs_and_credit_controls() {
     settle(&mut h);
     ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "about"}));
     settle(&mut h);
-    for label in ["关于", "贡献者", "模型"] {
+    let version = ok(&mut h, &c, "ui.inspect", json!({"query": "版本"}));
+    assert!(version["count"].as_u64().unwrap() > 0, "{version}");
+    for label in ["贡献者", "模型"] {
         let found = ok(&mut h, &c, "ui.inspect", json!({"query": label}));
-        assert!(found["widgets"].as_array().unwrap().iter().any(|w| w["label"] == label), "{found}");
+        assert_eq!(found["count"].as_u64(), Some(0), "{label}: {found}");
     }
-    ok(&mut h, &c, "ui.click", json!({"label": "贡献者"}));
-    for label in ["用户名", "显示名称", "真实姓名", "排序", "名称列表", "表格", "首次提交"] {
-        let found = ok(&mut h, &c, "ui.inspect", json!({"query": label}));
-        assert!(found["count"].as_u64().unwrap() > 0, "{label}: {found}");
-    }
-    ok(&mut h, &c, "ui.click", json!({"label": "表格"}));
-    for label in ["新增行", "删除行", "净增行", "新增资源", "删除资源"] {
-        let found = ok(&mut h, &c, "ui.inspect", json!({"query": label}));
-        assert!(found["count"].as_u64().unwrap() > 0, "{label}: {found}");
-    }
-    ok(&mut h, &c, "ui.click", json!({"label": "模型"}));
-    let columns = ok(&mut h, &c, "ui.inspect", json!({"query": "占全部提交的比例"}));
-    let empty = ok(&mut h, &c, "ui.inspect", json!({"query": "此版本未包含模型贡献记录。"}));
-    assert!(columns["count"].as_u64().unwrap() > 0 || empty["count"].as_u64().unwrap() > 0, "{columns}, {empty}");
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"], documents);
 }
 
@@ -1273,7 +1275,7 @@ fn simplified_chinese_signature_prompts_and_errors_keep_document_state() {
     let drawn = ok(&mut h, &c, "ui.inspect", json!({"query": "请在下方绘制您的签名。"}));
     assert!(drawn["count"].as_u64().unwrap() > 0, "{drawn}");
     ok(&mut h, &c, "ui.click", json!({"label": "取消"}));
-    assert!(!h.state_mut().apply_edit(pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    assert!(!h.state_mut().apply_edit(freakreader_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
     let state = ok(&mut h, &c, "ui.state", json!({}));
     assert_eq!(state["notice"], "删除页面失败：a document must keep at least one page");
     assert_eq!(state["documents"], documents, "a language change and failed edit must preserve the document");
@@ -1379,7 +1381,7 @@ fn ctrl_dragging_a_thumbnail_through_the_control_channel_copies_the_page() {
     ok(&mut h, &c, "ui.set", json!({ "key": "tool", "value": "organize" }));
     h.run_steps(3);
     // The grid cell of a page: the node labelled exactly "Page N" (the checkbox says "Select page N").
-    let cell = |h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, page: usize| -> [f64; 4] {
+    let cell = |h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient, page: usize| -> [f64; 4] {
         let nodes = ok(h, c, "ui.inspect", json!({ "query": &format!("page {page}") }));
         let want = format!("Page {page}");
         let r = nodes["widgets"]
@@ -1431,7 +1433,7 @@ fn organize_overview_is_reachable_through_the_control_channel() {
 #[test]
 fn saved_signature_can_be_changed_through_the_control_channel() {
     let (mut h, c) = harness();
-    h.state_mut().signature = Some(pdfcraft_ui_egui::fill_sign::SavedSig::Typed("Ada Lovelace".into()));
+    h.state_mut().signature = Some(freakreader_ui_egui::fill_sign::SavedSig::Typed("Ada Lovelace".into()));
     ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.signature.change" }));
     h.run_steps(3);
     assert_eq!(h.state().signature_draft.text, "Ada Lovelace");
@@ -1443,11 +1445,11 @@ fn saved_signature_can_be_changed_through_the_control_channel() {
     ok(&mut h, &c, "ui.key", json!({ "key": "A", "modifiers": ["command"] }));
     ok(&mut h, &c, "ui.type", json!({ "text": "Grace Hopper" }));
     ok(&mut h, &c, "ui.click", json!({ "label": "Apply" }));
-    assert_eq!(h.state().signature, Some(pdfcraft_ui_egui::fill_sign::SavedSig::Typed("Grace Hopper".into())));
+    assert_eq!(h.state().signature, Some(freakreader_ui_egui::fill_sign::SavedSig::Typed("Grace Hopper".into())));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["quick_tool"], "fill-signature");
     ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.signature.remove" }));
     assert_eq!(h.state().signature, None);
-    h.state_mut().initials = Some(pdfcraft_ui_egui::fill_sign::SavedSig::Typed("GH".into()));
+    h.state_mut().initials = Some(freakreader_ui_egui::fill_sign::SavedSig::Typed("GH".into()));
     ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.initials.remove" }));
     assert_eq!(h.state().initials, None);
 }
@@ -1499,7 +1501,7 @@ fn screenshots_of_window_and_region() {
 fn loopback_transport_requires_the_token() {
     use std::io::{BufRead, BufReader, Write};
     let (mut h, c) = harness();
-    let ep = pdfcraft_ui_egui::control::serve(c).unwrap();
+    let ep = freakreader_ui_egui::control::serve(c).unwrap();
     let talk = |lines: Vec<Value>| {
         let port = ep.port;
         std::thread::spawn(move || {
@@ -1520,7 +1522,7 @@ fn loopback_transport_requires_the_token() {
             out
         })
     };
-    let pump = |h: &mut Harness<'static, PdfCraftApp>, t: std::thread::JoinHandle<Vec<Value>>| {
+    let pump = |h: &mut Harness<'static, FreakreaderApp>, t: std::thread::JoinHandle<Vec<Value>>| {
         while !t.is_finished() {
             h.step();
         }
@@ -1575,14 +1577,14 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
     h.run_steps(3);
     h.state_mut().views[0].measure.drawing_points = 10.0;
-    h.state_mut().views[0].measure.page_unit = Some(pdfcraft_engine::measure::PageUnit::Pt);
+    h.state_mut().views[0].measure.page_unit = Some(freakreader_engine::measure::PageUnit::Pt);
     h.state_mut().views[0].measure.real_distance = 1.0;
     h.state_mut().views[0].measure.unit = "m".into();
     h.get_by_label("Apply scale").click();
     h.run_steps(3);
     let scale = h.state().session.get(doc).unwrap().measurement_scale(0, [20.0, 20.0]).unwrap();
     assert!((scale.x - 0.1).abs() < 1e-10);
-    let click = |h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, x: f32, y: f32| {
+    let click = |h: &mut Harness<'static, FreakreaderApp>, c: &ControlClient, x: f32, y: f32| {
         let r = h.state().views[0].page_screen_rect(0).unwrap();
         ok(h, c, "ui.click", json!({"x":r.left()+x*r.width()/200.0,"y":r.top()+y*r.height()/300.0}));
         h.run_steps(2);
@@ -1611,7 +1613,7 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     assert_eq!(h.state().session.get(doc).unwrap().measurements().unwrap().measurements.len(), 2);
     ok(&mut h, &c, "ui.command", json!({"id":"edit.redo"}));
     h.run_steps(2);
-    let dir = std::env::temp_dir().join(format!("pdfcraft-measure-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-measure-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     h.state_mut().export_dir_override = Some(dir.to_string_lossy().into());
     ok(&mut h, &c, "ui.command", json!({"id":"measure.export"}));
@@ -1628,7 +1630,7 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
 fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     // #2752: a plan drawn at 1:50 is "1 mm = 50 mm". The page side of the scale was fixed in
     // points, so this stored 1 pt = 50 mm, 72 / 25.4 = 2.835 times too big.
-    use pdfcraft_engine::measure::{self, Kind};
+    use freakreader_engine::measure::{self, Kind};
     let (mut h, c) = harness_pages(1);
     let doc = h.state().views[0].id;
     h.state_mut().set_option("zoom", "100").unwrap();
@@ -1640,7 +1642,7 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     h.run_steps(3);
     let mm = 72.0 / 25.4;
     let line = [[20.0, 30.0], [20.0 + 10.0 * mm, 30.0]];
-    let stored = |h: &Harness<'static, PdfCraftApp>| {
+    let stored = |h: &Harness<'static, FreakreaderApp>| {
         let scale = h.state().session.get(doc).unwrap().measurement_scale(0, line[0]).unwrap();
         (measure::reading(Kind::Distance, &line, &scale).unwrap().value, scale.ratio)
     };
@@ -1669,7 +1671,7 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
 
 #[test]
 fn a_plan_scale_picked_or_typed_applies_at_once() {
-    use pdfcraft_engine::measure::{self, Kind};
+    use freakreader_engine::measure::{self, Kind};
     let (mut h, c) = harness_pages(1);
     let doc = h.state().views[0].id;
     ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
@@ -1678,7 +1680,7 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     h.run_steps(2);
     // 60 mm of paper.
     let line = [[20.0, 20.0], [20.0 + 60.0 / 25.4 * 72.0, 20.0]];
-    let read = |h: &Harness<'static, PdfCraftApp>| {
+    let read = |h: &Harness<'static, FreakreaderApp>| {
         let scale = h.state().session.get(doc).unwrap().measurement_scale(0, line[0]).unwrap();
         (measure::reading(Kind::Distance, &line, &scale).unwrap().label, scale.ratio)
     };
@@ -1689,7 +1691,7 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     h.run_steps(3);
     assert_eq!(read(&h), ("12.00 m".to_string(), "1 mm = 0.2 m".to_string()));
     // Typed, in the other notations; leaving the field applies.
-    fn field<'a>(h: &'a Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'a> {
+    fn field<'a>(h: &'a Harness<'static, FreakreaderApp>) -> egui_kittest::Node<'a> {
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Scale")
     }
     for (typed, label) in [("1/50", "3.00 m"), ("1:100", "6.00 m")] {
@@ -1807,7 +1809,7 @@ fn home_and_combine_hide_the_side_panel_without_forgetting_it() {
         }
         h.run_steps(4);
         assert!(h.query_by_label("This document has no bookmarks.").is_none());
-        assert_eq!(h.state().right, Some(pdfcraft_ui_egui::RightPanel::Bookmarks));
+        assert_eq!(h.state().right, Some(freakreader_ui_egui::RightPanel::Bookmarks));
         assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["side_panels"], before);
         h.state_mut().active = Some(0);
         h.state_mut().combine_tab.focused = false;
@@ -1819,10 +1821,10 @@ fn home_and_combine_hide_the_side_panel_without_forgetting_it() {
 
 #[test]
 fn malformed_panel_settings_preserve_other_preferences() {
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.restore(r#"{"docking":{"layout":{"root":null,"floating":[]},"hidden":[]},"default_mode":"edit","flatten_fill_sign":true}"#);
-    assert_eq!(app.default_mode, pdfcraft_ui_egui::Mode::Edit);
-    assert_eq!(app.side_panels, pdfcraft_ui_egui::side_panels::SidePanels::default());
+    assert_eq!(app.default_mode, freakreader_ui_egui::Mode::Edit);
+    assert_eq!(app.side_panels, freakreader_ui_egui::side_panels::SidePanels::default());
     let saved: Value = serde_json::from_str(&app.persist()).unwrap();
     assert_eq!(saved["default_mode"], "edit");
     assert_eq!(saved["flatten_fill_sign"], true);
@@ -1848,13 +1850,13 @@ fn rail_opens_a_panel_then_closes_the_open_one() {
 #[test]
 fn control_quit_retains_inactive_fill_sign_typing_after_cancel() {
     let (mut h, c) = harness();
-    h.state_mut().views[0].fill_text = Some(pdfcraft_ui_egui::fill_sign::TypeBox {
+    h.state_mut().views[0].fill_text = Some(freakreader_ui_egui::fill_sign::TypeBox {
         page: 0,
         at: [40.0, 200.0],
         text: "Unsaved signature note".into(),
         size: 10.0,
         color: [0.0; 3],
-        border: pdfcraft_ui_egui::fill_sign::TextBorder::NONE,
+        border: freakreader_ui_egui::fill_sign::TextBorder::NONE,
         focus: false,
     });
     h.state_mut().active = None;
@@ -1897,16 +1899,16 @@ fn read_mode_retains_existing_rail_click_to_close_policy() {
     ok(&mut h, &c, "ui.set", json!({"key":"panel", "value":"bookmarks"}));
     ok(&mut h, &c, "ui.set", json!({"key":"mode", "value":"read"}));
     h.run_steps(3);
-    assert_eq!(h.state().right, Some(pdfcraft_ui_egui::RightPanel::Bookmarks));
+    assert_eq!(h.state().right, Some(freakreader_ui_egui::RightPanel::Bookmarks));
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").click();
     h.run_steps(3);
     assert_eq!(h.state().right, None);
-    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Read);
+    assert_eq!(h.state().mode, freakreader_ui_egui::Mode::Read);
 }
 
 #[test]
 fn control_open_of_an_already_open_file_replies_ok_and_focuses_its_tab() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-open-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-ui-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("a.pdf").to_string_lossy().into_owned();
     let b = dir.join("b.pdf").to_string_lossy().into_owned();
@@ -1915,7 +1917,7 @@ fn control_open_of_an_already_open_file_replies_ok_and_focuses_its_tab() {
     let slot: Arc<Mutex<Option<ControlClient>>> = Arc::default();
     let s = slot.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         // Inline opens: this test pins the synchronous open contract (focus vs open vs
         // failure). Live apps schedule the worker instead and reply `pending` (#1620).
@@ -1947,14 +1949,14 @@ fn control_open_of_an_already_open_file_replies_ok_and_focuses_its_tab() {
 /// the open completes, and opening the file again then focuses that tab.
 #[test]
 fn control_open_replies_pending_while_the_worker_opens_and_focuses_once_it_has() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-open-pending-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-ui-open-pending-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("pending.pdf").to_string_lossy().into_owned();
     std::fs::write(&a, fixture(2)).unwrap();
     let slot: Arc<Mutex<Option<ControlClient>>> = Arc::default();
     let s = slot.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         *s.lock().unwrap() = Some(app.attach_control(&cc.egui_ctx));
         app
@@ -1986,12 +1988,12 @@ fn control_open_replies_pending_while_the_worker_opens_and_focuses_once_it_has()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn navigation_frame(h: &mut Harness<'static, PdfCraftApp>, events: Vec<egui::Event>) {
+fn navigation_frame(h: &mut Harness<'static, FreakreaderApp>, events: Vec<egui::Event>) {
     h.input_mut().events.extend(events);
     h.step();
 }
 
-fn navigation_wheel(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2, delta: f32, ctrl: bool) {
+fn navigation_wheel(h: &mut Harness<'static, FreakreaderApp>, pos: egui::Pos2, delta: f32, ctrl: bool) {
     let modifiers = egui::Modifiers { ctrl, command: ctrl, ..egui::Modifiers::NONE };
     navigation_frame(
         h,
@@ -2063,7 +2065,7 @@ fn wheel_zoom_is_scoped_to_the_viewport_and_respects_existing_limits() {
 fn initial_zoom_option_is_applied_before_the_first_viewport_layout() {
     for percent in [50, 100, 200, 400] {
         let h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-            let mut app = PdfCraftApp::new();
+            let mut app = FreakreaderApp::new();
             app.open_bytes("initial-zoom.pdf", None, fixture(3)).unwrap();
             app.set_option("zoom", &percent.to_string()).unwrap();
             assert_eq!(app.views[0].zoom, percent as f32 / 100.0, "initial options must work before the viewport exists");
@@ -2103,7 +2105,7 @@ fn click_and_drag_refuse_coordinates_that_overflow_like_move() {
 fn page_size_shows_while_the_pointer_is_in_the_bottom_left_quadrant() {
     let (mut h, _c) = harness();
     let area = h.state().views[0].viewport_rect();
-    let shown = |h: &Harness<'static, PdfCraftApp>| {
+    let shown = |h: &Harness<'static, FreakreaderApp>| {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("page-size-hint"));
         h.ctx.memory(|m| m.areas().visible_last_frame(&layer))
     };
@@ -2114,7 +2116,7 @@ fn page_size_shows_while_the_pointer_is_in_the_bottom_left_quadrant() {
     h.event(egui::Event::PointerMoved(area.left_bottom() + egui::vec2(80.0, -80.0)));
     h.run_steps(3);
     assert!(shown(&h), "bottom-left: shown");
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOT_DIR") {
+    if let Ok(dir) = std::env::var("FREAKREADER_SHOT_DIR") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/page-size-hint.png")).unwrap();
     }
@@ -2200,7 +2202,7 @@ fn routine_continuous_scrolling_does_not_add_navigation_history() {
 /// aren't pinned, and states other than on and off, are refused with the reason.
 #[test]
 fn control_collapses_and_expands_a_pinned_folder() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-fold-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-ui-fold-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("inside.pdf"), fixture(1)).unwrap();
@@ -2208,7 +2210,7 @@ fn control_collapses_and_expands_a_pinned_folder() {
     let slot: Arc<Mutex<Option<ControlClient>>> = Arc::default();
     let (s, pin) = (slot.clone(), folder.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(move |cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.run_inline = true;
         app.pin_folder(&pin);
@@ -2217,7 +2219,7 @@ fn control_collapses_and_expands_a_pinned_folder() {
     });
     h.run_steps(4);
     let c = slot.lock().unwrap().take().unwrap();
-    let folded = |h: &mut Harness<'static, PdfCraftApp>| ok(h, &c, "ui.state", json!({}))["pinned_folders"].clone();
+    let folded = |h: &mut Harness<'static, FreakreaderApp>| ok(h, &c, "ui.state", json!({}))["pinned_folders"].clone();
     assert_eq!(folded(&mut h), json!([{ "folder": folder, "collapsed": false }]));
     h.get_by_label("inside.pdf");
     ok(&mut h, &c, "ui.set", json!({ "key": "folder-collapsed", "value": format!("{folder}=on") }));
@@ -2241,7 +2243,7 @@ fn accessible_labels_on_format_text_and_pin_dialog() {
     let (mut h, c) = harness();
 
     // 1. Check Dialog::PinTool accessibility labels
-    h.state_mut().dialog = Some(pdfcraft_ui_egui::Dialog::PinTool);
+    h.state_mut().dialog = Some(freakreader_ui_egui::Dialog::PinTool);
     h.run_steps(3);
 
     let search = ok(&mut h, &c, "ui.inspect", json!({"role": "TextInput", "query": "Search tools…"}));

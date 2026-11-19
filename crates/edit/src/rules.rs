@@ -1,8 +1,8 @@
 //! A page's ruled lines: the horizontal and vertical strokes (and thin filled bars) its content
 //! draws, so exports can tell a ruled table from text that merely lines up (#5149).
 
-use pdfcraft_content::Matrix;
-use pdfcraft_cos::Document;
+use freakreader_content::Matrix;
+use freakreader_cos::Document;
 
 use crate::EditError;
 
@@ -23,7 +23,7 @@ const THIN: f64 = 2.0;
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
-    let pages = pdfcraft_model::pages(doc);
+    let pages = freakreader_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
     let streams = crate::text::content_streams(doc, &p.dict)?;
     // Unread content can change the graphics state used by every later stream.

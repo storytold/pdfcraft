@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_incremental};
+use freakreader_cos::{Dict, Document, Object, SaveOptions, write_incremental};
 
 use super::*;
 use crate::data::{
@@ -44,7 +44,7 @@ fn measurements_convert_to_points() {
 /// text is at full width, and a rich-text draw condensed to half by its span style.
 fn scaled_text_template() -> (String, &'static str) {
     const TEXT: &str = "Approving authority name and title";
-    let w = pdfcraft_fonts::helvetica_width(TEXT, 10.0) * 0.9;
+    let w = freakreader_fonts::helvetica_width(TEXT, 10.0) * 0.9;
     let xdp = format!(
         r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb">
@@ -834,7 +834,7 @@ fn screen_only_and_print_only_objects_are_written_with_flags_and_layers() {
                 .unwrap()
         };
         let (screen, print) = (group(b"Screen"), group(b"Print"));
-        let state = |r: pdfcraft_cos::ObjRef, event: &[u8], key: &[u8]| {
+        let state = |r: freakreader_cos::ObjRef, event: &[u8], key: &[u8]| {
             let g = doc.get(r);
             let usage = g.as_dict().unwrap().get(b"Usage").unwrap().as_dict().unwrap().clone();
             usage.get(event).unwrap().as_dict().unwrap().name(key).unwrap().to_vec()
@@ -879,7 +879,7 @@ fn screen_only_and_print_only_objects_are_written_with_flags_and_layers() {
     let (tpl, _) = parse(&xdp).unwrap();
     rerender(&mut doc, &tpl).unwrap();
     check(&doc);
-    // Stripping the XFA keeps the layers the pages use, without PdfCraft's key.
+    // Stripping the XFA keeps the layers the pages use, without Freakreader's key.
     strip(&mut doc).unwrap();
     let catalog = doc.get(doc.root().unwrap());
     let props = doc.resolve(catalog.as_dict().unwrap().get(b"OCProperties").unwrap()).as_dict().unwrap().clone();
@@ -1347,9 +1347,9 @@ fn fit_passes_stop_once_the_draw_budget_is_spent() {
 #[test]
 fn a_packet_stream_listed_many_times_is_read_once() {
     let mut doc = Document::open(Arc::new(shell("<template><subform/></template>"))).unwrap();
-    let packet = pdfcraft_cos::ObjRef::new(5, 0);
+    let packet = freakreader_cos::ObjRef::new(5, 0);
     let items: Vec<Object> =
-        (0..1000).flat_map(|_| [Object::String(pdfcraft_cos::PdfString::literal(b"template".to_vec())), Object::Ref(packet)]).collect();
+        (0..1000).flat_map(|_| [Object::String(freakreader_cos::PdfString::literal(b"template".to_vec())), Object::Ref(packet)]).collect();
     let root = doc.root().unwrap();
     doc.update_dict(root, |c| {
         let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
@@ -1756,8 +1756,8 @@ fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
     let fields = vec![
-        FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].name[0]".into(), data: FieldData::Text(String::new()) },
-        FieldDatum { obj: pdfcraft_cos::ObjRef::new(9, 0), name: "form1[0].page1[0].agree[0]".into(), data: FieldData::Check(false) },
+        FieldDatum { obj: freakreader_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].name[0]".into(), data: FieldData::Text(String::new()) },
+        FieldDatum { obj: freakreader_cos::ObjRef::new(9, 0), name: "form1[0].page1[0].agree[0]".into(), data: FieldData::Check(false) },
     ];
     let values = read_values(&doc, &fields);
     assert_eq!(
@@ -1793,8 +1793,8 @@ fn nested_width_less_subforms_lay_out_in_polynomial_time() {
 /// The static fixture's two fields, holding `name` and `agree`.
 fn static_fields(name: &str, agree: bool) -> Vec<FieldDatum> {
     vec![
-        FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].name[0]".into(), data: FieldData::Text(name.into()) },
-        FieldDatum { obj: pdfcraft_cos::ObjRef::new(9, 0), name: "form1[0].page1[0].agree[0]".into(), data: FieldData::Check(agree) },
+        FieldDatum { obj: freakreader_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].name[0]".into(), data: FieldData::Text(name.into()) },
+        FieldDatum { obj: freakreader_cos::ObjRef::new(9, 0), name: "form1[0].page1[0].agree[0]".into(), data: FieldData::Check(agree) },
     ]
 }
 
@@ -1877,8 +1877,8 @@ fn utf16_packets_are_read_and_written_back_as_utf16() {
     for (encoding, bom) in [(Encoding::Utf16Le { bom: true }, &[0xFF, 0xFE][..]), (Encoding::Utf16Be { bom: true }, &[0xFE, 0xFF][..])] {
         let mut doc16 = doc.clone();
         doc16.set(
-            pdfcraft_cos::ObjRef::new(5, 0),
-            Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), &encode_packet(&text, encoding))),
+            freakreader_cos::ObjRef::new(5, 0),
+            Object::Stream(freakreader_cos::Stream::flate(freakreader_cos::Dict::new(), &encode_packet(&text, encoding))),
         );
         // Read exactly, not as mojibake.
         let values = read_values(&doc16, &static_fields("", false));
@@ -1893,7 +1893,7 @@ fn utf16_packets_are_read_and_written_back_as_utf16() {
     }
     // A packet in neither UTF-8 nor UTF-16 (Latin-1 here) is left alone, and that is reported.
     let latin1: Vec<u8> = text.replace("Zoë 日本", "Zo\u{eb}").chars().map(|c| c as u32 as u8).collect();
-    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), &latin1)));
+    doc.set(freakreader_cos::ObjRef::new(5, 0), Object::Stream(freakreader_cos::Stream::flate(freakreader_cos::Dict::new(), &latin1)));
     let w = write_datasets(&mut doc, &static_fields("x", true)).unwrap();
     assert!(!w.written && !w.warnings.is_empty(), "{w:?}");
     assert_eq!(xfa_bytes(&doc), latin1);
@@ -1911,7 +1911,7 @@ fn huge_som_indices_are_capped_not_built() {
     let start = std::time::Instant::now();
     let fields: Vec<FieldDatum> = (0..300)
         .map(|i| FieldDatum {
-            obj: pdfcraft_cos::ObjRef::new(1000 + i, 0),
+            obj: freakreader_cos::ObjRef::new(1000 + i, 0),
             name: format!("form1[0].a[{}].b[99999].c[99999].d[{i}]", 9_000 + i),
             data: FieldData::Text("v".into()),
         })
@@ -1929,7 +1929,7 @@ fn huge_som_indices_are_capped_not_built() {
     // And a moderate index still works.
     let mut doc = Document::open(Arc::new(static_shell("<form1><row><v>1</v></row></form1>"))).unwrap();
     let row = |i: usize| FieldDatum {
-        obj: pdfcraft_cos::ObjRef::new(500, 0),
+        obj: freakreader_cos::ObjRef::new(500, 0),
         name: format!("form1[0].row[{i}].v[0]"),
         data: FieldData::Text(i.to_string()),
     };
@@ -2172,7 +2172,7 @@ fn script_buttons_carry_no_javascript_action_for_other_viewers() {
 }
 
 /// The generated fields' dictionaries by name (top-level fields only).
-fn top_fields(doc: &Document) -> Vec<(String, pdfcraft_cos::Dict)> {
+fn top_fields(doc: &Document) -> Vec<(String, freakreader_cos::Dict)> {
     let root = doc.root().unwrap();
     let catalog = doc.get(root);
     let acro = doc.resolve(catalog.as_dict().unwrap().get(b"AcroForm").unwrap());
@@ -2242,7 +2242,7 @@ fn assert_choice_fields_and_picture_streams() {
     assert_eq!(report.fields, 7, "country, langs, other, pin, sign, photo, summary");
     let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
     let doc = Document::open(Arc::new(bytes)).unwrap();
-    let fields = pdfcraft_forms_free_fields(&doc);
+    let fields = freakreader_forms_free_fields(&doc);
     let field = |n: &str| fields.iter().find(|(name, _)| name == n).map(|(_, d)| d.clone()).unwrap_or_else(|| panic!("no field {n}"));
     let country = field("country");
     assert_eq!(country.name(b"FT"), Some(b"Ch".as_slice()));
@@ -2265,10 +2265,10 @@ fn assert_choice_fields_and_picture_streams() {
     let named = full_names(&doc);
     let sign = named.iter().find(|(name, _)| name == "form[0].page1[0].sign[0]").map(|(_, d)| d).expect("named by its SOM path");
     assert_eq!(sign.name(b"FT"), Some(b"Sig".as_slice()));
-    let streams: Vec<pdfcraft_cos::Stream> = doc
+    let streams: Vec<freakreader_cos::Stream> = doc
         .object_numbers()
         .into_iter()
-        .filter_map(|n| if let Object::Stream(st) = &*doc.get(pdfcraft_cos::ObjRef { num: n, generation: 0 }) { Some(st.clone()) } else { None })
+        .filter_map(|n| if let Object::Stream(st) = &*doc.get(freakreader_cos::ObjRef { num: n, generation: 0 }) { Some(st.clone()) } else { None })
         .filter(|s| s.dict.name(b"Subtype") == Some(b"Image"))
         .collect();
     assert_eq!(streams.len(), 3, "the PNG, its soft mask, the GIF");
@@ -2282,7 +2282,7 @@ fn assert_choice_fields_and_picture_streams() {
 }
 
 /// The terminal field dictionaries by name (one level: this fixture has no hierarchy).
-fn pdfcraft_forms_free_fields(doc: &Document) -> Vec<(String, pdfcraft_cos::Dict)> {
+fn freakreader_forms_free_fields(doc: &Document) -> Vec<(String, freakreader_cos::Dict)> {
     let root = doc.get(doc.root().unwrap());
     let acro = doc.resolve(root.as_dict().unwrap().get(b"AcroForm").unwrap());
     let fields = doc.resolve(acro.as_dict().unwrap().get(b"Fields").unwrap()).as_array().unwrap().clone();
@@ -2309,7 +2309,7 @@ fn choice_values_come_from_the_data_as_saved_values_and_several_for_lists() {
     render_into(&mut doc).unwrap();
     let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
     let doc = Document::open(Arc::new(bytes)).unwrap();
-    let fields = pdfcraft_forms_free_fields(&doc);
+    let fields = freakreader_forms_free_fields(&doc);
     let langs = &fields.iter().find(|(n, _)| n == "langs").unwrap().1;
     let v = doc.resolve(langs.get(b"V").unwrap()).as_array().unwrap().clone();
     assert_eq!(v.iter().map(|s| s.as_string().unwrap().to_text()).collect::<Vec<_>>(), vec!["English", "Spanish"]);
@@ -2389,7 +2389,7 @@ fn choice_values_are_saved_values_first_deduplicated_and_defaults_are_saved_valu
     let mut doc = Document::open(Arc::new(shell(&tpl))).unwrap();
     render_into(&mut doc).unwrap();
     let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
-    let fields = pdfcraft_forms_free_fields(&doc);
+    let fields = freakreader_forms_free_fields(&doc);
     let langs = &fields.iter().find(|(n, _)| n == "langs").unwrap().1;
     let i = doc.resolve(langs.get(b"I").unwrap()).as_array().unwrap().clone();
     assert_eq!(i.iter().map(|o| o.as_int().unwrap()).collect::<Vec<_>>(), vec![0, 2]);
@@ -2426,7 +2426,7 @@ fn pictures_are_embedded_once_across_relayouts_and_bad_data_pictures_are_reporte
         .object_numbers()
         .into_iter()
         .filter(
-            |n| matches!(&*doc.get(pdfcraft_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image")),
+            |n| matches!(&*doc.get(freakreader_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image")),
         )
         .count();
     assert_eq!(images, 3, "the PNG, its soft mask and the GIF, however many times the form was laid out");
@@ -2579,7 +2579,7 @@ fn bmp_and_tiff_pictures_are_decoded_and_drawn() {
         assert!(!report.warnings.iter().any(|w| w.contains("left out")), "{declared}: {:?}", report.warnings);
         let samples: Vec<u8> = if declared.contains("bmp") { vec![255, 0, 0, 0, 0, 255] } else { vec![0x12, 0x34, 0x56] };
         let drawn = doc.object_numbers().into_iter().any(|n| {
-            matches!(&*doc.get(pdfcraft_cos::ObjRef { num: n, generation: 0 }), Object::Stream(st)
+            matches!(&*doc.get(freakreader_cos::ObjRef { num: n, generation: 0 }), Object::Stream(st)
                 if st.dict.name(b"Subtype") == Some(b"Image") && st.decoded().ok().as_ref() == Some(&samples))
         });
         assert!(drawn, "{declared}: its pixels are an image XObject");
@@ -2654,7 +2654,7 @@ fn positioned(body: &str) -> Vec<Item> {
 #[test]
 fn a_label_without_a_width_is_as_wide_as_its_text() {
     const TEXT: &str = "PERSONNEL ONLY: from date (YYYYMMDD):";
-    let natural = pdfcraft_fonts::helvetica_width(TEXT, 8.0);
+    let natural = freakreader_fonts::helvetica_width(TEXT, 8.0);
     // Right-aligned, with a minimum narrower than the text: the box is as wide as the text and
     // starts where it is placed, so the text does too (not at the far right of the subform).
     let items = positioned(&format!(
@@ -2703,7 +2703,7 @@ fn a_button_without_a_width_is_as_wide_as_its_caption() {
         r#"<field name="help" x="1in" y="0" minW="40pt" minH="12pt"><ui><button/></ui><caption><value><text>{caption}</text></value><font typeface="Arial" size="8pt"/></caption></field>"#
     ));
     let button = items.iter().find_map(|i| if let Item::Widget(w) = i { Some(w) } else { None }).expect("the button");
-    let natural = pdfcraft_fonts::helvetica_width(caption, 8.0);
+    let natural = freakreader_fonts::helvetica_width(caption, 8.0);
     assert!(button.rect.w >= natural && button.rect.w < natural + 10.0, "{} for a caption of {natural}", button.rect.w);
     // A minimum wider than the caption wins.
     let items = positioned(
@@ -3993,7 +3993,7 @@ fn signature_fields_are_named_by_their_som_path() {
     assert_eq!(report.fields, 4, "name and the three signature fields");
     let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
     let check = |doc: &Document| {
-        let top: Vec<String> = pdfcraft_forms_free_fields(doc).into_iter().map(|(name, _)| name).collect();
+        let top: Vec<String> = freakreader_forms_free_fields(doc).into_iter().map(|(name, _)| name).collect();
         assert_eq!(top.iter().filter(|n| *n == "form[0]").count(), 1, "one field for the root subform: {top:?}");
         assert!(top.iter().any(|n| n == "name"), "other fields keep their names: {top:?}");
         let named = full_names(doc);
@@ -4021,16 +4021,16 @@ fn signature_fields_are_named_by_their_som_path() {
     strip(&mut doc).unwrap();
     let named = full_names(&doc);
     assert!(named.iter().any(|(name, _)| name == "form[0].end[0].last[0]"), "{named:?}");
-    let top = pdfcraft_forms_free_fields(&doc);
+    let top = freakreader_forms_free_fields(&doc);
     let node = top.iter().find(|(name, _)| name == "form[0]").map(|(_, d)| d.clone()).expect("the root subform's field");
     assert!(!node.contains(NODE_KEY));
 }
 
 /// The terminal field named `full`, down the field tree.
-fn field_ref(doc: &Document, full: &str) -> Option<pdfcraft_cos::ObjRef> {
+fn field_ref(doc: &Document, full: &str) -> Option<freakreader_cos::ObjRef> {
     let root = doc.get(doc.root()?);
     let acro = doc.resolve(root.as_dict()?.get(b"AcroForm")?);
-    let mut todo: Vec<(pdfcraft_cos::ObjRef, String)> =
+    let mut todo: Vec<(freakreader_cos::ObjRef, String)> =
         doc.resolve(acro.as_dict()?.get(b"Fields")?).as_array()?.iter().filter_map(Object::as_ref).map(|r| (r, String::new())).collect();
     while let Some((r, prefix)) = todo.pop() {
         let d = doc.get(r).as_dict()?.clone();
@@ -4058,7 +4058,7 @@ fn a_signature_on_a_laid_out_box_survives_a_new_layout() {
     let mut sig = Dict::new();
     sig.set(b"Type".to_vec(), Object::name("Sig"));
     let sig = doc.add(Object::Dict(sig));
-    let picture = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), b"0 0 1 rg 0 0 10 10 re f".to_vec())));
+    let picture = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(Dict::new(), b"0 0 1 rg 0 0 10 10 re f".to_vec())));
     doc.update_dict(old, |d| {
         d.set(b"V".to_vec(), Object::Ref(sig));
         let mut ap = Dict::new();
@@ -4077,7 +4077,7 @@ fn a_signature_on_a_laid_out_box_survives_a_new_layout() {
     assert!(matches!(&*doc.get(picture), Object::Stream(_)), "which is still in the file");
     assert!(matches!(&*doc.get(sig), Object::Dict(_)), "as is the signature");
     assert_eq!(d.int(b"Ff").unwrap_or(0) & 1, 1, "a signed box is not signed again");
-    let top = pdfcraft_forms_free_fields(&doc);
+    let top = freakreader_forms_free_fields(&doc);
     assert_eq!(top.iter().filter(|(name, _)| name == "form[0]").count(), 1, "the old fields are gone");
 }
 
@@ -4096,7 +4096,7 @@ fn a_signed_box_in_the_root_subform_keeps_its_picture_through_a_new_layout() {
     let som = "form[0].sign[0]";
     let old = field_ref(&doc, som).expect("the box");
     let sig = doc.add(Object::Dict(Dict::new()));
-    let picture = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), b"0 0 1 rg 0 0 10 10 re f".to_vec())));
+    let picture = doc.add(Object::Stream(freakreader_cos::Stream::from_raw(Dict::new(), b"0 0 1 rg 0 0 10 10 re f".to_vec())));
     doc.update_dict(old, |d| {
         d.set(b"V".to_vec(), Object::Ref(sig));
         let mut ap = Dict::new();
@@ -4136,7 +4136,7 @@ fn a_signature_field_does_not_repeat_a_name_another_field_has() {
         );
         let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
         render_into(&mut doc).unwrap();
-        let mut top: Vec<String> = pdfcraft_forms_free_fields(&doc).into_iter().map(|(name, _)| name).collect();
+        let mut top: Vec<String> = freakreader_forms_free_fields(&doc).into_iter().map(|(name, _)| name).collect();
         assert!(top.iter().any(|n| n == "sign"), "the box keeps its own name: {top:?}");
         top.sort();
         let len = top.len();
@@ -4389,7 +4389,7 @@ fn data_exports_as_datasets_xml_or_an_xdp_and_imports_from_any_of_them() {
         // Laid out again, the form shows the imported value.
         let (t, _) = parse(&with_desc).unwrap();
         rerender(&mut doc, &t).unwrap();
-        let fields = pdfcraft_forms_free_fields(&doc);
+        let fields = freakreader_forms_free_fields(&doc);
         let c = &fields.iter().find(|(n, _)| n == "country").unwrap().1;
         assert_eq!(c.get(b"V").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("CA"), "{file}");
     }
@@ -4454,7 +4454,7 @@ fn a_picture_chosen_for_an_image_field_is_kept_in_the_data_with_its_content_type
     // The image field is a push button marked as one, with no action and nothing drawn.
     let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
     let doc = Document::open(Arc::new(bytes)).unwrap();
-    let fields = pdfcraft_forms_free_fields(&doc);
+    let fields = freakreader_forms_free_fields(&doc);
     let photo = &fields.iter().find(|(n, _)| n == "photo").unwrap().1;
     assert_eq!(photo.name(b"FT"), Some(b"Btn".as_slice()));
     assert_eq!(photo.int(b"Ff"), Some(1 << 16));
@@ -4642,8 +4642,8 @@ fn assert_stripping_leaves_ordinary_document() {
     assert!(crate::read_packets(&doc).unwrap().is_some());
     // Reader usage rights on the catalog go too (changing the form voids them).
     let root = doc.root().unwrap();
-    let mut ur = pdfcraft_cos::Dict::new();
-    ur.set(b"UR3".to_vec(), Object::Dict(pdfcraft_cos::Dict::new()));
+    let mut ur = freakreader_cos::Dict::new();
+    ur.set(b"UR3".to_vec(), Object::Dict(freakreader_cos::Dict::new()));
     doc.update_dict(root, |d| d.set(b"Perms".to_vec(), Object::Dict(ur))).unwrap();
     let r = strip(&mut doc).unwrap();
     assert!(doc.full_save_required());
@@ -4669,7 +4669,7 @@ fn assert_stripping_leaves_ordinary_document() {
     let acro = acro.as_dict().unwrap();
     assert!(!acro.contains(b"XFA") && !acro.contains(b"PCXfaLayout") && !acro.contains(b"PCXfaOverrides"));
     // The fields stay, with their values, and without the private keys.
-    let fields = pdfcraft_forms_free_fields(&doc);
+    let fields = freakreader_forms_free_fields(&doc);
     assert_eq!(fields.len(), 7);
     let country = &fields.iter().find(|(n, _)| n == "country").unwrap().1;
     assert_eq!(country.get(b"V").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("JP"));
@@ -4708,18 +4708,18 @@ fn assert_stripping_handles_unbound_data_and_shared_field_tree() {
     render_into(&mut doc).unwrap();
     let root = doc.root().unwrap();
     let acro_ref = doc.get(root).as_dict().unwrap().get(b"AcroForm").and_then(Object::as_ref);
-    let fields: Vec<Object> = (0..2000).map(|_| Object::Ref(doc.add(Object::Dict(pdfcraft_cos::Dict::new())))).collect();
+    let fields: Vec<Object> = (0..2000).map(|_| Object::Ref(doc.add(Object::Dict(freakreader_cos::Dict::new())))).collect();
     let kids = doc.add(Object::Array(fields.clone()));
     for f in &fields {
         if let Some(r) = f.as_ref() {
             doc.update_dict(r, |d| {
                 d.set(b"Kids".to_vec(), Object::Ref(kids));
-                d.set(b"PCSom".to_vec(), Object::String(pdfcraft_cos::PdfString::text("x")));
+                d.set(b"PCSom".to_vec(), Object::String(freakreader_cos::PdfString::text("x")));
             })
             .unwrap();
         }
     }
-    let update = |d: &mut pdfcraft_cos::Dict| d.set(b"Fields".to_vec(), Object::Array(fields.clone()));
+    let update = |d: &mut freakreader_cos::Dict| d.set(b"Fields".to_vec(), Object::Array(fields.clone()));
     match acro_ref {
         Some(r) => doc.update_dict(r, update).unwrap(),
         None => doc
@@ -4816,7 +4816,7 @@ fn draw_spans(xdp: &str) -> Vec<text::Span> {
 fn a_space_at_the_end_of_a_line_does_not_count_when_fitting_it() {
     // The box is just wide enough for "a. DATE"; the label is written "a. DATE " (as forms
     // often are). The trailing space is never drawn, so the label stays on one line.
-    let w = pdfcraft_fonts::helvetica_width("a. DATE", 10.0) + 0.01;
+    let w = freakreader_fonts::helvetica_width("a. DATE", 10.0) + 0.01;
     let spans = draw_spans(&one_draw("a. DATE ", w, "left"));
     let baselines: std::collections::BTreeSet<i64> = spans.iter().map(|s| (s.baseline * 100.0).round() as i64).collect();
     assert_eq!(baselines.len(), 1, "{spans:?}");
@@ -4838,7 +4838,7 @@ fn a_space_at_the_end_of_a_line_does_not_count_when_fitting_it() {
 #[test]
 fn trailing_spaces_do_not_shift_centered_or_right_aligned_text() {
     let w = 200.0;
-    let ink = pdfcraft_fonts::helvetica_width("TITLE", 10.0);
+    let ink = freakreader_fonts::helvetica_width("TITLE", 10.0);
     let left_edge = |align: &str, text: &str| draw_spans(&one_draw(text, w, align)).first().map(|s| s.x).unwrap();
     // The draw's left edge is the content area's (0.5in); centered and right-aligned text is
     // placed by its drawn width, whatever spaces follow it.
@@ -5244,7 +5244,7 @@ fn an_inherited_namespace_does_not_multiply_an_import() {
 fn long_names_repeated_by_an_index_are_capped() {
     let doc = Document::open(Arc::new(static_shell("<form1/>"))).unwrap();
     let fields = vec![FieldDatum {
-        obj: pdfcraft_cos::ObjRef::new(1000, 0),
+        obj: freakreader_cos::ObjRef::new(1000, 0),
         name: format!("form1[0].{}[9999]", "n".repeat(2_000)),
         data: FieldData::Text("v".into()),
     }];
@@ -5315,7 +5315,7 @@ fn rendering_keeps_the_forms_own_font_objects() {
 /// gives: bold and Times are no longer Helvetica scaled, and the horizontal scale still applies.
 #[test]
 fn faces_measure_text_at_their_standard_14_widths() {
-    use pdfcraft_fonts::Std14;
+    use freakreader_fonts::Std14;
     let face = |family: text::Family, bold: bool, italic: bool| text::Face {
         family,
         bold,
@@ -5408,7 +5408,7 @@ fn clear_password_values_removes_typed_passwords_from_datasets_in_place() {
     let written = write_incremental(&doc, &SaveOptions::default()).unwrap();
     let reopened = Document::open(Arc::new(written)).unwrap();
     for num in reopened.object_numbers() {
-        if let Object::Stream(st) = &*reopened.get(pdfcraft_cos::ObjRef::new(num, 0)) {
+        if let Object::Stream(st) = &*reopened.get(freakreader_cos::ObjRef::new(num, 0)) {
             let decoded = st.decoded().unwrap_or_default();
             let text = String::from_utf8_lossy(&decoded);
             for secret in ["hunter2", "9999", "first", "second"] {
@@ -5440,7 +5440,7 @@ fn clear_password_values_clears_static_xfa_password_fields() {
 #[test]
 fn a_radio_state_is_matched_before_any_pcon_item() {
     let doc = Document::open(Arc::new(crate::fixtures::static_radio_shell_with_pcon("<form1/>", ["1", "2"]))).unwrap();
-    let group = FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].lang[0]".into(), data: FieldData::None };
+    let group = FieldDatum { obj: freakreader_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].lang[0]".into(), data: FieldData::None };
     let write = |sel: &str| crate::data::radio_dataset_value(&doc, &group, &Some(sel.to_string()));
     assert_eq!(write("0"), "1");
     assert_eq!(write("1"), "2");
@@ -5463,7 +5463,7 @@ fn radio_states_with_hash_or_non_utf8_bytes_find_their_buttons() {
         .replace("/N << /0 ", "/N << /A#23B ")
         .replace("/N << /1 ", "/N << /#82#CD ");
     let doc = Document::open(Arc::new(pdf.into_bytes())).unwrap();
-    let group = FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].lang[0]".into(), data: FieldData::None };
+    let group = FieldDatum { obj: freakreader_cos::ObjRef::new(8, 0), name: "form1[0].page1[0].lang[0]".into(), data: FieldData::None };
     let write = |sel: &str| crate::data::radio_dataset_value(&doc, &group, &Some(sel.to_string()));
     assert_eq!(write("A#23B"), "1", "the first button writes its /Opt item");
     assert_eq!(write("#82#CD"), "2", "the second button writes its /Opt item");
@@ -6022,7 +6022,7 @@ fn a_linked_picture_is_drawn_from_the_pdfs_xfa_images() {
         .object_numbers()
         .into_iter()
         .filter(
-            |n| matches!(&*doc.get(pdfcraft_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image")),
+            |n| matches!(&*doc.get(freakreader_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image")),
         )
         .count();
     assert_eq!(images, 2, "the linked PNG and its soft mask");
@@ -6044,7 +6044,7 @@ fn a_hostile_xfa_images_tree_is_walked_once_and_gives_nothing() {
         assert!(crate::linked_images::resolve(&mut tpl, &doc).is_empty());
         let report = render_into(&mut doc).unwrap();
         assert!(report.warnings.iter().any(|w| w.contains("not a JPEG, PNG")), "{:?}", report.warnings);
-        let images = doc.object_numbers().into_iter().filter(|n| matches!(&*doc.get(pdfcraft_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image"))).count();
+        let images = doc.object_numbers().into_iter().filter(|n| matches!(&*doc.get(freakreader_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image"))).count();
         assert_eq!(images, 0, "no picture drawn");
     }
 }
@@ -6129,7 +6129,7 @@ fn a_linked_stream_that_is_not_a_picture_draws_nothing_and_warns() {
         .object_numbers()
         .into_iter()
         .filter(
-            |n| matches!(&*doc.get(pdfcraft_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image")),
+            |n| matches!(&*doc.get(freakreader_cos::ObjRef { num: *n, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image")),
         )
         .count();
     assert_eq!(images, 0, "no picture drawn");
@@ -6304,8 +6304,8 @@ fn packets_whose_text_grows_past_the_template_limit_are_refused() {
     let mut bytes = b"<template>".to_vec();
     bytes.resize(bytes.len() + (33 << 20), 0xFF);
     assert!(bytes.len() <= crate::packets::MAX_XDP, "the packet is within the byte limit");
-    let packet = pdfcraft_cos::ObjRef::new(5, 0);
-    doc.set(packet, Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), &bytes)));
+    let packet = freakreader_cos::ObjRef::new(5, 0);
+    doc.set(packet, Object::Stream(freakreader_cos::Stream::flate(Dict::new(), &bytes)));
     match read_packets(&doc) {
         Err(XfaError::TooLarge(m)) => assert!(m.contains("bytes of text"), "{m}"),
         other => panic!("{:?}", other.map(|p| p.map(|p| p.xdp.len()))),
@@ -6344,7 +6344,7 @@ fn fields_by_som_reads_a_field_listed_under_many_generations_once() {
     let leaf = som_field(&mut doc, "leaf", None, None);
     let a = som_field(&mut doc, "a", None, Some(Object::Array(vec![Object::Ref(leaf); 1_000])));
     let b = som_field(&mut doc, "b", Some("form1[0].b[0]"), None);
-    let mut fields: Vec<Object> = (0..2_000).map(|g| Object::Ref(pdfcraft_cos::ObjRef::new(a.num, g))).collect();
+    let mut fields: Vec<Object> = (0..2_000).map(|g| Object::Ref(freakreader_cos::ObjRef::new(a.num, g))).collect();
     fields.push(Object::Ref(b));
     let by_som = fields_by_som_of(doc, fields);
     assert_eq!(by_som.get("form1[0].b[0]").map(String::as_str), Some("b"), "{by_som:?}");
@@ -6386,7 +6386,7 @@ fn fields_by_som_reads_a_field_again_when_it_is_reached_shallower() {
 
 /// An AcroForm field named `t`, with SOM path `som` and `kids` when given.
 fn field_named(t: &str, som: Option<&str>, kids: Option<Object>) -> Object {
-    let s = |t: &str| Object::String(pdfcraft_cos::PdfString::literal(t));
+    let s = |t: &str| Object::String(freakreader_cos::PdfString::literal(t));
     let mut d = Dict::new();
     d.set(b"T".to_vec(), s(t));
     if let Some(som) = som {
@@ -6399,7 +6399,7 @@ fn field_named(t: &str, som: Option<&str>, kids: Option<Object>) -> Object {
 }
 
 /// [`field_named`], added to `doc`.
-fn som_field(doc: &mut Document, t: &str, som: Option<&str>, kids: Option<Object>) -> pdfcraft_cos::ObjRef {
+fn som_field(doc: &mut Document, t: &str, som: Option<&str>, kids: Option<Object>) -> freakreader_cos::ObjRef {
     doc.add(field_named(t, som, kids))
 }
 
@@ -7118,14 +7118,14 @@ fn a_container_is_as_wide_as_a_turned_draw_stands() {
 /// `levels` unnamed fields between `form1[0]` and `page1[0]`, which add no SOM segment.
 fn static_password_doc(levels: usize, data: &str) -> Document {
     let mut doc = Document::open(Arc::new(static_shell(data))).unwrap();
-    doc.update_dict(pdfcraft_cos::ObjRef::new(8, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1 << 13))).unwrap();
-    let mut next = pdfcraft_cos::ObjRef::new(7, 0);
+    doc.update_dict(freakreader_cos::ObjRef::new(8, 0), |d| d.set(b"Ff".to_vec(), Object::Int(1 << 13))).unwrap();
+    let mut next = freakreader_cos::ObjRef::new(7, 0);
     for _ in 0..levels {
         let mut d = Dict::new();
         d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(next)]));
         next = doc.add(Object::Dict(d));
     }
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(next)]))).unwrap();
+    doc.update_dict(freakreader_cos::ObjRef::new(6, 0), |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(next)]))).unwrap();
     doc
 }
 
@@ -7165,8 +7165,8 @@ fn a_password_in_a_datasets_packet_using_the_preamble_prefix_is_cleared() {
     let parts: Vec<Object> = [("preamble", pre), ("template", tpl), ("datasets", ds), ("postamble", "</xdp:xdp>")]
         .into_iter()
         .flat_map(|(name, text)| {
-            let r = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), text.as_bytes())));
-            [Object::String(pdfcraft_cos::PdfString::literal(name.as_bytes().to_vec())), Object::Ref(r)]
+            let r = doc.add(Object::Stream(freakreader_cos::Stream::flate(Dict::new(), text.as_bytes())));
+            [Object::String(freakreader_cos::PdfString::literal(name.as_bytes().to_vec())), Object::Ref(r)]
         })
         .collect();
     let root = doc.root().unwrap();

@@ -1,13 +1,13 @@
 //! Page layout analysis of a document: the engine's entry point for
-//! `pdfcraft_render::text::page_layout`, which the `page_layout` and `doc_sections` tools call.
+//! `freakreader_render::text::page_layout`, which the `page_layout` and `doc_sections` tools call.
 //!
 //! Read-only. Each page's glyphs and rules are read without rasterizing it
 //! ([`PageRenderer::glyph_details`]) and analysed; running heads and page numbers are then confirmed
 //! across pages by what repeats. A page that cannot be read gives an empty layout that says why,
 //! never an error: only a page that does not exist, or a panic caught on the way, is one.
 
-use pdfcraft_render::PageRenderer;
-use pdfcraft_render::text::page_layout::{self, Diagnostic, DocumentStructure, PageContext, PageLayout};
+use freakreader_render::PageRenderer;
+use freakreader_render::text::page_layout::{self, Diagnostic, DocumentStructure, PageContext, PageLayout};
 
 use crate::export::ExportSource;
 

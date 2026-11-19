@@ -53,7 +53,7 @@ pub const MAX_ID_BYTES: usize = 64;
 /// The LaTeX package `pdfcraftrefs` (load it after `amsmath`, `amsthm` and `hyperref`; it
 /// loads `pdfcraftlayout`). With `specials` false it defines the source macros as nothing.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftrefs}[2026/11/17 PdfCraft reference oracle brackets]\n\\RequirePackage{pdfcraftlayout}\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftrefs}[2026/11/17 Freakreader reference oracle brackets]\n\\RequirePackage{pdfcraftlayout}\n";
     if !specials {
         return format!(
             "{head}% The brackets expand to nothing: the PDF must come out byte-identical with them.\n\

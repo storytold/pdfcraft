@@ -4,11 +4,11 @@
 // Each of the two users needs part of this.
 #![allow(dead_code)]
 
-use pdfcraft_oracle::tex::layout::{FoundBlock, FoundSection, Kind, LayoutPage, LayoutTally, LayoutTruth, PaperInfo};
-use pdfcraft_oracle::tex::{self, Mark};
-use pdfcraft_render::text::math::MathPage;
-use pdfcraft_render::text::page_layout::{self, Block, BlockKind, DocumentStructure, PageContext, PageLayout};
-use pdfcraft_render::{PageRenderer, RenderConfig};
+use freakreader_oracle::tex::layout::{FoundBlock, FoundSection, Kind, LayoutPage, LayoutTally, LayoutTruth, PaperInfo};
+use freakreader_oracle::tex::{self, Mark};
+use freakreader_render::text::math::MathPage;
+use freakreader_render::text::page_layout::{self, Block, BlockKind, DocumentStructure, PageContext, PageLayout};
+use freakreader_render::{PageRenderer, RenderConfig};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -92,7 +92,7 @@ pub fn papers(truth: &LayoutTruth) -> Result<Vec<Paper>, String> {
     for info in &truth.papers {
         let path = data_dir().join(format!("{}.pdf", info.doc));
         let bytes = Arc::new(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
-        let doc = pdfcraft_render::inspect(bytes.clone(), None).map_err(|e| format!("{}: {e}", info.doc))?;
+        let doc = freakreader_render::inspect(bytes.clone(), None).map_err(|e| format!("{}: {e}", info.doc))?;
         let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
         let tp: Vec<LayoutPage> = truth.pages.iter().filter(|p| p.doc == info.doc).cloned().collect();
         let mut paper =

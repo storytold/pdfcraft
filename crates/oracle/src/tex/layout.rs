@@ -152,7 +152,7 @@ impl fmt::Display for Kind {
 /// The LaTeX package `pdfcraftlayout` (load it after `amsmath`). With `specials` false it defines
 /// the source macros and nothing else.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftlayout}[2026/11/17 PdfCraft layout oracle brackets]\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftlayout}[2026/11/17 Freakreader layout oracle brackets]\n";
     if !specials {
         return format!(
             "{head}% The brackets expand to nothing: the PDF must come out byte-identical with them.\n\

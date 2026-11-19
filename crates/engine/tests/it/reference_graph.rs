@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use pdfcraft_engine::export::ExportSource;
-use pdfcraft_engine::references::{BlockKind, PREVIEW_CONFIDENCE, ReferenceGraph, Source, reference_graph};
-use pdfcraft_render::{DocInfo, RenderConfig, inspect};
+use freakreader_engine::export::ExportSource;
+use freakreader_engine::references::{BlockKind, PREVIEW_CONFIDENCE, ReferenceGraph, Source, reference_graph};
+use freakreader_render::{DocInfo, RenderConfig, inspect};
 
 fn graph(path: &str) -> (DocInfo, ReferenceGraph) {
     let path = format!("{}/../render/tests/data/{path}.pdf", env!("CARGO_MANIFEST_DIR"));
@@ -129,10 +129,10 @@ fn citations_are_inferred_without_links() {
 #[test]
 fn a_rotated_paper_gives_a_defined_graph() {
     let path = format!("{}/../render/tests/data/bib/oracle/art10_plain.pdf", env!("CARGO_MANIFEST_DIR"));
-    let mut doc = pdfcraft_cos::Document::open(Arc::new(std::fs::read(&path).expect("committed"))).expect("opens");
-    let n = pdfcraft_organize::page_count(&doc).expect("pages");
-    pdfcraft_organize::rotate_pages(&mut doc, &(0..n).collect::<Vec<_>>(), 90).expect("rotates");
-    let bytes = pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).expect("saves");
+    let mut doc = freakreader_cos::Document::open(Arc::new(std::fs::read(&path).expect("committed"))).expect("opens");
+    let n = freakreader_organize::page_count(&doc).expect("pages");
+    freakreader_organize::rotate_pages(&mut doc, &(0..n).collect::<Vec<_>>(), 90).expect("rotates");
+    let bytes = freakreader_cos::write_incremental(&doc, &freakreader_cos::SaveOptions::default()).expect("saves");
     let bytes = Arc::new(bytes);
     let info = inspect(bytes.clone(), None).expect("inspects");
     let source = ExportSource {

@@ -16,32 +16,37 @@ use anyhow::{Context, Result, bail};
 
 /// (file stem, title, what it shows, shot arguments after the PDF path).
 pub const SCENES: &[(&str, &str, &str, &[&str])] = &[
-    ("pdfcraft-viewer", "Viewer with comments", "README hero", &["--panel", "comments", "--zoom", "72"]),
-    ("pdfcraft-dark", "Dark theme", "README: themes", &["--theme", "dark", "--panel", "comments", "--page", "11", "--zoom", "80", "--notice", "off"]),
-    ("pdfcraft-organize", "Organize pages", "README: organize", &["--organize", "on", "--panel", "none", "--select", "5,6,7"]),
-    ("pdfcraft-find", "Find text", "README: search", &["--find", "type", "--page", "4", "--zoom", "90", "--panel", "none", "--notice", "off"]),
-    ("pdfcraft-bookmarks", "Bookmarks", "README: navigation", &["--panel", "bookmarks", "--page", "7", "--zoom", "75", "--notice", "off"]),
-    ("pdfcraft-forms", "Interactive form", "README: forms", &["--page", "13", "--fields", "on", "--zoom", "80", "--panel", "fields"]),
-    ("pdfcraft-layers", "Layers", "README: layers", &["--panel", "layers", "--page", "12", "--zoom", "75", "--notice", "off"]),
+    ("freakreader-viewer", "Viewer with comments", "README hero", &["--panel", "comments", "--zoom", "72"]),
     (
-        "pdfcraft-scripts",
+        "freakreader-dark",
+        "Dark theme",
+        "README: themes",
+        &["--theme", "dark", "--panel", "comments", "--page", "11", "--zoom", "80", "--notice", "off"],
+    ),
+    ("freakreader-organize", "Organize pages", "README: organize", &["--organize", "on", "--panel", "none", "--select", "5,6,7"]),
+    ("freakreader-find", "Find text", "README: search", &["--find", "type", "--page", "4", "--zoom", "90", "--panel", "none", "--notice", "off"]),
+    ("freakreader-bookmarks", "Bookmarks", "README: navigation", &["--panel", "bookmarks", "--page", "7", "--zoom", "75", "--notice", "off"]),
+    ("freakreader-forms", "Interactive form", "README: forms", &["--page", "13", "--fields", "on", "--zoom", "80", "--panel", "fields"]),
+    ("freakreader-layers", "Layers", "README: layers", &["--panel", "layers", "--page", "12", "--zoom", "75", "--notice", "off"]),
+    (
+        "freakreader-scripts",
         "Scripts of the world",
         "README: rendering",
         &["--page", "7", "--zoom", "125", "--left", "closed", "--panel", "none", "--notice", "off"],
     ),
-    ("pdfcraft-properties", "Document properties", "README: metadata", &["--dialog", "properties", "--notice", "off"]),
-    ("pdfcraft-palette", "Command palette", "README: tools", &["--palette", "page", "--notice", "off"]),
-    ("pdfcraft-split", "Split dialog", "README: split", &["--organize", "on", "--panel", "none", "--dialog", "split", "--notice", "off"]),
+    ("freakreader-properties", "Document properties", "README: metadata", &["--dialog", "properties", "--notice", "off"]),
+    ("freakreader-palette", "Command palette", "README: tools", &["--palette", "page", "--notice", "off"]),
+    ("freakreader-split", "Split dialog", "README: split", &["--organize", "on", "--panel", "none", "--dialog", "split", "--notice", "off"]),
     (
-        "pdfcraft-twoup",
+        "freakreader-twoup",
         "Two-up reading",
         "README: layouts",
         &["--layout", "two-up", "--mode", "read", "--page", "4", "--theme", "dark", "--notice", "off"],
     ),
-    ("pdfcraft-ocr-verify", "OCR Verify screen", "README: OCR review", &["--size", "1680x1000", "--ocr-verify", "on"]),
+    ("freakreader-ocr-verify", "OCR Verify screen", "README: OCR review", &["--size", "1680x1000", "--ocr-verify", "on"]),
 ];
 
-const PDF: &str = "dist/demo/pdfcraft-showcase.pdf";
+const PDF: &str = "dist/demo/freakreader-showcase.pdf";
 
 pub fn run(args: &[String]) -> Result<()> {
     let root = crate::assets::root();
@@ -50,7 +55,7 @@ pub fn run(args: &[String]) -> Result<()> {
         crate::demo_pdf::run(&[])?;
     }
     let status = Command::new(env!("CARGO"))
-        .args(["build", "--release", "-p", "pdfcraft-ui-egui", "--example", "shot"])
+        .args(["build", "--release", "-p", "freakreader-ui-egui", "--example", "shot"])
         .current_dir(&root)
         .status()
         .context("building the shot example")?;
@@ -71,7 +76,7 @@ pub fn run(args: &[String]) -> Result<()> {
             .args(["--size", "1440x900", "--scale", "2", "--width", "1600"])
             .args(*scene)
             // Published images show only the embedded, openly licensed fonts (AGENTS.md §1.2).
-            .env("PDFCRAFT_SYSTEM_FONTS", "0")
+            .env("FREAKREADER_SYSTEM_FONTS", "0")
             .current_dir(&root)
             .status()
             .with_context(|| format!("running shot for {name}"))?;
@@ -105,16 +110,16 @@ fn update_attribution(root: &Path) -> Result<()> {
     for file in images.iter().filter(|f| f.ends_with(".png")) {
         let stem = file.trim_end_matches(".png");
         let scene = SCENES.iter().find(|(n, ..)| *n == stem);
-        let (title, usage) = scene.map(|(_, t, u, _)| (*t, *u)).unwrap_or(("PdfCraft screenshot", "README"));
+        let (title, usage) = scene.map(|(_, t, u, _)| (*t, *u)).unwrap_or(("Freakreader screenshot", "README"));
         let shows_ocr = scene.is_some_and(|(.., args)| args.windows(2).any(|w| w[0] == "--ocr-verify" && w[1] == "on"));
         let contents = if shows_ocr {
-            "Shows only PdfCraft UI, its Lucide icons and a synthetic scanned page built from the embedded fonts, with a real recognition (the OCR models) loaded into the Verify screen"
+            "Shows only Freakreader UI, its Lucide icons and a synthetic scanned page built from the embedded fonts, with a real recognition (the OCR models) loaded into the Verify screen"
         } else {
-            "Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
+            "Shows only Freakreader UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
         };
         let bytes = std::fs::read(root.join("docs/images").join(file))?;
         out.push_str(&format!(
-            "\n[[asset]]\npath = \"docs/images/{file}\"\ntitle = \"PdfCraft screenshot: {title}\"\nauthor = \"PdfCraft contributors (generated by `cargo xtask screenshots`)\"\nsource = \"this repository\"\nlicence = \"MIT OR Apache-2.0\"\nlicence_file = \"LICENSE-MIT\"\nkind = \"image\"\nusage = \"{usage}. {contents}\"\nsha256 = \"{}\"\n",
+            "\n[[asset]]\npath = \"docs/images/{file}\"\ntitle = \"Freakreader screenshot: {title}\"\nauthor = \"Freakreader contributors (generated by `cargo xtask screenshots`)\"\nsource = \"this repository\"\nlicence = \"MIT OR Apache-2.0\"\nlicence_file = \"LICENSE-MIT\"\nkind = \"image\"\nusage = \"{usage}. {contents}\"\nsha256 = \"{}\"\n",
             crate::assets::sha256_hex(&bytes)
         ));
     }

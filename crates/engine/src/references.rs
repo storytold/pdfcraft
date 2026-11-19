@@ -2,7 +2,7 @@
 //! headings, numbered displays, figures and tables, and the entries of its bibliography) and the
 //! places its text mentions or cites them, each with where it points and why it is believed: a real
 //! link annotation ([`Source::Link`]) or the analysis of the text ([`Source::Inferred`],
-//! `pdfcraft_render::text::page_layout::refs` and `…::bib`).
+//! `freakreader_render::text::page_layout::refs` and `…::bib`).
 //!
 //! Where a link and the text both say something about one mention and disagree, the link wins and
 //! a `link_disagrees` diagnostic says what the text said. A link with no mention found under it
@@ -14,10 +14,10 @@
 //! the rest are left out and the graph says so. Work is linear in the glyphs and in the links and
 //! mentions of each page.
 
-use pdfcraft_render::text::page_layout::bib::{self, Bibliography};
-use pdfcraft_render::text::page_layout::refs::{self, PageWords, References, Target};
-use pdfcraft_render::text::page_layout::{self, BlockKind as LayoutKind, Diagnostic, DocumentStructure, PageContext, PageLayout};
-use pdfcraft_render::{DestView, Link, LinkTarget, PageInfo, PageRenderer};
+use freakreader_render::text::page_layout::bib::{self, Bibliography};
+use freakreader_render::text::page_layout::refs::{self, PageWords, References, Target};
+use freakreader_render::text::page_layout::{self, BlockKind as LayoutKind, Diagnostic, DocumentStructure, PageContext, PageLayout};
+use freakreader_render::{DestView, Link, LinkTarget, PageInfo, PageRenderer};
 use std::collections::HashMap;
 
 use crate::export::ExportSource;
@@ -650,7 +650,7 @@ pub fn reference_graph(source: ExportSource, links: &[Link], pages: &[PageInfo])
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfcraft_render::text::page_layout::refs::MentionKind;
+    use freakreader_render::text::page_layout::refs::MentionKind;
 
     fn page() -> PageInfo {
         PageInfo { width: 612.0, height: 792.0, label: "1".into(), crop: [0.0, 0.0, 612.0, 792.0], rotation: 0 }

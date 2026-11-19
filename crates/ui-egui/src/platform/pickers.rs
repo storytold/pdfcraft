@@ -4,7 +4,7 @@
 //! winit's event handler. An event that arrives while it spins re-enters the handler, winit
 //! panics, and because the panic can't unwind out of the AppKit callback the app aborts.
 //! `rfd::AsyncFileDialog` returns at once instead, and the app uses the choice on a later frame
-//! ([`PdfCraftApp::process_picked`]); a worker thread waits for it.
+//! ([`FreakreaderApp::process_picked`]); a worker thread waits for it.
 //!
 //! How rfd 0.17 shows the panel (checked against its source):
 //! - macOS: creating the future shows the panel, so it must be created on the main thread. With
@@ -16,7 +16,7 @@
 //! - Linux and the BSDs: the XDG portal backend (with a Zenity fallback) also works off the UI
 //!   thread; the optional GTK3 backend shows the panel on rfd's own GTK thread.
 //!
-//! Every native picker goes through [`PdfCraftApp::ask`]: open, save, folder and multi-file
+//! Every native picker goes through [`FreakreaderApp::ask`]: open, save, folder and multi-file
 //! panels alike. What happens with the choice is a closure that runs on that later frame, so
 //! work that depends on the file being written (closing the tab after Save, deleting extracted
 //! pages) happens there and nowhere else. One picker shows at a time, and it keeps that claim
@@ -28,9 +28,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pdfcraft_engine::DocId;
+use freakreader_engine::DocId;
 
-use crate::PdfCraftApp;
+use crate::FreakreaderApp;
 use crate::files::{FilePurpose, PickTarget};
 
 /// What the chosen files are for.
@@ -55,7 +55,7 @@ pub(crate) enum Ask {
 }
 
 /// What to do with the chosen paths, on a later frame.
-type Then = Box<dyn FnOnce(&mut PdfCraftApp, Vec<PathBuf>) + Send>;
+type Then = Box<dyn FnOnce(&mut FreakreaderApp, Vec<PathBuf>) + Send>;
 
 /// A finished pick, waiting for the next frame.
 struct Picked {
@@ -167,7 +167,7 @@ impl Pickers {
     }
 }
 
-impl PdfCraftApp {
+impl FreakreaderApp {
     /// Show a native picker for `pick_for` without blocking the frame. The choice is used on a
     /// later frame by [`Self::process_picked`].
     pub(crate) fn pick(&mut self, pick_for: PickFor, dialog: rfd::AsyncFileDialog, multiple: bool) {
@@ -197,7 +197,7 @@ impl PdfCraftApp {
     ///
     /// `pick_override` answers instead of a native panel (tests and automation); the answer
     /// still arrives on a later frame, like a real pick.
-    pub(crate) fn ask(&mut self, ask: Ask, target: Option<DocId>, then: impl FnOnce(&mut PdfCraftApp, Vec<PathBuf>) + Send + 'static) -> bool {
+    pub(crate) fn ask(&mut self, ask: Ask, target: Option<DocId>, then: impl FnOnce(&mut FreakreaderApp, Vec<PathBuf>) + Send + 'static) -> bool {
         let target = self.pick_target(target);
         let then: Then = Box::new(then);
         if self.pickers.showing.swap(true, Ordering::SeqCst) {
@@ -249,7 +249,7 @@ impl PdfCraftApp {
     }
 
     /// [`Self::ask`] for one path: `then` gets the first chosen path.
-    pub(crate) fn ask_one(&mut self, ask: Ask, target: Option<DocId>, then: impl FnOnce(&mut PdfCraftApp, PathBuf) + Send + 'static) -> bool {
+    pub(crate) fn ask_one(&mut self, ask: Ask, target: Option<DocId>, then: impl FnOnce(&mut FreakreaderApp, PathBuf) + Send + 'static) -> bool {
         self.ask(ask, target, move |app, paths| {
             if let Some(path) = paths.into_iter().next() {
                 then(app, path);
@@ -277,7 +277,7 @@ impl PdfCraftApp {
             }
             // Last-resort guard (AGENTS.md §4), as for commands: this work used to run inside
             // the command that asked, and a panic in it must not take the app down.
-            if let Err(m) = pdfcraft_engine::guard(|| then(self, paths)) {
+            if let Err(m) = freakreader_engine::guard(|| then(self, paths)) {
                 self.notify_fmt("That didn't work: an internal error stopped it ({m}).", &[("m", m.as_str())]);
             }
         }
@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn worker_queues_the_pick_and_keeps_the_flag_until_the_frame_uses_it() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.pickers.showing.store(true, Ordering::SeqCst);
         let got = Arc::new(Mutex::new(Vec::new()));
         let worker = app.pickers.spawn_worker(None, None, async { vec![PathBuf::from("a.pdf")] }, record(&got)).expect("worker starts");
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn the_follow_up_runs_on_a_later_frame_and_not_when_cancelled() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         let got = Arc::new(Mutex::new(Vec::new()));
         app.pickers.deliver(None, vec![], record(&got));
         app.pickers.deliver(None, vec![PathBuf::from("b.pdf")], record(&got));
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn cancellation_requests_a_frame_for_a_retained_open_reply() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         let ctx = egui::Context::default();
         app.ctx = Some(ctx.clone());
         for _ in 0..2 {
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_second_picker_waits_for_the_one_showing_and_opens_when_it_closes() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.pick_override = Some(vec!["c.pdf".into()]);
         let got = Arc::new(Mutex::new(Vec::new()));
         let first = got.clone();
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_waiting_picker_still_opens_when_the_one_showing_is_cancelled() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.pick_override = Some(vec!["c.pdf".into()]);
         app.pickers.showing.store(true, Ordering::SeqCst);
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -455,16 +455,16 @@ mod tests {
     /// #2150: Reduce File Size finishing under an open Save As panel used to drop its bytes.
     #[test]
     fn a_reduced_copy_finished_under_another_dialog_is_saved_once_it_closes() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ui-pickers-{}-reduce", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("freakreader-ui-pickers-{}-reduce", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("notes (reduced).pdf");
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         let source = text_pdf("Minutes of the harbour board");
         app.open_bytes("notes.pdf", None, source.clone()).unwrap();
         let (_, doc) = app.active_ids().unwrap();
-        let (reduced, _) = app.session.optimize_job(doc, &pdfcraft_engine::optimize::Settings::default(), &[]).unwrap().run(|_| true).unwrap();
+        let (reduced, _) = app.session.optimize_job(doc, &freakreader_engine::optimize::Settings::default(), &[]).unwrap().run(|_| true).unwrap();
         assert!(reduced.len() < source.len(), "a copy that isn't smaller would not be saved at all");
         app.pick_override = Some(vec![out.to_string_lossy().into_owned()]);
         // Save As is still open on another tab when the optimizer finishes.
@@ -475,19 +475,19 @@ mod tests {
         app.process_picked();
         let written = std::fs::read(&out).unwrap_or_default();
         assert!(written == *reduced, "the reduced copy is saved where the user chose, byte for byte");
-        let mut again = pdfcraft_engine::Session::new();
+        let mut again = freakreader_engine::Session::new();
         let id = again.open("notes (reduced).pdf", None, Arc::new(written), None).unwrap();
-        let text = pdfcraft_engine::export::Exporter::new(again.get(id).unwrap()).text(0).unwrap();
+        let text = freakreader_engine::export::Exporter::new(again.get(id).unwrap()).text(0).unwrap();
         assert!(text.contains("Minutes of the harbour board"), "the saved copy reopens with its text: {text:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An app with a document that compresses, and a folder for its copy.
-    fn reducing(tag: &str) -> (PdfCraftApp, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ui-pickers-{}-{tag}", std::process::id()));
+    fn reducing(tag: &str) -> (FreakreaderApp, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("freakreader-ui-pickers-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("notes.pdf", None, text_pdf("Minutes of the harbour board")).unwrap();
         (app, dir)
@@ -514,9 +514,9 @@ mod tests {
         }
         assert!(!app.pickers.pending(), "it doesn't ask again");
         let written = std::fs::read(&out).unwrap_or_default();
-        let mut again = pdfcraft_engine::Session::new();
+        let mut again = freakreader_engine::Session::new();
         let id = again.open("notes (reduced).pdf", None, Arc::new(written), None).unwrap();
-        let text = pdfcraft_engine::export::Exporter::new(again.get(id).unwrap()).text(0).unwrap();
+        let text = freakreader_engine::export::Exporter::new(again.get(id).unwrap()).text(0).unwrap();
         assert!(text.contains("Minutes of the harbour board"), "the copy reopens with its text: {text:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn a_follow_up_that_asks_again_gets_its_picker_before_a_request_that_came_first() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.pick_override = Some(vec!["first.fdf".into()]);
         let got = Arc::new(Mutex::new(Vec::new()));
         let into = got.clone();
@@ -641,7 +641,7 @@ mod tests {
 
     #[test]
     fn a_panicking_follow_up_is_reported_and_the_next_pick_still_runs() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         let got = Arc::new(Mutex::new(Vec::new()));
         app.pickers.deliver(None, vec![PathBuf::from("x.pdf")], Box::new(|_, _| panic!("follow-up failed")));
         app.pickers.deliver(None, vec![PathBuf::from("y.pdf")], record(&got));

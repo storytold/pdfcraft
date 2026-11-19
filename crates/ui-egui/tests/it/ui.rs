@@ -4,7 +4,7 @@ use crate::support;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_ui_egui::PdfCraftApp;
+use freakreader_ui_egui::FreakreaderApp;
 
 /// A tiny PDF with two pages, two bookmarks and one sticky note.
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -19,9 +19,9 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static, FreakreaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         setup(&mut app);
         app
@@ -34,7 +34,7 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 #[test]
 fn home_shows_welcome_and_tools() {
     let h = harness(|_| {});
-    h.get_by_label_contains("Welcome to PdfCraft");
+    h.get_by_label_contains("Welcome to Freakreader");
     // The tools are Home's own cards: no Tools pane shows beside Home with no tool chosen.
     h.get_by_label("Recommended tools");
     assert_eq!(h.query_all_by_label("Organize pages").count(), 1, "the Home card, and no tool list beside it");
@@ -43,7 +43,7 @@ fn home_shows_welcome_and_tools() {
 
 #[test]
 fn tools_panel_side_preference_moves_and_persists() {
-    use pdfcraft_ui_egui::Dialog;
+    use freakreader_ui_egui::Dialog;
 
     let mut h = harness(|_| {});
     h.state_mut().dialog = Some(Dialog::Preferences);
@@ -53,7 +53,7 @@ fn tools_panel_side_preference_moves_and_persists() {
     h.run_steps(3);
     assert!(h.state().side_panels.tools_on_right());
     let saved = h.state().persist();
-    let mut restored = PdfCraftApp::new();
+    let mut restored = FreakreaderApp::new();
     restored.restore(&saved);
     assert!(restored.side_panels.tools_on_right());
     h.get_by_label("Left").click();
@@ -63,7 +63,7 @@ fn tools_panel_side_preference_moves_and_persists() {
 
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
 /// and where it was drawn.
-fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, egui::Rect)> {
+fn painted_text(h: &Harness<'static, FreakreaderApp>) -> Vec<(String, bool, egui::Rect)> {
     h.output()
         .shapes
         .iter()
@@ -80,7 +80,7 @@ fn long_recent_names_and_paths_are_cut_before_the_page_count() {
     let path = format!("/{}/{name}", "A folder with a long name".repeat(8));
     let h = harness({
         let (name, path) = (name.clone(), path.clone());
-        move |app| app.recent.push(pdfcraft_ui_egui::RecentFile { name, path, pages: 7, size: 2048 })
+        move |app| app.recent.push(freakreader_ui_egui::RecentFile { name, path, pages: 7, size: 2048 })
     });
     let text = painted_text(&h);
     let detail = text.iter().find(|(s, ..)| s.starts_with("7 pages")).expect("the row shows its page count").2;
@@ -95,10 +95,10 @@ fn long_recent_names_and_paths_are_cut_before_the_page_count() {
 fn home_removes_one_recent_file_or_clears_them_all() {
     // Tall enough that the Recent list is on screen without scrolling.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         for name in ["first.pdf", "second.pdf", "third.pdf"] {
-            app.recent.push(pdfcraft_ui_egui::RecentFile { name: name.into(), path: format!("/nowhere/{name}"), pages: 1, size: 0 });
+            app.recent.push(freakreader_ui_egui::RecentFile { name: name.into(), path: format!("/nowhere/{name}"), pages: 1, size: 0 });
         }
         app
     });
@@ -113,7 +113,7 @@ fn home_removes_one_recent_file_or_clears_them_all() {
     h.get_by_label("Clear Recent Files").click();
     h.run_steps(2);
     assert!(h.state().recent.is_empty(), "Clear empties the list");
-    h.get_by_label_contains("Files you open in PdfCraft appear here");
+    h.get_by_label_contains("Files you open in Freakreader appear here");
     assert!(h.query_by_label("Clear Recent Files").is_none(), "and goes away with nothing left to clear");
 }
 
@@ -128,11 +128,11 @@ fn opening_a_pdf_shows_comments_and_bookmarks() {
     h.get_by_label("Beta section");
 }
 
-/// #1590: side panes the user closed stay closed when PdfCraft restarts and opens another PDF,
+/// #1590: side panes the user closed stay closed when Freakreader restarts and opens another PDF,
 /// even one with comments and bookmarks, which would otherwise open on the Comments panel.
 #[test]
 fn closed_side_panes_stay_closed_after_a_restart_and_opening_a_pdf() {
-    use pdfcraft_ui_egui::RightPanel;
+    use freakreader_ui_egui::RightPanel;
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().right, Some(RightPanel::Comments));
     assert!(h.state().left_open);
@@ -158,7 +158,7 @@ fn closed_side_panes_stay_closed_after_a_restart_and_opening_a_pdf() {
 /// (`/PageMode /UseOutlines`), within a session and after a restart.
 #[test]
 fn closed_right_panel_stays_closed_for_a_document_asking_for_its_outline() {
-    use pdfcraft_ui_egui::RightPanel;
+    use freakreader_ui_egui::RightPanel;
     let pdf = || String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageMode /UseOutlines").into_bytes();
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().right, Some(RightPanel::Comments));
@@ -176,33 +176,33 @@ fn closed_right_panel_stays_closed_for_a_document_asking_for_its_outline() {
 
 #[test]
 fn navigation_rail_toggles_between_right_and_left_and_persists() {
-    use pdfcraft_ui_egui::Dialog;
+    use freakreader_ui_egui::Dialog;
 
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
-    assert_eq!(h.state().side_panels.rail_side, pdfcraft_ui_egui::side_panels::ToolsSide::Right);
+    assert_eq!(h.state().side_panels.rail_side, freakreader_ui_egui::side_panels::ToolsSide::Right);
     h.get_by_label("Dock navigation rail on Left").click();
     h.run_steps(3);
-    assert_eq!(h.state().side_panels.rail_side, pdfcraft_ui_egui::side_panels::ToolsSide::Left);
+    assert_eq!(h.state().side_panels.rail_side, freakreader_ui_egui::side_panels::ToolsSide::Left);
     let saved = h.state().persist();
     let mut h2 = harness(move |app| {
         app.restore(&saved);
     });
-    assert_eq!(h2.state().side_panels.rail_side, pdfcraft_ui_egui::side_panels::ToolsSide::Left);
+    assert_eq!(h2.state().side_panels.rail_side, freakreader_ui_egui::side_panels::ToolsSide::Left);
     h2.state_mut().dialog = Some(Dialog::Preferences);
     h2.run_steps(3);
     h2.get_by_label("Navigation rail side: Right").click();
     h2.run_steps(3);
-    assert_eq!(h2.state().side_panels.rail_side, pdfcraft_ui_egui::side_panels::ToolsSide::Right);
+    assert_eq!(h2.state().side_panels.rail_side, freakreader_ui_egui::side_panels::ToolsSide::Right);
     h2.get_by_label("Navigation rail side: Left").click();
     h2.run_steps(3);
-    assert_eq!(h2.state().side_panels.rail_side, pdfcraft_ui_egui::side_panels::ToolsSide::Left);
+    assert_eq!(h2.state().side_panels.rail_side, freakreader_ui_egui::side_panels::ToolsSide::Left);
 }
 
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
 /// bookmarks when Read is the default workspace (#932), and the left tool pane stays hidden.
 #[test]
 fn read_mode_rail_buttons_open_their_panels() {
-    use pdfcraft_ui_egui::{Mode, RightPanel};
+    use freakreader_ui_egui::{Mode, RightPanel};
     let mut h = harness(|app| {
         app.default_mode = Mode::Read;
         app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
@@ -234,7 +234,7 @@ fn read_mode_rail_buttons_open_their_panels() {
 /// chosen the viewer just shows the document. Read mode is still a View command.
 #[test]
 fn the_mode_bar_has_no_read_tab() {
-    use pdfcraft_ui_egui::Mode;
+    use freakreader_ui_egui::Mode;
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     for label in ["Edit", "Convert", "E-Sign"] {
         assert!(h.query_all_by_label(label).next().is_some(), "the {label} tab is there");
@@ -278,7 +278,7 @@ fn a_document_asking_for_full_screen_is_asked_about_first() {
 /// Switching to Read mode closes the open pane, and switching back reopens it.
 #[test]
 fn read_mode_closes_the_panes_and_leaving_it_brings_them_back() {
-    use pdfcraft_ui_egui::{Mode, RightPanel};
+    use freakreader_ui_egui::{Mode, RightPanel};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().right, Some(RightPanel::Comments));
     h.state_mut().run_command("view.read_mode");
@@ -303,7 +303,7 @@ fn read_mode_closes_the_panes_and_leaving_it_brings_them_back() {
 /// Read mode hides the quick toolbar too, and puts down the tool that was in use (#2646).
 #[test]
 fn read_mode_hides_the_quick_toolbar() {
-    use pdfcraft_ui_egui::{Mode, QuickTool};
+    use freakreader_ui_egui::{Mode, QuickTool};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     h.get_by_label("Hand (H)").click();
     h.run_steps(2);
@@ -323,7 +323,7 @@ fn read_mode_hides_the_quick_toolbar() {
 /// from there puts editing down.
 #[test]
 fn edit_a_pdf_from_the_tools_turns_on_editing() {
-    use pdfcraft_ui_egui::{Mode, QuickTool};
+    use freakreader_ui_egui::{Mode, QuickTool};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().mode, Mode::AllTools);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
@@ -356,7 +356,7 @@ fn edit_a_pdf_from_the_tools_turns_on_editing() {
 /// mode from the mode bar does: the hidden toolbar would leave no way to see or change it.
 #[test]
 fn opening_into_read_mode_puts_the_tool_down() {
-    use pdfcraft_ui_egui::{Mode, QuickTool};
+    use freakreader_ui_egui::{Mode, QuickTool};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().mode, Mode::AllTools);
     h.state_mut().set_option("quick", "hand").unwrap();
@@ -371,7 +371,7 @@ fn opening_into_read_mode_puts_the_tool_down() {
 /// pane saved on the way in, and closing Comments keeps its close preference.
 #[test]
 fn a_pane_closed_in_read_mode_stays_closed_when_leaving_it() {
-    use pdfcraft_ui_egui::{Mode, RightPanel};
+    use freakreader_ui_egui::{Mode, RightPanel};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().right, Some(RightPanel::Comments));
     h.state_mut().run_command("view.read_mode");
@@ -434,7 +434,7 @@ fn a_middle_click_closes_the_tab() {
     assert_eq!(app.views.len(), 1);
     assert_eq!(app.session.get(app.views[0].id).unwrap().name, "second.pdf");
     assert!(app.close_request.is_none(), "a clean document closes without asking");
-    h.state_mut().apply_edit(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    h.state_mut().apply_edit(freakreader_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
     h.run_steps(2);
     h.get_by_label("second.pdf (edited)").click_button(egui::PointerButton::Middle);
     h.run_steps(3);
@@ -447,12 +447,12 @@ fn a_link_prompt_above_a_save_prompt_owns_its_keys() {
     for key in [egui::Key::Escape, egui::Key::Enter] {
         let mut h = harness(|app| {
             app.open_bytes("first.pdf", None, FIXTURE.to_vec()).unwrap();
-            app.apply_edit(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
-            app.close_request = Some(pdfcraft_ui_egui::CloseRequest::Tab(app.views[0].id));
+            app.apply_edit(freakreader_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+            app.close_request = Some(freakreader_ui_egui::CloseRequest::Tab(app.views[0].id));
         });
         h.run_steps(3);
         h.state_mut().pending_link =
-            Some(pdfcraft_ui_egui::PendingLink { url: "https://example.org".to_owned(), origin: pdfcraft_ui_egui::LinkOrigin::Link });
+            Some(freakreader_ui_egui::PendingLink { url: "https://example.org".to_owned(), origin: freakreader_ui_egui::LinkOrigin::Link });
         h.run_steps(3);
         h.key_press(key);
         h.run_steps(3);
@@ -501,7 +501,7 @@ fn overflowing_tabs_can_be_reached_by_scrolling() {
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 19);
     assert!(h.state().active.is_some_and(|i| i < 19));
-    if let Ok(dir) = std::env::var("PDFCRAFT_TAB_SHOTS") {
+    if let Ok(dir) = std::env::var("FREAKREADER_TAB_SHOTS") {
         let _gpu = crate::gpu();
         crate::support::settle(&mut h);
         h.render().unwrap().save(format!("{dir}/overflow-tabs.png")).unwrap();
@@ -509,7 +509,7 @@ fn overflowing_tabs_can_be_reached_by_scrolling() {
 }
 
 /// Whether a node labelled `label` is there and enabled (`None`: not there).
-fn enabled(h: &Harness<'static, PdfCraftApp>, label: &str) -> Option<bool> {
+fn enabled(h: &Harness<'static, FreakreaderApp>, label: &str) -> Option<bool> {
     h.query_by_label(label)?;
     Some(h.query_by(|n| n.label().as_deref() == Some(label) && n.is_disabled()).is_none())
 }
@@ -585,7 +585,7 @@ fn the_integrated_title_bar_is_the_traffic_light_band() {
 fn narrow_tab_strips_accept_vertical_wheel_scrolling() {
     for width in [600.0, 900.0] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 700.0)).build_eframe(|_cc| {
-            let mut app = PdfCraftApp::new();
+            let mut app = FreakreaderApp::new();
             app.set_option("language", "en").unwrap();
             for i in 0..12 {
                 app.open_bytes(&format!("narrow-{i:02}.pdf"), None, FIXTURE.to_vec()).unwrap();
@@ -616,7 +616,7 @@ fn narrow_tab_strips_accept_vertical_wheel_scrolling() {
         h.run_steps(4);
         assert_eq!(h.state().active, Some(11));
         assert!(h.get_by_label_contains("Display theme:").rect().right() <= width);
-        if let Ok(dir) = std::env::var("PDFCRAFT_TAB_SHOTS") {
+        if let Ok(dir) = std::env::var("FREAKREADER_TAB_SHOTS") {
             let _gpu = crate::gpu();
             crate::support::settle(&mut h);
             h.render().unwrap().save(format!("{dir}/tabs-{width}.png")).unwrap();
@@ -626,7 +626,7 @@ fn narrow_tab_strips_accept_vertical_wheel_scrolling() {
 
 #[test]
 fn garbage_input_is_rejected_without_panicking() {
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.set_option("language", "en").unwrap();
     assert!(app.open_bytes("junk.pdf", None, b"this is not a pdf".to_vec()).is_err());
     assert!(app.open_bytes("empty.pdf", None, Vec::new()).is_err());
@@ -716,39 +716,39 @@ fn drag_selects_text_and_copy_returns_it() {
 
 #[test]
 fn persistence_round_trips_and_tolerates_garbage() {
-    let mut a = PdfCraftApp::new();
+    let mut a = FreakreaderApp::new();
     a.set_option("language", "en").unwrap();
     a.set_option("theme", "dark").unwrap();
     let json = a.persist();
-    let mut b = PdfCraftApp::new();
+    let mut b = FreakreaderApp::new();
     b.set_option("language", "en").unwrap();
     b.restore(&json);
-    assert_eq!(b.theme, pdfcraft_ui_egui::theme::ThemeKind::Dark);
+    assert_eq!(b.theme, freakreader_ui_egui::theme::ThemeKind::Dark);
     b.restore("{not json");
     b.restore("{\"recent\": 5, \"theme\": \"Purple\"}");
-    assert_eq!(b.theme, pdfcraft_ui_egui::theme::ThemeKind::Dark);
+    assert_eq!(b.theme, freakreader_ui_egui::theme::ThemeKind::Dark);
 }
 
 /// A tool's saved "no fill" (`"fill": null`) clears a fill it had as its default; a missing or
 /// malformed fill keeps it (#340).
 #[test]
 fn a_saved_no_fill_clears_a_comment_tool_default_fill() {
-    use pdfcraft_ui_egui::comments::CommentTool;
-    let filled = |a: &mut PdfCraftApp| {
+    use freakreader_ui_egui::comments::CommentTool;
+    let filled = |a: &mut FreakreaderApp| {
         let mut s = a.comment_prefs.style(CommentTool::Rectangle);
         s.fill = Some([0.2, 0.4, 0.6]);
         a.comment_prefs.set_style(CommentTool::Rectangle, s);
     };
-    let mut a = PdfCraftApp::new();
+    let mut a = FreakreaderApp::new();
     filled(&mut a);
     a.restore(r#"{"comment_styles":[{"tool":"comment.square","fill":null}]}"#);
     assert_eq!(a.comment_prefs.style(CommentTool::Rectangle).fill, None, "null clears the fill");
-    let mut b = PdfCraftApp::new();
+    let mut b = FreakreaderApp::new();
     filled(&mut b);
     b.restore(r#"{"comment_styles":[{"tool":"comment.square","color":[0,0,1]},{"tool":"comment.square","fill":"red"}]}"#);
     assert_eq!(b.comment_prefs.style(CommentTool::Rectangle).fill, Some([0.2, 0.4, 0.6]), "missing or malformed keeps it");
     // A round trip keeps a cleared fill cleared.
-    let mut c = PdfCraftApp::new();
+    let mut c = FreakreaderApp::new();
     c.restore(&a.persist());
     assert_eq!(c.comment_prefs.style(CommentTool::Rectangle).fill, None);
 }
@@ -757,15 +757,15 @@ fn a_saved_no_fill_clears_a_comment_tool_default_fill() {
 /// colour it had; a missing or malformed one keeps it.
 #[test]
 fn a_saved_same_as_text_clears_a_comment_tool_border_colour() {
-    use pdfcraft_ui_egui::comments::CommentTool;
+    use freakreader_ui_egui::comments::CommentTool;
     let red = Some([0.89, 0.13, 0.13]);
-    let mut a = PdfCraftApp::new();
+    let mut a = FreakreaderApp::new();
     a.comment_prefs.set_border_color(CommentTool::TextBox, red);
     a.restore(r#"{"comment_styles":[{"tool":"comment.freetext","border_color":"red"}]}"#);
     assert_eq!(a.comment_prefs.style(CommentTool::TextBox).border_color, red, "malformed keeps it");
     a.restore(r#"{"comment_styles":[{"tool":"comment.freetext","border_color":null}]}"#);
     assert_eq!(a.comment_prefs.style(CommentTool::TextBox).border_color, None, "null clears it");
-    let mut b = PdfCraftApp::new();
+    let mut b = FreakreaderApp::new();
     b.comment_prefs.set_border_color(CommentTool::TextBox, red);
     b.restore(&a.persist());
     assert_eq!(b.comment_prefs.style(CommentTool::TextBox).border_color, None, "a round trip keeps it cleared");
@@ -775,8 +775,8 @@ fn a_saved_same_as_text_clears_a_comment_tool_border_colour() {
 /// values are clamped or ignored, never trusted (#340).
 #[test]
 fn comment_style_settings_clamp_and_refuse_hostile_values() {
-    use pdfcraft_ui_egui::comments::CommentTool;
-    let mut a = PdfCraftApp::new();
+    use freakreader_ui_egui::comments::CommentTool;
+    let mut a = FreakreaderApp::new();
     a.restore(
         r#"{"comment_styles":[
             {"tool":"comment.highlight","color":[2,-1,0.5],"opacity":99,"width":-4},
@@ -797,14 +797,14 @@ fn comment_style_settings_clamp_and_refuse_hostile_values() {
 /// text keeps none, and the quick bar's Opacity (the whole comment's) clears them.
 #[test]
 fn part_opacity_defaults_persist_and_clamp() {
-    use pdfcraft_ui_egui::comments::CommentTool;
-    let mut a = PdfCraftApp::new();
+    use freakreader_ui_egui::comments::CommentTool;
+    let mut a = FreakreaderApp::new();
     a.comment_prefs.set_part_opacity(CommentTool::Rectangle, Some(0.3), None);
     a.comment_prefs.set_part_opacity(CommentTool::TextBox, Some(0.2), Some(1.0));
     a.comment_prefs.set_part_opacity(CommentTool::Line, Some(0.5), Some(0.5));
-    let mut b = PdfCraftApp::new();
+    let mut b = FreakreaderApp::new();
     b.restore(&a.persist());
-    let parts = |app: &PdfCraftApp, tool| {
+    let parts = |app: &FreakreaderApp, tool| {
         let s = app.comment_prefs.style(tool);
         (s.fill_opacity, s.text_opacity)
     };
@@ -903,7 +903,7 @@ impl egui::DroppedFile for Dropped {
 #[test]
 fn dropping_a_pdf_on_the_window_opens_it() {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -922,13 +922,13 @@ fn dropping_a_pdf_on_the_window_opens_it() {
 
 #[test]
 fn dropping_an_open_pdf_again_focuses_its_tab() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-drop-dedup-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-drop-dedup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("dropped.pdf");
     std::fs::write(&path, FIXTURE).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -948,14 +948,14 @@ fn dropping_an_open_pdf_again_focuses_its_tab() {
 fn a_file_dropped_on_the_page_grid_is_read_from_disk_and_inserted() {
     // The grid's drop reads a file from its path when its turn to be inserted comes, and inserts it
     // at the end when the pointer doesn't say where it went (about a second).
-    let dir = std::env::temp_dir().join(format!("pdfcraft-grid-drop-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-grid-drop-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("dropped.pdf");
-    let setup = PdfCraftApp::new();
+    let setup = FreakreaderApp::new();
     let pdf = setup.session.create_from_text("dropped", "from disk").unwrap();
     std::fs::write(&path, pdf.as_slice()).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         let grid = app.session.create_from_text("grid", "one page").unwrap();
         app.open_bytes("grid.pdf", None, grid.to_vec()).unwrap();
@@ -963,7 +963,7 @@ fn a_file_dropped_on_the_page_grid_is_read_from_disk_and_inserted() {
         app
     });
     h.run_steps(3);
-    let pages = |h: &egui_kittest::Harness<'_, PdfCraftApp>| {
+    let pages = |h: &egui_kittest::Harness<'_, FreakreaderApp>| {
         let app = h.state();
         app.session.get(app.views[0].id).unwrap().info.pages.len()
     };
@@ -984,7 +984,7 @@ fn a_file_dropped_on_the_page_grid_is_read_from_disk_and_inserted() {
 #[test]
 fn pdfs_dropped_on_the_combine_tab_join_its_list() {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -993,7 +993,7 @@ fn pdfs_dropped_on_the_combine_tab_join_its_list() {
     h.state_mut().execute("page.combine");
     h.run_steps(2);
     // An absolute path is read from disk, with its modified time.
-    let path = std::env::temp_dir().join(format!("pdfcraft-combine-drop-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("freakreader-combine-drop-{}.pdf", std::process::id()));
     std::fs::write(&path, FIXTURE).unwrap();
     let on_disk: egui::DroppedFileHandle = std::sync::Arc::new(Dropped { path: path.clone(), bytes: Vec::new() });
     let in_memory: egui::DroppedFileHandle = std::sync::Arc::new(Dropped { path: "second.pdf".into(), bytes: FIXTURE.to_vec() });
@@ -1009,13 +1009,13 @@ fn pdfs_dropped_on_the_combine_tab_join_its_list() {
 
 #[test]
 fn a_folder_dropped_on_the_combine_tab_adds_its_pdfs() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-combine-drop-dir-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-combine-drop-dir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("inner")).unwrap();
     std::fs::write(dir.join("one.pdf"), FIXTURE).unwrap();
     std::fs::write(dir.join("inner").join("two.pdf"), FIXTURE).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -1031,28 +1031,28 @@ fn a_folder_dropped_on_the_combine_tab_adds_its_pdfs() {
 }
 
 /// The Combine files tab, showing, with one file in its list already.
-fn combine_tab_with_one_file() -> Harness<'static, PdfCraftApp> {
+fn combine_tab_with_one_file() -> Harness<'static, FreakreaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
     h.run_steps(3);
     h.state_mut().set_option("combine-view", "list").unwrap();
     h.state_mut().execute("page.combine");
-    h.state_mut().use_files(pdfcraft_ui_egui::FilePurpose::Combine, vec![("first.pdf".into(), FIXTURE.to_vec())]);
+    h.state_mut().use_files(freakreader_ui_egui::FilePurpose::Combine, vec![("first.pdf".into(), FIXTURE.to_vec())]);
     h.run_steps(2);
     h
 }
 
-fn combine_names(h: &Harness<'_, PdfCraftApp>) -> Vec<String> {
+fn combine_names(h: &Harness<'_, FreakreaderApp>) -> Vec<String> {
     h.state().combine_draft.iter().map(|f| f.name.clone()).collect()
 }
 
 #[test]
 fn files_dropped_on_the_combine_tab_join_the_end_of_its_list_in_the_order_dropped() {
     let mut h = combine_tab_with_one_file();
-    let dir = std::env::temp_dir().join(format!("pdfcraft-combine-drop-order-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-combine-drop-order-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // Files on disk come with their path (and no bytes); browsers hand over only a name and bytes.
@@ -1081,7 +1081,7 @@ fn files_dropped_on_the_combine_tab_join_the_end_of_its_list_in_the_order_droppe
 #[test]
 fn a_file_combine_does_not_take_is_left_out_of_a_drop_and_named() {
     let mut h = combine_tab_with_one_file();
-    let path = std::env::temp_dir().join(format!("pdfcraft-combine-drop-{}.zip", std::process::id()));
+    let path = std::env::temp_dir().join(format!("freakreader-combine-drop-{}.zip", std::process::id()));
     std::fs::write(&path, b"PK\x03\x04").unwrap();
     let dropped: [egui::DroppedFileHandle; 4] = [
         std::sync::Arc::new(Dropped { path: "report.docx".into(), bytes: b"PK\x03\x04".to_vec() }),
@@ -1113,8 +1113,8 @@ fn a_pdf_dropped_on_a_document_opens_while_the_combine_tab_waits_behind_it() {
 #[test]
 fn files_and_quit_from_the_operating_system() {
     // #73: macOS hands Finder double-clicks, Open With and Dock drops over as Apple events.
-    use pdfcraft_ui_egui::OsEvent;
-    let name = format!("pdfcraft-os-open-{}.pdf", std::process::id());
+    use freakreader_ui_egui::OsEvent;
+    let name = format!("freakreader-os-open-{}.pdf", std::process::id());
     let path = std::env::temp_dir().join(&name);
     std::fs::write(&path, FIXTURE).unwrap();
     let queue = std::rc::Rc::new(std::cell::RefCell::new(vec![OsEvent::Open(vec![path.to_string_lossy().into_owned()])]));
@@ -1142,12 +1142,12 @@ fn files_and_quit_from_the_operating_system() {
     assert!(closing);
 }
 
-/// #585: File Explorer's "Combine files in PdfCraft" starts one launch per selected file, and the
-/// running PdfCraft collects them (an `OsEvent::Combine` each) into its Combine files tab.
+/// #585: File Explorer's "Combine files in Freakreader" starts one launch per selected file, and the
+/// running Freakreader collects them (an `OsEvent::Combine` each) into its Combine files tab.
 #[test]
 fn files_to_combine_from_the_operating_system() {
-    use pdfcraft_ui_egui::OsEvent;
-    let dir = std::env::temp_dir().join(format!("pdfcraft-os-combine-{}", std::process::id()));
+    use freakreader_ui_egui::OsEvent;
+    let dir = std::env::temp_dir().join(format!("freakreader-os-combine-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let paths: Vec<String> = ["one.pdf", "two.pdf"]
         .iter()
@@ -1174,8 +1174,8 @@ fn files_to_combine_from_the_operating_system() {
 /// instead of hiding it; an Open that comes after Combine still shows its document.
 #[test]
 fn an_open_finishing_after_combine_keeps_the_combine_tab() {
-    use pdfcraft_ui_egui::OsEvent;
-    let dir = std::env::temp_dir().join(format!("pdfcraft-os-combine-pending-{}", std::process::id()));
+    use freakreader_ui_egui::OsEvent;
+    let dir = std::env::temp_dir().join(format!("freakreader-os-combine-pending-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let paths: Vec<String> = ["opening.pdf", "combined.pdf", "later.pdf"]
         .iter()
@@ -1215,13 +1215,13 @@ fn an_open_finishing_after_combine_keeps_the_combine_tab() {
 
 #[test]
 fn default_workspace_mode_persists_and_tolerates_invalid_settings() {
-    use pdfcraft_ui_egui::Mode;
+    use freakreader_ui_egui::Mode;
     for mode in [Mode::AllTools, Mode::Read, Mode::Edit, Mode::Convert, Mode::Sign] {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.default_mode = mode;
         app.set_option("mode", "sign").unwrap();
-        let mut restored = PdfCraftApp::new();
+        let mut restored = FreakreaderApp::new();
         restored.set_option("language", "en").unwrap();
         restored.restore(&app.persist());
         assert_eq!(restored.default_mode, mode);
@@ -1229,7 +1229,7 @@ fn default_workspace_mode_persists_and_tolerates_invalid_settings() {
         assert_eq!(restored.mode, mode, "session override must not be persisted");
     }
     for json in ["{}", "{not json", r#"{"default_mode": null}"#, r#"{"default_mode": 5}"#, r#"{"default_mode": "unknown"}"#] {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.restore(json);
         assert_eq!(app.default_mode, Mode::AllTools);
@@ -1240,8 +1240,8 @@ fn default_workspace_mode_persists_and_tolerates_invalid_settings() {
 
 #[test]
 fn newly_opened_pdfs_use_the_default_workspace() {
-    use pdfcraft_ui_egui::{LeftPanel, Mode};
-    let mut app = PdfCraftApp::new();
+    use freakreader_ui_egui::{LeftPanel, Mode};
+    let mut app = FreakreaderApp::new();
     app.set_option("language", "en").unwrap();
     app.restore(r#"{"default_mode": "edit"}"#);
     app.open_bytes("first.pdf", None, FIXTURE.to_vec()).unwrap();
@@ -1256,16 +1256,16 @@ fn newly_opened_pdfs_use_the_default_workspace() {
         String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageLayout /TwoColumnLeft /PageMode /UseOutlines");
     app.open_bytes("initial-view.pdf", None, pdf.into_bytes()).unwrap();
     assert_eq!(app.mode, Mode::Read);
-    assert_eq!(app.views.last().unwrap().layout, pdfcraft_ui_egui::canvas::PageLayout::TwoUp);
-    assert_eq!(app.right, Some(pdfcraft_ui_egui::RightPanel::Bookmarks));
+    assert_eq!(app.views.last().unwrap().layout, freakreader_ui_egui::canvas::PageLayout::TwoUp);
+    assert_eq!(app.right, Some(freakreader_ui_egui::RightPanel::Bookmarks));
 }
 
 #[test]
 fn explicit_mode_overrides_default_before_and_after_open() {
-    use pdfcraft_ui_egui::Mode;
+    use freakreader_ui_egui::Mode;
     for before in [false, true] {
         for (value, mode) in [("all", Mode::AllTools), ("read", Mode::Read), ("edit", Mode::Edit), ("convert", Mode::Convert), ("sign", Mode::Sign)] {
-            let mut app = PdfCraftApp::new();
+            let mut app = FreakreaderApp::new();
             app.set_option("language", "en").unwrap();
             app.default_mode = Mode::Read;
             if before {
@@ -1288,7 +1288,7 @@ fn explicit_mode_overrides_default_before_and_after_open() {
 #[test]
 fn preferences_selects_default_workspace_for_next_open() {
     use egui::accesskit::Role;
-    use pdfcraft_ui_egui::Mode;
+    use freakreader_ui_egui::Mode;
     let mut h = harness(|app| app.set_option("dialog", "preferences").unwrap());
     h.get_by_label("Default workspace mode");
     h.get_by_role_and_label(Role::RadioButton, "Read").scroll_to_me();
@@ -1309,8 +1309,8 @@ fn preferences_selects_default_workspace_for_next_open() {
 #[test]
 fn use_system_title_bar_swaps_the_header_bar_for_the_window_frame() {
     use egui::accesskit::Role;
-    use pdfcraft_ui_egui::window_controls::Layout;
-    fn decorations(h: &Harness<'static, PdfCraftApp>) -> Option<bool> {
+    use freakreader_ui_egui::window_controls::Layout;
+    fn decorations(h: &Harness<'static, FreakreaderApp>) -> Option<bool> {
         h.output().viewport_output.values().flat_map(|v| v.commands.iter()).find_map(|c| match c {
             egui::ViewportCommand::Decorations(on) => Some(*on),
             _ => None,
@@ -1335,7 +1335,7 @@ fn use_system_title_bar_swaps_the_header_bar_for_the_window_frame() {
     assert!(h.query_by_label("Minimize").is_none(), "and the tab strip loses its buttons");
     let saved = h.state().persist();
     assert!(saved.contains(r#""system_title_bar":true"#), "{saved}");
-    let mut restored = PdfCraftApp::new();
+    let mut restored = FreakreaderApp::new();
     restored.restore(&saved);
     assert!(restored.system_title_bar);
     restored.set_option("system-title-bar", "false").unwrap();
@@ -1354,7 +1354,7 @@ fn use_system_title_bar_swaps_the_header_bar_for_the_window_frame() {
 #[test]
 fn preferences_choose_animation_effects_and_the_choice_is_saved() {
     use egui::accesskit::Role;
-    use pdfcraft_ui_egui::motion::AnimationEffects;
+    use freakreader_ui_egui::motion::AnimationEffects;
     let mut h = harness(|app| app.set_option("dialog", "preferences").unwrap());
     assert_eq!(h.state().animation_effects, AnimationEffects::System);
     h.get_by_label("Animation effects");
@@ -1372,10 +1372,10 @@ fn preferences_choose_animation_effects_and_the_choice_is_saved() {
     }
     let saved = h.state().persist();
     assert!(saved.contains(r#""animation_effects":"off""#), "{saved}");
-    let mut restored = PdfCraftApp::new();
+    let mut restored = FreakreaderApp::new();
     restored.restore(&saved);
     assert_eq!(restored.animation_effects, AnimationEffects::Off);
-    let mut fresh = PdfCraftApp::new();
+    let mut fresh = FreakreaderApp::new();
     fresh.restore(&saved.replace(r#""animation_effects":"off""#, r#""animation_effects":"sideways""#));
     assert_eq!(fresh.animation_effects, AnimationEffects::System);
     // The control channel and the command line take the same three names.
@@ -1387,8 +1387,8 @@ fn preferences_choose_animation_effects_and_the_choice_is_saved() {
 
 #[test]
 fn explicit_mode_preserves_independent_tool_and_panel_options() {
-    use pdfcraft_ui_egui::LeftPanel;
-    let mut app = PdfCraftApp::new();
+    use freakreader_ui_egui::LeftPanel;
+    let mut app = FreakreaderApp::new();
     app.set_option("language", "en").unwrap();
     app.set_option("tool", "export").unwrap();
     app.set_option("left", "closed").unwrap();
@@ -1402,9 +1402,9 @@ fn explicit_mode_preserves_independent_tool_and_panel_options() {
 
 #[test]
 fn opening_a_pdf_keeps_a_closed_left_panel_and_the_chosen_tool() {
-    use pdfcraft_ui_egui::{LeftPanel, Mode};
+    use freakreader_ui_egui::{LeftPanel, Mode};
     // `--left closed` without `--mode`, default workspace Edit: the panel stays closed.
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.set_option("language", "en").unwrap();
     app.default_mode = Mode::Edit;
     app.set_option("left", "closed").unwrap();
@@ -1412,7 +1412,7 @@ fn opening_a_pdf_keeps_a_closed_left_panel_and_the_chosen_tool() {
     assert_eq!(app.mode, Mode::Edit);
     assert!(!app.left_open);
     // Default All Tools: opening another PDF leaves the tool panel the user picked.
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.set_option("language", "en").unwrap();
     app.set_option("tool", "export").unwrap();
     app.open_bytes("first.pdf", None, FIXTURE.to_vec()).unwrap();
@@ -1421,7 +1421,7 @@ fn opening_a_pdf_keeps_a_closed_left_panel_and_the_chosen_tool() {
     assert_eq!(app.left, LeftPanel::Tool("export"));
 }
 
-fn three_tab_harness() -> Harness<'static, PdfCraftApp> {
+fn three_tab_harness() -> Harness<'static, FreakreaderApp> {
     harness(|app| {
         for name in ["first.pdf", "middle.pdf", "last.pdf"] {
             app.open_bytes(name, None, FIXTURE.to_vec()).unwrap();
@@ -1429,7 +1429,7 @@ fn three_tab_harness() -> Harness<'static, PdfCraftApp> {
     })
 }
 
-fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn close_named_tab(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
     let pos = h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect().right_center() - egui::vec2(16.0, 0.0);
@@ -1479,7 +1479,7 @@ fn closing_the_last_active_tab_selects_the_previous_one_then_home() {
         assert!(app.session.get(ids[removed]).is_none());
     }
     assert_eq!(h.state().active, None);
-    h.get_by_label_contains("Welcome to PdfCraft");
+    h.get_by_label_contains("Welcome to Freakreader");
 }
 
 #[test]
@@ -1488,12 +1488,12 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
     let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
     h.get_by_label("first.pdf").click();
     h.run_steps(3);
-    assert!(h.state_mut().apply_edit(pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved title".into() }));
+    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved title".into() }));
     h.run_steps(3);
     h.get_by_label("middle.pdf").click();
     h.run_steps(3);
     close_named_tab(&mut h, "first.pdf (edited)");
-    assert_eq!(h.state().close_request, Some(pdfcraft_ui_egui::CloseRequest::Tab(ids[0])));
+    assert_eq!(h.state().close_request, Some(freakreader_ui_egui::CloseRequest::Tab(ids[0])));
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert_eq!(h.state().views.len(), 3);
@@ -1517,7 +1517,7 @@ fn long_german_tool_labels_stay_within_the_sidebar() {
     if crate::support::skip_without_catalogs("long_german_tool_labels_stay_within_the_sidebar") {
         return;
     }
-    use pdfcraft_ui_egui::{LeftPanel, Mode};
+    use freakreader_ui_egui::{LeftPanel, Mode};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     h.state_mut().set_option("language", "de").unwrap();
     h.state_mut().mode = Mode::AllTools;
@@ -1557,7 +1557,7 @@ fn document_tabs_expose_selection_and_activate_from_keyboard() {
             assert_eq!(doc.bytes.as_slice(), FIXTURE);
             assert!(!doc.dirty);
         }
-        if let Ok(dir) = std::env::var("PDFCRAFT_TAB_SHOTS") {
+        if let Ok(dir) = std::env::var("FREAKREADER_TAB_SHOTS") {
             let _gpu = crate::gpu();
             crate::support::settle(&mut h);
             h.render().unwrap().save(format!("{dir}/focused-tab-{key:?}.png")).unwrap();
@@ -1574,7 +1574,7 @@ fn document_tab_identity_survives_dirty_labels_and_removing_an_earlier_document(
     h.get_by_role_and_label(Role::Tab, "middle.pdf").focus();
     h.run_steps(2);
     let middle_id = h.get_by_role_and_label(Role::Tab, "middle.pdf").accesskit_node().id();
-    assert!(h.state_mut().apply_edit(pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved title".into() }));
+    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved title".into() }));
     h.run_steps(3);
     let dirty = h.get_by_role_and_label(Role::Tab, "middle.pdf (edited)");
     assert_eq!(dirty.accesskit_node().id(), middle_id);
@@ -1607,7 +1607,7 @@ fn combine_tab_uses_tab_interaction_without_changing_close_or_document_state() {
 }
 
 /// Presses the named tab, drags it to `to` in a few steps and, unless `release` is false, lets go.
-fn drag_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str, to: egui::Pos2, release: bool) {
+fn drag_named_tab(h: &mut Harness<'static, FreakreaderApp>, name: &str, to: egui::Pos2, release: bool) {
     let from = h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect().center();
     h.event(egui::Event::PointerMoved(from));
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -1627,7 +1627,7 @@ fn dragging_a_tab_moves_it_and_keeps_the_same_document_active() {
     use egui::accesskit::Role;
     let mut h = three_tab_harness();
     let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
-    let tab = |h: &Harness<'static, PdfCraftApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect();
+    let tab = |h: &Harness<'static, FreakreaderApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect();
     // first.pdf past the end; last.pdf, the active one, keeps the focus at its new place.
     let to = tab(&h, "last.pdf").right_center() + egui::vec2(20.0, 0.0);
     drag_named_tab(&mut h, "first.pdf", to, true);
@@ -1646,7 +1646,7 @@ fn dragging_a_tab_moves_it_and_keeps_the_same_document_active() {
         assert_eq!(doc.bytes.as_slice(), FIXTURE);
         assert!(!doc.dirty);
     }
-    if let Ok(dir) = std::env::var("PDFCRAFT_TAB_SHOTS") {
+    if let Ok(dir) = std::env::var("FREAKREADER_TAB_SHOTS") {
         let _gpu = crate::gpu();
         let to = tab(&h, "first.pdf").left_center() - egui::vec2(10.0, 0.0);
         drag_named_tab(&mut h, "last.pdf", to, false);
@@ -1663,7 +1663,7 @@ fn the_drop_line_shows_in_front_of_the_first_tab() {
     let mut h = three_tab_harness();
     let first = h.get_by_role_and_label(Role::Tab, "first.pdf").rect();
     // Pixels in the strip just left of the first tab that are strongly blue (the accent line).
-    let blue_left_of = |h: &mut Harness<'static, PdfCraftApp>, rect: egui::Rect| {
+    let blue_left_of = |h: &mut Harness<'static, FreakreaderApp>, rect: egui::Rect| {
         let image = h.render().unwrap();
         let scale = image.width() as f32 / h.ctx.content_rect().width();
         let x0 = ((rect.left() - 3.0) * scale).max(0.0) as u32;
@@ -1686,7 +1686,7 @@ fn the_drop_line_shows_in_front_of_the_first_tab() {
     drag_named_tab(&mut h, "last.pdf", to, false);
     let during = blue_left_of(&mut h, first);
     assert!(during > before + 10, "no drop line left of the first tab ({before} -> {during})");
-    if let Ok(dir) = std::env::var("PDFCRAFT_TAB_SHOTS") {
+    if let Ok(dir) = std::env::var("FREAKREADER_TAB_SHOTS") {
         h.render().unwrap().save(format!("{dir}/dragging-to-front.png")).unwrap();
     }
 }
@@ -1719,7 +1719,7 @@ fn the_combine_tab_does_not_move_and_documents_stay_in_order() {
 /// is boxed and editable with one click; another tab puts the tool down again.
 #[test]
 fn the_edit_tab_turns_on_edit_text_and_images() {
-    use pdfcraft_ui_egui::{Mode, QuickTool};
+    use freakreader_ui_egui::{Mode, QuickTool};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().quick_tool, QuickTool::Select);
     support::outside_menus(&h, "Edit").click();
@@ -1744,7 +1744,7 @@ fn the_edit_tab_turns_on_edit_text_and_images() {
 /// not the grid behind the Edit panel.
 #[test]
 fn organize_pages_from_the_edit_panel_opens_its_panel() {
-    use pdfcraft_ui_egui::LeftPanel;
+    use freakreader_ui_egui::LeftPanel;
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     support::outside_menus(&h, "Edit").click();
     h.run_steps(3);
@@ -1772,7 +1772,7 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     assert_eq!(enabled(&h, "Remove watermark"), Some(false), "nothing to remove yet");
     h.get_by_label("Add watermark…").click();
     h.run_steps(3);
-    assert_eq!(h.state().dialog, Some(pdfcraft_ui_egui::Dialog::Marks(pdfcraft_engine::MarkKind::Watermark)));
+    assert_eq!(h.state().dialog, Some(freakreader_ui_egui::Dialog::Marks(freakreader_engine::MarkKind::Watermark)));
 }
 
 /// #3282: in a short window the rail's panel buttons scroll above the rail's dock button instead
@@ -1780,13 +1780,13 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
 /// in the bar under the menus, not on the rail.)
 #[test]
 fn short_window_rail_buttons_scroll_clear_of_the_dock_button() {
-    use pdfcraft_ui_egui::side_panels::ToolsSide;
+    use freakreader_ui_egui::side_panels::ToolsSide;
 
     for side in [ToolsSide::Right, ToolsSide::Left] {
         // Short enough that the panel buttons can't all show above the dock button.
         let (width, height) = (1000.0, 450.0);
         let mut h = Harness::builder().with_size(egui::vec2(width, height)).build_eframe(move |_cc| {
-            let mut app = PdfCraftApp::new();
+            let mut app = FreakreaderApp::new();
             app.set_option("language", "en").unwrap();
             app.side_panels.rail_side = side;
             app.open_bytes("short.pdf", None, FIXTURE.to_vec()).unwrap();
@@ -1797,7 +1797,7 @@ fn short_window_rail_buttons_scroll_clear_of_the_dock_button() {
             ToolsSide::Left => r.right() <= 48.0,
             ToolsSide::Right => r.left() >= width - 48.0,
         };
-        let rail = |h: &Harness<'static, PdfCraftApp>, label: &str| {
+        let rail = |h: &Harness<'static, FreakreaderApp>, label: &str| {
             h.query_all_by_label(label).map(|n| n.rect()).find(|r| in_rail(*r)).unwrap_or_else(|| panic!("{label} in the rail"))
         };
         let dock_label = match side {
@@ -1858,8 +1858,8 @@ fn pages_fixture(n: usize) -> Vec<u8> {
 /// and not at all with the preference off. Settings are untrusted: bad entries are ignored.
 #[test]
 fn a_file_opened_again_shows_its_last_view() {
-    use pdfcraft_ui_egui::canvas::{Fit, PageLayout};
-    let path = std::env::temp_dir().join(format!("pdfcraft-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    use freakreader_ui_egui::canvas::{Fit, PageLayout};
+    let path = std::env::temp_dir().join(format!("freakreader-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let p = path.clone();
     let mut h = harness(move |app| app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
     let p = path.clone();
@@ -1897,7 +1897,7 @@ fn a_file_opened_again_shows_its_last_view() {
     let v = &h.state().views[0];
     assert_eq!((v.current, v.fit, v.layout, v.continuous, v.cover), (0, Fit::Width, PageLayout::Single, true, false));
     // Garbage in the settings is ignored, a usable entry among it is kept.
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.restore(&format!(
         r#"{{"restore_last_view": "yes", "last_views": [5, {{"path": ""}}, {{"path": "{}", "page": -1, "zoom": "huge", "display": "single"}}, {{"path": "{}", "page": 1, "zoom": "fit-page", "display": "two-up"}}]}}"#,
         path.replace('\\', "/"),
@@ -1911,8 +1911,8 @@ fn a_file_opened_again_shows_its_last_view() {
 /// #1767: a fixed zoom with a fraction comes back as it was, not rounded to a whole percent.
 #[test]
 fn a_fractional_zoom_is_remembered_exactly() {
-    use pdfcraft_ui_egui::canvas::Fit;
-    let path = std::env::temp_dir().join(format!("pdfcraft-last-view-frac-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    use freakreader_ui_egui::canvas::Fit;
+    let path = std::env::temp_dir().join(format!("freakreader-last-view-frac-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let p = path.clone();
     let mut h = harness(move |app| app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
     h.state_mut().views[0].set_zoom(0.625);
@@ -1933,8 +1933,8 @@ fn a_fractional_zoom_is_remembered_exactly() {
 /// screen for the remembered view.
 #[test]
 fn full_screen_neither_is_remembered_nor_hides_the_last_view() {
-    use pdfcraft_ui_egui::canvas::{Fit, PageLayout};
-    let path = std::env::temp_dir().join(format!("pdfcraft-last-view-fs-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    use freakreader_ui_egui::canvas::{Fit, PageLayout};
+    let path = std::env::temp_dir().join(format!("freakreader-last-view-fs-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let p = path.clone();
     let mut h = harness(move |app| app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
     {
@@ -1968,15 +1968,15 @@ fn full_screen_neither_is_remembered_nor_hides_the_last_view() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() {
-    let missing = std::env::temp_dir().join(format!("pdfcraft-recent-missing-{}", std::process::id())).join("jährlicher report.pdf");
+    let missing = std::env::temp_dir().join(format!("freakreader-recent-missing-{}", std::process::id())).join("jährlicher report.pdf");
     assert!(!missing.exists());
     let expected = missing.to_string_lossy().into_owned();
     let target = expected.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(move |_| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         for (name, path) in [("first.pdf", ".".to_owned()), ("target.pdf", target)] {
-            app.recent.push(pdfcraft_ui_egui::RecentFile { name: name.into(), path, pages: 1, size: 0 });
+            app.recent.push(freakreader_ui_egui::RecentFile { name: name.into(), path, pages: 1, size: 0 });
         }
         app
     });

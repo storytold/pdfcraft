@@ -12,12 +12,12 @@ mod layout;
 #[cfg(test)]
 use crate::layout_oracle::harness as layout;
 
-use pdfcraft_oracle::tex::layout::{LayoutPage, PaperInfo};
-use pdfcraft_oracle::tex::refs::{FoundMention, FoundStatement, FoundTarget, ItemRef, RefsPaper, RefsTally, RefsTruth};
-use pdfcraft_render::text::math::MathPage;
-use pdfcraft_render::text::page_layout::refs::{self, MentionKind, PageWords, References, Target};
-use pdfcraft_render::text::page_layout::{self, BlockKind, DocumentStructure, PageContext, PageLayout};
-use pdfcraft_render::{DocInfo, PageRenderer, RenderConfig};
+use freakreader_oracle::tex::layout::{LayoutPage, PaperInfo};
+use freakreader_oracle::tex::refs::{FoundMention, FoundStatement, FoundTarget, ItemRef, RefsPaper, RefsTally, RefsTruth};
+use freakreader_render::text::math::MathPage;
+use freakreader_render::text::page_layout::refs::{self, MentionKind, PageWords, References, Target};
+use freakreader_render::text::page_layout::{self, BlockKind, DocumentStructure, PageContext, PageLayout};
+use freakreader_render::{DocInfo, PageRenderer, RenderConfig};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,7 +50,7 @@ pub fn papers(truth: &RefsTruth) -> Result<Vec<Paper>, String> {
     for info in &truth.layout.papers {
         let path = data_dir().join(format!("{}.pdf", info.doc));
         let bytes = Arc::new(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
-        let doc = pdfcraft_render::inspect(bytes.clone(), None).map_err(|e| format!("{}: {e}", info.doc))?;
+        let doc = freakreader_render::inspect(bytes.clone(), None).map_err(|e| format!("{}: {e}", info.doc))?;
         let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
         let refs = truth.paper(&info.doc).cloned().ok_or_else(|| format!("{}: no Y row", info.doc))?;
         let mut paper = Paper {
@@ -84,7 +84,7 @@ pub fn linked(truth: &RefsTruth) -> Result<Vec<Paper>, String> {
     for refs in truth.papers.iter().filter(|p| p.hyperref) {
         let path = data_dir().join(format!("{}.pdf", refs.doc));
         let bytes = Arc::new(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
-        let doc = pdfcraft_render::inspect(bytes.clone(), None).map_err(|e| format!("{}: {e}", refs.doc))?;
+        let doc = freakreader_render::inspect(bytes.clone(), None).map_err(|e| format!("{}: {e}", refs.doc))?;
         let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
         let mut pages = Vec::new();
         for i in 0..doc.pages.len() {

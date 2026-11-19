@@ -1,7 +1,7 @@
 //! The outline as a list and Create Table of Contents through the tools: `bookmark_rows`,
 //! `bookmark_edit_rows` and `bookmark_create_toc`.
 
-use pdfcraft_automation::{Automation, Content, ToolError};
+use freakreader_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
@@ -77,7 +77,7 @@ fn book() -> Vec<u8> {
 }
 
 fn setup(test: &str, files: &[(&str, Vec<u8>)]) -> (std::path::PathBuf, Automation) {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-automation-bookmark-rows-{test}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-automation-bookmark-rows-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for (name, bytes) in files {

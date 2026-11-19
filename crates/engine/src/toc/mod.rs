@@ -26,7 +26,7 @@ pub mod parse;
 
 use std::collections::HashMap;
 
-use pdfcraft_cos::{Document, ObjRef};
+use freakreader_cos::{Document, ObjRef};
 
 pub use detect::MAX_ENTRIES;
 pub use layout::Seg;
@@ -89,16 +89,16 @@ impl TocProposal {
         self.entries.iter().filter(|e| e.page.is_none()).count()
     }
 
-    /// The entries as new rows of a list edit ([`pdfcraft_organize::rewrite_outline`]).
-    pub fn rows(&self) -> Vec<pdfcraft_organize::OutlineRow> {
+    /// The entries as new rows of a list edit ([`freakreader_organize::rewrite_outline`]).
+    pub fn rows(&self) -> Vec<freakreader_organize::OutlineRow> {
         self.entries
             .iter()
             .map(|e| {
                 let target = match e.page {
-                    Some(page) => pdfcraft_organize::RowTarget::Page { page, left: e.left, top: e.top },
-                    None => pdfcraft_organize::RowTarget::Nowhere,
+                    Some(page) => freakreader_organize::RowTarget::Page { page, left: e.left, top: e.top },
+                    None => freakreader_organize::RowTarget::Nowhere,
                 };
-                pdfcraft_organize::OutlineRow { level: e.level, title: e.title.clone(), target, origin: None, open: None, element: e.element }
+                freakreader_organize::OutlineRow { level: e.level, title: e.title.clone(), target, origin: None, open: None, element: e.element }
             })
             .collect()
     }
@@ -124,7 +124,7 @@ pub trait PageSource {
     fn to_user(&self, page: usize, top: f64) -> (Option<f64>, Option<f64>);
 }
 
-/// The text layer the editing tools read ([`pdfcraft_edit::text_lines`]), in user space: each
+/// The text layer the editing tools read ([`freakreader_edit::text_lines`]), in user space: each
 /// run of each line, split into its words when it draws them apart.
 pub struct LinesSource<'a> {
     doc: &'a Document,
@@ -133,7 +133,7 @@ pub struct LinesSource<'a> {
 
 impl<'a> LinesSource<'a> {
     pub fn new(doc: &'a Document) -> Self {
-        Self { doc, count: pdfcraft_organize::page_count(doc).unwrap_or(0) }
+        Self { doc, count: freakreader_organize::page_count(doc).unwrap_or(0) }
     }
 }
 
@@ -143,7 +143,7 @@ impl PageSource for LinesSource<'_> {
     }
 
     fn segs(&mut self, page: usize) -> Vec<Seg> {
-        let Ok(lines) = pdfcraft_edit::text_lines(self.doc, page) else { return Vec::new() };
+        let Ok(lines) = freakreader_edit::text_lines(self.doc, page) else { return Vec::new() };
         let mut out = Vec::new();
         for l in lines {
             if out.len() >= layout::MAX_SEGS_PER_PAGE {
@@ -181,19 +181,19 @@ impl PageSource for LinesSource<'_> {
 /// page reads upright. Bold comes from the fonts the editing text layer reads. Text that does
 /// not run left to right on screen, such as an arXiv identifier up the margin, is left out.
 pub struct RenderSource<'a> {
-    renderer: pdfcraft_render::PageRenderer,
-    pages: &'a [pdfcraft_render::PageInfo],
+    renderer: freakreader_render::PageRenderer,
+    pages: &'a [freakreader_render::PageInfo],
     doc: &'a Document,
 }
 
 impl<'a> RenderSource<'a> {
     pub fn new(
         bytes: std::sync::Arc<Vec<u8>>,
-        config: pdfcraft_render::RenderConfig,
-        pages: &'a [pdfcraft_render::PageInfo],
+        config: freakreader_render::RenderConfig,
+        pages: &'a [freakreader_render::PageInfo],
         doc: &'a Document,
     ) -> Self {
-        Self { renderer: pdfcraft_render::PageRenderer::new(bytes, config), pages, doc }
+        Self { renderer: freakreader_render::PageRenderer::new(bytes, config), pages, doc }
     }
 }
 
@@ -203,8 +203,8 @@ impl<'a> RenderSource<'a> {
 pub struct TocJob {
     pub(crate) doc: Document,
     pub(crate) bytes: std::sync::Arc<Vec<u8>>,
-    pub(crate) config: pdfcraft_render::RenderConfig,
-    pub(crate) pages: Vec<pdfcraft_render::PageInfo>,
+    pub(crate) config: freakreader_render::RenderConfig,
+    pub(crate) pages: Vec<freakreader_render::PageInfo>,
 }
 
 impl TocJob {
@@ -257,11 +257,15 @@ impl PageSource for RenderSource<'_> {
 
     fn segs(&mut self, page: usize) -> Vec<Seg> {
         let Some(info) = self.pages.get(page) else { return Vec::new() };
-        let res =
-            self.renderer.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
+        let res = self.renderer.render(freakreader_render::RenderRequest {
+            page,
+            kind: freakreader_render::RequestKind::Text,
+            scale: 1.0,
+            ..Default::default()
+        });
         let Some(text) = res.text else { return Vec::new() };
         // Bold lines, in user space.
-        let bold: Vec<[f64; 4]> = pdfcraft_edit::text_lines(self.doc, page)
+        let bold: Vec<[f64; 4]> = freakreader_edit::text_lines(self.doc, page)
             .map(|lines| {
                 lines
                     .into_iter()
@@ -439,7 +443,7 @@ pub fn create_toc_from(doc: &Document, source: &mut dyn PageSource) -> Result<To
     if let Some(p) = from_contents(doc, source) {
         return Ok(p);
     }
-    let tagged = pdfcraft_a11y::headings(doc);
+    let tagged = freakreader_a11y::headings(doc);
     if !tagged.is_empty() {
         let top = tagged.iter().map(|h| h.level).min().unwrap_or(1);
         let mut entries: Vec<TocEntry> = Vec::new();
@@ -537,10 +541,10 @@ fn from_contents(doc: &Document, source: &mut dyn PageSource) -> Option<TocPropo
 /// The document's own page labels, when it has `/PageLabels` (not the page numbers a viewer
 /// shows by default).
 fn page_labels_of(doc: &Document) -> Option<Vec<String>> {
-    if pdfcraft_organize::page_label_ranges(doc).is_empty() {
+    if freakreader_organize::page_label_ranges(doc).is_empty() {
         return None;
     }
-    pdfcraft_organize::page_labels(doc).ok()
+    freakreader_organize::page_labels(doc).ok()
 }
 
 /// Map printed page numbers to pages as Create Table of Contents does (titles found as headings,

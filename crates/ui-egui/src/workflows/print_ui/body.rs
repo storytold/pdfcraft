@@ -214,7 +214,7 @@ pub(crate) fn body(
                 }
                 ui.end_row();
                 // The spooler answered with no printer at all (#160): say so, rather than
-                // leaving Save as PDF looking like the only thing PdfCraft can do.
+                // leaving Save as PDF looking like the only thing Freakreader can do.
                 if !d.printers_loading && d.printers.is_empty() {
                     ui.label("");
                     ui.label(
@@ -750,7 +750,7 @@ mod tests {
 
     use super::*;
     use crate::i18n::Lang;
-    use crate::{Dialog, PdfCraftApp};
+    use crate::{Dialog, FreakreaderApp};
 
     /// The row the settings column really gives the header: `body` sets it to 470 px, less the
     /// frame's 10 px margins.
@@ -872,7 +872,7 @@ mod tests {
     fn the_print_dialog_keeps_its_buttons_within_a_short_screen() {
         let screen = egui::vec2(1000.0, 480.0); // shorter than the settings+preview column alone
         let mut h = Harness::builder().with_size(screen).build_eframe(|_cc| {
-            let mut app = PdfCraftApp::new();
+            let mut app = FreakreaderApp::new();
             app.set_option("language", "en").unwrap();
             let bytes = app.session.create_blank(612.0, 792.0, 1).unwrap();
             app.open_bytes("one-page.pdf", None, bytes.as_ref().clone()).unwrap();

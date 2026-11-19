@@ -183,7 +183,7 @@ fn triggers_form() -> Vec<u8> {
 #[test]
 fn pointer_and_focus_triggers_run_the_widget_scripts() {
     use crate::js::FieldFocus;
-    use pdfcraft_forms::Trigger;
+    use freakreader_forms::Trigger;
     let mut s = Session::new();
     let id = s.open("hot.pdf", None, Arc::new(triggers_form()), None).unwrap();
     assert!(s.field_trigger(id, "hot", 0, Trigger::MouseEnter).unwrap());
@@ -203,7 +203,7 @@ fn pointer_and_focus_triggers_run_the_widget_scripts() {
 #[test]
 fn only_a_click_trigger_may_print() {
     use crate::js::{FieldFocus, Request};
-    use pdfcraft_forms::Trigger;
+    use freakreader_forms::Trigger;
     let mut s = Session::new();
     let id = s.open("hot.pdf", None, Arc::new(triggers_form()), None).unwrap();
     s.field_trigger(id, "hot", 0, Trigger::MouseDown).unwrap();
@@ -219,7 +219,7 @@ fn only_a_click_trigger_may_print() {
 /// both survive a save (#269, from #344).
 #[test]
 fn set_items_and_set_action_are_written_to_the_document() {
-    use pdfcraft_forms::Trigger;
+    use freakreader_forms::Trigger;
     let objs = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
@@ -262,7 +262,7 @@ fn set_items_and_set_action_are_written_to_the_document() {
 #[test]
 fn a_check_box_mouse_up_reads_the_value_its_click_stored() {
     use crate::{Edit, FieldValue};
-    use pdfcraft_forms::Trigger;
+    use freakreader_forms::Trigger;
     let objs = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
@@ -292,7 +292,7 @@ fn a_check_box_mouse_up_reads_the_value_its_click_stored() {
 /// an action of another type at its head.
 #[test]
 fn a_widget_actions_next_chain_runs_each_script_in_order() {
-    use pdfcraft_forms::Trigger;
+    use freakreader_forms::Trigger;
     let js = |text: &str, next: &str| format!("<< /S /JavaScript /JS (getField\\('log'\\).value += '{text}';) {next} >>");
     let chain = format!("<< /S /URI /URI (https://example.com/) /Next [{} {}] >>", js("a;", &format!("/Next {}", js("b;", ""))), js("c;", ""));
     let objs = vec![
@@ -323,19 +323,19 @@ fn set_action_installs_on_the_field_the_object_stands_for() {
     ];
     let mut s = Session::new();
     let id = s.open("dup.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
-    let second = crate::js::field_object_id(pdfcraft_cos::ObjRef::new(6, 0));
+    let second = crate::js::field_object_id(freakreader_cos::ObjRef::new(6, 0));
     let out =
         s.run_javascript_answers_target(id, "event.target.setAction('Format', \"event.value = 'x';\");", Some("dup"), Some(second), &[]).unwrap();
     assert_eq!(out.error, None, "{out:?}");
     let cos = s.get(id).unwrap().editor.as_ref().unwrap().cos.clone();
-    let formats: Vec<(u32, bool)> = pdfcraft_forms::fields(&cos).iter().map(|f| (f.obj.num, f.actions.scripts.format.is_some())).collect();
+    let formats: Vec<(u32, bool)> = freakreader_forms::fields(&cos).iter().map(|f| (f.obj.num, f.actions.scripts.format.is_some())).collect();
     assert_eq!(formats, [(4, false), (6, true)]);
 }
 
 /// Of two fields sharing a name, the one the pointer is on runs its own widget script.
 #[test]
 fn a_trigger_on_a_field_sharing_a_name_runs_that_fields_script() {
-    use pdfcraft_forms::Trigger;
+    use freakreader_forms::Trigger;
     let enter = |text: &str| format!("/AA << /E << /S /JavaScript /JS (getField\\('log'\\).value += '{text}';) >> >>");
     let objs = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
@@ -349,7 +349,7 @@ fn a_trigger_on_a_field_sharing_a_name_runs_that_fields_script() {
     ];
     let mut s = Session::new();
     let id = s.open("dup.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
-    let second = crate::js::field_object_id(pdfcraft_cos::ObjRef::new(7, 0));
+    let second = crate::js::field_object_id(freakreader_cos::ObjRef::new(7, 0));
     assert!(s.field_trigger_target(id, "dup", Some(second), 0, Trigger::MouseEnter).unwrap());
     assert_eq!(log(&s, id), "second;");
     assert!(s.field_trigger(id, "dup", 0, Trigger::MouseEnter).unwrap(), "by name alone, the first");
@@ -373,7 +373,7 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     ];
     let mut s = Session::new();
     let id = s.open("dup.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
-    let second = crate::js::field_object_id(pdfcraft_cos::ObjRef::new(7, 0));
+    let second = crate::js::field_object_id(freakreader_cos::ObjRef::new(7, 0));
     assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
     assert_eq!(log(&s, id), "second;");
 }

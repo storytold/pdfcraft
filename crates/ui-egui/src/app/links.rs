@@ -1,21 +1,21 @@
 use super::*;
 
-impl PdfCraftApp {
+impl FreakreaderApp {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_remote_link(&mut self, source: DocId, file: String, destination: pdfcraft_render::RemoteDestination) {
+    pub(crate) fn open_remote_link(&mut self, source: DocId, file: String, destination: freakreader_render::RemoteDestination) {
         if self.pending_remote_link.is_some() || self.pending_link.is_some() {
             return;
         }
         let Some(source_doc) = self.session.get(source) else { return };
         let source_path = source_doc.path.clone();
-        let path = match pdfcraft_engine::resolve_remote_document_path(source_path.as_deref().map(std::path::Path::new), &file) {
+        let path = match freakreader_engine::resolve_remote_document_path(source_path.as_deref().map(std::path::Path::new), &file) {
             Ok(path) => path,
             Err(e) => {
                 self.notify_fmt("Couldn't follow linked PDF: {reason}", &[("reason", &e.to_string())]);
                 return;
             }
         };
-        if pdfcraft_engine::remote_document_path_is_absolute(&file) {
+        if freakreader_engine::remote_document_path_is_absolute(&file) {
             self.pending_remote_link = Some(PendingRemoteLink { source, path, destination });
             return;
         }
@@ -34,7 +34,7 @@ impl PdfCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_resolved_remote_link(&mut self, path: std::path::PathBuf, destination: pdfcraft_render::RemoteDestination) {
+    fn open_resolved_remote_link(&mut self, path: std::path::PathBuf, destination: freakreader_render::RemoteDestination) {
         let path = path.to_string_lossy().into_owned();
         let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
         let stamp = file_watch::Stamp::at(&path);
@@ -56,7 +56,7 @@ impl PdfCraftApp {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn open_remote_link(&mut self, _source: DocId, _file: String, _destination: pdfcraft_render::RemoteDestination) {
+    pub(crate) fn open_remote_link(&mut self, _source: DocId, _file: String, _destination: freakreader_render::RemoteDestination) {
         self.notify_tr("Local cross-PDF links require the desktop app");
     }
 
@@ -65,7 +65,7 @@ impl PdfCraftApp {
         self.pending_remote_link = None;
     }
 
-    pub(super) fn apply_remote_destination(&mut self, destination: pdfcraft_render::RemoteDestination) {
+    pub(super) fn apply_remote_destination(&mut self, destination: freakreader_render::RemoteDestination) {
         if let Some(index) = self.views.len().checked_sub(1) {
             self.apply_destination_at(index, destination);
         }
@@ -74,12 +74,12 @@ impl PdfCraftApp {
     /// Show `destination` in the tab at `index`: a document just opened from a link or with open
     /// parameters (#3425), or one already open that such a link or launch names. The latest request
     /// for a document wins over a named destination still being looked up.
-    pub(super) fn apply_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination) {
+    pub(super) fn apply_destination_at(&mut self, index: usize, destination: freakreader_render::RemoteDestination) {
         let Some(id) = self.views.get(index).map(|view| view.id) else { return };
         #[cfg(not(target_arch = "wasm32"))]
         self.pending_destinations.retain(|pending| pending.doc != id);
         let destination = match destination {
-            pdfcraft_render::RemoteDestination::Named(name) => {
+            freakreader_render::RemoteDestination::Named(name) => {
                 let Some(doc) = self.session.get(id) else { return };
                 let (bytes, password) = (doc.bytes.clone(), doc.password.clone());
                 // Live, the name tree is read off the UI thread; startup and tests stay inline.
@@ -88,15 +88,15 @@ impl PdfCraftApp {
                     let (sender, receiver) = std::sync::mpsc::channel();
                     let (work_bytes, work_password, work_name) = (bytes.clone(), password.clone(), name.clone());
                     let work = move || {
-                        let _ = sender.send(pdfcraft_render::named_destination(work_bytes, work_password.as_deref(), &work_name));
+                        let _ = sender.send(freakreader_render::named_destination(work_bytes, work_password.as_deref(), &work_name));
                         ctx.request_repaint();
                     };
-                    if std::thread::Builder::new().name("pdfcraft-named-destination".into()).spawn(work).is_ok() {
+                    if std::thread::Builder::new().name("freakreader-named-destination".into()).spawn(work).is_ok() {
                         self.pending_destinations.push(PendingDestination { doc: id, name, receiver });
                         return;
                     }
                 }
-                found_destination(pdfcraft_render::named_destination(bytes, password.as_deref(), &name), name)
+                found_destination(freakreader_render::named_destination(bytes, password.as_deref(), &name), name)
             }
             other => other,
         };
@@ -121,24 +121,24 @@ impl PdfCraftApp {
         }
     }
 
-    fn show_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination) {
+    fn show_destination_at(&mut self, index: usize, destination: freakreader_render::RemoteDestination) {
         let Some(view) = self.views.get_mut(index) else { return };
         let Some(doc) = self.session.get(view.id) else { return };
         let warning = match destination {
-            pdfcraft_render::RemoteDestination::Default => None,
-            pdfcraft_render::RemoteDestination::Named(_) => Some("The linked PDF opened, but its named destination was not applied."),
-            pdfcraft_render::RemoteDestination::Page { page, view: dest } if page < doc.info.pages.len() => {
+            freakreader_render::RemoteDestination::Default => None,
+            freakreader_render::RemoteDestination::Named(_) => Some("The linked PDF opened, but its named destination was not applied."),
+            freakreader_render::RemoteDestination::Page { page, view: dest } if page < doc.info.pages.len() => {
                 view.go_to_dest(page, dest, &doc.info);
                 None
             }
-            pdfcraft_render::RemoteDestination::Page { .. } => Some("The linked PDF opened, but its page destination was out of range."),
+            freakreader_render::RemoteDestination::Page { .. } => Some("The linked PDF opened, but its page destination was out of range."),
         };
         if let Some(warning) = warning {
             self.notify_tr(warning);
         }
     }
 
-    /// Open a web link in the system browser (a new tab on the web). Only for PdfCraft's own
+    /// Open a web link in the system browser (a new tab on the web). Only for Freakreader's own
     /// links; an address that came from a document goes through [`Self::request_document_url`].
     pub fn open_url(&mut self, url: &str) {
         if let Some(ctx) = &self.ctx {
@@ -152,18 +152,18 @@ impl PdfCraftApp {
     /// (#90, #91). While one request is waiting, further ones are dropped, so a script can't
     /// queue up a stream of dialogs.
     pub fn request_document_url(&mut self, url: &str, origin: LinkOrigin) {
-        match pdfcraft_engine::links::document_url(url) {
+        match freakreader_engine::links::document_url(url) {
             Ok(url) => {
                 if self.pending_link.is_none() && self.pending_remote_link.is_none() {
                     self.pending_link = Some(PendingLink { url, origin });
                 }
             }
             Err(e) => {
-                use pdfcraft_engine::links::BlockedLink;
+                use freakreader_engine::links::BlockedLink;
                 let template = if matches!(e, BlockedLink::MailFile | BlockedLink::MailEncodedWord) {
-                    "{who} in this document tried to open an address PdfCraft won't open: {e}."
+                    "{who} in this document tried to open an address Freakreader won't open: {e}."
                 } else {
-                    "{who} in this document tried to open an address PdfCraft won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
+                    "{who} in this document tried to open an address Freakreader won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
                 };
                 self.notify_fmt(template, &[("who", tl!(origin.noun())), ("e", &e.to_string())]);
             }
@@ -182,9 +182,9 @@ impl PdfCraftApp {
 
 /// A named destination's lookup result as a destination to show: its page, or the name again when
 /// the document doesn't define it, which shows a warning.
-fn found_destination(found: Option<(usize, pdfcraft_render::DestView)>, name: String) -> pdfcraft_render::RemoteDestination {
+fn found_destination(found: Option<(usize, freakreader_render::DestView)>, name: String) -> freakreader_render::RemoteDestination {
     match found {
-        Some((page, view)) => pdfcraft_render::RemoteDestination::Page { page, view },
-        None => pdfcraft_render::RemoteDestination::Named(name),
+        Some((page, view)) => freakreader_render::RemoteDestination::Page { page, view },
+        None => freakreader_render::RemoteDestination::Named(name),
     }
 }

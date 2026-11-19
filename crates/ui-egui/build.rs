@@ -1,7 +1,7 @@
 //! Embed the craft-i18n interface catalogs in the binary. Nothing is read at run time.
 //!
 //! - `CRAFT_I18N_DIR`, a craft-i18n checkout (storytold/craft-i18n, at the SHA in
-//!   `craft-i18n.rev`): `craft_i18n.rs` holds `CRAFT_I18N`, one (locale, shared catalog, PdfCraft
+//!   `craft-i18n.rev`): `craft_i18n.rs` holds `CRAFT_I18N`, one (locale, shared catalog, Freakreader
 //!   catalog) entry per locale that has a `pdfcraft.tsv`. Unset, or not a checkout (a warning),
 //!   it is empty and the interface is English only; with `CRAFT_I18N_REQUIRED=1` (CI and releases)
 //!   that is an error instead. Recipe: craft-i18n's `docs/integration.md`.
@@ -15,8 +15,14 @@ fn main() {
     }
 }
 
-/// The catalog this app reads in each locale: `locales/<locale>/pdfcraft.tsv`.
+/// The catalog this app reads in each locale: `locales/<locale>/pdfcraft.tsv`. craft-i18n still
+/// keeps it under the name of the app Freakreader is based on.
 const APP_CATALOG: &str = "pdfcraft.tsv";
+
+/// The app's former name, as the craft-i18n catalogs still write it in their source strings and
+/// translations. [`renamed`] puts the app's name in its place, so a string keeps its translation.
+const FORMER_NAME: &str = "PdfCraft";
+const NAME: &str = "Freakreader";
 
 /// `CRAFT_I18N` from `CRAFT_I18N_DIR`: the `Embedded` list the craft-i18n crate reads.
 fn craft_i18n() -> String {
@@ -40,9 +46,11 @@ fn craft_i18n() -> String {
             Vec::new()
         }
     };
-    let mut o = String::from("/// (locale, shared catalog, PdfCraft's catalog), one entry per locale; `\"\"` for a missing file.\n");
+    let mut o = String::from("/// (locale, shared catalog, Freakreader's catalog), one entry per locale; `\"\"` for a missing file.\n");
     o.push_str("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
     for (code, shared, app) in entries {
+        let shared = shared.map(|p| renamed(&p, &code, "common.tsv"));
+        let app = renamed(&app, &code, "app.tsv");
         // `{:?}` escapes the path (Windows backslashes) as a Rust string literal.
         let shared = shared.map_or_else(|| "\"\"".to_string(), |p| format!("include_str!({p:?})"));
         let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),");
@@ -51,10 +59,27 @@ fn craft_i18n() -> String {
     o
 }
 
-/// One embedded locale: its code, its `common.tsv` if it has one, and its PdfCraft catalog.
+/// A copy of the catalog at `path` in `OUT_DIR`, with [`FORMER_NAME`] turned into [`NAME`]
+/// everywhere, so `tl!("About Freakreader")` finds the row written for "About PdfCraft". `path`
+/// itself, with a warning, when the copy can't be made.
+fn renamed(path: &std::path::Path, code: &str, file: &str) -> std::path::PathBuf {
+    let copy = || -> std::io::Result<std::path::PathBuf> {
+        let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_i18n").join(code);
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join(file);
+        std::fs::write(&out, std::fs::read_to_string(path)?.replace(FORMER_NAME, NAME))?;
+        Ok(out)
+    };
+    copy().unwrap_or_else(|e| {
+        println!("cargo::warning={}: {e}; its strings that name the app show in English", path.display());
+        path.to_path_buf()
+    })
+}
+
+/// One embedded locale: its code, its `common.tsv` if it has one, and its Freakreader catalog.
 type Locale = (String, Option<std::path::PathBuf>, std::path::PathBuf);
 
-/// Every locale under `dir` with PdfCraft's catalog, by code. An error when `dir` isn't a
+/// Every locale under `dir` with Freakreader's catalog, by code. An error when `dir` isn't a
 /// craft-i18n `locales/` directory.
 fn locales(dir: &std::path::Path) -> Result<Vec<Locale>, String> {
     // Build scripts run in the crate's directory and `include_str!` resolves against the

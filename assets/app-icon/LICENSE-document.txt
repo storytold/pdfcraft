@@ -1,4 +1,4 @@
-PdfCraft PDF document icon (pdfcraft-document.svg and pdfcraft-document.ico).
+Freakreader PDF document icon (freakreader-document.svg and freakreader-document.ico).
 SPDX-License-Identifier: ISC AND (MIT OR Apache-2.0)
 
 The document outline and fold are adapted from Lucide file-text (lucide-static 1.49.0):

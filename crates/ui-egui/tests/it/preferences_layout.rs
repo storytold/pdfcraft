@@ -4,11 +4,11 @@
 use egui::Rect;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use freakreader_ui_egui::FreakreaderApp;
 
-fn harness(height: f32) -> Harness<'static, PdfCraftApp> {
+fn harness(height: f32) -> Harness<'static, FreakreaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, height)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.set_option("dialog", "preferences").unwrap();
         app
@@ -78,12 +78,12 @@ fn the_dialog_opens_at_its_full_size_and_does_not_grow_afterwards() {
     // And it is in place within a few frames of opening, for the first click: a frame or two of
     // settling is fine, ten frames of stretching is not.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
     h.run_steps(4);
-    h.state_mut().dialog = Some(pdfcraft_ui_egui::Dialog::Preferences);
+    h.state_mut().dialog = Some(freakreader_ui_egui::Dialog::Preferences);
     h.run_steps(3);
     let early = h.get_by_label("Right").rect();
     h.run_steps(8);
@@ -112,7 +112,7 @@ fn segmented_pill_controls_switch_modes_and_layouts() {
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Convert").click();
     h.run_steps(2);
-    assert_eq!(h.state().default_mode, pdfcraft_ui_egui::Mode::Convert);
+    assert_eq!(h.state().default_mode, freakreader_ui_egui::Mode::Convert);
 
     let continuous_before = h.state().view_defaults.continuous;
 
@@ -121,19 +121,19 @@ fn segmented_pill_controls_switch_modes_and_layouts() {
     h.run_steps(3);
     h.get_by_label("Two-page view").click();
     h.run_steps(2);
-    assert_eq!(h.state().view_defaults.layout, pdfcraft_ui_egui::canvas::PageLayout::TwoUp);
+    assert_eq!(h.state().view_defaults.layout, freakreader_ui_egui::canvas::PageLayout::TwoUp);
     assert_eq!(h.state().view_defaults.continuous, continuous_before, "Two-page view retains continuous scrolling");
 
     // Switch continuous scrolling pill (can be combined with Two-page view)
     h.get_by_label("Continuous scrolling").click();
     h.run_steps(2);
     assert_eq!(h.state().view_defaults.continuous, !continuous_before);
-    assert_eq!(h.state().view_defaults.layout, pdfcraft_ui_egui::canvas::PageLayout::TwoUp, "two-page continuous scrolling is supported");
+    assert_eq!(h.state().view_defaults.layout, freakreader_ui_egui::canvas::PageLayout::TwoUp, "two-page continuous scrolling is supported");
 
     // Switch to single page mode (continuous setting remains independent)
     h.get_by_label("Single page").click();
     h.run_steps(2);
-    assert_eq!(h.state().view_defaults.layout, pdfcraft_ui_egui::canvas::PageLayout::Single);
+    assert_eq!(h.state().view_defaults.layout, freakreader_ui_egui::canvas::PageLayout::Single);
     assert_eq!(h.state().view_defaults.continuous, !continuous_before);
 
     // Switch tools panel side via segmented pill
@@ -141,14 +141,14 @@ fn segmented_pill_controls_switch_modes_and_layouts() {
     h.run_steps(3);
     h.get_by_label("Left").click();
     h.run_steps(2);
-    assert_eq!(h.state().side_panels.tools_side, pdfcraft_ui_egui::side_panels::ToolsSide::Left);
+    assert_eq!(h.state().side_panels.tools_side, freakreader_ui_egui::side_panels::ToolsSide::Left);
 
     // Switch measurement units via segmented pill
     h.get_by_label("pt").scroll_to_me();
     h.run_steps(3);
     h.get_by_label("pt").click();
     h.run_steps(2);
-    assert_eq!(h.state().units, pdfcraft_ui_egui::units::Unit::Points);
+    assert_eq!(h.state().units, freakreader_ui_egui::units::Unit::Points);
 }
 
 #[test]
@@ -267,33 +267,33 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
     for percent in ["90%", "130%", "50%", "150%"] {
         assert!(h.query_all_by_label(percent).next().is_some(), "{percent} is offered");
     }
-    let mut app = PdfCraftApp::new();
-    (app.text_size, app.link_preview_size, app.ui_font) = (120, 150, pdfcraft_ui_egui::theme::UiFont::Ubuntu);
+    let mut app = FreakreaderApp::new();
+    (app.text_size, app.link_preview_size, app.ui_font) = (120, 150, freakreader_ui_egui::theme::UiFont::Ubuntu);
     let saved = app.persist();
-    let mut restored = PdfCraftApp::new();
+    let mut restored = FreakreaderApp::new();
     restored.restore(&saved);
-    assert_eq!((restored.text_size, restored.link_preview_size, restored.ui_font), (120, 150, pdfcraft_ui_egui::theme::UiFont::Ubuntu));
+    assert_eq!((restored.text_size, restored.link_preview_size, restored.ui_font), (120, 150, freakreader_ui_egui::theme::UiFont::Ubuntu));
     let hostile = saved
         .replace("\"text_size\":120", "\"text_size\":400")
         .replace("\"link_preview_size\":150", "\"link_preview_size\":-3")
         .replace("\"ui_font\":\"ubuntu\"", "\"ui_font\":\"comic-sans\"");
     assert_ne!(hostile, saved, "the saved settings name both");
-    let mut checked = PdfCraftApp::new();
+    let mut checked = FreakreaderApp::new();
     checked.restore(&hostile);
-    assert_eq!((checked.text_size, checked.link_preview_size, checked.ui_font), (100, 100, pdfcraft_ui_egui::theme::UiFont::Inter));
+    assert_eq!((checked.text_size, checked.link_preview_size, checked.ui_font), (100, 100, freakreader_ui_egui::theme::UiFont::Inter));
 }
 
 /// The same three as view options (the command line and the control channel), checked.
 #[test]
 fn text_size_preview_size_and_font_are_view_options() {
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.set_option("ui-font", "hack").unwrap();
     app.set_option("text-size", "110%").unwrap();
     app.set_option("link-preview-size", "75").unwrap();
-    assert_eq!((app.ui_font, app.text_size, app.link_preview_size), (pdfcraft_ui_egui::theme::UiFont::Hack, 110, 75));
+    assert_eq!((app.ui_font, app.text_size, app.link_preview_size), (freakreader_ui_egui::theme::UiFont::Hack, 110, 75));
     for (key, bad) in [("ui-font", "comic-sans"), ("text-size", "115"), ("link-preview-size", "500%")] {
         let e = app.set_option(key, bad).unwrap_err();
         assert!(e.contains("must be one of"), "{key}: {e}");
     }
-    assert_eq!((app.ui_font, app.text_size, app.link_preview_size), (pdfcraft_ui_egui::theme::UiFont::Hack, 110, 75), "a refusal changes nothing");
+    assert_eq!((app.ui_font, app.text_size, app.link_preview_size), (freakreader_ui_egui::theme::UiFont::Hack, 110, 75), "a refusal changes nothing");
 }

@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-forms"
+name = "freakreader-forms"
 description = "Interactive forms (AcroForm): field model, filling, appearances, reset (ISO 32000-2 §12.7)"
 version.workspace = true
 edition.workspace = true
@@ -9,10 +9,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-cos = { workspace = true }
-pdfcraft-fonts = { workspace = true }
-pdfcraft-content = { workspace = true }
-pdfcraft-model = { workspace = true }
+freakreader-cos = { workspace = true }
+freakreader-fonts = { workspace = true }
+freakreader-content = { workspace = true }
+freakreader-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

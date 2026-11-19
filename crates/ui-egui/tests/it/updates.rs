@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::updates::UpdateSource;
+use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::updates::UpdateSource;
 
 fn release(tag: &str) -> craft_update::Release {
     craft_update::Release {
         tag: tag.to_string(),
         version: craft_update::parse_version(tag),
-        html_url: format!("https://github.com/storytold/pdfcraft/releases/tag/{tag}"),
+        html_url: format!("https://github.com/SourishManiyar/freakreader/releases/tag/{tag}"),
         ..Default::default()
     }
 }
@@ -22,9 +22,9 @@ fn source(answer: Result<Option<&str>, &str>) -> UpdateSource {
     Arc::new(move || answer.clone())
 }
 
-fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, PdfCraftApp> {
+fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, FreakreaderApp> {
     Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.set_update_source(source(answer));
         app
@@ -34,7 +34,7 @@ fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, PdfCraftApp> 
 /// Run frames until the background check has reported. By what the dialog shows, with the
 /// same 30-second deadline as `support::wait_until`, not for a fixed second: under load the
 /// check's thread can take longer (#1277).
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, FreakreaderApp>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         h.run_steps(2);
@@ -52,7 +52,7 @@ fn a_newer_release_is_offered_for_download() {
     let mut h = harness(Ok(Some("v99.0.0")));
     h.state_mut().execute("help.check_updates");
     settle(&mut h);
-    h.get_by_label_contains("PdfCraft 99.0.0 is available");
+    h.get_by_label_contains("Freakreader 99.0.0 is available");
     h.get_by_label("DOWNLOAD");
     h.get_by_label("LATER").click();
     h.run_steps(3);
@@ -80,7 +80,7 @@ fn nothing_is_asked_until_the_user_checks() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = calls.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         // Settings from a build that had the startup option are ignored.
         app.restore(r#"{"check_updates_at_start": true}"#);
@@ -97,15 +97,15 @@ fn nothing_is_asked_until_the_user_checks() {
     h.state_mut().execute("help.check_updates");
     settle(&mut h);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    h.get_by_label_contains("PdfCraft 99.0.0 is available");
+    h.get_by_label_contains("Freakreader 99.0.0 is available");
 }
 
 /// The desktop app's start, with `settings` restored, and the count of what the source was asked.
-fn started_with(settings: &'static str) -> (Harness<'static, PdfCraftApp>, Arc<std::sync::atomic::AtomicUsize>) {
+fn started_with(settings: &'static str) -> (Harness<'static, FreakreaderApp>, Arc<std::sync::atomic::AtomicUsize>) {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = calls.clone();
     let h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.set_startup_update_check(true);
         app.restore(settings);
@@ -121,7 +121,7 @@ fn started_with(settings: &'static str) -> (Harness<'static, PdfCraftApp>, Arc<s
 
 /// Run frames for `time`, or until the source has been asked. The check at start shows nothing
 /// while it runs, so `settle` can't wait for it.
-fn run_until_asked(h: &mut Harness<'static, PdfCraftApp>, calls: &std::sync::atomic::AtomicUsize, time: std::time::Duration) {
+fn run_until_asked(h: &mut Harness<'static, FreakreaderApp>, calls: &std::sync::atomic::AtomicUsize, time: std::time::Duration) {
     let deadline = std::time::Instant::now() + time;
     while calls.load(std::sync::atomic::Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
         h.run_steps(2);
@@ -132,7 +132,7 @@ fn run_until_asked(h: &mut Harness<'static, PdfCraftApp>, calls: &std::sync::ato
 #[test]
 fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
     use std::sync::atomic::Ordering::SeqCst;
-    assert!(!PdfCraftApp::new().update_check_at_start, "off by default");
+    assert!(!FreakreaderApp::new().update_check_at_start, "off by default");
 
     // The same start with the preference turned on does ask, so a count of none below means
     // the preference held the check back and not that it hadn't run yet.
@@ -149,7 +149,7 @@ fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
     run_until_asked(&mut h, &calls, std::time::Duration::from_millis(500));
     assert_eq!(calls.load(SeqCst), 0, "nothing is asked at start");
 
-    let mut restarted = PdfCraftApp::new();
+    let mut restarted = FreakreaderApp::new();
     restarted.restore(&h.state().persist());
     assert!(!restarted.update_check_at_start, "the choice is kept");
 
@@ -157,7 +157,7 @@ fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
     h.state_mut().execute("help.check_updates");
     settle(&mut h);
     assert_eq!(calls.load(SeqCst), 1);
-    h.get_by_label_contains("PdfCraft 99.0.0 is available");
+    h.get_by_label_contains("Freakreader 99.0.0 is available");
 }
 
 /// The setting is about starting: turning it on asks nothing until the next start.
@@ -178,7 +178,7 @@ fn preferences_turn_the_check_at_start_off() {
     later_on_the_startup_prompt(&mut h);
     h.state_mut().execute("app.preferences");
     h.run_steps(3);
-    h.get_by_label("Check for updates when PdfCraft starts").click();
+    h.get_by_label("Check for updates when Freakreader starts").click();
     h.run_steps(3);
     assert!(!h.state().update_check_at_start);
     // The control channel's option, as an agent sets it.
@@ -189,7 +189,7 @@ fn preferences_turn_the_check_at_start_off() {
 
 #[test]
 fn settings_from_the_old_opt_in_leave_the_check_at_start_off() {
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakreaderApp::new();
     app.restore(r#"{"check_updates_at_start": true}"#);
     assert!(!app.update_check_at_start, "a key of the removed option decides nothing");
 }
@@ -197,7 +197,7 @@ fn settings_from_the_old_opt_in_leave_the_check_at_start_off() {
 #[test]
 fn the_check_at_start_offers_the_prompt_and_later_dismisses_it() {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.set_update_source(source(Ok(Some("v99.0.0"))));
         app.set_startup_update_check(true);
@@ -209,7 +209,7 @@ fn the_check_at_start_offers_the_prompt_and_later_dismisses_it() {
 }
 
 /// Waits for the check at start to offer its prompt, then answers Later.
-fn later_on_the_startup_prompt(h: &mut Harness<'static, PdfCraftApp>) {
+fn later_on_the_startup_prompt(h: &mut Harness<'static, FreakreaderApp>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while h.query_by_label_contains("is available").is_none() {
         h.run_steps(2);

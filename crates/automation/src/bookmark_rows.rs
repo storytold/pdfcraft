@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use crate::json::destination;
 use crate::{Args, Automation, Result, ToolError, failed};
-use pdfcraft_engine::toc::{self, PageRef, TocSource};
-use pdfcraft_engine::{Edit, OutlineRow, RowTarget};
+use freakreader_engine::toc::{self, PageRef, TocSource};
+use freakreader_engine::{Edit, OutlineRow, RowTarget};
 use serde_json::{Map, Value, json};
 
 /// The keys a row may have.
@@ -42,7 +42,7 @@ impl Automation {
                     json!({ "level": b.path.len(), "path": one_based(&b.path), "title": b.title, "page": b.page.map(|p| p.saturating_add(1)) });
                 if let (Some((kind, numbers)), Some(info)) = (&b.view, b.page.and_then(|p| pages.get(p))) {
                     let numbers: Vec<Option<f32>> = numbers.iter().map(|n| n.map(|n| n as f32)).collect();
-                    let view = pdfcraft_render::DestView::from_operands(Some(kind), &numbers);
+                    let view = freakreader_render::DestView::from_operands(Some(kind), &numbers);
                     if let Some(d) = destination(&view, info) {
                         v["destination"] = d;
                     }
@@ -155,13 +155,13 @@ impl Automation {
     /// Rows from JSON, `from` paths resolved against the outline as it is now.
     fn rows_of(&self, a: &Args, list: &Value) -> Result<Vec<OutlineRow>> {
         let items = list.as_array().ok_or_else(|| ToolError::InvalidArgs("rows must be a list of rows".into()))?;
-        if items.len() > pdfcraft_engine::MAX_OUTLINE_ROWS {
-            return Err(ToolError::InvalidArgs(format!("at most {} rows", pdfcraft_engine::MAX_OUTLINE_ROWS)));
+        if items.len() > freakreader_engine::MAX_OUTLINE_ROWS {
+            return Err(ToolError::InvalidArgs(format!("at most {} rows", freakreader_engine::MAX_OUTLINE_ROWS)));
         }
         let doc = self.doc(a)?;
         let pages = &doc.info.pages;
         // Only read when a row names an existing bookmark.
-        let mut by_path: Option<HashMap<Vec<usize>, pdfcraft_cos::ObjRef>> = None;
+        let mut by_path: Option<HashMap<Vec<usize>, freakreader_cos::ObjRef>> = None;
         let mut out = Vec::with_capacity(items.len());
         for (i, item) in items.iter().enumerate() {
             let o: &Map<String, Value> = item.as_object().ok_or_else(|| bad(i, "must be an object"))?;

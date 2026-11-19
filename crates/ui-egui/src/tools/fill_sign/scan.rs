@@ -93,7 +93,7 @@ impl ScanDraft {
 
     fn run(photo: &SignaturePhoto, req: ScanRequest) -> ScanAnswer {
         let max_side = if req.full { SCAN_MAX_SIDE } else { PREVIEW_MAX_SIDE };
-        pdfcraft_engine::guard(|| photo.scan(req.frame, req.sensitivity, max_side))
+        freakreader_engine::guard(|| photo.scan(req.frame, req.sensitivity, max_side))
     }
 
     /// Clean the framed area into `image` now: quickly (`full` false) while something is being
@@ -210,7 +210,7 @@ pub(super) fn scan_tab(
 ) -> bool {
     ui.label(
         egui::RichText::new(tl!(
-            "Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PdfCraft finds the signature and removes the paper."
+            "Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: Freakreader finds the signature and removes the paper."
         ))
         .color(t.text_muted),
     );

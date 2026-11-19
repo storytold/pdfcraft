@@ -12,13 +12,13 @@ mod layout;
 #[cfg(test)]
 use crate::layout_oracle::harness as layout;
 
-use pdfcraft_oracle::tex::bib::{BibPaper, BibTally, BibTruth, FoundBib, FoundCite, FoundEntry, ItemRef};
-use pdfcraft_oracle::tex::layout::{LayoutPage, PaperInfo};
-use pdfcraft_render::text::math::MathPage;
-use pdfcraft_render::text::page_layout::bib::{self, Bibliography, CiteKind, LabelStyle};
-use pdfcraft_render::text::page_layout::refs::{self, PageWords, Piece};
-use pdfcraft_render::text::page_layout::{self, BlockKind, DocumentStructure, PageContext, PageLayout};
-use pdfcraft_render::{DocInfo, PageRenderer, RenderConfig};
+use freakreader_oracle::tex::bib::{BibPaper, BibTally, BibTruth, FoundBib, FoundCite, FoundEntry, ItemRef};
+use freakreader_oracle::tex::layout::{LayoutPage, PaperInfo};
+use freakreader_render::text::math::MathPage;
+use freakreader_render::text::page_layout::bib::{self, Bibliography, CiteKind, LabelStyle};
+use freakreader_render::text::page_layout::refs::{self, PageWords, Piece};
+use freakreader_render::text::page_layout::{self, BlockKind, DocumentStructure, PageContext, PageLayout};
+use freakreader_render::{DocInfo, PageRenderer, RenderConfig};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,7 +49,7 @@ pub struct Paper {
 fn read(doc: &str) -> Result<(DocInfo, PageRenderer), String> {
     let path = data_dir().join(format!("{doc}.pdf"));
     let bytes = Arc::new(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?);
-    let info = pdfcraft_render::inspect(bytes.clone(), None).map_err(|e| format!("{doc}: {e}"))?;
+    let info = freakreader_render::inspect(bytes.clone(), None).map_err(|e| format!("{doc}: {e}"))?;
     Ok((info, PageRenderer::new(bytes, RenderConfig::default())))
 }
 
@@ -381,7 +381,7 @@ pub struct Agreement {
 /// entry has a piece on the destination's page whose box (with a line of slack above) holds the
 /// destination's height.
 pub fn agreement(paper: &Paper, a: &Analysis) -> Agreement {
-    use pdfcraft_render::{DestView, LinkTarget};
+    use freakreader_render::{DestView, LinkTarget};
     let mut out = Agreement::default();
     for link in &paper.doc.links {
         let LinkTarget::Page(target, view) = link.target else { continue };

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Freakreader
+GenericName=PDF Editor
+Comment=Read, organize, combine, split and secure PDFs
+Exec=freakreader %U
+TryExec=freakreader
+Icon=io.github.sourishmaniyar.freakreader
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.sourishmaniyar.freakreader
+Categories=Office;Viewer;
+Keywords=pdf;viewer;editor;annotate;sign;forms;merge;split;
+MimeType=application/pdf;

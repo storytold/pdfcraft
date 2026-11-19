@@ -35,7 +35,7 @@ pub(super) fn combinable_in(dir: &std::path::Path, recursive: bool) -> (Vec<std:
 /// Whether a file with extension `ext` can join the list: a PDF, or an image or text file that
 /// becomes one.
 fn combinable(ext: &str) -> bool {
-    std::iter::once("pdf").chain(pdfcraft_engine::CONVERTIBLE).any(|c| ext.eq_ignore_ascii_case(c))
+    std::iter::once("pdf").chain(freakreader_engine::CONVERTIBLE).any(|c| ext.eq_ignore_ascii_case(c))
 }
 
 /// Whether Combine takes a file by what it is: a PDF (by its header or its name) or an image or
@@ -43,8 +43,8 @@ fn combinable(ext: &str) -> bool {
 /// converting one runs LibreOffice for seconds, which Combine can't do on the frame thread, so
 /// it is left out and named rather than listed as a file that can't be read.
 pub(super) fn takes(name: &str, bytes: &[u8]) -> bool {
-    match pdfcraft_engine::source_kind(name, bytes) {
-        Some(pdfcraft_engine::SourceKind::Office) => false,
+    match freakreader_engine::source_kind(name, bytes) {
+        Some(freakreader_engine::SourceKind::Office) => false,
         Some(_) => true,
         None => name.to_ascii_lowercase().ends_with(".pdf"),
     }
@@ -280,10 +280,10 @@ pub(super) fn utc_stamp(time: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
-/// Days since 1970-01-01 → proleptic Gregorian (year, month, day): `pdfcraft_cos::civil_from_days`,
+/// Days since 1970-01-01 → proleptic Gregorian (year, month, day): `freakreader_cos::civil_from_days`,
 /// which keeps the date past chrono's range by whole 400-year cycles. `days` is a `u64` second
 /// count over 86_400, at most about 2.1e14, so it always fits an `i64`.
 fn civil_from_days(days: u64) -> (i64, u32, u32) {
     // The fallback is unreachable: `days` is at most `u64::MAX / 86_400`, far below `i64::MAX`.
-    pdfcraft_cos::civil_from_days(i64::try_from(days).unwrap_or(i64::MAX))
+    freakreader_cos::civil_from_days(i64::try_from(days).unwrap_or(i64::MAX))
 }

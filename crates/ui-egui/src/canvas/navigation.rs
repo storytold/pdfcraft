@@ -256,7 +256,7 @@ impl DocView {
         let page = labels
             .clone()
             .position(|l| !l.as_ref().is_empty() && l.as_ref().eq_ignore_ascii_case(t))
-            .or_else(|| pdfcraft_engine::print::position(t).or_else(|| t.parse::<usize>().ok()).filter(|n| *n >= 1).map(|n| n - 1));
+            .or_else(|| freakreader_engine::print::position(t).or_else(|| t.parse::<usize>().ok()).filter(|n| *n >= 1).map(|n| n - 1));
         match page {
             Some(p) if p < self.page_count => {
                 self.go_to_page(p);

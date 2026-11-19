@@ -60,7 +60,7 @@ default-features = false
 [dependencies.kurbo]
 version = "0.13.0"
 
-# PdfCraft patch: report image resampling fallbacks through the application's logger.
+# Freakreader patch: report image resampling fallbacks through the application's logger.
 [dependencies.log]
 version = "0.4"
 
@@ -83,7 +83,7 @@ features = [
 ]
 default-features = false
 
-# PdfCraft patch: the upstream-only `[dev-dependencies.log]` entry is removed (log is a normal
+# Freakreader patch: the upstream-only `[dev-dependencies.log]` entry is removed (log is a normal
 # dependency since the logging patch), so `cargo test -p hayro` can run this crate's unit tests
 # even though a patched non-workspace crate may not require dev-dependencies.
 [lints.clippy]

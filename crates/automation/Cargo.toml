@@ -1,6 +1,6 @@
 [package]
-name = "pdfcraft-automation"
-description = "Agent control for PdfCraft: a headless tool set over the engine and an MCP server"
+name = "freakreader-automation"
+description = "Agent control for Freakreader: a headless tool set over the engine and an MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,13 +9,13 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-engine = { workspace = true }
-pdfcraft-cos = { workspace = true }
-pdfcraft-render = { workspace = true }
-pdfcraft-organize = { workspace = true }
-pdfcraft-platform = { workspace = true }
-pdfcraft-prc = { workspace = true }
-pdfcraft-prc-render = { workspace = true }
+freakreader-engine = { workspace = true }
+freakreader-cos = { workspace = true }
+freakreader-render = { workspace = true }
+freakreader-organize = { workspace = true }
+freakreader-platform = { workspace = true }
+freakreader-prc = { workspace = true }
+freakreader-prc-render = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
 tempfile = "3.27"
@@ -30,11 +30,11 @@ mcp = ["dep:base64"]
 [dev-dependencies]
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
-pdfcraft-fonts = { workspace = true }
+freakreader-fonts = { workspace = true }
 png = "0.18"
 flate2.workspace = true
-pdfcraft-model = { workspace = true }
-pdfcraft-xfa = { workspace = true }
+freakreader-model = { workspace = true }
+freakreader-xfa = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

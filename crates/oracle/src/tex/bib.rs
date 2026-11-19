@@ -48,7 +48,7 @@ pub const MAX_VALUE_BYTES: usize = 1024;
 /// The LaTeX package `pdfcraftbib` (load it last; it loads `pdfcraftlayout`). With `specials`
 /// false it defines the source macros so that they typeset the same and say nothing.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftbib}[2026/11/18 PdfCraft bibliography oracle brackets]\n\\RequirePackage{pdfcraftlayout}\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftbib}[2026/11/18 Freakreader bibliography oracle brackets]\n\\RequirePackage{pdfcraftlayout}\n";
     // A range of numeric citations, `[1--4]`, from the labels of its first and last key, each
     // bracketed as a citation. The keys are cited (`\nocite`) so BibTeX lists them.
     let range = |x: bool| {

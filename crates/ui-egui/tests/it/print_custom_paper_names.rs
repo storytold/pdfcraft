@@ -4,11 +4,11 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_ui_egui::PdfCraftApp;
+use freakreader_ui_egui::FreakreaderApp;
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, FreakreaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         app
@@ -54,7 +54,7 @@ fn a_custom_paper_cannot_take_a_standard_name() {
     let settings = serde_json::json!({
         "print_custom_papers": [paper("A4"), paper("Label"), paper("us letter")],
     });
-    let mut fresh = PdfCraftApp::new();
+    let mut fresh = FreakreaderApp::new();
     fresh.restore(&settings.to_string());
     let names: Vec<&str> = fresh.print_draft.custom_papers.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["Label"]);

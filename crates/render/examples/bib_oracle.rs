@@ -10,8 +10,8 @@
 #[path = "../tests/it/bib_oracle/harness.rs"]
 mod harness;
 
+use freakreader_oracle::tex::bib::{BibTruth, CITE_F1, DETECT_F1, FIELDS, field_matches};
 use harness::{ANALYSERS, Analyser, Paper, agreement, analyser, found, grouped, item_text, linked, load, papers, set_name};
-use pdfcraft_oracle::tex::bib::{BibTruth, CITE_F1, DETECT_F1, FIELDS, field_matches};
 use std::collections::{HashMap, HashSet};
 
 fn failures(paper: &Paper, truth: &BibTruth, a: &dyn Analyser) {
@@ -49,7 +49,7 @@ fn failures(paper: &Paper, truth: &BibTruth, a: &dyn Analyser) {
                         item_text(paper, &e.items).chars().take(50).collect::<String>()
                     );
                 }
-                let fold = |s: &str| pdfcraft_oracle::tex::bib::fold(s).replace(' ', "");
+                let fold = |s: &str| freakreader_oracle::tex::bib::fold(s).replace(' ', "");
                 if t.spec.label.as_deref().map(fold) != e.label.as_deref().map(fold) {
                     println!("  entry {} label: truth {:?} found {:?}", t.spec.key, t.spec.label, e.label);
                 }

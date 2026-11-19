@@ -2,10 +2,10 @@
 //! fixing what can be fixed (Save as PDF/A).
 
 use egui::{Align, Layout};
-use pdfcraft_engine::pdfa::{Issue, Level};
+use freakreader_engine::pdfa::{Issue, Level};
 
 use crate::theme::{self, Tokens};
-use crate::{PdfCraftApp, widgets};
+use crate::{FreakreaderApp, widgets};
 
 /// The dialog's state: the chosen level and the last result.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,7 +21,7 @@ impl Default for PdfaState {
     }
 }
 
-impl PdfCraftApp {
+impl FreakreaderApp {
     pub fn pdfa_verify(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
         let level = self.pdfa.level;
@@ -31,12 +31,12 @@ impl PdfCraftApp {
 
     pub fn pdfa_convert(&mut self) {
         let level = self.pdfa.level;
-        if self.apply_edit(pdfcraft_engine::Edit::ConvertPdfA { level }) {
+        if self.apply_edit(freakreader_engine::Edit::ConvertPdfA { level }) {
             self.pdfa_verify();
             let left = self.pdfa.issues.as_ref().map_or(0, Vec::len);
             self.notify(if left == 0 {
                 crate::i18n::fmt(
-                    tl!("PdfCraft's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
+                    tl!("Freakreader's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
                     &[("level", level.label())],
                 )
             } else if left == 1 {
@@ -49,14 +49,14 @@ impl PdfCraftApp {
 }
 
 /// Returns `true` to close.
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> bool {
     ui.label(egui::RichText::new("PDF/A").font(theme::semibold(18.0)));
     ui.add_space(6.0);
     let declared = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.standards()).unwrap_or_default();
     let mut standards: Vec<String> = declared.pdfa.iter().map(|(p, c)| format!("PDF/A-{p}{}", c.to_lowercase())).collect();
     standards.extend(declared.pdfua.map(|p| format!("PDF/UA-{p}")));
     let shown = if standards.is_empty() { tl!("none").to_string() } else { standards.join(", ") };
-    let removal = pdfcraft_engine::Edit::RemoveStandardId { standard: pdfcraft_engine::Standard::PdfA };
+    let removal = freakreader_engine::Edit::RemoveStandardId { standard: freakreader_engine::Standard::PdfA };
     let mut remove = false;
     ui.horizontal(|ui| {
         ui.label(crate::i18n::fmt(tl!("Declared conformance: {shown}"), &[("shown", &shown)]));
@@ -95,7 +95,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
                 }
                 Some(v) if v.is_empty() => {
                     ui.label(crate::i18n::fmt(
-                        tl!("PdfCraft's checks found no problems for {level}. This is not a validator result."),
+                        tl!("Freakreader's checks found no problems for {level}. This is not a validator result."),
                         &[("level", app.pdfa.level.label())],
                     ));
                 }
@@ -138,7 +138,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
 
 #[cfg(test)]
 mod wording_tests {
-    /// The Standards panel reports what PdfCraft's own checks found; only a run of an external
+    /// The Standards panel reports what Freakreader's own checks found; only a run of an external
     /// validator can state the stronger thing, and none is recorded here.
     #[test]
     fn no_standards_panel_wording_claims_conformance() {

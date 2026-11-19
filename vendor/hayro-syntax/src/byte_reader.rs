@@ -3,7 +3,7 @@
 use core::cell::Cell;
 use core::ops::Range;
 
-/// PdfCraft patch: how deeply direct arrays and dictionaries may nest (the same cap as `pdfcraft-cos`; a
+/// Freakreader patch: how deeply direct arrays and dictionaries may nest (the same cap as `freakreader-cos`; a
 /// chain of 64 direct stitching functions is exactly this deep).
 const MAX_CONTAINER_DEPTH: usize = 128;
 
@@ -14,10 +14,10 @@ pub struct Reader<'a> {
     pub data: &'a [u8],
     /// The current byte-offset.
     pub offset: usize,
-    /// PdfCraft patch: set when a read needed a byte past the end of `data`. A decision made from
+    /// Freakreader patch: set when a read needed a byte past the end of `data`. A decision made from
     /// such a read could change if more data followed (see `content::UntypedIter`).
     past_end: Cell<bool>,
-    // PdfCraft patch: bound direct-object nesting while skipping arrays and dictionaries
+    // Freakreader patch: bound direct-object nesting while skipping arrays and dictionaries
     // and while parsing dictionaries (`Dict::skip`, `Array::skip`, `parse_dict_with`).
     skip_depth: usize,
 }
@@ -35,14 +35,14 @@ impl<'a> Reader<'a> {
         Self { data, offset, past_end: Cell::new(false), skip_depth: 0 }
     }
 
-    /// PdfCraft patch: whether a read needed bytes past the end of the data since the flag was
+    /// Freakreader patch: whether a read needed bytes past the end of the data since the flag was
     /// last cleared.
     #[inline]
     pub(crate) fn looked_past_end(&self) -> bool {
         self.past_end.get()
     }
 
-    /// PdfCraft patch: clears the flag set by [`Reader::looked_past_end`].
+    /// Freakreader patch: clears the flag set by [`Reader::looked_past_end`].
     #[inline]
     pub(crate) fn clear_looked_past_end(&self) {
         self.past_end.set(false);
@@ -65,14 +65,14 @@ impl<'a> Reader<'a> {
     pub fn at_end(&self) -> bool {
         let at_end = self.offset >= self.data.len();
         if at_end {
-            // PdfCraft patch: a parser that stops at the end decides from it (see `past_end`).
+            // Freakreader patch: a parser that stops at the end decides from it (see `past_end`).
             self.past_end.set(true);
         }
 
         at_end
     }
 
-    /// PdfCraft patch: carries over whether `other`, a clone of this reader, looked past the end.
+    /// Freakreader patch: carries over whether `other`, a clone of this reader, looked past the end.
     #[inline]
     pub(crate) fn absorb_past_end(&self, other: &Reader<'_>) {
         if other.past_end.get() {

@@ -4,10 +4,10 @@ use super::{
 };
 use crate::SourceProblem;
 use crate::sources::{comment_source, import_pdf_comments};
-use pdfcraft_content::Matrix;
+use freakreader_content::Matrix;
 
 /// Whether the opening password allows an edit (§7.6.4.2, Table 22).
-pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Result<(), EditError> {
+pub(crate) fn check_permission(edit: &Edit, p: &freakreader_cos::Permissions) -> Result<(), EditError> {
     match edit {
         Edit::RotatePages { .. }
         | Edit::DeletePages { .. }
@@ -180,7 +180,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
 /// in the repair log as one line: said, not slipped in. The first five are named, each in at
 /// most [`SKIPPED_CHARS`] characters with control characters escaped (a name from the file
 /// holding a line break would otherwise read as a repair of its own).
-fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+fn note_skipped(doc: &mut freakreader_cos::Document, report: &freakreader_xfdf::Report) {
     if report.skipped.is_empty() {
         return;
     }
@@ -188,7 +188,7 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
     let more = report.skipped.len().saturating_sub(shown.len());
     let more = if more > 0 { format!("; and {more} more") } else { String::new() };
     doc.note_repair(format!(
-        "imported {} comment{} without the appearance the file gave {} (PdfCraft draws it where it can; it may look different or not show): {}{more}",
+        "imported {} comment{} without the appearance the file gave {} (Freakreader draws it where it can; it may look different or not show): {}{more}",
         report.skipped.len(),
         if report.skipped.len() == 1 { "" } else { "s" },
         if report.skipped.len() == 1 { "it" } else { "them" },
@@ -224,10 +224,10 @@ pub(crate) struct EditCtx {
     defer_reset_callbacks: bool,
     /// A laid-out XFA form's template (`None`: not an XFA form, or JavaScript is off) and what
     /// its scripts produced.
-    pub(crate) xfa: Option<Arc<pdfcraft_xfa::model::Template>>,
+    pub(crate) xfa: Option<Arc<freakreader_xfa::model::Template>>,
     pub(crate) xfa_out: js::JsOutput,
     /// The datasets stream this edit wrote (later writes in the edit replace it in place).
-    pub(crate) xfa_datasets: Option<pdfcraft_cos::ObjRef>,
+    pub(crate) xfa_datasets: Option<freakreader_cos::ObjRef>,
     /// A form script ran too long and was abandoned: the document's scripts go off.
     pub(crate) xfa_ran_away: bool,
     /// An XFA enter or exit event whose scripts changed nothing: no edit to keep.
@@ -252,20 +252,20 @@ pub(crate) struct EditCtx {
     pub(crate) renamed_fields: Vec<(String, String)>,
     /// The overlay streams the edit's applied redactions added, which alone the renderer's check
     /// leaves out.
-    pub(crate) redaction_overlays: Vec<pdfcraft_cos::ObjRef>,
+    pub(crate) redaction_overlays: Vec<freakreader_cos::ObjRef>,
     /// The marks the edit's applied redactions took out (a batch's included), as they were when
     /// each apply ran, for the renderer's check.
     /// Each applied mark with the page object it was drawn on, which a later page move changes the
     /// index of but not the identity.
-    pub(crate) redaction_marks: Vec<(pdfcraft_cos::ObjRef, pdfcraft_redact::Mark)>,
+    pub(crate) redaction_marks: Vec<(freakreader_cos::ObjRef, freakreader_redact::Mark)>,
     /// What the edit's applied redactions left as it was that still holds the removed text.
-    pub(crate) redaction_elsewhere: Option<pdfcraft_redact::Elsewhere>,
+    pub(crate) redaction_elsewhere: Option<freakreader_redact::Elsewhere>,
     /// What became of the PDF/A and PDF/UA identification when the edit's applied redactions
     /// removed the catalog's XMP packet.
-    pub(crate) redaction_identification: pdfcraft_redact::Identification,
+    pub(crate) redaction_identification: freakreader_redact::Identification,
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
-    pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    pub(crate) prepared: Option<freakreader_edit::text::forms::Preparation>,
 }
 
 impl EditCtx {
@@ -308,7 +308,7 @@ impl EditCtx {
             xfa_removed: Vec::new(),
             pages: 0,
             highlight: false,
-            date: now.map(pdfcraft_cos::pdf_date),
+            date: now.map(freakreader_cos::pdf_date),
             today: (1970, 1, 1),
             seed,
             count: 0,
@@ -317,7 +317,7 @@ impl EditCtx {
             redaction_overlays: Vec::new(),
             redaction_marks: Vec::new(),
             redaction_elsewhere: None,
-            redaction_identification: pdfcraft_redact::Identification::default(),
+            redaction_identification: freakreader_redact::Identification::default(),
             prepared: None,
         }
     }
@@ -334,7 +334,7 @@ impl EditCtx {
     }
 
     /// A fresh `/NM`: a random-looking UUID (version 4 layout) from a splitmix64 stream.
-    fn meta(&mut self) -> pdfcraft_annot::Meta {
+    fn meta(&mut self) -> freakreader_annot::Meta {
         let mut next = || {
             self.count += 1;
             let mut z = self.seed.wrapping_add(self.count.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -351,43 +351,43 @@ impl EditCtx {
             0x8000 | (b >> 48) & 0x3fff,
             b & 0xffff_ffff_ffff
         );
-        pdfcraft_annot::Meta { date: self.date.clone(), id }
+        freakreader_annot::Meta { date: self.date.clone(), id }
     }
 }
 
-fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usize, change: &ImageEdit) -> Result<(), EditError> {
+fn run_edit_page_image(doc: &mut freakreader_cos::Document, page: usize, index: usize, change: &ImageEdit) -> Result<(), EditError> {
     match change {
         ImageEdit::Move(to) if !to.iter().all(|v| v.is_finite()) => {
-            return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("invalid position".into())));
+            return Err(EditError::Edit(freakreader_edit::EditError::Invalid("invalid position".into())));
         }
         ImageEdit::Transform(t) => {
             let [a, b, c, d, _, _] = *t;
             let determinant = a * d - b * c;
             if !t.iter().all(|v| v.is_finite()) || !determinant.is_finite() || determinant.abs() < 1e-9 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("the image transform must be finite and nonsingular".into())));
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("the image transform must be finite and nonsingular".into())));
             }
         }
         ImageEdit::Crop(keep) if !keep.iter().all(|v| v.is_finite()) => {
-            return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("invalid crop".into())));
+            return Err(EditError::Edit(freakreader_edit::EditError::Invalid("invalid crop".into())));
         }
         _ => {}
     }
-    let img = pdfcraft_edit::page_images(doc, page)?
+    let img = freakreader_edit::page_images(doc, page)?
         .into_iter()
         .nth(index)
-        .ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("page {} has no image {}", page + 1, index + 1))))?;
+        .ok_or_else(|| EditError::Edit(freakreader_edit::EditError::Invalid(format!("page {} has no image {}", page + 1, index + 1))))?;
     let c = match change {
-        ImageEdit::Move(to) => pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::rect_to_rect(img.rect, *to)),
-        ImageEdit::Transform(t) => pdfcraft_edit::ImageChange::Transform(*t),
+        ImageEdit::Move(to) => freakreader_edit::ImageChange::Transform(freakreader_edit::rect_to_rect(img.rect, *to)),
+        ImageEdit::Transform(t) => freakreader_edit::ImageChange::Transform(*t),
         ImageEdit::Rotate(q) => {
-            pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::turn_about_centre(img.visible_rect.unwrap_or(img.rect), *q, false, false))
+            freakreader_edit::ImageChange::Transform(freakreader_edit::turn_about_centre(img.visible_rect.unwrap_or(img.rect), *q, false, false))
         }
         ImageEdit::RotateBy(degrees) => {
-            let t = pdfcraft_edit::turn_by_degrees(img.visible_rect.unwrap_or(img.rect), *degrees)
-                .ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid("the rotation angle must be a finite number".into())))?;
-            pdfcraft_edit::ImageChange::Transform(t)
+            let t = freakreader_edit::turn_by_degrees(img.visible_rect.unwrap_or(img.rect), *degrees)
+                .ok_or_else(|| EditError::Edit(freakreader_edit::EditError::Invalid("the rotation angle must be a finite number".into())))?;
+            freakreader_edit::ImageChange::Transform(t)
         }
-        ImageEdit::Flip { horizontal } => pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::turn_about_centre(
+        ImageEdit::Flip { horizontal } => freakreader_edit::ImageChange::Transform(freakreader_edit::turn_about_centre(
             img.visible_rect.unwrap_or(img.rect),
             0,
             *horizontal,
@@ -395,33 +395,34 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         )),
         ImageEdit::Replace { name, bytes } => {
             if img.is_form {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("grouped Form artwork cannot be replaced with a bitmap".into())));
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("grouped Form artwork cannot be replaced with a bitmap".into())));
             }
-            pdfcraft_edit::ImageChange::Replace(embed_image(doc, name, bytes)?.0)
+            freakreader_edit::ImageChange::Replace(embed_image(doc, name, bytes)?.0)
         }
-        ImageEdit::Crop(keep) => pdfcraft_edit::ImageChange::Crop(*keep),
-        ImageEdit::Delete => pdfcraft_edit::ImageChange::Delete,
-        ImageEdit::Arrange(order) => pdfcraft_edit::ImageChange::Arrange(*order),
-        ImageEdit::RemoveCrop => pdfcraft_edit::ImageChange::RemoveCrop,
-        ImageEdit::Ungroup => pdfcraft_edit::ImageChange::Ungroup,
+        ImageEdit::Crop(keep) => freakreader_edit::ImageChange::Crop(*keep),
+        ImageEdit::Delete => freakreader_edit::ImageChange::Delete,
+        ImageEdit::Arrange(order) => freakreader_edit::ImageChange::Arrange(*order),
+        ImageEdit::RemoveCrop => freakreader_edit::ImageChange::RemoveCrop,
+        ImageEdit::Ungroup => freakreader_edit::ImageChange::Ungroup,
     };
-    let page_model = pdfcraft_model::pages(doc)
+    let page_model = freakreader_model::pages(doc)
         .into_iter()
         .nth(page)
-        .ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("page {} not found", page + 1))))?;
+        .ok_or_else(|| EditError::Edit(freakreader_edit::EditError::Invalid(format!("page {} not found", page + 1))))?;
     let target_stream_obj = match page_model.dict.get(b"Contents") {
         None => None,
         Some(c) => match &*doc.resolve(c) {
-            pdfcraft_cos::Object::Array(a) => a.get(img.stream).and_then(|o| o.as_ref()),
+            freakreader_cos::Object::Array(a) => a.get(img.stream).and_then(|o| o.as_ref()),
             _ if img.stream == 0 => c.as_ref(),
             _ => None,
         },
     };
 
-    let added_items: Vec<(usize, pdfcraft_edit::Added)> = pdfcraft_edit::list_added(doc).into_iter().filter(|a| a.page == page).enumerate().collect();
+    let added_items: Vec<(usize, freakreader_edit::Added)> =
+        freakreader_edit::list_added(doc).into_iter().filter(|a| a.page == page).enumerate().collect();
     // Ownership belongs to the drawing stream, not the XObject: original and added images may
     // show the same resource without sharing an editable item.
-    let shows_image = |a: &pdfcraft_edit::Added| img.object.is_some_and(|t| matches!(&a.content, AddedContent::Image(ai) if ai.image == t));
+    let shows_image = |a: &freakreader_edit::Added| img.object.is_some_and(|t| matches!(&a.content, AddedContent::Image(ai) if ai.image == t));
     let matched_added = added_items.iter().find(|(_, a)| target_stream_obj == Some(a.obj) && (img.object.is_none() || shows_image(a)));
 
     let mut ai_to_update = None;
@@ -443,7 +444,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 d.remove(b"PCAdded");
                 d.remove(b"PCMark");
             })
-            .map_err(|e| EditError::Edit(pdfcraft_edit::EditError::Invalid(e.to_string())))?;
+            .map_err(|e| EditError::Edit(freakreader_edit::EditError::Invalid(e.to_string())))?;
         } else {
             ai_to_update = Some((*added_idx, ai));
         }
@@ -451,16 +452,16 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
 
     if let Some((added_idx, mut ai)) = ai_to_update {
         let view = Matrix(page_model.view_matrix(doc));
-        let to_display = view.invert().ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid("invalid page transform".into())))?;
+        let to_display = view.invert().ok_or_else(|| EditError::Edit(freakreader_edit::EditError::Invalid("invalid page transform".into())))?;
 
         match change {
             ImageEdit::Move(to) => {
                 ai.rect = to_display.bbox(*to);
-                pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
+                freakreader_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
             ImageEdit::Transform(_) | ImageEdit::Flip { .. } => {
-                let pdfcraft_edit::ImageChange::Transform(t) = c else {
-                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("expected transform".into())));
+                let freakreader_edit::ImageChange::Transform(t) = c else {
+                    return Err(EditError::Edit(freakreader_edit::EditError::Invalid("expected transform".into())));
                 };
                 let t_display = view.then(&Matrix(t)).then(&to_display);
                 let [ta, tb, tc, td, _, _] = t_display.0;
@@ -477,7 +478,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                         (false, false) => (1, true, false),
                     }
                 } else {
-                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
+                    return Err(EditError::Edit(freakreader_edit::EditError::Invalid(
                         "non-axis-aligned transforms are not supported for added images".into(),
                     )));
                 };
@@ -486,7 +487,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 ai.flip_v ^= toggle_v;
                 ai.rotation = (ai.rotation + quarters_ccw) % 4;
                 ai.rect = t_display.bbox(ai.rect);
-                pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
+                freakreader_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
             ImageEdit::Rotate(q) => {
                 let k = ((4 - q.rem_euclid(4)) % 4) as u8;
@@ -497,21 +498,21 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                     let (w, h) = (r[2] - r[0], r[3] - r[1]);
                     ai.rect = [cx - h / 2.0, cy - w / 2.0, cx + h / 2.0, cy + w / 2.0];
                 }
-                pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
+                freakreader_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
             ImageEdit::Replace { .. } => {
-                let pdfcraft_edit::ImageChange::Replace(new_image) = c else {
-                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("expected replace".into())));
+                let freakreader_edit::ImageChange::Replace(new_image) = c else {
+                    return Err(EditError::Edit(freakreader_edit::EditError::Invalid("expected replace".into())));
                 };
                 ai.image = new_image;
-                pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
+                freakreader_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
             ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete | ImageEdit::Ungroup => {
-                pdfcraft_edit::change_image(doc, page, index, &c)?;
+                freakreader_edit::change_image(doc, page, index, &c)?;
             }
         }
     } else {
-        pdfcraft_edit::change_image(doc, page, index, &c)?;
+        freakreader_edit::change_image(doc, page, index, &c)?;
     }
     Ok(())
 }
@@ -525,16 +526,16 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
 }
 
 /// Perform an edit on a working copy (the caller discards it on error).
-pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
+pub(crate) fn run_edit(doc: &mut freakreader_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
-        Edit::RotatePages { pages, degrees } => pdfcraft_organize::rotate_pages(doc, pages, *degrees)?,
-        Edit::DeletePages { pages } => pdfcraft_organize::delete_pages(doc, pages)?,
-        Edit::MovePages { pages, to } => pdfcraft_organize::move_pages(doc, pages, *to)?,
-        Edit::ReversePages { pages } => pdfcraft_organize::reverse_pages(doc, pages)?,
+        Edit::RotatePages { pages, degrees } => freakreader_organize::rotate_pages(doc, pages, *degrees)?,
+        Edit::DeletePages { pages } => freakreader_organize::delete_pages(doc, pages)?,
+        Edit::MovePages { pages, to } => freakreader_organize::move_pages(doc, pages, *to)?,
+        Edit::ReversePages { pages } => freakreader_organize::reverse_pages(doc, pages)?,
         Edit::InsertBlankPage { at, width, height } => {
-            pdfcraft_organize::insert_blank_page(doc, *at, *width, *height)?;
+            freakreader_organize::insert_blank_page(doc, *at, *width, *height)?;
         }
-        Edit::SetInfo { key, value } => pdfcraft_organize::set_info(doc, key, value)?,
+        Edit::SetInfo { key, value } => freakreader_organize::set_info(doc, key, value)?,
         Edit::DuplicatePages { pages, at } => {
             // A copy of a page cannot be tied back to the marks an earlier redaction of this edit
             // applied: text put back under a mark would sit on the copy, unchecked. Fail closed.
@@ -544,41 +545,41 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                         .into(),
                 ));
             }
-            pdfcraft_organize::duplicate_pages(doc, pages, *at)?
+            freakreader_organize::duplicate_pages(doc, pages, *at)?
         }
         Edit::ReplacePages { pages, name, bytes, src_pages } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
-            pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
+            freakreader_organize::replace_pages(doc, pages, &src, src_pages)?;
         }
-        Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
-        Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
+        Edit::SetPageBox { pages, which, spec } => freakreader_organize::set_page_box(doc, pages, *which, *spec)?,
+        Edit::SetTransition { pages, spec } => freakreader_organize::set_transition(doc, pages, spec)?,
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             let pages = match pages {
                 Some(p) => p.clone(),
-                None => (0..pdfcraft_organize::page_count(&src)?).collect(),
+                None => (0..freakreader_organize::page_count(&src)?).collect(),
             };
             // The file's bookmarks come along under one named after it, as in Combine Files.
             let title = std::path::Path::new(name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-            let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts)?;
+            let outcome = freakreader_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts)?;
             cx.renamed_fields = outcome.renamed_fields;
             invalidate_form_script_snapshot(cx);
         }
         Edit::AddBookmark { parent, index, title, page, left, top } => {
-            pdfcraft_organize::add_bookmark_at(doc, parent, *index, title, *page, *left, *top)?;
+            freakreader_organize::add_bookmark_at(doc, parent, *index, title, *page, *left, *top)?;
         }
-        Edit::RenameBookmark { path, title } => pdfcraft_organize::rename_bookmark(doc, path, title)?,
-        Edit::DeleteBookmark { path } => pdfcraft_organize::delete_bookmark(doc, path)?,
+        Edit::RenameBookmark { path, title } => freakreader_organize::rename_bookmark(doc, path, title)?,
+        Edit::DeleteBookmark { path } => freakreader_organize::delete_bookmark(doc, path)?,
         Edit::MoveBookmark { from, to_parent, index } => {
-            pdfcraft_organize::move_bookmark(doc, from, to_parent, *index)?;
+            freakreader_organize::move_bookmark(doc, from, to_parent, *index)?;
         }
-        Edit::SetBookmarkPage { path, page } => pdfcraft_organize::set_bookmark_page(doc, path, *page)?,
-        Edit::SetBookmarkColor { path, color } => pdfcraft_organize::set_bookmark_color(doc, path, *color)?,
-        Edit::SetBookmarkStyle { path, bold, italic } => pdfcraft_organize::set_bookmark_style(doc, path, *bold, *italic)?,
+        Edit::SetBookmarkPage { path, page } => freakreader_organize::set_bookmark_page(doc, path, *page)?,
+        Edit::SetBookmarkColor { path, color } => freakreader_organize::set_bookmark_color(doc, path, *color)?,
+        Edit::SetBookmarkStyle { path, bold, italic } => freakreader_organize::set_bookmark_style(doc, path, *bold, *italic)?,
         Edit::ImportBookmarks { parent, index, bookmarks, replace } => {
-            pdfcraft_organize::import_outline(doc, parent, *index, bookmarks, *replace)?;
+            freakreader_organize::import_outline(doc, parent, *index, bookmarks, *replace)?;
         }
-        Edit::EditBookmarks { rows, .. } => pdfcraft_organize::rewrite_outline(doc, rows)?,
+        Edit::EditBookmarks { rows, .. } => freakreader_organize::rewrite_outline(doc, rows)?,
         Edit::BookmarksFromTextStyles { levels } => {
             if levels.is_empty() {
                 return Err(EditError::Invalid("choose a text style for at least one bookmark level".into()));
@@ -597,20 +598,20 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             if entries.is_empty() {
                 return Err(EditError::Invalid("no text is set in the chosen styles".into()));
             }
-            pdfcraft_organize::add_bookmark_tree(doc, "Untitled", &entries)?;
+            freakreader_organize::add_bookmark_tree(doc, "Untitled", &entries)?;
         }
-        Edit::NumberPages { from, to, style, prefix, first } => pdfcraft_organize::number_pages(doc, *from, *to, *style, prefix, *first)?,
+        Edit::NumberPages { from, to, style, prefix, first } => freakreader_organize::number_pages(doc, *from, *to, *style, prefix, *first)?,
         Edit::AddMeasurement(m) => {
             measure::add(doc, m, &cx.meta())?;
         }
         Edit::SetMeasurementScale { page, bbox, name, scale } => measure::set_scale(doc, *page, *bbox, name, scale)?,
         Edit::AddAnnotation(a) => {
-            pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
+            freakreader_annot::add_annotation(doc, a, &cx.meta())?;
         }
         Edit::PasteComments { xfdf, page, offset } => {
             // Names from the edit's own id generator: unique to this paste within the document.
             let prefix = cx.meta().id;
-            let report = pdfcraft_xfdf::import_comments(doc, xfdf, Some(*page), Some(&prefix), *offset)?;
+            let report = freakreader_xfdf::import_comments(doc, xfdf, Some(*page), Some(&prefix), *offset)?;
             if report.comments == 0 {
                 return Err(EditError::Invalid("the clipboard holds no comments".into()));
             }
@@ -621,9 +622,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let line = line.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(|l| l.chars().take(crate::MAX_STAMP_LINE).collect::<String>());
             let picture = (src.size.0.max(1.0), src.size.1.max(1.0));
             // A text line adds its band under the picture, and widens the stamp to fit (#1741).
-            let (sw, sh) = pdfcraft_annot::custom_stamp_size(picture, line.as_deref());
+            let (sw, sh) = freakreader_annot::custom_stamp_size(picture, line.as_deref());
             let natural = rect[2] == rect[0] && rect[3] == rect[1];
-            let rotation = pdfcraft_organize::page_rotation(doc, *page)?;
+            let rotation = freakreader_organize::page_rotation(doc, *page)?;
             // The picture as displayed: a quarter turn swaps its sides in user space.
             let (dw, dh) = if matches!(rotation, 90 | 270) { (sh, sw) } else { (sw, sh) };
             let rect = if natural {
@@ -634,66 +635,66 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 fit_picture(*rect, dw, dh)
             };
             let shape = Shape::CustomStamp { rect, name: name.clone(), picture: src.xobject, image: src.image, size: picture, line };
-            let style = pdfcraft_annot::Style::default_for(&shape);
+            let style = freakreader_annot::Style::default_for(&shape);
             let new = NewAnnotation { page: *page, shape, style, contents: name.clone(), author: author.clone() };
-            let index = pdfcraft_annot::add_annotation(doc, &new, &cx.meta())?;
-            pdfcraft_annot::orient_image_stamp(doc, *page, index, rotation)?;
+            let index = freakreader_annot::add_annotation(doc, &new, &cx.meta())?;
+            freakreader_annot::orient_image_stamp(doc, *page, index, rotation)?;
         }
         Edit::AddModel3d { page, rect, model, poster, activation, name } => {
             // A file that is not a model is refused before its poster is brought in.
-            pdfcraft_annot::check_model(model)?;
+            freakreader_annot::check_model(model)?;
             let poster = match poster {
                 Some(file) => Some(model_poster(doc, *rect, file)?),
                 None => None,
             };
-            let new = pdfcraft_annot::NewModel3d { page: *page, rect: *rect, model, activation: *activation, poster, contents: name };
-            pdfcraft_annot::add_3d_model(doc, &new, &cx.meta())?;
+            let new = freakreader_annot::NewModel3d { page: *page, rect: *rect, model, activation: *activation, poster, contents: name };
+            freakreader_annot::add_3d_model(doc, &new, &cx.meta())?;
         }
-        Edit::DeleteAnnotation { page, index } => pdfcraft_annot::delete_annotation(doc, *page, *index)?,
-        Edit::SetAnnotationContents { page, index, text } => pdfcraft_annot::set_contents(doc, *page, *index, text, &cx.meta())?,
+        Edit::DeleteAnnotation { page, index } => freakreader_annot::delete_annotation(doc, *page, *index)?,
+        Edit::SetAnnotationContents { page, index, text } => freakreader_annot::set_contents(doc, *page, *index, text, &cx.meta())?,
         Edit::ReplyToAnnotation { page, index, text, author } => {
-            pdfcraft_annot::add_reply(doc, *page, *index, text, author, &cx.meta())?;
+            freakreader_annot::add_reply(doc, *page, *index, text, author, &cx.meta())?;
         }
         Edit::SetAnnotationStatus { page, index, state, author } => {
-            pdfcraft_annot::set_review_state(doc, *page, *index, *state, author, &cx.meta())?;
+            freakreader_annot::set_review_state(doc, *page, *index, *state, author, &cx.meta())?;
         }
         Edit::EraseInk { page, index, path, radius } => {
-            pdfcraft_annot::erase_ink(doc, *page, *index, path, *radius, &cx.meta())?;
+            freakreader_annot::erase_ink(doc, *page, *index, path, *radius, &cx.meta())?;
         }
         Edit::FixHairlines { pages, settings } => {
-            let fixed = pdfcraft_edit::fix_hairlines(doc, pages, settings)?;
+            let fixed = freakreader_edit::fix_hairlines(doc, pages, settings)?;
             if fixed.lines == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("no hairlines found on those pages".into())));
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("no hairlines found on those pages".into())));
             }
         }
         Edit::AddAttachment { name, bytes, description, mime } => {
-            pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
+            freakreader_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
         }
-        Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
+        Edit::DeleteAttachment { key } => freakreader_organize::delete_attachment(doc, key)?,
         Edit::ConvertColours { pages, settings } => {
-            let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget| {
+            let mut recolour = |doc: &freakreader_cos::Document, s: &freakreader_cos::Stream, t: freakreader_edit::ColourTarget| {
                 let target = match t {
-                    pdfcraft_edit::ColourTarget::Gray => pdfcraft_optimize::ImageTarget::Gray,
-                    pdfcraft_edit::ColourTarget::Rgb => pdfcraft_optimize::ImageTarget::Rgb,
-                    pdfcraft_edit::ColourTarget::Cmyk => pdfcraft_optimize::ImageTarget::Cmyk,
+                    freakreader_edit::ColourTarget::Gray => freakreader_optimize::ImageTarget::Gray,
+                    freakreader_edit::ColourTarget::Rgb => freakreader_optimize::ImageTarget::Rgb,
+                    freakreader_edit::ColourTarget::Cmyk => freakreader_optimize::ImageTarget::Cmyk,
                 };
-                pdfcraft_optimize::recolour_image(doc, s, target)
+                freakreader_optimize::recolour_image(doc, s, target)
             };
-            let done = pdfcraft_edit::convert_colours(doc, pages, settings, &mut recolour)?;
+            let done = freakreader_edit::convert_colours(doc, pages, settings, &mut recolour)?;
             if done.colours == 0 && done.images == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on those pages needed converting".into())));
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("nothing on those pages needed converting".into())));
             }
         }
         Edit::EditAttachmentDescription { key, description } => {
-            pdfcraft_organize::set_attachment_description(doc, key, description.as_deref())?;
+            freakreader_organize::set_attachment_description(doc, key, description.as_deref())?;
         }
         Edit::ReplaceText { page, quads, text, author, strike, caret } => {
             // One `/NM` each: the strikeout is grouped with the caret, and XFDF names that link by
             // the caret's `/NM` (#2666).
             let (strike_meta, caret_meta) = (cx.meta(), cx.meta());
-            pdfcraft_annot::add_text_replacement(
+            freakreader_annot::add_text_replacement(
                 doc,
-                pdfcraft_annot::TextReplacement {
+                freakreader_annot::TextReplacement {
                     page: *page,
                     quads,
                     replacement: text,
@@ -706,48 +707,48 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             )?;
         }
         Edit::MarkAnnotation { page, index, marked, author } => {
-            pdfcraft_annot::set_marked(doc, *page, *index, *marked, author, &cx.meta())?;
+            freakreader_annot::set_marked(doc, *page, *index, *marked, author, &cx.meta())?;
         }
-        Edit::LockAnnotation { page, index, locked } => pdfcraft_annot::set_locked(doc, *page, *index, *locked)?,
-        Edit::MoveAnnotation { page, index, dx, dy } => pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?,
-        Edit::ReshapeAnnotation { page, index, points } => pdfcraft_annot::set_points(doc, *page, *index, points, &cx.meta())?,
-        Edit::SetAnnotationPopup { page, index, rect, open } => pdfcraft_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,
-        Edit::ResizeAnnotation { page, index, rect } => pdfcraft_annot::set_rect(doc, *page, *index, *rect, &cx.meta())?,
+        Edit::LockAnnotation { page, index, locked } => freakreader_annot::set_locked(doc, *page, *index, *locked)?,
+        Edit::MoveAnnotation { page, index, dx, dy } => freakreader_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?,
+        Edit::ReshapeAnnotation { page, index, points } => freakreader_annot::set_points(doc, *page, *index, points, &cx.meta())?,
+        Edit::SetAnnotationPopup { page, index, rect, open } => freakreader_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,
+        Edit::ResizeAnnotation { page, index, rect } => freakreader_annot::set_rect(doc, *page, *index, *rect, &cx.meta())?,
         Edit::StyleAnnotation { page, index, color, opacity, width, endings } => {
-            pdfcraft_annot::set_style(
+            freakreader_annot::set_style(
                 doc,
                 *page,
                 *index,
-                pdfcraft_annot::StyleChange { color: *color, opacity: *opacity, width: *width, endings: endings.clone() },
+                freakreader_annot::StyleChange { color: *color, opacity: *opacity, width: *width, endings: endings.clone() },
                 &cx.meta(),
             )?;
         }
-        Edit::FillAnnotation { page, index, fill } => pdfcraft_annot::set_fill(doc, *page, *index, *fill, &cx.meta())?,
-        Edit::PartOpacity { page, index, fill, text } => pdfcraft_annot::set_part_opacity(doc, *page, *index, *fill, *text, &cx.meta())?,
-        Edit::FontSizeAnnotation { page, index, size } => pdfcraft_annot::set_font_size(doc, *page, *index, *size, &cx.meta())?,
-        Edit::BorderColorAnnotation { page, index, color } => pdfcraft_annot::set_border_color(doc, *page, *index, *color, &cx.meta())?,
-        Edit::BorderShapeAnnotation { page, index, shape } => pdfcraft_annot::set_border_shape(doc, *page, *index, *shape, &cx.meta())?,
+        Edit::FillAnnotation { page, index, fill } => freakreader_annot::set_fill(doc, *page, *index, *fill, &cx.meta())?,
+        Edit::PartOpacity { page, index, fill, text } => freakreader_annot::set_part_opacity(doc, *page, *index, *fill, *text, &cx.meta())?,
+        Edit::FontSizeAnnotation { page, index, size } => freakreader_annot::set_font_size(doc, *page, *index, *size, &cx.meta())?,
+        Edit::BorderColorAnnotation { page, index, color } => freakreader_annot::set_border_color(doc, *page, *index, *color, &cx.meta())?,
+        Edit::BorderShapeAnnotation { page, index, shape } => freakreader_annot::set_border_shape(doc, *page, *index, *shape, &cx.meta())?,
         Edit::SetAnnotationInfo { page, index, author, subject, icon } => {
-            pdfcraft_annot::set_info(doc, *page, *index, author.as_deref(), subject.as_deref(), *icon, &cx.meta())?;
+            freakreader_annot::set_info(doc, *page, *index, author.as_deref(), subject.as_deref(), *icon, &cx.meta())?;
         }
         Edit::SetFieldValue { name, value } => {
-            let mut set = |doc: &mut pdfcraft_cos::Document, value: &FieldValue| match cx.js.as_mut() {
-                Some(js) => pdfcraft_forms::set_value_with(doc, name, value, js),
-                None => pdfcraft_forms::set_value(doc, name, value),
+            let mut set = |doc: &mut freakreader_cos::Document, value: &FieldValue| match cx.js.as_mut() {
+                Some(js) => freakreader_forms::set_value_with(doc, name, value, js),
+                None => freakreader_forms::set_value(doc, name, value),
             };
             // A date typed by another of an XFA date field's patterns is kept in the first, before
             // the field's format reads it more loosely (`18OCT16` in a `YYYYMMDD|DDMMMYY` field is
             // the 18th of October 2016, not a day of 2018).
-            let laid_out = pdfcraft_xfa::xfa_shape(doc).is_some_and(|s| s.laid_out);
+            let laid_out = freakreader_xfa::xfa_shape(doc).is_some_and(|s| s.laid_out);
             let typed = if laid_out { xfa::typed_date(doc, cx.xfa.as_deref(), name, value) } else { None };
             set(doc, typed.as_ref().unwrap_or(value))?;
         }
         Edit::ApplyScriptChanges { changes } => match cx.js.as_mut() {
             Some(js) => {
                 js.invalidate_field_snapshots();
-                pdfcraft_forms::apply_script_changes(doc, changes, js)?;
+                freakreader_forms::apply_script_changes(doc, changes, js)?;
             }
-            None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
+            None => freakreader_forms::apply_script_changes(doc, changes, &mut freakreader_forms::NoScripts)?,
         },
         Edit::XfaEvent { som, activity } => {
             let tpl = cx.xfa.clone().ok_or_else(|| EditError::Invalid("this is not a laid-out XFA form, or JavaScript is off".into()))?;
@@ -777,33 +778,35 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 Edit::SetFieldImageTarget { object, .. } => Some(*object),
                 _ => None,
             };
-            if object.is_some_and(|object| !pdfcraft_forms::fields(doc).iter().any(|f| f.name == *name && f.obj == object)) {
+            if object.is_some_and(|object| !freakreader_forms::fields(doc).iter().any(|f| f.name == *name && f.obj == object)) {
                 return Err(EditError::Invalid("the selected image field is no longer available".into()));
             }
             let (img, _) = embed_image(doc, name, image)?;
             let px = match &*doc.get(img) {
-                pdfcraft_cos::Object::Stream(s) => (s.dict.int(b"Width").unwrap_or(1) as u32, s.dict.int(b"Height").unwrap_or(1) as u32),
+                freakreader_cos::Object::Stream(s) => (s.dict.int(b"Width").unwrap_or(1) as u32, s.dict.int(b"Height").unwrap_or(1) as u32),
                 _ => (1, 1),
             };
             // An XFA image field keeps the picture in the data too (as Designer saves it), and a
             // laid-out form shows it from there: so only pictures the layout can show, and only
             // for image fields (a laid-out one carries its SOM path; a static form's field name
             // is its path).
-            let is_xfa = pdfcraft_xfa::read_packets(doc).ok().flatten().is_some();
+            let is_xfa = freakreader_xfa::read_packets(doc).ok().flatten().is_some();
             let image_field = is_xfa
-                && pdfcraft_forms::fields(doc).iter().any(|f| f.name == *name && f.button == Some(pdfcraft_forms::af::ButtonAction::ImportIcon));
+                && freakreader_forms::fields(doc)
+                    .iter()
+                    .any(|f| f.name == *name && f.button == Some(freakreader_forms::af::ButtonAction::ImportIcon));
             if image_field {
                 let Some(content_type) = image_content_type(image) else {
                     return Err(EditError::Invalid(format!("{name}: an XFA form keeps a PNG, JPEG, GIF, BMP or TIFF picture; choose one of those")));
                 };
-                pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
-                let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map(|(s, _)| s).unwrap_or_else(|| name.clone());
+                freakreader_forms::set_button_icon_target(doc, name, object, img, px)?;
+                let som = freakreader_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map(|(s, _)| s).unwrap_or_else(|| name.clone());
                 let path = match cx.xfa.as_deref() {
-                    Some(tpl) => pdfcraft_xfa::data_path(tpl, &som),
-                    None => pdfcraft_xfa::som_to_path(&som),
+                    Some(tpl) => freakreader_xfa::data_path(tpl, &som),
+                    None => freakreader_xfa::som_to_path(&som),
                 };
-                let r =
-                    pdfcraft_xfa::write_data_image(doc, &path, content_type, image, cx.xfa_datasets).map_err(|e| EditError::Write(e.to_string()))?;
+                let r = freakreader_xfa::write_data_image(doc, &path, content_type, image, cx.xfa_datasets)
+                    .map_err(|e| EditError::Write(e.to_string()))?;
                 if !r.written && r.warnings.is_empty() {
                     return Err(EditError::Write(format!("{name}: the picture could not be written into the form's data")));
                 }
@@ -811,57 +814,57 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 cx.xfa_out.errors.extend(r.warnings);
                 xfa_after_data_change(doc, cx, false)?;
             } else {
-                pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
+                freakreader_forms::set_button_icon_target(doc, name, object, img, px)?;
             }
         }
         Edit::ResetForm { names } => {
             if let Some(js) = cx.js.as_mut() {
-                pdfcraft_forms::reset_with_formatting(doc, names.as_deref(), js, !cx.defer_reset_callbacks)?;
+                freakreader_forms::reset_with_formatting(doc, names.as_deref(), js, !cx.defer_reset_callbacks)?;
             } else {
-                pdfcraft_forms::reset(doc, names.as_deref())?;
+                freakreader_forms::reset(doc, names.as_deref())?;
             }
         }
         Edit::AddField { page, rect, kind, name } => {
-            pdfcraft_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
+            freakreader_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
             invalidate_form_script_snapshot(cx);
         }
         Edit::SetFieldProps { name, props } => {
-            pdfcraft_forms::set_props(doc, name, props)?;
+            freakreader_forms::set_props(doc, name, props)?;
             invalidate_form_script_snapshot(cx);
         }
         Edit::DuplicateField { name, pages } => {
-            if pdfcraft_forms::duplicate_field(doc, name, pages)? == 0 {
-                return Err(EditError::Form(pdfcraft_forms::FormError::Invalid(format!("{name} is already on those pages"))));
+            if freakreader_forms::duplicate_field(doc, name, pages)? == 0 {
+                return Err(EditError::Form(freakreader_forms::FormError::Invalid(format!("{name} is already on those pages"))));
             }
             invalidate_form_script_snapshot(cx);
         }
         Edit::DeleteField { name } => {
-            pdfcraft_forms::delete_field(doc, name)?;
+            freakreader_forms::delete_field(doc, name)?;
             invalidate_form_script_snapshot(cx);
         }
         Edit::DeleteWidget { name, widget } => {
-            pdfcraft_forms::delete_widget(doc, name, *widget)?;
+            freakreader_forms::delete_widget(doc, name, *widget)?;
             invalidate_form_script_snapshot(cx);
         }
-        Edit::SetTabOrder { pages, order } => pdfcraft_forms::set_tab_order(doc, pages, *order)?,
-        Edit::MoveInTabOrder { name, earlier } => pdfcraft_forms::move_in_tab_order(doc, name, *earlier)?,
+        Edit::SetTabOrder { pages, order } => freakreader_forms::set_tab_order(doc, pages, *order)?,
+        Edit::MoveInTabOrder { name, earlier } => freakreader_forms::move_in_tab_order(doc, name, *earlier)?,
         // As after a script edit: the values the new order gives show at once.
         Edit::SetCalculationOrder { names } => {
-            pdfcraft_forms::set_calculation_order(doc, names)?;
+            freakreader_forms::set_calculation_order(doc, names)?;
             if let Some(js) = cx.js.as_mut() {
                 js.invalidate_calculations();
             }
             match cx.js.as_mut() {
-                Some(js) => pdfcraft_forms::recalculate_with(doc, js)?,
-                None => pdfcraft_forms::recalculate(doc)?,
+                Some(js) => freakreader_forms::recalculate_with(doc, js)?,
+                None => freakreader_forms::recalculate(doc)?,
             };
         }
-        Edit::SetInitialView(v) => pdfcraft_organize::set_initial_view(doc, v)?,
+        Edit::SetInitialView(v) => freakreader_organize::set_initial_view(doc, v)?,
         Edit::AutoTagText => {
             a11y::autotag_text(doc).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
         Edit::SetAltText { figure, alt } => {
-            let r = pdfcraft_cos::ObjRef::new(*figure, doc.generation(*figure));
+            let r = freakreader_cos::ObjRef::new(*figure, doc.generation(*figure));
             a11y::set_alt(doc, r, alt.as_deref()).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
         Edit::AutoTagFormFields => {
@@ -874,36 +877,36 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             a11y::move_tag(doc, *object, *anchor, *placement).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
         Edit::EditTextLine { page, line, text } => {
-            pdfcraft_edit::replace_line(doc, *page, *line, text)?;
+            freakreader_edit::replace_line(doc, *page, *line, text)?;
         }
         Edit::SetFieldScript { name, event, script } => {
-            pdfcraft_forms::set_field_script(doc, name, event, script.as_deref())?;
+            freakreader_forms::set_field_script(doc, name, event, script.as_deref())?;
             if let Some(js) = cx.js.as_mut() {
                 js.invalidate_calculations();
             }
             match cx.js.as_mut() {
-                Some(js) => pdfcraft_forms::recalculate_with(doc, js)?,
-                None => pdfcraft_forms::recalculate(doc)?,
+                Some(js) => freakreader_forms::recalculate_with(doc, js)?,
+                None => freakreader_forms::recalculate(doc)?,
             };
         }
         Edit::ConvertPdfA { level } => {
-            pdfcraft_preflight::convert(doc, *level).map_err(|e| EditError::Invalid(e.to_string()))?;
+            freakreader_preflight::convert(doc, *level).map_err(|e| EditError::Invalid(e.to_string()))?;
         }
-        Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
-        Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
+        Edit::RemoveStandardId { standard } => freakreader_organize::remove_standard_id(doc, *standard)?,
+        Edit::SetDocumentScript { name, script } => freakreader_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;
         }
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
-        Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
+        Edit::MoveObjects { page, objects, offset } => freakreader_edit::move_objects(doc, *page, objects, *offset)?,
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
         Edit::EditTextBlock { page, block, text, style } => {
-            pdfcraft_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
+            freakreader_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
         }
         Edit::PrepareText { page } => {
-            let result = pdfcraft_edit::text::forms::prepare(doc, *page)?;
+            let result = freakreader_edit::text::forms::prepare(doc, *page)?;
             if result.expanded == 0 && result.repaired_fonts == 0 {
                 return Err(EditError::Invalid(
                     result.refused.first().cloned().unwrap_or_else(|| "this page has no supported grouped text to prepare".into()),
@@ -912,10 +915,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             cx.prepared = Some(result);
         }
         Edit::RegisterTextFont { page, bytes } => {
-            pdfcraft_edit::text::register_text_font(doc, *page, bytes)?;
+            freakreader_edit::text::register_text_font(doc, *page, bytes)?;
         }
         Edit::MarkDecorative { figure } => {
-            let r = pdfcraft_cos::ObjRef::new(*figure, doc.generation(*figure));
+            let r = freakreader_cos::ObjRef::new(*figure, doc.generation(*figure));
             a11y::mark_decorative(doc, r).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
         Edit::MarkTagArtifact { object } => {
@@ -925,65 +928,65 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             a11y::layout_table_to_blocks(doc, *object).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
         Edit::AddPrinterMarks { pages, settings, replace } => {
-            pdfcraft_edit::add_printer_marks(doc, pages, settings, *replace)?;
+            freakreader_edit::add_printer_marks(doc, pages, settings, *replace)?;
         }
         Edit::AddHeaderFooter { pages, settings, replace } => {
             let date = cx.today;
-            pdfcraft_edit::add_header_footer(doc, pages, settings, *replace, &pdfcraft_edit::Context { date })?;
+            freakreader_edit::add_header_footer(doc, pages, settings, *replace, &freakreader_edit::Context { date })?;
         }
         Edit::AddWatermark { pages, settings, replace, file } => {
             let mut s = settings.clone();
             if let Some(f) = file {
                 s.source = Some(mark_source(doc, f)?);
             }
-            pdfcraft_edit::add_watermark(doc, pages, &s, *replace)?
+            freakreader_edit::add_watermark(doc, pages, &s, *replace)?
         }
         Edit::AddBackground { pages, settings, replace, file } => {
             let mut s = settings.clone();
             if let Some(f) = file {
                 s.source = Some(mark_source(doc, f)?);
             }
-            pdfcraft_edit::add_background(doc, pages, &s, *replace)?
+            freakreader_edit::add_background(doc, pages, &s, *replace)?
         }
         Edit::RemoveMarks { kind } => {
-            let n = pdfcraft_model::pages(doc).len();
-            if pdfcraft_edit::remove_marks(doc, &(0..n).collect::<Vec<_>>(), *kind)? == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there is nothing to remove".into())));
+            let n = freakreader_model::pages(doc).len();
+            if freakreader_edit::remove_marks(doc, &(0..n).collect::<Vec<_>>(), *kind)? == 0 {
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("there is nothing to remove".into())));
             }
         }
         Edit::AddText { page, text } => {
-            pdfcraft_edit::add_content(doc, *page, &AddedContent::Text(text.clone()))?;
+            freakreader_edit::add_content(doc, *page, &AddedContent::Text(text.clone()))?;
         }
         Edit::AddImage { page, rect, name, bytes } => {
             let (image, natural) = embed_image(doc, name, bytes)?;
             let rect = match rect {
                 Some(r) => *r,
                 None => {
-                    let p = pdfcraft_model::pages(doc).swap_remove(*page);
+                    let p = freakreader_model::pages(doc).swap_remove(*page);
                     let (pw, ph) = p.display_size(doc);
                     let k = ((pw * 0.8) / natural.0).min((ph * 0.8) / natural.1).min(1.0);
                     let (w, h) = (natural.0 * k, natural.1 * k);
                     [(pw - w) / 2.0, (ph - h) / 2.0, (pw + w) / 2.0, (ph + h) / 2.0]
                 }
             };
-            pdfcraft_edit::add_content(doc, *page, &AddedContent::Image(pdfcraft_edit::AddedImage::new(rect, image)))?;
+            freakreader_edit::add_content(doc, *page, &AddedContent::Image(freakreader_edit::AddedImage::new(rect, image)))?;
         }
-        Edit::UpdateContent { page, index, content } => pdfcraft_edit::update_content(doc, *page, *index, content)?,
-        Edit::DeleteContent { page, index } => pdfcraft_edit::delete_content(doc, *page, *index)?,
+        Edit::UpdateContent { page, index, content } => freakreader_edit::update_content(doc, *page, *index, content)?,
+        Edit::DeleteContent { page, index } => freakreader_edit::delete_content(doc, *page, *index)?,
         Edit::ReplaceImage { page, index, name, bytes } => {
-            let item = pdfcraft_edit::list_added(doc).into_iter().filter(|a| a.page == *page).nth(*index);
+            let item = freakreader_edit::list_added(doc).into_iter().filter(|a| a.page == *page).nth(*index);
             let Some(AddedContent::Image(old)) = item.map(|a| a.content) else {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("that item is not an image".into())));
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("that item is not an image".into())));
             };
             let (image, _) = embed_image(doc, name, bytes)?;
-            pdfcraft_edit::update_content(doc, *page, *index, &AddedContent::Image(pdfcraft_edit::AddedImage { image, ..old }))?;
+            freakreader_edit::update_content(doc, *page, *index, &AddedContent::Image(freakreader_edit::AddedImage { image, ..old }))?;
         }
         Edit::PasteContent { page, content, file } => {
             let content = match content {
                 AddedContent::Text(_) => content.clone(),
                 AddedContent::Image(img) => {
                     let Some((name, bytes)) = file else {
-                        return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("a pasted image needs its picture".into())));
+                        return Err(EditError::Edit(freakreader_edit::EditError::Invalid("a pasted image needs its picture".into())));
                     };
                     // The same picture in this document (copied here, pasted here before, or an
                     // identical file): drawn again from the one image object rather than stored twice.
@@ -995,40 +998,42 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             None => embed_image(doc, name, bytes)?.0,
                         }
                     };
-                    AddedContent::Image(pdfcraft_edit::AddedImage { image, ..img.clone() })
+                    AddedContent::Image(freakreader_edit::AddedImage { image, ..img.clone() })
                 }
             };
-            pdfcraft_edit::add_content(doc, *page, &content)?;
+            freakreader_edit::add_content(doc, *page, &content)?;
         }
         Edit::ApplyRedactions { pages } => {
-            let model = pdfcraft_model::pages(doc);
+            let model = freakreader_model::pages(doc);
             cx.redaction_marks.extend(
-                pdfcraft_redact::marks(doc)
+                freakreader_redact::marks(doc)
                     .into_iter()
                     .filter(|m| pages.as_ref().is_none_or(|p| p.contains(&m.page)))
                     .filter_map(|m| model.get(m.page).map(|p| (p.obj, m))),
             );
-            let report = pdfcraft_redact::apply(doc, pages.as_deref())?;
+            let report = freakreader_redact::apply(doc, pages.as_deref())?;
             cx.redaction_overlays.extend(report.overlays);
             cx.redaction_elsewhere = Some(report.still_holding);
             cx.redaction_identification = report.identification;
         }
         Edit::ClearRedactions => {
-            pdfcraft_redact::clear_marks(doc, None)?;
+            freakreader_redact::clear_marks(doc, None)?;
         }
         Edit::AddLink { page, rect, action, style } => {
-            pdfcraft_annot::links::add(doc, *page, *rect, action, style)?;
+            freakreader_annot::links::add(doc, *page, *rect, action, style)?;
         }
-        Edit::SetLink { page, index, rect, action, style } => pdfcraft_annot::links::set(doc, *page, *index, *rect, action.as_ref(), style.as_ref())?,
-        Edit::DeleteLink { page, index } => pdfcraft_annot::links::delete(doc, *page, *index)?,
+        Edit::SetLink { page, index, rect, action, style } => {
+            freakreader_annot::links::set(doc, *page, *index, *rect, action.as_ref(), style.as_ref())?
+        }
+        Edit::DeleteLink { page, index } => freakreader_annot::links::delete(doc, *page, *index)?,
         Edit::RemoveLinks { pages } => {
-            if pdfcraft_annot::links::remove_all(doc, pages.as_deref())? == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there are no links to remove".into())));
+            if freakreader_annot::links::remove_all(doc, pages.as_deref())? == 0 {
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("there are no links to remove".into())));
             }
         }
         Edit::AddLinks { links, style } => {
-            if pdfcraft_annot::links::add_many(doc, links, style)? == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("no web addresses were found".into())));
+            if freakreader_annot::links::add_many(doc, links, style)? == 0 {
+                return Err(EditError::Edit(freakreader_edit::EditError::Invalid("no web addresses were found".into())));
             }
         }
         Edit::ImportData { name, bytes } if bytes.starts_with(b"%PDF-") => {
@@ -1038,11 +1043,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::ImportData { name, bytes } => {
             // An XFA form takes XFA data files (XDP, datasets, or a data document) as its data;
             // XFDF, FDF, Acrobat's XML and tables go the usual way.
-            let text = (pdfcraft_xfa::read_packets(doc).ok().flatten().is_some()).then(|| decode_data_file(bytes)).flatten();
+            let text = (freakreader_xfa::read_packets(doc).ok().flatten().is_some()).then(|| decode_data_file(bytes)).flatten();
             match text {
                 Some(Ok(text)) if is_xfa_data_file(&text) => {
                     let expect_root = cx.xfa.as_ref().and_then(|t| t.root.common.name.clone());
-                    let r = pdfcraft_xfa::import_data(doc, &text, expect_root.as_deref(), cx.xfa_datasets)
+                    let r = freakreader_xfa::import_data(doc, &text, expect_root.as_deref(), cx.xfa_datasets)
                         .map_err(|e| EditError::Write(e.to_string()))?;
                     cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
                     cx.xfa_out.errors.extend(r.warnings);
@@ -1055,7 +1060,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     // as a PDF when it is not a data file. A file the PDF reader cannot open keeps
                     // the data importer's error.
                     let mut data = doc.clone();
-                    match pdfcraft_xfdf::import(&mut data, bytes) {
+                    match freakreader_xfdf::import(&mut data, bytes) {
                         Ok(report) => {
                             note_skipped(&mut data, &report);
                             *doc = data;
@@ -1071,18 +1076,18 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
         }
         Edit::RemoveHidden { which } => {
-            pdfcraft_redact::sanitize::remove_hidden(doc, which)?;
+            freakreader_redact::sanitize::remove_hidden(doc, which)?;
         }
         Edit::Sanitize => {
-            pdfcraft_redact::sanitize::sanitize(doc)?;
+            freakreader_redact::sanitize::sanitize(doc)?;
         }
         Edit::Flatten { comments, fields } => {
             // An XFA form's fields baked into the pages: the XFA goes too, or Adobe's viewers
             // would lay the form out again from its template over the baked pages. A dynamic
             // form that was never laid out keeps its XFA: without it only placeholders remain.
-            let shape = (*fields).then(|| pdfcraft_xfa::xfa_shape(doc)).flatten();
-            let n = pdfcraft_model::pages(doc).len();
-            pdfcraft_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), *comments, *fields)?;
+            let shape = (*fields).then(|| freakreader_xfa::xfa_shape(doc)).flatten();
+            let n = freakreader_model::pages(doc).len();
+            freakreader_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), *comments, *fields)?;
             match shape {
                 Some(shape) if shape.strippable() => strip_xfa(doc, cx)?,
                 Some(_) => cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into()),
@@ -1090,7 +1095,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
         }
         Edit::XfaToStatic => {
-            let Some(shape) = pdfcraft_xfa::xfa_shape(doc) else {
+            let Some(shape) = freakreader_xfa::xfa_shape(doc) else {
                 return Err(EditError::Invalid("this document is not an XFA form".into()));
             };
             if !shape.strippable() {
@@ -1099,8 +1104,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             strip_xfa(doc, cx)?;
         }
         Edit::FlattenFillSign => {
-            let n = pdfcraft_model::pages(doc).len();
-            pdfcraft_edit::flatten_fill_sign(doc, &(0..n).collect::<Vec<_>>())?;
+            let n = freakreader_model::pages(doc).len();
+            freakreader_edit::flatten_fill_sign(doc, &(0..n).collect::<Vec<_>>())?;
         }
         Edit::Protect(p) => {
             p.validate()?;
@@ -1111,7 +1116,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 Some(_) => String::new(),
                 None => cx.entropy()?.iter().map(|b| format!("{b:02x}")).collect(),
             };
-            let params = pdfcraft_cos::NewEncryption {
+            let params = freakreader_cos::NewEncryption {
                 algorithm: p.algorithm,
                 user_password: p.open_password.as_deref().unwrap_or(""),
                 owner_password: p.permissions_password.as_deref().unwrap_or(&random_owner),
@@ -1133,7 +1138,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
 }
 
 /// Apply an edit batch while keeping reset deferral scoped to adjacent script writeback.
-fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
+fn run_batch(doc: &mut freakreader_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
     // value edits run afterwards (change, exit) would interleave, an exit running twice.
     if edits.iter().any(|e| matches!(e, Edit::XfaEvent { .. })) {

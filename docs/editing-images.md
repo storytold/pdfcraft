@@ -12,7 +12,7 @@ nest one more graphics state each time. Moving a privately cropped figure again 
 changes the `cm` before its clip instead of adding another.
 
 PDF figures are not always bitmap images. Imported diagrams often use a **Form XObject**,
-which packages text, vector paths, and nested images into one object. PdfCraft selects
+which packages text, vector paths, and nested images into one object. Freakreader selects
 this object using its `BBox` and optional `Matrix` and edits it as a whole. Its original
 content, resources, clipping box, and transparency settings remain intact. Moving or
 deleting one use of a shared figure does not alter its other placements or pages.

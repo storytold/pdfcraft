@@ -3,12 +3,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use pdfcraft_cos::{Document, Object};
-use pdfcraft_engine::dates::use_form_date_language;
-use pdfcraft_engine::js::JsRunner;
-use pdfcraft_forms::FieldValue;
-use pdfcraft_forms::af::{DateTime, Format, format_date, format_value, keystroke, parse_date};
-use pdfcraft_js::{DocInfo, Event, Limits, run};
+use freakreader_cos::{Document, Object};
+use freakreader_engine::dates::use_form_date_language;
+use freakreader_engine::js::JsRunner;
+use freakreader_forms::FieldValue;
+use freakreader_forms::af::{DateTime, Format, format_date, format_value, keystroke, parse_date};
+use freakreader_js::{DocInfo, Event, Limits, run};
 
 /// Held by each test while it changes the process-wide date names, which start as English (a
 /// failed test may have left others).
@@ -113,7 +113,7 @@ fn an_english_weekday_before_a_shared_month_name_reads_as_english() {
 fn every_date_language_reads_back_what_it_writes() {
     let doc = DocInfo { file_name: "form.pdf".into(), num_pages: 1, page: 0, ..Default::default() };
     let mut bad = Vec::new();
-    for l in pdfcraft_engine::dates::DATE_LANGUAGES.iter() {
+    for l in freakreader_engine::dates::DATE_LANGUAGES.iter() {
         use_form_date_language(l.code);
         for m in 1..=12u32 {
             let dt = DateTime { y: 2026, m, d: 18, hh: 0, mm: 0, ss: 0 };
@@ -215,7 +215,7 @@ startxref
 
 /// The content of field `name`'s normal appearance.
 fn appearance(doc: &Document, name: &str) -> Vec<u8> {
-    let all = pdfcraft_forms::fields(doc);
+    let all = freakreader_forms::fields(doc);
     let f = all.iter().find(|f| f.name == name).expect("field");
     let widget = doc.get(f.widgets[0].obj);
     let normal = widget.as_dict().and_then(|d| d.get(b"AP")).and_then(|a| doc.resolve(a).as_dict().and_then(|a| a.reference(b"N"))).expect("/AP /N");
@@ -242,7 +242,7 @@ fn fill(doc: &mut Document, name: &str) {
 /// Fills `form`'s field `name` with `value` through the JavaScript runner.
 fn fill_with(doc: &mut Document, name: &str, value: &str) {
     let mut js = JsRunner::new(doc, "form.pdf", false);
-    pdfcraft_forms::set_value_with(doc, name, &FieldValue::Text(value.into()), &mut js).expect("fills");
+    freakreader_forms::set_value_with(doc, name, &FieldValue::Text(value.into()), &mut js).expect("fills");
 }
 
 /// Month names in the date language that no font of the field can draw are drawn in English,
@@ -260,7 +260,7 @@ fn date_names_no_field_font_can_draw_are_drawn_in_english() {
         let helv = appearance(&doc, "helv");
         assert!(contains(&helv, b"(18-Oct-26) Tj"), "{language}: {}", String::from_utf8_lossy(&helv));
         assert!(!helv.contains(&b'?'), "{language}: {}", String::from_utf8_lossy(&helv));
-        assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty(), "{language}");
+        assert!(freakreader_forms::undrawn_fields(&doc).is_empty(), "{language}");
         let song = appearance(&doc, "song");
         assert!(contains(&song, &ucs2(&format!("18-{local}-26"))), "{language} keeps its name: {song:?}");
     }
@@ -286,13 +286,13 @@ fn format_scripts_print_dates_in_english_where_the_field_cannot_draw_them() {
     let helv = appearance(&doc, "helv");
     assert!(contains(&helv, b"(18-Oct-26 !) Tj"), "{}", String::from_utf8_lossy(&helv));
     assert!(!helv.contains(&b'?'), "{}", String::from_utf8_lossy(&helv));
-    assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty());
+    assert!(freakreader_forms::undrawn_fields(&doc).is_empty());
     assert!(contains(&appearance(&doc, "song"), &ucs2("18-окт.-26 !")));
     // A script whose text has no English either keeps it, reported as undrawn.
     let greeting = [("hi", "Helv", "event.value = \"Привет \" + util.printd(\"mmm\", new Date(2026, 9, 18));")];
     let mut doc = form(&greeting);
     fill(&mut doc, "hi");
-    assert_eq!(pdfcraft_forms::undrawn_fields(&doc), [("hi".to_string(), 'П')]);
+    assert_eq!(freakreader_forms::undrawn_fields(&doc), [("hi".to_string(), 'П')]);
     // The English run is the appearance's alone: scripts go on printing the date language.
     assert_eq!(printd("dd-mmm-yy", "18-окт.-26"), "18-окт.-26|18-окт.-26");
     use_form_date_language("en");
@@ -311,9 +311,9 @@ fn an_english_run_that_prints_the_stored_value_is_drawn() {
     let helv = appearance(&doc, "helv");
     assert!(contains(&helv, b"(18-Oct-26) Tj"), "{}", String::from_utf8_lossy(&helv));
     assert!(!helv.contains(&b'?'), "{}", String::from_utf8_lossy(&helv));
-    assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty());
+    assert!(freakreader_forms::undrawn_fields(&doc).is_empty());
     fill_with(&mut doc, "fails", "18-окт.-26");
-    assert_eq!(pdfcraft_forms::undrawn_fields(&doc), [("fails".to_string(), 'о')]);
+    assert_eq!(freakreader_forms::undrawn_fields(&doc), [("fails".to_string(), 'о')]);
     use_form_date_language("en");
 }
 

@@ -10,8 +10,8 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use pdfcraft_render::text::page_layout::{self, BlockKind, PageContext, PageLayout};
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use freakreader_render::text::page_layout::{self, BlockKind, PageContext, PageLayout};
+use freakreader_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 /// A 3 × 5 bitmap face for the labels, drawn for this example: each row's three low bits, left
 /// to right.
@@ -142,7 +142,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let page: usize = page.parse::<usize>()?.checked_sub(1).ok_or("pages count from 1")?;
     let scale: f32 = rest.first().map_or(Ok(2.0), |s| s.parse())?;
     let bytes = Arc::new(std::fs::read(input)?);
-    let info = pdfcraft_render::inspect(bytes.clone(), None)?;
+    let info = freakreader_render::inspect(bytes.clone(), None)?;
     let count = info.pages.len().min(30).max(page + 1);
     if page >= info.pages.len() {
         return Err(format!("the document has {} pages", info.pages.len()).into());
@@ -173,7 +173,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let y = ((b.rect[1] - 1.0) * scale) as i64 - 14;
         canvas.label(&format!("{place} {}", code(b)), x, y.max(0), c);
     }
-    let png = pdfcraft_engine::export::encode_png(shot.width, shot.height, &canvas.rgba)?;
+    let png = freakreader_engine::export::encode_png(shot.width, shot.height, &canvas.rgba)?;
     std::fs::write(out, png)?;
     let kinds: Vec<String> = layout.reading_order.iter().filter_map(|&i| layout.blocks.get(i)).map(code).collect();
     println!("page {}: {} blocks in reading order: {}", page + 1, kinds.len(), kinds.join(" "));

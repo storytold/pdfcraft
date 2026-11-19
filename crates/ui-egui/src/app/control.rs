@@ -1,7 +1,7 @@
 use super::*;
 use crate::control;
 
-impl PdfCraftApp {
+impl FreakreaderApp {
     /// Enable the UI control channel on `ctx` (opt-in; see [`control`]). Returns a client that
     /// sends requests to this app; [`control::serve`] exposes it on loopback.
     pub fn attach_control(&mut self, ctx: &egui::Context) -> control::ControlClient {
@@ -87,7 +87,7 @@ impl PdfCraftApp {
             ("date-format", _) => self.session.set_date_format(value)?,
             ("date-language", _) => self.session.set_date_language(Some(value).filter(|v| *v != "auto"))?,
             ("tool", _) => {
-                let g = pdfcraft_engine::catalog::group(value).ok_or_else(|| format!("unknown tool {value}"))?;
+                let g = freakreader_engine::catalog::group(value).ok_or_else(|| format!("unknown tool {value}"))?;
                 self.select_tool(g.id);
             }
             ("left", _) => self.left_open = value != "closed",
@@ -104,9 +104,9 @@ impl PdfCraftApp {
                     "split" => Some(Dialog::Split),
                     "protect" => Some(Dialog::Protect),
                     "page-boxes" => Some(Dialog::PageBoxes),
-                    "header-footer" => Some(Dialog::Marks(pdfcraft_engine::MarkKind::HeaderFooter)),
-                    "watermark" => Some(Dialog::Marks(pdfcraft_engine::MarkKind::Watermark)),
-                    "background" => Some(Dialog::Marks(pdfcraft_engine::MarkKind::Background)),
+                    "header-footer" => Some(Dialog::Marks(freakreader_engine::MarkKind::HeaderFooter)),
+                    "watermark" => Some(Dialog::Marks(freakreader_engine::MarkKind::Watermark)),
+                    "background" => Some(Dialog::Marks(freakreader_engine::MarkKind::Background)),
                     "printer-marks" => Some(Dialog::PrinterMarks),
                     "export-image" => Some(Dialog::Export(export_ui::ExportKind::Image)),
                     "word-count" => Some(Dialog::WordCount),
@@ -340,7 +340,7 @@ impl PdfCraftApp {
                         QuickTool::CustomStamp(i)
                     }
                     stamp if stamp.starts_with("stamp-") => QuickTool::Stamp(
-                        pdfcraft_engine::StampKind::ALL
+                        freakreader_engine::StampKind::ALL
                             .into_iter()
                             .find(|k| k.name().trim_start_matches("PC").eq_ignore_ascii_case(&stamp[6..]))
                             .ok_or_else(|| format!("unknown stamp {stamp}"))?,
@@ -395,7 +395,7 @@ impl PdfCraftApp {
                 self.set_dark_documents(on);
             }
             ("dark-gamma", _) => {
-                let (lo, hi) = (pdfcraft_render::DARK_GAMMA_RANGE.0, pdfcraft_render::DARK_GAMMA_RANGE.1);
+                let (lo, hi) = (freakreader_render::DARK_GAMMA_RANGE.0, freakreader_render::DARK_GAMMA_RANGE.1);
                 let gamma = value.parse::<f64>().ok().filter(|g| g.is_finite() && (f64::from(lo) / 100.0..=f64::from(hi) / 100.0).contains(g));
                 let gamma =
                     gamma.ok_or_else(|| format!("dark-gamma must be a number from {} to {}", f64::from(lo) / 100.0, f64::from(hi) / 100.0))?;

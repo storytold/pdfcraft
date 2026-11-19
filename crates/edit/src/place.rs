@@ -1,8 +1,8 @@
 use super::marks::{MarkKind, matrix_number};
 use super::{Dict, Document, EditError, ObjRef, Object, Stream};
 
-pub(crate) fn page_list(doc: &Document) -> Vec<pdfcraft_model::Page> {
-    pdfcraft_model::pages(doc)
+pub(crate) fn page_list(doc: &Document) -> Vec<freakreader_model::Page> {
+    freakreader_model::pages(doc)
 }
 
 pub(crate) fn check(pages: &[usize], count: usize) -> Result<(), EditError> {
@@ -13,7 +13,7 @@ pub(crate) fn check(pages: &[usize], count: usize) -> Result<(), EditError> {
 }
 
 /// The page's `/Contents` as a list of stream references (inline content is promoted).
-pub(crate) fn contents(doc: &mut Document, page: &pdfcraft_model::Page) -> Result<Vec<Object>, EditError> {
+pub(crate) fn contents(doc: &mut Document, page: &freakreader_model::Page) -> Result<Vec<Object>, EditError> {
     let obj = doc.get(page.obj);
     let d = obj.as_dict().cloned().unwrap_or_default();
     Ok(match d.get(b"Contents").cloned() {
@@ -28,7 +28,12 @@ pub(crate) fn contents(doc: &mut Document, page: &pdfcraft_model::Page) -> Resul
 }
 
 /// Add the font (and an opacity state) to the page's own resources.
-pub(crate) fn add_resources(doc: &mut Document, page: &pdfcraft_model::Page, opacity: Option<f64>, content: Option<&[u8]>) -> Result<(), EditError> {
+pub(crate) fn add_resources(
+    doc: &mut Document,
+    page: &freakreader_model::Page,
+    opacity: Option<f64>,
+    content: Option<&[u8]>,
+) -> Result<(), EditError> {
     let mut faces: Vec<(Vec<u8>, &str)> = Vec::new();
     for (name, base) in [(&b"PCHelv"[..], "Helvetica"), (b"PCTimes", "Times-Roman"), (b"PCCour", "Courier")] {
         // Helvetica always (marks use it); the others only when the content names them.
@@ -41,7 +46,7 @@ pub(crate) fn add_resources(doc: &mut Document, page: &pdfcraft_model::Page, opa
 }
 
 /// The fonts a page draws with: its own resources' or the ones it inherits.
-pub(crate) fn page_fonts(doc: &Document, page: &pdfcraft_model::Page) -> Dict {
+pub(crate) fn page_fonts(doc: &Document, page: &freakreader_model::Page) -> Dict {
     let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default()
 }
@@ -69,7 +74,7 @@ pub(crate) fn free_font_name(doc: &Document, fonts: &Dict, preferred: &str, base
 }
 
 /// Add `fonts` (resource name, font) to the page's own resources.
-pub(crate) fn add_page_fonts(doc: &mut Document, page: &pdfcraft_model::Page, fonts: &Dict) -> Result<(), EditError> {
+pub(crate) fn add_page_fonts(doc: &mut Document, page: &freakreader_model::Page, fonts: &Dict) -> Result<(), EditError> {
     let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut all = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     for (name, font) in fonts.iter() {
@@ -85,7 +90,7 @@ pub(crate) fn add_page_fonts(doc: &mut Document, page: &pdfcraft_model::Page, fo
 /// resources.
 pub(crate) fn add_page_resources(
     doc: &mut Document,
-    page: &pdfcraft_model::Page,
+    page: &freakreader_model::Page,
     opacity: Option<f64>,
     faces: &[(Vec<u8>, &str)],
 ) -> Result<(), EditError> {
@@ -115,13 +120,13 @@ pub(crate) fn add_page_resources(
     Ok(())
 }
 
-pub(crate) const WRAP_OPEN: &[u8] = b"q %PdfCraft\n";
+pub(crate) const WRAP_OPEN: &[u8] = b"q %Freakreader\n";
 
 /// Starts with an end of line, so a comment left open at the end of the content before it
 /// can't swallow the `Q`. Older files have the close without it.
-pub(crate) const WRAP_CLOSE: &[u8] = b"\nQ %PdfCraft\n";
+pub(crate) const WRAP_CLOSE: &[u8] = b"\nQ %Freakreader\n";
 
-pub(crate) const OLD_WRAP_CLOSE: &[u8] = b"Q %PdfCraft\n";
+pub(crate) const OLD_WRAP_CLOSE: &[u8] = b"Q %Freakreader\n";
 
 /// Whether `bytes` are a wrapper's close: canonical `EMC` closures, then the existing
 /// graphics closures. Legacy closes without the leading newline remain valid on their own.
@@ -149,7 +154,7 @@ pub(crate) fn wrapper_role(doc: &Document, o: &Object) -> Option<bool> {
         return None;
     }
     let Object::Stream(stream) = &*doc.resolve(o) else { return None };
-    // Wrappers are a few bytes; one that decodes to more isn't PdfCraft's.
+    // Wrappers are a few bytes; one that decodes to more isn't Freakreader's.
     let bytes = stream.decoded_within(64 * 1024).ok()?;
     if bytes == WRAP_OPEN { Some(true) } else { is_wrap_close(&bytes).then_some(false) }
 }
@@ -181,7 +186,7 @@ pub(crate) enum Isolation {
     /// The content parses cleanly with balanced `q`/`Q` and closed text objects and paths.
     /// `suffix`: the stream from which the content leaves graphics state set (or a comment open)
     /// that a mark on top must not inherit, so it needs a wrapper from there to the end.
-    /// `wrappers`: PdfCraft wrapper pairs (open, close) as stream indexes.
+    /// `wrappers`: Freakreader wrapper pairs (open, close) as stream indexes.
     /// `marked`: unfinished marked-content sequences to close before a new mark.
     Clean { suffix: Option<usize>, wrappers: Vec<(usize, usize)>, marked: usize },
     /// The content could not be read that precisely (it doesn't decode, is too large, or has
@@ -217,7 +222,7 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
         remaining = left;
         data.push(bytes);
     }
-    let pieces = pdfcraft_content::Pieces::join(&data);
+    let pieces = freakreader_content::Pieces::join(&data);
     let parsed = pieces.parse();
     if parsed.skipped != 0 || parsed.ops.len() > ISOLATION_MAX_OPS {
         return unknown;
@@ -277,7 +282,7 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
             b"q" if op.operands.is_empty() && stack.len() < ISOLATION_MAX_DEPTH => stack.push(first),
             b"Q" if op.operands.is_empty() => match stack.pop() {
                 Some(open) => {
-                    // Only a standalone PdfCraft wrapper pair may later be removed again.
+                    // Only a standalone Freakreader wrapper pair may later be removed again.
                     let wrap = |i: usize| list.get(i).is_some_and(|o| stream_tag(doc, o).as_deref() == Some("Wrap"));
                     if wrap(open)
                         && wrap(first)
@@ -306,7 +311,7 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
 
 /// Put a mark's content on a page: behind (with the behind-marks at the start) or on top
 /// (appended, after wrapping the original content in q/Q).
-pub(crate) fn place(doc: &mut Document, page: &pdfcraft_model::Page, kind: MarkKind, content: Vec<u8>, behind: bool) -> Result<(), EditError> {
+pub(crate) fn place(doc: &mut Document, page: &freakreader_model::Page, kind: MarkKind, content: Vec<u8>, behind: bool) -> Result<(), EditError> {
     place_tagged(doc, page, kind.tag(), content, behind)?;
     #[cfg(test)]
     fail_after_mark_placement(kind)?;
@@ -337,11 +342,17 @@ fn fail_after_mark_placement(kind: MarkKind) -> Result<(), EditError> {
 
 /// Put content on a page, tagged `tag` (see [`place`]). On top, whatever graphics state the
 /// content before leaves set (a `cm`, a clip, text state…) must not reach the mark, including
-/// content appended after an earlier PdfCraft wrapper by another tool (#3084): the stretch of
+/// content appended after an earlier Freakreader wrapper by another tool (#3084): the stretch of
 /// content that leaves state set is wrapped in q/Q, once. Any known unfinished marked-content
 /// sequences are closed at the end too, so hidden optional content cannot hide the new mark; when
 /// their number is unknown, nothing is placed on top. Returns the new content stream.
-pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
+pub(crate) fn place_tagged(
+    doc: &mut Document,
+    page: &freakreader_model::Page,
+    tag: &str,
+    content: Vec<u8>,
+    behind: bool,
+) -> Result<ObjRef, EditError> {
     let mut list = contents(doc, page)?;
     // The behind-marks at the start: backgrounds in the order added, then watermarks.
     let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
@@ -387,15 +398,20 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
 /// Draw `ops`, written for the space whose CTM is `ctm`, on top of everything on `page`, tagged
 /// `Edited`. A rewritten invisible paragraph goes here when [`revealed_under_paint`]: an OCR
 /// layer written before the scan image it lies under would keep the revealed text hidden (#3973).
-pub(crate) fn draw_on_top(doc: &mut Document, page: &pdfcraft_model::Page, ctm: [f64; 6], ops: &[pdfcraft_content::Op]) -> Result<(), EditError> {
+pub(crate) fn draw_on_top(
+    doc: &mut Document,
+    page: &freakreader_model::Page,
+    ctm: [f64; 6],
+    ops: &[freakreader_content::Op],
+) -> Result<(), EditError> {
     if ops.is_empty() {
         return Ok(());
     }
-    use pdfcraft_content::Op;
-    let mut all = vec![Op::new("q", vec![]), Op::new("cm", ctm.iter().map(|v| pdfcraft_content::num(*v)).collect())];
+    use freakreader_content::Op;
+    let mut all = vec![Op::new("q", vec![]), Op::new("cm", ctm.iter().map(|v| freakreader_content::num(*v)).collect())];
     all.extend_from_slice(ops);
     all.push(Op::new("Q", vec![]));
-    place_tagged(doc, page, "Edited", pdfcraft_content::serialize_ops(&all), false).map(drop)
+    place_tagged(doc, page, "Edited", freakreader_content::serialize_ops(&all), false).map(drop)
 }
 
 /// Where a rewritten paragraph can be drawn, in user space ([`revealed_under_paint`]).
@@ -440,7 +456,14 @@ impl Reach {
 /// does over an OCR layer written before it (#3973). XObjects count where they are drawn; an inline
 /// image or a shading after it counts anywhere, and so does any XObject when the page's images
 /// cannot be listed.
-pub(crate) fn revealed_under_paint(doc: &Document, page: usize, invisible: bool, reach: [f64; 4], ops: &[pdfcraft_content::Op], at: usize) -> bool {
+pub(crate) fn revealed_under_paint(
+    doc: &Document,
+    page: usize,
+    invisible: bool,
+    reach: [f64; 4],
+    ops: &[freakreader_content::Op],
+    at: usize,
+) -> bool {
     let later = ops.get(at..).unwrap_or_default();
     if !invisible || later.iter().any(|op| op.is("BI") || op.is("sh")) {
         return invisible;
@@ -450,7 +473,7 @@ pub(crate) fn revealed_under_paint(doc: &Document, page: usize, invisible: bool,
 
 /// The operators to draw on top of the page ([`draw_on_top`]): all of `paragraph` when `over`,
 /// none otherwise. The page was checked to take them ([`check_on_top`]) before the edit began.
-pub(crate) fn lift_on_top(over: bool, paragraph: &mut Vec<pdfcraft_content::Op>) -> Vec<pdfcraft_content::Op> {
+pub(crate) fn lift_on_top(over: bool, paragraph: &mut Vec<freakreader_content::Op>) -> Vec<freakreader_content::Op> {
     if over { std::mem::take(paragraph) } else { Vec::new() }
 }
 
@@ -460,7 +483,7 @@ fn too_deep_on_top() -> EditError {
 
 /// The refusal [`place_tagged`] gives for a mark on top of `page`, checked before an edit changes
 /// anything (removing old marks, adding resources) so a refused edit leaves the document as it was.
-pub(crate) fn check_on_top(doc: &Document, page: &pdfcraft_model::Page) -> Result<(), EditError> {
+pub(crate) fn check_on_top(doc: &Document, page: &freakreader_model::Page) -> Result<(), EditError> {
     let obj = doc.get(page.obj);
     let list = match obj.as_dict().and_then(|d| d.get(b"Contents")) {
         None => return Ok(()),
@@ -477,7 +500,7 @@ pub(crate) fn check_on_top(doc: &Document, page: &pdfcraft_model::Page) -> Resul
 /// Put content tagged `tag` first inside the q/Q wrapper, so it applies to the page's original
 /// content and nothing else (a header's shrink). A page without a wrapper has no original content
 /// on it and is left alone.
-pub(crate) fn place_inside_wrapper(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>) -> Result<(), EditError> {
+pub(crate) fn place_inside_wrapper(doc: &mut Document, page: &freakreader_model::Page, tag: &str, content: Vec<u8>) -> Result<(), EditError> {
     let mut list = contents(doc, page)?;
     let Some(open) = list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap")) else { return Ok(()) };
     let stream = Object::Ref(doc.add(Object::Stream(Stream::flate(tagged(tag), &content))));
@@ -491,7 +514,7 @@ pub(crate) fn place_inside_wrapper(doc: &mut Document, page: &pdfcraft_model::Pa
 /// it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
 /// Returns the new content stream.
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
-    stamp_with_fonts(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content)
+    stamp_with_fonts(doc, page, tag, &mut freakreader_fonts::TextPlan::default(), |_| content)
 }
 
 /// Draw the content `make` builds on top of a page, with standard Helvetica as `/PCHelv` and
@@ -504,8 +527,8 @@ pub fn stamp_with_fonts(
     doc: &mut Document,
     page: usize,
     tag: &str,
-    plan: &mut pdfcraft_fonts::TextPlan,
-    make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
+    plan: &mut freakreader_fonts::TextPlan,
+    make: impl FnOnce(&freakreader_fonts::TextPlan) -> Vec<u8>,
 ) -> Result<ObjRef, EditError> {
     let all = page_list(doc);
     check(&[page], all.len())?;
@@ -524,7 +547,7 @@ pub fn stamp_with_fonts(
 /// earlier page keeps its name only where that name is free or already that font) and object;
 /// the content generators read the names from the plan, so this must run before they are
 /// called for each page.
-pub fn add_type3_fonts(doc: &mut Document, page: usize, plan: &mut pdfcraft_fonts::TextPlan) -> Result<(), EditError> {
+pub fn add_type3_fonts(doc: &mut Document, page: usize, plan: &mut freakreader_fonts::TextPlan) -> Result<(), EditError> {
     if plan.fonts.is_empty() {
         return Ok(());
     }

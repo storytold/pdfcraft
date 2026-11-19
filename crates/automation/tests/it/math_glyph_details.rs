@@ -1,7 +1,7 @@
 //! `text_glyph_details` end to end: a page LaTeX typeset, and a synthetic page with a glyph the text
 //! layer cannot read.
 
-use pdfcraft_automation::{Automation, Content, tools};
+use freakreader_automation::{Automation, Content, tools};
 use serde_json::{Value, json};
 
 fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
@@ -92,7 +92,7 @@ fn unmapped_pdf() -> Vec<u8> {
 
 #[test]
 fn a_glyph_the_text_layer_leaves_out_is_kept_and_flagged() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-math-details-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("freakreader-math-details-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("m.pdf"), unmapped_pdf()).unwrap();

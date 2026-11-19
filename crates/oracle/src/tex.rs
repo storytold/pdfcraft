@@ -1,6 +1,6 @@
 //! TeX as an oracle: compile a LaTeX document and let `dvitype` list every glyph (font, size,
 //! code, position), rule and `\special` TeX set, as the truth that the layout, reference and
-//! bibliography oracles ([`layout`], [`refs`], [`bib`]) score PdfCraft's page reading against.
+//! bibliography oracles ([`layout`], [`refs`], [`bib`]) score Freakreader's page reading against.
 //!
 //! Running TeX goes through the oracle policy of this crate: [`Tex::find`] reports a missing
 //! `pdflatex` or `dvitype` as [`crate::Absent`], a skip or a failure as [`crate::REQUIRED_VAR`] says.
@@ -105,7 +105,7 @@ impl WorkDir {
         for _ in 0..16 {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-            let dir = base.join(format!("pdfcraft-{tag}-{}-{n}-{nanos}", std::process::id()));
+            let dir = base.join(format!("freakreader-{tag}-{}-{n}-{nanos}", std::process::id()));
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Ok(WorkDir(dir)),
                 Err(e) => last = e.to_string(),

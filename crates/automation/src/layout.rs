@@ -1,7 +1,7 @@
 //! Page layout analysis as tools: `page_layout` (columns, blocks and reading order of pages) and
-//! `doc_sections` (the section tree), see `pdfcraft_render::text::page_layout`.
+//! `doc_sections` (the section tree), see `freakreader_render::text::page_layout`.
 
-use pdfcraft_render::text::page_layout::{Block, Diagnostic, PageLayout};
+use freakreader_render::text::page_layout::{Block, Diagnostic, PageLayout};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};
@@ -43,7 +43,7 @@ fn block_json(i: usize, b: &Block, text: bool, lines: bool) -> Value {
         v["equation_tag"] = json!(t);
     }
     if let Some(p) = b.partner {
-        v[if b.kind == pdfcraft_render::text::page_layout::BlockKind::Float { "caption" } else { "float" }] = json!(p);
+        v[if b.kind == freakreader_render::text::page_layout::BlockKind::Float { "caption" } else { "float" }] = json!(p);
     }
     v
 }
@@ -68,20 +68,20 @@ impl Automation {
             Some(_) => self.pages(a, "pages")?,
             None => (0..doc.info.pages.len()).collect(),
         };
-        let max = pdfcraft_engine::page_layout::MAX_LAYOUT_PAGES;
+        let max = freakreader_engine::page_layout::MAX_LAYOUT_PAGES;
         if pages.len() > max {
             return Err(ToolError::InvalidArgs(format!("at most {max} pages at a time; the document has {} (pass pages to choose)", pages.len())));
         }
         let text = a.opt_bool("text")?.unwrap_or(true);
         let lines = a.opt_bool("lines")?.unwrap_or(false);
-        let layouts = pdfcraft_engine::page_layout::page_layouts(doc.export_source(), &pages).map_err(failed)?;
+        let layouts = freakreader_engine::page_layout::page_layouts(doc.export_source(), &pages).map_err(failed)?;
         Ok(json!({ "pages": layouts.iter().map(|l| page_json(l, text, lines)).collect::<Vec<_>>() }))
     }
 
     /// The section tree inferred from the headings (`doc_sections`).
     pub(crate) fn doc_sections(&self, a: &Args) -> Result<Value> {
         let doc = self.doc_to_copy(a)?;
-        let (layouts, structure, truncated) = pdfcraft_engine::page_layout::document_structure(doc.export_source()).map_err(failed)?;
+        let (layouts, structure, truncated) = freakreader_engine::page_layout::document_structure(doc.export_source()).map_err(failed)?;
         let running: Vec<Value> = layouts
             .iter()
             .flat_map(|l| {

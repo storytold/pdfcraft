@@ -17,7 +17,7 @@
 //! captioned with the entry's printed label, once the graph knows the entry; until then, or without
 //! the graph, it shows the block found below its destination as other links do.
 //!
-//! What is shown is the block the destination names ([`pdfcraft_engine::link_preview`]): the
+//! What is shown is the block the destination names ([`freakreader_engine::link_preview`]): the
 //! target page's glyphs are read first, then the block is drawn, both by a render thread of its
 //! own ([`RenderPool::companion`]) with the page view's settings, so the page view's queue,
 //! which it replaces every frame, is left alone. Each request replaces the one before. The
@@ -34,9 +34,9 @@
 
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
-use pdfcraft_engine::link_preview::{LinkPreview, RefKind, RefName, link_preview, ref_name};
-use pdfcraft_engine::references::{BlockKind as RefBlockKind, PREVIEW_CONFIDENCE, ReferenceGraph, Source as RefSource};
-use pdfcraft_render::{DestView, DocInfo, LinkTarget, PageInfo, RenderPool, RenderRequest, RequestKind, Tile};
+use freakreader_engine::link_preview::{LinkPreview, RefKind, RefName, link_preview, ref_name};
+use freakreader_engine::references::{BlockKind as RefBlockKind, PREVIEW_CONFIDENCE, ReferenceGraph, Source as RefSource};
+use freakreader_render::{DestView, DocInfo, LinkTarget, PageInfo, RenderPool, RenderRequest, RequestKind, Tile};
 
 use super::DocView;
 use crate::theme::{self, Tokens};
@@ -215,7 +215,7 @@ impl std::fmt::Debug for LinkPeek {
 impl LinkPeek {
     /// The preview of the link at `/Annots` index `index` on `page`, when it goes to a page of
     /// this document.
-    pub(crate) fn open(doc: &pdfcraft_engine::Document, page: usize, index: usize, trigger: Trigger) -> Option<Self> {
+    pub(crate) fn open(doc: &freakreader_engine::Document, page: usize, index: usize, trigger: Trigger) -> Option<Self> {
         let preview = link_preview(&doc.info, page, index)?;
         let link = doc.info.links.iter().find(|l| l.page == page && l.index == index)?;
         let LinkTarget::Page(_, dest) = link.target else { return None };
@@ -248,7 +248,7 @@ impl LinkPeek {
     /// The preview of the mention `id` of `graph` on `page`: a mention the text makes without a
     /// link, resolved with at least [`PREVIEW_CONFIDENCE`]. It shows the block the mention names,
     /// its own extent on its first page, and a click there goes to it.
-    pub(crate) fn open_mention(doc: &pdfcraft_engine::Document, graph: &ReferenceGraph, page: usize, id: usize, trigger: Trigger) -> Option<Self> {
+    pub(crate) fn open_mention(doc: &freakreader_engine::Document, graph: &ReferenceGraph, page: usize, id: usize, trigger: Trigger) -> Option<Self> {
         let m = graph.mentions.get(id).filter(|m| m.source == RefSource::Inferred && m.confidence >= PREVIEW_CONFIDENCE && m.page() == page)?;
         let block = graph.block(m.target?)?;
         let (preview, dest, target_page) = block_preview(doc, block)?;
@@ -270,7 +270,7 @@ impl LinkPeek {
     /// reads it: its entry's own extent, captioned with the entry's title (`[12]`). `None` when the
     /// graph does not tie the link to an entry (the link's own preview is shown then).
     pub(crate) fn open_citation_link(
-        doc: &pdfcraft_engine::Document,
+        doc: &freakreader_engine::Document,
         graph: &ReferenceGraph,
         page: usize,
         index: usize,
@@ -299,7 +299,7 @@ impl LinkPeek {
 
     #[allow(clippy::too_many_arguments)]
     fn of_block(
-        doc: &pdfcraft_engine::Document,
+        doc: &freakreader_engine::Document,
         source: PeekSource,
         anchor: Anchor,
         inferred: Option<String>,
@@ -437,7 +437,7 @@ impl LinkPeek {
 
     /// A watch on the preview's render thread, which tells when it has exited (it does once the
     /// preview is dropped: closed, its document closed, or the app gone).
-    pub fn render_watch(&self) -> pdfcraft_render::PoolWatch {
+    pub fn render_watch(&self) -> freakreader_render::PoolWatch {
         self.pool.watch()
     }
 
@@ -515,7 +515,7 @@ impl LinkPeek {
 
 /// What a preview of `block` shows: its own extent on its first page (with a margin), a destination
 /// at its top, and its page. `None` for a block with no box on a page of the document.
-fn block_preview(doc: &pdfcraft_engine::Document, block: &pdfcraft_engine::references::RefBlock) -> Option<(LinkPreview, DestView, PageInfo)> {
+fn block_preview(doc: &freakreader_engine::Document, block: &freakreader_engine::references::RefBlock) -> Option<(LinkPreview, DestView, PageInfo)> {
     let target_page = doc.info.pages.get(block.page())?.clone();
     let (w, h) = (target_page.width.max(1.0), target_page.height.max(1.0));
     let [x0, y0, x1, y1] = block.first_rect();
@@ -547,7 +547,7 @@ fn block_preview(doc: &pdfcraft_engine::Document, block: &pdfcraft_engine::refer
 /// link (Select tool). An open preview closes, wherever the right-click is; otherwise the found
 /// one's preview opens. Returns whether the right-click was the preview's: the page's menu stays
 /// shut then.
-pub(super) fn right_click(view: &mut DocView, doc: &pdfcraft_engine::Document, found: Option<PeekSource>) -> bool {
+pub(super) fn right_click(view: &mut DocView, doc: &freakreader_engine::Document, found: Option<PeekSource>) -> bool {
     // A right-click on the link whose preview the pointer opened keeps it open.
     if let Some(peek) = view.link_peek.as_mut().filter(|p| p.trigger == Trigger::Hover && Some(p.source) == found) {
         peek.trigger = Trigger::Click;
@@ -563,7 +563,7 @@ pub(super) fn right_click(view: &mut DocView, doc: &pdfcraft_engine::Document, f
 }
 
 /// The preview of `source`: a link's, or a mention's from the document's reference graph.
-fn open(view: &DocView, doc: &pdfcraft_engine::Document, source: PeekSource, trigger: Trigger) -> Option<LinkPeek> {
+fn open(view: &DocView, doc: &freakreader_engine::Document, source: PeekSource, trigger: Trigger) -> Option<LinkPeek> {
     match source {
         // A citation link previews its entry when the graph knows it.
         PeekSource::Link { page, index } => view
@@ -592,7 +592,7 @@ fn open(view: &DocView, doc: &pdfcraft_engine::Document, source: PeekSource, tri
 pub(super) fn hover(
     ctx: &egui::Context,
     view: &mut DocView,
-    doc: &pdfcraft_engine::Document,
+    doc: &freakreader_engine::Document,
     pointed: Option<Pointed>,
     allowed: bool,
     pressed: bool,
@@ -731,7 +731,7 @@ fn place(link: Rect, size: Vec2, viewport: Rect) -> Pos2 {
 /// module notes). `modal`: something is over the pages. A click on the picture goes to the
 /// destination and closes the preview; a right-click on the window closes it.
 /// `size`: Reference preview size, in percent ([`PREVIEW_SIZES`]; anything else is 100).
-pub(super) fn show(ui: &egui::Ui, view: &mut DocView, doc: &pdfcraft_engine::Document, info: &DocInfo, modal: bool, size: u16) {
+pub(super) fn show(ui: &egui::Ui, view: &mut DocView, doc: &freakreader_engine::Document, info: &DocInfo, modal: bool, size: u16) {
     let size = if PREVIEW_SIZES.contains(&size) { f32::from(size) / 100.0 } else { 1.0 };
     let Some(peek) = view.link_peek.as_mut() else { return };
     let page = peek.source.page();
@@ -850,7 +850,7 @@ mod tests {
                 area,
                 view: DestView::Top,
                 name: None,
-                reference: pdfcraft_engine::link_preview::ref_name(""),
+                reference: freakreader_engine::link_preview::ref_name(""),
                 fitted: false,
             },
             dest: DestView::Top,

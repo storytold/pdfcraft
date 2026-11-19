@@ -3,7 +3,7 @@
 //! and the bibliography oracle's (BibTeX lists and citations known;
 //! `crates/render/tests/data/bib/oracle`).
 
-use pdfcraft_automation::{Automation, Content, ToolError};
+use freakreader_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {

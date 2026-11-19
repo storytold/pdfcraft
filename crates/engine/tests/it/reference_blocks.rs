@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use pdfcraft_engine::link_preview::{LinkPreview, RefKind, dest_preview, link_preview};
-use pdfcraft_render::text::math::MathPage;
-use pdfcraft_render::{DocInfo, PageRenderer, RenderConfig, inspect, named_destinations};
+use freakreader_engine::link_preview::{LinkPreview, RefKind, dest_preview, link_preview};
+use freakreader_render::text::math::MathPage;
+use freakreader_render::{DocInfo, PageRenderer, RenderConfig, inspect, named_destinations};
 
 struct Paper {
     info: DocInfo,

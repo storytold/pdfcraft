@@ -1,18 +1,18 @@
-//! pdfcraft-create — create PDFs from nothing, images, text or (through LibreOffice) Office documents (L4). See the README.
+//! freakreader-create — create PDFs from nothing, images, text or (through LibreOffice) Office documents (L4). See the README.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream, serialize};
+use freakreader_cos::{Dict, Document, ObjRef, Object, PdfString, Stream, serialize};
 
 mod extract;
 mod text_font;
 mod upright_image;
 pub use extract::{ExtractedImage, ImageExport, extract_images, image_file, image_file_within};
 mod office;
+use freakreader_fonts::wrap_with;
 #[cfg(not(target_arch = "wasm32"))]
 pub use office::libreoffice;
 pub use office::{OFFICE_EXTENSIONS, is_office, office_to_pdf};
-use pdfcraft_fonts::wrap_with;
 use text_font::TextFont;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -79,7 +79,7 @@ impl Pages {
 fn set_title(doc: &mut Document, title: &str) {
     let mut info = Dict::new();
     info.set(b"Title".to_vec(), PdfString::text(title));
-    info.set(b"Producer".to_vec(), PdfString::text("PdfCraft"));
+    info.set(b"Producer".to_vec(), PdfString::text("Freakreader"));
     let r = doc.add(info);
     doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(r));
 }
@@ -227,8 +227,8 @@ fn add_image(doc: &mut Document, img: Embedded, profiles: &mut Vec<(Vec<u8>, Obj
         };
         let mut flate_dict = d.clone();
         flate_dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
-        let flate = pdfcraft_filters::encode_flate(&packed);
-        (d, data) = match pdfcraft_filters::encode_g4(&packed, img.px.0, img.px.1) {
+        let flate = freakreader_filters::encode_flate(&packed);
+        (d, data) = match freakreader_filters::encode_g4(&packed, img.px.0, img.px.1) {
             Ok(g4) => {
                 let mut parms = Dict::new();
                 parms.set(b"K".to_vec(), Object::Int(-1));
@@ -835,7 +835,7 @@ fn embed(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, Creat
     } else if is_tiff(bytes) {
         tiff_pages(name, bytes, wanted)
     } else if bytes.starts_with(b"BM") {
-        Ok(vec![decoded(name, &pdfcraft_xfa::image::bmp_with_pixel_offset(bytes), image::ImageFormat::Bmp)?])
+        Ok(vec![decoded(name, &freakreader_xfa::image::bmp_with_pixel_offset(bytes), image::ImageFormat::Bmp)?])
     } else if is_gif(bytes) {
         Ok(vec![decoded(name, bytes, image::ImageFormat::Gif)?])
     } else if is_pcx(bytes) {
@@ -936,7 +936,7 @@ fn turkish_code_page(bytes: &[u8]) -> bool {
 /// draw (outside Western European) is set in the bundled Inter face instead, whole, when Inter
 /// draws all of it (Latin, Greek and Cyrillic letters); anything else is refused with
 /// [`CreateError::Invalid`] naming the line and the first character neither face draws. Text
-/// PdfCraft generates goes through [`from_text_escaped`] instead.
+/// Freakreader generates goes through [`from_text_escaped`] instead.
 pub fn from_text(title: &str, text: &str, page: (f64, f64), font_size: f64) -> Result<Document, CreateError> {
     // Helvetica in WinAnsiEncoding draws it: set as it always was.
     if first_undrawable_line(text).is_none() {
@@ -952,14 +952,14 @@ pub fn from_text(title: &str, text: &str, page: (f64, f64), font_size: f64) -> R
 /// The line (1-based) and character of the first one Helvetica can't draw. Line breaks, tabs and
 /// form feeds (new pages) are layout, not drawn.
 fn first_undrawable_line(text: &str) -> Option<(usize, char)> {
-    text.split('\n').enumerate().find_map(|(i, l)| pdfcraft_fonts::first_undrawable(&l.replace('\u{c}', "")).map(|c| (i + 1, c)))
+    text.split('\n').enumerate().find_map(|(i, l)| freakreader_fonts::first_undrawable(&l.replace('\u{c}', "")).map(|c| (i + 1, c)))
 }
 
-/// What a PDF made from text PdfCraft generated says, in its first line, about characters it
+/// What a PDF made from text Freakreader generated says, in its first line, about characters it
 /// wrote as `[U+XXXX]`.
 pub const ESCAPED_NOTE: &str = "Characters Helvetica can't draw are written as [U+XXXX] code points.";
 
-/// [`from_text`] for text PdfCraft generates from documents (a comment summary, a compare
+/// [`from_text`] for text Freakreader generates from documents (a comment summary, a compare
 /// report), which may quote any language. Text the bundled Inter face draws all of is set as
 /// [`from_text`] sets it, nothing escaped. Otherwise each character Helvetica can't draw is
 /// written as `[U+XXXX]` instead of being refused or set as `?`, so nothing is lost, and the first
@@ -972,7 +972,7 @@ pub fn from_text_escaped(title: &str, text: &str, page: (f64, f64), font_size: f
     let mut escaped = 0usize;
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\n' | '\r' | '\u{c}') || pdfcraft_fonts::first_undrawable(c.encode_utf8(&mut [0; 4])).is_none() {
+        if matches!(c, '\n' | '\r' | '\u{c}') || freakreader_fonts::first_undrawable(c.encode_utf8(&mut [0; 4])).is_none() {
             out.push(c);
         } else {
             escaped = escaped.saturating_add(1);

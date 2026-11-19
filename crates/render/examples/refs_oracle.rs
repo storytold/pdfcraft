@@ -10,10 +10,10 @@
 #[path = "../tests/it/refs_oracle/harness.rs"]
 mod harness;
 
+use freakreader_oracle::tex::refs::{RefsTally, RefsTruth};
+use freakreader_render::text::page_layout::refs::Target;
+use freakreader_render::{DestView, LinkTarget};
 use harness::{ANALYSERS, Analyser, Paper, analyser, found, grouped, linked, load, papers, set_name};
-use pdfcraft_oracle::tex::refs::{RefsTally, RefsTruth};
-use pdfcraft_render::text::page_layout::refs::Target;
-use pdfcraft_render::{DestView, LinkTarget};
 
 fn pct(a: usize, b: usize) -> String {
     if b == 0 { "–".to_owned() } else { format!("{:.1}%", 100.0 * a as f64 / b as f64) }

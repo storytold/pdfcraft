@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
+use freakreader_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::outline::{LIST_DEPTH, container, go_to_at, items, put, recount, relink};
 use crate::{MAX_IMPORT_BOOKMARKS, OutlineError, walk};

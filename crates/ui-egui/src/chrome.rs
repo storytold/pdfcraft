@@ -7,7 +7,7 @@ use crate::canvas::{DocView, Fit, PageLayout};
 use crate::panes::{Place, TabDrop};
 use crate::tab_context::Action;
 use crate::theme::{self, ThemePreference, Tokens};
-use crate::{Dialog, Mode, PdfCraftApp, PropsTab, RightPanel, icons, widgets, window_controls};
+use crate::{Dialog, FreakreaderApp, Mode, PropsTab, RightPanel, icons, widgets, window_controls};
 
 /// Height of the tab strip when it doubles as the macOS title bar (#789). AppKit draws the traffic
 /// lights itself, centred in the standard 28 pt title-bar band at the top of the window, and moving
@@ -31,7 +31,7 @@ const STRIP_BUTTON: f32 = 28.0;
 
 /// Draw the window's tab strip: home and open controls, shrinkable and scrollable document tabs with drag
 /// reordering, and platform window controls.
-pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn tab_strip(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // macOS: the strip is the 28 pt title bar, so the traffic lights are centred in it; tabs and
     // buttons shrink to keep a margin above and below.
@@ -107,7 +107,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 let state = (app.active_ids().map(|(_, id)| id), app.views.len(), app.combine_showing());
                 let changed = ui.data_mut(|data| {
                     let id = ui.scope_id().with("active_tab");
-                    let changed = data.get_temp::<(Option<pdfcraft_engine::DocId>, usize, bool)>(id) != Some(state);
+                    let changed = data.get_temp::<(Option<freakreader_engine::DocId>, usize, bool)>(id) != Some(state);
                     data.insert_temp(id, state);
                     changed
                 });
@@ -278,7 +278,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// The right-click menu on the title bar's theme button.
-fn appearance_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn appearance_menu(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
     if ui.button(tl!("Appearance settings…")).clicked() {
         app.dialog = Some(Dialog::Preferences);
         ui.close();
@@ -286,7 +286,7 @@ fn appearance_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// A document tab's right-click menu, in any strip: the choice is left in `action`.
-fn tab_menu(app: &PdfCraftApp, ui: &mut egui::Ui, index: usize, action: &mut Option<Action>) {
+fn tab_menu(app: &FreakreaderApp, ui: &mut egui::Ui, index: usize, action: &mut Option<Action>) {
     let Some(view) = app.views.get(index) else { return };
     let (tab, id) = (view.view_key(), view.id);
     if ui.button(tl!("Close Tab")).clicked() {
@@ -322,7 +322,14 @@ fn tab_menu(app: &PdfCraftApp, ui: &mut egui::Ui, index: usize, action: &mut Opt
 /// over split view's other pane, a hint shows where it would go instead, and letting go puts it
 /// there (`crate::panes`). `busy` is a close or menu choice this frame, which wins. Returns the
 /// pointer's x while the tab moves along the strip, for scrolling at the strip's edges.
-fn tab_drag(app: &mut PdfCraftApp, ui: &egui::Ui, slots: &[(usize, Rect)], dragged: Option<(usize, bool)>, place: Place, busy: bool) -> Option<f32> {
+fn tab_drag(
+    app: &mut FreakreaderApp,
+    ui: &egui::Ui,
+    slots: &[(usize, Rect)],
+    dragged: Option<(usize, bool)>,
+    place: Place,
+    busy: bool,
+) -> Option<f32> {
     let (from, released) = dragged?;
     let pos = ui.ctx().pointer_latest_pos()?;
     match app.drop_target(pos, place) {
@@ -361,7 +368,7 @@ fn tab_drag(app: &mut PdfCraftApp, ui: &egui::Ui, slots: &[(usize, Rect)], dragg
 
 /// The tab strip of split view's second pane, in `strip`: its tabs share the width (no scrolling),
 /// and are clicked, closed, moved along and dragged to the other pane as in the main strip.
-pub(crate) fn pane_tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, strip: Rect, place: Place) {
+pub(crate) fn pane_tab_strip(app: &mut FreakreaderApp, ui: &mut egui::Ui, strip: Rect, place: Place) {
     let t = Tokens::get(ui.ctx());
     ui.painter().rect_filled(strip, 0.0, t.titlebar);
     ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, t.divider));
@@ -579,7 +586,7 @@ const MODE_BAR_RIGHT: f32 = 3.0 * 32.0 + 3.0 * 4.0 + 8.0;
 /// Narrowest search field the mode bar shows; below it the field becomes an icon button.
 const MODE_BAR_SEARCH_MIN: f32 = 140.0;
 
-pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn mode_bar(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // The document in the active tab may hide the menu or the tools (`crate::viewer_prefs`).
     let hidden = app.hidden_interface();
@@ -608,7 +615,7 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 // View ▸ Tools, the command search and Home); a click on the chosen tab puts it away
                 // again. Read mode (the panes hidden) stays a View command and a default workspace.
                 let modes = [(Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
-                let choose = |app: &mut PdfCraftApp, mode: Mode| app.switch_mode(if app.mode == mode { Mode::AllTools } else { mode }, true);
+                let choose = |app: &mut FreakreaderApp, mode: Mode| app.switch_mode(if app.mode == mode { Mode::AllTools } else { mode }, true);
                 // What the right side needs (three 32 px buttons, gaps) and the least search box worth showing.
                 let avail = ui.available_width();
                 let tabs_w: f32 = modes.iter().map(|(_, l)| widgets::mode_tab_width(ui, tl!(*l))).sum::<f32>() + 2.0 * (modes.len() as f32 - 1.0);
@@ -643,7 +650,7 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     ui.add_enabled_ui(has_doc, |ui| {
                         let tip = crate::commands::command_tip(ui.ctx(), tl!("Print ({key})"), "print.dialog");
                         // A document that forbids printing says so here, before the dialog (#2669).
-                        let may_print = !has_doc || pdfcraft_engine::commands::command("print.dialog").is_some_and(|c| app.command_enabled(c));
+                        let may_print = !has_doc || freakreader_engine::commands::command("print.dialog").is_some_and(|c| app.command_enabled(c));
                         let mut print = ui.add_enabled_ui(may_print, |ui| icons::button(ui, "printer", 32.0, false, &tip)).inner;
                         if !may_print {
                             print = print.on_disabled_hover_text(crate::print_refused());
@@ -701,7 +708,7 @@ fn nav_field(ui: &mut egui::Ui, t: &Tokens, size: [f32; 2], edit: egui::TextEdit
 /// The page navigation bar under the menus, as other readers have it: view history, the page and
 /// its neighbours, zoom, fit, rotation and page display, centred over the document. Only with a
 /// document open, and not in full screen or when the document hides the toolbars.
-pub fn nav_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn nav_bar(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     if app.full_screen {
         return;
@@ -863,7 +870,7 @@ fn nav_divider(ui: &mut egui::Ui, t: &Tokens) {
 
 /// Draw the right tool rail with page navigation, history, zoom, rotation and page-display controls for the
 /// active view.
-pub fn right_rail(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn right_rail(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let Some((_, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
@@ -1114,10 +1121,10 @@ mod nav_bar_cost {
     /// The navigation bar's average frame on a document of `pages` pages, best of five rounds
     /// (another process taking the CPU only ever adds time).
     fn frame(pages: usize) -> std::time::Duration {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakreaderApp::new();
         app.open_bytes("pages.pdf", None, pdf(pages)).expect("opens");
         let ctx = egui::Context::default();
-        let run = |app: &mut PdfCraftApp| {
+        let run = |app: &mut FreakreaderApp| {
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
             let mut output = ctx.run_ui(raw, |ui| nav_bar(app, ui));
             output.textures_delta.clear();

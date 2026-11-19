@@ -1,4 +1,4 @@
-//! A document's reference graph for the viewer ([`pdfcraft_engine::references`]): where its text
+//! A document's reference graph for the viewer ([`freakreader_engine::references`]): where its text
 //! mentions its statements, equations, sections and floats, so the reference preview
 //! ([`super::link_peek`]) can open on a mention that has no link annotation.
 //!
@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use pdfcraft_engine::references::ReferenceGraph;
+use freakreader_engine::references::ReferenceGraph;
 
 /// The viewer's copy of a document's reference graph, and the build under way.
 #[derive(Default)]
@@ -48,7 +48,7 @@ impl RefGraphCache {
     /// Once a frame: take a finished build; drop a graph or build of another generation; start a
     /// build of `doc`'s current state when `wanted` and none is there. A repaint follows the
     /// answer.
-    pub(crate) fn update(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, wanted: bool) {
+    pub(crate) fn update(&mut self, ctx: &egui::Context, doc: &freakreader_engine::Document, wanted: bool) {
         let generation = doc.edit_generation();
         if self.ready.as_ref().is_some_and(|(g, _)| *g != generation) {
             self.ready = None;
@@ -81,14 +81,14 @@ impl RefGraphCache {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn start(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, generation: u64) {
+    fn start(&mut self, ctx: &egui::Context, doc: &freakreader_engine::Document, generation: u64) {
         let (send, answer) = std::sync::mpsc::channel();
         let source = doc.export_source();
         let links = doc.info.links.clone();
         let pages = doc.info.pages.clone();
         let ctx = ctx.clone();
         let run = move || {
-            let graph = pdfcraft_engine::references::reference_graph(source, &links, &pages).ok();
+            let graph = freakreader_engine::references::reference_graph(source, &links, &pages).ok();
             let _ = send.send(graph);
             ctx.request_repaint();
         };
@@ -102,7 +102,7 @@ impl RefGraphCache {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn start(&mut self, _ctx: &egui::Context, _doc: &pdfcraft_engine::Document, generation: u64) {
+    fn start(&mut self, _ctx: &egui::Context, _doc: &freakreader_engine::Document, generation: u64) {
         // No threads on the web: building the graph would hold the page; inferred previews are off.
         self.failed = Some(generation);
     }
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn the_graph_is_built_in_the_background_and_dropped_on_change() {
-        let mut app = crate::PdfCraftApp::new();
+        let mut app = crate::FreakreaderApp::new();
         app.open_bytes("notes.txt", None, b"Lemma 1. Every set is small.".to_vec()).expect("opens");
         let (_, d) = app.active_ids().expect("a document");
         let ctx = egui::Context::default();

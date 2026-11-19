@@ -2,7 +2,7 @@
 //! destination, `dest_list` lists them all, and `link_preview` shows the block one names, by link
 //! or by name.
 
-use pdfcraft_automation::{Automation, Content, ToolError};
+use freakreader_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn call(a: &mut Automation, tool: &str, args: Value) -> Vec<Content> {

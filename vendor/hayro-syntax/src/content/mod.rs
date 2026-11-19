@@ -50,10 +50,10 @@ use smallvec::SmallVec;
 // 6 operands are used for example for ctm or cubic curves,
 // but anything above should be pretty rare (only for example for
 // DeviceN color spaces, or invalid PDF files). So we settle on 10.
-// PdfCraft patch (28): this is now only how many operands are held inline; see `MAX_OPERANDS`.
+// Freakreader patch (28): this is now only how many operands are held inline; see `MAX_OPERANDS`.
 const OPERANDS_THRESHOLD: usize = 10;
 
-/// PdfCraft patch (28): the most operands one instruction keeps. The stack held ten, and the
+/// Freakreader patch (28): the most operands one instruction keeps. The stack held ten, and the
 /// eleventh operand of an instruction ended the whole content stream, so a DeviceN colour of
 /// eleven or more inks (ISO 32000-2 §8.6.6.5 allows "an arbitrary number of colour
 /// components") blanked the rest of the page (#4260). An `SCN`/`scn` for the largest DeviceN
@@ -101,7 +101,7 @@ impl<'a> Readable<'a> for Operator<'a> {
     }
 }
 
-/// PdfCraft patch: how many `EI` candidates an inline image examines, and how far past each
+/// Freakreader patch: how many `EI` candidates an inline image examines, and how far past each
 /// one the end-of-data heuristic looks, before taking the current candidate. Unbounded, the
 /// heuristic re-parsed the rest of the stream for every candidate, and each re-parse ran the
 /// heuristic again on the inline images it met: a fuzzed file hung for minutes.
@@ -118,7 +118,7 @@ pub trait ContentTokenizer<'a> {
     /// Return the next instruction, or `None` after the content stream ends or becomes invalid.
     fn next_instruction<'b>(&'b mut self) -> Option<Instruction<'b, 'a>>;
 
-    /// PdfCraft patch: whether this tokenizer is only judging whether bytes read as content, as
+    /// Freakreader patch: whether this tokenizer is only judging whether bytes read as content, as
     /// the look-ahead past a candidate `EI` does. Such a pass must not recover from a malformed
     /// token: its whole purpose is to find out whether the bytes are content, and answering
     /// "yes, once the bad parts are skipped" of an inline image's data would cut the image at a
@@ -135,17 +135,17 @@ pub struct UntypedIter<'a> {
     reader: Reader<'a>,
     stack: Stack<'a>,
     operator: Option<Operator<'a>>,
-    /// PdfCraft patch: this iterator only checks whether data reads as content (the
+    /// Freakreader patch: this iterator only checks whether data reads as content (the
     /// end-of-data heuristic below); inline images it meets end at their first `EI`.
     lookahead: bool,
-    /// PdfCraft patch: whether `reader` holds the whole content stream. The end of a window of a
+    /// Freakreader patch: whether `reader` holds the whole content stream. The end of a window of a
     /// longer stream can fall inside an instruction, so nothing that reads up to it is decided
     /// (see `needs_more`).
     complete: bool,
-    /// PdfCraft patch: set when `next` stopped because the window ran out before the next
+    /// Freakreader patch: set when `next` stopped because the window ran out before the next
     /// instruction was decided. The caller reads more data and resumes at `committed`.
     needs_more: bool,
-    /// PdfCraft patch: the offset just after the instruction `next` returned last.
+    /// Freakreader patch: the offset just after the instruction `next` returned last.
     committed: usize,
 }
 
@@ -155,7 +155,7 @@ impl<'a> UntypedIter<'a> {
         Self::new_window(data, true)
     }
 
-    /// PdfCraft patch: an iterator over `data`, which is the whole stream when `complete`, and
+    /// Freakreader patch: an iterator over `data`, which is the whole stream when `complete`, and
     /// otherwise the start of a longer one.
     pub(crate) fn new_window(data: &'a [u8], complete: bool) -> Self {
         Self {
@@ -216,14 +216,14 @@ impl<'a> UntypedIter<'a> {
                 } else if self.undecided() {
                     return None;
                 } else if !self.lookahead && self.reader.peek_byte() == Some(b'/') && self.skip_bad_token() {
-                    // PdfCraft patch: a name the lexer cannot read -- a malformed `#` escape, as
+                    // Freakreader patch: a name the lexer cannot read -- a malformed `#` escape, as
                     // in `/C#2 gs` -- used to end the stream, losing the rest of the page. Step
                     // over it and carry on, as the edit reader and other readers do (#3568).
                     //
                     // Only a name. An operand that is well formed but refused by a resource cap
                     // (a dictionary nested past the limit) still ends the stream, which is what
                     // `dictionaries_nested_without_keys_are_read_up_to_the_nesting_cap` in
-                    // pdfcraft's renderer asserts: reading on there would draw a page whose
+                    // freakreader's renderer asserts: reading on there would draw a page whose
                     // content was deliberately not parsed.
                     warn!("skipped an unreadable name in content stream");
                     self.stack.clear();
@@ -241,7 +241,7 @@ impl<'a> UntypedIter<'a> {
 
                         warn!("failed to read operator in content stream");
 
-                        // PdfCraft patch: a stray delimiter (`)`, say) ended the stream here, so
+                        // Freakreader patch: a stray delimiter (`)`, say) ended the stream here, so
                         // the rest of the page was lost. Step over it and carry on (#3568).
                         if !self.lookahead && self.skip_bad_token() {
                             self.stack.clear();
@@ -277,11 +277,11 @@ impl<'a> UntypedIter<'a> {
                     let stream_data = self.reader.tail()?;
                     let start_offset = self.reader.offset();
                     let mut candidates = 0;
-                    // PdfCraft patch: set when a look-ahead below ran into the end of the window.
+                    // Freakreader patch: set when a look-ahead below ran into the end of the window.
                     let mut lookahead_touched = false;
                     let mut accepted = false;
 
-                    // PdfCraft patch: an unfiltered inline image's byte length is determined by
+                    // Freakreader patch: an unfiltered inline image's byte length is determined by
                     // its parameters (and `/L` or `/Length` when present and consistent), so
                     // `EI` inside its samples does not cut the image short (#3107).
                     match unfiltered_image_end(
@@ -336,7 +336,7 @@ impl<'a> UntypedIter<'a> {
                             // new we don't bother trying to read it.
                             let tail = &self.reader.tail()?[2..];
                             let mut find_reader = Reader::new(tail);
-                            // PdfCraft patch: bounded (see `MAX_EI_CANDIDATES`).
+                            // Freakreader patch: bounded (see `MAX_EI_CANDIDATES`).
                             candidates += 1;
                             let mut steps = 0;
                             let heuristic = !self.lookahead && candidates <= MAX_EI_CANDIDATES;
@@ -365,7 +365,7 @@ impl<'a> UntypedIter<'a> {
                                 find_reader.read_bytes(next_pos)?;
 
                                 if is_ei {
-                                    // PdfCraft patch: a byte above 0x7F between the two "EI"s
+                                    // Freakreader patch: a byte above 0x7F between the two "EI"s
                                     // used to reject the candidate ("binary data in-between, so
                                     // we for sure have not reached the end"). When the candidate
                                     // is the real end, those bytes are the content stream that
@@ -446,7 +446,7 @@ impl<'a> UntypedIter<'a> {
                                 find_reader.read_byte()?;
                             }
 
-                            // PdfCraft patch: the end is only certain if no look-ahead needed bytes
+                            // Freakreader patch: the end is only certain if no look-ahead needed bytes
                             // past the window. Otherwise read more and decide again.
                             if !self.complete
                                 && (lookahead_touched || self.reader.looked_past_end())
@@ -466,7 +466,7 @@ impl<'a> UntypedIter<'a> {
                         }
                     }
 
-                    // PdfCraft patch: without an accepted "EI" the image may still end in later data.
+                    // Freakreader patch: without an accepted "EI" the image may still end in later data.
                     if !accepted && !self.complete {
                         self.needs_more = true;
                         return None;
@@ -475,7 +475,7 @@ impl<'a> UntypedIter<'a> {
 
                 self.operator = Some(operator);
                 self.committed = self.reader.offset();
-                // PdfCraft patch (28): operands in reading order, if some were dropped.
+                // Freakreader patch (28): operands in reading order, if some were dropped.
                 self.stack.settle();
                 return Some(Instruction {
                     operands: &self.stack,
@@ -486,7 +486,7 @@ impl<'a> UntypedIter<'a> {
             self.reader.skip_white_spaces_and_comments();
         }
 
-        // PdfCraft patch: the window ended between instructions, and another may follow.
+        // Freakreader patch: the window ended between instructions, and another may follow.
         if !self.complete {
             self.needs_more = true;
         }
@@ -494,7 +494,7 @@ impl<'a> UntypedIter<'a> {
         None
     }
 
-    /// PdfCraft patch: skips the blanks and comments before an instruction, as
+    /// Freakreader patch: skips the blanks and comments before an instruction, as
     /// `skip_white_spaces_and_comments` does, and returns where a window may be cut: the start of a
     /// comment that runs into the end of the window, or else where the skipping stopped.
     fn skip_blanks_and_comments(&mut self) -> usize {
@@ -514,7 +514,7 @@ impl<'a> UntypedIter<'a> {
         open_comment.unwrap_or(self.reader.offset())
     }
 
-    /// PdfCraft patch: step over one token the lexer could not read, so the rest of the stream is
+    /// Freakreader patch: step over one token the lexer could not read, so the rest of the stream is
     /// still read instead of the page ending there. A delimiter stands alone; anything else runs
     /// to the next delimiter or space. At least one byte is always consumed when this returns
     /// true, so the loop in `next` cannot spin (#3568).
@@ -544,7 +544,7 @@ impl<'a> UntypedIter<'a> {
         self.reader.offset() > before
     }
 
-    /// PdfCraft patch: whether the instruction being read ran into the end of a window, so it
+    /// Freakreader patch: whether the instruction being read ran into the end of a window, so it
     /// cannot be decided yet. Records that more data is needed.
     fn undecided(&mut self) -> bool {
         if !self.complete && self.reader.looked_past_end() {
@@ -583,7 +583,7 @@ impl<'a> TypedIter<'a, UntypedIter<'a>> {
         }
     }
 
-    /// PdfCraft patch: an iterator over a window of a content stream: the whole stream when
+    /// Freakreader patch: an iterator over a window of a content stream: the whole stream when
     /// `complete`, and otherwise the start of a longer one (see [`TypedIter::needs_more`]).
     pub fn new_window(data: &'a [u8], complete: bool) -> Self {
         Self {
@@ -592,14 +592,14 @@ impl<'a> TypedIter<'a, UntypedIter<'a>> {
         }
     }
 
-    /// PdfCraft patch: whether the last `next` returned `None` only because the window ran out
+    /// Freakreader patch: whether the last `next` returned `None` only because the window ran out
     /// before the next instruction was decided. Read more of the stream, then resume at
     /// [`TypedIter::committed`] in a window that starts there.
     pub fn needs_more(&self) -> bool {
         self.untyped.needs_more
     }
 
-    /// PdfCraft patch: the offset in the window just after the last instruction `next` returned.
+    /// Freakreader patch: the offset in the window just after the last instruction `next` returned.
     pub fn committed(&self) -> usize {
         self.untyped.committed
     }
@@ -631,7 +631,7 @@ where
             // operator was used, let's abort completely, otherwise we might end up drawing random stuff.
             // However, for other operators it could be worth it to just skip it but keep attempting
             // to read other content operators.
-            // PdfCraft patch: a path operator whose operands do not fit it contributes nothing to
+            // Freakreader patch: a path operator whose operands do not fit it contributes nothing to
             // the path, so skipping it leaves the path as it was -- the same state the abort
             // below used to leave it in, except that the rest of the page is still read. Ending
             // the stream here lost every later operator, and with it the rest of the page, its
@@ -671,12 +671,12 @@ impl<'b, 'a> Instruction<'b, 'a> {
 pub struct Stack<'a> {
     // TODO: Explore using an object pool to avoid repeatedly
     // allocating/deallocating objects.
-    // PdfCraft patch (28): up to `MAX_OPERANDS` operands, the first `OPERANDS_THRESHOLD` inline.
+    // Freakreader patch (28): up to `MAX_OPERANDS` operands, the first `OPERANDS_THRESHOLD` inline.
     data: SmallVec<[Object<'a>; OPERANDS_THRESHOLD]>,
-    /// PdfCraft patch (28): once `data` is full, the slot of its oldest operand, which the next
+    /// Freakreader patch (28): once `data` is full, the slot of its oldest operand, which the next
     /// operand replaces. Always 0 while the stack is not full, and after `settle`.
     oldest: usize,
-    /// PdfCraft patch (28): whether operands were dropped since the stack was last settled.
+    /// Freakreader patch (28): whether operands were dropped since the stack was last settled.
     dropped: bool,
 }
 
@@ -696,7 +696,7 @@ impl<'a> Stack<'a> {
         }
     }
 
-    /// PdfCraft patch (28): push an operand, dropping the oldest once `MAX_OPERANDS` are held
+    /// Freakreader patch (28): push an operand, dropping the oldest once `MAX_OPERANDS` are held
     /// (see `MAX_OPERANDS`). It cannot fail: it used to, and the failure ended the content stream.
     ///
     /// The operands kept are the newest, so the ones nearest the operator -- which are its own.
@@ -716,7 +716,7 @@ impl<'a> Stack<'a> {
         self.oldest = (self.oldest + 1) % MAX_OPERANDS;
     }
 
-    /// PdfCraft patch (28): put the operands back in the order they were read, oldest first,
+    /// Freakreader patch (28): put the operands back in the order they were read, oldest first,
     /// after `push` dropped some. Called before the instruction is handed out.
     fn settle(&mut self) {
         if self.dropped {
@@ -773,7 +773,7 @@ impl Debug for Stack<'_> {
 
 impl Clone for Stack<'_> {
     fn clone(&self) -> Self {
-        // PdfCraft patch (28): a plain copy (pushing each operand again could no longer fail).
+        // Freakreader patch (28): a plain copy (pushing each operand again could no longer fail).
         Self {
             data: self.data.clone(),
             oldest: self.oldest,
@@ -993,7 +993,7 @@ mod macros {
     pub(crate) use op6;
 }
 
-/// PdfCraft patch: outcome of checking an unfiltered inline image's deterministic byte length.
+/// Freakreader patch: outcome of checking an unfiltered inline image's deterministic byte length.
 enum UnfilteredEnd {
     /// Deterministic end found: `(end_data, end_after_ei)`.
     Found(usize, usize),
@@ -1003,7 +1003,7 @@ enum UnfilteredEnd {
     Fallback,
 }
 
-/// PdfCraft patch: an unfiltered inline image's sample byte count, including byte padding per row,
+/// Freakreader patch: an unfiltered inline image's sample byte count, including byte padding per row,
 /// and `/Length` or `/L` when present and consistent (#3107).
 fn unfiltered_image_len(dict: &Dict<'_>) -> Option<usize> {
     for key in [b"Filter".as_slice(), b"F"] {
@@ -1090,7 +1090,7 @@ fn unfiltered_image_len(dict: &Dict<'_>) -> Option<usize> {
     row.checked_mul(height)
 }
 
-/// PdfCraft patch: locate the deterministic `EI` terminator of an unfiltered inline image (#3107).
+/// Freakreader patch: locate the deterministic `EI` terminator of an unfiltered inline image (#3107).
 fn unfiltered_image_end(data: &[u8], dict: &Dict<'_>, complete: bool, header_bytes: usize) -> UnfilteredEnd {
     let Some(end_data) = unfiltered_image_len(dict) else {
         return UnfilteredEnd::Fallback;

@@ -9,15 +9,15 @@
 //! the block the destination names ([`RefKind`], from its hyperref name): an equation's lines, a
 //! statement, one bibliography entry, a heading and its first lines, a float with its caption.
 //! Everything is in the target page's view space: points from its top-left as displayed, y down,
-//! after `/Rotate` ([`PageInfo::user_to_view`]), which is how a renderer [`pdfcraft_render::Tile`]
+//! after `/Rotate` ([`PageInfo::user_to_view`]), which is how a renderer [`freakreader_render::Tile`]
 //! is placed.
 
 mod block;
 mod names;
 
+use freakreader_render::text::math::MathPage;
+use freakreader_render::{DestView, DocInfo, LinkTarget, PageInfo};
 pub use names::{MAX_REF_NUMBER_BYTES, RefKind, RefName, ref_name};
-use pdfcraft_render::text::math::MathPage;
-use pdfcraft_render::{DestView, DocInfo, LinkTarget, PageInfo};
 /// How far above the destination's position the band starts, in points: a destination usually
 /// marks a line's baseline or its top, and the line it names should show whole.
 pub const PREVIEW_ABOVE: f32 = 14.0;

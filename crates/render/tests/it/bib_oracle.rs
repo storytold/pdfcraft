@@ -8,8 +8,8 @@
 
 pub(crate) mod harness;
 
+use freakreader_oracle::tex::bib::{BibTally, FoundBib, FoundCite, FoundEntry};
 use harness::{Analyser, EveryBracket, IgnoreYear, Real, SplitEveryLine, agreement, grouped, linked, load, papers};
-use pdfcraft_oracle::tex::bib::{BibTally, FoundBib, FoundCite, FoundEntry};
 use std::collections::BTreeMap;
 
 /// pdfTeX in PDF mode drew the glyphs and rules the DVI lists, nothing else.
@@ -46,7 +46,7 @@ fn the_truth_scores_perfectly() {
             .iter()
             .map(|e| {
                 let mut fields = BTreeMap::new();
-                for f in pdfcraft_oracle::tex::bib::FIELDS {
+                for f in freakreader_oracle::tex::bib::FIELDS {
                     if let Some(v) = e.spec.fields.get(f) {
                         fields.insert(f.to_owned(), v);
                     }

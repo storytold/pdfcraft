@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfcraft_engine::{Session, ocr, optimize};
+use freakreader_engine::{Session, ocr, optimize};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, failed};
@@ -69,7 +69,7 @@ impl<'a> Recipe<'a> {
 
     fn accepts(&self, path: &Path) -> bool {
         let extension = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
-        extension == "pdf" || (self.steps.contains(&"convert") && pdfcraft_engine::CONVERTIBLE.contains(&extension.as_str()))
+        extension == "pdf" || (self.steps.contains(&"convert") && freakreader_engine::CONVERTIBLE.contains(&extension.as_str()))
     }
 
     /// Run the recipe's steps on the file at `path` in a fresh session; returns the output bytes

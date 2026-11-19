@@ -3,12 +3,12 @@
 #
 # Exports:
 #   ROOT                    workspace root
-#   VERSION                 [workspace.package] version from Cargo.toml (override: PDFCRAFT_VERSION)
-#   PDFCRAFT_BUILD_LABEL    optional label for a local or patched build (letters, digits, dots);
+#   VERSION                 [workspace.package] version from Cargo.toml (override: FREAKREADER_VERSION)
+#   FREAKREADER_BUILD_LABEL    optional label for a local or patched build (letters, digits, dots);
 #                           compiled into `--version` and About, and appended to the package release
 #   DIST                    output directory for release artifacts (default: $ROOT/dist/release)
-#   PDFCRAFT_BUILD_SHA    git commit, recorded in the macOS Info.plist (PdfCraftBuildCommit)
-#   PDFCRAFT_BUILD_DATE   UTC build date, YYYY-MM-DD
+#   FREAKREADER_BUILD_SHA    git commit, recorded in the macOS Info.plist (FreakreaderBuildCommit)
+#   FREAKREADER_BUILD_DATE   UTC build date, YYYY-MM-DD
 #   CARGO_TARGET_DIR        cargo's target dir (default: $ROOT/target)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,35 +24,35 @@ workspace_version() {
   return
 }
 
-VERSION="${PDFCRAFT_VERSION:-$(workspace_version)}"
+VERSION="${FREAKREADER_VERSION:-$(workspace_version)}"
 if [[ -z "$VERSION" ]]; then
   echo "error: could not read [workspace.package] version from $ROOT/Cargo.toml" >&2
   exit 1
 fi
 export VERSION
 
-# A labelled build says so in `--version` and About (pdfcraft_engine::build_info) and in its
+# A labelled build says so in `--version` and About (freakreader_engine::build_info) and in its
 # package release (packaging/linux/nfpm.yaml), so it can't be mistaken for the release.
-if [[ -n "${PDFCRAFT_BUILD_LABEL:-}" ]]; then
-  case "$PDFCRAFT_BUILD_LABEL" in
+if [[ -n "${FREAKREADER_BUILD_LABEL:-}" ]]; then
+  case "$FREAKREADER_BUILD_LABEL" in
     *[!A-Za-z0-9.]* | .* | *.)
-      echo "error: PDFCRAFT_BUILD_LABEL may hold only letters, digits and inner dots: $PDFCRAFT_BUILD_LABEL" >&2
+      echo "error: FREAKREADER_BUILD_LABEL may hold only letters, digits and inner dots: $FREAKREADER_BUILD_LABEL" >&2
       exit 1
       ;;
     *) ;;
   esac
-  export PDFCRAFT_BUILD_LABEL
+  export FREAKREADER_BUILD_LABEL
 fi
 
 DIST="${DIST:-$ROOT/dist/release}"
 mkdir -p "$DIST"
 export DIST
 
-if [[ -z "${PDFCRAFT_BUILD_SHA:-}" ]]; then
-  PDFCRAFT_BUILD_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+if [[ -z "${FREAKREADER_BUILD_SHA:-}" ]]; then
+  FREAKREADER_BUILD_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
 fi
-export PDFCRAFT_BUILD_SHA
-export PDFCRAFT_BUILD_DATE="${PDFCRAFT_BUILD_DATE:-$(date -u +%Y-%m-%d)}"
+export FREAKREADER_BUILD_SHA
+export FREAKREADER_BUILD_DATE="${FREAKREADER_BUILD_DATE:-$(date -u +%Y-%m-%d)}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 # Emit a GitHub Actions warning (plain stderr outside Actions).
@@ -85,7 +85,7 @@ copy_font_licences() {
 
 # Fetch the OCR models into a package directory (#103): `cargo xtask models DEST` downloads every
 # ATTRIBUTION.toml `kind = "model"` file, verified by SHA-256, with its licence text and an
-# ATTRIBUTION.txt crediting them. DEST must be where pdfcraft_ocr::Models::dirs_beside_exe looks
+# ATTRIBUTION.txt crediting them. DEST must be where freakreader_ocr::Models::dirs_beside_exe looks
 # from the installed executable. Nothing here names a model file, so a model added to the manifest
 # later ships without changing the packaging.
 stage_models() {
