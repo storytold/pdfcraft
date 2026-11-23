@@ -3703,3 +3703,31 @@ fn find_shortcut_ignores_a_select_all_of_the_document() {
     let f = h.state().views[0].find.as_ref().expect("the find bar is open");
     assert_eq!(f.query, "", "nothing of it is taken as the search");
 }
+
+/// #7497: Advanced shows the current page's stored rotation, unsaved page rotations included,
+/// and not the view's own rotation.
+#[test]
+fn advanced_properties_show_the_current_pages_rotation() {
+    // A row and its text both carry the name.
+    let shows = |h: &Harness<'static, PdfCraftApp>, label: &str| h.query_all_by_label(label).next().is_some();
+    let mut h = harness();
+    open_properties(&mut h, PropsTab::Advanced);
+    assert!(shows(&h, "Current page rotation") && shows(&h, "0°"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(shown_properties_tab(&h).is_none());
+    {
+        let ctx = h.ctx.clone();
+        let s = h.state_mut();
+        s.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![1], degrees: 90 });
+        let active = s.active.unwrap();
+        s.views[active].go_to_page(1);
+    }
+    h.run_steps(2);
+    // Turning the view alone is not the page's rotation.
+    assert!(h.execute("view.rotate.cw") && h.execute("view.rotate.cw"));
+    h.run_steps(2);
+    open_properties(&mut h, PropsTab::Advanced);
+    assert!(shows(&h, "90°"));
+    assert!(!shows(&h, "270°") && !shows(&h, "180°"));
+}
