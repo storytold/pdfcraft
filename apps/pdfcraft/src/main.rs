@@ -52,6 +52,8 @@ mod process_identity;
 mod profile_root;
 mod reopen;
 mod single_instance;
+#[cfg(target_os = "windows")]
+mod soft;
 mod startup;
 #[cfg(target_os = "windows")]
 mod window_frame;
@@ -420,14 +422,42 @@ fn main() -> eframe::Result {
     let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch =
-        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+    // Over Remote Desktop with no graphics processor behind it, the window is drawn here and only
+    // what changed is sent (src/soft). Decided before any window exists: the system gives a
+    // process one event loop, so there is no starting again with another renderer afterwards.
+    #[cfg(target_os = "windows")]
+    let software = draws_in_software(choice, remote_session(), has_graphics_processor);
+    #[cfg(not(target_os = "windows"))]
+    let software = false;
+    let launch = Launch {
+        startup_time,
+        files,
+        options,
+        control,
+        create_images,
+        combine,
+        frame,
+        lang,
+        two_paged,
+        nightly_watch: nightly_watch.clone(),
+        software,
+    };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
     let apple_events = apple_events::AppleEvents::install();
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
+    // Over Remote Desktop with no graphics processor behind it, the window is drawn here and only
+    // what changed is sent (src/soft). Decided before any window exists: the system gives a
+    // process one event loop, so there is no starting again with another renderer afterwards.
+    #[cfg(target_os = "windows")]
+    if launch.software {
+        startup_stage(startup_time, "initializing the software renderer");
+        let result = run_in_software(launch, Rc::clone(&started), instance.as_ref());
+        nightly_session::finish_once(&nightly_watch, started.get());
+        return result;
+    }
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
@@ -437,6 +467,8 @@ fn main() -> eframe::Result {
             launch.clone(),
             Rc::clone(&started),
             instance.as_ref(),
+            #[cfg(target_os = "windows")]
+            None,
             #[cfg(target_os = "macos")]
             &apple_events,
         ),
@@ -456,6 +488,8 @@ fn main() -> eframe::Result {
                     launch,
                     Rc::clone(&started),
                     instance.as_ref(),
+                    #[cfg(target_os = "windows")]
+                    None,
                     #[cfg(target_os = "macos")]
                     &apple_events,
                 ),
@@ -480,12 +514,16 @@ enum RendererChoice {
     Wgpu,
     /// OpenGL only (`gl`, `opengl` or `glow`): for drivers where wgpu starts but misbehaves.
     Gl,
+    /// Drawn on the processor (`software`, `soft` or `cpu`; Windows only, wgpu elsewhere): no
+    /// graphics driver is loaded at all.
+    Software,
 }
 
 fn renderer_choice(value: Option<&str>) -> RendererChoice {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("wgpu") => RendererChoice::Wgpu,
         Some("gl" | "opengl" | "glow") => RendererChoice::Gl,
+        Some("software" | "soft" | "cpu") => RendererChoice::Software,
         _ => RendererChoice::Auto,
     }
 }
@@ -530,6 +568,81 @@ fn usage_error(message: &str) -> ! {
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("error: {message}\n\nFor more information, try '--help'.\n"));
     std::process::exit(craft::automation::args::USAGE_EXIT_CODE)
 }
+
+/// Whether the window is drawn on the processor (src/soft) rather than through wgpu or OpenGL:
+/// when `PDFCRAFT_RENDERER` asks for it, and by itself in a Remote Desktop session (`remote`) on a
+/// machine without a graphics processor, which is asked only then. There wgpu draws on the
+/// processor too (WARP), but the whole window every frame, and Remote Desktop encodes and sends
+/// every frame whole: scrolling a page crawled on Azure Virtual Desktop hosts without a GPU. At
+/// the machine's own display, and wherever there is a graphics processor, nothing changes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn draws_in_software(choice: RendererChoice, remote: bool, has_graphics_processor: impl FnOnce() -> bool) -> bool {
+    match choice {
+        RendererChoice::Software => true,
+        RendererChoice::Auto => remote && !has_graphics_processor(),
+        RendererChoice::Wgpu | RendererChoice::Gl => false,
+    }
+}
+
+/// Whether Direct3D 12 finds anything but a software adapter. Creates and drops a wgpu instance,
+/// which takes a moment; asked only in a Remote Desktop session.
+#[cfg(target_os = "windows")]
+fn has_graphics_processor() -> bool {
+    use eframe::wgpu;
+    // The instance the window itself would be drawn with.
+    let instance = pollster::block_on(native_options(false, eframe::Renderer::Wgpu).wgpu_options.wgpu_setup.new_instance());
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+    let hardware = adapters.iter().map(wgpu::Adapter::get_info).find(|info| info.device_type != wgpu::DeviceType::Cpu);
+    match &hardware {
+        Some(info) => log::info!("Remote Desktop session with a graphics processor ({}): drawing with it", info.name),
+        None => log::info!("Remote Desktop session without a graphics processor ({} software adapters)", adapters.len()),
+    }
+    hardware.is_some()
+}
+
+/// Whether this process draws to a Remote Desktop session rather than the machine's own display
+/// (`SM_REMOTESESSION`, Azure Virtual Desktop included).
+#[cfg(target_os = "windows")]
+fn remote_session() -> bool {
+    winsafe::GetSystemMetrics(winsafe::co::SM::REMOTESESSION) != 0
+}
+
+/// Frames a second the software renderer draws at most: nothing waits for a display there. A
+/// Remote Desktop session seldom shows more than thirty, and every frame beyond what it shows is
+/// drawn, encoded and queued for nothing.
+#[cfg(target_os = "windows")]
+fn software_frame_interval(remote: bool) -> std::time::Duration {
+    std::time::Duration::from_secs_f32(1.0 / if remote { 30.0 } else { 60.0 })
+}
+
+/// Runs the app drawn on the processor (src/soft), with the window and settings it would have had.
+#[cfg(target_os = "windows")]
+fn run_in_software(launch: Launch, started: Rc<Cell<bool>>, instance: Option<&single_instance::Server>) -> eframe::Result {
+    // Only the window and the settings file are taken; the renderer named here is never started.
+    let native = native_options(launch.integrated(), eframe::Renderer::Glow);
+    let remote = remote_session();
+    log::info!("renderer: software{}", if remote { " (Remote Desktop session)" } else { "" });
+    // The software renderer's creation context can't carry the window as eframe's does
+    // (`cc.winit_window()`), so it is handed to `app_creator` beside it.
+    let handed: HandedWindow = Rc::default();
+    let slot = Rc::clone(&handed);
+    let setup = soft::Setup {
+        viewport: native.viewport,
+        settings_file: native.persistence_path,
+        clipboard_shortcuts: native.clipboard_shortcuts,
+        frame_interval: software_frame_interval(remote),
+        app_creator: app_creator(launch, started, instance, Some(handed)),
+        window_created: Box::new(move |window| *slot.borrow_mut() = Some(std::sync::Arc::clone(window))),
+    };
+    soft::run(setup).map_err(|e| {
+        log::error!("the software renderer didn't start: {e}. Set PDFCRAFT_RENDERER=wgpu to draw through Direct3D instead.");
+        eframe::Error::AppCreation(e.into())
+    })
+}
+
+/// The window the software renderer made, for `app_creator`.
+#[cfg(target_os = "windows")]
+type HandedWindow = Rc<std::cell::RefCell<Option<std::sync::Arc<winit::window::Window>>>>;
 
 /// Whether a failed run should be retried with OpenGL: only when wgpu was tried first by choice of
 /// nobody, and it failed before the app was created (so while starting the renderer, not later).
@@ -597,6 +710,8 @@ struct Launch {
     lang: pdfcraft_ui_egui::i18n::Lang,
     two_paged: bool,
     nightly_watch: nightly_session::Shared,
+    /// The window is drawn on the processor (src/soft), not through eframe's renderers.
+    software: bool,
 }
 
 impl Launch {
@@ -681,9 +796,10 @@ fn app_creator<'a>(
     launch: Launch,
     started: Rc<Cell<bool>>,
     instance: Option<&'a single_instance::Server>,
+    #[cfg(target_os = "windows")] handed: Option<HandedWindow>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch, software } = launch;
     // Whether the app's own bar is the title bar, so the window is undecorated.
     #[cfg(target_os = "windows")]
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
@@ -727,7 +843,7 @@ fn app_creator<'a>(
         app.apply_settings(settings.get());
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
-        if let Some(window) = cc.winit_window() {
+        if let Some(window) = &cc.winit_window().cloned().or_else(|| handed.and_then(|slot| slot.borrow_mut().take())) {
             window_placement::restore(window, cc.storage, cc.egui_ctx.zoom_factor());
             let root = std::sync::Arc::downgrade(window);
             app.save_window_placement = Some(Box::new(move |storage| {
@@ -791,6 +907,9 @@ fn app_creator<'a>(
                 software,
             ));
             notify_software_renderer(&mut app, adapter.device_type);
+        } else if software {
+            // The software renderer has logged itself already (`run_in_software`).
+            app.renderer = Some("Software, processor (softbuffer)".to_owned());
         } else {
             app.renderer = Some("OpenGL (glow)".to_owned());
             log::info!("renderer: OpenGL (glow)");
