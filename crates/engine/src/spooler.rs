@@ -90,7 +90,7 @@ pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
     .flatten()
 }
 
-/// `bytes` with each page that uses transparency ([`pdfcraft_preflight::page_uses_transparency`])
+/// `bytes` with each page that draws transparency ([`pdfcraft_preflight::page_draws_transparency`])
 /// replaced by an opaque picture of itself, or `None` when no page needs it, none could be
 /// rendered, or the copy can't be read or written. Pages without transparency stay as they are.
 ///
@@ -115,7 +115,7 @@ fn flattened_for_job(bytes: Arc<Vec<u8>>, dpi: f64, grayscale: bool) -> Option<F
         let selected: Vec<_> = pages
             .iter()
             .map(|page| {
-                pdfcraft_preflight::page_uses_transparency(&doc, &page.dict).then(|| {
+                pdfcraft_preflight::page_draws_transparency(&doc, &page.dict).then(|| {
                     let (width, height) = page.display_size(&doc);
                     let sheet = spool_raster::Sheet { size: [width, height], display_to_user: page.view_matrix(&doc), dpi, grayscale };
                     spool_raster::Page { object: page.obj, sheet }
@@ -461,7 +461,7 @@ mod tests {
         let (page, content) = page_of(&doc, 0);
         assert_eq!(page.get(b"MediaBox"), Some(&Object::Array([0, 0, 612, 792].map(Object::Int).to_vec())));
         assert_eq!(content.matches(" Do").count(), 4, "{content}");
-        assert!(!pdfcraft_preflight::page_uses_transparency(&doc, &page));
+        assert!(!pdfcraft_preflight::page_draws_transparency(&doc, &page));
         assert_eq!(tiled(Arc::new(flat)), None);
     }
 
@@ -502,6 +502,30 @@ mod tests {
         // US Letter at 150 dpi is 1275 × 1650 pixels: one tile.
         assert_eq!(page_images(&doc, 1), [(1275, 1650, false)]);
         assert_eq!(page_of(&doc, 1).1.matches(" Do").count(), 1);
+    }
+
+    /// Seven pages share one resource dictionary holding a soft-masked image only the first page
+    /// draws: the other six are not flattened.
+    #[test]
+    fn pages_sharing_a_transparent_resource_they_dont_draw_are_not_flattened() {
+        let source = pdf_of(|doc| {
+            let first = soft_masked_page(doc);
+            let Some(Object::Dict(resources)) = first.get(b"Resources").cloned() else { panic!("resources") };
+            let shared = doc.add(Object::Dict(resources));
+            (0..7)
+                .map(|n| {
+                    let mut p = if n == 0 { first.clone() } else { vector_page(doc) };
+                    p.set("Resources", Object::Ref(shared));
+                    p
+                })
+                .collect()
+        });
+        let flat = flattened(Arc::new(source), 150.0).expect("flattened");
+        let doc = Document::open(Arc::new(flat)).unwrap();
+        assert_eq!(page_images(&doc, 0), [(1275, 1650, false)]);
+        for n in 1..7 {
+            assert_eq!(page_of(&doc, n).1, String::from_utf8_lossy(BLUE_SQUARE), "page {}", n + 1);
+        }
     }
 
     /// The picture lands where the page showed what it pictures, on a page turned a quarter
