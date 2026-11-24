@@ -39,7 +39,9 @@ mod layout;
 pub(crate) use background::TextBackground;
 use draft::{ParagraphCover, ParagraphText};
 pub use image::{CropMode, ImageAction, ImageSelection};
-pub(crate) use image::{PictureMenu, delete_picture, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen};
+pub(crate) use image::{
+    PictureMenu, delete_picture, grouped_text_under, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen,
+};
 pub(crate) use layout::editor_font;
 #[cfg(test)]
 use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job};
@@ -926,6 +928,11 @@ pub(crate) fn paragraph_controls(
             edit = edit.or_else(|| open_by_click(session, doc, page, block, geo));
         }
     }
+    // A grouped-text click whose page left the view before its preparation applied opens nothing
+    // later: coming back to the page is not that click.
+    if session.pending_edit.is_none() && session.grouped_text_click.as_ref().is_some_and(|c| !body.pages.iter().any(|p| p.page == c.page)) {
+        session.grouped_text_click = None;
+    }
     edit.or_else(|| editor_session(ui, body, session, doc, geo))
 }
 
@@ -963,16 +970,24 @@ fn open_waiting(
     // none if the point is on the group's artwork. A preparation that failed left the page as it
     // was, where no paragraph is at that point. It is taken either way, once the queued
     // preparation has run; this control also runs in the pass that queued it.
+    // Add text's press there instead starts the box it would have started (`new_box`).
     let open_here = session.line_editor.as_ref().is_some_and(|e| e.page == page);
     if session.pending_edit.is_none()
-        && let Some((_, [x, y])) = session.grouped_text_click.take_if(|(p, _)| *p == page)
-        && gate
-        && !open_here
-        && let Some(xf) = session.page_xform(page, geo)
-        && let at = user_to_screen(&xf, &doc.info, page, x, y)
-        && let Some(block) = boxes.iter().rposition(|b| b.contains(at))
+        && let Some(click) = session.grouped_text_click.take_if(|c| c.page == page)
     {
-        open_editor(session, doc, page, block, geo);
+        if !gate || open_here {
+            return;
+        }
+        let [x, y] = click.at;
+        let block = session.page_xform(page, geo).and_then(|xf| {
+            let at = user_to_screen(&xf, &doc.info, page, x, y);
+            boxes.iter().rposition(|b| b.contains(at))
+        });
+        match block {
+            Some(block) => open_editor(session, doc, page, block, geo),
+            None if session.content.draft.is_none() => session.content.draft = click.new_box,
+            None => {}
+        }
     }
 }
 
@@ -1680,6 +1695,62 @@ mod tests {
         .clear();
         assert!(sizes.len() >= 3, "a section for each word: {sizes:?}");
         assert!(sizes.iter().all(|size| (size - 11.0).abs() < 0.05), "every word at the phrase's 11 pt: {sizes:?}");
+    }
+
+    /// A 612 × 792 pt page that draws a 4 × 4 grey picture over all of it and `form` (a Form
+    /// XObject drawing `content` within `bbox`, with the picture and Helvetica as resources).
+    fn grouped_page(page_content: &str, bbox: [f64; 4], content: &str) -> Vec<u8> {
+        let [x0, y0, x1, y1] = bbox;
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R /Fm0 7 0 R >> >> >>")
+            .stream("", page_content)
+            .stream("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8", [200u8; 16])
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+            .stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [{x0} {y0} {x1} {y1}] /Resources << /XObject << /Im0 5 0 R >> /Font << /F1 6 0 R >> >>"
+                ),
+                content,
+            )
+            .build()
+    }
+
+    /// Add text looks for grouped text under the point pressed: a scan and its recognized words
+    /// grouped in one form have it anywhere on the group, words or paper; a group of the words
+    /// alone over a page picture has it on the group only; a group that draws only the picture has
+    /// none; and a clip keeps it to what the clip lets through.
+    #[test]
+    fn grouped_text_is_found_under_the_group_that_draws_it() {
+        const PICTURE: &str = "q 612 0 0 792 0 0 cm /Im0 Do Q\n";
+        const WORDS: &str = "BT 3 Tr /F1 12 Tf 72 700 Td (Recognized) Tj ET\n";
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let ids: Vec<_> = [
+            grouped_page("/Fm0 Do\n", [0.0, 0.0, 612.0, 792.0], &format!("{PICTURE}{WORDS}")),
+            grouped_page(&format!("{PICTURE}/Fm0 Do\n"), [60.0, 690.0, 200.0, 720.0], WORDS),
+            grouped_page("/Fm0 Do\n", [0.0, 0.0, 612.0, 792.0], PICTURE),
+            // The scan and its words grouped, drawn under a clip that keeps only the bottom left corner.
+            grouped_page("q 0 0 50 50 re W n /Fm0 Do Q\n", [0.0, 0.0, 612.0, 792.0], &format!("{PICTURE}{WORDS}")),
+            // The same group under a clip off the page: nothing of it is painted.
+            grouped_page("q 700 900 10 10 re W n /Fm0 Do Q\n", [0.0, 0.0, 612.0, 792.0], &format!("{PICTURE}{WORDS}")),
+        ]
+        .into_iter()
+        .map(|bytes| {
+            app.open_bytes(&egui::Context::default(), "scan.pdf", None, bytes).unwrap();
+            app.views.last().unwrap().id
+        })
+        .collect();
+        let doc = |i: usize| app.session.get(ids[i]).unwrap();
+        let (word, paper) = ([100.0, 704.0], [300.0, 300.0]);
+
+        assert!(grouped_text_under(doc(0), 0, word) && grouped_text_under(doc(0), 0, paper), "the whole page is the group");
+        assert!(grouped_text_under(doc(1), 0, word), "on the group of words");
+        assert!(!grouped_text_under(doc(1), 0, paper), "the page's own picture is no group");
+        assert!(!grouped_text_under(doc(2), 0, word), "a group of the picture alone has no text");
+        assert!(grouped_text_under(doc(3), 0, [25.0, 25.0]), "inside the clip");
+        assert!(!grouped_text_under(doc(3), 0, word), "the words are clipped away: nothing painted there takes the press");
+        assert!(!grouped_text_under(doc(4), 0, word), "a group clipped away entirely takes no press");
     }
 
     #[test]

@@ -35,6 +35,12 @@ only the rows it covers. Changing the whole paragraph's formatting, width or pos
 every row.
 
 Add Text also opens existing text when it is clicked; a blank-space click starts a new item.
+Grouped text opens the same way. Some scanners save a searchable PDF with the page picture and
+its recognized words in one Form XObject. A click anywhere on such a group prepares the page
+(the undoable **Prepare grouped text** step), then opens the paragraph clicked, or starts a new
+box there when the prepared page has no paragraph at that point (the scan's paper). A click on a
+group without text starts a box and prepares nothing. While a paragraph is open or an added box
+holds typing, the first click on grouped text only closes or keeps it; the next opens the text.
 Both text tools retype an added text item with one click. Draft boxes grow to the page edge
 before wrapping, and the saved item uses that width. A single visual source row grows across font/style boundaries;
 multi-row paragraphs retain their existing wrap width. Retyping uses a preview with only

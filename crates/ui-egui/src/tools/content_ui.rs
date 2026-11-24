@@ -543,9 +543,23 @@ impl<'a> AddTextTool<'a> {
         AddTextTool { session, doc, pages, style }
     }
 
+    /// The empty box, in the Add text style, that a click at `at` (screen) on `page` starts.
+    fn new_box(&self, page: usize, at: Pos2) -> Option<TextDraft> {
+        let frame = PageFrame::of_page(self.pages, &self.doc.info, page)?;
+        let at = frame.display(at);
+        let mut style = self.style.clone();
+        style.text.clear();
+        let page_width = self.doc.info.pages.get(page).map_or(f64::INFINITY, |p| p.width as f64);
+        let rect = [at[0], at[1] - style.size * 1.2, (at[0] + 200.0).min(page_width), at[1]];
+        style.rect = rect;
+        let mut draft = TextDraft::new(page, None, rect, String::new(), style);
+        draft.focus = true;
+        Some(draft)
+    }
+
     /// The box a click at `at` (screen) on `page` starts.
     fn start_box(&mut self, page: usize, at: Pos2) {
-        let Some(frame) = PageFrame::of_page(self.pages, &self.doc.info, page) else { return };
+        let Some(draft) = self.new_box(page, at) else { return };
         let added = self.doc.added();
         let cv = &mut self.session.content;
         // Text that can't be drawn stays where it is being typed (#125).
@@ -557,18 +571,44 @@ impl<'a> AddTextTool<'a> {
         let typed = cv.finish_draft(added);
         // The Format panel styles the new text, not the box just kept.
         (cv.selected, cv.select_added) = (None, None);
-        let at = frame.display(at);
-        let mut style = self.style.clone();
-        style.text.clear();
-        let page_width = self.doc.info.pages.get(page).map_or(f64::INFINITY, |p| p.width as f64);
-        let rect = [at[0], at[1] - style.size * 1.2, (at[0] + 200.0).min(page_width), at[1]];
-        style.rect = rect;
-        let mut draft = TextDraft::new(page, None, rect, String::new(), style);
-        draft.focus = true;
         cv.draft = Some(draft);
         if typed.is_some() {
             self.session.pending_edit = typed;
         }
+    }
+
+    /// A press at `at` (screen) on grouped artwork with text on `placed`'s page, such as a scan
+    /// whose recognized words are drawn inside the same Form XObject: the page's grouped text is
+    /// prepared and the paragraph pressed opens, as it does under Edit text & images, instead of a
+    /// new box starting over text already there. Where the prepared page has no paragraph at that
+    /// point, the box the press would have started starts there. A box being typed is kept first,
+    /// a paragraph open is closed by the same press, and an edit waiting is let finish: that press
+    /// does only that, and the next opens the grouped text, as under Edit text & images. Whether
+    /// the press was taken.
+    fn open_grouped_text(&mut self, placed: &PlacedPage, at: Pos2) -> bool {
+        let Some(user) = crate::link_ui::to_user(placed, &self.doc.info, at) else { return false };
+        if !crate::edit_text_ui::grouped_text_under(self.doc, placed.page, user) {
+            return false;
+        }
+        if self.session.pending_edit.is_some() || self.session.line_editor.is_some() {
+            return true;
+        }
+        let Some(new_box) = self.new_box(placed.page, at) else { return false };
+        let cv = &mut self.session.content;
+        if cv.hold_blocked() {
+            return true;
+        }
+        let typed = cv.finish_draft(self.doc.added());
+        (cv.selected, cv.select_added) = (None, None);
+        if typed.is_some() {
+            self.session.pending_edit = typed;
+            return true;
+        }
+        self.session.image_selection = None;
+        self.session.grouped_text_click =
+            Some(crate::canvas::GroupedTextClick { page: placed.page, at: user, tool: crate::QuickTool::AddText, new_box: Some(new_box) });
+        self.session.pending_edit = Some(Edit::PrepareText { page: placed.page });
+        true
     }
 }
 
@@ -582,6 +622,9 @@ impl PageFrame {
 impl CanvasTool for AddTextTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(placed) = self.pages.iter().find(|p| p.rect.contains(pointer.pos)) else { return ToolAction::Ignored };
+        if self.open_grouped_text(placed, pointer.pos) {
+            return ToolAction::Done;
+        }
         self.start_box(placed.page, pointer.pos);
         ToolAction::Done
     }
