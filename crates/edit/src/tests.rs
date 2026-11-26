@@ -2679,9 +2679,15 @@ fn a_shekel_sign_beside_a_number_in_hebrew_text_uses_the_hebrew_face() {
         align: Align::Right,
         ..AddedText::default()
     };
-    if !pdfcraft_fonts::hebrew_has('₪') {
+    if pdfcraft_fonts::document_hebrew_font(false).is_none() {
         assert_eq!(first_undrawable(&text(samples[2], 700.0)), Some('ה'));
         eprintln!("skipping the shekel drawing checks: built without a craft-fonts Hebr face (set CRAFT_FONTS_DIR)");
+        return;
+    }
+    if !pdfcraft_fonts::hebrew_has('₪') {
+        // A Hebrew face without the shekel draws the letters but must still refuse the sign.
+        assert_eq!(first_undrawable(&text(samples[2], 700.0)), Some('₪'));
+        eprintln!("skipping the shekel drawing checks: the craft-fonts Hebr face has no U+20AA");
         return;
     }
     let mut doc = fixture();
