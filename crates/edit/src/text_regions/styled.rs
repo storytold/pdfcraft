@@ -746,7 +746,9 @@ fn page_font_metrics(
     (fonts, metrics)
 }
 
-fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+/// `centred`: the block is a title on the page's centre ([`is_centred`]), laid out centred unless an
+/// alignment is asked for.
+fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &BlockStyle, centred: bool) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -761,9 +763,9 @@ fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &B
     }
     let (dx, dy) = axes.apply(dx, dy);
     // A recognised phrase is never wrapped: it grows along its line, past the page's edge if it
-    // must, as its changed words do on an upright page (#8475). One set flush right or centred
-    // keeps its box, as a page's own single line does, growing to the margin.
-    let natural = if block.invisible && matches!(style.align, None | Some(crate::added::Align::Left)) {
+    // must, as its changed words do on an upright page (#8475). One flush right or centred, asked
+    // for or on its own, keeps its box, as a page's own single line does, growing to the margin.
+    let natural = if block.invisible && !centred && matches!(style.align, None | Some(crate::added::Align::Left)) {
         14_400.0
     } else if block.invisible || block.rows.len() == 1 {
         (crop[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
@@ -1999,7 +2001,10 @@ pub(crate) fn rewrite_styled_block(
     let overrides = styled.overrides;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
-    let (dx, dy, width) = paragraph_geometry(crop, axes, block, style)?;
+    // A title on the page's centre, judged from the page's own lines (#2581), in display axes: the
+    // runs a formatting range added sit past `source_count` and are not the page's lines.
+    let centered = is_centred(block, lines.get(..source_count).unwrap_or(lines), (crop[0] + crop[2]) / 2.0, first.size);
+    let (dx, dy, width) = paragraph_geometry(crop, axes, block, style, centered)?;
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2135,7 +2140,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
         .windows(2)
