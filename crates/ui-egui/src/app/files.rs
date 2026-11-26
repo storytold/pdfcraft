@@ -918,6 +918,8 @@ impl PdfCraftApp {
     pub fn open_recent(&mut self, path: &str) {
         if let Some(i) = self.tab_showing(path) {
             self.active = Some(i);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.refresh_on_reopen(i);
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             self.open_path(path);
@@ -989,6 +991,8 @@ impl PdfCraftApp {
         if let Some(i) = self.tab_showing(path) {
             self.startup_superseded = true;
             self.active = Some(i);
+            // Opened again: a newer file at the same path (a mail attachment saved again) shows.
+            self.refresh_on_reopen(i);
             if let Some((layout, continuous)) = display_override
                 && let Some(view) = self.views.get_mut(i)
             {
