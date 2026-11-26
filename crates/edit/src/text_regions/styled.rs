@@ -760,8 +760,10 @@ fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &B
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
     let (dx, dy) = axes.apply(dx, dy);
+    // A recognised phrase grows to the page's edge, not its margin: the scan put it where it is.
+    let margin = if block.invisible { 0.0 } else { 36.0 };
     let natural = if block.invisible || block.rows.len() == 1 {
-        (crop[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        (crop[2] - margin - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
     };
