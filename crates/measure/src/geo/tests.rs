@@ -390,3 +390,75 @@ fn wkt1_parameters_without_a_unit_take_the_geographic_unit() {
     near(l.n, 45_f64.to_radians().sin(), 1e-12);
     near(l.lon0, 9_f64.to_radians(), 1e-12);
 }
+
+/// The UTM zone 11N viewport of a 10 km square, as in `a_utm_viewport_is_fitted_in_the_projected_plane`,
+/// with extra measure dictionary entries.
+fn utm_square(extra: &str) -> GeoPage {
+    let tm = utm(WGS84, 11, false).unwrap();
+    let corner = |e: f64, n: f64| {
+        let (lat, lon) = tm.inverse([e, n]).unwrap();
+        format!("{} {}", lat.to_degrees(), lon.to_degrees())
+    };
+    let gpts =
+        [corner(400_000.0, 3_770_000.0), corner(400_000.0, 3_780_000.0), corner(410_000.0, 3_780_000.0), corner(410_000.0, 3_770_000.0)].join(" ");
+    GeoPage::read(&page_with(&geo_viewport(&format!("/GPTS [{gpts}] /GCS << /Type /PROJCS /EPSG 32611 >> {extra}"))), 0).unwrap()
+}
+
+#[test]
+fn distances_and_areas_on_a_utm_map_are_measured_on_the_ground() {
+    // 90–100 km west of the central meridian, UTM's scale factor is just under 1, so the ground
+    // is a little longer than the grid: a 10 km grid edge is between 10 km and 10 km / 0.9996.
+    let page = utm_square("");
+    let edge = page.measure(Kind::Distance, &[[100.0, 100.0], [500.0, 100.0]]).unwrap().unwrap();
+    assert!(edge.metres > 10_000.0 && edge.metres < 10_000.0 / 0.9996, "{edge:?}");
+    assert_eq!(edge.unit, "km");
+    near(edge.value, edge.metres / 1000.0, 1e-9);
+    let square = [[100.0, 100.0], [100.0, 700.0], [500.0, 700.0], [500.0, 100.0]];
+    let area = page.measure(Kind::Area, &square).unwrap().unwrap();
+    assert!(area.square_metres > 1e8 && area.square_metres < 1e8 / (0.9996 * 0.9996), "{area:?}");
+    assert!(area.metres > 4.0 * edge.metres * 0.999, "the perimeter closes: {area:?}");
+    // Repeating the first vertex to close the ring changes nothing.
+    let closed = [square.as_slice(), &[[100.0, 100.0]]].concat();
+    near(page.measure(Kind::Area, &closed).unwrap().unwrap().square_metres, area.square_metres, 1e-6);
+    // A short distance stays in metres.
+    let short = page.measure(Kind::Distance, &[[100.0, 100.0], [110.0, 100.0]]).unwrap().unwrap();
+    assert_eq!(short.unit, "m");
+    assert!(short.metres < 1000.0);
+}
+
+#[test]
+fn a_maps_preferred_units_are_used() {
+    let page = utm_square("/PDU [/MI /A /DEG]");
+    let edge = page.measure(Kind::Distance, &[[100.0, 100.0], [500.0, 100.0]]).unwrap().unwrap();
+    assert_eq!(edge.unit, "mi");
+    near(edge.value, edge.metres / 1609.344, 1e-9);
+    let area = page.measure(Kind::Area, &[[100.0, 100.0], [100.0, 700.0], [500.0, 700.0]]).unwrap().unwrap();
+    assert_eq!(area.unit, "acres");
+    assert!(area.value > area.square_metres / 4047.0 && area.value < area.square_metres / 4046.0);
+}
+
+#[test]
+fn distances_follow_the_datums_ellipsoid() {
+    // The same latitudes and longitudes on NAD27's Clarke 1866 ellipsoid and on WGS 84 are
+    // different distances apart.
+    let measured = |gcs: &str| {
+        let page = GeoPage::read(&page_with(&geo_viewport(&format!("{CORNERS} /GCS {gcs}"))), 0).unwrap();
+        page.measure(Kind::Distance, &[[100.0, 100.0], [500.0, 700.0]]).unwrap().unwrap().metres
+    };
+    let (nad27, wgs84) = (measured("<< /Type /GEOGCS /EPSG 4267 >>"), measured("<< /Type /GEOGCS /EPSG 4326 >>"));
+    assert!((nad27 - wgs84).abs() > 1.0, "{nad27} vs {wgs84}");
+    near(nad27, wgs84, wgs84 * 1e-3);
+}
+
+#[test]
+fn measuring_needs_every_point_on_one_map() {
+    let map = geo_viewport(&format!("{CORNERS} /GCS << /Type /GEOGCS /EPSG 4326 >>"));
+    let inset = geo_viewport(&format!("{CORNERS} /GCS << /Type /GEOGCS /EPSG 4326 >>")).replace("[100 100 500 700]", "[400 600 500 700]");
+    let page = GeoPage::read(&page_with(&format!("{map} {inset}")), 0).unwrap();
+    assert!(page.measure(Kind::Distance, &[[150.0, 150.0], [300.0, 300.0]]).unwrap().is_ok());
+    let why = page.measure(Kind::Distance, &[[150.0, 150.0], [450.0, 650.0]]).unwrap().unwrap_err();
+    assert!(why.contains("same map"), "{why}");
+    // Off every map: nothing to measure geospatially.
+    assert!(page.measure(Kind::Distance, &[[50.0, 50.0], [300.0, 300.0]]).is_none());
+    assert!(page.measure(Kind::Distance, &[]).is_none());
+}

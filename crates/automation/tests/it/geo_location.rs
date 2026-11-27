@@ -120,3 +120,35 @@ fn unusable_registrations_and_arguments_are_reported() {
         assert!(a.call("measure_geo", &args).is_err(), "{args} was accepted");
     }
 }
+
+#[test]
+fn measure_info_adds_the_length_and_area_on_the_earth_on_a_map() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("map.pdf"), map("<< /Type /GEOGCS /EPSG 4326 >>")).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = tool(&mut a, "doc_open", json!({"path":"map.pdf"}))["doc"].as_u64().unwrap();
+
+    // The map's west edge, 35°N to 34°N along 118°W: one degree of latitude, about 111 km.
+    let out = tool(&mut a, "measure_info", json!({"doc":doc,"page":1,"points":[[100,100],[100,700]]}));
+    let geodesic = &out["geodesic"];
+    let metres = geodesic["metres"].as_f64().unwrap();
+    assert!((110_000.0..112_000.0).contains(&metres), "{geodesic}");
+    assert_eq!(geodesic["unit"], "km");
+    assert_eq!(geodesic["viewport"], "Quadrangle");
+    assert!(out.get("reading").is_none(), "the map's own dictionary is no drawing scale: {out}");
+
+    // The whole map: about 111 km by 92 km at 34.5°N.
+    let out = tool(&mut a, "measure_info", json!({"doc":doc,"page":1,"type":"area","points":[[100,100],[500,100],[500,700],[100,700]]}));
+    let square_metres = out["geodesic"]["square_metres"].as_f64().unwrap();
+    assert!((9.9e9..10.5e9).contains(&square_metres), "{}", out["geodesic"]);
+    assert_eq!(out["geodesic"]["unit"], "km²");
+
+    // From the map onto the drawing-scale legend: no single map holds both points.
+    let out = tool(&mut a, "measure_info", json!({"doc":doc,"page":1,"points":[[300,400],[560,650]]}));
+    assert!(out["geodesic"]["error"].as_str().unwrap().contains("same map"), "{out}");
+    // On the legend alone, or on a page without a map, there is only the drawing-scale reading.
+    let out = tool(&mut a, "measure_info", json!({"doc":doc,"page":1,"points":[[530,610],[590,690]]}));
+    assert!(out.get("geodesic").is_none() && out["reading"]["unit"] == "mi", "{out}");
+    let out = tool(&mut a, "measure_info", json!({"doc":doc,"page":2,"points":[[10,10],[90,90]]}));
+    assert!(out.get("geodesic").is_none(), "{out}");
+}

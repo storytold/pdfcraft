@@ -14,7 +14,7 @@
 //!
 //! Every input is untrusted: arrays, text and nesting are bounded, and a viewport that can't be
 //! read is reported with a reason, never a panic. The PDF data is only read.
-use super::{MAX_VIEWPORTS, Point, Result, check_points, invalid, page, text};
+use super::{Kind, MAX_VIEWPORTS, Point, Result, check_points, invalid, open_polygon, page, text};
 use pdfcraft_cos::{Dict, Document, Object};
 use serde::Serialize;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
@@ -71,6 +71,77 @@ pub struct Location {
     pub viewport: String,
 }
 
+/// A distance, perimeter or area measured on the Earth between points on a map page.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GeoMeasure {
+    pub kind: Kind,
+    /// The path's length on the ellipsoid in metres (an area's perimeter).
+    pub metres: f64,
+    /// An area's size on the ellipsoid in square metres; 0 for a distance or perimeter.
+    pub square_metres: f64,
+    /// The length (or area) in `unit`: the map's preferred unit, else metres or kilometres.
+    pub value: f64,
+    pub unit: String,
+    /// `value` and `unit` to two decimals.
+    pub label: String,
+    pub crs: Crs,
+    pub method: Method,
+    pub viewport: String,
+}
+
+/// The units a map asks distances and areas to be shown in: `/PDU`, an array of a linear unit
+/// name, an area unit name and an angle unit name (ISO 32000-2 §12.9).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Units {
+    /// The unit's label and metres per unit.
+    linear: Option<(&'static str, f64)>,
+    /// The unit's label and square metres per unit.
+    area: Option<(&'static str, f64)>,
+}
+impl Units {
+    fn read(doc: &Document, d: &Dict) -> Self {
+        let Some(list) = d.get(b"PDU").map(|o| doc.resolve(o)) else { return Self::default() };
+        let Some(list) = list.as_array() else { return Self::default() };
+        let name = |i: usize| list.get(i).map(|n| doc.resolve(n)).and_then(|n| n.as_name().map(<[u8]>::to_vec)).unwrap_or_default();
+        let linear = match name(0).as_slice() {
+            b"M" => Some(("m", 1.0)),
+            b"KM" => Some(("km", 1000.0)),
+            b"FT" => Some(("ft", 0.3048)),
+            b"USFT" => Some(("US ft", 1200.0 / 3937.0)),
+            b"MI" => Some(("mi", 1609.344)),
+            b"NM" => Some(("nmi", 1852.0)),
+            _ => None,
+        };
+        let area = match name(1).as_slice() {
+            b"SQM" => Some(("m²", 1.0)),
+            b"HA" => Some(("ha", 10_000.0)),
+            b"SQKM" => Some(("km²", 1e6)),
+            b"SQFT" => Some(("ft²", 0.3048 * 0.3048)),
+            b"A" => Some(("acres", 4_046.856_422_4)),
+            b"SQMI" => Some(("mi²", 1609.344 * 1609.344)),
+            _ => None,
+        };
+        Self { linear, area }
+    }
+    /// A length in metres in the preferred unit, else metres below a kilometre and kilometres above.
+    fn linear(self, metres: f64) -> (f64, &'static str) {
+        match self.linear {
+            Some((label, per)) => (metres / per, label),
+            None if metres < 1000.0 => (metres, "m"),
+            None => (metres / 1000.0, "km"),
+        }
+    }
+    /// An area in square metres in the preferred unit, else square metres below a square kilometre
+    /// and square kilometres above.
+    fn area(self, square_metres: f64) -> (f64, &'static str) {
+        match self.area {
+            Some((label, per)) => (square_metres / per, label),
+            None if square_metres < 1e6 => (square_metres, "m²"),
+            None => (square_metres / 1e6, "km²"),
+        }
+    }
+}
+
 /// An ellipsoid by its semi-major axis (metres) and flattening.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ellipsoid {
@@ -80,6 +151,8 @@ struct Ellipsoid {
 const WGS84: Ellipsoid = Ellipsoid { a: 6_378_137.0, f: 1.0 / 298.257_223_563 };
 const GRS80: Ellipsoid = Ellipsoid { a: 6_378_137.0, f: 1.0 / 298.257_222_101 };
 const CLARKE_1866: Ellipsoid = Ellipsoid { a: 6_378_206.4, f: 1.0 / 294.978_698_214 };
+const INTERNATIONAL_1924: Ellipsoid = Ellipsoid { a: 6_378_388.0, f: 1.0 / 297.0 };
+const AIRY_1830: Ellipsoid = Ellipsoid { a: 6_377_563.396, f: 1.0 / 299.324_964_6 };
 impl Ellipsoid {
     fn new(a: f64, inverse_flattening: f64) -> Option<Self> {
         let f = if inverse_flattening == 0.0 { 0.0 } else { 1.0 / inverse_flattening };
@@ -320,30 +393,34 @@ struct Known {
     name: String,
     projected: bool,
     projection: Option<Projection>,
+    /// The ellipsoid distances and areas are measured on.
+    ellipsoid: Ellipsoid,
 }
 
 /// The common EPSG codes of map PDFs: geographic systems, UTM zones of the usual datums, and Web
 /// Mercator. Anything else needs WKT.
 fn epsg(code: i64) -> Option<Known> {
-    let geographic = |name: &str| Some(Known { name: name.into(), projected: false, projection: None });
-    let projected = |name: String, projection: Option<Projection>| Some(Known { name, projected: true, projection });
+    let geographic = |name: &str, ellipsoid| Some(Known { name: name.into(), projected: false, projection: None, ellipsoid });
+    let projected = |name: String, ellipsoid, projection: Option<Projection>| Some(Known { name, projected: true, projection, ellipsoid });
     match code {
-        4326 => geographic("WGS 84"),
-        4269 => geographic("NAD83"),
-        4267 => geographic("NAD27"),
-        4258 => geographic("ETRS89"),
-        4283 => geographic("GDA94"),
-        7844 => geographic("GDA2020"),
-        4617 => geographic("NAD83(CSRS)"),
-        4230 => geographic("ED50"),
-        4277 => geographic("OSGB 1936"),
-        32601..=32660 => projected(format!("WGS 84 / UTM zone {}N", code - 32600), utm(WGS84, code - 32600, false)),
-        32701..=32760 => projected(format!("WGS 84 / UTM zone {}S", code - 32700), utm(WGS84, code - 32700, true)),
-        26901..=26923 => projected(format!("NAD83 / UTM zone {}N", code - 26900), utm(GRS80, code - 26900, false)),
-        26701..=26722 => projected(format!("NAD27 / UTM zone {}N", code - 26700), utm(CLARKE_1866, code - 26700, false)),
-        25828..=25838 => projected(format!("ETRS89 / UTM zone {}N", code - 25800), utm(GRS80, code - 25800, false)),
-        28348..=28358 => projected(format!("GDA94 / MGA zone {}", code - 28300), utm(GRS80, code - 28300, true)),
-        3857 | 900_913 | 3785 | 102_100 | 102_113 => projected("WGS 84 / Pseudo-Mercator".into(), Some(Projection::WebMercator { r: WGS84.a })),
+        4326 => geographic("WGS 84", WGS84),
+        4269 => geographic("NAD83", GRS80),
+        4267 => geographic("NAD27", CLARKE_1866),
+        4258 => geographic("ETRS89", GRS80),
+        4283 => geographic("GDA94", GRS80),
+        7844 => geographic("GDA2020", GRS80),
+        4617 => geographic("NAD83(CSRS)", GRS80),
+        4230 => geographic("ED50", INTERNATIONAL_1924),
+        4277 => geographic("OSGB 1936", AIRY_1830),
+        32601..=32660 => projected(format!("WGS 84 / UTM zone {}N", code - 32600), WGS84, utm(WGS84, code - 32600, false)),
+        32701..=32760 => projected(format!("WGS 84 / UTM zone {}S", code - 32700), WGS84, utm(WGS84, code - 32700, true)),
+        26901..=26923 => projected(format!("NAD83 / UTM zone {}N", code - 26900), GRS80, utm(GRS80, code - 26900, false)),
+        26701..=26722 => projected(format!("NAD27 / UTM zone {}N", code - 26700), CLARKE_1866, utm(CLARKE_1866, code - 26700, false)),
+        25828..=25838 => projected(format!("ETRS89 / UTM zone {}N", code - 25800), GRS80, utm(GRS80, code - 25800, false)),
+        28348..=28358 => projected(format!("GDA94 / MGA zone {}", code - 28300), GRS80, utm(GRS80, code - 28300, true)),
+        3857 | 900_913 | 3785 | 102_100 | 102_113 => {
+            projected("WGS 84 / Pseudo-Mercator".into(), WGS84, Some(Projection::WebMercator { r: WGS84.a }))
+        }
         _ => None,
     }
 }
@@ -526,14 +603,17 @@ fn from_wkt(text: &str) -> std::result::Result<(Known, std::result::Result<(), S
         _ => None,
     });
     match root.name.as_str() {
-        "GEOGCS" | "GEOGCRS" | "GEODCRS" | "GEOGRAPHICCRS" | "GEODETICCRS" => Ok((Known { name, projected: false, projection: None }, Ok(()))),
+        "GEOGCS" | "GEOGCRS" | "GEODCRS" | "GEOGRAPHICCRS" | "GEODETICCRS" => {
+            Ok((Known { name, projected: false, projection: None, ellipsoid: ellipsoid.unwrap_or(WGS84) }, Ok(())))
+        }
         "PROJCS" | "PROJCRS" | "PROJECTEDCRS" => {
-            let projection = projection(&root, ellipsoid.unwrap_or(WGS84));
+            let ellipsoid = ellipsoid.unwrap_or(WGS84);
+            let projection = projection(&root, ellipsoid);
             let (projection, why) = match projection {
                 Ok(p) => (Some(p), Ok(())),
                 Err(e) => (None, Err(e)),
             };
-            Ok((Known { name, projected: true, projection }, why))
+            Ok((Known { name, projected: true, projection, ellipsoid }, why))
         }
         other => Err(format!("its WKT describes a {other}, not a horizontal coordinate system")),
     }
@@ -602,6 +682,10 @@ pub struct Registration {
     /// Why the projection isn't implemented, when `method` is [`Method::Approximate`].
     pub note: Option<String>,
     projection: Option<Projection>,
+    /// The ellipsoid distances and areas are measured on.
+    ellipsoid: Ellipsoid,
+    /// The units the map asks distances and areas to be shown in (`/PDU`).
+    units: Units,
     /// The registered area in user space.
     bounds: Vec<Point>,
     /// User space to the model plane, `[a b c d e f]`: `x' = a·x + b·y + c`, `y' = d·x + e·y + f`.
@@ -731,7 +815,8 @@ impl Registration {
             return Err(invalid("its unit-square points are out of range"));
         }
         let to_user = |u: &Point| [x0 + u[0] * (x1 - x0), y0 + u[1] * (y1 - y0)];
-        let (crs, projection, note) = crs(doc, d, budget)?;
+        let (crs, projection, ellipsoid, note) = crs(doc, d, budget)?;
+        let units = Units::read(doc, d);
         let method = match (&projection, crs.projected) {
             (Some(_), _) => Method::Projected,
             (None, false) => Method::Geographic,
@@ -765,7 +850,7 @@ impl Registration {
         };
         let fit = [a, b, c, dd, e, f];
         let unfit = invert(fit).ok_or_else(|| invalid("its control points lie on one line"))?;
-        Ok(Self { crs, method, note, projection, bounds: bounds.iter().map(to_user).collect(), fit, unfit })
+        Ok(Self { crs, method, note, projection, ellipsoid, units, bounds: bounds.iter().map(to_user).collect(), fit, unfit })
     }
 
     /// The latitude and longitude (degrees) of a user-space point, if it is in the registered area.
@@ -809,7 +894,7 @@ impl Registration {
 
 /// The coordinate system of a geospatial measure dictionary, its projection when PdfCraft
 /// implements it, and a note when it is approximated.
-fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Projection>, Option<String>)> {
+fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Projection>, Ellipsoid, Option<String>)> {
     let g = d.get(b"GCS").map(|o| doc.resolve(o)).ok_or_else(|| invalid("it has no /GCS (coordinate system)"))?;
     let g = g.as_dict().ok_or_else(|| invalid("its /GCS is not a dictionary"))?;
     let kind = g.get(b"Type").map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec));
@@ -833,12 +918,12 @@ fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Proj
     let named = |k: &Known| if k.name.is_empty() { code.map_or_else(|| "Unnamed".into(), |c| format!("EPSG:{c}")) } else { k.name.clone() };
     Ok(match (from_text, known) {
         // The WKT's projection, else the EPSG code's when the WKT's isn't implemented.
-        (Some((k, Ok(()))), _) => (Crs { name: named(&k), epsg: code, projected: k.projected }, k.projection, None),
+        (Some((k, Ok(()))), _) => (Crs { name: named(&k), epsg: code, projected: k.projected }, k.projection, k.ellipsoid, None),
         (Some((k, Err(_))), Some(e)) if e.projected && e.projection.is_some() => {
-            (Crs { name: named(&k), epsg: code, projected: true }, e.projection, None)
+            (Crs { name: named(&k), epsg: code, projected: true }, e.projection, k.ellipsoid, None)
         }
-        (Some((k, Err(why))), _) => (Crs { name: named(&k), epsg: code, projected: true }, None, Some(why)),
-        (None, Some(k)) => (Crs { name: k.name.clone(), epsg: code, projected: k.projected }, k.projection, None),
+        (Some((k, Err(why))), _) => (Crs { name: named(&k), epsg: code, projected: true }, None, k.ellipsoid, Some(why)),
+        (None, Some(k)) => (Crs { name: k.name.clone(), epsg: code, projected: k.projected }, k.projection, k.ellipsoid, None),
         (None, None) => {
             let geographic = match kind.as_deref() {
                 Some(b"GEOGCS") => true,
@@ -847,7 +932,7 @@ fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Proj
             };
             let name = code.map_or_else(|| if geographic { "Geographic".into() } else { "Projected".into() }, |c| format!("EPSG:{c}"));
             let note = (!geographic).then(|| "the projection of this coordinate system is not supported yet".to_string());
-            (Crs { name, epsg: code, projected: !geographic }, None, note)
+            (Crs { name, epsg: code, projected: !geographic }, None, WGS84, note)
         }
     })
 }
@@ -946,6 +1031,61 @@ impl GeoPage {
         })
     }
 
+    /// A distance, perimeter or area measured on the Earth: `None` when the first point isn't on a
+    /// usable map, `Err` (why) when the points aren't all on the same one. A perimeter's path is
+    /// open, as for [`super::reading`]; an area's closes.
+    pub fn measure(&self, kind: Kind, points: &[Point]) -> Option<std::result::Result<GeoMeasure, String>> {
+        check_points(points).ok()?;
+        let points = if kind == Kind::Area { open_polygon(points) } else { points };
+        let first = *points.first()?;
+        let i = self.top(first)?;
+        let v = self.viewports.get(i)?;
+        let ViewportKind::Geo(r) = &v.kind else { return None };
+        r.locate(first)?;
+        let mut at = Vec::with_capacity(points.len());
+        for p in points {
+            if self.top(*p) != Some(i) {
+                return Some(Err("the points aren't all on the same map".into()));
+            }
+            let Some((lat, lon)) = r.locate(*p) else { return Some(Err("a point is outside the map's registered area".into())) };
+            at.push((lat.to_radians(), lon.to_radians()));
+        }
+        let mut length: f64 = at
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(geodesic::distance(r.ellipsoid, *a, *b)),
+                _ => None,
+            })
+            .sum();
+        let (area, value, unit) = if kind == Kind::Area {
+            if let (Some(a), Some(b)) = (at.last(), at.first())
+                && at.len() >= 3
+            {
+                length += geodesic::distance(r.ellipsoid, *a, *b);
+            }
+            let area = geodesic::area(r.ellipsoid, &at);
+            let (value, unit) = r.units.area(area);
+            (area, value, unit)
+        } else {
+            let (value, unit) = r.units.linear(length);
+            (0.0, value, unit)
+        };
+        if !value.is_finite() || !length.is_finite() {
+            return Some(Err("the measurement is out of range".into()));
+        }
+        Some(Ok(GeoMeasure {
+            kind,
+            metres: length,
+            square_metres: area,
+            value,
+            unit: unit.into(),
+            label: format!("{value:.2} {unit}"),
+            crs: r.crs.clone(),
+            method: r.method,
+            viewport: v.name.clone(),
+        }))
+    }
+
     /// The index of the last viewport containing a user-space point: the one that decides there.
     fn top(&self, at: Point) -> Option<usize> {
         self.viewports.iter().rposition(|v| at[0] >= v.bbox[0] && at[0] <= v.bbox[2] && at[1] >= v.bbox[1] && at[1] <= v.bbox[3])
@@ -962,6 +1102,8 @@ pub fn dms(lat: f64, lon: f64) -> String {
     };
     format!("{} {}", part(lat, 'N', 'S'), part(lon, 'E', 'W'))
 }
+
+mod geodesic;
 
 #[cfg(test)]
 mod tests;

@@ -44,9 +44,28 @@ impl Automation {
         let (page, points) = self.measurement_points(a)?;
         let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance")).ok_or_else(|| failed("type must be distance, perimeter or area"))?;
         let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
-        let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
-        let reading = measure::reading(kind, &points, &scale).map_err(failed)?;
-        Ok(json!({"reading":reading,"scale":scale}))
+        let doc = self.doc(a)?;
+        let drawing = doc
+            .measurement_scale(page, at)
+            .and_then(|scale| measure::reading(kind, &points, &scale).map(|reading| (reading, scale)).map_err(|e| e.to_string()));
+        // On a map page, also the length or area on the Earth. A page whose viewports can't be
+        // read has no map to measure on.
+        let geodesic = match doc.geo_page(page).ok().and_then(|geo| geo.measure(kind, &points)) {
+            Some(Ok(m)) => Some(json!(m)),
+            Some(Err(why)) => Some(json!({"error":why})),
+            None => None,
+        };
+        // A map's own geospatial measure dictionary is no drawing scale: there the geodesic
+        // reading stands alone.
+        let mut out = match (drawing, &geodesic) {
+            (Ok((reading, scale)), _) => json!({"reading":reading,"scale":scale}),
+            (Err(_), Some(_)) => json!({}),
+            (Err(e), None) => return Err(failed(e)),
+        };
+        if let Some(g) = geodesic {
+            out["geodesic"] = g;
+        }
+        Ok(out)
     }
     pub(crate) fn measurement_list(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
