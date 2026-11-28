@@ -143,6 +143,12 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
         left = left.max(f[0] + inset);
         right = right.min(f[2] - inset);
     }
+    // Rows that all end at one edge (justified text) show the measure itself: the margin is
+    // there, not somewhere in the gutter before the next column.
+    let flush = b.rows.iter().filter_map(|r| r.wrap).filter(|w| w.before[2] >= b.rect[2] - 1.0).count();
+    if flush >= 2 {
+        right = right.min(b.rect[2]);
+    }
     let (before, after) = ((row[0] - left).max(0.0), (right - end).max(0.0));
     // A centred row has its room on both sides.
     let centred = before > size && (before - after).abs() < 0.75 * size;

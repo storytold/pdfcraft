@@ -2274,3 +2274,22 @@ fn typed_bullets_in_one_tagged_paragraph_stay_items() {
         [item(700.0, " Install a new toilet"), item(686.0, " Install the sink faucet"), item(672.0, " Install new shower valves")].concat();
     assert_eq!(word_list_items(blocks), ["Install a new toilet", "Install the sink faucet", "Install new shower valves"]);
 }
+
+/// Justified rows that all end at one edge wrap there, though the gutter before the next column
+/// would have had room for a short word.
+#[test]
+fn justified_rows_wrap_at_their_own_edge() {
+    let rows = [
+        ("Dynamic languages such as JavaScript are more difficult to com-", 54.0, 293.0, 0.0),
+        ("pile than statically typed ones. Since no concrete type infor-", 54.0, 293.0, 13.4),
+        ("mation is available, traditional compilers need to emit generic", 54.0, 293.0, 30.0),
+        ("code that can handle all possible type combinations.", 54.0, 250.0, 15.0),
+    ];
+    // The right column, one block level with every row, starts 24pt past the left column.
+    let right = Block { size: 10.0, ..block("The right column runs level with the abstract, row for row.", 317.0, 655.0, 540.0, 712.0) };
+    let got = settled(vec![rows_block(&rows, None), right], Vec::new(), Vec::new());
+    assert_eq!(
+        got[0],
+        "Dynamic languages such as JavaScript are more difficult to compile than statically typed ones. Since no concrete type information is available, traditional compilers need to emit generic code that can handle all possible type combinations."
+    );
+}
