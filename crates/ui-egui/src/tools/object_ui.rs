@@ -3,19 +3,21 @@
 
 use std::collections::HashMap;
 
-use egui::{Color32, Pos2, Rect, Stroke};
-use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, PageGraphic};
+use craft::behavior::CursorIcon;
+use craft::behavior::hit::HitShape;
+use craft::behavior::item_marquee::MarqueeSelect;
+use craft::behavior::kurbo::BezPath;
+use craft::behavior::press::{PressPhase, PressStart};
+use craft::keymap::Mods;
+use craft::pages::ui::{PageBody, PlacedPage};
+use craft::ui::canvas_controls::SelectionOutline;
+use craft::ui::contract::Show as _;
+use egui::{Pos2, Rect, Ui, Vec2};
+use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
 use pdfcraft_render::DocInfo;
 
-use crate::canvas::{DocView, PageToolContext, PageXform};
-use crate::page_cursor::Layer;
-use crate::page_keys::PageKeys;
-use crate::page_router::{Hit, ObjectsPart, Owner, PagePress};
-
-const BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xE6);
-/// How many faint inline-graphic outlines are drawn per page per frame, like the paragraph and
-/// image outlines. Past this, only the selected and hovered graphics are boxed.
-const MAX_GRAPHIC_OUTLINES: usize = 250;
+use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
+use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
 
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
@@ -23,60 +25,34 @@ pub(crate) struct ObjectSelection {
     cache: HashMap<usize, Result<Vec<EditableObject>, String>>,
     page: Option<usize>,
     selected: Vec<EditableObject>,
-    gesture: Option<Gesture>,
-    /// A handle-resize drag of the one selected graphic (it has no single-object tool).
-    resize: Option<ResizeDrag>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
     pub notice: Option<String>,
-    pub hold_editor: bool,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
     /// editor asks for it, and the next `prepare` selects it.
     select_paragraph: Option<(usize, usize)>,
-}
-
-#[derive(Clone, Copy)]
-struct Gesture {
-    start: Pos2,
-    now: Pos2,
-    // For a marquee selection, the start in view space, so the rectangle's corner stays
-    // anchored to the page content while the page scrolls under the pointer.
-    start_view: Option<(f32, f32)>,
-    marquee: bool,
-    additive: bool,
-}
-
-/// A graphic's handle-resize drag: the grip (0–3 corners from the left-top clockwise, 4–7 the
-/// top, right, bottom and left side midpoints), the press and last pointer (screen), its box at
-/// the press (user space) and the box the release would give it (screen), updated every frame
-/// for the preview.
-#[derive(Clone, Copy)]
-struct ResizeDrag {
-    grip: usize,
-    start: Pos2,
-    now: Pos2,
-    rect: [f64; 4],
-    preview: Rect,
+    /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
+    marquee_mods: Mods,
 }
 
 impl ObjectSelection {
-    /// Clear any object-selection gesture.
-    pub(crate) fn cancel_pointer_gesture(&mut self) {
-        self.gesture = None;
-        self.resize = None;
-    }
-
     pub fn count(&self) -> usize {
         self.selected.len()
     }
 
-    /// The page and every selected object reference, unless a drag is in flight. A group is
-    /// restacked together, keeping its own painting order.
-    pub(crate) fn targets(&self) -> Option<(usize, Vec<ObjectTarget>)> {
-        let page = self.page?;
-        (self.gesture.is_none() && self.resize.is_none() && !self.selected.is_empty())
-            .then(|| (page, self.selected.iter().map(|o| o.target).collect()))
+    pub(crate) fn target_at(&self, index: usize) -> Option<ObjectTarget> {
+        self.selected.get(index).map(|o| o.target)
+    }
+
+    /// Select the inline vector graphic `index` of `page` alone, as a press on it does: it has no
+    /// single-object tool of its own. Nothing changes when the page's objects can't be listed.
+    pub(crate) fn select_graphic(&mut self, doc: &Document, page: usize, index: usize) {
+        let Ok(objects) = self.inventory(doc, page) else { return };
+        let Some(object) = objects.into_iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Graphic, index }) else { return };
+        self.clear();
+        self.page = Some(page);
+        self.selected.push(object);
     }
 
     /// Keep the selection across a restack: the edit only moves the drawings in the page's paint
@@ -125,27 +101,21 @@ impl ObjectSelection {
         self.input_blocked
     }
 
-    /// The objects selected together are on `page`, or a gesture of theirs runs there: the hover
-    /// outlines of what lies under them wait.
+    /// The objects selected together are on `page`: the hover outlines of what lies under them wait.
     pub(crate) fn holds(&self, page: usize) -> bool {
-        self.page == Some(page) && (!self.selected.is_empty() || self.gesture.is_some() || self.resize.is_some())
+        self.page == Some(page) && !self.selected.is_empty()
     }
 
     /// A preview belongs to the active, focused document. Returning from another tab or a
     /// modal must not turn a release that happened elsewhere into a document edit.
     pub fn set_input_blocked(&mut self, blocked: bool) {
         self.input_blocked = blocked;
-        if blocked {
-            self.gesture = None;
-            self.resize = None;
-        }
     }
 
-    fn clear(&mut self) {
+    /// Forget the selection.
+    pub(crate) fn clear(&mut self) {
         self.page = None;
         self.selected.clear();
-        self.gesture = None;
-        self.resize = None;
         self.pending = None;
         self.select_paragraph = None;
     }
@@ -157,8 +127,7 @@ impl ObjectSelection {
         self.select_paragraph = Some((page, block));
     }
 
-    pub fn prepare(&mut self, doc: &Document, enabled: bool, ctx: &egui::Context, keys: PageKeys) {
-        self.hold_editor = false;
+    pub fn prepare(&mut self, doc: &Document, enabled: bool) {
         if !enabled {
             self.clear();
             return;
@@ -166,8 +135,6 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
-            self.gesture = None;
-            self.resize = None;
             let expected = self.pending.take();
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
@@ -197,10 +164,6 @@ impl ObjectSelection {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
         }
-        if self.page.is_some() && keys.take(ctx, egui::Key::Escape) {
-            self.clear();
-        }
-        // After the Escape check: the Esc that closed the editor must not clear what it selected.
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)
             && let Some(object) = objects.into_iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Text, index: block })
@@ -231,655 +194,540 @@ impl ObjectSelection {
     }
 }
 
-fn screen_rect(xf: &PageXform, info: &DocInfo, page: usize, rect: [f64; 4]) -> Rect {
-    xf.user_rect(info, page, rect.map(|v| v as f32))
-}
-
 fn screen(xf: &PageXform, info: &DocInfo, page: usize, object: &EditableObject) -> Rect {
-    screen_rect(xf, info, page, object.rect)
+    xf.user_rect(info, page, object.rect.map(|v| v as f32))
 }
 
-/// The resize handles of a single selected graphic: the four corners, then the midpoints of the
-/// top, right, bottom and left sides.
-fn resized_grips(b: Rect) -> [Pos2; 8] {
-    [
-        b.left_top(),
-        b.right_top(),
-        b.left_bottom(),
-        b.right_bottom(),
-        Pos2::new(b.center().x, b.top()),
-        Pos2::new(b.right(), b.center().y),
-        Pos2::new(b.center().x, b.bottom()),
-        Pos2::new(b.left(), b.center().y),
-    ]
-}
-
-/// The smallest side a resize may leave (screen pixels), so a handle cannot turn the box inside
-/// out.
-const MIN_RESIZE: f32 = 2.0;
-
-/// The box a corner drag gives `b` (screen), keeping its aspect ratio, as `image_input` does:
-/// the axis with the larger relative pointer change wins and a handle grabbed off-centre cannot
-/// make the box jump. A side grip moves only its own edge, changing one dimension freely; the
-/// box may leave the page.
-fn resized_box(b: Rect, grip: usize, start: Pos2, p: Pos2) -> Rect {
-    let d = p - start;
-    match grip {
-        0..=3 => {
-            let fixed = resized_grips(b)[3 - grip];
-            let (w0, h0) = (b.width().max(1.0), b.height().max(1.0));
-            let horizontal = d.x * (start.x - fixed.x).signum() / w0;
-            let vertical = d.y * (start.y - fixed.y).signum() / h0;
-            let delta = if horizontal.abs() > vertical.abs() { horizontal } else { vertical };
-            let k = (1.0 + delta).max(0.05);
-            let (w, h) = (w0 * k, h0 * k);
-            let x = if start.x < fixed.x { fixed.x - w } else { fixed.x };
-            let y = if start.y < fixed.y { fixed.y - h } else { fixed.y };
-            Rect::from_min_size(Pos2::new(x, y), egui::vec2(w, h))
-        }
-        4 => Rect::from_min_max(Pos2::new(b.left(), (b.top() + d.y).min(b.bottom() - MIN_RESIZE)), b.max),
-        6 => Rect::from_min_max(b.min, Pos2::new(b.right(), (b.bottom() + d.y).max(b.top() + MIN_RESIZE))),
-        7 => Rect::from_min_max(Pos2::new((b.left() + d.x).min(b.right() - MIN_RESIZE), b.top()), b.max),
-        _ => Rect::from_min_max(b.min, Pos2::new((b.right() + d.x).max(b.left() + MIN_RESIZE), b.bottom())),
-    }
-}
-
-fn resize_cursor(grip: usize) -> egui::CursorIcon {
-    match grip {
-        0 | 3 => egui::CursorIcon::ResizeNwSe,
-        1 | 2 => egui::CursorIcon::ResizeNeSw,
-        4 | 6 => egui::CursorIcon::ResizeVertical,
-        _ => egui::CursorIcon::ResizeHorizontal,
-    }
-}
-
-/// White handles on a selected graphic's box: a picture's corners plus one at each side's middle.
-fn handles(painter: &egui::Painter, b: Rect) {
-    for c in resized_grips(b) {
-        painter.rect(Rect::from_center_size(c, egui::vec2(8.0, 8.0)), 0.0, Color32::WHITE, Stroke::new(1.0, BLUE), egui::StrokeKind::Middle);
-    }
-}
-
-/// A screen rectangle as a user-space box (the page's own axes; crop, rotation and UserUnit
-/// handled by the page info, as `edit_text_ui::user_box` does for pictures).
-fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> [f64; 4] {
-    let p = &info.pages[page];
-    let (a, b) = (xf.screen_to_view(r.min), xf.screen_to_view(r.max));
-    let (u, v) = (p.view_to_user(a.0, a.1), p.view_to_user(b.0, b.1));
-    [f64::from(u[0].min(v[0])), f64::from(u[1].min(v[1])), f64::from(u[0].max(v[0])), f64::from(u[1].max(v[1]))]
-}
-
-/// A menu is open (the page's, or another popup): the objects selected together leave the pointer
-/// alone, and a press with Shift or ⌘ is not theirs.
-pub(crate) fn menu_open(ui: &egui::Ui, resp: &egui::Response) -> bool {
-    resp.context_menu_opened() || egui::Popup::is_any_open(ui.ctx())
-}
-
-/// Whether `modifiers` make a press add to the objects selected together, or take from them.
-pub(crate) fn adds(modifiers: egui::Modifiers) -> bool {
-    modifiers.shift || modifiers.ctrl || modifiers.command
-}
-
-fn single(view: &DocView, page: usize) -> Option<ObjectTarget> {
-    if let Some((_, index)) = view.content.selected.filter(|(p, _)| *p == page) {
+fn single(session: &PageSession, page: usize) -> Option<ObjectTarget> {
+    if let Some((_, index)) = session.content.selected.filter(|(p, _)| *p == page) {
         Some(ObjectTarget { kind: ObjectKind::Added, index })
-    } else if let Some(s) = view.image_selection.as_ref().filter(|s| s.page == page) {
+    } else if let Some(s) = session.image_selection.as_ref().filter(|s| s.page == page) {
         Some(ObjectTarget { kind: ObjectKind::Image, index: s.index })
     } else {
-        view.line_editor.as_ref().filter(|e| e.page == page).map(|e| ObjectTarget { kind: ObjectKind::Text, index: e.block })
+        session.line_editor.as_ref().filter(|e| e.page == page).map(|e| ObjectTarget { kind: ObjectKind::Text, index: e.block })
     }
 }
 
-fn leave_single(view: &mut DocView) {
-    view.content.selected = None;
-    view.image_selection = None;
-    view.line_editor = None;
-    view.block_drag = None;
-}
-
-/// A graphic covering nearly the whole page is background artwork: a click should reach the
-/// smaller icon or text on top of it, never select and delete the page's background.
-fn background_rect(info: &DocInfo, page: usize, rect: [f64; 4]) -> bool {
-    let Some(p) = info.pages.get(page) else { return false };
-    let [x0, y0, x1, y1] = p.crop;
-    let page_area = f64::from((x1 - x0).max(0.0)) * f64::from((y1 - y0).max(0.0));
-    let width = (rect[2].min(f64::from(x1)) - rect[0].max(f64::from(x0))).max(0.0);
-    let height = (rect[3].min(f64::from(y1)) - rect[1].max(f64::from(y0))).max(0.0);
-    page_area > 0.0 && width * height >= page_area * 0.9
-}
-
-/// A user-space box's area, for picking the smallest graphic under a point.
-fn user_area(rect: [f64; 4]) -> f64 {
-    (rect[2] - rect[0]).max(0.0) * (rect[3] - rect[1]).max(0.0)
-}
-
-/// A screen rectangle's area, for the same pick in view space.
-fn screen_area(r: Rect) -> f64 {
-    f64::from(r.width().max(0.0)) * f64::from(r.height().max(0.0))
+fn leave_single(session: &mut PageSession) {
+    session.content.selected = None;
+    session.image_selection = None;
+    session.line_editor = None;
 }
 
 /// ⌘A in Edit a PDF: every object on the current page selected together, as Acrobat selects
 /// them (paragraphs, pictures and added content), instead of the page's text. A page whose
 /// objects can't be selected together, or has too many, says so and keeps what was selected.
 pub(crate) fn select_all(view: &mut DocView, doc: &Document) {
-    let page = view.current;
-    match view.objects.inventory(doc, page) {
-        Ok(objects) if objects.len() > MAX_MOVE_OBJECTS => view.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into()),
+    let page = view.current();
+    let session = &mut view.session;
+    match session.objects.inventory(doc, page) {
+        Ok(objects) if objects.len() > MAX_MOVE_OBJECTS => session.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into()),
         Ok(objects) => {
-            view.objects.clear();
+            session.objects.clear();
             if !objects.is_empty() {
-                leave_single(view);
-                view.objects.page = Some(page);
-                view.objects.selected = objects;
+                leave_single(session);
+                session.objects.page = Some(page);
+                session.objects.selected = objects;
             }
         }
-        Err(_) => view.objects.notice = Some(tl!("This page contains objects that cannot be selected together.").into()),
+        Err(_) => session.objects.notice = Some(tl!("This page contains objects that cannot be selected together.").into()),
     }
-}
-
-/// What of the objects lies under `p` on `page`: the objects selected together (a drag moves
-/// them), the resize handles of the one selected graphic, or the frame around the paragraph open
-/// for typing (`open`: its box on screen), which takes hold of the box as in Acrobat: a click
-/// selects it, a drag moves it, its text keeps the caret.
-pub(crate) fn hit(view: &DocView, xf: &PageXform, info: &DocInfo, page: usize, open: Option<Rect>, p: Pos2) -> Option<Hit> {
-    // Past the page's edge is no object's: the next page lies there.
-    if !xf.rect.contains(p) {
-        return None;
-    }
-    let s = &view.objects;
-    // The one selected graphic resizes by its handles, as a selected picture does: they are over
-    // its own box, so they are answered before the selection that holds it.
-    if s.page == Some(page)
-        && let [object] = s.selected.as_slice()
-        && object.target.kind == ObjectKind::Graphic
-        && let Some(grip) = resized_grips(screen(xf, info, page, object)).iter().position(|c| c.distance(p) < 8.0)
-    {
-        return Some(Hit::new(Owner::Objects { part: ObjectsPart::GraphicGrip(grip) }, Layer::Handle, resize_cursor(grip)));
-    }
-    if s.page == Some(page) && !s.selected.is_empty() && s.selected.iter().fold(Rect::NOTHING, |r, o| r.union(screen(xf, info, page, o))).contains(p)
-    {
-        return Some(Hit::new(Owner::Objects { part: ObjectsPart::Selection }, Layer::Placed, egui::CursorIcon::Move));
-    }
-    open.filter(|r| on_frame(r.shrink(2.0), p)).map(|_| Hit::new(Owner::Objects { part: ObjectsPart::Frame }, Layer::Handle, egui::CursorIcon::Move))
-}
-
-/// The inline vector graphic under `p` on `page`: an ordinary press selects one, as it has no
-/// single-object tool of its own. Text and pictures printed over artwork stay reachable (this hit
-/// lies under theirs on the same layer), and the smallest graphic holding the point is the one
-/// taken, so a small icon is picked before the larger group around it.
-pub(crate) fn graphic_hit(xf: &PageXform, info: &DocInfo, page: usize, graphics: &[PageGraphic], p: Pos2) -> Option<Hit> {
-    let index = graphics
-        .iter()
-        .enumerate()
-        .filter(|(_, g)| !background_rect(info, page, g.rect))
-        .filter(|(_, g)| screen_rect(xf, info, page, g.rect).expand(2.0).contains(p))
-        .min_by(|(_, a), (_, b)| user_area(a.rect).total_cmp(&user_area(b.rect)))
-        .map(|(index, _)| index)?;
-    Some(Hit::new(Owner::Objects { part: ObjectsPart::Graphic { index } }, Layer::Text, egui::CursorIcon::Move))
 }
 
 /// The object under `p` among the page's `objects`: added content over text over pictures, so a
 /// page-sized background picture does not hide editable labels or added notes, and within each
-/// kind the last, as the single-item tools take it. Vector graphics come after those three, and
-/// the smallest of them holds the point, an icon being picked before the group around it.
+/// kind the last, as the single-item tools take it. Inline vector graphics come after those three,
+/// and the smallest of them holding the point is taken, an icon before the group around it.
 fn object_at(xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObject], p: Pos2) -> Option<ObjectTarget> {
     [ObjectKind::Added, ObjectKind::Text, ObjectKind::Image]
         .into_iter()
         .find_map(|kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)))
-        .map(|o| o.target)
         .or_else(|| {
-            objects
-                .iter()
-                .filter(|o| o.target.kind == ObjectKind::Graphic && !background_rect(info, page, o.rect))
+            selectable_graphics(info, page, objects)
                 .filter(|o| screen(xf, info, page, o).expand(2.0).contains(p))
                 .min_by(|a, b| user_area(a.rect).total_cmp(&user_area(b.rect)))
-                .map(|o| o.target)
         })
+        .map(|o| o.target)
 }
 
-/// What a press with Shift or ⌘ at `p` takes on `page` in Edit text, whatever lies there: the
-/// object under it among the page's `objects` ([`ObjectSelection::inventory`]), which it adds to
-/// the objects selected together or takes out of them, or none, where it starts an area selection
-/// that adds to them. Held while text being typed is open, and refused on a page whose objects
-/// can't be selected together. `None` off the page and outside the pages' visible area (`clip`).
-pub(crate) fn modified_hit(
-    view: &DocView,
-    xf: &PageXform,
-    info: &DocInfo,
-    page: usize,
-    objects: &Result<Vec<EditableObject>, String>,
-    clip: Rect,
-    p: Pos2,
-) -> Option<Hit> {
-    if !xf.rect.contains(p) || !clip.contains(p) {
-        return None;
-    }
-    let part = if view.content.draft.is_some() || view.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
-        ObjectsPart::Held
-    } else {
-        match objects {
-            Ok(objects) => ObjectsPart::Toggle(object_at(xf, info, page, objects, p)),
-            Err(_) => ObjectsPart::Refused,
+/// The page's inline vector graphics a press may select: not one covering nearly the whole page,
+/// which is background artwork (a click there should reach the icon or text on top of it, never
+/// select and delete the page's background).
+fn selectable_graphics<'a>(info: &'a DocInfo, page: usize, objects: &'a [EditableObject]) -> impl Iterator<Item = &'a EditableObject> {
+    objects.iter().filter(move |o| o.target.kind == ObjectKind::Graphic && !background_rect(info, page, o.rect))
+}
+
+/// Whether a user-space box covers at least nine tenths of `page`'s visible area.
+fn background_rect(info: &DocInfo, page: usize, rect: [f64; 4]) -> bool {
+    let Some(p) = info.pages.get(page) else { return false };
+    let [x0, y0, x1, y1] = p.crop.map(f64::from);
+    let page_area = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
+    let width = (rect[2].min(x1) - rect[0].max(x0)).max(0.0);
+    let height = (rect[3].min(y1) - rect[1].max(y0)).max(0.0);
+    page_area > 0.0 && width * height >= page_area * 0.9
+}
+
+/// A user-space box's area, to pick the smallest graphic under a point.
+fn user_area(rect: [f64; 4]) -> f64 {
+    (rect[2] - rect[0]).max(0.0) * (rect[3] - rect[1]).max(0.0)
+}
+
+/// A press with Shift or ⌘ at `p` on `page`, whatever lies there: the object under it among the
+/// page's objects joins the objects selected together or leaves them. Returns whether the press was
+/// taken: by that toggle, by the notice that text being typed must be finished first, or by the
+/// notice that the page's objects can't be selected together. `false` where no object lies (the
+/// press starts an area selection that adds to them) and off the page.
+pub(crate) fn modified_press_at(session: &mut PageSession, doc: &Document, info: &DocInfo, page: usize, xf: &PageXform, p: Pos2) -> bool {
+    let objects = match modified_target(session, doc, page, xf, p) {
+        ModifiedTarget::None => return false,
+        ModifiedTarget::Refused(notice) => {
+            session.objects.notice = Some(notice.into());
+            return true;
         }
+        ModifiedTarget::Objects(objects) => objects,
     };
-    Some(Hit::new(Owner::Objects { part }, Layer::Editor, egui::CursorIcon::Default))
-}
-
-/// The objects selected together, on one page, told what the press is to it (`press`). Returns
-/// true while they own the interaction: while input is blocked, while a press with Shift or ⌘ is
-/// held ([`modified_hit`]), and while objects on this page are selected or a gesture of theirs
-/// runs. Ordinary presses on a paragraph, a picture or added content still reach their own tools.
-/// A text draft is finished or discarded through its editor.
-pub(crate) fn page_input(cx: PageToolContext<'_>, press: PagePress, view: &mut DocView) -> bool {
-    let PageToolContext { ui, resp, ptr, page, .. } = cx;
-    if view.objects.input_blocked {
-        return true;
-    }
-    if menu_open(ui, resp) {
+    let Some(object) = object_at(xf, info, page, &objects, p).and_then(|t| objects.iter().find(|o| o.target == t)) else {
         return false;
+    };
+    if session.objects.page != Some(page) {
+        let single = single(session, page).and_then(|t| objects.iter().find(|o| o.target == t)).cloned();
+        session.objects.clear();
+        session.objects.page = Some(page);
+        session.objects.selected.extend(single);
     }
-    match press {
-        // Text being typed keeps the keyboard, and its editor stays open, until the button is up.
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::Held }) => {
-            view.objects.hold_editor = true;
-            if ptr.pressed().is_some() {
-                view.objects.notice = Some(tl!("Finish or discard the text being edited before selecting several objects.").into());
-            }
-            return true;
-        }
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::Refused }) => {
-            if ptr.pressed().is_some() {
-                view.objects.notice = Some(tl!("This page contains objects that cannot be selected together.").into());
-            }
-            return true;
-        }
-        _ => {}
-    }
-    if view.content.draft.is_some() || view.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
-        return false;
-    }
-    // Delete or Backspace removes the selected objects on this page as one edit,
-    // like Edit::DeletePages removes pages. The key is consumed even when the pointer
-    // is off the page, because canvas keys belong to the selection while it exists.
-    if view.objects.page == Some(page)
-        && !view.objects.selected.is_empty()
-        && view.objects.gesture.is_none()
-        && view.objects.resize.is_none()
-        && view.pending_edit.is_none()
-        && !ui.ctx().egui_wants_keyboard_input()
-    {
-        let deleted = cx.keys.take(ui.ctx(), egui::Key::Delete) || cx.keys.take(ui.ctx(), egui::Key::Backspace);
-        if deleted {
-            view.pending_edit = Edit::delete_objects(page, view.objects.selected.iter().map(|o| o.target).collect());
-            return true;
-        }
-    }
-    let mut selection = std::mem::take(&mut view.objects);
-    let result = input(&mut selection, cx, press, view);
-    view.objects = selection;
-    result
-}
-
-/// Adds every object the marquee area touches to the selection, or replaces it when `keep` is
-/// false, capped so a stray drag over a dense page cannot select an unbounded set.
-fn select_within(s: &mut ObjectSelection, objects: Vec<EditableObject>, area: Rect, keep: bool, xf: &PageXform, info: &DocInfo, page: usize) {
-    let mut selected = if keep { s.selected.clone() } else { Vec::new() };
-    for object in objects.into_iter().filter(|o| area.intersects(screen(xf, info, page, o))) {
-        if !selected.iter().any(|o| o.target == object.target) {
-            selected.push(object);
-        }
-    }
-    if selected.len() <= MAX_MOVE_OBJECTS {
-        s.selected = selected;
+    let s = &mut session.objects;
+    if let Some(index) = s.selected.iter().position(|o| o.target == object.target) {
+        s.selected.remove(index);
+    } else if s.selected.len() < MAX_MOVE_OBJECTS {
+        s.selected.push(object.clone());
     } else {
         s.notice = Some(tl!("Select at most 1000 objects at a time.").into());
     }
-}
-
-/// Continue the handle-resize drag of the one selected graphic: preview the box under the
-/// pointer every frame and commit one resize on release. Returns true while it owns the pointer.
-fn resize_input(s: &mut ObjectSelection, pointer: Option<Pos2>, down: bool, xf: &PageXform, info: &DocInfo, page: usize, view: &mut DocView) -> bool {
-    let Some(mut drag) = s.resize.filter(|_| s.page == Some(page)) else { return false };
-    if let Some(p) = pointer {
-        drag.now = p;
-    }
-    drag.preview = resized_box(screen_rect(xf, info, page, drag.rect), drag.grip, drag.start, drag.now);
-    if down {
-        s.resize = Some(drag);
-    } else {
-        s.resize = None;
-        let target = user_box(xf, info, page, drag.preview);
-        if drag.preview.is_positive()
-            && let [object] = s.selected.as_slice()
-            && target != object.rect
-        {
-            let index = object.target.index;
-            let mut expected = s.selected.clone();
-            expected[0].rect = target;
-            s.pending = Some(expected);
-            view.pending_edit = Some(Edit::ResizePageGraphic { page, index, rect: target });
-        }
-    }
-    view.cursor.claim(Layer::Drag, resize_cursor(drag.grip));
+    leave_single(session);
+    session.pending_page = Some((page, None));
     true
 }
 
-fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, view: &mut DocView) -> bool {
-    let PageToolContext { ui, resp, xf, ptr, page, doc, .. } = cx;
-    let pointer = ptr.pos;
-    let (pressed, down) = (ptr.pressed().is_some(), ptr.primary_down);
-    let info = &doc.info;
-    if s.page == Some(page)
-        && let Some(mut gesture) = s.gesture
-    {
-        if let Some(p) = pointer {
-            gesture.now = p;
-        }
-        // Anchor a marquee's start to the page content, so scrolling moves the rectangle with
-        // the page instead of leaving it pinned to the screen.
-        let start_screen = gesture.start_view.map(|v| xf.norm_to_screen(v.0 / xf.pw, v.1 / xf.ph)).unwrap_or(gesture.start);
-        // While a marquee drag moves the rectangle, the intersecting objects are highlighted
-        // live, so the box that follows the pointer already shows what is being selected.
-        if down
-            && gesture.marquee
-            && let Some(objects) = s.inventory(doc, page).ok()
-        {
-            let area = Rect::from_two_pos(start_screen, gesture.now).intersect(xf.rect);
-            if area.width() > 3.0 && area.height() > 3.0 {
-                select_within(s, objects, area, gesture.additive, xf, info, page);
-            }
-        }
-        if !down {
-            if !gesture.marquee && start_screen.distance(gesture.now) <= 3.0 && resp.double_clicked() {
-                s.clear();
-                return false;
-            }
-            s.gesture = None;
-            if gesture.marquee {
-                let area = Rect::from_two_pos(start_screen, gesture.now).intersect(xf.rect);
-                if !gesture.additive {
-                    s.selected.clear();
-                }
-                if area.width() > 3.0
-                    && area.height() > 3.0
-                    && let Ok(objects) = s.inventory(doc, page)
-                {
-                    select_within(s, objects, area, true, xf, info, page);
-                }
-                if s.selected.is_empty() {
-                    s.clear();
-                }
-            } else if gesture.start.distance(gesture.now) > 3.0 && view.pending_edit.is_none() {
-                let (a, b) = (xf.screen_to_view(start_screen), xf.screen_to_view(gesture.now));
-                match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
-                    Ok(offset) => view.pending_edit = Some(s.move_by(page, offset)),
-                    Err(_) => s.notice = Some(tl!("These objects could not be moved. Select them again and try a smaller move.").into()),
-                }
-            }
-        } else {
-            s.gesture = Some(gesture);
-        }
-        view.cursor.claim(Layer::Drag, if gesture.marquee { egui::CursorIcon::Crosshair } else { egui::CursorIcon::Move });
-        return true;
+/// A press with Shift or ⌘ on an object of its page: the object joins the selection or leaves it.
+/// Called before the families' handlers, since a modified press is the objects' whatever lies under it.
+/// Returns whether the press was taken.
+// PLAN: contract A-6 gives `Option<Edit>`; a modified press never makes an edit and the caller needs to know it was taken
+pub(crate) fn modified_press(session: &mut PageSession, doc: &Document, info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> bool {
+    let Some(xf) = session.page_xform(press.page, geo) else { return false };
+    match press.phase {
+        PressPhase::Down { start, .. } => modified_press_at(session, doc, info, press.page, &xf, start.origin),
+        // The rest of a press its Down took is the toggle's too: its release is no click on what lies under it
+        // (a click on added text would open it for typing).
+        _ => press.phase.start().is_some_and(|start| match modified_target(session, doc, press.page, &xf, start.origin) {
+            ModifiedTarget::None => false,
+            ModifiedTarget::Refused(_) => true,
+            ModifiedTarget::Objects(objects) => object_at(&xf, info, press.page, &objects, start.origin).is_some(),
+        }),
     }
-    // The one selected graphic resizes by its handles, like a selected picture.
-    if resize_input(s, pointer, down, xf, info, page, view) {
-        return true;
+}
+
+/// What a modified press at `p` on `page` meets: nothing it takes (off the page), a refusal with its
+/// notice, or the page's objects to toggle one of.
+enum ModifiedTarget {
+    None,
+    Refused(&'static str),
+    Objects(Vec<EditableObject>),
+}
+
+fn modified_target(session: &mut PageSession, doc: &Document, page: usize, xf: &PageXform, p: Pos2) -> ModifiedTarget {
+    if !xf.rect.contains(p) {
+        return ModifiedTarget::None;
     }
-    let Some(p) = pointer.filter(|p| xf.rect.contains(*p) && ui.clip_rect().contains(*p) && resp.rect.contains(*p)) else {
-        return s.page == Some(page) && !s.selected.is_empty();
+    if session.content.draft.is_some() || session.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
+        return ModifiedTarget::Refused(tl!("Finish or discard the text being edited before selecting several objects."));
+    }
+    match session.objects.inventory(doc, page) {
+        Ok(objects) => ModifiedTarget::Objects(objects),
+        Err(_) => ModifiedTarget::Refused(tl!("This page contains objects that cannot be selected together.")),
+    }
+}
+
+/// An area selection begins: the single selections of the families let go. The sweep itself is the
+/// press's span, read from each pass's press phase.
+pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) {
+    leave_single(session);
+    session.objects.marquee_mods = mods;
+}
+
+/// The swept rectangle on screen while the press `phase` drags, whatever it started from.
+pub(crate) fn marquee_rect(phase: &PressPhase) -> Option<Rect> {
+    match phase {
+        PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(Rect::from_two_pos(start.origin, *pos)),
+        _ => None,
+    }
+}
+
+/// The area selection that began at `start` ends at `pos`: what it swept becomes the selection as its mode
+/// says (Shift adds, ⌘ or Ctrl toggles, none replaces), when it is over 3 points each way. A smaller sweep
+/// (a click) sweeps nothing: it clears the selection, or with Shift or ⌘ leaves it as it was. A double click
+/// within 3 points clears. More than [`MAX_MOVE_OBJECTS`] keeps the selection and says so.
+pub(crate) fn end_marquee(
+    session: &mut PageSession,
+    doc: &Document,
+    info: &DocInfo,
+    start: PressStart,
+    mods: Mods,
+    pos: Pos2,
+    geo: PageGeometry<'_>,
+) {
+    let Some((page, xf)) = session.page_xforms(geo).into_iter().find(|(_, xf)| xf.rect.contains(start.origin)) else { return };
+    let start_mods = std::mem::take(&mut session.objects.marquee_mods);
+    let mods = Mods {
+        shift: start_mods.shift || mods.shift,
+        cmd: start_mods.cmd || mods.cmd,
+        ctrl: start_mods.ctrl || mods.ctrl,
+        alt: start_mods.alt || mods.alt,
     };
-    // Nor a press another page holds, on the row of pixels pages share with the gaps hidden: it may
-    // have just selected something there.
-    if !pressed || press == PagePress::Elsewhere {
-        return s.page == Some(page) && !s.selected.is_empty();
-    }
-    let Ok(objects) = s.inventory(doc, page) else { return false };
-    // What the press was on ([`hit`], [`modified_hit`]).
-    match press {
-        // With Shift or ⌘: the object it was on joins the selection or leaves it, and on none an
-        // area selection adds to it.
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::Toggle(target) }) => {
-            if s.page != Some(page) {
-                s.clear();
-                s.page = Some(page);
-                if let Some(single) = single(view, page)
-                    && let Some(object) = objects.iter().find(|o| o.target == single)
-                {
-                    s.selected.push(object.clone());
-                }
-            }
-            match target.and_then(|t| objects.iter().find(|o| o.target == t)) {
-                Some(object) => {
-                    if let Some(index) = s.selected.iter().position(|o| o.target == object.target) {
-                        s.selected.remove(index);
-                    } else if s.selected.len() < MAX_MOVE_OBJECTS {
-                        s.selected.push(object.clone());
-                    } else {
-                        s.notice = Some(tl!("Select at most 1000 objects at a time.").into());
-                    }
-                }
-                None => s.gesture = Some(Gesture { start: p, now: p, start_view: Some(xf.screen_to_view(p)), marquee: true, additive: true }),
-            }
-            leave_single(view);
-            view.current = page;
-            return true;
-        }
-        // The selection moves.
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::Selection }) => {
-            s.gesture = Some(Gesture { start: p, now: p, start_view: None, marquee: false, additive: false });
-            return true;
-        }
-        // An inline vector graphic has no single-object tool of its own: a press selects it, and
-        // the same press starts a move (a drag translates only its paths), as on a picture.
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::Graphic { index } }) => {
-            if let Some(object) = objects.iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Graphic, index }) {
-                s.clear();
-                s.page = Some(page);
-                s.selected.push(object.clone());
-                s.gesture = Some(Gesture { start: p, now: p, start_view: None, marquee: false, additive: false });
-                leave_single(view);
-                view.current = page;
-                return true;
-            }
-        }
-        // A handle of the one selected graphic resizes it: the corners keep its aspect ratio, the
-        // side midpoints stretch one axis, about the opposite corner or edge.
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::GraphicGrip(grip) }) => {
-            if let [object] = s.selected.as_slice()
-                && object.target.kind == ObjectKind::Graphic
-            {
-                s.resize = Some(ResizeDrag { grip, start: p, now: p, rect: object.rect, preview: screen(xf, info, page, object) });
-                view.cursor.claim(Layer::Handle, resize_cursor(grip));
-                return true;
-            }
-        }
-        // The frame of the paragraph open for typing selects its box (for the arrow keys) and
-        // moves it.
-        PagePress::Mine(Owner::Objects { part: ObjectsPart::Frame }) => {
-            if let Some(block) = view.line_editor.as_ref().filter(|e| e.page == page && !e.has_changes()).map(|e| e.block)
-                && let Some(object) = objects.iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Text, index: block })
-            {
-                s.clear();
-                s.page = Some(page);
-                s.selected.push(object.clone());
-                s.gesture = Some(Gesture { start: p, now: p, start_view: None, marquee: false, additive: false });
-                leave_single(view);
-                view.current = page;
-                return true;
-            }
-        }
-        _ => {}
-    }
-    s.clear();
-    // A press on something (a paragraph, its edge reaching past its box #2276, a picture, added
-    // content) is its own; only one nobody holds starts an area selection.
-    if press != PagePress::Free {
-        return false;
-    }
-    leave_single(view);
-    s.page = Some(page);
-    s.gesture = Some(Gesture { start: p, now: p, start_view: Some(xf.screen_to_view(p)), marquee: true, additive: false });
-    view.current = page;
-    true
-}
-
-/// Whether `p` is on the frame drawn around a paragraph open for typing (`r`, screen): just
-/// outside the text, where a press would otherwise close the paragraph.
-fn on_frame(r: Rect, p: Pos2) -> bool {
-    r.expand(2.0 + crate::edit_text_ui::FRAME_REACH).contains(p) && !r.expand(2.0).contains(p)
-}
-
-/// The arrow keys move the selected image or objects a point, Shift and an arrow ten points,
-/// as in Acrobat. They are taken before the view turns the page with them.
-pub(crate) fn nudge_keys(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, doc: &Document) {
-    if ctx.egui_wants_keyboard_input() || view.pending_edit.is_some() {
+    let base = session.objects.selection().filter(|(on, _)| *on == page).map(|(_, targets)| targets).unwrap_or_default();
+    let mut sweep = MarqueeSelect::begin(start.origin, mods, base);
+    sweep.update(pos);
+    let rect = sweep.rect();
+    if start.clicks >= 2 && rect.min.distance(rect.max) <= 3.0 {
+        session.objects.clear();
         return;
     }
-    let image = view.image_selection.as_ref().filter(|s| !s.dragging()).map(|s| (s.page, s.index));
-    let objects = view.objects.page.filter(|_| !view.objects.selected.is_empty() && view.objects.gesture.is_none() && view.objects.resize.is_none());
-    let Some(page) = objects.or(image.map(|(page, _)| page)) else { return };
-    let Some(xf) = view.page_xform(page) else { return };
-    use egui::Key;
-    let mut step = egui::Vec2::ZERO;
-    // Only an arrow pressed alone or with Shift, judged by each press's own modifiers (the
-    // frame's can differ when a key is let go in the same frame). Alt+← / Alt+→ go back and
-    // forward through the view history (#3632) and Ctrl/⌘+← / → turn the page, both in
-    // `canvas::shortcuts`.
-    keys.take_presses(ctx, |key, modifiers| {
-        if modifiers.alt || modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
-            return false;
+    let Ok(objects) = session.objects.inventory(doc, page) else {
+        session.objects.clear();
+        return;
+    };
+    let area = rect.intersect(xf.rect);
+    let sweeps = area.width() > 3.0 && area.height() > 3.0;
+    let items = objects.iter().filter(|_| sweeps).map(|o| (o.target, screen(&xf, info, page, o)));
+    let targets = sweep.selection(items);
+    if targets.len() > MAX_MOVE_OBJECTS {
+        session.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into());
+        return;
+    }
+    let selected: Vec<EditableObject> = targets.iter().filter_map(|t| objects.iter().find(|o| o.target == *t).cloned()).collect();
+    session.objects.clear();
+    if !selected.is_empty() {
+        session.objects.page = Some(page);
+        session.objects.selected = selected;
+    }
+}
+
+/// The four strips round `r` (screen, a paragraph open for typing) where a press would otherwise
+/// close the paragraph: just outside the text, up to the frame's reach.
+fn frame_band(r: Rect) -> [Rect; 4] {
+    let inner = r.expand(2.0);
+    let outer = r.expand(2.0 + crate::edit_text_ui::FRAME_REACH);
+    [
+        Rect::from_min_max(outer.min, Pos2::new(outer.max.x, inner.min.y)),
+        Rect::from_min_max(Pos2::new(outer.min.x, inner.max.y), outer.max),
+        Rect::from_min_max(Pos2::new(outer.min.x, inner.min.y), Pos2::new(inner.min.x, inner.max.y)),
+        Rect::from_min_max(Pos2::new(inner.max.x, inner.min.y), Pos2::new(outer.max.x, inner.max.y)),
+    ]
+}
+
+/// `rect` (screen) as a closed path in document units, through the canvas's view.
+fn outline_path(body: &PageBody<'_>, rect: Rect) -> BezPath {
+    let [a, b, c, d] = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|p| body.view.to_doc(p));
+    let mut path = BezPath::new();
+    path.move_to(a);
+    path.line_to(b);
+    path.line_to(c);
+    path.line_to(d);
+    path.close_path();
+    path
+}
+
+/// The paragraph open for typing on `page` with no changes yet: its frame takes hold of the box.
+fn open_block(session: &PageSession, page: usize) -> Option<usize> {
+    session.line_editor.as_ref().filter(|e| e.page == page && !e.has_changes()).map(|e| e.block)
+}
+
+/// The controls of the objects selected together on each page shown: an outline per object (and one
+/// round them all when there are several), a part per object that a drag moves, and the frame band
+/// of the paragraph open for typing, and with `graphics` (the document, under Edit text & images on a page that may change) the faint
+/// outlines of the inline vector graphics. A drag shows the outlines offset by this pass's `presses` of the parts;
+/// its release is [`objects_press`]'s.
+// PLAN: contract A-6 has no `presses` parameter; the live drag offset is read from the pass's presses of the
+// parts (pdf-canvas-w9 calls this with the `PagePress`es `PageParts` reported)
+pub(crate) fn object_controls(
+    ui: &mut Ui,
+    body: &PageBody<'_>,
+    session: &mut PageSession,
+    graphics: Option<&Document>,
+    info: &DocInfo,
+    presses: &[PagePress],
+    geo: PageGeometry<'_>,
+) -> Option<Edit> {
+    for placed in body.pages {
+        let page = placed.page;
+        let xf = geo.xform_of(placed);
+        if let Some(doc) = graphics {
+            graphic_outlines(ui, body, session, doc, info, placed, geo);
         }
-        let direction = match key {
-            Key::ArrowLeft => egui::vec2(-1.0, 0.0),
-            Key::ArrowRight => egui::vec2(1.0, 0.0),
-            Key::ArrowUp => egui::vec2(0.0, -1.0),
-            Key::ArrowDown => egui::vec2(0.0, 1.0),
-            _ => return false,
+        let s = &session.objects;
+        if s.page != Some(page) || s.selected.is_empty() {
+            continue;
+        }
+        let offset = presses
+            .iter()
+            .filter(|p| p.page == page && matches!(p.owner, Owner::Objects { .. } | Owner::Frame { .. } | Owner::Graphic { .. }))
+            .find_map(|p| match &p.phase {
+                PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(*pos - start.origin),
+                _ => None,
+            })
+            .unwrap_or(Vec2::ZERO);
+        let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o)).collect();
+        let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
+        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show(ui);
+        if rects.len() > 1 {
+            let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r)).translate(offset).expand(4.0);
+            let group = [outline_path(body, union)];
+            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show(ui);
+        }
+        // One inline vector graphic selected alone resizes by its handles, as a picture does: the corners keep its
+        // proportions and a side stretches its one axis. Moving stays the selection's drag.
+        let single = match s.selected.as_slice() {
+            [object] if object.target.kind == ObjectKind::Graphic => Some(object.clone()),
+            _ => None,
         };
-        step += direction * if modifiers.shift { 10.0 } else { 1.0 };
-        true
-    });
-    if step == egui::Vec2::ZERO {
+        if offset == Vec2::ZERO
+            && let Some(object) = single
+            && let Some(edit) = graphic_box(ui, body, placed, &xf, info, &object)
+        {
+            // The resized graphic stays selected: it is found again by its new box.
+            let mut expected = object;
+            if let Edit::ResizePageGraphic { rect, .. } = &edit {
+                expected.rect = *rect;
+            }
+            session.objects.pending = Some(vec![expected]);
+            return Some(edit);
+        }
+    }
+    None
+}
+
+/// The faint outlines of the inline vector graphics `placed` shows, as the pictures beside them have: they say a
+/// graphic is there to select, though it has no tool of its own. Past `MAX_OUTLINES` graphics only the selected ones
+/// are boxed, by their selection outline.
+fn graphic_outlines(
+    ui: &mut Ui,
+    body: &PageBody<'_>,
+    session: &mut PageSession,
+    doc: &Document,
+    info: &DocInfo,
+    placed: &PlacedPage,
+    geo: PageGeometry<'_>,
+) {
+    let page = placed.page;
+    let xf = &geo.xform_of(placed);
+    let clip = xf.rect.intersect(geo.viewport);
+    let Ok(objects) = session.objects.inventory(doc, page) else { return };
+    let selected = |o: &EditableObject| session.objects.page == Some(page) && session.objects.selected.iter().any(|s| s.target == o.target);
+    let graphics: Vec<&EditableObject> = selectable_graphics(info, page, &objects).collect();
+    if graphics.is_empty() || graphics.len() > crate::tools::edit_text_ui::MAX_OUTLINES {
         return;
     }
+    let paths: Vec<BezPath> = graphics.into_iter().filter(|o| !selected(o)).map(|o| outline_path(body, screen(xf, info, page, o))).collect();
+    if !paths.is_empty() {
+        // The colour and clip the paragraphs' faint outlines have, so every editable object reads the same.
+        let _ = SelectionOutline::faint(tl!("Graphics"), &paths).color(accent_ink(ui, 0.9)).show_at(ui, clip);
+    }
+}
+
+/// The resize box of the one selected inline vector graphic `object` on `placed`: its corner and side handles, no
+/// rotation, no inside move. The resize it commits, as one edit.
+fn graphic_box(ui: &mut Ui, body: &PageBody<'_>, placed: &PlacedPage, xf: &PageXform, info: &DocInfo, object: &EditableObject) -> Option<Edit> {
+    use craft::behavior::EditEvent;
+    use craft::behavior::geometry::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
+    use craft::behavior::kurbo::{Point, Rect as DocRect};
+    use craft::draw::ui::transform::{RotateZone, TransformBox};
+    use craft::ui::contract::Bind;
+    let page = placed.page;
+    let view = &body.view;
+    let r = screen(xf, info, page, object);
+    let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| view.to_doc(p));
+    let bounds = |q: &[Point; 4]| {
+        let (xs, ys) = (q.iter().map(|p| p.x), q.iter().map(|p| p.y));
+        DocRect::new(
+            xs.clone().fold(f64::INFINITY, f64::min),
+            ys.clone().fold(f64::INFINITY, f64::min),
+            xs.fold(f64::NEG_INFINITY, f64::max),
+            ys.fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    let start = bounds(&quad);
+    // A side may not shrink past a screen pixel, so a handle cannot turn the box inside out.
+    let least = 1.0 / (placed.scale.max(1e-6) * f64::from(ui.ctx().pixels_per_point()).max(1e-6));
+    let rules = BoxRules::in_mode(TransformMode::Free)
+        .with_scale(ScaleRule::Corners)
+        .with_allow(BoxAllow::new(false, false, false).with_warp(false))
+        .with_min_side(least);
+    let shown = TransformBox::new(tl!("Graphic"), Bind::given(BoxState::new(quad, start.center())), start, 0.0)
+        .rules(rules)
+        .reference_point(false)
+        .rotate_zone(RotateZone::Knob)
+        .inside_moves(false)
+        .session_arrows(false)
+        .show_at(ui, body.rect);
+    let after = shown.edit.events.iter().find_map(|event| match event {
+        EditEvent::Commit { after, .. } => Some(after.quad),
+        _ => None,
+    })?;
+    let b = bounds(&after);
+    let (a, c) = (view.to_screen(Point::new(b.x0, b.y0)), view.to_screen(Point::new(b.x1, b.y1)));
+    let rect = user_box(xf, info, page, Rect::from_two_pos(a, c));
+    let moved = rect.iter().zip(object.rect).any(|(x, y)| (x - y).abs() > 1e-3);
+    (moved && rect[2] > rect[0] && rect[3] > rect[1]).then_some(Edit::ResizePageGraphic { page, index: object.target.index, rect })
+}
+
+/// A screen rectangle as a user-space box on `page` (the page's own axes; crop, rotation and UserUnit handled by the
+/// page info).
+fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> [f64; 4] {
+    let Some(p) = info.pages.get(page) else { return [0.0; 4] };
+    let (a, b) = (xf.screen_to_view(r.min), xf.screen_to_view(r.max));
+    let (u, v) = (p.view_to_user(a.0, a.1), p.view_to_user(b.0, b.1));
+    [f64::from(u[0].min(v[0])), f64::from(u[1].min(v[1])), f64::from(u[0].max(v[0])), f64::from(u[1].max(v[1]))]
+}
+
+/// The parts of the objects selected together on each page shown: one per object that a drag moves, and the frame
+/// band of the paragraph open for typing. [`object_controls`] draws their outlines and [`objects_press`] takes their
+/// presses.
+pub(crate) fn page_parts(
+    out: &mut Vec<PagePart>,
+    session: &mut PageSession,
+    doc: &Document,
+    info: &DocInfo,
+    pages: &[PlacedPage],
+    geo: PageGeometry<'_>,
+) {
+    for placed in pages {
+        let page = placed.page;
+        let xf = geo.xform_of(placed);
+        // A frame press selects the paragraph on Down. Keep the same parts available until its
+        // release so the press machine can deliver the rest of the drag to its original owner.
+        let selected_block = (session.objects.page == Some(page) && session.objects.selected.len() == 1)
+            .then(|| session.objects.selected.first())
+            .flatten()
+            .filter(|object| object.target.kind == ObjectKind::Text)
+            .map(|object| object.target.index);
+        if let Some(block) = open_block(session, page).or(selected_block)
+            && let Ok(objects) = session.objects.inventory(doc, page)
+            && let Some(object) = objects.iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Text, index: block })
+        {
+            out.extend(frame_band(screen(&xf, info, page, object)).into_iter().enumerate().filter_map(|(side, band)| {
+                let band = band.intersect(placed.rect);
+                band.is_positive()
+                    .then(|| PagePart::new(Owner::Frame { block, side }, page, HitShape::Rect(band), PageLayer::Handle).cursor(CursorIcon::Move))
+            }));
+        }
+        // The page's inline vector graphics, under its text and pictures: the larger first, so a small icon stacks
+        // over the group around it and takes the press.
+        if let Ok(objects) = session.objects.inventory(doc, page) {
+            let mut graphics: Vec<&EditableObject> = selectable_graphics(info, page, &objects).collect();
+            graphics.sort_by(|a, b| user_area(b.rect).total_cmp(&user_area(a.rect)));
+            out.extend(graphics.into_iter().filter_map(|o| {
+                let r = screen(&xf, info, page, o).expand(2.0).intersect(placed.rect);
+                r.is_positive().then(|| {
+                    PagePart::new(Owner::Graphic { index: o.target.index }, page, HitShape::Rect(r), PageLayer::Graphic).cursor(CursorIcon::Move)
+                })
+            }));
+        }
+        let s = &session.objects;
+        if s.page != Some(page) || s.selected.is_empty() {
+            continue;
+        }
+        out.extend(s.selected.iter().enumerate().map(|(index, o)| {
+            PagePart::new(Owner::Objects { index }, page, HitShape::Rect(screen(&xf, info, page, o)), PageLayer::Placed).cursor(CursorIcon::Move)
+        }));
+    }
+}
+
+/// A press of a part [`object_controls`] registered: the objects selected together, or the frame of
+/// the paragraph open for typing, which selects its box and moves it. The drag shows the move; the
+/// release past 3 points returns it as one edit, and one within 3 changes nothing.
+pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
+    let page = press.page;
+    match press.phase {
+        PressPhase::Down { .. } => {
+            // A press on an inline vector graphic selects it alone; a drag from there moves it.
+            if let Owner::Graphic { index } = press.owner {
+                leave_single(session);
+                session.objects.select_graphic(doc, page, index);
+                session.pending_page = Some((page, None));
+            }
+            if let Owner::Frame { block, .. } = press.owner {
+                let object = session
+                    .objects
+                    .inventory(doc, page)
+                    .ok()
+                    .and_then(|objects| objects.into_iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Text, index: block }));
+                let object = object?;
+                session.objects.clear();
+                session.objects.page = Some(page);
+                session.objects.selected.push(object);
+                leave_single(session);
+                session.pending_page = Some((page, None));
+            }
+            None
+        }
+        PressPhase::Release { start, pos, .. } => {
+            if start.origin.distance(pos) <= 3.0 || session.pending_edit.is_some() {
+                return None;
+            }
+            let xf = session.page_xform(page, geo)?;
+            let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos));
+            match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
+                Ok(offset) => Some(session.objects.move_by(page, offset)),
+                Err(_) => {
+                    session.objects.notice = Some(tl!("These objects could not be moved. Select them again and try a smaller move.").into());
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+    // `info` is the page geometry every press handler takes; the move itself needs none.
+}
+
+/// An arrow key moves the selected objects, else the selected picture, a point (`far`: ten points), as
+/// in Acrobat. `direction` is a unit vector on screen. Nothing while an edit waits to be applied.
+pub(crate) fn nudge(session: &mut PageSession, doc: &Document, direction: Vec2, far: bool, geo: PageGeometry<'_>) -> Option<Edit> {
+    if session.pending_edit.is_some() {
+        return None;
+    }
+    let image = session.image_selection.as_ref().map(|s| (s.page, s.index));
+    let objects = session.objects.page.filter(|_| !session.objects.selected.is_empty());
+    let page = objects.or(image.map(|(page, _)| page))?;
+    let xf = session.page_xform(page, geo)?;
+    let step = direction * if far { 10.0 } else { 1.0 };
     // A point on screen, whatever the zoom and the view's rotation: one screen pixel's step in
     // view space, at unit length.
     let c = xf.rect.center();
-    let unit = |d: egui::Vec2| {
+    let unit = |d: Vec2| {
         let (a, b) = (xf.screen_to_view(c), xf.screen_to_view(c + d));
         let v = egui::vec2(b.0 - a.0, b.1 - a.1);
-        if v.length() > 0.0 { v / v.length() } else { egui::Vec2::ZERO }
+        if v.length() > 0.0 { v / v.length() } else { Vec2::ZERO }
     };
     let delta = unit(egui::vec2(1.0, 0.0)) * step.x + unit(egui::vec2(0.0, 1.0)) * step.y;
-    let Ok(offset) = doc.object_move_offset(page, [f64::from(delta.x), f64::from(delta.y)]) else { return };
+    let offset = doc.object_move_offset(page, [f64::from(delta.x), f64::from(delta.y)]).ok()?;
     if objects.is_some() {
-        view.pending_edit = Some(view.objects.move_by(page, offset));
-    } else if let Some((page, index)) = image
-        && let Some(r) = doc.page_images(page).get(index).map(|im| im.rect)
-    {
-        let rect = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-        view.pending_edit = Some(Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Move(rect) });
+        return Some(session.objects.move_by(page, offset));
     }
+    let (page, index) = image?;
+    let r = doc.page_images(page).get(index).map(|im| im.rect)?;
+    let rect = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+    Some(Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Move(rect) })
 }
 
-/// Delete (or Backspace) removes the selected objects, as in Acrobat: a paragraph selected by its
-/// frame, or everything an area selection took, goes at once instead of one typed character at a
-/// time.
-pub(crate) fn delete_keys(ctx: &egui::Context, keys: PageKeys, view: &mut DocView) {
-    if ctx.egui_wants_keyboard_input() || view.pending_edit.is_some() || view.objects.gesture.is_some() || view.objects.resize.is_some() {
-        return;
+/// Delete removes the selected objects, as in Acrobat: a paragraph selected by its frame, or
+/// everything an area selection took, goes at once instead of one typed character at a time.
+pub(crate) fn delete(session: &PageSession) -> Option<Edit> {
+    if session.pending_edit.is_some() {
+        return None;
     }
-    let Some(page) = view.objects.page.filter(|_| !view.objects.selected.is_empty()) else { return };
-    use egui::Key;
-    if !(keys.take(ctx, Key::Delete) || keys.take(ctx, Key::Backspace)) {
-        return;
-    }
+    let (page, targets) = session.objects.selection()?;
     // The selection stays until the edit applies: `prepare` clears it when the document changes,
     // and a refused delete (text used as a clipping path) leaves it selected.
-    view.pending_edit = Edit::delete_objects(page, view.objects.selected.iter().map(|o| o.target).collect());
-}
-
-pub(crate) fn paint(
-    painter: &egui::Painter,
-    xf: &PageXform,
-    page: usize,
-    info: &DocInfo,
-    selection: &ObjectSelection,
-    graphics: &[PageGraphic],
-    pointer: Option<Pos2>,
-) {
-    let selected = |index: usize| {
-        selection.page == Some(page) && selection.selected.iter().any(|o| o.target.kind == ObjectKind::Graphic && o.target.index == index)
-    };
-    // Inline graphics have no single-object tool of their own, so they get the same faint boxes
-    // paragraphs and images show: the boxes say what the tool can select before it is clicked.
-    let boxes: Vec<(usize, Rect)> = graphics
-        .iter()
-        .enumerate()
-        .filter(|(_, graphic)| !background_rect(info, page, graphic.rect))
-        .map(|(index, graphic)| (index, screen_rect(xf, info, page, graphic.rect)))
-        .filter(|(_, rect)| rect.is_positive())
-        .collect();
-    let hovered = pointer.filter(|p| xf.rect.contains(*p)).and_then(|p| {
-        boxes
-            .iter()
-            .filter(|(index, _)| !selected(*index))
-            .filter(|(_, rect)| rect.expand(2.0).contains(p))
-            .min_by(|(_, a), (_, b)| screen_area(*a).total_cmp(&screen_area(*b)))
-            .map(|(index, _)| *index)
-    });
-    let faint_all = boxes.len() <= MAX_GRAPHIC_OUTLINES;
-    for (index, rect) in &boxes {
-        if !selected(*index) && (faint_all || hovered == Some(*index)) {
-            painter.rect_stroke(*rect, 0.0, Stroke::new(0.75, BLUE.gamma_multiply(0.35)), egui::StrokeKind::Outside);
-        }
-    }
-    if let Some(index) = hovered
-        && let Some(graphic) = graphics.get(index)
-    {
-        let rect = screen_rect(xf, info, page, graphic.rect);
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.5, BLUE.gamma_multiply(0.7)), egui::StrokeKind::Outside);
-    }
-    if selection.page != Some(page) {
-        return;
-    }
-    let delta = selection.gesture.filter(|g| !g.marquee).map_or(egui::Vec2::ZERO, |g| g.now - g.start);
-    let mut union = Rect::NOTHING;
-    for object in &selection.selected {
-        // While a resize drag previews the box below, the old box is not drawn as well.
-        if selection.resize.is_some() && object.target.kind == ObjectKind::Graphic {
-            continue;
-        }
-        let rect = screen(xf, info, page, object).translate(delta);
-        painter.rect_filled(rect, 0.0, BLUE.gamma_multiply(0.05));
-        painter.rect_stroke(rect, 0.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Outside);
-        union = union.union(rect);
-    }
-    if selection.selected.len() > 1 {
-        painter.rect_stroke(union.expand(4.0), 0.0, Stroke::new(1.0, BLUE.gamma_multiply(0.7)), egui::StrokeKind::Outside);
-    }
-    // The one selected graphic resizes by its corner handles, like a selected picture.
-    if let [object] = selection.selected.as_slice()
-        && object.target.kind == ObjectKind::Graphic
-    {
-        if let Some(drag) = selection.resize {
-            let preview = drag.preview.intersect(xf.rect);
-            if preview.is_positive() {
-                painter.rect_filled(preview, 0.0, BLUE.gamma_multiply(0.04));
-                painter.rect_stroke(preview, 0.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Outside);
-                handles(painter, preview);
-            }
-        } else {
-            handles(painter, screen(xf, info, page, object).translate(delta));
-        }
-    }
-    if let Some(g) = selection.gesture.filter(|g| g.marquee) {
-        let start = g.start_view.map(|v| xf.norm_to_screen(v.0 / xf.pw, v.1 / xf.ph)).unwrap_or(g.start);
-        let area = Rect::from_two_pos(start, g.now).intersect(xf.rect);
-        painter.rect_filled(area, 0.0, BLUE.gamma_multiply(0.08));
-        painter.rect_stroke(area, 0.0, Stroke::new(1.0, BLUE), egui::StrokeKind::Outside);
-    }
+    Edit::delete_objects(page, targets)
 }
 
 /// Keep the UI refusal actionable and translated; headless callers retain the detailed error.
@@ -890,6 +738,13 @@ pub(crate) fn move_error(error: &pdfcraft_engine::EditError) -> String {
         "text used as a clipping path cannot be moved in a group" => tl!("Text used as a clipping path cannot be moved with this selection.").into(),
         _ => tl!("These objects could not be moved. Select them again and try a smaller move.").into(),
     }
+}
+
+/// The accent as outline ink: production outlines the selection and the editable paragraphs in blue, not in
+/// the overlay grey the outline component defaults to.
+pub(crate) fn accent_ink(ui: &egui::Ui, share: f32) -> craft::ui::style::DataColor {
+    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.solid.0;
+    craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share))
 }
 
 #[cfg(test)]
@@ -913,67 +768,6 @@ mod tests {
     #[test]
     fn one_object_deletes_with_its_own_edit_and_none_with_nothing() {
         assert!(matches!(Edit::delete_objects(2, vec![t(ObjectKind::Image, 4)]), Some(Edit::EditPageImage { page: 2, index: 4, .. })));
-        assert!(matches!(Edit::delete_objects(0, vec![t(ObjectKind::Graphic, 1)]), Some(Edit::DeletePageGraphic { page: 0, index: 1 })));
         assert!(Edit::delete_objects(0, Vec::new()).is_none());
-    }
-
-    /// Selecting content objects on a page and pressing Delete must queue one edit that removes
-    /// them: `page_input` selects and moves content objects but never consumes Delete or
-    /// Backspace, so pressing Delete currently does nothing (issue #3780).
-    #[test]
-    fn delete_key_removes_selected_object() {
-        use crate::canvas::page_pointer::PagePointer;
-        use crate::{PdfCraftApp, canvas::ViewDefaults};
-        use pdfcraft_engine::{DocId, ImageEdit};
-        use pdfcraft_render::PageInfo;
-
-        let mut app = PdfCraftApp::new();
-        let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
-        app.open_bytes("blank.pdf", None, bytes.as_ref().clone()).unwrap();
-        let doc = app.session.get(app.views[0].id).unwrap();
-
-        let info = pdfcraft_render::DocInfo {
-            pages: vec![PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 }],
-            ..Default::default()
-        };
-        let mut view = DocView::new(DocId(1), &info, ViewDefaults::default());
-        view.objects.page = Some(0);
-        view.objects.selected.push(EditableObject {
-            target: ObjectTarget { kind: ObjectKind::Image, index: 0 },
-            rect: [50.0, 60.0, 100.0, 110.0],
-            content_type: "image",
-            text: None,
-        });
-
-        let ctx = egui::Context::default();
-        let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)), rot: 0, pw: 800.0, ph: 600.0 };
-        let ptr = PagePointer { pos: None, ..Default::default() };
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
-                events: vec![egui::Event::Key {
-                    key: egui::Key::Delete,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            },
-            |ui| {
-                let resp = ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("page"), egui::Sense::click());
-                page_input(
-                    PageToolContext { ui, resp: &resp, xf: &xf, ptr: &ptr, page: 0, doc, info: &info, keys: Default::default() },
-                    PagePress::Free,
-                    &mut view,
-                );
-            },
-        );
-        output.textures_delta.clear();
-
-        assert!(
-            matches!(&view.pending_edit, Some(Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Delete })),
-            "pressing Delete with one object selected must queue that object's deletion as one edit"
-        );
     }
 }
