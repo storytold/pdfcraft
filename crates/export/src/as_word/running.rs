@@ -217,14 +217,26 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
     running
 }
 
+/// The rules (with their colours) of `page` that go with `band`: all of them for the body
+/// (`None`), those in the band for a part.
+fn rules_in(page: &Page, band: Option<Band>) -> impl Iterator<Item = ([f64; 4], Option<[f64; 3]>)> + '_ {
+    page.rules
+        .iter()
+        .enumerate()
+        .map(|(k, r)| (*r, page.rule_colors.get(k).copied().flatten()))
+        .filter(move |(r, _)| band.is_none() || self::band(*r, page.height) == band)
+}
+
 /// `page` with only its items in `band` (`Some`) or only its body items (`None`).
 pub(crate) fn split(page: &Page, running: &Running, index: usize, band: Option<Band>) -> Page {
     let keep = |marks: Option<&Vec<Option<Band>>>, j: usize| marks.and_then(|m| m.get(j)).copied().flatten() == band;
     Page {
         blocks: page.blocks.iter().enumerate().filter(|(j, _)| keep(running.blocks.get(index), *j)).map(|(_, b)| b.clone()).collect(),
         images: page.images.iter().enumerate().filter(|(j, _)| keep(running.images.get(index), *j)).map(|(_, im)| im.clone()).collect(),
-        // Rules and fills stay with the body: they place tables and shade paragraphs there.
-        rules: if band.is_none() { page.rules.clone() } else { Vec::new() },
+        // Rules and fills stay with the body: they place tables and shade paragraphs there. A
+        // part keeps the rules in its band, which border its paragraphs (a line over a footer).
+        rules: rules_in(page, band).map(|(r, _)| r).collect(),
+        rule_colors: rules_in(page, band).map(|(_, c)| c).collect(),
         fills: if band.is_none() { page.fills.clone() } else { Vec::new() },
         ..page.clone()
     }

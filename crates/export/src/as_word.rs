@@ -320,6 +320,15 @@ struct Builder<'a> {
     /// The page being built's ruled lines, which frame its tables (Word only).
     rules: Vec<[f64; 4]>,
     rule_colors: Vec<Option<[f64; 3]>>,
+    /// The page being built's table frames, whose rules are their borders, and which of its
+    /// rules a paragraph has taken as its border already.
+    tables: Vec<[f64; 4]>,
+    used_rules: Vec<bool>,
+    /// Pictures read so far that share a row on the page (Word only), and the body index of the
+    /// last row of pictures written as a table, with its pictures, while a table may still join
+    /// it as their captions.
+    pending_pictures: Vec<&'a Image>,
+    picture_row: Option<(usize, Vec<&'a Image>)>,
     page_size: (f64, f64),
     /// While a header or footer part is built: the representative page's number, which a run
     /// holding it turns into a `PAGE` field.
@@ -349,10 +358,132 @@ impl<'a> Builder<'a> {
             fills: Vec::new(),
             rules: Vec::new(),
             rule_colors: Vec::new(),
+            tables: Vec::new(),
+            used_rules: Vec::new(),
+            pending_pictures: Vec::new(),
+            picture_row: None,
             page_size: (0.0, 0.0),
             page_number: None,
             bullets: Vec::new(),
         }
+    }
+
+    /// Writes the pictures gathered so far: one as a paragraph, several side by side as a
+    /// borderless table of one row, a picture centred in each cell.
+    fn flush_pictures(&mut self, sec: &SectionProps) {
+        let mut ims = std::mem::take(&mut self.pending_pictures);
+        if ims.len() < 2 {
+            if let Some(im) = ims.pop()
+                && let Some(media) = self.add_media(im)
+            {
+                let mut p = picture(media, im, sec);
+                p.props.align = geometry::align(im.rect, column(sec));
+                self.body.push(Block::Para(p));
+            }
+            return;
+        }
+        ims.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        // Cells meet halfway between pictures and keep as much room outside the outer ones.
+        let mids: Vec<f64> = ims.windows(2).map(|w| (w[0].rect[2] + w[1].rect[0]) / 2.0).collect();
+        let first = ims.first().map_or(0.0, |im| im.rect[0] - (mids.first().copied().unwrap_or(im.rect[2]) - im.rect[2]).max(0.0));
+        let last = ims.last().map_or(0.0, |im| im.rect[2] + (im.rect[0] - mids.last().copied().unwrap_or(im.rect[0])).max(0.0));
+        let mut edges = vec![first];
+        edges.extend(mids);
+        edges.push(last);
+        let widths: Vec<f32> = edges.windows(2).map(|w| (((w[1] - w[0]).max(20.0) * 20.0).round().clamp(60.0, 31680.0) / 20.0) as f32).collect();
+        let Some(row) = self.picture_cells(&ims, &widths, sec) else { return };
+        let none = Some(Border::default());
+        let props = TableProps {
+            borders: Some(Borders { top: none, left: none, bottom: none, right: none, between: none, inside_v: none }),
+            width: Some(widths.iter().sum()),
+            fixed: true,
+            indent: Some(layout_number(first - column(sec).0) as f32).filter(|i| i.abs() >= 1.0),
+            ..TableProps::default()
+        };
+        self.body.push(Block::Table(craft_wordmodel::Table { props, grid: widths, rows: vec![row], ..Default::default() }));
+        self.picture_row = Some((self.body.len() - 1, ims));
+    }
+
+    /// A row of cells of `widths`, each holding one of `ims` centred and scaled to fit; `None`
+    /// when a picture can't be embedded.
+    fn picture_cells(&mut self, ims: &[&'a Image], widths: &[f32], sec: &SectionProps) -> Option<craft_wordmodel::Row> {
+        let mut cells = Vec::with_capacity(ims.len());
+        for (im, w) in ims.iter().zip(widths) {
+            let media = self.add_media(im)?;
+            let cell_sec = SectionProps { page_w: *w, margin_left: 0.0, margin_right: 0.0, ..sec.clone() };
+            let mut p = picture(media, im, &cell_sec);
+            p.props.align = Some(Align::Center);
+            p.props.space_after = Some(0.0);
+            cells.push(craft_wordmodel::Cell {
+                props: CellProps { width: Some(*w), ..CellProps::default() },
+                blocks: vec![craft_wordmodel::para_block(p)],
+                ..Default::default()
+            });
+        }
+        Some(craft_wordmodel::Row { cells, ..Default::default() })
+    }
+
+    /// Table `t` with the row of pictures `ims` over it, when it has a column under each
+    /// picture's centre.
+    fn captioned(&mut self, ims: &[&'a Image], t: &craft_wordmodel::Table, sec: &SectionProps) -> Option<craft_wordmodel::Table> {
+        if t.grid.len() != ims.len() {
+            return None;
+        }
+        let mut x = f64::from(t.props.indent.unwrap_or(0.0)) + column(sec).0;
+        for (im, w) in ims.iter().zip(&t.grid) {
+            let centre = (im.rect[0] + im.rect[2]) / 2.0;
+            let end = x + f64::from(*w);
+            if !(x - 1.0..=end + 1.0).contains(&centre) {
+                return None;
+            }
+            x = end;
+        }
+        let row = self.picture_cells(ims, &t.grid, sec)?;
+        let mut merged = t.clone();
+        merged.rows.insert(0, row);
+        Some(merged)
+    }
+
+    /// A line the page draws just under or over a paragraph with box `bbox` (text `size`), in a
+    /// column `[left, right]`, as its bottom or top border (`w:pBdr`, ECMA-376 Part 1 §17.3.1.24):
+    /// a horizontal rule as wide as the paragraph or half the column, that no table frame holds
+    /// and no other paragraph has taken. Without it, a rule under a heading, between bands or
+    /// over a footer is lost.
+    fn rule_border(&mut self, bbox: [f64; 4], size: f64, column: (f64, f64)) -> Option<Borders> {
+        if !bbox.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let reach = 1.5 * size.max(1.0);
+        let in_table = |r: &[f64; 4]| self.tables.iter().any(|t| r[0] < t[2] && r[2] > t[0] && r[1] >= t[1] - 3.0 && r[3] <= t[3] + 3.0);
+        let mut best: Option<(usize, bool, f64)> = None;
+        for (k, r) in self.rules.iter().enumerate().take(4096) {
+            let thick = r[3] - r[1];
+            let wide = r[2] - r[0] >= (bbox[2] - bbox[0]).min((column.1 - column.0) * 0.5) - 1.0;
+            if self.used_rules.get(k).copied().unwrap_or(false)
+                || !(0.0..=3.0).contains(&thick)
+                || !wide
+                || r[0] >= bbox[2]
+                || r[2] <= bbox[0]
+                || in_table(r)
+            {
+                continue;
+            }
+            // Below the text (y up): a bottom border; above it: a top border.
+            let (below, gap) = if r[3] <= bbox[1] + 1.0 { (true, bbox[1] - r[3]) } else { (false, r[1] - bbox[3]) };
+            if (-1.0..=reach).contains(&gap) && best.is_none_or(|(_, _, g)| gap < g) {
+                best = Some((k, below, gap));
+            }
+        }
+        let (k, below, gap) = best?;
+        let r = self.rules.get(k)?;
+        if let Some(u) = self.used_rules.get_mut(k) {
+            *u = true;
+        }
+        let colour = self.rule_colors.get(k).copied().flatten().map(rgb);
+        // A stroke's box has no thickness: its width wasn't read; a filled bar's is its height.
+        let width = if r[3] - r[1] > 0.1 { (r[3] - r[1]) as f32 } else { 0.75 };
+        let line = Some(Border { style: BorderStyle::Single, width: width.clamp(0.25, 6.0), color: colour, space: gap.clamp(0.0, 31.0) as f32 });
+        Some(if below { Borders { bottom: line, ..Borders::default() } } else { Borders { top: line, ..Borders::default() } })
     }
 
     /// The Word list whose label is `bullet`, made at first use with the label formatted as
@@ -397,6 +528,18 @@ impl<'a> Builder<'a> {
     /// One flowing item: a paragraph, a table, or a picture scaled to fit between the margins of
     /// `sec`.
     fn flow(&mut self, it: Item<'a>, sec: &SectionProps) {
+        // Pictures side by side gather into a row (Word only); anything else ends the row.
+        if self.rtf.is_none() {
+            if let Item::Img(im) = it {
+                if self.pending_pictures.last().is_some_and(|last| !side_by_side(last, im)) {
+                    self.flush_pictures(sec);
+                }
+                self.pending_pictures.push(im);
+                return;
+            }
+            self.flush_pictures(sec);
+        }
+        let row = self.picture_row.take();
         match it {
             Item::Para(mut runs, lvl) => {
                 let mut p = Paragraph::new();
@@ -435,6 +578,7 @@ impl<'a> Builder<'a> {
                     });
                     let size = runs.iter().map(|r| r.block.size).fold(0.0, f64::max);
                     p.props.shading = geometry::shading(&self.fills, bbox, self.page_size).map(rgb);
+                    p.props.borders = self.rule_border(bbox, size, column(sec));
                     // A line shows where it sits in the column. Of a paragraph of several lines, whose
                     // box is its longest line, only centring can be told: a ragged-right paragraph
                     // would read as right-aligned.
@@ -454,24 +598,32 @@ impl<'a> Builder<'a> {
                 self.body.push(Block::Para(p));
             }
             Item::Table(t) => {
-                // Tables that touch become one table: a paragraph keeps them apart.
-                if matches!(self.body.last(), Some(Block::Table(_))) {
-                    self.body.push(Block::Para(Paragraph::new()));
-                }
                 let t = if self.rtf.is_none() {
                     shaded_table_painted(&t, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0))
                 } else {
                     table(&t)
                 };
+                // A table under a row of pictures, a column under each, is their captions: the
+                // pictures become its first row, so each stays over its caption.
+                if let Some((at, ims)) = row
+                    && at + 1 == self.body.len()
+                    && let Some(merged) = self.captioned(&ims, &t, sec)
+                {
+                    if let Some(slot) = self.body.get_mut(at) {
+                        *slot = Block::Table(merged);
+                    }
+                    return;
+                }
+                // Tables that touch become one table: a paragraph keeps them apart.
+                if matches!(self.body.last(), Some(Block::Table(_))) {
+                    self.body.push(Block::Para(Paragraph::new()));
+                }
                 self.body.push(Block::Table(t));
             }
+            // Word gathers its pictures into rows above; RTF places each one.
             Item::Img(im) => {
                 let Some(media) = self.add_media(im) else { return };
-                let mut p = picture(media, im, sec);
-                if self.rtf.is_none() {
-                    p.props.align = geometry::align(im.rect, column(sec));
-                }
-                self.body.push(Block::Para(p));
+                self.body.push(Block::Para(picture(media, im, sec)));
             }
             Item::PageBreak => {}
         }
@@ -495,6 +647,16 @@ impl<'a> Builder<'a> {
 
 /// A paragraph holding the picture `media`, scaled down to fit between the margins of `sec`, side
 /// to side and top to bottom.
+/// Whether picture `b` stands beside `a` on one row: upright, sharing more than half the
+/// shorter one's height, and apart (not overlapping) across the page.
+fn side_by_side(a: &Image, b: &Image) -> bool {
+    let (ra, rb) = (a.rect, b.rect);
+    let finite = ra.iter().chain(&rb).all(|v| v.is_finite());
+    let shared = ra[3].min(rb[3]) - ra[1].max(rb[1]);
+    let apart = ra[2] <= rb[0] + 0.5 || rb[2] <= ra[0] + 0.5;
+    finite && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1 && apart && shared > 0.5 * (ra[3] - ra[1]).min(rb[3] - rb[1])
+}
+
 fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {
     let text_w = f64::from((sec.page_w - sec.margin_left - sec.margin_right).max(1.0));
     let text_h = f64::from((sec.page_h - sec.margin_top - sec.margin_bottom).max(1.0));
@@ -575,10 +737,14 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     };
     let sec = measured_section(source, margins, None, None);
     let saved = std::mem::take(&mut b.body);
-    (b.fills, b.rules, b.page_size, b.page_number) = (Vec::new(), Vec::new(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
+    (b.fills, b.rules, b.rule_colors, b.page_size, b.page_number) =
+        (Vec::new(), only.rules.clone(), only.rule_colors.clone(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
+    (b.tables, b.used_rules) = (Vec::new(), vec![false; only.rules.len()]);
     for it in items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)) {
         b.flow(it, &sec);
     }
+    b.flush_pictures(&sec);
+    b.picture_row = None;
     b.page_number = None;
     let mut blocks = std::mem::replace(&mut b.body, saved);
     // A part's paragraphs keep together: no space after them.
@@ -764,9 +930,13 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                 sec.footers.default = footer.map(|f| f.0);
                 (b.fills, b.rules, b.rule_colors, b.page_size) =
                     (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
-                for it in items(std::slice::from_ref(page)) {
+                let page_items = items(std::slice::from_ref(page));
+                b.tables = page_items.iter().filter_map(|it| if let Item::Table(t) = it { Some(t.rect) } else { None }).collect();
+                b.used_rules = vec![false; page.rules.len()];
+                for it in page_items {
                     b.flow(it, &sec);
                 }
+                b.flush_pictures(&sec);
             }
         }
         if i + 1 < pages.len() {

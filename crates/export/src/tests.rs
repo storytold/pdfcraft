@@ -2192,3 +2192,50 @@ fn a_word_table_is_as_wide_as_its_drawn_frame() {
     assert!(xml.contains("<w:gridCol w:w=\"4800\"/><w:gridCol w:w=\"4560\"/>"), "{xml}");
     assert!(xml.contains("<w:tblLayout w:type=\"fixed\"/>"), "{xml}");
 }
+
+/// A line the page draws under a paragraph is that paragraph's bottom border, in the line's
+/// colour; a line over one is its top border. A table's own rules stay its borders.
+#[test]
+fn a_rule_by_a_paragraph_is_its_border() {
+    let gold = Some([199.0 / 255.0, 166.0 / 255.0, 76.0 / 255.0]);
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let blocks = vec![
+        line("THANK YOU", 72.0, 200.0, 700.0),
+        line("We look forward to working with you.", 72.0, 300.0, 600.0),
+        Block { cell: tag(10, 100), ..line("Deposit", 72.0, 120.0, 400.0) },
+        Block { cell: tag(10, 101), ..line("$1,000.00", 320.0, 370.0, 400.0) },
+    ];
+    // Under the heading (gold), over the second paragraph (black), and the table's top rule.
+    let rules = vec![[72.0, 695.0, 540.0, 696.0], [72.0, 615.0, 540.0, 615.0], [72.0, 414.0, 540.0, 414.0]];
+    let page = Page { width: 612.0, height: 792.0, blocks, rules, rule_colors: vec![gold, Some([0.0; 3]), Some([0.0; 3])], ..Page::default() };
+    let xml = part(&docx(&[page], "Rules"), "word/document.xml");
+    let paras: Vec<&str> = xml.split("<w:p>").collect();
+    let with = |t: &str| paras.iter().find(|p| p.contains(t)).copied().unwrap_or_default();
+    assert!(with("THANK YOU").contains("<w:bottom w:val=\"single\"") && with("THANK YOU").contains("w:color=\"C7A64C\""), "{xml}");
+    assert!(with("We look forward").contains("<w:top w:val=\"single\""), "{xml}");
+    assert!(!with("Deposit").contains("<w:pBdr>"), "a table rule became a paragraph border: {xml}");
+}
+
+/// Pictures side by side (two QR codes) stay side by side in Word: one row of a borderless
+/// table. Over a table with a column under each (their captions) they are that table's first
+/// row, so each stays over its caption.
+#[test]
+fn pictures_side_by_side_stay_side_by_side_over_their_captions() {
+    let qr = |x0: f64| Image { rect: [x0, 500.0, x0 + 72.0, 572.0], size: [72.0, 72.0], ..page().images[0].clone() };
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let blocks = vec![
+        Block { cell: tag(10, 100), ..line("Scan to pay", 100.0, 180.0, 480.0) },
+        Block { cell: tag(10, 101), ..line("Scan for reviews", 360.0, 460.0, 480.0) },
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, images: vec![qr(108.0), qr(374.0)], ..Page::default() };
+    let xml = part(&docx(std::slice::from_ref(&p), "QR"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    let first_row = xml.split("<w:tr>").nth(1).unwrap_or_default();
+    assert_eq!(first_row.matches("<w:drawing>").count(), 2, "{xml}");
+    assert!(xml.split("<w:tr>").nth(2).unwrap_or_default().contains("Scan to pay"), "{xml}");
+    // Alone, the pictures are one row of a borderless table.
+    let alone = Page { blocks: Vec::new(), ..p };
+    let xml = part(&docx(&[alone], "QR"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<w:drawing>").count(), 2);
+}
