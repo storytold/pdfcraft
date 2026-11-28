@@ -115,6 +115,12 @@ impl Seg {
     pub(super) fn merge(&mut self, other: Seg) {
         self.extend_box(&other.bbox, other.h);
         self.ink = self.ink.max(other.ink);
+        self.take_runs(other);
+    }
+
+    /// Take `other`'s glyph runs without taking its box: for a blank segment, whose spaces are
+    /// placed with this segment's glyphs but mark out no cell of their own.
+    pub(super) fn take_runs(&mut self, other: Seg) {
         let extra = self.extra.get_or_insert_with(Default::default);
         extra.more.push(other.first);
         if let Some(o) = other.extra {

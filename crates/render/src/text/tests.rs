@@ -2300,6 +2300,30 @@ fn a_small_glyph_between_a_rows_cells_does_not_split_the_row() {
 
 /// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in
 /// Helvetica 10 pt, 18 pt between rows and a 6 pt pad each side of the widest cell of a column.
+/// A purchase order's blank padded cells (#8534 follow-up): under each unit cost the next line
+/// holds a run of spaces drawn as a segment of its own, with no ink. It stacked under the price
+/// as a line of that column and was read next after it, so the price stood alone and the rest of
+/// its row followed a blank line. A blank segment joins the nearest segment on its baseline
+/// instead (the description, here), and the row reads across.
+#[test]
+fn a_blank_padded_cell_under_a_price_neither_breaks_its_row_nor_stands_alone() {
+    let mut v = Vec::new();
+    let items = [("500.00 411110", "CAM NUT", "1.3200", "$660.00"), ("500.00 411140", "BEARING BOLT", "2.6400", "$1,320.00")];
+    for (i, (part, name, cost, amount)) in items.into_iter().enumerate() {
+        let y = 100.0 + 24.0 * i as f32;
+        word(&mut v, part, 73.0, y, 6.0);
+        word(&mut v, cost, 329.0, y, 6.0);
+        word(&mut v, "EA", 414.0, y, 6.0);
+        word(&mut v, amount, 476.0, y, 6.0);
+        word(&mut v, "06/24/25", 540.0, y, 6.0);
+        word(&mut v, name, 138.0, y + 12.0, 6.0);
+        word(&mut v, "         ", 348.0, y + 12.0, 6.0);
+    }
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l == "1.3200 EA $660.00 06/24/25") && t.lines().any(|l| l == "2.6400 EA $1,320.00 06/24/25"), "{t}");
+    assert!(t.lines().all(|l| !l.trim().is_empty()), "no line of spaces alone: {t}");
+}
+
 fn reportlab_table() -> String {
     let cells = [
         ["Item", "Description", "Qty", "Price"],

@@ -172,7 +172,8 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 /// 1. *Segments:* consecutive glyphs (content order) on one baseline with no column-sized gap.
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
-///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
+///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`). A segment
+///    of spaces alone joins the nearest segment on its baseline: it marks out no cell.
 /// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally. A segment
 ///    reaching under [`UNDER_ROW`] or more segments of one line stacks under none of them (a table
 ///    row is not a heading over the row below it). The cells of a table row, [`ROW_CELLS`] or more segments on
@@ -380,6 +381,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         }
     }
 
+    attach_blank_segments(&mut segs);
+
     // 2. Blocks.
     let lines = Lines::new(&segs);
     let mut blocks = stack_blocks(&segs, &lines);
@@ -545,6 +548,39 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         }
     }
     (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
+}
+
+/// A segment of spaces alone (a blank padded cell of a report, drawn as a run of its own) has no
+/// ink and marks out no cell: it joins the nearest segment on its baseline, its spaces placed
+/// with that segment's glyphs and its box left out, so it neither stacks under the cell above it
+/// as a line of that column nor is read next after it, which left a price standing alone and the
+/// rest of its row after a blank line (#8534). A blank with no segment on its baseline stays.
+fn attach_blank_segments(segs: &mut Vec<Seg>) {
+    let mut b = 0;
+    while b < segs.len() {
+        let sb = &segs[b];
+        let host = (0..segs.len())
+            .filter(|&a| {
+                let sa = &segs[a];
+                a != b
+                    && sa.ink.is_finite()
+                    && sa.barcode == sb.barcode
+                    && (sa.cy() - sb.cy()).abs() < sa.h.min(sb.h) * 0.3
+                    && (sa.h / sb.h - 1.0).abs() < 0.35
+            })
+            .min_by(|&x, &y| {
+                let gap = |a: usize| (sb.bbox[0] - segs[a].bbox[2]).max(segs[a].bbox[0] - sb.bbox[2]);
+                gap(x).total_cmp(&gap(y))
+            });
+        match host.filter(|_| !sb.ink.is_finite()) {
+            Some(a) => {
+                let sb = segs.remove(b);
+                let a = if b < a { a - 1 } else { a };
+                segs[a].take_runs(sb);
+            }
+            None => b += 1,
+        }
+    }
 }
 
 /// The segments on each baseline, within a fifth of a height of the one before as [`same_line`]
