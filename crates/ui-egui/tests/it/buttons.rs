@@ -224,16 +224,23 @@ fn a_button_runs_its_chained_actions_in_order() {
 /// One page: text fields "name" (Ada) and "notes", and a push button "go" whose action resets
 /// "name", then runs a script copying it into "notes", then hides "name" (#8104).
 fn script_chain_fixture() -> Vec<u8> {
+    chain_with_script("this.getField\\(\"notes\"\\).value = \"after:\" + this.getField\\(\"name\"\\).value;")
+}
+
+/// A form whose button `go` resets `name`, runs `js` (escaped for a PDF string), then hides
+/// `name` (widget 4).
+fn chain_with_script(js: &str) -> Vec<u8> {
+    let button = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 260 100 280] /P 3 0 R \
+         /A << /S /ResetForm /Fields [(name)] /Next << /S /JavaScript /JS ({js}) /Next << /S /Hide /T (name) >> >> >> >>"
+    );
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /Rect [20 340 280 360] /P 3 0 R >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Rect [20 300 280 320] /P 3 0 R >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 260 100 280] /P 3 0 R \
-         /A << /S /ResetForm /Fields [(name)] /Next << /S /JavaScript \
-         /JS (this.getField\\(\"notes\"\\).value = \"after:\" + this.getField\\(\"name\"\\).value;) \
-         /Next << /S /Hide /T (name) >> >> >> >>",
+        button.as_str(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -282,4 +289,32 @@ fn a_script_in_a_button_chain_sees_the_steps_before_it() {
     assert_eq!(value_of(&h, "notes"), ["after:"], "the script read the field the reset before it had emptied");
     assert!(value_of(&h, "name").iter().all(String::is_empty));
     assert!(hidden(&h, 4), "the Hide after the script ran");
+}
+
+/// #8104: a script in a button's chain that throws ends the chain: the actions after it don't
+/// run. The ones before it did.
+#[test]
+fn a_button_chain_stops_at_a_script_that_throws() {
+    let pdf = chain_with_script("this.getField\\(\"notes\"\\).value = \"ran\"; throw new Error\\(\"stop\"\\);");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "chain.pdf", None, pdf.clone()).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    click_field(&mut h, "go");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while std::time::Instant::now() < deadline && value_of(&h, "notes") != ["ran"] {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(4);
+    assert_eq!(value_of(&h, "notes"), ["ran"], "the script ran, and what it changed before it threw stays");
+    assert!(value_of(&h, "name").iter().all(String::is_empty), "the reset before it ran");
+    assert!(!hidden(&h, 4), "the Hide after the script that threw did not run");
 }

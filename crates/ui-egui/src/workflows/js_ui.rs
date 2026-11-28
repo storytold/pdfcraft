@@ -21,6 +21,18 @@ pub struct JsConsole {
 /// script engine's own limit), so only runs in quick succession reach it.
 const MAX_WAITING_MESSAGES: usize = 100;
 
+/// How a push button's script went, which says whether the rest of its action chain runs (#8104).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptRun {
+    /// It ran and finished without an error.
+    Done,
+    /// It started on a worker and finishes in a later frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    Started,
+    /// It didn't start, or it failed; the user has been told.
+    Failed,
+}
+
 /// The script notice on screen, so its end is known for the app's own: one message is shown at a time, each
 /// when the one before it has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,18 +330,18 @@ impl PdfCraftApp {
         self.run_button_script_target(ctx, id, field, None, script);
     }
     /// Run the action of the exact clicked button, preserving legacy name-only entry points.
-    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
+    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) -> ScriptRun {
         // A script reads the fields: include what's still being typed in one (#166).
         if !self.commit_form_typing(ctx) {
-            return;
+            return ScriptRun::Failed;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.get(id).is_some_and(|d| d.info.xfa.is_none()) {
-            self.start_ui_script(id, script, Some(field), identity);
-            return;
+            return if self.start_ui_script(id, script, Some(field), identity) { ScriptRun::Started } else { ScriptRun::Failed };
         }
         match self.session.run_javascript_target(id, script, Some(field), identity) {
             Ok(o) => {
+                let failed = o.error.is_some();
                 if let Some(i) = self.views.iter().position(|v| v.id == id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                 {
@@ -343,8 +355,12 @@ impl PdfCraftApp {
                     doc_errors: Vec::new(),
                 };
                 self.handle_js(ctx, id, out);
+                if failed { ScriptRun::Failed } else { ScriptRun::Done }
             }
-            Err(e) => self.notify_fmt("{field}: {e}", &[("field", field), ("e", &e.to_string())]),
+            Err(e) => {
+                self.notify_fmt("{field}: {e}", &[("field", field), ("e", &e.to_string())]);
+                ScriptRun::Failed
+            }
         }
     }
 
