@@ -1734,6 +1734,8 @@ mod tests {
             grouped_page("q 0 0 50 50 re W n /Fm0 Do Q\n", [0.0, 0.0, 612.0, 792.0], &format!("{PICTURE}{WORDS}")),
             // The same group under a clip off the page: nothing of it is painted.
             grouped_page("q 700 900 10 10 re W n /Fm0 Do Q\n", [0.0, 0.0, 612.0, 792.0], &format!("{PICTURE}{WORDS}")),
+            // The group, then a picture painted over the whole page.
+            grouped_page(&format!("/Fm0 Do\n{PICTURE}"), [0.0, 0.0, 612.0, 792.0], &format!("{PICTURE}{WORDS}")),
         ]
         .into_iter()
         .map(|bytes| {
@@ -1751,6 +1753,7 @@ mod tests {
         assert!(grouped_text_under(doc(3), 0, [25.0, 25.0]), "inside the clip");
         assert!(!grouped_text_under(doc(3), 0, word), "the words are clipped away: nothing painted there takes the press");
         assert!(!grouped_text_under(doc(4), 0, word), "a group clipped away entirely takes no press");
+        assert!(!grouped_text_under(doc(5), 0, word), "a picture painted over the group covers it");
     }
 
     #[test]

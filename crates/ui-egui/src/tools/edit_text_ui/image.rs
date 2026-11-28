@@ -670,12 +670,13 @@ pub(crate) fn picture_press(session: &mut PageSession, doc: &pdfcraft_engine::Do
 /// starting a new box over it, as a click opens a paragraph that isn't grouped.
 pub(crate) fn grouped_text_under(doc: &pdfcraft_engine::Document, page: usize, at: [f64; 2]) -> bool {
     // `contains` keeps to what is painted: a fully clipped group, or a hole in its clip, takes no press.
+    // The topmost image painted at the point decides, so a picture drawn over the group covers it.
     doc.page_images(page)
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, image)| image.is_form && image.contains(at))
-        .is_some_and(|(index, _)| doc.grouped_text_at(page, index))
+        .find(|(_, image)| image.contains(at))
+        .is_some_and(|(index, image)| image.is_form && doc.grouped_text_at(page, index))
 }
 
 /// Delete or Backspace on the selected picture, while its page is shown and it is not being cropped
