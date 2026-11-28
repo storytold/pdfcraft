@@ -4,6 +4,7 @@ use super::*;
 fn varied_page(n: usize) -> Page {
     let blocks = (0..n)
         .map(|i| Block {
+            font: String::new(),
             text: "word".into(),
             rect: [72.0, i as f64, 100.0, i as f64 + 1.0],
             size: 4.0 + i as f64 * 0.5,
@@ -14,7 +15,7 @@ fn varied_page(n: usize) -> Page {
             space_around: [false; 2],
         })
         .collect();
-    Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() }
+    Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() }
 }
 
 fn lookup_steps(f: impl FnOnce()) -> usize {
@@ -45,6 +46,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
 
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
+        font: String::new(),
         text: t.into(),
         rect: [72.0, y, 500.0, y + size],
         size,
@@ -55,6 +57,7 @@ fn page() -> Page {
         space_around: [false; 2],
     };
     Page {
+        fills: Vec::new(),
         width: 612.0,
         height: 792.0,
         blocks: vec![
@@ -132,7 +135,7 @@ fn word_does_not_invent_borders_for_aligned_invoice_fields() {
 
 #[test]
 fn word_table_cell_widths_follow_the_columns_they_span() {
-    let cell = |text: &str, span| Cell { text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span };
+    let cell = |text: &str, span| Cell { rect: [0.0; 4], text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span };
     let table = Table {
         rect: [0.0, 0.0, 300.0, 100.0],
         cols: vec![0.0, 50.0, 150.0],
@@ -216,6 +219,7 @@ fn word_keeps_a_page_with_a_clear_image_and_big_title_in_flow() {
 fn word_overlap_does_not_consume_invoice_body_space() {
     let mut p = table_page();
     p.blocks.push(Block {
+        font: String::new(),
         text: "DRAFT".into(),
         rect: [100.0, 200.0, 500.0, 700.0],
         size: 100.0,
@@ -374,6 +378,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     let mut p = page();
     p.height = 2400.0;
     p.blocks.push(Block {
+        font: String::new(),
         text: "Total\u{0}\u{3}\u{c} 4.50\u{FFFF}\tGBP".into(),
         rect: [72.0, 100.0, 300.0, 110.0],
         size: f64::NAN,
@@ -444,6 +449,7 @@ fn rtf_paras(r: &str) -> Vec<Vec<RtfRun>> {
 fn rtf_escapes_and_sizes() {
     let mut p = page();
     p.blocks.push(Block {
+        font: String::new(),
         text: "Café {x}".into(),
         rect: [72.0, 100.0, 200.0, 110.0],
         size: 10.0,
@@ -539,6 +545,7 @@ fn rtf_keeps_pages_without_text() {
 /// A 3-column table with a spanning header row and a hole in the last row.
 fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
+        font: String::new(),
         text: t.into(),
         rect: [x, y, x + w, y + 12.0],
         size: 11.0,
@@ -549,6 +556,7 @@ fn table_page() -> Page {
         space_around: [false; 2],
     };
     Page {
+        fills: Vec::new(),
         width: 612.0,
         height: 792.0,
         blocks: vec![
@@ -563,6 +571,7 @@ fn table_page() -> Page {
             // A2's row is missing its third cell (an empty cell in the grid).
             cell("Totals", 72.0, 530.0, 240.0),
             Block {
+                font: String::new(),
                 text: "Notes follow the table and are long enough to be the body text size of the page here.".into(),
                 rect: [72.0, 460.0, 500.0, 471.0],
                 size: 11.0,
@@ -637,6 +646,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             let (row, col) = (i / 2, i / 2 + i % 2);
             let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
             Block {
+                font: String::new(),
                 text: "x".into(),
                 rect: [x, y, x + 8.0, y + 12.0],
                 size: 11.0,
@@ -658,6 +668,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
 fn word_opens_tables_up_to_its_column_limit() {
     // Rows of short numbers on a regular grid, n columns wide.
     let grid = |n: usize| Page {
+        fills: Vec::new(),
         width: 1500.0,
         height: 792.0,
         blocks: (0..3)
@@ -665,6 +676,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                 (0..n).map(move |col| {
                     let (x, y) = (20.0 + col as f64 * 22.0, 700.0 - row as f64 * 14.0);
                     Block {
+                        font: String::new(),
                         text: (col + 1).to_string(),
                         rect: [x, y, x + 8.0, y + 8.0],
                         size: 8.0,
@@ -688,7 +700,17 @@ fn word_opens_tables_up_to_its_column_limit() {
 }
 
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
-    Block { text: t.into(), rect: [x0, y0, x1, y1], size: 12.0, bold: false, italic: false, color: [0.0; 3], rotation: 0.0, space_around: [false; 2] }
+    Block {
+        font: String::new(),
+        text: t.into(),
+        rect: [x0, y0, x1, y1],
+        size: 12.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        space_around: [false; 2],
+    }
 }
 
 /// #2806: a sentence whose link is set in another colour or font runs on as separate blocks
@@ -697,6 +719,7 @@ fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
 fn a_link_inside_a_sentence_is_not_a_table_column() {
     let blue = |t: &str, x0: f64, y0: f64, x1: f64, y1: f64| Block { color: [0.02, 0.388, 0.757], ..block(t, x0, y0, x1, y1) };
     let p = Page {
+        fills: Vec::new(),
         width: 612.0,
         height: 792.0,
         blocks: vec![
@@ -737,7 +760,7 @@ fn sentences_that_run_on_into_links_are_not_a_table() {
         blocks.push(block(lead, 72.0, y, 211.0, y + 12.0));
         blocks.push(blue("https://example.org/event", 212.5, y, 360.0, y + 12.0));
     }
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let h = html(std::slice::from_ref(&p), "Event");
     assert!(!h.contains("<table>"), "sentences became a table: {h}");
     assert_eq!(h.matches("https://example.org/event").count(), 3, "{h}");
@@ -788,7 +811,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
         blocks.push(Block { size: 8.0, ..block(sup, 106.0, y + 5.0, 113.0, y + 13.0) });
         blocks.push(block(&format!("{},000", 30 - 5 * n), 300.0, y, 340.0, y + 12.0));
     }
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let h = html(std::slice::from_ref(&p), "Prizes");
     assert!(h.contains("<table>"), "the prize table was lost: {h}");
     assert!(h.contains("30,000") && h.contains("15,000"), "{h}");
@@ -801,6 +824,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
 #[test]
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
+        font: String::new(),
         text: t.into(),
         rect: [x, y, x + 200.0, y + 90.0], // nine lines tall: body text, not a cell
         size: 11.0,
@@ -811,6 +835,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
         space_around: [false; 2],
     };
     let p = Page {
+        fills: Vec::new(),
         width: 612.0,
         height: 792.0,
         blocks: vec![
@@ -906,7 +931,7 @@ fn italic_sentence() -> Vec<Block> {
 fn an_italic_word_stays_in_its_sentence() {
     let mut blocks = italic_sentence();
     blocks.push(block("The next line is a paragraph of its own.", 72.0, 684.0, 300.0, 696.0));
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let xml = part(&docx(std::slice::from_ref(&p), "Opinion"), "word/document.xml");
     assert_eq!(
         word_paragraphs(&xml),
@@ -946,7 +971,7 @@ fn an_italic_word_stays_in_its_sentence() {
 fn a_sentence_keeps_its_reading_order() {
     let mut blocks = vec![block("Then the next line.", 72.0, 684.0, 200.0, 696.0)];
     blocks.extend(italic_sentence().into_iter().rev());
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let xml = part(&docx(std::slice::from_ref(&p), "Opinion"), "word/document.xml");
     assert_eq!(
         word_paragraphs(&xml),
@@ -967,7 +992,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
         block("E = mc", 72.0, 660.0, 110.0, 672.0),
         Block { size: 8.0, ..block("2", 110.0, 665.0, 115.0, 673.0) },
     ];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let xml = part(&docx(std::slice::from_ref(&p), "Spaces"), "word/document.xml");
     assert_eq!(
         word_paragraphs(&xml),
@@ -979,7 +1004,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
 #[test]
 fn turned_text_is_not_a_run_of_the_line_beside_it() {
     let blocks = vec![block("Before", 72.0, 700.0, 110.0, 712.0), Block { rotation: 90.0, ..block("SIDE", 111.0, 690.0, 123.0, 720.0) }];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let h = html(std::slice::from_ref(&p), "Turned");
     assert!(h.contains("<p>Before</p>") && h.contains("<p>SIDE</p>"), "{h}");
 }
@@ -990,7 +1015,7 @@ fn a_block_on_the_next_line_starts_a_paragraph() {
         block("The first line ends here", 72.0, 700.0, 190.0, 712.0),
         Block { italic: true, ..block("and the next starts there.", 190.5, 690.0, 320.0, 702.0) },
     ];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let xml = part(&docx(std::slice::from_ref(&p), "Lines"), "word/document.xml");
     assert_eq!(word_paragraphs(&xml), vec![runs(&[("The first line ends here", false)]), runs(&[("and the next starts there.", true)])], "{xml}");
 }
@@ -1007,7 +1032,7 @@ fn table_cells_are_not_runs_of_a_paragraph() {
         blocks.push(block(&format!("{},000", 30 - 5 * n), 300.0, y, 340.0, y + 12.0));
     }
     blocks.extend(italic_sentence().into_iter().map(|b| Block { rect: [b.rect[0], b.rect[1] - 200.0, b.rect[2], b.rect[3] - 200.0], ..b }));
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let xml = part(&docx(std::slice::from_ref(&p), "Prizes"), "word/document.xml");
     assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
     for cell in ["st", "nd", "rd", "30,000"] {
@@ -1027,7 +1052,7 @@ fn a_paragraph_is_a_heading_only_when_its_text_is() {
         Block { bold: true, ..block("Summary", 72.0, 700.0, 125.0, 712.0) },
         block("the year closed with more members than it opened with, and fewer debts.", 128.0, 700.0, 540.0, 712.0),
     ];
-    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let p = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
     let xml = part(&docx(std::slice::from_ref(&p), "Report"), "word/document.xml");
     assert_eq!(xml.matches("<w:pStyle w:val=\"Heading1\"/>").count(), 1, "{xml}");
     assert!(!xml.contains("Heading2"), "the lead-in made its paragraph a heading: {xml}");
@@ -1055,6 +1080,7 @@ fn markdown_has_headings_paragraphs_and_page_rules_in_order() {
 #[test]
 fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
+        font: String::new(),
         text: t.into(),
         rect: [72.0, y, 500.0, y + 11.0],
         size: 11.0,
@@ -1065,6 +1091,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
         space_around: [false; 2],
     };
     let p = Page {
+        fills: Vec::new(),
         width: 612.0,
         height: 792.0,
         blocks: vec![
@@ -1113,6 +1140,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 #[test]
 fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
+        font: String::new(),
         text: t.into(),
         rect: [x, y0, x + 130.0, y1],
         size,
@@ -1123,6 +1151,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
         space_around: [false; 2],
     };
     let columns = Page {
+        fills: Vec::new(),
         width: 595.0,
         height: 842.0,
         blocks: vec![
@@ -1151,6 +1180,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     // Text turned 90 degrees clockwise (rotation = -90°): lines run top to bottom (y = 540
     // down to 468) and follow each other right to left (x = 676, 654.4, 632.8, 611.2).
     let turned_line = |t: &str, x: f64, size: f64| Block {
+        font: String::new(),
         text: t.into(),
         rect: [x - size, 468.0, x, 540.0],
         size,
@@ -1161,6 +1191,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
         space_around: [false; 2],
     };
     let rotated = Page {
+        fills: Vec::new(),
         width: 792.0,
         height: 612.0,
         blocks: vec![
@@ -1685,6 +1716,7 @@ fn word_text_boxes_have_a_fallback_for_word_2007() {
 fn word_rotated_text_is_a_turned_line() {
     let mut p = page();
     p.blocks.push(Block {
+        font: String::new(),
         text: "DRAFT — DO NOT FILE".into(),
         // Running up the left margin: 11 pt text turned a quarter, so its box is tall and narrow.
         rect: [20.0, 200.0, 31.0, 330.0],

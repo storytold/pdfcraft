@@ -132,6 +132,7 @@ mod tests {
 
     fn block(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
         Block {
+            font: String::new(),
             text: text.into(),
             rect: [x0, y0, x1, y1],
             size: 12.0,
@@ -146,6 +147,7 @@ mod tests {
     #[test]
     fn empty_or_control_only_runs_and_blocks_do_not_emit_empty_tags() {
         let page = Page {
+            fills: Vec::new(),
             width: 612.0,
             height: 792.0,
             blocks: vec![
@@ -184,8 +186,8 @@ mod tests {
             rect: [0.0, 0.0, 100.0, 20.0],
             cols: vec![0.0, 50.0],
             rows: vec![vec![
-                Cell { text: "\u{1}".into(), size: 11.0, bold: true, italic: true, color: [0.0; 3], span: 1 },
-                Cell { text: "Val".into(), size: 11.0, bold: true, italic: false, color: [0.0; 3], span: 1 },
+                Cell { rect: [0.0; 4], text: "\u{1}".into(), size: 11.0, bold: true, italic: true, color: [0.0; 3], span: 1 },
+                Cell { rect: [0.0; 4], text: "Val".into(), size: 11.0, bold: true, italic: false, color: [0.0; 3], span: 1 },
             ]],
             ruled: None,
         };

@@ -4,14 +4,17 @@
 //! page flowing ([`flow_doc`]); Word writes it with craft-docx, pages that can't flow kept as
 //! positioned text boxes and pictures ([`word_doc`]).
 
+mod geometry;
 mod pictures;
+mod running;
 
 use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
-use super::layout::{Image, Item, Page, Table, body_size, items, reading_order};
+use super::layout::{Fill, Image, Item, Page, Table, body_size, items, reading_order};
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
-use craft_wordmodel::props::{Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps};
+use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
+use running::Band;
 
 /// A run's formatting: its size, bold, italic and colour (none for black, the default).
 fn chr(size: f64, bold: bool, italic: bool, color: [f64; 3]) -> CharProps {
@@ -25,6 +28,21 @@ fn chr(size: f64, bold: bool, italic: bool, color: [f64; 3]) -> CharProps {
         color: (r | g | b != 0).then_some(TextColor::Rgb(Rgb(r, g, b))),
         ..CharProps::default()
     }
+}
+
+/// A colour in the model's 8-bit sRGB.
+fn rgb(c: [f64; 3]) -> Rgb {
+    let [r, g, b] = rgb8(c);
+    Rgb(r, g, b)
+}
+
+/// `props` in the family of the PDF font `base_font` (`ABCDEF+OpenSans-Bold` → `Open Sans`), when
+/// one can be told from it (`w:rFonts`); otherwise the document default.
+fn with_font(mut props: CharProps, base_font: &str) -> CharProps {
+    if let Some(family) = super::font_family(base_font).into_iter().next() {
+        props.font = Some(family);
+    }
+    props
 }
 
 /// Appends `text` to `p` as a run (`Paragraph::push_text` drops U+FFFC, the model's object mark,
@@ -41,6 +59,12 @@ fn push_text(p: &mut Paragraph, text: &str, props: CharProps) {
 /// A table: its grid from the column edges, ruled where the PDF draws rules, one paragraph per
 /// cell.
 pub(crate) fn table(t: &Table) -> craft_wordmodel::Table {
+    shaded_table(t, &[], (0.0, 0.0))
+}
+
+/// [`table`] with each cell shaded by the fill its text sits on (`w:shd`), of `fills` on a page
+/// of `page` size.
+pub(crate) fn shaded_table(t: &Table, fills: &[Fill], page: (f64, f64)) -> craft_wordmodel::Table {
     let mut edges = t.cols.clone();
     edges.push(t.rect[2]);
     // Whole twips, at least 20 pt wide, and within Word's range of 3 pt to 22 inches.
@@ -70,8 +94,9 @@ pub(crate) fn table(t: &Table) -> craft_wordmodel::Table {
                 let w: f32 = widths.iter().skip(column).take(span).sum();
                 let mut p = Paragraph::new();
                 push_text(&mut p, &c.text, chr(c.size, c.bold, c.italic, c.color));
+                let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
                 cells.push(craft_wordmodel::Cell {
-                    props: CellProps { width: Some(w), span: span as u32, ..CellProps::default() },
+                    props: CellProps { width: Some(w), span: span as u32, shading, ..CellProps::default() },
                     blocks: vec![craft_wordmodel::para_block(p)],
                     ..Default::default()
                 });
@@ -109,6 +134,29 @@ fn section(page: &Page) -> SectionProps {
         footer: pt(my / 2),
         ..SectionProps::default()
     }
+}
+
+/// [`section`] with measured margins `[top, right, bottom, left]` (points), and the header and
+/// footer distances from the page edges, when the export measured them.
+fn measured_section(page: &Page, margins: Option<[f64; 4]>, header: Option<f64>, footer: Option<f64>) -> SectionProps {
+    let mut sec = section(page);
+    if let Some([top, right, bottom, left]) = margins {
+        // A measured margin only ever narrows the default one (an eighth of the side, at most an
+        // inch): the text never gets less room than before, and a narrow page keeps its room.
+        let fit = |measured: f64, default: f32| (measured as f32).clamp(default.min(geometry::MIN_MARGIN as f32), default);
+        sec.margin_top = fit(top, sec.margin_top);
+        sec.margin_right = fit(right, sec.margin_right);
+        sec.margin_bottom = fit(bottom, sec.margin_bottom);
+        sec.margin_left = fit(left, sec.margin_left);
+    }
+    let edge = |d: f64| if d.is_finite() { d.clamp(0.0, 144.0) as f32 } else { 18.0 };
+    if let Some(h) = header {
+        sec.header = edge(h);
+    }
+    if let Some(f) = footer {
+        sec.footer = edge(f);
+    }
+    sec
 }
 
 /// The document default formatting for text in `tag`. Word keeps one language per script:
@@ -181,6 +229,13 @@ struct Builder<'a> {
     /// picture that couldn't be prepared.
     page: usize,
     omitted: Vec<usize>,
+    /// The page being built's fills and size, which shade its paragraphs and cells (Word only;
+    /// RTF leaves them empty).
+    fills: Vec<Fill>,
+    page_size: (f64, f64),
+    /// While a header or footer part is built: the representative page's number, which a run
+    /// holding it turns into a `PAGE` field.
+    page_number: Option<String>,
 }
 
 impl<'a> Builder<'a> {
@@ -194,7 +249,17 @@ impl<'a> Builder<'a> {
         if let Some(c) = shared.filter(|c| *c != [255; 3] && pages.iter().all(|p| p.background.map(rgb8) == Some(*c))) {
             doc.settings.page_color = Some(Rgb(c[0], c[1], c[2]));
         }
-        Builder { doc, body: Vec::new(), media: Vec::new(), rtf, page: 0, omitted: Vec::new() }
+        Builder {
+            doc,
+            body: Vec::new(),
+            media: Vec::new(),
+            rtf,
+            page: 0,
+            omitted: Vec::new(),
+            fills: Vec::new(),
+            page_size: (0.0, 0.0),
+            page_number: None,
+        }
     }
 
     /// The media key for `im`, or `None` for an empty picture, and past the limits or for one that
@@ -230,8 +295,26 @@ impl<'a> Builder<'a> {
                 if matches!(lvl, 1 | 2) {
                     p.props.style = Some(format!("Heading{lvl}"));
                 }
+                let word = self.rtf.is_none();
+                if word && let Some(first) = runs.first() {
+                    let bbox = runs.iter().fold(first.block.rect, |a, r| {
+                        [a[0].min(r.block.rect[0]), a[1].min(r.block.rect[1]), a[2].max(r.block.rect[2]), a[3].max(r.block.rect[3])]
+                    });
+                    let size = runs.iter().map(|r| r.block.size).fold(0.0, f64::max);
+                    p.props.shading = geometry::shading(&self.fills, bbox, self.page_size).map(rgb);
+                    // A line shows where it sits in the column. Of a paragraph of several lines, whose
+                    // box is its longest line, only centring can be told: a ragged-right paragraph
+                    // would read as right-aligned.
+                    let one_line = bbox[3] - bbox[1] <= size * 1.7;
+                    p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
+                }
                 for r in &runs {
-                    push_text(&mut p, &r.text, chr(r.block.size, r.block.bold, r.block.italic, r.block.color));
+                    let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
+                    match (word, self.page_number.as_deref()) {
+                        (true, Some(n)) => push_with_page_field(&mut p, &r.text, n, with_font(props, &r.block.font)),
+                        (true, None) => push_text(&mut p, &r.text, with_font(props, &r.block.font)),
+                        (false, _) => push_text(&mut p, &r.text, props),
+                    }
                 }
                 self.body.push(Block::Para(p));
             }
@@ -240,11 +323,16 @@ impl<'a> Builder<'a> {
                 if matches!(self.body.last(), Some(Block::Table(_))) {
                     self.body.push(Block::Para(Paragraph::new()));
                 }
-                self.body.push(Block::Table(table(&t)));
+                let t = if self.rtf.is_none() { shaded_table(&t, &self.fills, self.page_size) } else { table(&t) };
+                self.body.push(Block::Table(t));
             }
             Item::Img(im) => {
                 let Some(media) = self.add_media(im) else { return };
-                self.body.push(Block::Para(picture(media, im, sec)));
+                let mut p = picture(media, im, sec);
+                if self.rtf.is_none() {
+                    p.props.align = geometry::align(im.rect, column(sec));
+                }
+                self.body.push(Block::Para(p));
             }
             Item::PageBreak => {}
         }
@@ -288,6 +376,26 @@ fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {
     p
 }
 
+/// The text column of `sec` on the page, as `[left, right]` in points from the page's left edge.
+fn column(sec: &SectionProps) -> (f64, f64) {
+    (f64::from(sec.margin_left), f64::from(sec.page_w - sec.margin_right))
+}
+
+/// Appends `text` as [`push_text`] does, but with the number `page` (standing alone, as in
+/// `Page 3`) as a `PAGE` field, so the footer numbers every page (ECMA-376 Part 1 §17.16.5).
+fn push_with_page_field(p: &mut Paragraph, text: &str, page: &str, props: CharProps) {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let at = text
+        .match_indices(page)
+        .map(|(i, _)| i)
+        .find(|&i| !digit(text.get(..i).and_then(|t| t.chars().next_back())) && !digit(text.get(i + page.len()..).and_then(|t| t.chars().next())));
+    let (Some(i), false) = (at, page.is_empty()) else { return push_text(p, text, props) };
+    push_text(p, text.get(..i).unwrap_or_default(), props.clone());
+    let field = InlineObject::Field { instr: "PAGE".into(), result: page.into(), locked: false, dirty: false, code: false, form: String::new() };
+    p.push_object(field, &props);
+    push_text(p, text.get(i + page.len()..).unwrap_or_default(), props);
+}
+
 /// A paragraph that takes no room: no space around it and a 1 pt line.
 fn exact_1pt() -> ParaProps {
     ParaProps { space_before: Some(0.0), space_after: Some(0.0), line_spacing: Some(LineSpacing::Exactly(1.0)), ..ParaProps::default() }
@@ -316,6 +424,32 @@ fn flow_doc_with_budget(pages: &[Page], meta: &Meta, budget: pictures::Budget) -
     }
     let omitted = std::mem::take(&mut b.omitted);
     (b.finish(sec), omitted)
+}
+
+/// A header or footer part built from `only`, the running items in `band` of page `i` (0-based)
+/// `source`: the part's id, and its distance from the page's top (header) or bottom (footer) edge.
+fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page, margins: Option<[f64; 4]>, band: Band) -> (u32, f64) {
+    let edges = only.blocks.iter().map(|x| x.rect).chain(only.images.iter().map(|x| x.rect));
+    let distance = match band {
+        Band::Header => source.height - edges.map(|r| r[3]).fold(f64::NEG_INFINITY, f64::max),
+        Band::Footer => edges.map(|r| r[1]).fold(f64::INFINITY, f64::min),
+    };
+    let sec = measured_section(source, margins, None, None);
+    let saved = std::mem::take(&mut b.body);
+    (b.fills, b.page_size, b.page_number) = (Vec::new(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
+    for it in items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)) {
+        b.flow(it, &sec);
+    }
+    b.page_number = None;
+    let mut blocks = std::mem::replace(&mut b.body, saved);
+    // A part's paragraphs keep together: no space after them.
+    for block in &mut blocks {
+        if let Block::Para(p) = block {
+            p.props.space_after = Some(0.0);
+        }
+    }
+    let kind = if band == Band::Header { PartKind::Header } else { PartKind::Footer };
+    (b.doc.add_part(kind, blocks.into_iter().map(std::sync::Arc::new).collect()), distance)
 }
 
 /// Pages with rotated text, or text that actually overlaps an image or an oversized
@@ -457,17 +591,42 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
 /// The pages as a Word document: a page that can't flow ([`positioned`]) keeps its layout as
 /// positioned text boxes and pictures, and the others flow as paragraphs, tables and pictures.
 /// Each page is a section of its own size, and its headings are told from its own body size.
+///
+/// What the pages repeat at their top and bottom ([`running`]) becomes one header and one footer
+/// part every flowing section shows, its page number a `PAGE` field. The margins are measured from
+/// the body content of the flowing pages ([`geometry::margins`]). Paragraphs and cells on a filled
+/// box are shaded with its colour, one-line paragraphs keep their alignment, and runs keep their
+/// font family.
 pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
+    let running = running::detect(pages);
+    let body: Vec<Page> = pages.iter().enumerate().map(|(i, p)| running::split(p, &running, i, None)).collect();
+    // Each part from the page that shows the most of it: its items alone, and that page.
+    let part_source = |band: Band| {
+        let i = running.representative(band)?;
+        let page = pages.get(i)?;
+        Some((i, page, running::split(page, &running, i, Some(band))))
+    };
+    let (header_src, footer_src) = (part_source(Band::Header), part_source(Band::Footer));
+    let flowing: Vec<&Page> = body.iter().filter(|p| !positioned(p)).collect();
+    let margins = geometry::margins(&flowing);
+
     let mut b = Builder::new(pages, meta, None);
+    let header = header_src.as_ref().map(|(i, page, only)| running_part(&mut b, *i, page, only, margins, Band::Header));
+    let footer = footer_src.as_ref().map(|(i, page, only)| running_part(&mut b, *i, page, only, margins, Band::Footer));
     let mut last = SectionProps::default();
-    for (i, page) in pages.iter().enumerate() {
+    for (i, page) in body.iter().enumerate() {
         b.page = i;
-        let sec = section(page);
-        if positioned(page) {
-            positioned_page(&mut b, page);
-        } else {
-            for it in items(std::slice::from_ref(page)) {
-                b.flow(it, &sec);
+        let mut sec = measured_section(page, margins, header.map(|h| h.1), footer.map(|f| f.1));
+        match pages.get(i) {
+            // A positioned page keeps every item where the PDF has it, running ones included.
+            Some(source) if positioned(page) => positioned_page(&mut b, source),
+            _ => {
+                sec.headers.default = header.map(|h| h.0);
+                sec.footers.default = footer.map(|f| f.0);
+                (b.fills, b.page_size) = (page.fills.clone(), (page.width, page.height));
+                for it in items(std::slice::from_ref(page)) {
+                    b.flow(it, &sec);
+                }
             }
         }
         if i + 1 < pages.len() {

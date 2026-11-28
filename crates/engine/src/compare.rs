@@ -284,6 +284,7 @@ impl crate::Document {
                             italic,
                             color: b.color,
                             rotation: b.rotation - f64::from(info.rotation),
+                            font: b.base_font,
                         }
                     })
                     .collect();
@@ -318,7 +319,13 @@ impl crate::Document {
                 let background = pdfcraft_edit::page_background(cos, i).ok().flatten();
                 // The ruled lines tell a drawn table from text that merely lines up (#5149).
                 let rules = pdfcraft_edit::page_rules(cos, i).unwrap_or_default().into_iter().map(visible_rect).collect();
-                pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, rules }
+                // The bands and boxes the page paints, which Word shades its paragraphs and cells with.
+                let fills = pdfcraft_edit::page_fills(cos, i)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color })
+                    .collect();
+                pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, rules, fills }
             })
             .collect();
         (pages, truncated)

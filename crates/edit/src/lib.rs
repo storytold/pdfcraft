@@ -45,6 +45,8 @@ mod background;
 pub use background::page_background;
 mod rules;
 pub use rules::page_rules;
+mod fills;
+pub use fills::{Fill, MAX_FILLS, page_fills};
 pub mod objects;
 pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,

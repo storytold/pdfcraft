@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 /// A paragraph of a page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     pub text: String,
     /// [x0, y0, x1, y1] on the displayed page in points (y up).
@@ -18,6 +18,9 @@ pub struct Block {
     /// which `text` leaves out. A block that continues this one on its line is a run of the same
     /// paragraph, and these say whether a space separates them (#4158).
     pub space_around: [bool; 2],
+    /// The font's `/BaseFont` (`ABCDEF+Arial-BoldMT`), empty when unknown; writers name its family
+    /// ([`crate::font_family`]).
+    pub font: String,
 }
 
 /// An image of a page.
@@ -46,11 +49,23 @@ pub struct Page {
     /// The ruled lines the page draws (horizontal and vertical strokes, thin filled bars), each
     /// as its box [x0, y0, x1, y1] on the displayed page in points (y up).
     pub rules: Vec<[f64; 4]>,
+    /// The opaque filled rectangles the page paints (bands, boxes, cell backgrounds), in painting
+    /// order. Writers shade the paragraphs and table cells that sit on one.
+    pub fills: Vec<Fill>,
+}
+
+/// An opaque filled rectangle of a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fill {
+    /// [x0, y0, x1, y1] on the displayed page in points (y up).
+    pub rect: [f64; 4],
+    /// sRGB components in 0..=1.
+    pub color: [f64; 3],
 }
 
 /// One cell of a detected table. `span` is how many grid columns the cell covers (a header
 /// row that stretches over sub-columns).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cell {
     pub text: String,
     pub size: f64,
@@ -59,6 +74,8 @@ pub struct Cell {
     /// Text fill colour as sRGB components in 0..=1.
     pub color: [f64; 3],
     pub span: usize,
+    /// The box of the cell's text [x0, y0, x1, y1] (y up); all zero for a cell padded to the grid.
+    pub rect: [f64; 4],
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
@@ -487,7 +504,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                 let b = &blocks[bi];
                 let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
                 let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
-                let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span };
+                let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span, rect: b.rect };
                 match slots.get_mut(slot) {
                     Some(Some((c, sources))) => {
                         c.text.push(' ');
@@ -516,7 +533,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                     }
                     None => {
                         column += 1;
-                        materialized.push(Cell { text: String::new(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span: 1 });
+                        materialized.push(Cell { text: String::new(), size: 11.0, span: 1, ..Cell::default() });
                     }
                 }
             }

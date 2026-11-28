@@ -12528,6 +12528,64 @@ fn page_rules_join_decoded_streams_before_parsing_operators() {
 }
 
 #[test]
+fn page_fills_keep_opaque_upright_boxes_with_their_colours() {
+    let doc = page_with(|doc| {
+        let content = doc.add(Stream::flate(
+            Dict::new(),
+            // A navy band under a transform, a CMYK box, a thin bar (a rule), a stroked box, a
+            // curved path, then a pattern colour that `q … Q` restores, so the last box has no
+            // plain colour.
+            b"q 2 0 0 2 0 0 cm 0.1 0.2 0.3 rg 10 10 50 20 re f Q \
+              0 0 0 1 k 100 100 40 40 re f \
+              0.5 g 0 250 200 1 re f \
+              1 0 0 RG 120 200 30 30 re S \
+              0 0 1 rg 10 150 m 50 180 l 90 150 l h f \
+              /Pattern cs /P0 scn q 1 1 1 rg Q 20 200 60 60 re f",
+        ));
+        (Object::Ref(content), Dict::new())
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[20.0, 20.0, 120.0, 60.0], [100.0, 100.0, 140.0, 140.0]]);
+    assert_eq!(fills[0].color, [0.1, 0.2, 0.3]);
+    assert_eq!(fills[1].color, [0.0, 0.0, 0.0], "CMYK black");
+    assert_eq!(page_fills(&doc, 1), Err(EditError::NoSuchPage(1)));
+}
+
+#[test]
+fn page_fills_read_boxes_drawn_as_four_lines() {
+    // LibreOffice draws a band as `m l l l l h f*`; an open four-corner path filled is a box too.
+    // A slanted quadrilateral and a box with a curve beside it are artwork.
+    let doc = page_with(|doc| {
+        let content = doc.add(Stream::flate(
+            Dict::new(),
+            b"0.08 0.2 0.3 rg 46.75 601.45 m 565.15 601.45 l 565.15 537.85 l 46.75 537.85 l 46.75 601.45 l h f* \
+              1 0.95 0.82 rg 40 100 m 80 100 l 80 140 l 40 140 l f \
+              0 g 10 10 m 50 10 l 60 40 l 10 40 l h f \
+              10 200 m 50 200 l 50 240 l 10 240 l h 60 200 m 70 210 80 210 90 200 c f",
+        ));
+        (Object::Ref(content), Dict::new())
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[46.75, 537.85, 565.15, 601.45], [40.0, 100.0, 80.0, 140.0]]);
+    assert_eq!(fills[1].color, [1.0, 0.95, 0.82]);
+}
+
+#[test]
+fn page_fills_leave_out_translucent_fills_and_stay_bounded() {
+    let doc = page_with(|doc| {
+        let gs: Dict = [(b"ca".to_vec(), Object::Real(0.5))].into_iter().collect();
+        let ext: Dict = [(b"Half".to_vec(), Object::Dict(gs))].into_iter().collect();
+        let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
+        let many = "0 0 1 rg ".to_string() + &"10 10 50 50 re ".repeat(MAX_FILLS + 10) + "f /Half gs 0 0 100 100 re f";
+        let content = doc.add(Stream::flate(Dict::new(), many.as_bytes()));
+        (Object::Ref(content), resources)
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.len(), MAX_FILLS);
+    assert!(fills.iter().all(|f| f.rect == [10.0, 10.0, 60.0, 60.0]), "the half-transparent box is left out");
+}
+
+#[test]
 fn repeated_content_references_share_one_decode_budget() {
     // One 1 MiB stream (a kilobyte on disk) named 300 times by the page's /Contents.
     let doc = page_with(|doc| {
