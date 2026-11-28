@@ -454,7 +454,9 @@ impl<'a> Builder<'a> {
             return None;
         }
         let reach = 1.5 * size.max(1.0);
-        let in_table = |r: &[f64; 4]| self.tables.iter().any(|t| r[0] < t[2] && r[2] > t[0] && r[1] >= t[1] - 3.0 && r[3] <= t[3] + 3.0);
+        // A table's own rules run up to a cell's padding past its text.
+        let pad = 12.0;
+        let in_table = |r: &[f64; 4]| self.tables.iter().any(|t| r[0] < t[2] + pad && r[2] > t[0] - pad && r[1] >= t[1] - pad && r[3] <= t[3] + pad);
         let mut best: Option<(usize, bool, f64)> = None;
         for (k, r) in self.rules.iter().enumerate().take(4096) {
             let thick = r[3] - r[1];

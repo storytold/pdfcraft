@@ -2202,11 +2202,13 @@ fn a_rule_by_a_paragraph_is_its_border() {
     let blocks = vec![
         line("THANK YOU", 72.0, 200.0, 700.0),
         line("We look forward to working with you.", 72.0, 300.0, 600.0),
+        line("Payment schedule", 72.0, 160.0, 425.0),
         Block { cell: tag(10, 100), ..line("Deposit", 72.0, 120.0, 400.0) },
         Block { cell: tag(10, 101), ..line("$1,000.00", 320.0, 370.0, 400.0) },
     ];
-    // Under the heading (gold), over the second paragraph (black), and the table's top rule.
-    let rules = vec![[72.0, 695.0, 540.0, 696.0], [72.0, 615.0, 540.0, 615.0], [72.0, 414.0, 540.0, 414.0]];
+    // Under the heading (gold), over the second paragraph (black), and the table's top rule,
+    // a cell's padding above its text, under a paragraph that sits close over the table.
+    let rules = vec![[72.0, 695.0, 540.0, 696.0], [72.0, 615.0, 540.0, 615.0], [72.0, 421.0, 540.0, 421.0]];
     let page = Page { width: 612.0, height: 792.0, blocks, rules, rule_colors: vec![gold, Some([0.0; 3]), Some([0.0; 3])], ..Page::default() };
     let xml = part(&docx(&[page], "Rules"), "word/document.xml");
     let paras: Vec<&str> = xml.split("<w:p>").collect();
@@ -2214,6 +2216,7 @@ fn a_rule_by_a_paragraph_is_its_border() {
     assert!(with("THANK YOU").contains("<w:bottom w:val=\"single\"") && with("THANK YOU").contains("w:color=\"C7A64C\""), "{xml}");
     assert!(with("We look forward").contains("<w:top w:val=\"single\""), "{xml}");
     assert!(!with("Deposit").contains("<w:pBdr>"), "a table rule became a paragraph border: {xml}");
+    assert!(!with("Payment schedule").contains("<w:pBdr>"), "the table's top rule went to the paragraph over it: {xml}");
 }
 
 /// Pictures side by side (two QR codes) stay side by side in Word: one row of a borderless
@@ -2238,4 +2241,36 @@ fn pictures_side_by_side_stay_side_by_side_over_their_captions() {
     let xml = part(&docx(&[alone], "QR"), "word/document.xml");
     assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
     assert_eq!(xml.matches("<w:drawing>").count(), 2);
+}
+
+/// In two columns, the next column bounds the room of every row of a paragraph beside it, even
+/// rows that share no line with the other column's text: a wrapped row in the left column
+/// rejoins (a hyphen too) though the page's text runs on far to its right.
+#[test]
+fn the_next_column_bounds_the_room_of_a_paragraph() {
+    let rows = [
+        ("Compilers for dynamic languages need type infor-", 72.0, 290.0, 0.0),
+        ("mation to emit fast code for the loops that matter", 72.0, 292.0, 40.0),
+        ("most.", 72.0, 100.0, 26.0),
+    ];
+    let mut para = rows_block(&rows, None);
+    para.rect = [72.0, 672.0, 292.0, 712.0];
+    // The right column's lines sit between the left column's.
+    let right = Block { size: 10.0, ..block("Tracing records the operations a hot loop performs and compiles them.", 310.0, 650.0, 540.0, 705.0) };
+    let got = settled(vec![para, right], Vec::new(), Vec::new());
+    assert_eq!(got[0], "Compilers for dynamic languages need type information to emit fast code for the loops that matter most.");
+}
+
+/// Bullets typed at the start of lines inside one tagged paragraph are items of their own.
+#[test]
+fn typed_bullets_in_one_tagged_paragraph_stay_items() {
+    let item = |bullet_y: f64, text: &str| {
+        [
+            Block { element: Some(7), font: "OpenSymbol".into(), ..line("\u{F0B7}", 72.0, 76.3, bullet_y) },
+            Block { element: Some(7), ..line(text, 76.3, 400.0, bullet_y) },
+        ]
+    };
+    let blocks: Vec<Block> =
+        [item(700.0, " Install a new toilet"), item(686.0, " Install the sink faucet"), item(672.0, " Install new shower valves")].concat();
+    assert_eq!(word_list_items(blocks), ["Install a new toilet", "Install the sink faucet", "Install new shower valves"]);
 }

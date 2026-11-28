@@ -312,7 +312,10 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
     let mut merged: Vec<Vec<usize>> = Vec::new();
     let mut by_element: HashMap<u32, usize> = HashMap::new();
     for m in members.into_iter().filter(|m| !m.is_empty()) {
-        let element = m.iter().find_map(|&i| blocks.get(i).and_then(|b| b.element));
+        // A part that opens with a bullet starts an item of its own: bullets typed at the start
+        // of lines inside one tagged paragraph still read as a list.
+        let opens_item = m.iter().min().and_then(|&i| blocks.get(i)).is_some_and(|b| super::flow::is_bullet(b) || super::flow::list_item(&b.text));
+        let element = m.iter().find_map(|&i| blocks.get(i).and_then(|b| b.element)).filter(|_| !opens_item);
         match element.and_then(|e| by_element.get(&e).copied()).and_then(|k| merged.get_mut(k)) {
             Some(into) => {
                 into.extend(m);

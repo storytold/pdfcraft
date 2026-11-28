@@ -91,11 +91,24 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
     let (mut left, mut right) = (column[0], column[1]);
     // Where the row's line really ends: runs that continue it on the same line count.
     let mut end = row[2];
+    // Text beside the whole block (the next column, the next cell) bounds every row of it,
+    // whether or not a row of that text shares this row's line.
+    let span = b.rect;
+    let beside = |r: [f64; 4]| r[1] < span[3] && r[3] > span[1];
     let mut neighbours: Vec<[f64; 4]> = Vec::new();
     for (j, o) in page.blocks.iter().enumerate() {
         *budget = budget.checked_sub(1)?;
-        if j != i && o.rotation.abs() <= 0.1 && on_row(o.rect) {
+        if j == i || o.rotation.abs() > 0.1 {
+            continue;
+        }
+        if on_row(o.rect) {
             neighbours.push(o.rect);
+        } else if beside(o.rect) {
+            if o.rect[0] >= span[2] + NEIGHBOUR_GAP * size {
+                right = right.min(o.rect[0] - GUTTER * size);
+            } else if o.rect[2] <= span[0] - NEIGHBOUR_GAP * size {
+                left = left.max(o.rect[2] + GUTTER * size);
+            }
         }
     }
     neighbours.sort_by(|a, c| a[0].total_cmp(&c[0]));
@@ -108,11 +121,11 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
             left = left.max(o[2] + GUTTER * size);
         }
     }
-    for r in page.rules.iter().filter(|r| r[2] - r[0] <= RULE_THICK && on_row(**r)) {
+    for r in page.rules.iter().filter(|r| r[2] - r[0] <= RULE_THICK && (on_row(**r) || beside(**r))) {
         *budget = budget.checked_sub(1)?;
-        if r[0] >= end {
+        if r[0] >= end.max(if on_row(*r) { end } else { span[2] }) {
             right = right.min(r[0]);
-        } else if r[2] <= row[0] {
+        } else if r[2] <= row[0].min(if on_row(*r) { row[0] } else { span[0] }) {
             left = left.max(r[2]);
         }
     }
