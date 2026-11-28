@@ -232,6 +232,8 @@ impl Layouter<'_> {
     /// Draw border `b` around `rect`: its fill, then each shown edge as a line inside the box, or
     /// the whole box as one rounded shape when its corners are rounded.
     pub(super) fn draw_border(&mut self, b: &Border, rect: Rect) -> Result<(), XfaError> {
+        // The border's own margin pulls the frame in from the object's edges (XFA 3.3 p. 38).
+        let rect = rect.inset(&b.margin);
         let vis = b.visible_edges();
         // Rounded corners: the box is one shape, filled and edged along its curves, when its
         // edges are all alike (all shown and the same, or all hidden). Edges that differ keep

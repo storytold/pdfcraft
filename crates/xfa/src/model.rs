@@ -77,6 +77,10 @@ impl Margin {
     }
 }
 
+/// The descent of the standard faces, as a fraction of the font size, as the layout measures a
+/// line's extent (ascent 0.8, descent 0.2).
+pub const DESCENT: f64 = 0.2;
+
 /// An RGB colour, components 0–1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color(pub [f64; 3]);
@@ -142,6 +146,9 @@ pub struct Border {
     pub edges: [Edge; 4],
     pub corners: [Corner; 4],
     pub fill: Option<Color>,
+    /// The border's own `<margin>`: how far the drawn frame sits in from the object's edges
+    /// (XFA 3.3 p. 38).
+    pub margin: Margin,
 }
 
 impl Border {
@@ -612,7 +619,11 @@ pub struct Field {
     pub ui: Ui,
     /// The border drawn by the widget itself (`<ui><textEdit><border>`), inside the field.
     pub ui_border: Option<Border>,
+    /// The widget's margin as written; see [`Field::widget_margin`] for the one it has.
     pub ui_margin: Margin,
+    /// The widget's `<margin>` gives no inset, and it is a text-type widget with a border, so
+    /// its margin defaults from the border (XFA 3.3 p. 54).
+    pub ui_margin_auto: bool,
     /// Check buttons: the side of the square (default 10 pt) and whether it is round.
     pub check_size: Option<f64>,
     pub check_round: bool,
@@ -662,6 +673,20 @@ pub struct Field {
 }
 
 impl Field {
+    /// The widget's margin for a font of `size`: as written, or, for a text-type widget with a
+    /// border whose `<margin>` gives no inset, twice the border's thickness on every side and the
+    /// font's descent more at the top, so the value clears the frame (XFA 3.3 p. 54).
+    pub fn widget_margin(&self, size: f64) -> Margin {
+        if !self.ui_margin_auto {
+            return self.ui_margin;
+        }
+        let b = self.ui_border.as_ref();
+        let vis = b.map_or([false; 4], Border::visible_edges);
+        let thickness = b.map_or(0.0, |b| (0..4).filter(|&i| vis[i]).map(|i| b.edges[i].thickness).fold(0.0, f64::max));
+        let inset = 2.0 * thickness;
+        Margin { top: inset + DESCENT * size.max(0.0), right: inset, bottom: inset, left: inset }
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()

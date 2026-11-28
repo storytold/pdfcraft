@@ -1,0 +1,108 @@
+//! Widget and border margins (#8394): a text widget with a border and an empty `<margin/>` keeps
+//! its value off the frame (XFA 3.3 p. 54), and a border's own margin pulls the frame in (p. 38).
+
+use crate::layout::Item;
+use crate::model::Node;
+use crate::{layout_xml, parse};
+
+fn template(body: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="p"><contentArea w="8in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="body" w="8in" h="10in">{body}</subform>
+</subform></template></xdp:xdp>"#
+    )
+}
+
+/// A non-interactive 10 pt field named `name` at (10, `y`) pt, its value its name, its widget
+/// `ui` (the inside of `<ui>`).
+fn field(name: &str, y: f64, ui: &str) -> String {
+    format!(
+        r#"<field name="{name}" x="10pt" y="{y}pt" w="200pt" h="40pt" access="nonInteractive"><ui>{ui}</ui><font size="10pt"/><para vAlign="top"/><value><text>{name}</text></value></field>"#
+    )
+}
+
+/// Where the text `text` is drawn: its x and its baseline.
+fn span(items: &[Item], text: &str) -> (f64, f64) {
+    items
+        .iter()
+        .find_map(|it| if let Item::Text(s) = it { (s.text == text).then_some((s.x, s.baseline)) } else { None })
+        .unwrap_or_else(|| panic!("no text {text}"))
+}
+
+fn fields(xml: &str) -> Vec<crate::model::Field> {
+    let (t, _) = parse(xml).expect("parses");
+    let Some(Node::Subform(body)) = t.root.children.first() else { panic!("no body") };
+    body.children.iter().filter_map(|n| if let Node::Field(f) = n { Some((**f).clone()) } else { None }).collect()
+}
+
+#[test]
+fn a_text_widget_with_a_border_and_an_empty_margin_keeps_its_value_off_the_frame() {
+    let bordered = r#"<border><edge thickness="2pt"/></border>"#;
+    let xml = template(
+        &[
+            field("auto", 0.0, &format!("<textEdit>{bordered}<margin/></textEdit>")),
+            field("given", 100.0, &format!(r#"<textEdit>{bordered}<margin topInset="0pt"/></textEdit>"#)),
+            field("plain", 200.0, "<textEdit><margin/></textEdit>"),
+        ]
+        .concat(),
+    );
+    let form = layout_xml(&xml).expect("lays out");
+    let items: Vec<Item> = form.pages.iter().flat_map(|p| p.items.iter().cloned()).collect();
+    let (auto, given, plain) = (span(&items, "auto"), span(&items, "given"), span(&items, "plain"));
+    // Twice the border's 2 pt on the left; at the top that and the 10 pt font's 2 pt descent.
+    assert!((auto.0 - given.0 - 4.0).abs() < 0.01, "auto {auto:?}, given {given:?}");
+    assert!((auto.1 - (given.1 - 100.0) - 6.0).abs() < 0.01, "auto {auto:?}, given {given:?}");
+    // An inset given, or no border: the margin is as written (none).
+    assert!((plain.0 - given.0).abs() < 0.01 && (plain.1 - 200.0 - (given.1 - 100.0)).abs() < 0.01, "plain {plain:?}, given {given:?}");
+}
+
+#[test]
+fn only_a_text_type_widget_with_a_border_and_an_empty_margin_defaults_its_margin() {
+    let bordered = r#"<border><edge thickness="1pt"/></border>"#;
+    let xml = template(
+        &[
+            field("text", 0.0, &format!("<textEdit>{bordered}<margin/></textEdit>")),
+            field("numeric", 50.0, &format!("<numericEdit>{bordered}<margin/></numericEdit>")),
+            field("list", 100.0, &format!("<choiceList>{bordered}<margin/></choiceList>")),
+            field("check", 150.0, &format!("<checkButton>{bordered}<margin/></checkButton>")),
+            field("absent", 200.0, &format!("<textEdit>{bordered}</textEdit>")),
+            field("partial", 250.0, &format!(r#"<textEdit>{bordered}<margin leftInset="1mm"/></textEdit>"#)),
+            field("bare", 300.0, "<textEdit><margin/></textEdit>"),
+        ]
+        .concat(),
+    );
+    let auto: Vec<(String, bool)> = fields(&xml).iter().map(|f| (f.common.name.clone().unwrap_or_default(), f.ui_margin_auto)).collect();
+    let want = [("text", true), ("numeric", true), ("list", true), ("check", false), ("absent", false), ("partial", false), ("bare", false)];
+    assert_eq!(auto, want.map(|(n, a)| (n.to_string(), a)));
+    let text = &fields(&xml)[0];
+    let m = text.widget_margin(10.0);
+    assert_eq!((m.top, m.right, m.bottom, m.left), (4.0, 2.0, 2.0, 2.0));
+}
+
+#[test]
+fn a_borders_own_margin_pulls_its_frame_in() {
+    let draw = |name: &str, y: f64, margin: &str| {
+        format!(r#"<draw name="{name}" x="10pt" y="{y}pt" w="100pt" h="50pt"><border><edge thickness="1pt"/>{margin}</border></draw>"#)
+    };
+    let extent = |margin: &str| {
+        let form = layout_xml(&template(&draw("box", 20.0, margin))).expect("lays out");
+        let mut xs = Vec::new();
+        let mut ys = Vec::new();
+        for it in form.pages.iter().flat_map(|p| p.items.iter()) {
+            if let Item::Line { from, to, .. } = it {
+                xs.extend([from.0, to.0]);
+                ys.extend([from.1, to.1]);
+            }
+        }
+        assert!(!xs.is_empty(), "no frame drawn");
+        let span = |v: &[f64]| (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        (span(&xs), span(&ys))
+    };
+    let ((x0, x1), (y0, y1)) = extent("");
+    let ((mx0, mx1), (my0, my1)) = extent(r#"<margin topInset="5pt" rightInset="6pt" bottomInset="7pt" leftInset="8pt"/>"#);
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    assert!(near(mx0 - x0, 8.0) && near(x1 - mx1, 6.0), "x {x0}..{x1} then {mx0}..{mx1}");
+    assert!(near(my0 - y0, 5.0) && near(y1 - my1, 7.0), "y {y0}..{y1} then {my0}..{my1}");
+}

@@ -1,8 +1,8 @@
 use super::common::clamp_opt;
 use super::field::auto_check_reserve;
 use super::{
-    Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement, Rect, SomIndices,
-    Subform, Ui, Value, data_path, text,
+    Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Margin, Measured, Node, Para, Placement, Rect,
+    SomIndices, Subform, Ui, Value, data_path, text,
 };
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
@@ -287,7 +287,7 @@ impl Layouter<'_> {
                 });
                 cap + f.ui_margin.vertical()
             }
-            _ => (text::line_height(font.size) * lines).max(self.grown_text_height(f, inner_w, ctx, outer_para)) + 4.0 + f.ui_margin.vertical(),
+            _ => (text::line_height(font.size) * lines).max(self.grown_text_height(f, inner_w, ctx, outer_para)) + text_room(f, font.size),
         };
         match self.caption_reserve(f, inner_w, ctx, outer_para) {
             Some((Placement::Top | Placement::Bottom, r)) => ui + r,
@@ -334,16 +334,14 @@ impl Layouter<'_> {
         let bound = f.common.name.as_ref().and(self.data);
         let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
-        // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
-        // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
-        // where it is drawn.
+        // Beside a caption the text has what the caption leaves, inside the field's text inset,
+        // so it wraps where it is drawn.
         let beside = match self.caption_reserve(f, inner_w, ctx, outer_para) {
             Some((Placement::Top | Placement::Bottom, _)) | None => 0.0,
             Some((_, r)) => r,
         };
-        let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
-        let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
+        let w = (inner_w - beside - text_inset(f, font.size).horizontal()).max(1.0);
         text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
     }
 
@@ -498,4 +496,24 @@ impl Layouter<'_> {
     pub(super) fn row_height(&self, row: &Subform, cols: &[f64], inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> f64 {
         self.cells(row, cols, inner_w, &ctx.with_som(&row.common, sib), depth).1
     }
+}
+
+/// How far the text a field draws itself (a non-interactive field's, or one grown past a page)
+/// sits in from the widget's edges: the default margin a text widget with a border and an
+/// empty `<margin/>` has (XFA 3.3 p. 54), else its margin as written, with the 2 pt of padding
+/// an interactive widget's text has on each side.
+pub(super) fn text_inset(f: &Field, size: f64) -> Margin {
+    let m = f.widget_margin(size);
+    if f.ui_margin_auto || f.access == Access::NonInteractive {
+        return m;
+    }
+    Margin { top: m.top + 2.0, right: m.right + 2.0, bottom: m.bottom + 2.0, left: m.left + 2.0 }
+}
+
+/// The height a text widget adds to its lines: 4 pt of padding and its margin as written, or,
+/// with a default margin, that margin, no less than the 4 pt (an interactive widget's text is
+/// padded 2 pt and the border's width on each side, which the default margin's twice the
+/// border's thickness and descent covers).
+fn text_room(f: &Field, size: f64) -> f64 {
+    if f.ui_margin_auto { f.widget_margin(size).vertical().max(4.0) } else { 4.0 + f.ui_margin.vertical() }
 }

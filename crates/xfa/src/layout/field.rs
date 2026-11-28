@@ -1,8 +1,8 @@
 use super::common::{button_action, date_pattern};
 use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
-    Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views,
-    XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, text,
+    Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views, XfaError,
+    data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, text,
 };
 
 impl Layouter<'_> {
@@ -125,7 +125,7 @@ impl Layouter<'_> {
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
             // Shown as text, not as a field.
-            return self.draw_value_text(&f.value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            return self.draw_value_text(&f.value, ui.inset(&super::measure::text_inset(f, fctx.font.size)), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
@@ -135,12 +135,7 @@ impl Layouter<'_> {
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
-                let m = Margin {
-                    top: f.ui_margin.top + 2.0,
-                    bottom: f.ui_margin.bottom + 2.0,
-                    left: f.ui_margin.left + 2.0,
-                    right: f.ui_margin.right + 2.0,
-                };
+                let m = super::measure::text_inset(f, fctx.font.size);
                 let para = Para { v_align: VAlign::Top, ..fctx.para.clone() };
                 // In the face it was measured in, so it takes the lines it was given.
                 let face = Self::field_text_face(f, &fctx.font);
