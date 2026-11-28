@@ -21,6 +21,19 @@ pub struct Block {
     /// The font's `/BaseFont` (`ABCDEF+Arial-BoldMT`), empty when unknown; writers name its family
     /// ([`crate::font_family`]).
     pub font: String,
+    /// The table cell a Tagged PDF puts this paragraph in; `None` for untagged text.
+    pub cell: Option<CellTag>,
+}
+
+/// Where a Tagged PDF puts a paragraph in a table (`Table` > `TR` > `TH`/`TD`, ISO 32000-2
+/// §14.8.4.8.2), by the elements' object numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CellTag {
+    pub table: u32,
+    pub row: u32,
+    pub cell: u32,
+    /// A `TH`.
+    pub header: bool,
 }
 
 /// An image of a page.
@@ -400,6 +413,10 @@ fn ruled(blocks: &[Block], rules: &[[f64; 4]], rows: &[Vec<usize>], edges: &[f64
 /// are a table only when `rules` (the page's ruled lines) draw its grid. Returns the tables and,
 /// per block, whether a table consumed it (so `items` can drop it from the paragraph flow).
 pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
+    // A Tagged PDF says where its tables are; guessing from the layout would only disagree.
+    if blocks.iter().any(|b| b.cell.is_some()) {
+        return tagged_tables(blocks, rules);
+    }
     let mut budget = RULE_BUDGET;
     let mut consumed = vec![false; blocks.len()];
     // A list's bullets are not cells: beside their items' text they read as a two-column table.
@@ -602,6 +619,166 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         flush(&mut pieces, &mut out, &mut consumed, &mut budget);
     }
     (out, consumed)
+}
+
+/// The tables a Tagged PDF declares: its cells' paragraphs grouped by table, row and cell. Rows
+/// run top to bottom, cells left to right, on a grid of the cells' left edges; a cell wider than
+/// the columns it starts in spans them. A cell's paragraphs are one cell, a line apart. A
+/// "table" of one cell, or wider than [`MAX_COLS`], stays paragraphs.
+fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
+    let mut consumed = vec![false; blocks.len()];
+    let mut budget = RULE_BUDGET;
+    // Upright tagged paragraphs by table, in reading order of their first paragraph.
+    let mut order: Vec<u32> = Vec::new();
+    let mut members: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let Some(tag) = b.cell else { continue };
+        if b.rotation.abs() > 0.5 || b.text.trim().is_empty() {
+            continue;
+        }
+        let m = members.entry(tag.table).or_insert_with(|| {
+            order.push(tag.table);
+            Vec::new()
+        });
+        m.push(i);
+    }
+    let mut out = Vec::new();
+    for table in order {
+        let Some(paras) = members.get(&table) else { continue };
+        // Cells: (row, paragraphs, box), in first-seen order.
+        let mut cells: Vec<(u32, Vec<usize>, [f64; 4])> = Vec::new();
+        let mut cell_at: HashMap<u32, usize> = HashMap::new();
+        for &i in paras {
+            let Some(b) = blocks.get(i) else { continue };
+            let Some(tag) = b.cell else { continue };
+            match cell_at.get(&tag.cell).and_then(|&k| cells.get_mut(k)) {
+                Some((_, ps, r)) => {
+                    ps.push(i);
+                    *r = [r[0].min(b.rect[0]), r[1].min(b.rect[1]), r[2].max(b.rect[2]), r[3].max(b.rect[3])];
+                }
+                None => {
+                    cell_at.insert(tag.cell, cells.len());
+                    cells.push((tag.row, vec![i], b.rect));
+                }
+            }
+        }
+        if cells.len() < 2 {
+            continue;
+        }
+        // Rows, top to bottom by their highest cell.
+        let mut rows: Vec<(u32, Vec<usize>)> = Vec::new(); // (row, indexes into `cells`)
+        let mut row_at: HashMap<u32, usize> = HashMap::new();
+        for (k, c) in cells.iter().enumerate() {
+            match row_at.get(&c.0).and_then(|&r| rows.get_mut(r)) {
+                Some((_, ks)) => ks.push(k),
+                None => {
+                    row_at.insert(c.0, rows.len());
+                    rows.push((c.0, vec![k]));
+                }
+            }
+        }
+        let top = |ks: &[usize]| ks.iter().filter_map(|&k| cells.get(k)).map(|c| c.2[3]).fold(f64::MIN, f64::max);
+        rows.sort_by(|a, b| top(&b.1).total_cmp(&top(&a.1)));
+        // The grid: the cells' left edges, clustered.
+        let mut xs: Vec<f64> = cells.iter().map(|c| c.2[0]).collect();
+        xs.sort_by(f64::total_cmp);
+        let mut edges: Vec<f64> = Vec::new();
+        for x in xs {
+            if edges.last().is_none_or(|e| x - e > COL_TOL) {
+                edges.push(x);
+            }
+        }
+        if edges.len() > MAX_COLS {
+            continue;
+        }
+        let ncols = edges.len();
+        let right = cells.iter().map(|c| c.2[2]).fold(f64::MIN, f64::max) + COL_TOL;
+        let column = |x: f64| edges.iter().rposition(|e| *e <= x + COL_TOL).unwrap_or(0);
+        let x0 = |k: usize| cells.get(k).map_or(0.0, |c| c.2[0]);
+        let mut rows_out = Vec::with_capacity(rows.len());
+        let mut row_blocks = Vec::with_capacity(rows.len());
+        for (_, ks) in &mut rows {
+            ks.sort_by(|&a, &b| x0(a).total_cmp(&x0(b)));
+            let mut row = Vec::new();
+            let mut sources = Vec::new();
+            let mut at = 0usize;
+            for (n, &k) in ks.iter().enumerate() {
+                let Some((_, ps, rect)) = cells.get(k) else { continue };
+                let start = column(rect[0]).max(at);
+                if start >= ncols {
+                    break;
+                }
+                // Up to the next cell's column, and no further than the text reaches.
+                let next = ks.get(n + 1).map_or(ncols, |&k| column(x0(k)).max(start + 1));
+                let reach = edges.iter().skip(start + 1).take_while(|e| **e < rect[2] - COL_TOL).count() + 1;
+                let span = reach.min(next.saturating_sub(start)).max(1);
+                while at < start {
+                    row.push(Cell { text: String::new(), size: 11.0, span: 1, ..Cell::default() });
+                    at += 1;
+                }
+                let ps: Vec<&Block> = ps.iter().filter_map(|&i| blocks.get(i)).collect();
+                let Some(first) = ps.first() else { continue };
+                let text = cell_text(ps.clone());
+                row.push(Cell { text, size: first.size, bold: first.bold, italic: first.italic, color: first.color, span, rect: *rect });
+                at += span;
+                sources.extend(cells.get(k).map(|c| c.1.clone()).unwrap_or_default());
+            }
+            rows_out.push(row);
+            row_blocks.push(sources);
+        }
+        let frame = if rules.is_empty() { None } else { ruled(blocks, rules, &row_blocks, &edges, right, &mut budget) };
+        for &i in row_blocks.iter().flatten() {
+            if let Some(c) = consumed.get_mut(i) {
+                *c = true;
+            }
+        }
+        let rect = [
+            edges.first().copied().unwrap_or(0.0),
+            cells.iter().map(|c| c.2[1]).fold(f64::MAX, f64::min),
+            right,
+            cells.iter().map(|c| c.2[3]).fold(f64::MIN, f64::max),
+        ];
+        out.push(Table { rect, cols: edges, rows: rows_out, ruled: frame });
+    }
+    (out, consumed)
+}
+
+/// A cell's paragraphs as its text: lines top to bottom, a line apart; runs that share a line
+/// (a letter in a fallback font, a link) left to right, a space between them only where the
+/// source had one.
+fn cell_text(mut ps: Vec<&Block>) -> String {
+    let mid = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
+    let same_line = |a: &Block, b: &Block| (a.rect[1] <= mid(b) && mid(b) <= a.rect[3]) || (b.rect[1] <= mid(a) && mid(a) <= b.rect[3]);
+    ps.sort_by(|a, b| mid(b).total_cmp(&mid(a)));
+    let mut lines: Vec<Vec<&Block>> = Vec::new();
+    for b in ps {
+        match lines.last_mut() {
+            Some(line) if line.iter().any(|a| same_line(a, b)) => line.push(b),
+            _ => lines.push(vec![b]),
+        }
+    }
+    let mut out = String::new();
+    for (n, mut line) in lines.into_iter().enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        // A run that goes on to later lines starts its box at the cell's edge, yet its first line
+        // follows the runs beside it: it goes last, the others left to right.
+        let low = line.iter().map(|b| b.rect[3] - b.rect[1]).fold(f64::INFINITY, f64::min);
+        let tall = |b: &Block| b.rect[3] - b.rect[1] > low * 1.5;
+        line.sort_by(|a, b| tall(a).cmp(&tall(b)).then(a.rect[0].total_cmp(&b.rect[0])));
+        let mut prev: Option<&Block> = None;
+        for b in line {
+            if let Some(p) = prev
+                && (p.space_around[1] || b.space_around[0])
+            {
+                out.push(' ');
+            }
+            out.push_str(b.text.trim());
+            prev = Some(b);
+        }
+    }
+    out
 }
 
 /// The dominant text rotation on `page` (in degrees, counterclockwise), weighted by character

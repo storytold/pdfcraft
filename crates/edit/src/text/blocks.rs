@@ -411,6 +411,9 @@ pub struct ReadingBlocks {
     /// is missing from `blocks`; [`crate::reading_images`] walks the same forms and misses
     /// their images too.
     pub truncated: bool,
+    /// For each of `blocks`, the table cell a Tagged PDF puts it in (by its first line), so
+    /// exports rebuild the author's tables instead of guessing them from the layout.
+    pub cells: Vec<Option<super::structure::TableCell>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
@@ -418,7 +421,12 @@ pub struct ReadingBlocks {
 /// truncated result.
 pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBlocks, EditError> {
     let (lines, truncated) = reading_lines(doc, page)?;
-    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+    let blocks = regions::group_reading_blocks(&lines);
+    let tagged = lines.iter().any(|l| l.element.is_some());
+    let in_table = if tagged { super::structure::page_cells(doc, &page_dict(doc, page)?.dict) } else { Default::default() };
+    let cells =
+        blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element).and_then(|e| in_table.get(&e).copied())).collect();
+    Ok(ReadingBlocks { blocks, truncated, cells })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.

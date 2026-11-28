@@ -89,23 +89,78 @@ const STANDARD: &[&[u8]] = &[
 /// element it belongs to. Empty for an untagged page, a broken tree, or content in forms (whose
 /// MCIDs belong to the form's own `/StructParents`).
 pub(crate) fn page_elements(doc: &Document, page: &Dict) -> HashMap<i64, u32> {
-    let mut out = HashMap::new();
-    let Some(key) = page.get(b"StructParents").and_then(|k| doc.resolve(k).as_int()) else { return out };
-    let Some(root) = doc.trailer().get(b"Root").and_then(|r| doc.dict(r)) else { return out };
-    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| doc.dict(t)) else { return out };
+    page_structure(doc, page).0
+}
+
+/// Where a block-level element sits in a table (ISO 32000-2 §14.8.4.8.2: `Table` > `TR` >
+/// `TH`/`TD`, `THead`/`TBody`/`TFoot` between), by object number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TableCell {
+    /// The `Table` element.
+    pub table: u32,
+    /// The `TR` element.
+    pub row: u32,
+    /// The `TH` or `TD` element.
+    pub cell: u32,
+    /// The cell is a `TH`.
+    pub header: bool,
+}
+
+/// For each block-level element on the page that is in a table cell, that cell.
+pub(crate) fn page_cells(doc: &Document, page: &Dict) -> HashMap<u32, TableCell> {
+    page_structure(doc, page).1
+}
+
+/// [`page_elements`] and [`page_cells`] in one walk.
+fn page_structure(doc: &Document, page: &Dict) -> (HashMap<i64, u32>, HashMap<u32, TableCell>) {
+    let (mut out, mut cells) = (HashMap::new(), HashMap::new());
+    let Some(key) = page.get(b"StructParents").and_then(|k| doc.resolve(k).as_int()) else { return (out, cells) };
+    let Some(root) = doc.trailer().get(b"Root").and_then(|r| doc.dict(r)) else { return (out, cells) };
+    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| doc.dict(t)) else { return (out, cells) };
     let roles = tree.get(b"RoleMap").and_then(|m| doc.dict(m)).unwrap_or_default();
-    let Some(parents) = tree.get(b"ParentTree").and_then(|p| doc.dict(p)) else { return out };
-    let Some(array) = number_tree_get(doc, &parents, key) else { return out };
-    let Some(array) = doc.resolve(&array).as_array().cloned() else { return out };
-    let mut blocks: HashMap<ObjRef, Option<u32>> = HashMap::new();
+    let Some(parents) = tree.get(b"ParentTree").and_then(|p| doc.dict(p)) else { return (out, cells) };
+    let Some(array) = number_tree_get(doc, &parents, key) else { return (out, cells) };
+    let Some(array) = doc.resolve(&array).as_array().cloned() else { return (out, cells) };
+    let mut blocks: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
     for (mcid, entry) in array.iter().enumerate().take(MAX_MCIDS) {
         let Some(element) = entry.as_ref() else { continue };
-        let block = *blocks.entry(element).or_insert_with(|| block_of(doc, &roles, element));
+        let block = *blocks.entry(element).or_insert_with(|| {
+            let block = block_of(doc, &roles, element);
+            if let Some(b) = block
+                && let Some(cell) = cell_of(doc, &roles, b)
+            {
+                cells.insert(b.num, cell);
+            }
+            block
+        });
         if let (Some(block), Ok(mcid)) = (block, i64::try_from(mcid)) {
-            out.insert(mcid, block);
+            out.insert(mcid, block.num);
         }
     }
-    out
+    (out, cells)
+}
+
+/// The table cell `block` is in: the nearest `TH`/`TD` up its `/P` chain (the block itself
+/// included), then that cell's `TR` and the row's `Table`. `None` outside a table, or when the
+/// chain does not reach a row and a table within the step budget.
+fn cell_of(doc: &Document, roles: &Dict, block: ObjRef) -> Option<TableCell> {
+    let mut at = Some(block);
+    let (mut cell, mut row): (Option<(u32, bool)>, Option<u32>) = (None, None);
+    for _ in 0..MAX_PARENT_STEPS {
+        let r = at?;
+        let dict = doc.dict(&Object::Ref(r))?;
+        let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
+        match (kind.as_slice(), cell, row) {
+            (b"TD" | b"TH", None, _) => cell = Some((r.num, kind.as_slice() == b"TH")),
+            (b"TR", Some(_), None) => row = Some(r.num),
+            (b"Table", Some((cell, header)), Some(row)) => return Some(TableCell { table: r.num, row, cell, header }),
+            // A row or table out of order: the tags don't describe a table here.
+            (b"TR" | b"Table", _, _) => return None,
+            _ => {}
+        }
+        at = dict.get(b"P").and_then(Object::as_ref);
+    }
+    None
 }
 
 /// The value a number tree (§7.9.7) holds for `key`, within the node and depth budgets.
@@ -160,16 +215,16 @@ fn role(roles: &Dict, name: &[u8]) -> Vec<u8> {
 
 /// The block-level element `element` is in: the nearest of [`BLOCKS`] up its `/P` chain, or the
 /// list item a little further up (a label and a paragraph of one item are one paragraph).
-fn block_of(doc: &Document, roles: &Dict, element: ObjRef) -> Option<u32> {
+fn block_of(doc: &Document, roles: &Dict, element: ObjRef) -> Option<ObjRef> {
     let mut at = Some(element);
-    let mut found: Option<u32> = None;
+    let mut found: Option<ObjRef> = None;
     let mut since_found = 0usize;
     for _ in 0..MAX_PARENT_STEPS {
         let Some(r) = at else { break };
         let Some(dict) = doc.dict(&Object::Ref(r)) else { break };
         let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
         if kind.as_slice() == b"LI" {
-            return Some(r.num);
+            return Some(r);
         }
         if found.is_some() {
             since_found += 1;
@@ -178,7 +233,7 @@ fn block_of(doc: &Document, roles: &Dict, element: ObjRef) -> Option<u32> {
                 break;
             }
         } else if BLOCKS.contains(&kind.as_slice()) {
-            found = Some(r.num);
+            found = Some(r);
         } else if kind.as_slice() == b"Lbl" || kind.as_slice() == b"LBody" {
             // A label or body outside a paragraph: its item, if it has one, is the paragraph.
             found = None;
@@ -258,5 +313,36 @@ mod tests {
         let roles = dict(vec![("X", name("Y")), ("Y", name("X"))]);
         assert_eq!(block_of(&doc, &roles, a), None);
         assert_eq!(role(&roles, b"X").len(), 1);
+    }
+
+    /// Document > Table > TBody > TR > [TH (MCID 0), TD > P (MCID 1)], and a P outside the table
+    /// (MCID 2). A TR outside a Table is not a table.
+    #[test]
+    fn table_cells_name_their_row_and_table() {
+        let mut doc = Document::new_empty();
+        let root = doc.add(Object::Null);
+        let el = |doc: &mut Document, s: &str, parent: ObjRef| doc.add(Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(parent))])));
+        let document = el(&mut doc, "Document", root);
+        let table = el(&mut doc, "Table", document);
+        let body = el(&mut doc, "TBody", table);
+        let row = el(&mut doc, "TR", body);
+        let head = el(&mut doc, "TH", row);
+        let cell = el(&mut doc, "TD", row);
+        let inner = el(&mut doc, "P", cell);
+        let outside = el(&mut doc, "P", document);
+        let stray_row = el(&mut doc, "TR", document);
+        let stray = el(&mut doc, "TD", stray_row);
+        let parents = Object::Array([head, inner, outside, stray].into_iter().map(Object::Ref).collect());
+        let tree = dict(vec![("Nums", Object::Array(vec![Object::Int(0), parents]))]);
+        doc.set(root, Object::Dict(dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Dict(tree))])));
+        let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        let page = dict(vec![("StructParents", Object::Int(0))]);
+        let cells = page_cells(&doc, &page);
+        assert_eq!(cells.get(&head.num), Some(&TableCell { table: table.num, row: row.num, cell: head.num, header: true }));
+        assert_eq!(cells.get(&inner.num), Some(&TableCell { table: table.num, row: row.num, cell: cell.num, header: false }));
+        assert_eq!(cells.get(&outside.num), None);
+        assert_eq!(cells.get(&stray.num), None, "a row in no table");
+        assert_eq!(page_elements(&doc, &page).len(), 4);
     }
 }

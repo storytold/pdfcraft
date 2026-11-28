@@ -267,11 +267,14 @@ impl crate::Document {
                 let unit = display_unit(info);
                 let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
+                let cells = reading.cells;
                 let blocks = reading
                     .blocks
                     .into_iter()
-                    .filter(|b| !b.text.trim().is_empty())
-                    .map(|b| {
+                    .enumerate()
+                    .map(|(k, b)| (cells.get(k).copied().flatten(), b))
+                    .filter(|(_, b)| !b.text.trim().is_empty())
+                    .map(|(cell, b)| {
                         let (bold, italic) = weight_and_slant(&b.base_font);
                         // `text` is trimmed; the editor text keeps the source's own spaces.
                         let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
@@ -288,6 +291,7 @@ impl crate::Document {
                             color: b.color,
                             rotation: b.rotation - f64::from(info.rotation),
                             font: b.base_font,
+                            cell: cell.map(|c| pdfcraft_export::CellTag { table: c.table, row: c.row, cell: c.cell, header: c.header }),
                         }
                     })
                     .collect();

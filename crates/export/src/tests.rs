@@ -4,6 +4,7 @@ use super::*;
 fn varied_page(n: usize) -> Page {
     let blocks = (0..n)
         .map(|i| Block {
+            cell: None,
             font: String::new(),
             text: "word".into(),
             rect: [72.0, i as f64, 100.0, i as f64 + 1.0],
@@ -46,6 +47,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
 
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [72.0, y, 500.0, y + size],
@@ -219,6 +221,7 @@ fn word_keeps_a_page_with_a_clear_image_and_big_title_in_flow() {
 fn word_overlap_does_not_consume_invoice_body_space() {
     let mut p = table_page();
     p.blocks.push(Block {
+        cell: None,
         font: String::new(),
         text: "DRAFT".into(),
         rect: [100.0, 200.0, 500.0, 700.0],
@@ -378,6 +381,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     let mut p = page();
     p.height = 2400.0;
     p.blocks.push(Block {
+        cell: None,
         font: String::new(),
         text: "Total\u{0}\u{3}\u{c} 4.50\u{FFFF}\tGBP".into(),
         rect: [72.0, 100.0, 300.0, 110.0],
@@ -449,6 +453,7 @@ fn rtf_paras(r: &str) -> Vec<Vec<RtfRun>> {
 fn rtf_escapes_and_sizes() {
     let mut p = page();
     p.blocks.push(Block {
+        cell: None,
         font: String::new(),
         text: "Café {x}".into(),
         rect: [72.0, 100.0, 200.0, 110.0],
@@ -545,6 +550,7 @@ fn rtf_keeps_pages_without_text() {
 /// A 3-column table with a spanning header row and a hole in the last row.
 fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [x, y, x + w, y + 12.0],
@@ -571,6 +577,7 @@ fn table_page() -> Page {
             // A2's row is missing its third cell (an empty cell in the grid).
             cell("Totals", 72.0, 530.0, 240.0),
             Block {
+                cell: None,
                 font: String::new(),
                 text: "Notes follow the table and are long enough to be the body text size of the page here.".into(),
                 rect: [72.0, 460.0, 500.0, 471.0],
@@ -646,6 +653,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             let (row, col) = (i / 2, i / 2 + i % 2);
             let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
             Block {
+                cell: None,
                 font: String::new(),
                 text: "x".into(),
                 rect: [x, y, x + 8.0, y + 12.0],
@@ -676,6 +684,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                 (0..n).map(move |col| {
                     let (x, y) = (20.0 + col as f64 * 22.0, 700.0 - row as f64 * 14.0);
                     Block {
+                        cell: None,
                         font: String::new(),
                         text: (col + 1).to_string(),
                         rect: [x, y, x + 8.0, y + 8.0],
@@ -701,6 +710,7 @@ fn word_opens_tables_up_to_its_column_limit() {
 
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
     Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [x0, y0, x1, y1],
@@ -824,6 +834,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
 #[test]
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [x, y, x + 200.0, y + 90.0], // nine lines tall: body text, not a cell
@@ -1080,6 +1091,7 @@ fn markdown_has_headings_paragraphs_and_page_rules_in_order() {
 #[test]
 fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [72.0, y, 500.0, y + 11.0],
@@ -1140,6 +1152,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 #[test]
 fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [x, y0, x + 130.0, y1],
@@ -1180,6 +1193,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     // Text turned 90 degrees clockwise (rotation = -90°): lines run top to bottom (y = 540
     // down to 468) and follow each other right to left (x = 676, 654.4, 632.8, 611.2).
     let turned_line = |t: &str, x: f64, size: f64| Block {
+        cell: None,
         font: String::new(),
         text: t.into(),
         rect: [x - size, 468.0, x, 540.0],
@@ -1716,6 +1730,7 @@ fn word_text_boxes_have_a_fallback_for_word_2007() {
 fn word_rotated_text_is_a_turned_line() {
     let mut p = page();
     p.blocks.push(Block {
+        cell: None,
         font: String::new(),
         text: "DRAFT — DO NOT FILE".into(),
         // Running up the left margin: 11 pt text turned a quarter, so its box is tall and narrow.
@@ -1772,4 +1787,57 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert_eq!(omitted, [0, 2]);
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
+}
+
+/// A Tagged PDF's table (`Table` > `TR` > `TD`) is a Word table even where its layout alone
+/// would not make one: two columns, two rows and no ruled lines. A cell's two paragraphs are
+/// one cell, and a cell as wide as the table spans both columns.
+#[test]
+fn a_tagged_table_is_a_table_whatever_its_layout() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let blocks = vec![
+        Block { cell: tag(10, 100), ..block("Prepared for", 72.0, 700.0, 400.0, 712.0) },
+        Block { cell: tag(11, 101), ..block("Name", 72.0, 680.0, 120.0, 692.0) },
+        Block { cell: tag(11, 102), ..block("Address line 1", 250.0, 680.0, 400.0, 692.0) },
+        Block { cell: tag(11, 102), ..block("Address line 2", 250.0, 666.0, 380.0, 678.0) },
+        block("A paragraph after the table.", 72.0, 600.0, 400.0, 612.0),
+    ];
+    let (found, consumed) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let t = &found[0];
+    assert_eq!(t.cols.len(), 2);
+    let text = |r: usize| t.rows[r].iter().map(|c| (c.text.as_str(), c.span)).collect::<Vec<_>>();
+    assert_eq!(text(0), [("Prepared for", 2)]);
+    assert_eq!(text(1), [("Name", 1), ("Address line 1\nAddress line 2", 1)]);
+    assert_eq!(consumed, [true, true, true, true, false]);
+    let page = Page { fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    assert_eq!(docx_tables(&docx(&[page], "Tagged")).len(), 1);
+}
+
+/// One tagged cell is not a table (a layout box), and tags on rotated text are left to the
+/// paragraph flow.
+#[test]
+fn a_one_cell_tagged_table_stays_a_paragraph() {
+    let tag = Some(CellTag { table: 1, row: 2, cell: 3, header: false });
+    let blocks = vec![Block { cell: tag, ..block("Note", 72.0, 700.0, 300.0, 712.0) }, block("Body", 72.0, 680.0, 300.0, 692.0)];
+    let (found, consumed) = tables(&blocks, &[]);
+    assert!(found.is_empty());
+    assert_eq!(consumed, [false, false]);
+}
+
+/// A tagged cell whose name is set in three runs (a letter in a fallback font sits a little
+/// lower, and the last run goes on to the next line, its box starting at the cell's edge) reads
+/// as one word on its line, ahead of the lines below it.
+#[test]
+fn runs_sharing_a_line_in_a_tagged_cell_join_in_place() {
+    let tag = |cell: u32| Some(CellTag { table: 1, row: 2, cell, header: false });
+    let blocks = vec![
+        Block { cell: tag(10), ..block("Mariuzan Gon", 72.0, 680.0, 140.0, 692.0) },
+        Block { cell: tag(10), ..block("alves\nProject Manager", 72.0, 666.0, 220.0, 692.0) },
+        Block { cell: tag(10), ..block("ç", 140.0, 679.0, 146.0, 690.5) },
+        Block { cell: tag(11), ..block("Other cell", 300.0, 680.0, 400.0, 692.0) },
+    ];
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rows[0][0].text, "Mariuzan Gonçalves\nProject Manager");
 }

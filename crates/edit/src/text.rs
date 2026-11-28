@@ -42,6 +42,7 @@ mod interp;
 mod lines;
 mod rewrite;
 mod structure;
+pub use structure::TableCell;
 
 #[cfg(test)]
 use blocks::wrap;
