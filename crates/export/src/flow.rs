@@ -17,10 +17,10 @@ use super::layout::{Block, Run};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
-const BULLETS: [char; 11] = ['•', '◦', '▪', '‣', '⁃', '●', '○', '■', '□', '\u{F0B7}', '\u{F0A7}'];
+pub(crate) const BULLETS: [char; 11] = ['•', '◦', '▪', '‣', '⁃', '●', '○', '■', '□', '\u{F0B7}', '\u{F0A7}'];
 
 /// Dashes and a middle dot: list markers at the start of a line, punctuation inside one.
-const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '·'];
+pub(crate) const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '·'];
 
 /// A run taller than this many times its font size is more than one line: a block of several
 /// rows ends where its widest row does, not where its last one does.
