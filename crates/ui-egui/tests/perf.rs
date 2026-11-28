@@ -163,7 +163,9 @@ fn wheel_frames_build_only_the_pages_in_view() {
             if frame % 3 == 0 {
                 h.event(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Line,
-                    delta: egui::vec2(0.0, -1.0),
+                    // Three lines, as one wheel notch: a line is 100 points on Linux and Windows but 40 on
+                    // macOS (`scroll_speed`), and twenty single lines there don't leave the first page at 200%.
+                    delta: egui::vec2(0.0, -3.0),
                     phase: egui::TouchPhase::Move,
                     modifiers: egui::Modifiers::NONE,
                     source: egui::MouseWheelSource::Unknown,
@@ -221,4 +223,6 @@ fn install_runtime(ctx: &egui::Context) {
     let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), std::sync::Arc::new(craft::window::system::NoWindows));
     craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN))
         .expect("the runtime installs on a fresh context");
+    // The same shell on every machine, as `tests/it/support`'s `pin_shell_os`.
+    craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
 }
