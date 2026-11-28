@@ -562,8 +562,10 @@ impl<'a> Builder<'a> {
                         first.text = first.text.get(lead..).unwrap_or_default().to_string();
                     }
                     // Where the text starts: a separate bullet's text runs from its own block; text
-                    // that follows its bullet in one run starts a standard hanging indent later.
-                    let text_x = if skip > 0 { runs.first().map_or(bullet_x, |r| r.block.rect[0]) } else { bullet_x + LIST_HANG };
+                    // that follows its bullet in one run, or sits tight against it ("•Install"),
+                    // starts a standard hanging indent later: Word's hang must hold the bullet.
+                    let own = runs.first().map(|r| r.block.rect[0]).filter(|x| skip > 0 && *x - bullet_x >= 0.5 * marker.size);
+                    let text_x = own.unwrap_or(bullet_x + LIST_HANG);
                     if let Some(num) = self.bullet_list(bullet, label) {
                         let (left, _) = column(sec);
                         let indent = (text_x - left).max(0.0);

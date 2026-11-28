@@ -2293,3 +2293,16 @@ fn justified_rows_wrap_at_their_own_edge() {
         "Dynamic languages such as JavaScript are more difficult to compile than statically typed ones. Since no concrete type information is available, traditional compilers need to emit generic code that can handle all possible type combinations."
     );
 }
+
+/// A bullet set tight against its text ("•Install") hangs as far as its neighbours do: a hang
+/// narrower than the bullet would push the text to Word's next tab stop.
+#[test]
+fn a_tight_bullet_hangs_like_its_neighbours() {
+    let blocks = vec![
+        Block { font: "OpenSymbol".into(), ..line("\u{F0B7}", 72.0, 76.3, 700.0) },
+        line("Install a new toilet in the existing location", 76.3, 400.0, 700.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "List"), "word/document.xml");
+    assert!(xml.contains("w:hanging=\"360\""), "{xml}");
+}
