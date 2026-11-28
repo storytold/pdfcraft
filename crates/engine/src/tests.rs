@@ -699,11 +699,12 @@ fn edits_update_view_data_and_mark_dirty() {
     assert_eq!(page_texts(&s, id), ["Page 1", "Page 3"], "renderer refreshed");
 }
 
-/// A font of an Adobe CJK collection that a PDF does not embed is drawn with an installed face on
-/// the viewer's pool only. An export of the same page, which can be saved, has nothing drawn with
-/// an installed font (licences.md; docs/development.md "Fonts and attribution"). Skipped where no such face is installed.
+/// A font of an Adobe CJK collection that a PDF does not embed is drawn with an installed face in
+/// the viewer only. Image exports use the document's font policy; bundled fallbacks may still draw
+/// the page, but an installed face must not affect the exported pixels. Skipped without a matching
+/// installed face (licences.md; docs/development.md "Fonts and attribution").
 #[test]
-fn installed_cjk_fonts_draw_in_the_viewer_but_not_in_an_export() {
+fn installed_cjk_fonts_are_not_used_in_image_exports() {
     let content = "BT /F1 40 Tf 5 15 Td <7E419AD45B57> Tj ET";
     let pdf = format!(
         "%PDF-1.7
@@ -749,9 +750,21 @@ trailer << /Root 1 0 R >>
         return;
     }
     assert!(inked(&viewer.rgba) > 300, "the viewer's pool draws it with the installed face ({} dark pixels)", inked(&viewer.rgba));
-    let png = export::Exporter::new(doc).png(0, 72.0).unwrap();
+    let document_config = pdfcraft_render::PageRenderer::new(doc.display.clone(), doc.config.clone()).render(pdfcraft_render::RenderRequest {
+        page: 0,
+        scale: 1.0,
+        tag: pdfcraft_render::PRINT_TAG,
+        ..Default::default()
+    });
+    assert!(document_config.error.is_none(), "{:?}", document_config.error);
+    let mut source = doc.export_source();
+    // Model a caller carrying the on-screen renderer config into an export. `PRINT_TAG` must
+    // still apply the document's output policy and clear the installed-font resolver.
+    source.config = display_config(&doc.config);
+    let png = export::Exporter::from_source(source).png(0, 72.0).unwrap();
     let exported = image::load_from_memory(&png).unwrap().into_rgba8();
-    assert!(inked(exported.as_raw()) < 50, "an export draws nothing with an installed font ({} dark pixels)", inked(exported.as_raw()));
+    assert_eq!((exported.width(), exported.height()), (document_config.width, document_config.height));
+    assert_eq!(exported.as_raw().as_slice(), document_config.rgba.as_ref(), "image export must use the document's font policy");
 
     // Reload rebuilds the pool when retaining a view preference. That path must keep
     // the display-only fallback too; otherwise Chinese disappears after a file refresh.
