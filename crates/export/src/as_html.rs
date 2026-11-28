@@ -134,6 +134,7 @@ mod tests {
         Block {
             cell: None,
             rows: Vec::new(),
+            element: None,
             font: String::new(),
             text: text.into(),
             rect: [x0, y0, x1, y1],
@@ -149,6 +150,7 @@ mod tests {
     #[test]
     fn empty_or_control_only_runs_and_blocks_do_not_emit_empty_tags() {
         let page = Page {
+            rule_colors: Vec::new(),
             fills: Vec::new(),
             width: 612.0,
             height: 792.0,

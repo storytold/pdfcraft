@@ -433,6 +433,10 @@ pub struct ReadingBlocks {
     /// For each of `blocks`, the table cell a Tagged PDF puts it in (by its first line), so
     /// exports rebuild the author's tables instead of guessing them from the layout.
     pub cells: Vec<Option<super::structure::TableCell>>,
+    /// For each of `blocks`, the block-level structure element (a Tagged PDF's paragraph) its
+    /// first line belongs to, by object number. Reading splits a paragraph where its style
+    /// changes; blocks of one element are runs of one paragraph.
+    pub elements: Vec<Option<u32>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
@@ -443,9 +447,9 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     let blocks = regions::group_reading_blocks(&lines);
     let tagged = lines.iter().any(|l| l.element.is_some());
     let in_table = if tagged { super::structure::page_cells(doc, &page_dict(doc, page)?.dict) } else { Default::default() };
-    let cells =
-        blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element).and_then(|e| in_table.get(&e).copied())).collect();
-    Ok(ReadingBlocks { blocks, truncated, cells })
+    let elements: Vec<Option<u32>> = blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element)).collect();
+    let cells = elements.iter().map(|e| e.and_then(|e| in_table.get(&e).copied())).collect();
+    Ok(ReadingBlocks { blocks, truncated, cells, elements })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.

@@ -4,7 +4,8 @@
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::Document;
 
-use crate::EditError;
+use crate::background::{Space, cmyk, colour};
+use crate::{EditError, Rgb};
 
 /// How deep `q` may nest (deeper saves are not tracked).
 const MAX_SAVES: usize = 64;
@@ -23,6 +24,19 @@ const THIN: f64 = 2.0;
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
+    Ok(painted_rules(doc, page)?.into_iter().map(|(rect, _)| rect).collect())
+}
+
+/// A ruled line's box and the colour it is painted in ([`painted_rules`]).
+pub type PaintedRule = ([f64; 4], Option<Rgb>);
+
+/// A colour space and the colour set in it (`None`: not a plain colour).
+type Paint = (Space, Option<Rgb>);
+
+/// [`page_rules`], each with the colour it is painted in (a stroke's stroking colour, a bar's
+/// fill colour) as sRGB components in 0..=1: black until the content sets another, `None` in a
+/// colour space with no plain colour (a pattern, a separation, an ICC space).
+pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
     let streams = crate::text::content_streams(doc, &p.dict)?;
@@ -33,9 +47,12 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
 
-    let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut out: Vec<PaintedRule> = Vec::new();
     let mut ctm = Matrix::IDENTITY;
-    let mut saved: Vec<Matrix> = Vec::new();
+    // The stroking and filling colour spaces and colours, saved with the matrix.
+    let black = Some([0.0; 3]);
+    let (mut stroke, mut fill): (Paint, Paint) = ((Space::Gray, black), (Space::Gray, black));
+    let mut saved: Vec<(Matrix, Paint, Paint)> = Vec::new();
     let mut lost_saves = 0usize;
     // The current path in page space: its straight segments, its rectangles, the current point
     // and where the current subpath started.
@@ -50,7 +67,7 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
         match op.op.as_slice() {
             b"q" => {
                 if saved.len() < MAX_SAVES {
-                    saved.push(ctm);
+                    saved.push((ctm, stroke, fill));
                 } else {
                     lost_saves = lost_saves.saturating_add(1);
                 }
@@ -58,8 +75,8 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
             b"Q" => {
                 if lost_saves > 0 {
                     lost_saves -= 1;
-                } else if let Some(m) = saved.pop() {
-                    ctm = m;
+                } else if let Some(state) = saved.pop() {
+                    (ctm, stroke, fill) = state;
                 }
             }
             b"cm" => {
@@ -67,6 +84,29 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
                     ctm = m.then(&ctm);
                 }
             }
+            b"G" => stroke = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
+            b"RG" => stroke = (Space::Rgb, op.nums::<3>()),
+            b"K" => stroke = (Space::Cmyk, op.nums::<4>().map(cmyk)),
+            b"g" => fill = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
+            b"rg" => fill = (Space::Rgb, op.nums::<3>()),
+            b"k" => fill = (Space::Cmyk, op.nums::<4>().map(cmyk)),
+            b"CS" | b"cs" => {
+                let space = match op.name(0) {
+                    Some(b"DeviceGray" | b"G") => Space::Gray,
+                    Some(b"DeviceRGB" | b"RGB") => Space::Rgb,
+                    Some(b"DeviceCMYK" | b"CMYK") => Space::Cmyk,
+                    _ => Space::Other,
+                };
+                // A colour space starts at its initial colour: black for the device spaces.
+                let initial = (space != Space::Other).then_some([0.0; 3]);
+                if op.op.as_slice() == b"CS" {
+                    stroke = (space, initial);
+                } else {
+                    fill = (space, initial);
+                }
+            }
+            b"SC" | b"SCN" => stroke.1 = colour(stroke.0, op),
+            b"sc" | b"scn" => fill.1 = colour(fill.0, op),
             b"m" => {
                 let p = op.nums::<2>().map(|[x, y]| ctm.apply(x, y));
                 (at, start) = (p, p);
@@ -105,11 +145,11 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
                     segments.push([a, b]);
                 }
                 let edges = rects.iter().flat_map(|q| [[q[0], q[1]], [q[1], q[2]], [q[2], q[3]], [q[3], q[0]]]);
-                out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned));
+                out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned).map(|r| (r, stroke.1)));
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"f" | b"F" | b"f*" => {
-                out.extend(rects.iter().filter_map(thin_bar));
+                out.extend(rects.iter().filter_map(thin_bar).map(|r| (r, fill.1)));
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"n" => (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None),

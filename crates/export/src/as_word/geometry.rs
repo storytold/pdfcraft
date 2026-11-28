@@ -82,9 +82,14 @@ pub(crate) fn shading(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Optio
 /// How far (points, at least) a line's centre may be from the column's and still be centred.
 const CENTRE_SLACK: f64 = 4.0;
 
+/// How far (points) inside the column's left edge a line must start, and its right edge end, to
+/// be centred rather than a full line: a left-aligned line starts at the edge.
+const EDGE_SLACK: f64 = 2.0;
+
 /// The alignment of a one-line paragraph or picture with box `rect` in the column `[left, right]`:
-/// centred when its centre is the column's and it doesn't start at the left edge, right-aligned
-/// when it ends at the right edge and starts well inside. `None` for left (the default).
+/// centred when its centre is the column's and it keeps clear of both edges (a centred line
+/// almost as wide as the column too), right-aligned when it ends at the right edge and starts
+/// well inside. `None` for left (the default).
 pub(crate) fn align(rect: [f64; 4], column: (f64, f64)) -> Option<Align> {
     let (left, right) = column;
     let width = right - left;
@@ -93,7 +98,7 @@ pub(crate) fn align(rect: [f64; 4], column: (f64, f64)) -> Option<Align> {
     }
     let indent = rect[0] - left;
     let centre_gap = ((rect[0] + rect[2]) / 2.0 - (left + right) / 2.0).abs();
-    if indent > 12.0 && centre_gap <= CENTRE_SLACK.max(width * 0.015) {
+    if indent > EDGE_SLACK && right - rect[2] > EDGE_SLACK && centre_gap <= CENTRE_SLACK.max(width * 0.015) {
         Some(Align::Center)
     } else if indent > width * 0.3 && (right - rect[2]).abs() <= CENTRE_SLACK {
         Some(Align::Right)
@@ -140,6 +145,9 @@ mod tests {
         let column = (47.0, 565.0);
         assert_eq!(align([200.0, 0.0, 412.0, 10.0], column), Some(Align::Center));
         assert_eq!(align([47.0, 0.0, 565.0, 10.0], column), None, "a full line is left");
+        // Centred and nearly as wide as the column (a band's line), 9 pt clear of each edge.
+        assert_eq!(align([56.0, 0.0, 556.0, 10.0], column), Some(Align::Center), "a wide centred line");
+        assert_eq!(align([48.0, 0.0, 563.0, 10.0], column), None, "a line flush with the edges is left");
         assert_eq!(align([400.0, 0.0, 565.0, 10.0], column), Some(Align::Right));
         assert_eq!(align([60.0, 0.0, 120.0, 10.0], column), None);
         assert_eq!(align([0.0; 4], (5.0, 5.0)), None);

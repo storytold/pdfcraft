@@ -186,6 +186,7 @@ mod tests {
     #[test]
     fn flow_document_embeds_rotated_pixels_not_original_bytes() {
         let page = crate::layout::Page {
+            rule_colors: Vec::new(),
             fills: Vec::new(),
             width: 10.0,
             height: 10.0,
@@ -219,6 +220,7 @@ mod tests {
         let im = sample(0.0);
         let cost = rtf_bytes(im.bytes.len()).expect("small");
         let page = crate::layout::Page {
+            rule_colors: Vec::new(),
             fills: Vec::new(),
             width: 10.0,
             height: 10.0,

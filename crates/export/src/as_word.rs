@@ -71,19 +71,79 @@ fn push_text(p: &mut Paragraph, text: &str, props: CharProps) {
 /// A table: its grid from the column edges, ruled where the PDF draws rules, one paragraph per
 /// cell.
 pub(crate) fn table(t: &Table) -> craft_wordmodel::Table {
-    shaded_table(t, &[], (0.0, 0.0))
+    shaded_table(t, &[], &[], (0.0, 0.0), None)
+}
+
+/// The left and right edges of table `t` on its page: its cells' text widened to the fills and
+/// horizontal rules drawn across its rows (a header band, the rules between rows). The text
+/// stops a cell's padding short of where the PDF's table ends.
+fn table_frame(t: &Table, fills: &[Fill], rules: &[[f64; 4]]) -> (f64, f64) {
+    let r = t.rect;
+    let (mut left, mut right) = (r[0], r[2]);
+    if !r.iter().all(|v| v.is_finite()) {
+        return (left, right);
+    }
+    let pad = 12.0;
+    let across = fills.iter().map(|f| f.rect).chain(rules.iter().copied().filter(|q| q[3] - q[1] <= 3.0));
+    for b in across {
+        let mid = (b[1] + b[3]) / 2.0;
+        let fits = b.iter().all(|v| v.is_finite()) && mid >= r[1] - pad && mid <= r[3] + pad && b[3] - b[1] <= r[3] - r[1] + 2.0 * pad;
+        if fits && b[0] < right && b[2] > left {
+            left = left.min(b[0]);
+            right = right.max(b[2]);
+        }
+    }
+    (left, right)
+}
+
+/// The colour most of the rules drawn in or around table `t` are painted in (`rules` with
+/// `colors` by index), when they have one.
+fn rule_colour(t: &Table, rules: &[[f64; 4]], colors: &[Option<[f64; 3]>]) -> Option<Rgb> {
+    let r = t.rect;
+    let pad = 12.0;
+    let mut counts: Vec<([u8; 3], usize)> = Vec::new();
+    for (q, c) in rules.iter().zip(colors).take(4096) {
+        let near = q[0] <= r[2] + pad && q[2] >= r[0] - pad && q[1] <= r[3] + pad && q[3] >= r[1] - pad;
+        if let (true, Some(c)) = (near, c) {
+            let c = rgb8(*c);
+            match counts.iter_mut().find(|(k, _)| *k == c) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((c, 1)),
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|(_, n)| *n).map(|([r, g, b], _)| Rgb(r, g, b))
 }
 
 /// [`table`] with each cell shaded by the fill its text sits on (`w:shd`), of `fills` on a page
-/// of `page` size.
-pub(crate) fn shaded_table(t: &Table, fills: &[Fill], page: (f64, f64)) -> craft_wordmodel::Table {
-    let mut edges = t.cols.clone();
-    edges.push(t.rect[2]);
+/// of `page` size, as wide as the frame its fills and `rules` draw ([`table_frame`]), placed in a
+/// text column whose left edge is `column_left`.
+pub(crate) fn shaded_table(t: &Table, fills: &[Fill], rules: &[[f64; 4]], page: (f64, f64), column_left: Option<f64>) -> craft_wordmodel::Table {
+    shaded_table_painted(t, fills, rules, &[], page, column_left)
+}
+
+/// [`shaded_table`], its borders in the colour its rules are painted in (`colors`, by index of
+/// `rules`).
+fn shaded_table_painted(
+    t: &Table,
+    fills: &[Fill],
+    rules: &[[f64; 4]],
+    colors: &[Option<[f64; 3]>],
+    page: (f64, f64),
+    column_left: Option<f64>,
+) -> craft_wordmodel::Table {
+    let colour = rule_colour(t, rules, colors);
+    let (frame_left, frame_right) = table_frame(t, fills, rules);
+    // Each column ends where the next one's text starts, less the padding its first cell has.
+    let pad = t.cols.first().map_or(0.0, |c| (c - frame_left).max(0.0));
+    let mut edges: Vec<f64> = t.cols.iter().enumerate().map(|(k, c)| if k == 0 { frame_left } else { c - pad }).collect();
+    edges.push(frame_right.max(t.rect[2]));
     // Whole twips, at least 20 pt wide, and within Word's range of 3 pt to 22 inches.
     let widths: Vec<f32> = edges.windows(2).map(|w| (((w[1] - w[0]).max(20.0) * 20.0).round().clamp(60.0, 31680.0) / 20.0) as f32).collect();
     let [top, left, bottom, right] = t.ruled.unwrap_or_default();
     let inside = t.ruled.is_some();
-    let rule = |drawn: bool| Some(if drawn { Border { style: BorderStyle::Single, width: 0.5, color: None, space: 0.0 } } else { Border::default() });
+    let rule =
+        |drawn: bool| Some(if drawn { Border { style: BorderStyle::Single, width: 0.5, color: colour, space: 0.0 } } else { Border::default() });
     let props = TableProps {
         borders: Some(Borders {
             top: rule(top),
@@ -93,6 +153,9 @@ pub(crate) fn shaded_table(t: &Table, fills: &[Fill], page: (f64, f64)) -> craft
             between: rule(inside),
             inside_v: rule(inside),
         }),
+        width: Some(widths.iter().sum()),
+        fixed: true,
+        indent: column_left.map(|l| layout_number(frame_left - l) as f32).filter(|i| i.abs() >= 1.0),
         ..TableProps::default()
     };
     let rows = t
@@ -254,6 +317,9 @@ struct Builder<'a> {
     /// The page being built's fills and size, which shade its paragraphs and cells (Word only;
     /// RTF leaves them empty).
     fills: Vec<Fill>,
+    /// The page being built's ruled lines, which frame its tables (Word only).
+    rules: Vec<[f64; 4]>,
+    rule_colors: Vec<Option<[f64; 3]>>,
     page_size: (f64, f64),
     /// While a header or footer part is built: the representative page's number, which a run
     /// holding it turns into a `PAGE` field.
@@ -281,6 +347,8 @@ impl<'a> Builder<'a> {
             page: 0,
             omitted: Vec::new(),
             fills: Vec::new(),
+            rules: Vec::new(),
+            rule_colors: Vec::new(),
             page_size: (0.0, 0.0),
             page_number: None,
             bullets: Vec::new(),
@@ -390,7 +458,11 @@ impl<'a> Builder<'a> {
                 if matches!(self.body.last(), Some(Block::Table(_))) {
                     self.body.push(Block::Para(Paragraph::new()));
                 }
-                let t = if self.rtf.is_none() { shaded_table(&t, &self.fills, self.page_size) } else { table(&t) };
+                let t = if self.rtf.is_none() {
+                    shaded_table_painted(&t, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0))
+                } else {
+                    table(&t)
+                };
                 self.body.push(Block::Table(t));
             }
             Item::Img(im) => {
@@ -503,7 +575,7 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     };
     let sec = measured_section(source, margins, None, None);
     let saved = std::mem::take(&mut b.body);
-    (b.fills, b.page_size, b.page_number) = (Vec::new(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
+    (b.fills, b.rules, b.page_size, b.page_number) = (Vec::new(), Vec::new(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
     for it in items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)) {
         b.flow(it, &sec);
     }
@@ -690,7 +762,8 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
             _ => {
                 sec.headers.default = header.map(|h| h.0);
                 sec.footers.default = footer.map(|f| f.0);
-                (b.fills, b.page_size) = (page.fills.clone(), (page.width, page.height));
+                (b.fills, b.rules, b.rule_colors, b.page_size) =
+                    (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
                 for it in items(std::slice::from_ref(page)) {
                     b.flow(it, &sec);
                 }
@@ -703,4 +776,27 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         }
     }
     b.finish(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table's borders take the colour most of its rules are painted in; rules far from it and
+    /// rules of no known colour don't count.
+    #[test]
+    fn table_borders_take_their_rules_colour() {
+        let t = Table { rect: [72.0, 600.0, 540.0, 700.0], cols: vec![72.0], rows: Vec::new(), ruled: None };
+        let navy = Some([20.0 / 255.0, 50.0 / 255.0, 76.0 / 255.0]);
+        let rules = [
+            [72.0, 700.0, 540.0, 700.0],
+            [72.0, 650.0, 540.0, 650.0],
+            [72.0, 600.0, 540.0, 600.0],
+            [72.0, 100.0, 540.0, 100.0],
+            [300.0, 600.0, 300.0, 700.0],
+        ];
+        let colors = [navy, navy, navy, Some([0.0; 3]), None];
+        assert_eq!(rule_colour(&t, &rules, &colors), Some(Rgb(20, 50, 76)));
+        assert_eq!(rule_colour(&t, &rules[3..], &colors[3..]), None);
+    }
 }

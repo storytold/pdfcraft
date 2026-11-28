@@ -112,6 +112,45 @@ fn fold_digits(text: &str) -> String {
     out
 }
 
+/// Each block's line key: the line it is on in its band, as the text the line reads in order
+/// (digits folded, spaces dropped). A footer is the same line on every page however the page
+/// splits it into runs, sizes or fonts (a page an edit redrew in a fallback font, a page number
+/// set larger than the rest), so the line matches where its blocks don't.
+fn line_keys(p: &Page) -> Vec<Option<Key>> {
+    let n = p.blocks.len().min(MAX_ITEMS);
+    let mut keys: Vec<Option<Key>> = vec![None; n];
+    // Lines: (band, bottom, top, blocks).
+    let mut lines: Vec<(Band, f64, f64, Vec<usize>)> = Vec::new();
+    for (j, b) in p.blocks.iter().enumerate().take(n) {
+        let Some(band) = band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1) else { continue };
+        let (lo, hi) = (b.rect[1], b.rect[3]);
+        let found = lines.iter_mut().find(|(lb, l0, l1, _)| *lb == band && hi.min(*l1) - lo.max(*l0) > 0.5 * (hi - lo).min(*l1 - *l0));
+        match found {
+            Some((_, l0, l1, members)) => {
+                *l0 = l0.min(lo);
+                *l1 = l1.max(hi);
+                members.push(j);
+            }
+            None => lines.push((band, lo, hi, vec![j])),
+        }
+    }
+    for (band, _, _, mut members) in lines {
+        members.sort_by(|&a, &b| {
+            let x = |j: usize| p.blocks.get(j).map_or(0.0, |b| b.rect[0]);
+            x(a).total_cmp(&x(b))
+        });
+        let text: String =
+            members.iter().filter_map(|&j| p.blocks.get(j)).map(|b| fold_digits(&b.text)).collect::<String>().split_whitespace().collect();
+        let key = Key { band, y: i64::MIN, content: hash_of(("line", fold_digits(&text))) };
+        for j in members {
+            if let Some(slot) = keys.get_mut(j) {
+                *slot = Some(key.clone());
+            }
+        }
+    }
+    keys
+}
+
 /// The running headers and footers of `pages`. A document of one page has none.
 pub(crate) fn detect(pages: &[Page]) -> Running {
     let mut running = Running {
@@ -135,6 +174,7 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
                 .collect()
         })
         .collect();
+    let line_keys: Vec<Vec<Option<Key>>> = pages.iter().map(line_keys).collect();
     let image_keys: Vec<Vec<Option<Key>>> = pages
         .iter()
         .map(|p| {
@@ -149,8 +189,8 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
         })
         .collect();
     let mut pages_with: HashMap<&Key, usize> = HashMap::new();
-    for page in block_keys.iter().zip(&image_keys) {
-        let mut seen: Vec<&Key> = page.0.iter().chain(page.1).flatten().collect();
+    for ((blocks, lines), images) in block_keys.iter().zip(&line_keys).zip(&image_keys) {
+        let mut seen: Vec<&Key> = blocks.iter().chain(lines).chain(images).flatten().collect();
         seen.sort_by_key(|k| (k.band as u8, k.y, k.content));
         seen.dedup();
         for k in seen {
@@ -161,8 +201,9 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
     let is_running = |k: &Option<Key>| k.as_ref().filter(|k| pages_with.get(k).is_some_and(|n| *n >= needed)).map(|k| k.band);
     for (i, keys) in block_keys.iter().enumerate() {
         for (j, k) in keys.iter().enumerate() {
+            let line = line_keys.get(i).and_then(|l| l.get(j)).cloned().flatten();
             if let Some(slot) = running.blocks.get_mut(i).and_then(|v| v.get_mut(j)) {
-                *slot = is_running(k);
+                *slot = is_running(k).or_else(|| is_running(&line));
             }
         }
     }
@@ -240,5 +281,24 @@ mod tests {
         let pages = vec![page(vec![bad.clone()], Vec::new()), page(vec![bad], Vec::new()), Page { height: f64::NAN, ..Page::default() }];
         assert!(!detect(&pages).has(Band::Footer));
         assert_eq!(fold_digits(" Page 12 of 340 "), "Page # of #");
+    }
+
+    /// A footer is the same line on every page however a page splits it: most pages draw the
+    /// number as a run of its own in a larger size, one page (redrawn by an edit, in another
+    /// font, a few points lower) draws the whole line as one run. Every page's footer is running.
+    #[test]
+    fn a_footer_line_matches_however_its_runs_are_split() {
+        let split_footer = |n: u32| {
+            let text = Block { size: 8.0, rect: [208.0, 24.0, 398.0, 33.0], ..block("SCI | Erik | P.O. TBC | Page ", 24.0) };
+            let number = Block { size: 10.5, rect: [398.5, 23.0, 404.0, 34.6], ..block(&n.to_string(), 23.0) };
+            page(vec![block("Body text of the page.", 400.0), text, number], Vec::new())
+        };
+        let mut pages: Vec<Page> = (1..=4).map(split_footer).collect();
+        let redrawn =
+            Block { size: 8.0, font: "Helvetica".into(), rect: [206.0, 27.4, 405.8, 36.6], ..block("SCI | Erik | P.O. TBC | Page 5", 27.4) };
+        pages.push(page(vec![block("The last page's body.", 400.0), redrawn], Vec::new()));
+        let r = detect(&pages);
+        assert_eq!(r.blocks[4], [None, Some(Band::Footer)], "the redrawn footer stays in the body");
+        assert!(r.blocks[..4].iter().all(|b| b[..] == [None, Some(Band::Footer), Some(Band::Footer)]), "{:?}", r.blocks);
     }
 }

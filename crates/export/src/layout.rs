@@ -26,6 +26,9 @@ pub struct Block {
     /// The rows the page drew `text` in, when it drew several and they are known:
     /// [`crate::settle_breaks`] decides from them which breaks were wraps and rewrites `text`.
     pub rows: Vec<Row>,
+    /// The paragraph a Tagged PDF puts this text in (its structure element), `None` for untagged
+    /// text: blocks of one paragraph are its runs, in their order, wherever they stand.
+    pub element: Option<u32>,
 }
 
 /// One row of a [`Block`]: its text, and the break before it (`None` for the first row).
@@ -86,6 +89,9 @@ pub struct Page {
     /// The ruled lines the page draws (horizontal and vertical strokes, thin filled bars), each
     /// as its box [x0, y0, x1, y1] on the displayed page in points (y up).
     pub rules: Vec<[f64; 4]>,
+    /// The colour each of `rules` is painted in (sRGB, 0..=1), by index; `None`, or missing, when
+    /// it isn't known. Word draws a table's borders in its rules' colour.
+    pub rule_colors: Vec<Option<[f64; 3]>>,
     /// The opaque filled rectangles the page paints (bands, boxes, cell backgrounds), in painting
     /// order. Writers shade the paragraphs and table cells that sit on one.
     pub fills: Vec<Fill>,
@@ -299,16 +305,38 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             m.push(bi);
         }
     }
-    members
+    // A Tagged PDF's paragraph is one paragraph (ISO 32000-2 §14.7), wherever its parts stand:
+    // reading splits it where its style changes (a bold lead-in, a letter a later edit set in
+    // another font), and a part that starts mid-line and runs on over the next rows can't be
+    // told from its geometry to continue the line before. Its parts keep their content order.
+    let mut merged: Vec<Vec<usize>> = Vec::new();
+    let mut by_element: HashMap<u32, usize> = HashMap::new();
+    for m in members.into_iter().filter(|m| !m.is_empty()) {
+        let element = m.iter().find_map(|&i| blocks.get(i).and_then(|b| b.element));
+        match element.and_then(|e| by_element.get(&e).copied()).and_then(|k| merged.get_mut(k)) {
+            Some(into) => {
+                into.extend(m);
+                into.sort_unstable();
+            }
+            None => {
+                if let Some(e) = element {
+                    by_element.insert(e, merged.len());
+                }
+                merged.push(m);
+            }
+        }
+    }
+    merged
         .into_iter()
-        .filter(|m| !m.is_empty())
         .map(|m| {
             let mut runs: Vec<Run<'a>> = Vec::with_capacity(m.len());
             for b in m.into_iter().filter_map(|bi| blocks.get(bi)) {
+                // Parts of one paragraph on different lines meet at a wrap.
+                let new_line = |a: &Block| a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]) <= 0.0;
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
                     && !b.text.starts_with(char::is_whitespace)
-                    && (prev.block.space_around[1] || b.space_around[0] || b.rect[0] - prev.block.rect[2] > b.size * WORD_GAP)
+                    && (prev.block.space_around[1] || b.space_around[0] || b.rect[0] - prev.block.rect[2] > b.size * WORD_GAP || new_line(prev.block))
                 {
                     prev.text.push(' ');
                 }

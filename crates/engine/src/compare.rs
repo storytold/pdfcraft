@@ -268,13 +268,14 @@ impl crate::Document {
                 let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
                 let cells = reading.cells;
+                let elements = reading.elements;
                 let blocks = reading
                     .blocks
                     .into_iter()
                     .enumerate()
-                    .map(|(k, b)| (cells.get(k).copied().flatten(), b))
+                    .map(|(k, b)| ((cells.get(k).copied().flatten(), elements.get(k).copied().flatten()), b))
                     .filter(|(_, b)| !b.text.trim().is_empty())
-                    .map(|(cell, b)| {
+                    .map(|((cell, element), b)| {
                         let (bold, italic) = weight_and_slant(&b.base_font);
                         // `text` is trimmed; the editor text keeps the source's own spaces.
                         let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
@@ -305,6 +306,7 @@ impl crate::Document {
                             font: b.base_font,
                             cell: cell.map(|c| pdfcraft_export::CellTag { table: c.table, row: c.row, cell: c.cell, header: c.header }),
                             rows,
+                            element,
                         }
                     })
                     .collect();
@@ -338,15 +340,24 @@ impl crate::Document {
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.
                 let background = pdfcraft_edit::page_background(cos, i).ok().flatten();
                 // The ruled lines tell a drawn table from text that merely lines up (#5149).
-                let rules = pdfcraft_edit::page_rules(cos, i).unwrap_or_default().into_iter().map(visible_rect).collect();
+                let (rules, rule_colors): (Vec<[f64; 4]>, Vec<Option<[f64; 3]>>) =
+                    pdfcraft_edit::painted_rules(cos, i).unwrap_or_default().into_iter().map(|(r, c)| (visible_rect(r), c)).unzip();
                 // The bands and boxes the page paints, which Word shades its paragraphs and cells with.
                 let fills = pdfcraft_edit::page_fills(cos, i)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color })
                     .collect();
-                let mut page =
-                    pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, rules, fills };
+                let mut page = pdfcraft_export::Page {
+                    width: info.width as f64,
+                    height: info.height as f64,
+                    blocks,
+                    images,
+                    background,
+                    rules,
+                    rule_colors,
+                    fills,
+                };
                 // Wraps and typed breaks, told from the room each row had in its column or cell.
                 pdfcraft_export::settle_breaks(&mut page);
                 page

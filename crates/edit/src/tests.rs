@@ -17639,3 +17639,20 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
+
+/// Each rule keeps the colour it is painted in: a stroke its stroking colour (restored with the
+/// state by `Q`, black until set), a thin filled bar its fill colour, in any of the device spaces.
+#[test]
+fn painted_rules_keep_their_colours() {
+    let doc =
+        image_page_with("q 0 0 1 RG 10 10 m 100 10 l S Q 10 20 m 100 20 l S 1 0 0 rg 10 30 90 1 re f /DeviceCMYK CS 0 0 0 1 SC 10 40 m 100 40 l S");
+    assert_eq!(
+        crate::painted_rules(&doc, 0).unwrap(),
+        [
+            ([10.0, 10.0, 100.0, 10.0], Some([0.0, 0.0, 1.0])),
+            ([10.0, 20.0, 100.0, 20.0], Some([0.0; 3])),
+            ([10.0, 30.0, 100.0, 31.0], Some([1.0, 0.0, 0.0])),
+            ([10.0, 40.0, 100.0, 40.0], Some([0.0; 3])),
+        ]
+    );
+}
