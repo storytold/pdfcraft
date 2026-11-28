@@ -461,6 +461,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     let ops = pieces.parse().ops;
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    carry.elements = std::rc::Rc::new(super::structure::page_elements(doc, &p.dict));
     let shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     for mut s in shown {
@@ -480,7 +481,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
             piece == si
                 && lines.last().is_some_and(|l| {
-                    l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
+                    l.scope == s.scope && l.element == s.element && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
                 })
                 && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
                 && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
@@ -536,6 +537,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 face: s.face.clone(),
                 stream: si,
                 scope: s.scope,
+                element: s.element,
                 paint: s.paint.clone(),
                 containers: s.containers.clone(),
                 logical_order: s.logical_order,
@@ -591,6 +593,7 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
     // can't be seen. Some producers still write it (`0.0001 Tc` on one word of a line).
     let em = shown.state.size.abs() / 1000.0;
     line.scope == shown.scope
+        && line.element == shown.element
         && line.paint == shown.paint
         && same(&line.origin.tm[..4], &shown.tm.0[..4])
         && same(&line.origin.ctm, &shown.state.ctm.0)
@@ -605,8 +608,9 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
-        lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
-            && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
+        lines.last().is_some_and(|l| {
+            l.scope == s.scope && l.element == s.element && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
+        }) && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
             && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
             && (s.text.trim().is_empty()
                 || lines.last().is_some_and(|l| {
@@ -656,6 +660,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             face: s.face.clone(),
             stream,
             scope: s.scope,
+            element: s.element,
             paint: s.paint.clone(),
             containers: s.containers.clone(),
             logical_order: s.logical_order,
@@ -887,6 +892,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             text_left: *text_left,
             gap_space: false,
             containers,
+            elements: std::rc::Rc::default(),
             at,
         };
         let stream = w.next_stream;
@@ -915,6 +921,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let ops = pieces.parse().ops;
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    carry.elements = std::rc::Rc::new(super::structure::page_elements(doc, &p.dict));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
     // A visual-order Indic font draws pre-base vowel signs before their consonant.

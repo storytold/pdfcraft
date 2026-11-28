@@ -1,9 +1,23 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
+/// How far two rows' horizontal scales (`Tz`) may differ, as a fraction, and still be one
+/// paragraph. Writers that justify by scaling (LibreOffice) give each line its own scale, within a
+/// fraction of a percent of 100; the rewrite sets every row in the first one's scale, and a
+/// difference this small changes a line's width by less than a character.
+const SCALE_SLACK: f64 = 0.01;
+
+/// Whether two horizontal scales are the same to the eye ([`SCALE_SLACK`]).
+fn same_scale(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= SCALE_SLACK * a.abs().max(b.abs())
+}
+
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
     let at = Matrix(a.origin.tm).then(&Matrix(a.origin.ctm));
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
-    a.scope == b.scope
+    // A Tagged PDF's paragraphs decide (§14.7): text of one structure element is one plane even
+    // across marked sequences, and text of two elements never is.
+    let tagged = a.element.is_some() && b.element.is_some();
+    (if tagged { a.element == b.element } else { a.scope == b.scope })
         && a.paint == b.paint
         && a.containers == b.containers
         && [0, 2].iter().all(|axis| {
@@ -264,6 +278,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.
                 && (prev.origin.bt_op == line.origin.bt_op
+                    // Text objects that touch inside one tagged paragraph are its runs (a period
+                    // after a link), not labels dragged together.
+                    || (prev.element.is_some() && prev.element == line.element)
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
@@ -292,6 +309,21 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let Some(pr) = frame_row_rect(prev_row, lines) else { return false };
             let gap = prev.frame_origin().1 - first.frame_origin().1;
             let tol = prev.size.max(first.size).max(1.0);
+            // Rows of one tagged paragraph join whatever their spacing or alignment (a short line
+            // from a hard break, a hanging indent); rows of two tagged paragraphs never do. The
+            // rewrite still needs one horizontal scale and compatible row styles.
+            match (prev.element, first.element) {
+                (Some(a), Some(b)) if a != b => return false,
+                (Some(_), Some(_)) => {
+                    return (mixed || same_style(prev, first))
+                        && same_plane(prev, first)
+                        && same_scale(prev.origin.state.scale, first.origin.state.scale)
+                        && super::super::row_style::compatible(prev_row, row, lines)
+                        && gap > 0.0
+                        && gap < tol * 3.0;
+                }
+                _ => {}
+            }
             // The block opens with a list marker and this row sits further right: the item's text
             // is at a hanging indent, so the row it wrapped onto continues it (#2564). A row at
             // the block's own left edge is already covered by the match on `pr[0]`. Both boxes are
@@ -350,7 +382,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                && same_scale(prev.origin.state.scale, first.origin.state.scale)
                 && aligned
                 && super::super::row_style::compatible(prev_row, row, lines)
                 && gap > first.size.min(prev.size) * 0.8

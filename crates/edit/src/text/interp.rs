@@ -478,6 +478,8 @@ pub(super) struct Shown {
     pub(super) visual_order: bool,
     pub(super) decodable: bool,
     pub(super) scope: Option<usize>,
+    /// The block-level structure element the text is marked as part of ([`super::structure`]).
+    pub(super) element: Option<u32>,
     pub(super) paint: Paint,
     pub(super) containers: Vec<usize>,
     pub(super) logical_order: bool,
@@ -625,6 +627,9 @@ pub(super) struct Carry {
     /// Bytes of glyph text the rest of the page may still produce (see [`MAX_PAGE_TEXT`]).
     pub(super) text_left: usize,
     pub(super) containers: Rc<super::containers::Containers>,
+    /// For each MCID of the page's own content, its block-level structure element
+    /// ([`super::structure::page_elements`]); empty for a form, whose MCIDs are its own.
+    pub(super) elements: Rc<HashMap<i64, u32>>,
     /// The operator indices of the `Do`s, from the page down, that draw these operators.
     pub(super) at: Vec<usize>,
     /// Whether the last run ended in a space read from a gap, with the next operator a `Tj` or
@@ -668,6 +673,7 @@ impl Carry {
             layers: Vec::new(),
             text_left: MAX_PAGE_TEXT,
             containers: Rc::default(),
+            elements: Rc::default(),
             at: Vec::new(),
             gap_space: false,
         }
@@ -695,6 +701,10 @@ struct MarkedContent {
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
     actual_text: Vec<Option<(usize, usize, String)>>,
+    /// The structure element of each open sequence (its MCID's, or the enclosing one's), and the
+    /// page's MCID-to-element map.
+    elements: Vec<Option<u32>>,
+    map: Rc<HashMap<i64, u32>>,
 }
 
 impl MarkedContent {
@@ -708,6 +718,21 @@ impl MarkedContent {
         self.layers
             .push(layer.then(|| op.operands.get(1).and_then(Object::as_name).map_or_else(|| format!("@{index}").into_bytes(), <[u8]>::to_vec)));
         self.edited.push(if op.name(0) == Some(b"PCEdLine") { Some(index) } else { self.edited.last().copied().flatten() });
+        // A sequence with an MCID is a leaf of the structure tree: its element is the paragraph. One
+        // without (a nested span) is in the enclosing one; an artifact is in none (§14.8.2.2).
+        let mcid = match op.operands.get(1) {
+            Some(Object::Dict(d)) => d.get(b"MCID").and_then(Object::as_int),
+            Some(Object::Name(n)) => {
+                logical_text.and_then(|p| p.get(n)).and_then(|o| doc.dict(o)).and_then(|d| d.get(b"MCID").and_then(Object::as_int))
+            }
+            _ => None,
+        };
+        let element = match (op.name(0), mcid) {
+            (Some(b"Artifact"), _) => None,
+            (_, Some(mcid)) => self.map.get(&mcid).copied(),
+            (_, None) => self.elements.last().copied().flatten(),
+        };
+        self.elements.push(element);
         // The property list is inline or named in the resources' /Properties (§14.6.2).
         let list = logical_text.and_then(|properties| match op.operands.get(1) {
             Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
@@ -722,6 +747,7 @@ impl MarkedContent {
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
+        self.elements.pop();
         self.layers.pop();
         self.edited.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
@@ -976,6 +1002,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         visual_order: m.visual_order,
         decodable,
         scope: marked.regions.last().copied().flatten(),
+        element: marked.elements.last().copied().flatten(),
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone() },
         containers: Vec::new(),
         logical_order: false,
@@ -1009,8 +1036,12 @@ pub(super) fn interpret(
     let mut stack: Vec<(Ts, Matrix, Matrix)> = std::mem::take(&mut carry.stack);
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
     let mut bt = 0usize;
-    let mut marked =
-        MarkedContent { regions: std::mem::take(&mut carry.marked), layers: std::mem::take(&mut carry.layers), ..MarkedContent::default() };
+    let mut marked = MarkedContent {
+        regions: std::mem::take(&mut carry.marked),
+        layers: std::mem::take(&mut carry.layers),
+        map: carry.elements.clone(),
+        ..MarkedContent::default()
+    };
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;

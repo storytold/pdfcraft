@@ -1,0 +1,262 @@
+//! A Tagged PDF's paragraphs: which structure element each marked-content sequence on a page
+//! belongs to (ISO 32000-2 §14.7.5.4: the page's `/StructParents` keys the `/ParentTree` to an
+//! array indexed by MCID), lifted to its block-level element, the paragraph the author wrote.
+//!
+//! Writers often split one paragraph over several sequences (one per line or per style run), so
+//! the sequence is not the paragraph; the element is. Lines of one element are one paragraph,
+//! and lines of two elements never are, whatever their geometry suggests.
+
+use std::collections::HashMap;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+/// Most number-tree nodes visited, and how deep the tree may go.
+const MAX_TREE_NODES: usize = 4096;
+const MAX_TREE_DEPTH: usize = 32;
+/// Most parent steps from a marked element to its block, and role-map steps for one name.
+const MAX_PARENT_STEPS: usize = 32;
+const MAX_ROLE_STEPS: usize = 8;
+/// Most MCIDs read for one page.
+const MAX_MCIDS: usize = 65_536;
+
+/// The standard structure types that are paragraphs: block-level elements whose content reads as
+/// one run of text (ISO 32000-2 §14.8.4.3 and §14.8.4.4; PDF 1.7's `TOCI` and `Note` too).
+const BLOCKS: &[&[u8]] =
+    &[b"P", b"H", b"H1", b"H2", b"H3", b"H4", b"H5", b"H6", b"Title", b"LI", b"TD", b"TH", b"Caption", b"BlockQuote", b"Note", b"TOCI"];
+
+/// The standard types a role map ends at (no further mapping is followed from one of these).
+const STANDARD: &[&[u8]] = &[
+    b"Document",
+    b"DocumentFragment",
+    b"Part",
+    b"Art",
+    b"Sect",
+    b"Div",
+    b"Aside",
+    b"NonStruct",
+    b"Private",
+    b"BlockQuote",
+    b"Caption",
+    b"TOC",
+    b"TOCI",
+    b"Index",
+    b"P",
+    b"H",
+    b"H1",
+    b"H2",
+    b"H3",
+    b"H4",
+    b"H5",
+    b"H6",
+    b"Title",
+    b"FENote",
+    b"Note",
+    b"Sub",
+    b"Lbl",
+    b"Span",
+    b"Em",
+    b"Strong",
+    b"Link",
+    b"Annot",
+    b"Form",
+    b"Ruby",
+    b"RB",
+    b"RT",
+    b"RP",
+    b"Warichu",
+    b"WT",
+    b"WP",
+    b"L",
+    b"LI",
+    b"LBody",
+    b"Table",
+    b"TR",
+    b"TH",
+    b"TD",
+    b"THead",
+    b"TBody",
+    b"TFoot",
+    b"Figure",
+    b"Formula",
+    b"Quote",
+    b"Code",
+    b"Reference",
+    b"BibEntry",
+    b"Artifact",
+];
+
+/// For each MCID on the page's own content, the object number of the block-level structure
+/// element it belongs to. Empty for an untagged page, a broken tree, or content in forms (whose
+/// MCIDs belong to the form's own `/StructParents`).
+pub(crate) fn page_elements(doc: &Document, page: &Dict) -> HashMap<i64, u32> {
+    let mut out = HashMap::new();
+    let Some(key) = page.get(b"StructParents").and_then(|k| doc.resolve(k).as_int()) else { return out };
+    let Some(root) = doc.trailer().get(b"Root").and_then(|r| doc.dict(r)) else { return out };
+    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| doc.dict(t)) else { return out };
+    let roles = tree.get(b"RoleMap").and_then(|m| doc.dict(m)).unwrap_or_default();
+    let Some(parents) = tree.get(b"ParentTree").and_then(|p| doc.dict(p)) else { return out };
+    let Some(array) = number_tree_get(doc, &parents, key) else { return out };
+    let Some(array) = doc.resolve(&array).as_array().cloned() else { return out };
+    let mut blocks: HashMap<ObjRef, Option<u32>> = HashMap::new();
+    for (mcid, entry) in array.iter().enumerate().take(MAX_MCIDS) {
+        let Some(element) = entry.as_ref() else { continue };
+        let block = *blocks.entry(element).or_insert_with(|| block_of(doc, &roles, element));
+        if let (Some(block), Ok(mcid)) = (block, i64::try_from(mcid)) {
+            out.insert(mcid, block);
+        }
+    }
+    out
+}
+
+/// The value a number tree (§7.9.7) holds for `key`, within the node and depth budgets.
+fn number_tree_get(doc: &Document, root: &Dict, key: i64) -> Option<Object> {
+    let mut stack: Vec<(Dict, usize)> = vec![(root.clone(), 0)];
+    let mut visited = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        visited += 1;
+        if visited > MAX_TREE_NODES {
+            return None;
+        }
+        if let Some(limits) = node.get(b"Limits").map(|l| doc.resolve(l)).and_then(|l| l.as_array().cloned()) {
+            let bound = |i: usize| limits.get(i).and_then(Object::as_int);
+            if let (Some(lo), Some(hi)) = (bound(0), bound(1))
+                && (key < lo || key > hi)
+            {
+                continue;
+            }
+        }
+        if let Some(nums) = node.get(b"Nums").map(|n| doc.resolve(n)).and_then(|n| n.as_array().cloned()) {
+            for pair in nums.chunks(2) {
+                if let [k, v] = pair
+                    && doc.resolve(k).as_int() == Some(key)
+                {
+                    return Some(v.clone());
+                }
+            }
+        }
+        if depth < MAX_TREE_DEPTH
+            && let Some(kids) = node.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned())
+        {
+            stack.extend(kids.iter().filter_map(|kid| doc.dict(kid)).map(|kid| (kid, depth + 1)));
+        }
+    }
+    None
+}
+
+/// The standard type `name` maps to through the role map (§14.8.6), or `name` itself.
+fn role(roles: &Dict, name: &[u8]) -> Vec<u8> {
+    let mut name = name.to_vec();
+    for _ in 0..MAX_ROLE_STEPS {
+        if STANDARD.contains(&name.as_slice()) {
+            break;
+        }
+        match roles.get(&name).and_then(Object::as_name) {
+            Some(next) if next != name.as_slice() => name = next.to_vec(),
+            _ => break,
+        }
+    }
+    name
+}
+
+/// The block-level element `element` is in: the nearest of [`BLOCKS`] up its `/P` chain, or the
+/// list item a little further up (a label and a paragraph of one item are one paragraph).
+fn block_of(doc: &Document, roles: &Dict, element: ObjRef) -> Option<u32> {
+    let mut at = Some(element);
+    let mut found: Option<u32> = None;
+    let mut since_found = 0usize;
+    for _ in 0..MAX_PARENT_STEPS {
+        let Some(r) = at else { break };
+        let Some(dict) = doc.dict(&Object::Ref(r)) else { break };
+        let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
+        if kind.as_slice() == b"LI" {
+            return Some(r.num);
+        }
+        if found.is_some() {
+            since_found += 1;
+            // Only an item just above the paragraph (LI > LBody > P) claims it.
+            if since_found >= 2 || !matches!(kind.as_slice(), b"LBody" | b"Div" | b"Span") {
+                break;
+            }
+        } else if BLOCKS.contains(&kind.as_slice()) {
+            found = Some(r.num);
+        } else if kind.as_slice() == b"Lbl" || kind.as_slice() == b"LBody" {
+            // A label or body outside a paragraph: its item, if it has one, is the paragraph.
+            found = None;
+        }
+        at = dict.get(b"P").and_then(Object::as_ref);
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(n: &str) -> Object {
+        Object::Name(n.as_bytes().to_vec())
+    }
+
+    fn dict(entries: Vec<(&str, Object)>) -> Dict {
+        entries.into_iter().map(|(k, v)| (k.as_bytes().to_vec(), v)).collect()
+    }
+
+    /// A tagged document: Document > [Standard (role P), L > LI > (Lbl, LBody > P), Span outside
+    /// any block]. MCIDs 0 and 1 are the paragraph's two lines, 2 the label, 3 the item's text,
+    /// 4 the stray span.
+    fn tagged() -> (Document, Dict) {
+        let mut doc = Document::new_empty();
+        let root = doc.add(Object::Null);
+        let el = |doc: &mut Document, s: &str, parent: ObjRef| doc.add(Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(parent))])));
+        let document = el(&mut doc, "Document", root);
+        let para = el(&mut doc, "Standard", document);
+        let list = el(&mut doc, "L", document);
+        let item = el(&mut doc, "LI", list);
+        let label = el(&mut doc, "Lbl", item);
+        let body = el(&mut doc, "LBody", item);
+        let inner = el(&mut doc, "P", body);
+        let span = el(&mut doc, "Span", document);
+        let parents = Object::Array([para, para, label, inner, span].into_iter().map(Object::Ref).collect());
+        // The page's array sits in a kid of the number tree, past a kid whose limits exclude it.
+        let other =
+            dict(vec![("Limits", Object::Array(vec![Object::Int(5), Object::Int(9)])), ("Nums", Object::Array(vec![Object::Int(5), Object::Null]))]);
+        let ours =
+            dict(vec![("Limits", Object::Array(vec![Object::Int(0), Object::Int(0)])), ("Nums", Object::Array(vec![Object::Int(0), parents]))]);
+        let tree = dict(vec![("Kids", Object::Array(vec![Object::Dict(other), Object::Dict(ours)]))]);
+        let roles = dict(vec![("Standard", name("P"))]);
+        let struct_root = dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Dict(tree)), ("RoleMap", Object::Dict(roles))]);
+        doc.set(root, Object::Dict(struct_root));
+        let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        (doc, dict(vec![("StructParents", Object::Int(0))]))
+    }
+
+    #[test]
+    fn lines_of_one_paragraph_share_it_and_a_label_joins_its_item() {
+        let (doc, page) = tagged();
+        let m = page_elements(&doc, &page);
+        assert_eq!(m.get(&0), m.get(&1), "two sequences of one paragraph");
+        assert!(m.contains_key(&0));
+        assert_eq!(m.get(&2), m.get(&3), "the bullet and the item's text are one paragraph");
+        assert_ne!(m.get(&0), m.get(&2));
+        assert_eq!(m.get(&4), None, "a span in no block belongs to no paragraph");
+    }
+
+    #[test]
+    fn untagged_pages_and_broken_trees_map_nothing() {
+        let (doc, _) = tagged();
+        assert!(page_elements(&doc, &Dict::new()).is_empty());
+        assert!(page_elements(&doc, &dict(vec![("StructParents", Object::Int(7))])).is_empty());
+        assert!(page_elements(&Document::new_empty(), &dict(vec![("StructParents", Object::Int(0))])).is_empty());
+    }
+
+    #[test]
+    fn a_cyclic_parent_chain_and_role_map_stay_bounded() {
+        let mut doc = Document::new_empty();
+        let a = doc.add(Object::Null);
+        let b = doc.add(Object::Dict(dict(vec![("S", name("X")), ("P", Object::Ref(a))])));
+        doc.set(a, Object::Dict(dict(vec![("S", name("Y")), ("P", Object::Ref(b))])));
+        let roles = dict(vec![("X", name("Y")), ("Y", name("X"))]);
+        assert_eq!(block_of(&doc, &roles, a), None);
+        assert_eq!(role(&roles, b"X").len(), 1);
+    }
+}

@@ -7276,6 +7276,73 @@ fn text_blocks_split_at_headings_and_blank_lines() {
     assert_eq!(count(page(24, 29, &["VISIBLE", "HIDDEN"], 340)), 1);
 }
 
+/// Writers that justify by scaling (LibreOffice) give each line of a paragraph its own `Tz`,
+/// a fraction of a percent apart: the lines are still one paragraph, not one each.
+#[test]
+fn justified_lines_with_slightly_different_scales_are_one_paragraph() {
+    let blocks = |a: f64, b: f64| {
+        let content = format!(
+            "BT /F1 12 Tf {a} Tz 40 700 Td (First line of a justified paragraph) Tj ET\nBT /F1 12 Tf {b} Tz 40 686 Td (second line of the same paragraph) Tj ET"
+        );
+        text::text_blocks(&text_page(&content), 0).unwrap().len()
+    };
+    assert_eq!(blocks(100.06, 99.84), 1);
+    assert_eq!(blocks(100.0, 100.0), 1);
+    assert_eq!(blocks(100.0, 80.0), 2, "a visibly different scale is a different paragraph");
+}
+
+/// A one-page Tagged PDF in Helvetica: `content`'s marked-content sequences are numbered by MCID,
+/// and `parents` lists each MCID's structure element (`8 0 R`, `9 0 R`: two paragraphs whose type
+/// `Standard` the role map makes `P`).
+fn tagged_text_page(content: &str, parents: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /StructParents 0 /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /StructTreeRoot /K [7 0 R] /RoleMap << /Standard /P >> /ParentTree << /Nums [0 [{parents}]] >> >>"),
+        "<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 9 0 R] >>".into(),
+        "<< /Type /StructElem /S /Standard /P 7 0 R /Pg 3 0 R >>".into(),
+        "<< /Type /StructElem /S /Standard /P 7 0 R /Pg 3 0 R >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// A Tagged PDF says which lines are one paragraph (ISO 32000-2 §14.7): a line after a hard break
+/// stays with its paragraph however wide the gap, a paragraph set at the same leading as the one
+/// before stays apart, and a period drawn as its own text object touching the line joins it.
+#[test]
+fn tagged_paragraphs_decide_what_edit_text_groups() {
+    // "its last line" in Helvetica 12 is 58.416 points wide: the period starts where it ends.
+    let content = "/Standard <</MCID 0>> BDC BT /F1 12 Tf 40 700 Td (First line of the first paragraph) Tj ET EMC\n\
+                   /Standard <</MCID 1>> BDC BT /F1 12 Tf 40 670 Td (ends after a hard break) Tj ET EMC\n\
+                   /Standard <</MCID 2>> BDC BT /F1 12 Tf 40 656 Td (Second paragraph at the same leading) Tj ET EMC\n\
+                   /Standard <</MCID 3>> BDC BT /F1 12 Tf 40 642 Td (its last line) Tj ET EMC\n\
+                   /Standard <</MCID 4>> BDC BT /F1 12 Tf 98.416 642 Td (.) Tj ET EMC";
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    let tagged = tagged_text_page(content, "8 0 R 8 0 R 9 0 R 9 0 R 9 0 R");
+    let blocks = texts(&tagged);
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert!(blocks[0].starts_with("First line") && blocks[0].ends_with("hard break"), "{blocks:?}");
+    assert!(blocks[1].starts_with("Second paragraph") && blocks[1].ends_with("line."), "{blocks:?}");
+    // Without a structure tree the same page falls back to what its geometry says.
+    let untagged = texts(&text_page(content));
+    assert_ne!(untagged, blocks, "{untagged:?}");
+}
+
 #[test]
 fn editing_text_keeps_an_overlapping_watermark_and_covered_paragraphs() {
     let listed = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>();

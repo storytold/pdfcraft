@@ -41,6 +41,7 @@ pub mod forms;
 mod interp;
 mod lines;
 mod rewrite;
+mod structure;
 
 #[cfg(test)]
 use blocks::wrap;
@@ -115,6 +116,9 @@ pub struct TextLine {
     origin: Origin,
     /// Explicit marked-content scope (when present); distinct scopes must not be guessed into one paragraph.
     scope: Option<usize>,
+    /// The block-level structure element (a Tagged PDF's paragraph) the line belongs to, by object
+    /// number: lines of one element are one paragraph, lines of two never are.
+    element: Option<u32>,
     /// The layers and graphics state parameters it is drawn in; see [`Paint`].
     paint: Paint,
     containers: Vec<usize>,
