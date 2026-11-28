@@ -29,6 +29,7 @@ fn sample_page() -> Page {
         blocks: vec![
             Block {
                 cell: None,
+                rows: Vec::new(),
                 font: String::new(),
                 text: "Q3 Business Update".into(),
                 rect: [72.0, 460.0, 500.0, 500.0],
@@ -41,6 +42,7 @@ fn sample_page() -> Page {
             },
             Block {
                 cell: None,
+                rows: Vec::new(),
                 font: String::new(),
                 text: "Revenue grew 25% year over year across all regions.".into(),
                 rect: [72.0, 380.0, 500.0, 410.0],
@@ -53,6 +55,7 @@ fn sample_page() -> Page {
             },
             Block {
                 cell: None,
+                rows: Vec::new(),
                 font: String::new(),
                 text: "Operational expenses remained flat.".into(),
                 rect: [72.0, 340.0, 500.0, 370.0],
@@ -183,6 +186,7 @@ fn assert_tags_balance(name: &str, xml: &str) {
 fn pptx_package_parts_are_complete_and_consistent() {
     let cell = |t: &str, x: f64, y: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x, y, x + 100.0, y + 14.0],
@@ -289,6 +293,7 @@ fn pptx_package_parts_are_complete_and_consistent() {
 fn hostile_sizes_do_not_overflow_the_slide_position() {
     let huge = |text: &str, size: f64, y: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: text.into(),
         rect: [72.0, y, 500.0, y + 10.0],
@@ -362,6 +367,7 @@ fn pptx_slide_dimensions_and_clamping() {
 fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
     let cell = |t: &str, x: f64, y: f64, w: f64, sz: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x, y, x + w, y + 14.0],
@@ -380,6 +386,7 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
             // Heading outside the table (short width, does not span table columns)
             Block {
                 cell: None,
+                rows: Vec::new(),
                 font: String::new(),
                 text: "Monthly Summary".into(),
                 rect: [50.0, 480.0, 150.0, 500.0],

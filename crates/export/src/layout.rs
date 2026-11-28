@@ -23,6 +23,30 @@ pub struct Block {
     pub font: String,
     /// The table cell a Tagged PDF puts this paragraph in; `None` for untagged text.
     pub cell: Option<CellTag>,
+    /// The rows the page drew `text` in, when it drew several and they are known:
+    /// [`crate::settle_breaks`] decides from them which breaks were wraps and rewrites `text`.
+    pub rows: Vec<Row>,
+}
+
+/// One row of a [`Block`]: its text, and the break before it (`None` for the first row).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub text: String,
+    pub wrap: Option<Wrap>,
+}
+
+/// The break before a row, as the page drew it, on the displayed page in points (y up).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wrap {
+    /// The row before the break.
+    pub before: [f64; 4],
+    /// The first word of the row after it.
+    pub next_word: [f64; 4],
+    /// `Some(true)`: a break typed on purpose; `Some(false)`: a wrap; `None`: unmarked, decided
+    /// from the room the row had.
+    pub marked: Option<bool>,
+    /// The spaces a wrap consumed (0 between Chinese or Japanese characters).
+    pub gap: usize,
 }
 
 /// Where a Tagged PDF puts a paragraph in a table (`Table` > `TR` > `TH`/`TD`, ISO 32000-2
@@ -288,7 +312,10 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
                 {
                     prev.text.push(' ');
                 }
-                runs.push(Run { block: b, text: b.text.clone() });
+                // A bullet in a symbol font's private-use code point is its Unicode character in
+                // every writer.
+                let text = if super::flow::is_bullet(b) { b.text.chars().map(super::flow::bullet_char).collect() } else { b.text.clone() };
+                runs.push(Run { block: b, text });
             }
             runs
         })
@@ -695,6 +722,24 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
         let right = cells.iter().map(|c| c.2[2]).fold(f64::MIN, f64::max) + COL_TOL;
         let column = |x: f64| edges.iter().rposition(|e| *e <= x + COL_TOL).unwrap_or(0);
         let x0 = |k: usize| cells.get(k).map_or(0.0, |c| c.2[0]);
+        // Rows the tags keep apart but the page draws on one line, in columns of their own (a
+        // tax table's side-by-side groups, each tagged as its own `TR`), are one row of the grid.
+        let span_of =
+            |ks: &[usize]| ks.iter().filter_map(|&k| cells.get(k)).fold([f64::MAX, f64::MIN], |[lo, hi], c| [lo.min(c.2[1]), hi.max(c.2[3])]);
+        let mut merged: Vec<(u32, Vec<usize>)> = Vec::with_capacity(rows.len());
+        for (id, ks) in rows {
+            if let Some((_, prev)) = merged.last_mut() {
+                let ([a0, a1], [b0, b1]) = (span_of(prev), span_of(&ks));
+                let shared = a1.min(b1) - a0.max(b0);
+                let taken: Vec<usize> = prev.iter().map(|&k| column(x0(k))).collect();
+                if shared > 0.5 * (a1 - a0).min(b1 - b0) && ks.iter().all(|&k| !taken.contains(&column(x0(k)))) {
+                    prev.extend(ks);
+                    continue;
+                }
+            }
+            merged.push((id, ks));
+        }
+        let mut rows = merged;
         let mut rows_out = Vec::with_capacity(rows.len());
         let mut row_blocks = Vec::with_capacity(rows.len());
         for (_, ks) in &mut rows {

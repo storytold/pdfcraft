@@ -5,6 +5,7 @@ fn varied_page(n: usize) -> Page {
     let blocks = (0..n)
         .map(|i| Block {
             cell: None,
+            rows: Vec::new(),
             font: String::new(),
             text: "word".into(),
             rect: [72.0, i as f64, 100.0, i as f64 + 1.0],
@@ -48,6 +49,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [72.0, y, 500.0, y + size],
@@ -222,6 +224,7 @@ fn word_overlap_does_not_consume_invoice_body_space() {
     let mut p = table_page();
     p.blocks.push(Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: "DRAFT".into(),
         rect: [100.0, 200.0, 500.0, 700.0],
@@ -382,6 +385,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     p.height = 2400.0;
     p.blocks.push(Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: "Total\u{0}\u{3}\u{c} 4.50\u{FFFF}\tGBP".into(),
         rect: [72.0, 100.0, 300.0, 110.0],
@@ -454,6 +458,7 @@ fn rtf_escapes_and_sizes() {
     let mut p = page();
     p.blocks.push(Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: "Café {x}".into(),
         rect: [72.0, 100.0, 200.0, 110.0],
@@ -551,6 +556,7 @@ fn rtf_keeps_pages_without_text() {
 fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x, y, x + w, y + 12.0],
@@ -578,6 +584,7 @@ fn table_page() -> Page {
             cell("Totals", 72.0, 530.0, 240.0),
             Block {
                 cell: None,
+                rows: Vec::new(),
                 font: String::new(),
                 text: "Notes follow the table and are long enough to be the body text size of the page here.".into(),
                 rect: [72.0, 460.0, 500.0, 471.0],
@@ -654,6 +661,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
             Block {
                 cell: None,
+                rows: Vec::new(),
                 font: String::new(),
                 text: "x".into(),
                 rect: [x, y, x + 8.0, y + 12.0],
@@ -685,6 +693,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                     let (x, y) = (20.0 + col as f64 * 22.0, 700.0 - row as f64 * 14.0);
                     Block {
                         cell: None,
+                        rows: Vec::new(),
                         font: String::new(),
                         text: (col + 1).to_string(),
                         rect: [x, y, x + 8.0, y + 8.0],
@@ -711,6 +720,7 @@ fn word_opens_tables_up_to_its_column_limit() {
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
     Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x0, y0, x1, y1],
@@ -835,6 +845,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x, y, x + 200.0, y + 90.0], // nine lines tall: body text, not a cell
@@ -1092,6 +1103,7 @@ fn markdown_has_headings_paragraphs_and_page_rules_in_order() {
 fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [72.0, y, 500.0, y + 11.0],
@@ -1153,6 +1165,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x, y0, x + 130.0, y1],
@@ -1194,6 +1207,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     // down to 468) and follow each other right to left (x = 676, 654.4, 632.8, 611.2).
     let turned_line = |t: &str, x: f64, size: f64| Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: t.into(),
         rect: [x - size, 468.0, x, 540.0],
@@ -1522,17 +1536,56 @@ fn a_bulleted_list_is_paragraphs_not_a_table() {
         let p = Page { width: 612.0, height: 792.0, blocks: bulleted_list(bullet), ..Page::default() };
         let (found, _) = tables(&p.blocks, &[]);
         assert!(found.is_empty(), "{bullet}: {found:?}");
-        let items = ["the stairs and the landing;", "the shared yard and its gate;", "the bins, every week."].map(|t| format!("{bullet} {t}"));
+        let texts = ["the stairs and the landing;", "the shared yard and its gate;", "the bins, every week."];
+        // Word: the bullet is the list's label, not text.
         let mut expected = vec!["The tenant looks after:".to_string()];
-        expected.extend(items.iter().cloned());
+        expected.extend(texts.iter().map(|t| t.to_string()));
         expected.push("Rent is paid monthly in advance.".into());
         assert_eq!(word_texts(p.blocks.clone()), expected, "{bullet}");
+        // Elsewhere it is text: a symbol font's private-use bullet as its Unicode character.
+        let shown: String = bullet.chars().map(crate::flow::bullet_char).collect();
+        let items = texts.map(|t| format!("{shown} {t}"));
         let h = html(std::slice::from_ref(&p), "List");
         assert!(!h.contains("<table>") && items.iter().all(|i| h.contains(&format!("<p>{i}</p>"))), "{bullet}: {h}");
         assert!(!rtf(std::slice::from_ref(&p)).contains("\\trowd"), "{bullet}");
         let s = part(&pptx(std::slice::from_ref(&p), "List"), "ppt/slides/slide1.xml");
         assert!(!s.contains("<a:tbl>"), "{bullet}: {s}");
     }
+}
+
+/// A bulleted paragraph is an item of a Word list (`w:numPr`) in the List Paragraph style: the
+/// bullet is the list's label, never a private-use character only a symbol font draws, and the
+/// item hangs as the PDF has it (bullet at 90 pt, text at 108 pt).
+#[test]
+fn bulleted_paragraphs_are_word_list_items() {
+    for (bullet, label) in [("\u{F0B7}", "•"), ("\u{F0A7}", "▪"), ("•", "•"), ("\u{2013}", "\u{2013}")] {
+        let p = Page { width: 612.0, height: 792.0, blocks: bulleted_list(bullet), ..Page::default() };
+        let d = docx(std::slice::from_ref(&p), "List");
+        let xml = part(&d, "word/document.xml");
+        assert_eq!(xml.matches("<w:numPr>").count(), 3, "{bullet}: {xml}");
+        assert_eq!(xml.matches("<w:pStyle w:val=\"ListParagraph\"/>").count(), 3, "{bullet}");
+        assert_eq!(xml.matches("w:hanging=\"360\"").count(), 3, "{bullet}: {xml}");
+        assert!(!xml.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)), "{bullet}: a private-use character is left");
+        let numbering = part(&d, "word/numbering.xml");
+        assert!(numbering.contains(&format!("<w:lvlText w:val=\"{label}\"/>")), "{bullet}: {numbering}");
+        let styles = part(&d, "word/styles.xml");
+        assert!(styles.contains("w:styleId=\"ListParagraph\"") && styles.contains("<w:contextualSpacing/>"), "{styles}");
+    }
+}
+
+/// A bullet written in front of its text in one run (`• Item`) makes a list item too, its text
+/// without the bullet.
+#[test]
+fn a_bullet_in_front_of_its_text_is_a_word_list_item() {
+    let blocks = vec![
+        line("The tenant looks after:", 72.0, 180.0, 700.0),
+        line("• the stairs and the landing;", 90.0, 240.0, 686.0),
+        line("• the bins, every week.", 90.0, 210.0, 672.0),
+    ];
+    assert_eq!(word_texts(blocks.clone()), ["The tenant looks after:", "the stairs and the landing;", "the bins, every week."]);
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "List"), "word/document.xml");
+    assert_eq!(xml.matches("<w:numPr>").count(), 2, "{xml}");
 }
 
 /// A dash in a table row stands for "none": it is a cell like the others, not a bullet, so the
@@ -1553,7 +1606,7 @@ fn a_dash_in_a_table_row_stays_a_cell() {
 }
 
 /// A bullet is never a table cell, even when its items carry a second column such as an amount:
-/// every item keeps its bullet in front of its text.
+/// every item is a list item (its bullet the list's label) with its text.
 #[test]
 fn a_bullet_is_never_a_table_cell() {
     let mut blocks = Vec::new();
@@ -1565,9 +1618,9 @@ fn a_bullet_is_never_a_table_cell() {
     }
     let (found, _) = tables(&blocks, &[]);
     assert!(found.iter().flat_map(|t| &t.rows).flatten().all(|cell| cell.text != "•"), "{found:?}");
-    let paragraphs = word_texts(blocks);
-    for item in ["• apples", "• pears", "• plums"] {
-        assert!(paragraphs.iter().any(|p| p.starts_with(item)), "{item}: {paragraphs:?}");
+    let items = word_list_items(blocks);
+    for item in ["apples", "pears", "plums"] {
+        assert!(items.iter().any(|p| p.starts_with(item)), "{item}: {items:?}");
     }
 }
 
@@ -1582,9 +1635,19 @@ fn a_long_bulleted_list_keeps_every_bullet_with_its_item() {
     }
     let (found, _) = tables(&blocks, &[]);
     assert!(found.is_empty(), "{found:?}");
-    let paragraphs = word_texts(blocks);
-    assert_eq!(paragraphs.len(), 150, "{paragraphs:?}");
-    assert!(paragraphs.iter().enumerate().all(|(n, p)| *p == format!("\u{F0B7} item {n};")), "{paragraphs:?}");
+    let items = word_list_items(blocks);
+    assert_eq!(items.len(), 150, "{items:?}");
+    assert!(items.iter().enumerate().all(|(n, p)| *p == format!("item {n};")), "{items:?}");
+}
+
+/// The texts of the Word list items `blocks` export to, in order.
+fn word_list_items(blocks: Vec<Block>) -> Vec<String> {
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "Lines"), "word/document.xml");
+    xml.split("<w:p>")
+        .filter(|p| p.contains("<w:numPr>"))
+        .map(|p| word_paragraphs(&format!("<w:p>{p}")).into_iter().flatten().map(|(t, _)| t).collect())
+        .collect()
 }
 
 #[test]
@@ -1731,6 +1794,7 @@ fn word_rotated_text_is_a_turned_line() {
     let mut p = page();
     p.blocks.push(Block {
         cell: None,
+        rows: Vec::new(),
         font: String::new(),
         text: "DRAFT — DO NOT FILE".into(),
         // Running up the left margin: 11 pt text turned a quarter, so its box is tall and narrow.
@@ -1814,6 +1878,34 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
     assert_eq!(docx_tables(&docx(&[page], "Tagged")).len(), 1);
 }
 
+/// Side-by-side groups a Tagged PDF tags as rows of their own (a tax table: each line holds
+/// three `TR`s, one per group of columns) are one row of the grid where the page draws them on
+/// one line; rows on lines of their own stay apart.
+#[test]
+fn tagged_rows_on_one_line_are_one_row() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let mut blocks = Vec::new();
+    let mut cell = 100;
+    for (n, y) in [700.0, 686.0].into_iter().enumerate() {
+        // Group k of line n is TR 10 + 3n + k, a little lower than the group before it.
+        for (k, x) in [72.0, 252.0, 432.0].into_iter().enumerate() {
+            let row = 10 + 3 * n as u32 + k as u32;
+            let y = y - 0.4 * k as f64;
+            for (dx, text) in [(0.0, format!("{}000", 3 * n + k)), (60.0, format!("{}", 300 * n + k))] {
+                cell += 1;
+                blocks.push(Block { cell: tag(row, cell), ..block(&text, x + dx, y, x + dx + 40.0, y + 12.0) });
+            }
+        }
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let t = &found[0];
+    let text = |r: usize| t.rows[r].iter().map(|c| c.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(t.rows.len(), 2, "{:?}", (0..t.rows.len()).map(text).collect::<Vec<_>>());
+    assert_eq!(text(0), ["0000", "0", "1000", "1", "2000", "2"]);
+    assert_eq!(text(1), ["3000", "300", "4000", "301", "5000", "302"]);
+}
+
 /// One tagged cell is not a table (a layout box), and tags on rotated text are left to the
 /// paragraph flow.
 #[test]
@@ -1840,4 +1932,103 @@ fn runs_sharing_a_line_in_a_tagged_cell_join_in_place() {
     let (found, _) = tables(&blocks, &[]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rows[0][0].text, "Mariuzan Gonçalves\nProject Manager");
+}
+
+/// A block of `rows` (text, x0, x1, first word's width), 14 pt apart from y 700 down, the breaks
+/// marked as `marked` says, with its text as the old reflow left it (every break a newline).
+fn rows_block(rows: &[(&str, f64, f64, f64)], marked: Option<bool>) -> Block {
+    let at = |k: usize, x0: f64, x1: f64| [x0, 700.0 - 14.0 * k as f64, x1, 712.0 - 14.0 * k as f64];
+    let texts: Vec<String> = rows.iter().map(|r| r.0.to_string()).collect();
+    let wraps: Vec<crate::Wrap> = rows
+        .windows(2)
+        .enumerate()
+        .map(|(k, pair)| crate::Wrap { before: at(k, pair[0].1, pair[0].2), next_word: at(k + 1, pair[1].1, pair[1].1 + pair[1].3), marked, gap: 1 })
+        .collect();
+    let x1 = rows.iter().map(|r| r.2).fold(0.0, f64::max);
+    let top = at(0, 0.0, 0.0)[3];
+    let bottom = at(rows.len() - 1, 0.0, 0.0)[1];
+    Block { size: 10.0, rows: crate::rows(texts.clone(), &wraps), ..block(&texts.join("\n"), rows[0].1, bottom, x1, top) }
+}
+
+/// The text `settle_breaks` leaves `b` with on a page whose text column runs from 72 to 540 pt.
+fn settled(mut blocks: Vec<Block>, rules: Vec<[f64; 4]>, fills: Vec<Fill>) -> Vec<String> {
+    blocks.push(line("A body line that sets the column's right edge for the page.", 72.0, 540.0, 100.0));
+    let mut p = Page { width: 612.0, height: 792.0, blocks, rules, fills, ..Page::default() };
+    crate::settle_breaks(&mut p);
+    p.blocks.into_iter().map(|b| b.text).collect()
+}
+
+/// A ragged line wrapped where its next word had no room left in the column: one paragraph that
+/// rewraps, however short the line, and whether or not an earlier rewrite marked it as typed.
+#[test]
+fn a_wrap_is_told_by_the_room_the_next_word_lacked() {
+    let rows = [("Install a new vanity and relocate plumbing as needed for the new sink", 72.0, 500.0, 0.0), ("configuration.", 72.0, 135.0, 63.0)];
+    for marked in [None, Some(true)] {
+        let got = settled(vec![rows_block(&rows, marked)], Vec::new(), Vec::new());
+        assert_eq!(got[0], "Install a new vanity and relocate plumbing as needed for the new sink configuration.", "{marked:?}");
+    }
+    // A wrap a rewrite marked stays one, whatever the room.
+    let short = [("Short line", 72.0, 120.0, 0.0), ("next", 72.0, 95.0, 20.0)];
+    assert_eq!(settled(vec![rows_block(&short, Some(false))], Vec::new(), Vec::new())[0], "Short line next");
+}
+
+/// A line that ended with room for the next word was ended on purpose: a field label above its
+/// value keeps its line break, even when it is the block's widest line.
+#[test]
+fn a_line_with_room_left_keeps_its_break() {
+    let rows = [("Erik Strahm (Homeowner)", 72.0, 190.0, 0.0), ("Phone: 555 0100", 72.0, 160.0, 34.0)];
+    let got = settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new());
+    assert_eq!(got[0], "Erik Strahm (Homeowner)\nPhone: 555 0100");
+}
+
+/// In a table the room ends at the next cell (or a vertical rule), not at the page's margin: a
+/// cell's line wrapped when its next word didn't fit before the next cell's text.
+#[test]
+fn a_cell_wraps_at_the_next_cell() {
+    let rows =
+        [("M3 — Scoped rough-ins, drywall, waterproofing and", 72.0, 296.0, 0.0), ("substantial tile installation completed.", 72.0, 250.0, 48.0)];
+    let amount = Block { size: 10.0, ..block("$75,600.00", 311.5, 686.0, 360.0, 712.0) };
+    let got = settled(vec![rows_block(&rows, None), amount.clone()], Vec::new(), Vec::new());
+    assert_eq!(got[0], "M3 — Scoped rough-ins, drywall, waterproofing and substantial tile installation completed.");
+    // A vertical rule bounds the cell as well.
+    let got = settled(vec![rows_block(&rows, None)], vec![[305.0, 600.0, 305.5, 720.0]], Vec::new());
+    assert_eq!(got[0], "M3 — Scoped rough-ins, drywall, waterproofing and substantial tile installation completed.");
+    // Without either, the line had the room of the whole column: a typed break.
+    let got = settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new());
+    assert_eq!(got[0], "M3 — Scoped rough-ins, drywall, waterproofing and\nsubstantial tile installation completed.");
+}
+
+/// A run that continues a row on its line (a word space away) is part of that row, not the next
+/// cell: the row's room ends after it.
+#[test]
+fn a_run_continuing_the_line_is_not_a_cell_boundary() {
+    let rows = [("Please read the terms", 72.0, 180.0, 0.0), ("carefully.", 72.0, 115.0, 45.0)];
+    let link = Block { size: 10.0, ..block("and the schedule attached to this proposal before you sign it", 183.0, 700.0, 520.0, 712.0) };
+    let got = settled(vec![rows_block(&rows, None), link], Vec::new(), Vec::new());
+    assert_eq!(got[0], "Please read the terms carefully.");
+}
+
+/// A filled box narrower than the column is the container of the text inside it.
+#[test]
+fn a_filled_box_is_the_container_of_its_text() {
+    let rows = [("CITY DEPOSIT REQUIRED: Mariuzan will apply for", 82.0, 300.0, 0.0), ("permits on behalf of the owner.", 82.0, 230.0, 40.0)];
+    let fill = Fill { rect: [72.0, 680.0, 320.0, 716.0], color: [1.0, 0.95, 0.8] };
+    let got = settled(vec![rows_block(&rows, None)], Vec::new(), vec![fill]);
+    assert_eq!(got[0], "CITY DEPOSIT REQUIRED: Mariuzan will apply for permits on behalf of the owner.");
+}
+
+/// Centred lines have their room on both sides.
+#[test]
+fn a_centred_line_has_room_on_both_sides() {
+    // Column 72..540: the row is centred with 30 pt each side, so 60 pt of room.
+    let rows = [("IT IS AGAINST THE LAW TO PROCEED WITHOUT A PERMIT AND", 102.0, 510.0, 0.0), ("INSPECTION.", 270.0, 340.0, 70.0)];
+    assert_eq!(
+        settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new())[0],
+        "IT IS AGAINST THE LAW TO PROCEED WITHOUT A PERMIT AND INSPECTION."
+    );
+    let rows = [("IT IS AGAINST THE LAW TO PROCEED WITHOUT A PERMIT AND", 102.0, 510.0, 0.0), ("A CITY INSPECTION.", 260.0, 350.0, 10.0)];
+    assert_eq!(
+        settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new())[0],
+        "IT IS AGAINST THE LAW TO PROCEED WITHOUT A PERMIT AND\nA CITY INSPECTION."
+    );
 }

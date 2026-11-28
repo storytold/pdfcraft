@@ -278,6 +278,18 @@ impl crate::Document {
                         let (bold, italic) = weight_and_slant(&b.base_font);
                         // `text` is trimmed; the editor text keeps the source's own spaces.
                         let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
+                        let wraps: Vec<pdfcraft_export::Wrap> = b
+                            .row_breaks
+                            .iter()
+                            .map(|w| pdfcraft_export::Wrap {
+                                before: visible_rect(w.before),
+                                next_word: visible_rect(w.next_word),
+                                marked: w.marked,
+                                gap: w.gap,
+                            })
+                            .collect();
+                        let rows =
+                            if wraps.is_empty() { Vec::new() } else { pdfcraft_export::rows(b.editor_text.split('\n').map(str::to_string), &wraps) };
                         pdfcraft_export::Block {
                             space_around,
                             // What a reflow keeps: wraps rejoined, a typed line break (a line that
@@ -292,6 +304,7 @@ impl crate::Document {
                             rotation: b.rotation - f64::from(info.rotation),
                             font: b.base_font,
                             cell: cell.map(|c| pdfcraft_export::CellTag { table: c.table, row: c.row, cell: c.cell, header: c.header }),
+                            rows,
                         }
                     })
                     .collect();
@@ -332,7 +345,11 @@ impl crate::Document {
                     .into_iter()
                     .map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color })
                     .collect();
-                pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, rules, fills }
+                let mut page =
+                    pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, rules, fills };
+                // Wraps and typed breaks, told from the room each row had in its column or cell.
+                pdfcraft_export::settle_breaks(&mut page);
+                page
             })
             .collect();
         (pages, truncated)

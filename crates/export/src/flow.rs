@@ -19,6 +19,42 @@ use super::layout::{Block, Run};
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
 const BULLETS: [char; 11] = ['•', '◦', '▪', '‣', '⁃', '●', '○', '■', '□', '\u{F0B7}', '\u{F0A7}'];
 
+/// The character a bullet shows. Word and LibreOffice write a symbol font's bullet as the
+/// private-use code point the font keeps it at (U+F0B7, the bullet of Symbol and OpenSymbol;
+/// U+F0A7, the square of Wingdings), which only that font draws: anywhere else it is a missing
+/// glyph. These are the Unicode characters those fonts draw there.
+pub(crate) fn bullet_char(c: char) -> char {
+    match c {
+        '\u{F0B7}' => '•',
+        '\u{F0A7}' => '▪',
+        c => c,
+    }
+}
+
+/// A list item's label and where its text starts, when `runs` open with a bullet: the bullet (as
+/// [`bullet_char`]), how many leading runs it takes, and how many bytes it takes from the start
+/// of the next run's text (the bullet and the space after it, or the space a run after a
+/// separate bullet starts with). A bullet drawn as a block of its own ([`is_bullet`]: a dash or
+/// a middle dot too) is the first run; a bullet written in front of its text in one run (`• Item`)
+/// counts only when it is one of [`BULLETS`] followed by a space.
+pub(crate) fn list_label(runs: &[Run]) -> Option<(char, usize, usize)> {
+    let first = runs.first()?;
+    let rest = runs.get(1..).unwrap_or_default();
+    if is_bullet(first.block) && rest.iter().any(|r| !r.text.trim().is_empty()) {
+        let c = first.text.trim().chars().next()?;
+        let lead = rest.first().map_or(0, |r| r.text.len() - r.text.trim_start().len());
+        return Some((bullet_char(c), 1, lead));
+    }
+    let mut chars = first.text.char_indices();
+    let (_, c) = chars.next()?;
+    let (i, space) = chars.next()?;
+    let text = first.text.get(i..)?;
+    if !BULLETS.contains(&c) || !space.is_whitespace() || text.trim().is_empty() {
+        return None;
+    }
+    Some((bullet_char(c), 0, first.text.len() - text.trim_start().len()))
+}
+
 /// Dashes and a middle dot: list markers at the start of a line, punctuation inside one.
 const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '·'];
 
@@ -60,7 +96,7 @@ fn on_one_line(a: [f64; 4], b: [f64; 4]) -> bool {
 
 /// Whether a block is a bullet drawn on its own: one bullet, dash or middle dot, no wider than one
 /// and a half times its size.
-fn is_bullet(b: &Block) -> bool {
+pub(crate) fn is_bullet(b: &Block) -> bool {
     let mut chars = b.text.trim().chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return false };
     (BULLETS.contains(&c) || DASHES.contains(&c)) && b.rect[2] - b.rect[0] <= 1.5 * b.size

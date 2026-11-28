@@ -28,12 +28,31 @@ pub struct TextBlock {
     /// What a width change reflows. A wrap rejoins with a space; a break that was typed, or a
     /// short line that still had room for the next word, stays a newline.
     pub reflow_text: String,
+    /// For each row after the first, what tells a wrap from a typed line break before it: one
+    /// fewer than `rows`, or empty when the rows can't be told apart. `reflow_text` decides with
+    /// the block alone; a reader that knows the column or cell the text was set in decides better.
+    pub row_breaks: Vec<RowBreak>,
     /// Byte ranges in `editor_text` and their source line indexes.
     pub spans: Vec<(std::ops::Range<usize>, usize)>,
     /// Every line is invisible text (rendering mode 3): an OCR layer over a scanned image, whose
     /// pixels show the words. A rewrite draws the new text visibly, on top of the page when
     /// the scan is drawn after it (see [`BlockStyle::cover`]).
     pub invisible: bool,
+}
+
+/// The break between two rows of a [`TextBlock`], as the page drew it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowBreak {
+    /// The row before the break, in user space.
+    pub before: [f64; 4],
+    /// The first word of the row after it, in user space: a wrap is a break where this word had
+    /// no room left on the row before.
+    pub next_word: [f64; 4],
+    /// What a rewrite marked: `Some(true)` a typed break (`/PCHard`), `Some(false)` a wrap
+    /// (`/PCSoft`), `None` unmarked, to be told from the layout.
+    pub marked: Option<bool>,
+    /// The separator characters a wrap consumed (0 for a Chinese/Japanese word split).
+    pub gap: usize,
 }
 
 impl TextBlock {

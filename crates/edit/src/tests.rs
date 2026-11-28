@@ -4485,6 +4485,25 @@ fn an_unmarked_full_line_rejoins_and_a_short_break_stays() {
     assert_eq!(block.reflow_text, "One\nTwo", "{}", block.reflow_text);
 }
 
+/// A ragged line that stopped short because its next word had no room is a wrap, however far
+/// short, also in text set at 1 pt and scaled up by its matrix, as LibreOffice writes it.
+#[test]
+fn a_ragged_wrap_rejoins_when_the_next_word_had_no_room() {
+    let ragged = "BT /F1 1 Tf 12 0 0 12 72 700 Tm (This sentence is long enough to fill a measure, and more.) Tj ET \
+                  BT /F1 1 Tf 12 0 0 12 72 685.6 Tm (This line is shorter than the line above it,) Tj ET \
+                  BT /F1 1 Tf 12 0 0 12 72 671.2 Tm (incomprehensibilities, so.) Tj ET";
+    let doc = text_page(ragged);
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.rows.len(), 3, "{}", block.editor_text);
+    assert_eq!(
+        block.reflow_text,
+        "This sentence is long enough to fill a measure, and more. This line is shorter than the line above it, incomprehensibilities, so.",
+        "{}",
+        block.reflow_text
+    );
+    assert_eq!(block.row_breaks.len(), 2);
+}
+
 /// The letter the screenshots edit. Widening example 1, or adding a row there, must leave the
 /// heading above it and both paragraphs under example 2 as they were.
 fn letter_page() -> &'static str {

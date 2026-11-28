@@ -133,6 +133,7 @@ mod tests {
     fn block(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
         Block {
             cell: None,
+            rows: Vec::new(),
             font: String::new(),
             text: text.into(),
             rect: [x0, y0, x1, y1],

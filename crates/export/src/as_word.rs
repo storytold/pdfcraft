@@ -11,10 +11,22 @@ mod running;
 use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::layout::{Fill, Image, Item, Page, Table, body_size, items, reading_order};
+use craft_wordmodel::ListKind;
+use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
+use craft_wordmodel::props::NumRef;
 use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
 use running::Band;
+
+use super::flow::list_label;
+
+/// The paragraph style of a list item.
+const LIST_STYLE: &str = "ListParagraph";
+
+/// How far a list item's text starts after its bullet when the PDF wrote both in one run (Word's
+/// own bullet lists hang a quarter inch).
+const LIST_HANG: f64 = 18.0;
 
 /// A run's formatting: its size, bold, italic and colour (none for black, the default).
 fn chr(size: f64, bold: bool, italic: bool, color: [f64; 3]) -> CharProps {
@@ -192,6 +204,16 @@ fn styles(font: &str, lang: Option<&str>) -> StyleSheet {
     s.default_para_present = true;
     let normal = ParaProps { space_after: Some(6.0), ..ParaProps::default() };
     s.styles.push(Style { id: "Normal".into(), name: "Normal".into(), default: true, builtin: true, para: normal, ..Style::default() });
+    // Word's own list style: items of one list sit together (contextual spacing drops the space
+    // between paragraphs of one style, ECMA-376 §17.3.1.9) and keep it before and after the list.
+    s.styles.push(Style {
+        id: LIST_STYLE.into(),
+        name: "List Paragraph".into(),
+        based_on: Some("Normal".into()),
+        para: ParaProps { contextual_spacing: Some(true), indent_left: Some(36.0), ..ParaProps::default() },
+        builtin: true,
+        ..Style::default()
+    });
     for (lvl, before) in [(1u8, 12.0f32), (2, 10.0)] {
         s.styles.push(Style {
             id: format!("Heading{lvl}"),
@@ -236,6 +258,8 @@ struct Builder<'a> {
     /// While a header or footer part is built: the representative page's number, which a run
     /// holding it turns into a `PAGE` field.
     page_number: Option<String>,
+    /// The bullet lists made so far, one per bullet character (Word only).
+    bullets: Vec<(char, u32)>,
 }
 
 impl<'a> Builder<'a> {
@@ -259,7 +283,23 @@ impl<'a> Builder<'a> {
             fills: Vec::new(),
             page_size: (0.0, 0.0),
             page_number: None,
+            bullets: Vec::new(),
         }
+    }
+
+    /// The Word list whose label is `bullet`, made at first use with the label formatted as
+    /// `label`; `None` when list ids are all taken.
+    fn bullet_list(&mut self, bullet: char, label: CharProps) -> Option<u32> {
+        if let Some((_, num)) = self.bullets.iter().find(|(c, _)| *c == bullet) {
+            return Some(*num);
+        }
+        let mut levels = levels_for(ListKind::BulletChar(bullet));
+        if let Some(first) = levels.first_mut() {
+            first.chr = label;
+        }
+        let num = std::sync::Arc::make_mut(&mut self.doc.numbering).try_add_levels(None, levels).ok()?;
+        self.bullets.push((bullet, num));
+        Some(num)
     }
 
     /// The media key for `im`, or `None` for an empty picture, and past the limits or for one that
@@ -290,12 +330,37 @@ impl<'a> Builder<'a> {
     /// `sec`.
     fn flow(&mut self, it: Item<'a>, sec: &SectionProps) {
         match it {
-            Item::Para(runs, lvl) => {
+            Item::Para(mut runs, lvl) => {
                 let mut p = Paragraph::new();
                 if matches!(lvl, 1 | 2) {
                     p.props.style = Some(format!("Heading{lvl}"));
                 }
                 let word = self.rtf.is_none();
+                // A bulleted paragraph is an item of a Word list (`w:numPr`): its bullet is the
+                // list's label, not text, and it hangs where the PDF has it.
+                let item = if word && lvl == 0 { list_label(&runs) } else { None };
+                if let Some((bullet, skip, lead)) = item
+                    && let Some(marker) = runs.first().map(|r| r.block)
+                {
+                    let label = chr(marker.size, false, false, marker.color);
+                    let bullet_x = marker.rect[0];
+                    runs.drain(..skip.min(runs.len()));
+                    if let Some(first) = runs.first_mut() {
+                        first.text = first.text.get(lead..).unwrap_or_default().to_string();
+                    }
+                    // Where the text starts: a separate bullet's text runs from its own block; text
+                    // that follows its bullet in one run starts a standard hanging indent later.
+                    let text_x = if skip > 0 { runs.first().map_or(bullet_x, |r| r.block.rect[0]) } else { bullet_x + LIST_HANG };
+                    if let Some(num) = self.bullet_list(bullet, label) {
+                        let (left, _) = column(sec);
+                        let indent = (text_x - left).max(0.0);
+                        let hang = (text_x - bullet_x).clamp(0.0, indent);
+                        p.props.style = Some(LIST_STYLE.into());
+                        p.props.numbering = Some(NumRef { num, level: 0 });
+                        p.props.indent_left = Some(layout_number(indent) as f32);
+                        p.props.indent_first = Some(-(layout_number(hang) as f32));
+                    }
+                }
                 if word && let Some(first) = runs.first() {
                     let bbox = runs.iter().fold(first.block.rect, |a, r| {
                         [a[0].min(r.block.rect[0]), a[1].min(r.block.rect[1]), a[2].max(r.block.rect[2]), a[3].max(r.block.rect[3])]
@@ -306,7 +371,9 @@ impl<'a> Builder<'a> {
                     // box is its longest line, only centring can be told: a ragged-right paragraph
                     // would read as right-aligned.
                     let one_line = bbox[3] - bbox[1] <= size * 1.7;
-                    p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
+                    if p.props.numbering.is_none() {
+                        p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
+                    }
                 }
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);

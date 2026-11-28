@@ -1,4 +1,5 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
+use crate::RowBreak;
 
 /// How far two rows' horizontal scales (`Tz`) may differ, as a fraction, and still be one
 /// paragraph. Writers that justify by scaling (LibreOffice) give each line its own scale, within a
@@ -393,6 +394,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 text: String::new(),
                 editor_text: String::new(),
                 reflow_text: String::new(),
+                row_breaks: Vec::new(),
                 spans: Vec::new(),
                 rect,
                 base_font: first.base_font.clone(),
@@ -446,6 +448,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     }
     for block in &mut blocks {
         block.reflow_text = reflow_text(block, lines);
+        block.row_breaks = row_breaks(block, lines);
     }
     for block in blocks.iter_mut().filter(|block| block.invisible && block.lines.len() > 1) {
         // Each word counts once: neighbouring words OCR sized alike share a run.
@@ -491,6 +494,53 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     out
 }
 
+/// The breaks between `block`'s rows ([`RowBreak`]), or none when a row can't be measured or the
+/// rows don't match the editor text's lines.
+fn row_breaks(block: &TextBlock, lines: &[TextLine]) -> Vec<RowBreak> {
+    if block.editor_text.split('\n').count() != block.rows.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(block.rows.len().saturating_sub(1));
+    for pair in block.rows.windows(2) {
+        let (Some(before), Some(first)) =
+            (pair.first().and_then(|row| row_rect(row, lines)), pair.get(1).and_then(|row| row.first()).and_then(|i| lines.get(*i)))
+        else {
+            return Vec::new();
+        };
+        let marked = if first.hard_break {
+            Some(true)
+        } else if first.soft_break {
+            Some(false)
+        } else {
+            None
+        };
+        let gap = if first.soft_break { first.soft_gap } else { 1 };
+        out.push(RowBreak { before, next_word: first_word(first), marked, gap });
+    }
+    out
+}
+
+/// The box of `line`'s first word. Its ink has a box per word ([`TextLine::ink`]) when the
+/// counts agree; a glyph the ink leaves out (a ligature mapped to several letters) can split a
+/// word, and then the word takes its share of the line's width by its letters. A line of one word
+/// is the line.
+fn first_word(line: &TextLine) -> [f64; 4] {
+    let words: Vec<&str> = line.text.split_whitespace().collect();
+    let r = line.rect;
+    if words.len() <= 1 {
+        return r;
+    }
+    if line.ink.len() == words.len()
+        && let Some(first) = line.ink.first()
+    {
+        return *first;
+    }
+    let letters = |w: &str| w.chars().count() as f64;
+    let total: f64 = words.iter().map(|w| letters(w)).sum::<f64>() + (words.len() - 1) as f64;
+    let share = words.first().map_or(1.0, |w| letters(w)) / total.max(1.0);
+    [r[0], r[1], r[0] + (r[2] - r[0]) * share, r[3]]
+}
+
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`
 /// spaces — the count a `/PCSoft` marker recorded ([`TextLine::soft_gap`]), or, for a line this
 /// app did not mark (a file written elsewhere, or an older save), a single space when the
@@ -504,13 +554,15 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
         return Some(line.soft_gap);
     }
     let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
-    let next = block.rows.get(row_index).and_then(|row| row_rect(row, lines))?;
-    let size = line.size.max(1.0);
+    let next = first_word(line);
+    // The size on the page: `line.size` is in text space, which a matrix may scale (text set at
+    // 1 pt and scaled up). A row's box is about 1.15 times its size tall.
+    let size = ((prev[3] - prev[1]).abs() / 1.15).max(1.0);
     let slack = block.rect[2] - prev[2];
     let width = prev[2] - prev[0];
-    // Short rows define the right edge by their own letters. A body line that fills the
-    // measure leaves almost no room for the next word.
-    (slack <= size * 0.75 && width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then_some(1)
+    // A row wrapped when the next row's first word had no room left on it, up to the paragraph's
+    // right edge. Short rows define that edge by their own letters, so they are never wraps.
+    (width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then_some(1)
 }
 
 /// The size an OCR phrase is set in. Recognize text sizes each word from its own box and a guess

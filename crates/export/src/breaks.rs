@@ -1,0 +1,147 @@
+//! Wraps and typed line breaks. A PDF draws a paragraph's lines without saying which ends are
+//! wraps and which were typed (Shift+Enter in Word, a field label above its value). A line ended
+//! by a wrap had no room for the next word; a line ended on purpose had room. The room is the
+//! container's: the text column, the cell the text sits in (up to the next cell or a vertical
+//! rule), or the filled box around it. [`settle_breaks`] decides each break of a page that way,
+//! so every writer gets a paragraph that rewraps at its own width and keeps the breaks typed.
+
+use super::layout::{Block, Page, Row, Wrap};
+
+/// A neighbour that starts within this many times the font size of a row's end continues the
+/// line (a link, a bold word), a word space or so away; farther away it is the next column or
+/// cell, whose padding and gutter are wider.
+const NEIGHBOUR_GAP: f64 = 0.6;
+
+/// The room a column or cell keeps between its text and its edge, as a fraction of the size,
+/// when the edge is the next text over.
+const GUTTER: f64 = 0.5;
+
+/// A word space, as a fraction of the size: a wrapped word needed this much room too.
+const SPACE: f64 = 0.25;
+
+/// How many neighbour comparisons one page may spend; past it the remaining blocks keep the text
+/// they came with, so a hostile page of many rows stays quick.
+const BUDGET: usize = 4_000_000;
+
+/// A rule at most this thick (points) is a line.
+const RULE_THICK: f64 = 3.0;
+
+/// Decides every unmarked break of `page`'s blocks from the room its row had (see the module
+/// documentation), and rewrites their `text`: a wrap joins with its space, a typed break is a
+/// newline. Blocks without rows, and turned ones, keep their text.
+pub fn settle_breaks(page: &mut Page) {
+    let upright = |b: &Block| b.rotation.abs() <= 0.1 && b.rect.iter().all(|v| v.is_finite());
+    let column = page
+        .blocks
+        .iter()
+        .filter(|b| upright(b))
+        .fold(None, |acc: Option<[f64; 2]>, b| Some(acc.map_or([b.rect[0], b.rect[2]], |[l, r]| [l.min(b.rect[0]), r.max(b.rect[2])])));
+    let Some(column) = column else { return };
+    let mut budget = BUDGET;
+    let mut texts: Vec<Option<String>> = vec![None; page.blocks.len()];
+    for (i, b) in page.blocks.iter().enumerate() {
+        if b.rows.len() < 2 || !upright(b) || b.rows.iter().skip(1).any(|r| r.wrap.is_none()) {
+            continue;
+        }
+        let mut out = String::new();
+        for (k, row) in b.rows.iter().enumerate() {
+            if let (true, Some(w)) = (k > 0, row.wrap) {
+                // A marked wrap is a wrap. A break marked as typed, or unmarked, is a wrap when the
+                // next word had no room: at the page's width a typed break there draws exactly as
+                // a wrap does, and as a wrap the paragraph rewraps at any other width. (Edit Text
+                // used to mark wraps of ragged lines as typed.)
+                let wrapped = w.marked == Some(false)
+                    || match room(page, i, b, &w, column, &mut budget) {
+                        Some(room) => w.next_word[2] - w.next_word[0] + SPACE * b.size > room,
+                        // Out of budget: the text it came with.
+                        None => {
+                            out.clear();
+                            break;
+                        }
+                    };
+                if !wrapped {
+                    out.push('\n');
+                } else if out.ends_with('-') {
+                    out.pop();
+                } else if !out.ends_with(char::is_whitespace) {
+                    out.push_str(&" ".repeat(w.gap.min(8)));
+                }
+            }
+            out.push_str(&row.text);
+        }
+        if !out.trim().is_empty()
+            && let Some(slot) = texts.get_mut(i)
+        {
+            *slot = Some(out);
+        }
+    }
+    for (b, text) in page.blocks.iter_mut().zip(texts) {
+        if let Some(text) = text {
+            b.text = text;
+        }
+    }
+}
+
+/// The room the row before `w` had left: from its end to the right edge of its container, and,
+/// for a centred row, the room on its left as well. `None` when `budget` ran out.
+fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &mut usize) -> Option<f64> {
+    let row = w.before;
+    let size = b.size.max(1.0);
+    let on_row = |r: [f64; 4]| r[3].min(row[3]) - r[1].max(row[1]) > 0.5 * (r[3] - r[1]).min(row[3] - row[1]);
+    let (mut left, mut right) = (column[0], column[1]);
+    // Where the row's line really ends: runs that continue it on the same line count.
+    let mut end = row[2];
+    let mut neighbours: Vec<[f64; 4]> = Vec::new();
+    for (j, o) in page.blocks.iter().enumerate() {
+        *budget = budget.checked_sub(1)?;
+        if j != i && o.rotation.abs() <= 0.1 && on_row(o.rect) {
+            neighbours.push(o.rect);
+        }
+    }
+    neighbours.sort_by(|a, c| a[0].total_cmp(&c[0]));
+    for o in &neighbours {
+        if o[0] >= end - 0.5 && o[0] - end <= NEIGHBOUR_GAP * size {
+            end = end.max(o[2]);
+        } else if o[0] >= end {
+            right = right.min(o[0] - GUTTER * size);
+        } else if o[2] <= row[0] + 0.5 {
+            left = left.max(o[2] + GUTTER * size);
+        }
+    }
+    for r in page.rules.iter().filter(|r| r[2] - r[0] <= RULE_THICK && on_row(**r)) {
+        *budget = budget.checked_sub(1)?;
+        if r[0] >= end {
+            right = right.min(r[0]);
+        } else if r[2] <= row[0] {
+            left = left.max(r[2]);
+        }
+    }
+    // A filled box narrower than the column holds the text with the same room on both sides.
+    if let Some(f) = page
+        .fills
+        .iter()
+        .map(|f| f.rect)
+        .filter(|f| {
+            f[0] <= row[0] + 0.5 && f[2] >= end - 0.5 && f[1] <= row[1] + 0.5 && f[3] >= row[3] - 0.5 && f[2] - f[0] < column[1] - column[0] - 1.0
+        })
+        .min_by(|a, c| (a[2] - a[0]).total_cmp(&(c[2] - c[0])))
+    {
+        let inset = (b.rect[0] - f[0]).max(0.0);
+        left = left.max(f[0] + inset);
+        right = right.min(f[2] - inset);
+    }
+    let (before, after) = ((row[0] - left).max(0.0), (right - end).max(0.0));
+    // A centred row has its room on both sides.
+    let centred = before > size && (before - after).abs() < 0.75 * size;
+    Some(if centred { before + after } else { after })
+}
+
+/// The rows of a block that `rows` (each row's text) and `wraps` (the break before each row
+/// after the first) describe, or none when they don't match.
+pub fn rows(texts: impl IntoIterator<Item = String>, wraps: &[Wrap]) -> Vec<Row> {
+    let texts: Vec<String> = texts.into_iter().collect();
+    if texts.len() != wraps.len() + 1 {
+        return Vec::new();
+    }
+    texts.into_iter().enumerate().map(|(k, text)| Row { text, wrap: k.checked_sub(1).and_then(|k| wraps.get(k).copied()) }).collect()
+}
