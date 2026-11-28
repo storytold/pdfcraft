@@ -1020,3 +1020,23 @@ pub fn linked_image_shell_holding(root: &[u8], kid: &[u8], picture: &[u8]) -> Ve
     ];
     assemble(objs)
 }
+
+/// Fixed-length entry (#8420): `ssn1` takes 3 characters and `ssn2` 2 (`<text maxChars>`), then
+/// `note`, which has no limit, in that order down the page.
+pub fn fixed_length_template() -> String {
+    r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="page" layout="tb">
+  <field name="ssn1" w="1in" h="0.3in"><ui><textEdit/></ui><value><text maxChars="3"/></value></field>
+  <field name="ssn2" w="1in" h="0.3in"><ui><textEdit/></ui><value><text maxChars="2"/></value></field>
+  <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##
+    .to_string()
+}

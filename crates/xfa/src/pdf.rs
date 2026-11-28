@@ -37,6 +37,10 @@ pub const CLICK_KEY: &[u8] = b"PCXfaClick";
 /// Private key on generated date fields: text the date pattern doesn't read is kept, and shown,
 /// as typed, as an XFA form keeps it (the forms layer reads this key).
 pub const DATE_KEY: &[u8] = b"PCXfaDate";
+/// Private key on generated text fields with a maximum length (`<text maxChars>`): typing the
+/// character that fills the field moves on to the next one, as Tab does (XFA 3.3 p. 503; the
+/// forms layer reads this key). An AcroForm field doesn't move on by itself.
+pub const ADVANCE_KEY: &[u8] = b"PCXfaAdvance";
 /// Private key on the fields generated to name a signature field by its SOM path, one for each
 /// step of the path above it (`form1[0]`, then `page1[0]`): a new layout replaces them with the
 /// fields they hold.
@@ -316,6 +320,7 @@ impl Emitter<'_> {
                 }
                 if let Some(m) = w.max_chars {
                     d.set(b"MaxLen".to_vec(), Object::Int(m.min(100_000) as i64));
+                    d.set(ADVANCE_KEY.to_vec(), Object::Bool(true));
                 }
                 let q = match w.h_align {
                     crate::model::HAlign::Center => 1,

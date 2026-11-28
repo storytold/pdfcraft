@@ -177,6 +177,8 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
     let mut out = af::Actions {
         // A date field the XFA layout generated: what its format doesn't read is kept as typed.
         xfa_date: matches!(d.get(b"PCXfaDate").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
+        // An XFA text field with a maximum length: filling it moves on to the next field.
+        xfa_advance: matches!(d.get(b"PCXfaAdvance").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
         ..af::Actions::default()
     };
     let Some(aa) = aa else { return out };

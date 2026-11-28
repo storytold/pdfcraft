@@ -361,3 +361,40 @@ fn a_form_that_turns_field_highlighting_on_gets_it() {
     h.run_steps(4);
     assert!(h.state().views[1].highlight_fields, "the next document opens highlighted");
 }
+
+/// The field the form editor has open, if any.
+fn focused(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+    h.state().views[0].forms.focus.as_ref().map(|f| f.name.clone())
+}
+
+fn field_value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Vec<String> {
+    let s = h.state();
+    s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field {name}")).value.clone()
+}
+
+fn type_text(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    h.run_steps(2);
+}
+
+/// #8420: typing the character that fills an XFA field of a fixed length (`<text maxChars>`)
+/// moves on to the next field, as Tab does; a field without a limit doesn't.
+#[test]
+fn filling_a_fixed_length_xfa_field_moves_on_to_the_next() {
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fixed_length_template()));
+    click_field(&mut h, "ssn1");
+    assert_eq!(focused(&h).as_deref(), Some("ssn1"));
+    type_text(&mut h, "12");
+    assert_eq!(focused(&h).as_deref(), Some("ssn1"), "not full yet");
+    type_text(&mut h, "3");
+    assert_eq!(focused(&h).as_deref(), Some("ssn2"), "the third character filled it");
+    assert_eq!(field_value(&h, "ssn1"), ["123"]);
+    type_text(&mut h, "45");
+    assert_eq!(focused(&h).as_deref(), Some("note"));
+    assert_eq!(field_value(&h, "ssn2"), ["45"]);
+    type_text(&mut h, "a long note");
+    assert_eq!(focused(&h).as_deref(), Some("note"), "no limit: it stays");
+}

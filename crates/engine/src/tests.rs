@@ -8881,6 +8881,20 @@ fn xfa_dates_are_written_and_read_back_in_their_data_picture() {
     assert_eq!(value("when"), vec!["10/18/2026".to_string()]);
 }
 
+/// #8420: an XFA text field with `<text maxChars>` keeps its limit and says that filling it
+/// moves on to the next field; one without a limit doesn't.
+#[test]
+fn an_xfa_fixed_length_field_moves_on_when_full() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fixed_length_template()));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let d = s.get(id).unwrap();
+    let field = |n: &str| d.form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}"));
+    for (name, max, advance) in [("ssn1", Some(3), true), ("ssn2", Some(2), true), ("note", None, false)] {
+        assert_eq!((field(name).max_len, field(name).actions.xfa_advance), (max, advance), "{name}");
+    }
+}
+
 /// Same-named date fields are each written in their own data picture, and a data picture
 /// without a day keeps the ISO date.
 #[test]

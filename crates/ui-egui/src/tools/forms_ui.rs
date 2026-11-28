@@ -1354,6 +1354,10 @@ pub(crate) fn overlay(
                         close = true;
                     } else if tab {
                         next = Some(!shift);
+                    } else if f.actions.xfa_advance && r.changed() && f.max_len.is_some_and(|max| fx.text.chars().count() >= max) {
+                        // An XFA field of a fixed length: the character that fills it moves on,
+                        // as Tab does (XFA 3.3 p. 503). Counted in characters (code points).
+                        next = Some(true);
                     } else if lost
                         && (!multiline || !enter)
                         && !fx.calendar_rect.is_some_and(|c| ui.input(|i| i.pointer.interact_pos().is_some_and(|p| c.contains(p))))

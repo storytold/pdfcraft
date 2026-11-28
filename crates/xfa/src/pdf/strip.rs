@@ -1,4 +1,6 @@
-use super::{CLICK_KEY, DATE_KEY, Dict, Document, GROUPS, IMAGE_FIELD_KEY, LAYOUT_KEY, NODE_KEY, ObjRef, Object, RELEVANT_KEY, SOM_KEY, XfaError};
+use super::{
+    ADVANCE_KEY, CLICK_KEY, DATE_KEY, Dict, Document, GROUPS, IMAGE_FIELD_KEY, LAYOUT_KEY, NODE_KEY, ObjRef, Object, RELEVANT_KEY, SOM_KEY, XfaError,
+};
 
 /// What laying a form out says when it took the usage rights off (see [`drop_usage_rights`]).
 pub(crate) const USAGE_RIGHTS_REMOVED: &str =
@@ -190,7 +192,7 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
         if d.contains(IMAGE_FIELD_KEY) {
             out.image_fields += 1;
         }
-        let private: Vec<Vec<u8>> = [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, NODE_KEY, b"PCItems".as_slice()]
+        let private: Vec<Vec<u8>> = [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, ADVANCE_KEY, NODE_KEY, b"PCItems".as_slice()]
             .iter()
             .filter(|k| d.contains(k))
             .map(|k| k.to_vec())
@@ -346,5 +348,25 @@ mod tests {
         let out = strip(&mut doc).unwrap();
         assert_eq!(out.script_buttons, 1);
         assert!(!doc.get(kid).as_dict().unwrap().contains(CLICK_KEY));
+    }
+
+    /// #8420: moving on when full is XFA behaviour; the field keeps its `/MaxLen` without it.
+    #[test]
+    fn a_fixed_length_field_stops_moving_on_without_the_xfa() {
+        let mut doc = Document::new_empty();
+        let mut field = Dict::new();
+        field.set(b"MaxLen".to_vec(), Object::Int(3));
+        field.set(ADVANCE_KEY.to_vec(), Object::Bool(true));
+        let field = doc.add(Object::Dict(field));
+        let mut acro = Dict::new();
+        acro.set(b"XFA".to_vec(), Object::Array(Vec::new()));
+        acro.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(field)]));
+        let root = doc.root().unwrap();
+        let mut catalog = doc.get(root).as_dict().cloned().unwrap();
+        catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+        doc.set(root, Object::Dict(catalog));
+        strip(&mut doc).unwrap();
+        let d = doc.get(field).as_dict().cloned().unwrap();
+        assert!(!d.contains(ADVANCE_KEY) && d.contains(b"MaxLen"));
     }
 }

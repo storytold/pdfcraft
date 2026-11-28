@@ -119,6 +119,10 @@ pub struct Actions {
     /// A date field PdfCraft laid out for an XFA form (`/PCXfaDate true`): text its format doesn't
     /// read is kept and shown as typed rather than refused, as an XFA form keeps it.
     pub xfa_date: bool,
+    /// A text field with a maximum length that PdfCraft laid out for an XFA form
+    /// (`/PCXfaAdvance true`): typing the character that fills it moves on to the next field,
+    /// as Tab does (XFA 3.3 p. 503).
+    pub xfa_advance: bool,
 }
 
 /// Field scripts that aren't AF calls, by event.
