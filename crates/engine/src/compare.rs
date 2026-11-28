@@ -277,7 +277,10 @@ impl crate::Document {
                         let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
                         pdfcraft_export::Block {
                             space_around,
-                            text: b.text,
+                            // What a reflow keeps: wraps rejoined, a typed line break (a line that
+                            // ended with room for the next word) kept as a newline, which the
+                            // writers keep as a line break inside the paragraph.
+                            text: if b.reflow_text.trim().is_empty() { b.text } else { b.reflow_text },
                             rect: visible_rect(b.rect),
                             size: b.size * unit,
                             bold,

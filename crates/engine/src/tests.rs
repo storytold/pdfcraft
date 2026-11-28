@@ -12705,6 +12705,25 @@ fn exporting_to_word_keeps_the_page_background() {
     assert!(docx.windows(b"word/settings.xml".len()).any(|w| w == b"word/settings.xml"), "Word is told to show the page colour");
 }
 
+/// A line that ends with room left for the next word was broken by hand (Shift+Enter in a word
+/// processor): the export keeps it as a newline inside the paragraph, which the writers keep as a
+/// line break (#4723), and still rejoins the lines that wrapped.
+#[test]
+fn exporting_office_keeps_typed_line_breaks_inside_a_paragraph() {
+    let content = "BT /F1 12 Tf 72 250 Td (Administrative manager: permit applications, City coordination and) Tj ET\n\
+                   BT /F1 12 Tf 72 236 Td (payments. Copy invoices to the office address given above today.) Tj ET\n\
+                   BT /F1 12 Tf 72 222 Td (Short line.) Tj ET\n\
+                   BT /F1 12 Tf 72 208 Td (Next line after the break.) Tj ET";
+    let pdf = one_line_page("/Font << /F1 4 0 R >>", content);
+    let mut session = Session::new();
+    let id = session.open("breaks.pdf", None, Arc::new(pdf), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let pages = doc.export_pages();
+    let texts: Vec<&str> = pages[0].blocks.iter().map(|b| b.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("Short line.\nNext line after the break.")), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("coordination and\npayments")), "a wrap rejoins: {texts:?}");
+}
+
 /// A table of contents' entries with dotted leaders export to an office document as paragraphs, in
 /// reading order, not as a table.
 #[test]
