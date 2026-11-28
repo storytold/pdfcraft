@@ -297,6 +297,13 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions::new(APP_NAME).label(&translate)
 }
 
+/// The platform the window's shell runs on, for the menus drawn in the window: the build's own in
+/// production, and the operating system a test or a browser sets, so the in-window menus, their
+/// chords and the key table agree.
+pub(crate) fn shell_target(ctx: &egui::Context) -> Target {
+    Target::of_shell(&craft::ui::runtime::windows::WindowHost::of(ctx).shell())
+}
+
 /// Whether a dialog, a prompt or the command palette holds the window: the one gate over commands
 /// and the menus.
 pub(crate) fn gated(app: &PdfCraftApp) -> bool {
@@ -519,12 +526,13 @@ impl PdfCraftApp {
     /// couldn't be installed), where the top bar starts. A chosen command fires through the board.
     pub(crate) fn menu_bar_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let bar = craft::menu::layout(&self.menu_bar(&ctx), Target::current(), &layout_options()).bar;
+        let target = shell_target(&ctx);
+        let bar = craft::menu::layout(&self.menu_bar(&ctx), target, &layout_options()).bar;
         let modal = gated(self);
         if *self.window_menu_bar != bar {
             *self.window_menu_bar = bar;
         }
-        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(Target::current()).keyboard(!modal).icons(false).compact(true).show(ui);
+        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
     }
 
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
