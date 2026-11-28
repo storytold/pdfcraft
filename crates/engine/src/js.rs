@@ -532,7 +532,7 @@ fn changes_from(
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
                 submit_name: (a.submit_name != b.submit_name).then(|| a.submit_name.clone()),
-                default_value: (a.default != b.default).then(|| a.default.clone()),
+                default_value: (a.default != b.default || (a.default_known && !b.default_known)).then(|| a.default.clone()),
                 icon: (a.icon != original_icon.icon || (a.icon_written && (a.icon != b.icon || b.icon_mixed || original_icon.icon_mixed)))
                     .then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
