@@ -257,7 +257,13 @@ impl Ink {
     /// The region's ink rows: the first and last row holding at least two ink pixels, so a
     /// speck does not set the line's height.
     fn ink_rows(&self) -> Option<(i64, i64)> {
-        let mut rows = (0..self.h).filter(|&y| self.on.get(y * self.w..(y + 1) * self.w).is_some_and(|row| row.iter().filter(|&&p| p).count() >= 2));
+        self.ink_rows_of(|_| true)
+    }
+
+    /// [`Ink::ink_rows`] counting only the pixels `counts` admits (by their index in the region).
+    fn ink_rows_of(&self, counts: impl Fn(usize) -> bool) -> Option<(i64, i64)> {
+        let mut rows =
+            (0..self.h).filter(|&y| (y * self.w..(y + 1) * self.w).filter(|&p| self.on.get(p).copied().unwrap_or(false) && counts(p)).count() >= 2);
         let first = rows.next()?;
         let last = rows.next_back().unwrap_or(first);
         Some((self.top + first as i64, self.top + last as i64))
@@ -384,6 +390,11 @@ impl<'a> Shapes<'a> {
             c.beyond = ink.runs_past(gray, &c, cap);
             components.push(c);
         }
+        // A rule's rows are no part of the line's height: the line box found reaches above or
+        // below the glyphs, and a table rule there made a line a third taller than its glyphs,
+        // so a `°` sat too low in it to be one (`is_degree`). The glyphs' own rows set the height.
+        let rules: Vec<u32> = components.iter().enumerate().filter(|(_, k)| k.width() + k.beyond > cap).map(|(i, _)| i as u32 + 1).collect();
+        let line = if rules.is_empty() { line } else { ink.ink_rows_of(|p| labels.get(p).is_some_and(|l| !rules.contains(l))).unwrap_or(line) };
         Some(Shapes { ink, labels, components, line })
     }
 
@@ -789,6 +800,22 @@ mod tests {
         // The sign as a word of its own: the region ends before the next word, and the rule is
         // cut to under a line height and a half within it. Its ink runs on past the region's edges.
         assert_eq!(word(&c, &[read('+', sign)], Some((100.0, true))).map(|r| r.text).as_deref(), Some("±"));
+    }
+
+    /// The line box found reaches above the caps and takes in a table rule, whose rows made the
+    /// line a third taller than its glyphs: a `°` ring sitting a little low then lay past the
+    /// 0.3 of the line a ring may start at, and `45°` on a printed sheet read `45?`. The glyphs'
+    /// own rows set the line's height.
+    #[test]
+    fn a_rule_above_the_line_is_no_part_of_its_height() {
+        let mut c = Canvas::new(200, 70);
+        let two = digit(&mut c, 10);
+        // The ring a few pixels lower than `degree` draws it, still a degree sign in a 41-row
+        // line (its top 0.15 of the way down), not in one reaching up to the rule (0.31).
+        c.ring(44.0, BASE as f32 - 27.0, 7.0, 7.0, 3.0);
+        c.rect(0, 0, 199, 1);
+        let fixed = repair_word(&[read('2', two), read('?', (36.0, 53.0))], -2.0, (BASE + 1) as f32, None, false, &c.gray());
+        assert_eq!(fixed.map(|r| r.text).as_deref(), Some("2°"));
     }
 
     #[test]
