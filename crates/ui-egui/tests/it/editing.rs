@@ -799,6 +799,19 @@ fn inline_session_harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// Runs frames until `ready`, sleeping between them: [`session_harness`]'s opens run on the host's
+/// worker threads, which a busy CI runner can leave unfinished after a fixed number of frames.
+fn settle_opens(h: &mut Harness<'static, PdfCraftApp>, what: &str, ready: impl Fn(&Harness<'static, PdfCraftApp>) -> bool) {
+    for _ in 0..500 {
+        if ready(h) {
+            return;
+        }
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
 fn open_paths(app: &PdfCraftApp) -> Vec<String> {
     app.views.iter().map(|v| app.session.get(v.id).and_then(|d| d.path.clone()).unwrap_or_default()).collect()
 }
@@ -813,6 +826,7 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
             app.open_path(f);
         })
     });
+    settle_opens(&mut h, "the three files to open", |h| h.state().views.len() == 3);
     h.state_mut().views[1].go_to_page(3);
     h.state_mut().active = Some(1);
     h.run_steps(4);
@@ -823,6 +837,7 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
         app.reopen_last_files(&[]);
     });
     h.run_steps(4);
+    settle_opens(&mut h, "the last session's files to reopen", |h| h.state().views.len() == files.len());
     let app = h.state();
     assert_eq!(open_paths(app), files, "the same files, in the same order");
     assert_eq!(app.active, Some(1), "b.pdf is in front again");
@@ -913,6 +928,7 @@ fn opening_a_missing_file_fails_and_tells_the_user() {
     // The open is queued; its failure is reported once the read fails.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
     h.run_steps(4);
+    settle_opens(&mut h, "the failed open's notice", |h| support::shown_notice(h).is_some());
     assert!(h.state().views.is_empty());
     assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
