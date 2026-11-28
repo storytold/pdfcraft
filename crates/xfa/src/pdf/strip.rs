@@ -156,7 +156,7 @@ fn static_date(doc: &Document, d: &Dict) -> Option<(Dict, NewValues, bool)> {
         for key in [b"V".as_slice(), b"DV"] {
             let Some(text) = d.get(key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())) else { continue };
             let canonical = crate::data::pattern_to_canonical(&text, &typed).unwrap_or_else(|| text.clone());
-            let written = crate::data::time_in_pattern(&canonical, &shown);
+            let written = crate::data::canonical_to_pattern(&canonical, &shown);
             if written != text {
                 values.push((key, written));
             }

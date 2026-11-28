@@ -214,7 +214,7 @@ impl Layouter<'_> {
                 // A time of day (#8411): canonical in the data and as a template default, held in
                 // the field's pattern. Text that isn't a time stays as it is.
                 let pattern = crate::data::time_pattern(f);
-                let shown = plain_value.as_ref().map(|v| crate::data::time_in_pattern(v, &pattern));
+                let shown = plain_value.as_ref().map(|v| crate::data::canonical_to_pattern(v, &pattern));
                 (WidgetKind::Time(pattern), ui, widget_border(f.ui_border.as_ref(), false), shown, f.tooltip.clone())
             }
             Ui::DateTimeEdit => {
@@ -258,7 +258,7 @@ impl Layouter<'_> {
         // A date field's default, like its value, in the field's own pattern.
         let default = match &kind {
             WidgetKind::Date(pattern) => template_default.map(|v| canonical_date_in(&v, pattern)),
-            WidgetKind::Time(pattern) => template_default.map(|v| crate::data::time_in_pattern(&v, pattern)),
+            WidgetKind::Time(pattern) => template_default.map(|v| crate::data::canonical_to_pattern(&v, pattern)),
             _ => template_default,
         };
         let display_date = match &kind {

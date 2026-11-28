@@ -654,7 +654,8 @@ pub fn leave_template(data: &str) -> String {
 }
 
 /// Two time fields (#8411): `start` is typed and shown as `h:MM A` (`2:30 PM`), `at` has no
-/// picture. Both hold a `<time/>`, which the data keeps as `HH:MM:SS`.
+/// picture. Both hold a `<time/>`, which the data keeps as `HH:MM:SS`. `note` is a plain text
+/// field.
 pub fn time_template(data: &str) -> String {
     let datasets = if data.is_empty() {
         String::new()
@@ -670,6 +671,7 @@ pub fn time_template(data: &str) -> String {
  <subform name="page" layout="tb">
   <field name="start" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time{{h:MM A}}</picture></ui><value><time/></value><format><picture>time{{h:MM A}}</picture></format></field>
   <field name="at" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value></field>
+  <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
  </subform>
 </subform>
 </template>

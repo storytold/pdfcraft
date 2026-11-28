@@ -8976,6 +8976,29 @@ fn xfa_time_fields_show_their_picture_and_keep_canonical_times_in_the_data() {
     assert_eq!(value(&s, id2, "at"), vec!["after lunch".to_string()]);
 }
 
+/// A time field nobody changed keeps its data as it is, with the seconds, fraction or zone its
+/// picture doesn't show (#8607 review: `14:30:00Z` was saved as `14:30:00`).
+#[test]
+fn an_xfa_time_nobody_changed_keeps_its_data_as_it_is() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:45Z</start><at>08:15:00.250</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()]);
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("Tremblay".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].note[0]").as_deref(), Some("Tremblay"), "the edit is saved");
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("14:30:45Z"), "seconds and zone kept");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("08:15:00.250"), "fraction kept");
+}
+
 /// Same-named date fields are each written in their own data picture, and a data picture
 /// without a day keeps the ISO date.
 #[test]
