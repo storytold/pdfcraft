@@ -531,6 +531,89 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
+/// A CSS colour as XFA rich text writes it: `#rrggbb` or `rgb(r,g,b)` with 0–255 components (XFA
+/// 3.3 p. 1200); also `#rgb` and the basic colour names, which other producers write.
+fn css_color(v: &str) -> Option<Color> {
+    let v = v.trim().trim_end_matches("!important").trim();
+    if let Some(hex) = v.strip_prefix('#') {
+        let digits: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+        let [r, g, b] = match digits[..] {
+            [r1, r2, g1, g2, b1, b2] => [r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2],
+            [r, g, b] => [r * 17, g * 17, b * 17],
+            _ => return None,
+        };
+        return Some(Color([r, g, b].map(|c| f64::from(c) / 255.0)));
+    }
+    if let Some(args) = v.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
+        let parts: Vec<f64> = args.split(',').map(|p| p.trim().parse::<f64>().ok().filter(|x| x.is_finite())).collect::<Option<_>>()?;
+        let [r, g, b] = parts[..] else { return None };
+        return Some(Color([r, g, b].map(|c| (c / 255.0).clamp(0.0, 1.0))));
+    }
+    let named = match v.to_ascii_lowercase().as_str() {
+        "black" => [0, 0, 0],
+        "white" => [255, 255, 255],
+        "red" => [255, 0, 0],
+        "green" => [0, 128, 0],
+        "blue" => [0, 0, 255],
+        "yellow" => [255, 255, 0],
+        "gray" | "grey" => [128, 128, 128],
+        "silver" => [192, 192, 192],
+        "maroon" => [128, 0, 0],
+        "navy" => [0, 0, 128],
+        "purple" => [128, 0, 128],
+        "teal" => [0, 128, 128],
+        "olive" => [128, 128, 0],
+        "lime" => [0, 255, 0],
+        "aqua" | "cyan" => [0, 255, 255],
+        "fuchsia" | "magenta" => [255, 0, 255],
+        "orange" => [255, 165, 0],
+        _ => return None,
+    };
+    Some(Color(named.map(|c: u8| f64::from(c) / 255.0)))
+}
+
+/// The first family of a CSS `font-family` list, unquoted (`'Myriad Pro', Arial` → `Myriad Pro`).
+fn css_family(v: &str) -> Option<String> {
+    let first = v.split(',').next()?.trim();
+    let name = first.trim_matches(|c| c == '\'' || c == '"').trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// What a CSS `font` shorthand sets: `[style] [weight] size[/line-height] family`, as in
+/// `font:bold 10pt/12pt "Myriad Pro"` (XFA 3.3 p. 1201). The line height isn't kept here.
+#[derive(Default)]
+struct CssFont {
+    italic: Option<bool>,
+    bold: Option<bool>,
+    size: Option<f64>,
+    typeface: Option<String>,
+}
+
+fn css_font(v: &str) -> CssFont {
+    let mut out = CssFont::default();
+    let mut rest = v.trim();
+    // The words before the size: style, variant and weight.
+    while !rest.is_empty() {
+        let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let size = word.split('/').next().unwrap_or_default();
+        if let Some(pt) = measure(size).filter(|x| *x > 0.0) {
+            out.size = Some(pt);
+            out.typeface = css_family(after);
+            return out;
+        }
+        match word {
+            "italic" | "oblique" => out.italic = Some(true),
+            "bold" | "bolder" => out.bold = Some(true),
+            "normal" | "small-caps" | "lighter" => {}
+            w if w.parse::<u32>().is_ok() => out.bold = Some(w.parse::<u32>().is_ok_and(|w| w >= 600)),
+            // Not a shorthand this reads (no size): set nothing.
+            _ => return CssFont::default(),
+        }
+        rest = after.trim_start();
+    }
+    CssFont::default()
+}
+
 fn parse_rich(body: XmlNode) -> RichText {
     #[derive(Clone, Default)]
     struct Style {
@@ -539,11 +622,14 @@ fn parse_rich(body: XmlNode) -> RichText {
         underline: Option<bool>,
         size: Option<f64>,
         h_scale: Option<f64>,
+        color: Option<Color>,
+        typeface: Option<String>,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
-    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size and
-    /// `xfa-font-horizontal-scale`. Anything else is ignored.
+    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
+    /// `xfa-font-horizontal-scale`, colour, family and the `font` shorthand (XFA 3.3 pp.
+    /// 1200–1202). Anything else is ignored.
     fn styled(base: &Style, css: Option<&str>) -> Style {
         let mut s = base.clone();
         for decl in css.unwrap_or("").split(';') {
@@ -555,6 +641,15 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "text-decoration" => s.underline = Some(v.contains("underline")),
                 "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
+                "color" => s.color = css_color(v).or(s.color),
+                "font-family" => s.typeface = css_family(v).or(s.typeface),
+                "font" => {
+                    let f = css_font(v);
+                    s.italic = f.italic.or(s.italic);
+                    s.bold = f.bold.or(s.bold);
+                    s.size = f.size.or(s.size);
+                    s.typeface = f.typeface.or(s.typeface);
+                }
                 _ => {}
             }
         }
@@ -584,6 +679,8 @@ fn parse_rich(body: XmlNode) -> RichText {
                             underline: style.underline,
                             size: style.size,
                             h_scale: style.h_scale,
+                            color: style.color,
+                            typeface: style.typeface.clone(),
                             embed: None,
                             link: style.link.clone(),
                         },
@@ -638,6 +735,8 @@ fn parse_rich(body: XmlNode) -> RichText {
                                 underline: st.underline,
                                 size: st.size,
                                 h_scale: st.h_scale,
+                                color: st.color,
+                                typeface: st.typeface.clone(),
                                 embed: Some(e),
                                 link: st.link.clone(),
                             },
