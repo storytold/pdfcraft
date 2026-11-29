@@ -632,14 +632,17 @@ impl PageCx<'_> {
         all.iter()
             .zip(primaries)
             .filter(|(a, _)| a.is_group_member() && a.page == self.page && self.type_visible(a))
-            .filter_map(|(a, p)| Some((a, all.get(p?).filter(|p| p.page == self.page && p.is_comment() && self.type_visible(p))?)))
+            .filter_map(|(a, p)| {
+                let primary = all.get(p?).filter(|p| p.is_comment())?;
+                (primary.page == self.page || !self.type_visible(primary)).then_some((a, primary))
+            })
             .collect()
     }
 
     /// The comment a click at `p` selects: the topmost one under it or, on a group subordinate,
-    /// the group's primary, which stands for the group.
+    /// the group's primary when visible, otherwise the subordinate itself.
     pub(super) fn click_target(&self, p: Pos2) -> Option<&Annotation> {
-        self.comment_at(p).or_else(|| self.member_at(p).map(|(_, p)| p))
+        self.comment_at(p).or_else(|| self.member_at(p).map(|(member, primary)| if self.type_visible(primary) { primary } else { member }))
     }
 
     /// The group subordinate under `p`, where no comment is, with its group's primary.

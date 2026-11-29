@@ -3556,6 +3556,24 @@ fn hiding_a_type_clears_a_hidden_group_member_with_the_panel_closed() {
 }
 
 #[test]
+fn a_visible_group_member_can_be_selected_and_deleted_with_its_primary_hidden() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    let oval = comments(&h).into_iter().find(|a| a.subtype == "Circle").expect("oval");
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    click_pt(&mut h, (220.0, 150.0));
+    assert_eq!(h.state().views[0].session.comments.selection(), [(oval.page, oval.index)]);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+
+    let remaining = comments(&h);
+    assert!(remaining.iter().any(|a| a.subtype == "Square"), "the hidden primary stays");
+    assert!(!remaining.iter().any(|a| a.subtype == "Circle"), "Delete acts on the selected member");
+}
+
+#[test]
 fn hiding_a_type_promotes_the_remaining_selected_comment() {
     let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
     let id = h.state().views[0].id;
