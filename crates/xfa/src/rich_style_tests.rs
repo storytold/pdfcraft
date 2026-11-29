@@ -55,3 +55,25 @@ fn a_runs_family_and_the_font_shorthand_reach_the_text() {
     let u = face_of(&xml, "unchanged");
     assert_eq!((u.family, u.italic, u.bold, u.size), (Family::Helvetica, false, false, 10.0));
 }
+
+#[test]
+fn the_font_shorthand_reads_a_numeric_weight_needs_a_family_and_resets_what_it_leaves_out() {
+    let xml = template(concat!(
+        r#"<p style="font:700 12pt Arial">heavy</p>"#,
+        r#"<p style="font:300 12pt Arial">light</p>"#,
+        r#"<p style="font-size:14pt"><span style="font:12pt">no family</span></p>"#,
+        r#"<p style="font-weight:bold;font-style:italic"><span style="font:11pt Courier">reset</span></p>"#,
+    ));
+    let heavy = face_of(&xml, "heavy");
+    assert_eq!((heavy.bold, heavy.size), (true, 12.0), "700 is the weight, not the size");
+    let light = face_of(&xml, "light");
+    assert_eq!((light.bold, light.size), (false, 12.0));
+    let bare = face_of(&xml, "no family");
+    assert_eq!((bare.family, bare.size), (Family::Helvetica, 14.0), "a shorthand without a family sets nothing");
+    let reset = face_of(&xml, "reset");
+    assert_eq!(
+        (reset.family, reset.bold, reset.italic, reset.size),
+        (Family::Courier, false, false, 11.0),
+        "the weight and style it leaves out go back to normal"
+    );
+}

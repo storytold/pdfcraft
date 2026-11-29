@@ -3,6 +3,7 @@
 
 use crate::xml::Node as XmlNode;
 use base64::Engine;
+use std::sync::Arc;
 
 use crate::XfaError;
 use crate::model::{
@@ -573,45 +574,45 @@ fn css_color(v: &str) -> Option<Color> {
 }
 
 /// The first family of a CSS `font-family` list, unquoted (`'Myriad Pro', Arial` → `Myriad Pro`).
-fn css_family(v: &str) -> Option<String> {
+/// Shared by every run in that family, not copied.
+fn css_family(v: &str) -> Option<Arc<str>> {
     let first = v.split(',').next()?.trim();
     let name = first.trim_matches(|c| c == '\'' || c == '"').trim();
-    (!name.is_empty()).then(|| name.to_string())
+    (!name.is_empty()).then(|| Arc::from(name))
 }
 
 /// What a CSS `font` shorthand sets: `[style] [weight] size[/line-height] family`, as in
 /// `font:bold 10pt/12pt "Myriad Pro"` (XFA 3.3 p. 1201). The line height isn't kept here.
-#[derive(Default)]
+/// A shorthand sets the style and weight it leaves out back to normal, as CSS does.
 struct CssFont {
-    italic: Option<bool>,
-    bold: Option<bool>,
-    size: Option<f64>,
-    typeface: Option<String>,
+    italic: bool,
+    bold: bool,
+    size: f64,
+    typeface: Arc<str>,
 }
 
-fn css_font(v: &str) -> CssFont {
-    let mut out = CssFont::default();
+/// The `font` shorthand in `v`, or `None` when it isn't one this reads: it needs a size and a
+/// family, as CSS does, and then sets nothing.
+fn css_font(v: &str) -> Option<CssFont> {
+    let (mut italic, mut bold) = (false, false);
     let mut rest = v.trim();
     // The words before the size: style, variant and weight.
     while !rest.is_empty() {
         let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let size = word.split('/').next().unwrap_or_default();
-        if let Some(pt) = measure(size).filter(|x| *x > 0.0) {
-            out.size = Some(pt);
-            out.typeface = css_family(after);
-            return out;
-        }
         match word {
-            "italic" | "oblique" => out.italic = Some(true),
-            "bold" | "bolder" => out.bold = Some(true),
+            "italic" | "oblique" => italic = true,
+            "bold" | "bolder" => bold = true,
             "normal" | "small-caps" | "lighter" => {}
-            w if w.parse::<u32>().is_ok() => out.bold = Some(w.parse::<u32>().is_ok_and(|w| w >= 600)),
-            // Not a shorthand this reads (no size): set nothing.
-            _ => return CssFont::default(),
+            // A bare number is a weight (`700`): a size in the shorthand has a unit.
+            w if w.parse::<u32>().is_ok() => bold = w.parse::<u32>().is_ok_and(|w| w >= 600),
+            _ => {
+                let size = measure(word.split('/').next().unwrap_or_default()).filter(|x| *x > 0.0)?;
+                return Some(CssFont { italic, bold, size, typeface: css_family(after)? });
+            }
         }
         rest = after.trim_start();
     }
-    CssFont::default()
+    None
 }
 
 fn parse_rich(body: XmlNode) -> RichText {
@@ -623,7 +624,7 @@ fn parse_rich(body: XmlNode) -> RichText {
         size: Option<f64>,
         h_scale: Option<f64>,
         color: Option<Color>,
-        typeface: Option<String>,
+        typeface: Option<Arc<str>>,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
@@ -644,11 +645,12 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "color" => s.color = css_color(v).or(s.color),
                 "font-family" => s.typeface = css_family(v).or(s.typeface),
                 "font" => {
-                    let f = css_font(v);
-                    s.italic = f.italic.or(s.italic);
-                    s.bold = f.bold.or(s.bold);
-                    s.size = f.size.or(s.size);
-                    s.typeface = f.typeface.or(s.typeface);
+                    if let Some(f) = css_font(v) {
+                        s.italic = Some(f.italic);
+                        s.bold = Some(f.bold);
+                        s.size = Some(f.size);
+                        s.typeface = Some(f.typeface);
+                    }
                 }
                 _ => {}
             }
