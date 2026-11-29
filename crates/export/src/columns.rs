@@ -1,34 +1,38 @@
-//! Two text columns on a page: the gutter between them, and the full-width bands above and below.
+//! Text columns on a page: the gutters between them, and the full-width bands above and below.
 //!
-//! A page set in two columns (a paper, a newsletter) flows in Word as a section with two columns,
-//! so editing one column reflows it instead of leaving positioned text. Only the simple case is
-//! taken: one gutter, text across it only above and below the columns. Anything else (three
-//! columns, a table across the gutter, text across it between column text, label and value pairs)
-//! is `None`, and the page flows as before.
-
+//! A page set in columns (a paper, a newsletter, a three-column instruction booklet) flows in Word
+//! as a section with as many columns, so editing one column reflows it instead of leaving
+//! positioned text. Only the simple case is taken: text across a gutter only above and below the
+//! columns. Anything else (a table across a gutter, text across one between column text, label and
+//! value pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size};
 
-/// A page split at its gutter. Each part is the page with only that part's blocks and pictures;
+/// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
 #[derive(Debug)]
 pub(crate) struct Split {
     /// What spans the page above the columns (a title, the authors, an abstract).
     pub(crate) top: Page,
-    pub(crate) left: Page,
-    pub(crate) right: Page,
+    /// The columns, left to right: two or more.
+    pub(crate) columns: Vec<Page>,
     /// What spans the page below them (a full-width footnote).
     pub(crate) bottom: Page,
-    /// Where the left column's text ends and the right column's begins (points from the left).
-    pub(crate) gutter: [f64; 2],
+    /// Between each column and the next, where the one's text ends and the next's begins (points
+    /// from the left): one fewer than the columns.
+    pub(crate) gutters: Vec<[f64; 2]>,
 }
 
-/// The gutter is looked for in this middle share of the text's width.
+/// For two columns the gutter is looked for in this middle share of the text's width; for more,
+/// each gutter in a share as much narrower as the columns are, around its place.
 const MIDDLE: [f64; 2] = [0.3, 0.7];
+/// The most columns a page is split into.
+const MAX_COLUMNS: usize = 4;
 /// At least this share of the page's characters sits in the columns. A paper's page can give its
 /// upper half or more to full-width listings and captions and set only the text below them in
 /// columns; a few lines side by side under a page of one column are not columns.
 const IN_COLUMNS: f64 = 0.4;
-/// Each column holds at least this share of the column characters.
+/// Each of two columns holds at least this share of the column characters; each of more, as
+/// much less as there are more of them.
 const PER_COLUMN: f64 = 0.15;
 /// Column text fills its column: its blocks are, weighted by characters, at least this share of
 /// the column's width. Labels and values beside each other are not.
@@ -42,16 +46,26 @@ const MAX_BINS: usize = 4096;
 /// The most blocks a page is looked at with; past it the page keeps one column.
 const MAX_BLOCKS: usize = 20_000;
 
-/// The two columns of `page`, or `None` when it is not set in two.
+/// The columns of `page`, or `None` when it is not set in columns. Two columns are tried first,
+/// then more: a page that splits in two keeps that split.
 pub(crate) fn columns(page: &Page) -> Option<Split> {
     if page.blocks.len() > MAX_BLOCKS || page.blocks.len() < 4 {
         return None;
     }
-    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[2] > r[0];
     let text: Vec<&Block> = page.blocks.iter().filter(|b| finite(&b.rect) && !b.text.trim().is_empty()).collect();
     if text.len() < 4 || text.iter().any(|b| b.rotation.abs() > 0.1) {
         return None;
     }
+    (2..=MAX_COLUMNS).find_map(|n| split(page, &text, n))
+}
+
+/// Whether `r` is a box with a place: finite, and wider than nothing.
+fn finite(r: &[f64; 4]) -> bool {
+    r.iter().all(|v| v.is_finite()) && r[2] > r[0]
+}
+
+/// `page` split into `n` columns, from its `text` (the blocks with text and a place).
+fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     let left = text.iter().map(|b| b.rect[0]).fold(f64::INFINITY, f64::min);
     let right = text.iter().map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
     let width = right - left;
@@ -59,42 +73,36 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
     if !(width.is_finite() && width > 4.0 * em) {
         return None;
     }
-    let gutter = gutter(&text, left, width, em)?;
+    let gutters = gutters(text, left, width, em, n)?;
+    // The column a box stands in, `None` across a gutter.
     let side = |r: &[f64; 4]| {
-        if r[2] <= gutter[0] + 0.5 {
-            Some(Side::Left)
-        } else if r[0] >= gutter[1] - 0.5 {
-            Some(Side::Right)
-        } else {
-            None
-        }
+        let k = gutters.partition_point(|g| r[0] >= g[1] - 0.5);
+        gutters.get(k).is_none_or(|g| r[2] <= g[0] + 0.5).then_some(k)
     };
-    let (top_cut, bottom_cut) = bands(&text, &side);
-    let band = |r: &[f64; 4]| {
+    let (top_cut, bottom_cut) = bands(text, &side);
+    let part_of = |r: &[f64; 4]| {
         if top_cut.is_some_and(|t| r[1] >= t - 0.5) {
-            Some(Band::Top)
+            Some(Part::Top)
         } else if bottom_cut.is_some_and(|c| r[3] <= c + 0.5) {
-            Some(Band::Bottom)
+            Some(Part::Bottom)
         } else {
-            None
+            side(r).map(Part::Column)
         }
     };
-    let part_of = |r: &[f64; 4]| match (band(r), side(r)) {
-        (Some(Band::Top), _) => Some(Part::Top),
-        (Some(Band::Bottom), _) => Some(Part::Bottom),
-        (None, Some(Side::Left)) => Some(Part::Left),
-        (None, Some(Side::Right)) => Some(Part::Right),
-        (None, None) => None,
+    // How wide column `k` is: from the gutter before it (or the text's left) to the one after it.
+    let span = |k: usize| {
+        let from = k.checked_sub(1).and_then(|j| gutters.get(j)).map_or(left, |g| g[1]);
+        gutters.get(k).map_or(right, |g| g[0]) - from
     };
-    // Column text: its extent and characters on each side.
-    let (mut chars, mut fill) = ([0usize; 2], [0f64; 2]);
-    let (mut l_edge, mut r_edge) = (gutter[0], gutter[1]);
-    for b in &text {
-        let n = b.text.chars().count();
+    // Column text: its characters and fill in each column, and its extent: `edges[j]` is where
+    // the text of column `j` ends and that of column `j + 1` begins.
+    let (mut chars, mut fill) = (vec![0usize; n], vec![0f64; n]);
+    let mut edges = gutters.clone();
+    for b in text {
+        let count = b.text.chars().count();
         let k = match part_of(&b.rect) {
-            Some(Part::Left) => 0,
-            Some(Part::Right) => 1,
-            // Text across the gutter between the columns: not two columns.
+            Some(Part::Column(k)) => k,
+            // Text across a gutter between the columns: not columns.
             None => return None,
             // A band holds what spans the page and short pieces beside each other (the authors
             // under a title), not a column's paragraphs.
@@ -102,53 +110,58 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
             Some(_) => continue,
         };
         if let Some(c) = chars.get_mut(k) {
-            *c = c.saturating_add(n);
+            *c = c.saturating_add(count);
         }
-        let col = if k == 0 { gutter[0] - left } else { right - gutter[1] };
         if let Some(f) = fill.get_mut(k) {
-            *f += n as f64 * ((b.rect[2] - b.rect[0]) / col.max(1.0)).min(1.0);
+            *f += count as f64 * ((b.rect[2] - b.rect[0]) / span(k).max(1.0)).min(1.0);
         }
-        if k == 0 {
-            l_edge = l_edge.max(b.rect[2]);
-        } else {
-            r_edge = r_edge.min(b.rect[0]);
+        if let Some(e) = edges.get_mut(k) {
+            e[0] = e[0].max(b.rect[2]);
+        }
+        if let Some(e) = k.checked_sub(1).and_then(|j| edges.get_mut(j)) {
+            e[1] = e[1].min(b.rect[0]);
         }
     }
-    let all: usize = text.iter().map(|b| b.text.chars().count()).sum();
-    let both = chars[0].saturating_add(chars[1]);
+    let all = text.iter().map(|b| b.text.chars().count()).fold(0usize, usize::saturating_add);
+    let in_columns = chars.iter().copied().fold(0usize, usize::saturating_add);
     let share = |n: usize, of: usize| n as f64 / of.max(1) as f64;
-    if share(both, all) < IN_COLUMNS || chars.iter().any(|c| share(*c, both) < PER_COLUMN) {
+    let per_column = PER_COLUMN * 2.0 / n as f64;
+    if share(in_columns, all) < IN_COLUMNS || chars.iter().any(|c| share(*c, in_columns) < per_column) {
         return None;
     }
-    if fill.iter().zip(chars).any(|(f, c)| f / c.max(1) as f64 <= FILLS_COLUMN - f64::EPSILON) {
+    if fill.iter().zip(&chars).any(|(f, c)| f / (*c).max(1) as f64 <= FILLS_COLUMN - f64::EPSILON) {
         return None;
     }
-    // A tagged table with cells on both sides of the gutter is a table, not two columns.
-    let mut sides: Vec<(u32, Side)> = text.iter().filter_map(|b| Some((b.cell?.table, side(&b.rect)?))).collect();
-    sides.sort_unstable_by_key(|(t, s)| (*t, *s as u8));
+    // A tagged table with cells on both sides of a gutter is a table, not columns.
+    let mut sides: Vec<(u32, usize)> = text.iter().filter_map(|b| Some((b.cell?.table, side(&b.rect)?))).collect();
+    sides.sort_unstable();
     sides.dedup();
     if sides.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if a == b)) {
         return None;
     }
     // Columns are wide enough for running text.
-    if l_edge - left < MIN_COLUMN * em || right - r_edge < MIN_COLUMN * em {
+    let starts = std::iter::once(left).chain(edges.iter().map(|e| e[1]));
+    let ends = edges.iter().map(|e| e[0]).chain(std::iter::once(right));
+    if starts.zip(ends).any(|(a, z)| z - a < MIN_COLUMN * em) {
         return None;
     }
-    // A rule or a filled box across the gutter between the columns' text joins the two sides:
+    // A rule or a filled box across a gutter between the columns' text joins the two sides:
     // they are a table's cells, not columns.
     let column_y = text
         .iter()
-        .filter(|b| matches!(part_of(&b.rect), Some(Part::Left | Part::Right)))
+        .filter(|b| matches!(part_of(&b.rect), Some(Part::Column(_))))
         .fold(None, |acc: Option<[f64; 2]>, b| Some(acc.map_or([b.rect[1], b.rect[3]], |[l, h]| [l.min(b.rect[1]), h.max(b.rect[3])])));
     let joins = |r: &[f64; 4]| {
-        r.iter().all(|v| v.is_finite()) && r[0] < l_edge && r[2] > r_edge && column_y.is_some_and(|[l, h]| r[3] >= l - 0.5 && r[1] <= h + 0.5)
+        r.iter().all(|v| v.is_finite())
+            && edges.iter().any(|e| r[0] < e[0] && r[2] > e[1])
+            && column_y.is_some_and(|[l, h]| r[3] >= l - 0.5 && r[1] <= h + 0.5)
     };
     if page.rules.iter().any(joins) || page.fills.iter().any(|f| joins(&f.rect)) {
         return None;
     }
-    // A picture across the gutter between the columns is not two columns. (A table across it has
-    // cells that don't fill their column, [`FILLS_COLUMN`]; the lines of two columns side by side
-    // can look like a table's rows, so table detection is no test.)
+    // A picture across a gutter between the columns is not columns. (A table across one has
+    // cells that don't fill their column, [`FILLS_COLUMN`]; the lines of columns side by side can
+    // look like a table's rows, so table detection is no test.)
     if page.images.iter().any(|im| finite(&im.rect) && part_of(&im.rect).is_none()) {
         return None;
     }
@@ -158,7 +171,7 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
         images: page.images.iter().filter(|im| finite(&im.rect).then(|| part_of(&im.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
         ..page.clone()
     };
-    Some(Split { top: part(Part::Top), left: part(Part::Left), right: part(Part::Right), bottom: part(Part::Bottom), gutter: [l_edge, r_edge] })
+    Some(Split { top: part(Part::Top), columns: (0..n).map(|k| part(Part::Column(k))).collect(), bottom: part(Part::Bottom), gutters: edges })
 }
 
 /// The most pairs of a band split and a column block weighed in choosing the bands; past it the
@@ -166,19 +179,19 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
 const BAND_BUDGET: usize = 4_000_000;
 
 /// Where the bands above and below the columns end: the bottom of the band above (the lowest
-/// bottom edge of the text across the gutter that belongs to it) and the top of the band below,
-/// from the page's `text` and the side of the gutter each block is on (`None` across it).
+/// bottom edge of the text across a gutter that belongs to it) and the top of the band below,
+/// from the page's `text` and the column each block stands in (`None` across a gutter).
 ///
-/// The text across the gutter splits into the band above and the band below at one height. The
+/// The text across a gutter splits into the band above and the band below at one height. The
 /// split is the one that leaves the most column characters between the bands: a page whose
 /// full-width figures and captions fill its upper two thirds sets its columns below them, and a
 /// split at the middle of the text would put the captions low on the page, and the columns under
 /// them, in the band below. On a tie the middle of the text decides.
-fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<Side>) -> (Option<f64>, Option<f64>) {
+fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<usize>) -> (Option<f64>, Option<f64>) {
     let (high, low) = text.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(h, l), b| (h.max(b.rect[3]), l.min(b.rect[1])));
     let middle = (high + low) / 2.0;
     let centre = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
-    // Across the gutter, highest first; the column blocks with their characters.
+    // Across a gutter, highest first; the column blocks with their characters.
     let mut across: Vec<[f64; 4]> = text.iter().map(|b| b.rect).filter(|r| side(r).is_none()).collect();
     across.sort_by(|a, b| centre(b).total_cmp(&centre(a)));
     let column: Vec<([f64; 4], usize)> = text.iter().filter(|b| side(&b.rect).is_some()).map(|b| (b.rect, b.text.chars().count())).collect();
@@ -219,34 +232,33 @@ fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<Side>) -> (Option<f
     cuts(best.1)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Left = 0,
-    Right = 1,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Band {
-    Top,
-    Bottom,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
     Top,
-    Left,
-    Right,
+    /// The column of this number, from the left.
+    Column(usize),
     Bottom,
 }
 
-/// The blocks of `text` (from `left`, `width` wide) in which a gutter is looked for: those of the
-/// stretch of the page between two blocks that span the [`MIDDLE`] of the text (a title, a
-/// full-width caption) that holds the most characters. A block across the whole middle crosses
-/// every place a gutter may be, so it doesn't tell where one is; one that reaches only part of the
-/// way across, as a listing set full width above the columns does, would hide the gutter between
-/// columns set below it.
-fn slab<'a>(text: &[&'a Block], left: f64, width: f64) -> Vec<&'a Block> {
-    let (from, to) = (left + MIDDLE[0] * width, left + MIDDLE[1] * width);
+/// Where gutter `j` (from 0) of `n` columns is looked for, as shares of the text's width: the
+/// [`MIDDLE`] for two columns; for more, a share as much narrower around the gutter's place.
+fn window(j: usize, n: usize) -> [f64; 2] {
+    if n <= 2 {
+        return MIDDLE;
+    }
+    let n = n as f64;
+    let (centre, half) = ((j as f64 + 1.0) / n, (MIDDLE[1] - MIDDLE[0]) / n);
+    [centre - half, centre + half]
+}
+
+/// The blocks of `text` (from `left`, `width` wide) in which the gutters of `n` columns are looked
+/// for: those of the stretch of the page between two blocks that span every place a gutter may be
+/// ([`window`]; a title, a full-width caption) that holds the most characters. A block across all
+/// of them doesn't tell where a gutter is; one that reaches only part of the way across, as a
+/// listing set full width above the columns does, would hide the gutter between columns set below
+/// it.
+fn slab<'a>(text: &[&'a Block], left: f64, width: f64, n: usize) -> Vec<&'a Block> {
+    let (from, to) = (left + window(0, n)[0] * width, left + window(n.saturating_sub(2), n)[1] * width);
     let spans = |b: &Block| b.rect[0] <= from && b.rect[2] >= to;
     let centre = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
     let mut across: Vec<f64> = text.iter().filter(|b| spans(b)).map(|b| centre(b)).collect();
@@ -267,9 +279,10 @@ fn slab<'a>(text: &[&'a Block], left: f64, width: f64) -> Vec<&'a Block> {
     text.iter().copied().filter(|b| !spans(b) && stretch(b) == best).collect()
 }
 
-/// The widest strip, at least `em` wide, in the [`MIDDLE`] of the text (from `left`, `width`
-/// wide) that the fewest characters cross, as `[start, end]`.
-fn gutter(text: &[&Block], left: f64, width: f64, em: f64) -> Option<[f64; 2]> {
+/// The gutters of `n` columns in `text` (from `left`, `width` wide), left to right, as
+/// `[start, end]`: in each gutter's [`window`], the widest strip, at least `em` wide, that the
+/// fewest characters cross. `None` when one has no such strip or two strips meet.
+fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<Vec<[f64; 2]>> {
     let bins = (width.ceil() as usize).clamp(1, MAX_BINS);
     let step = width / bins as f64;
     let bin = |x: f64| (((x - left) / step).floor().max(0.0) as usize).min(bins);
@@ -277,14 +290,14 @@ fn gutter(text: &[&Block], left: f64, width: f64, em: f64) -> Option<[f64; 2]> {
     let end_bin = |x: f64| (((x - left) / step).ceil().max(0.0) as usize).min(bins);
     // Characters over each bin, by a difference array.
     let mut diff = vec![0i64; bins + 1];
-    for b in slab(text, left, width) {
-        let n = i64::try_from(b.text.chars().count()).unwrap_or(i64::MAX / 4);
+    for b in slab(text, left, width, n) {
+        let count = i64::try_from(b.text.chars().count()).unwrap_or(i64::MAX / 4);
         let (a, z) = (bin(b.rect[0]), end_bin(b.rect[2]));
         if let Some(d) = diff.get_mut(a) {
-            *d = d.saturating_add(n);
+            *d = d.saturating_add(count);
         }
         if let Some(d) = diff.get_mut(z) {
-            *d = d.saturating_sub(n);
+            *d = d.saturating_sub(count);
         }
     }
     let mut cover = Vec::with_capacity(bins);
@@ -293,10 +306,24 @@ fn gutter(text: &[&Block], left: f64, width: f64, em: f64) -> Option<[f64; 2]> {
         run = run.saturating_add(*d);
         cover.push(run);
     }
-    let (from, to) = (bin(left + MIDDLE[0] * width), bin(left + MIDDLE[1] * width));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(n.saturating_sub(1));
+    for j in 0..n.saturating_sub(1) {
+        let [lo, hi] = window(j, n);
+        let strip = strip(&cover, bin(left + lo * width), bin(left + hi * width))?;
+        let strip = [left + strip[0] as f64 * step, left + (strip[1] + 1) as f64 * step];
+        if strip[1] - strip[0] < em || out.last().is_some_and(|g| g[1] > strip[0]) {
+            return None;
+        }
+        out.push(strip);
+    }
+    Some(out)
+}
+
+/// The longest run of bins at the lowest `cover` in `from..to`, followed out beyond it, as the
+/// first and last bin.
+fn strip(cover: &[i64], from: usize, to: usize) -> Option<[usize; 2]> {
     let low = *cover.get(from..to)?.iter().min()?;
-    // The longest run at the lowest cover that touches the middle, followed out beyond it.
-    let mut best: Option<(usize, usize)> = None;
+    let mut best: Option<[usize; 2]> = None;
     let mut k = from;
     while k < to {
         if cover.get(k) != Some(&low) {
@@ -310,12 +337,10 @@ fn gutter(text: &[&Block], left: f64, width: f64, em: f64) -> Option<[f64; 2]> {
         while cover.get(z + 1) == Some(&low) {
             z += 1;
         }
-        if best.is_none_or(|(ba, bz)| z - a > bz - ba) {
-            best = Some((a, z));
+        if best.is_none_or(|[ba, bz]| z - a > bz - ba) {
+            best = Some([a, z]);
         }
         k = z + 1;
     }
-    let (a, z) = best?;
-    let strip = [left + a as f64 * step, left + (z + 1) as f64 * step];
-    (strip[1] - strip[0] >= em).then_some(strip)
+    best
 }

@@ -3244,6 +3244,117 @@ fn only_running_text_in_two_columns_is_word_columns() {
     }
 }
 
+/// The left and right edges of the three columns of an instruction booklet's page.
+const THREE: [[f64; 2]; 3] = [[42.0, 209.0], [223.0, 391.0], [405.0, 570.0]];
+
+/// A booklet's page: a title across the page, then three columns of running text, paragraphs of
+/// four lines, the last one short.
+fn three_column_page() -> Page {
+    let mut blocks = vec![Block { size: 18.0, ..block("A Booklet in Three Columns", 150.0, 720.0, 460.0, 740.0) }];
+    for (c, [x0, x1]) in THREE.iter().enumerate() {
+        for k in 0..36u32 {
+            let y = 690.0 - 14.0 * f64::from(k) - 6.0 * f64::from(k / 4);
+            let end = if k % 4 == 3 { x0 + 0.5 * (x1 - x0) } else { *x1 };
+            blocks.push(line(&format!("Column {c} line {k} runs on across its narrow column"), *x0, end, y));
+        }
+    }
+    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+}
+
+/// A page set in three columns is a Word section of three columns, each as wide as the PDF's,
+/// each column's text after the one before it, and each paragraph measured from its own column's
+/// left edge: no paragraph is pushed right by the columns before it.
+#[test]
+fn a_three_column_page_is_three_word_columns() {
+    let zip = docx(&[three_column_page()], "Booklet");
+    let xml = part(&zip, "word/document.xml");
+    assert_eq!(xml.matches("w:num=\"3\"").count(), 1, "{xml}");
+    // Three columns, each within a point of the PDF's width.
+    let widths: Vec<f64> = xml.split("<w:col w:w=\"").skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect();
+    assert_eq!(widths.len(), 3, "{xml}");
+    assert!(widths.iter().zip(THREE).all(|(w, [x0, x1])| (w / 20.0 - (x1 - x0)).abs() <= 1.0), "{widths:?}");
+    let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
+    assert!(at("Column 0 line 35") < at("Column 1 line 0"), "the first column, then the second");
+    assert!(at("Column 1 line 35") < at("Column 2 line 0"), "the second column, then the third");
+    let doc = craft_docx::read(&zip).unwrap();
+    let indented: Vec<(String, Option<f32>)> = body_paragraphs(&doc)
+        .iter()
+        .filter(|p| p.plain_text().starts_with("Column"))
+        .map(|p| (p.plain_text(), p.props.indent_left))
+        .filter(|(_, l)| l.is_some_and(|l| l > 1.0))
+        .collect();
+    assert!(indented.is_empty(), "{indented:?}");
+}
+
+/// Three columns are taken only with the safeguards two have: text across a gutter between the
+/// columns' text, a rule or a picture across one, a tagged table across one, a column too narrow
+/// or nearly empty give no columns; hostile geometry gives none and no panic.
+#[test]
+fn only_running_text_in_three_columns_is_word_columns() {
+    let columns_of = |p: &Page| crate::columns::columns(p).map(|s| (s.columns.len(), s.gutters.len()));
+    assert_eq!(columns_of(&three_column_page()), Some((3, 2)));
+    // A paragraph across the second gutter, in the middle of the columns of paragraphs (each
+    // paragraph's lines one block, too tall for a band).
+    let mut across = three_column_page();
+    let lines = across.blocks.split_off(1);
+    across.blocks.extend(lines.chunks(4).map(|c| {
+        let rect = c.iter().map(|b| b.rect).reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]).unwrap();
+        Block { rect, text: c.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" "), ..c[0].clone() }
+    }));
+    assert_eq!(columns_of(&across), Some((3, 2)), "a page of paragraph blocks is in columns");
+    across.blocks.push(line("A note set across two columns between their paragraphs.", 223.0, 570.0, 420.0));
+    // A rule across the first gutter, between the columns' text.
+    let mut ruled = three_column_page();
+    ruled.rules = vec![[100.0, 500.0, 300.0, 500.0]];
+    // A picture across the second gutter.
+    let mut pictured = three_column_page();
+    pictured.images = vec![Image { rect: [300.0, 300.0, 500.0, 400.0], ..page().images[0].clone() }];
+    // The blocks of a tagged table, one in each column.
+    let mut table = three_column_page();
+    for (k, b) in table.blocks.iter_mut().skip(1).step_by(36).enumerate() {
+        b.cell = Some(CellTag { table: 1, row: 0, cell: u32::try_from(k).unwrap(), ..CellTag::default() });
+    }
+    // The third column holds two lines.
+    let mut sparse = three_column_page();
+    sparse.blocks.retain(|b| b.rect[0] < 400.0 || b.rect[3] > 680.0);
+    for (name, p) in [("across", across), ("ruled", ruled), ("pictured", pictured), ("table", table), ("sparse", sparse)] {
+        assert!(columns_of(&p).is_none_or(|(n, _)| n < 3), "{name}: {:?}", columns_of(&p));
+    }
+    // Hostile geometry: no panic.
+    let base = three_column_page();
+    let mut hostile = Vec::new();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1e308, 1e308, 0.0] {
+        let mut p = base.clone();
+        for (k, b) in p.blocks.iter_mut().enumerate().step_by(3) {
+            b.rect[k % 4] = bad;
+            b.size = bad;
+        }
+        p.rules = vec![[bad, 0.0, 600.0, bad]];
+        hostile.push(p);
+    }
+    // Columns squeezed into nothing, wider than the page, and overlapping one another.
+    for k in [0.0, 1e-9, 1e9] {
+        hostile.push(Page { blocks: base.blocks.iter().map(|b| Block { rect: b.rect.map(|v| v * k), ..b.clone() }).collect(), ..base.clone() });
+    }
+    hostile.push(Page {
+        blocks: base.blocks.iter().map(|b| Block { rect: [b.rect[0], b.rect[1], b.rect[0] + 400.0, b.rect[3]], ..b.clone() }).collect(),
+        ..base.clone()
+    });
+    // Many narrow columns of one character each.
+    hostile.push(Page {
+        blocks: (0..10_000)
+            .map(|k| block("x", f64::from(k % 100) * 6.0, f64::from(k / 100), f64::from(k % 100) * 6.0 + 1.0, f64::from(k / 100) + 1.0))
+            .collect(),
+        ..base.clone()
+    });
+    for p in &hostile {
+        if let Some(s) = crate::columns::columns(p) {
+            assert!((2..=4).contains(&s.columns.len()) && s.gutters.len() + 1 == s.columns.len(), "{:?}", s.gutters);
+        }
+        let _ = docx(std::slice::from_ref(p), "Hostile");
+    }
+}
+
 /// A ruled form header as Word draws it: a centred title row across the table, three rows of two
 /// centred cells, and a centred row across the table under them, every cell boxed.
 fn ruled_form_header() -> Page {

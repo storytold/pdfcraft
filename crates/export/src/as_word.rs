@@ -1269,12 +1269,12 @@ impl<'a> Builder<'a> {
         self.body = body;
     }
 
-    /// Flows the two columns of `split` (and what spans the page above and below them) in `sec`:
-    /// the band above in one column, then a section of two columns as wide as the PDF's, the left
-    /// column's text then the right's, then the band below in one column again. Returns the section
-    /// the page ends with. No column break: Word sets text a little taller or shorter than the
-    /// PDF, and a forced break then leaves a gap or pushes the right column to the next page, where
-    /// letting the text run on keeps it together, as an edit would.
+    /// Flows the columns of `split` (and what spans the page above and below them) in `sec`: the
+    /// band above in one column, then a section of as many columns as the PDF's, each as wide,
+    /// each column's text after the one before it, then the band below in one column again.
+    /// Returns the section the page ends with. No column break: Word sets text a little taller or
+    /// shorter than the PDF, and a forced break then leaves a gap or pushes the next column to the
+    /// next page, where letting the text run on keeps it together, as an edit would.
     fn flow_columns(&mut self, split: &'a columns::Split, sec: SectionProps) -> SectionProps {
         let has = |p: &Page| !p.blocks.is_empty() || !p.images.is_empty();
         let mut start = sec.start;
@@ -1283,17 +1283,31 @@ impl<'a> Builder<'a> {
             self.end_page(sec.clone());
             start = SectionStart::Continuous;
         }
-        let [l_end, r_start] = split.gutter;
         let (left, right) = (f64::from(sec.margin_left), f64::from(sec.page_w - sec.margin_right));
-        let widths = [l_end - left, r_start - l_end, right - r_start].map(|w| layout_number(w).max(0.0) as f32);
-        let columns = Columns { count: 2, space: widths[1], separator: false, widths: vec![(widths[0], widths[1]), (widths[2], 0.0)] };
-        let cols = SectionProps { start, columns, ..sec.clone() };
-        // Each column flows as a page with that column's margins.
-        let left_sec = SectionProps { margin_right: sec.page_w - l_end as f32, ..sec.clone() };
-        let right_sec = SectionProps { margin_left: r_start as f32, ..sec.clone() };
+        let last = split.columns.len().saturating_sub(1);
+        // Each column from the end of the gutter before it (or the left margin) to the start of
+        // the one after it (or the right margin).
+        let bounds: Vec<[f64; 2]> = (0..split.columns.len())
+            .map(|k| {
+                let from = k.checked_sub(1).and_then(|j| split.gutters.get(j)).map_or(left, |g| g[1]);
+                let to = if k == last { right } else { split.gutters.get(k).map_or(right, |g| g[0]) };
+                [from, to]
+            })
+            .collect();
+        let width = |w: f64| layout_number(w).max(0.0) as f32;
+        let widths: Vec<(f32, f32)> =
+            bounds.iter().enumerate().map(|(k, [from, to])| (width(to - from), split.gutters.get(k).map_or(0.0, |g| width(g[1] - g[0])))).collect();
+        let count = u32::try_from(widths.len()).unwrap_or(u32::MAX);
+        let space = widths.first().map_or(0.0, |w| w.1);
+        let cols = SectionProps { start, columns: Columns { count, space, separator: false, widths }, ..sec.clone() };
         let at = self.body.len();
-        self.flow_page(&split.left, &left_sec);
-        self.flow_page(&split.right, &right_sec);
+        // Each column flows as a page with that column's margins, so its text is measured from
+        // the column's own left edge.
+        for (k, (column, [from, to])) in split.columns.iter().zip(&bounds).enumerate() {
+            let margin_left = if k == 0 { sec.margin_left } else { *from as f32 };
+            let margin_right = if k == last { sec.margin_right } else { sec.page_w - *to as f32 };
+            self.flow_page(column, &SectionProps { margin_left, margin_right, ..sec.clone() });
+        }
         self.draw_gutter_rules(split, at);
         if !has(&split.bottom) {
             return cols;
@@ -2265,27 +2279,27 @@ fn joined_lines(page: &Page) -> Vec<Line> {
     out
 }
 
-/// The page of `split` with only its horizontal rules that cross the gutter between its columns
-/// (a rule under the page's heading, over both columns), on the page, between the bands above and below the
+/// The page of `split` with only its horizontal rules that cross a gutter between its columns
+/// (a rule under the page's heading, over the columns), on the page, between the bands above and below the
 /// columns and out of reach of their paragraphs, which take such a rule as a border. Neither
 /// column's paragraph takes one (`Builder::rule_border`): as a border it would push that column's
 /// text down.
 fn gutter_rules(split: &columns::Split) -> Page {
-    let page = &split.left;
+    let Some(page) = split.columns.first() else {
+        return Page::default();
+    };
     // How far from a band's text a rule is that text's border: its reach, at the band's largest size.
     let reach = |band: &Page| 1.5 * band.blocks.iter().map(|b| b.size).filter(|s| s.is_finite()).fold(1.0, f64::max) + 1.0;
     let bottom_of_top =
         split.top.blocks.iter().map(|b| b.rect[1]).chain(split.top.images.iter().map(|i| i.rect[1])).filter(|y| y.is_finite()).reduce(f64::min);
     let top_of_bottom =
         split.bottom.blocks.iter().map(|b| b.rect[3]).chain(split.bottom.images.iter().map(|i| i.rect[3])).filter(|y| y.is_finite()).reduce(f64::max);
-    let [l_end, r_start] = split.gutter;
     let crosses = |r: &[f64; 4]| {
         r.iter().all(|v| v.is_finite())
             && (0.0..=3.0).contains(&(r[3] - r[1]))
             && r[1] >= 0.0
             && r[3] <= page.height
-            && r[0] < l_end
-            && r[2] > r_start
+            && split.gutters.iter().any(|g| r[0] < g[0] && r[2] > g[1])
             && bottom_of_top.is_none_or(|y| r[3] < y - reach(&split.top))
             && top_of_bottom.is_none_or(|y| r[1] > y + reach(&split.bottom))
     };
@@ -2390,7 +2404,7 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     // What flows of each page that flows: the margins come from it, not from a stamp in the margin.
     let flows: Vec<Page> = body.iter().map(|p| without(p, &islands(p))).collect();
     let flowing: Vec<&Page> = body.iter().zip(&flows).filter(|(p, _)| !positioned(p)).map(|(_, f)| f).collect();
-    // Two-column pages among them, split at the gutter.
+    // Pages set in columns among them, split at the gutters.
     let splits: Vec<Option<columns::Split>> = body.iter().zip(&flows).map(|(p, f)| if positioned(p) { None } else { columns::columns(f) }).collect();
     let margins = geometry::margins(&flowing);
 
