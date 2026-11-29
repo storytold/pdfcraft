@@ -42,6 +42,8 @@ pub struct Metrics {
     explicit_default: bool,
     /// The standard-14 face to measure with when the dictionary carries no `/Widths`.
     std14: Option<crate::Std14>,
+    /// [`Metrics::std14`] is the face `/BaseFont` names (or a common alias of it), not a guess.
+    std14_named: bool,
     /// Glyph units → text space (0.001, or `/FontMatrix[0]` for Type 3).
     pub scale: f64,
     /// Glyph box in text space per unit of font size.
@@ -67,6 +69,8 @@ pub struct Metrics {
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
+    /// Whether this font is an OCR placeholder font with no real letterforms (e.g. `/Glyphless`).
+    glyphless: bool,
     /// A stream these metrics come from (a CMap, the program, `/CIDToGIDMap`, a Type 3 glyph
     /// description) was left unread because the decode allowance [`Metrics::from_dict_within`]
     /// was given was spent: what it would have decided (code lengths, CIDs, widths, meanings, a
@@ -75,6 +79,10 @@ pub struct Metrics {
     /// read that fails without one, such as an empty stream behind a filter nothing decodes,
     /// doesn't set it, with or without anything left.
     pub past_allowance: bool,
+    /// A codespace range of the embedded CMap was dropped (not one to four bytes, or past the range
+    /// limit): how the font's codes split into characters is then a guess, and a caller that must
+    /// know which text a string holds (redaction) refuses to rely on it.
+    pub codespaces_dropped: bool,
 }
 
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
@@ -87,32 +95,107 @@ fn dict(doc: &Document, o: Option<&Object>) -> Option<Dict> {
     o.and_then(|o| doc.resolve(o).as_dict().cloned())
 }
 
+/// Strip a six-letter uppercase `ABCDEF+` subset prefix, if present.
+fn strip_subset_prefix(name: &str) -> &str {
+    name.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())).map_or(name, |(_, rest)| rest)
+}
+
+/// Whether `name` identifies an OCR placeholder font that carries widths and Unicode mappings
+/// for invisible (`3 Tr`) text selection but no real letterforms.
+fn glyphless_font_name(name: &str) -> bool {
+    let stem = strip_subset_prefix(name).to_ascii_lowercase();
+    stem.starts_with("glyphless") || stem.starts_with("hiddenhorzocr") || stem.starts_with("hiddenvertocr")
+}
+
+/// Whether `font` carries a known OCR placeholder font name (`Glyphless*`, `HiddenHorzOCR`,
+/// `HiddenVertOCR`, with optional six-letter `ABCDEF+` subset prefix).
+fn has_glyphless_font_name(doc: &Document, font: &Dict) -> bool {
+    let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
+    let descriptor = dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor"));
+    [font.name(b"BaseFont"), descendant.as_ref().and_then(|d| d.name(b"BaseFont")), descriptor.as_ref().and_then(|d| d.name(b"FontName"))]
+        .into_iter()
+        .flatten()
+        .any(|name| glyphless_font_name(&String::from_utf8_lossy(name)))
+}
+
+/// If every non-zero `/CIDToGIDMap` entry (skipping CID 0) maps to the exact same glyph ID and
+/// there are at least 64 such entries, returns that shared glyph ID.
+fn shared_single_gid(map: &[u8]) -> Option<usize> {
+    let mut gids = map.as_chunks::<2>().0.iter().skip(1).map(|gid| usize::from(u16::from_be_bytes(*gid))).filter(|&gid| gid != 0);
+    let mapped_gid = gids.next()?;
+    let mut mapped = 1usize;
+    for gid in gids {
+        if gid != mapped_gid {
+            return None;
+        }
+        mapped += 1;
+    }
+    (mapped >= 64).then_some(mapped_gid)
+}
+
+/// Returns `Some(gid)` when `loca` has exactly one outlined glyph ID (`>= 1`), stopping at the
+/// second outlined glyph.
+fn only_outlined_gid_from_loca(loca: &skrifa::raw::tables::loca::Loca<'_>) -> Option<usize> {
+    let mut outlined =
+        (1..loca.len().min(0x1_0000)).filter(|&gid| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start));
+    let gid = outlined.next()?;
+    outlined.next().is_none().then_some(gid)
+}
+
+/// Returns `Some(gid)` when the TrueType program in `face` has exactly one outlined glyph ID.
+fn only_outlined_gid(face: &skrifa::FontRef<'_>) -> Option<usize> {
+    use skrifa::raw::TableProvider as _;
+    let loca = face.loca(None).ok()?;
+    only_outlined_gid_from_loca(&loca)
+}
+
+/// Whether `descendant`'s `/CIDToGIDMap` stream maps at least 64 CIDs solely to `mapped_gid`.
+/// Returns `None` if decoding failed or spent the allowance.
+fn stream_shares_single_gid(doc: &Document, descendant: Option<&Dict>, mapped_gid: usize, budget: &mut DecodeBudget) -> Option<bool> {
+    let cid_to_gid = descendant.and_then(|d| d.get(b"CIDToGIDMap")).map(|o| doc.resolve(o));
+    let Some(Object::Stream(map)) = cid_to_gid.as_deref() else { return Some(false) };
+    let mut reads = Reads::new(doc, budget);
+    let Some(map) = reads.decode(map, MAX_CID_TO_GID) else {
+        return (!reads.refused).then_some(false);
+    };
+    Some(shared_single_gid(&map) == Some(mapped_gid))
+}
+
+#[cfg(test)]
+fn is_glyphless(doc: &Document, font: &Dict) -> bool {
+    let mut budget = DecodeBudget::new(usize::MAX, 0);
+    let mut reads = Reads::new(doc, &mut budget);
+    has_glyphless_font_name(doc, font) || composite_outlines_and_glyphless(doc, font, false, None, &mut reads).1
+}
+
 /// Whether `font`'s `/Encoding` is the name Identity-H, given directly or through a reference,
 /// as [`Metrics::from_dict`] reads it (a Type 0 font's `/Encoding` may be indirect).
 fn identity_h(doc: &Document, font: &Dict) -> bool {
     font.get(b"Encoding").is_some_and(|e| doc.resolve(e).as_name() == Some(b"Identity-H".as_slice()))
 }
 
-/// Whether the PDF's ToUnicode of `font`, an Identity-H Type 0 font, maps Thai that `face`, its
-/// program, has no cmap entry for: a legacy Thai subset can keep a Latin-only cmap beside the
-/// Thai glyphs it draws. Only the ToUnicode is read, against `budget`, and only when the program's
-/// cmap lacks some Thai.
-fn hides_mapped_thai(doc: &Document, font: &Dict, face: &skrifa::FontRef<'_>, budget: &mut DecodeBudget) -> bool {
+/// The font's parsed ToUnicode if it may map Thai absent from the program's cmap. A legacy
+/// Identity-H subset can keep a Latin-only cmap beside its Thai glyphs. Read the map only when
+/// the program lacks some Thai, and return it so the editor's metrics can reuse it.
+fn thai_unicode_for_editor(font: &Dict, face: &skrifa::FontRef<'_>, reads: &mut Reads<'_>) -> Option<Unicode> {
     use skrifa::MetadataProvider as _;
+    let doc = reads.doc;
     if font.name(b"Subtype") != Some(b"Type0") || !identity_h(doc, font) {
-        return false;
+        return None;
     }
     let charmap = face.charmap();
     let lacks = |u: u32| charmap.map(u).is_none();
-    (0x0e01..=0x0e5b).any(lacks) && unicode_map(doc, font, true, &mut Reads::new(doc, budget)).may_map_thai(lacks)
+    if !(0x0e01..=0x0e5b).any(lacks) {
+        return None;
+    }
+    let unicode = unicode_map(doc, font, true, reads);
+    unicode.may_map_thai(lacks).then_some(unicode)
 }
 
 /// Whether `base_font` (subset tag allowed) names a legacy Indic font family that is laid out in
 /// visual order (Kruti Dev, DevLys, Chanakya, Shusha, Shivaji, Walkman, Akruti, APS-DV, DV-TT…).
 fn legacy_indic_font(base_font: &str) -> bool {
-    let name =
-        base_font.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())).map_or(base_font, |(_, n)| n);
-    let name = name.to_ascii_lowercase();
+    let name = strip_subset_prefix(base_font).to_ascii_lowercase();
     ["kruti", "devlys", "chanakya", "shusha", "shivaji", "walkman", "akruti"].iter().any(|n| name.contains(n))
         || ["aps-", "dv-"].iter().any(|p| name.starts_with(p))
 }
@@ -133,6 +216,9 @@ const MAX_SFNT: usize = 16 << 20;
 /// streams of the metrics read that adapts a program without a Unicode cmap.
 pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    if has_glyphless_font_name(doc, font) {
+        return None;
+    }
     let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
     let descriptor = dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor"))?;
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
@@ -148,35 +234,32 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
             continue;
         }
         let own_cmap = face.charmap().mappings().next().is_some();
-        // A legacy Thai subset may keep a Latin-only cmap beside its Thai glyphs, which only the
-        // PDF's verified maps reach (`composite_glyph_maps`); other programs keep theirs. Which
-        // is which comes from the two maps, not the font's name. A ToUnicode left unread for want
-        // of the allowance lists no copy, as for the metrics read below.
-        if own_cmap {
-            let refused = budget.refused();
-            let hides_thai = hides_mapped_thai(doc, font, &face, budget);
-            if budget.refused() > refused {
-                continue;
-            }
-            if !hides_thai {
-                return Some(bytes);
-            }
-        }
-        // A composite font's cmap is rebuilt only through Identity-H codes (`composite_glyph_maps`):
-        // with any other `/Encoding` nothing is, so its metrics aren't read, and a program with a
-        // cmap of its own is kept as it is, as when the rebuild finds nothing.
-        if font.name(b"Subtype") == Some(b"Type0") && !identity_h(doc, font) {
-            if own_cmap {
-                return Some(bytes);
-            }
+        let single_gid = only_outlined_gid(&face);
+        let mut reads = Reads::new(doc, budget);
+        let unicode = if own_cmap { thai_unicode_for_editor(font, &face, &mut reads) } else { None };
+        // A map refused by the allowance cannot tell us whether the program's cmap needs repair.
+        if reads.refused {
             continue;
         }
-        // PDF subsets may remove the Unicode cmap entirely. Rebuild an editor-only
-        // cmap from ToUnicode and the actual CID-to-glyph map; source bytes stay unchanged.
-        // Metrics read past the allowance, its widths' read of the program again included,
-        // adapt no copy.
-        let metrics = Metrics::from_dict_within(doc, font, budget);
-        if metrics.past_allowance {
+        if own_cmap && unicode.is_none() {
+            if let Some(gid) = single_gid
+                && stream_shares_single_gid(doc, descendant.as_ref(), gid, budget) != Some(false)
+            {
+                continue;
+            }
+            return Some(bytes);
+        }
+        // A composite font's cmap is rebuilt only through Identity-H codes (`composite_glyph_maps`):
+        // with any other `/Encoding` its metrics aren't read.
+        if font.name(b"Subtype") == Some(b"Type0") && !identity_h(doc, font) {
+            continue;
+        }
+        // Rebuild an editor-only cmap from ToUnicode and the actual CID-to-glyph map; source bytes
+        // stay unchanged. Reuse the map if we read it above; all other streams still pay for reads.
+        // Skip redundant structural glyphless checks when there isn't exactly one outlined glyph.
+        let known_glyphless = single_gid.is_none().then_some(false);
+        let metrics = Metrics::from_dict_with_reads(font, &mut reads, known_glyphless, unicode);
+        if metrics.glyphless || metrics.past_allowance {
             continue;
         }
         let mut mappings = std::collections::BTreeMap::new();
@@ -224,35 +307,66 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
     None
 }
 
-/// The CIDs (below 65 536) of a Type 0 font over an embedded TrueType program whose glyph has
-/// outline data, through `/CIDToGIDMap`; empty when the program or the map can't be read.
-/// Subsetters keep glyph ids and empty the glyphs they drop, so an empty glyph is a missing one.
-fn cids_with_outlines(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Vec<u64> {
+/// The CIDs (below 65 536) of a subset Type 0 font over an embedded TrueType program whose glyph
+/// has outline data, plus whether the font is a shared-glyph placeholder font. Decodes
+/// `FontFile2` and `/CIDToGIDMap` at most once each against `reads`.
+fn composite_outlines_and_glyphless(
+    doc: &Document,
+    font: &Dict,
+    is_subset: bool,
+    known_glyphless: Option<bool>,
+    reads: &mut Reads<'_>,
+) -> (Vec<u64>, bool) {
     use skrifa::raw::TableProvider as _;
+    if known_glyphless == Some(true) {
+        return (Vec::new(), true);
+    }
     let Some(descendant) = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref())
     else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    let Some(program) = dict(doc, descendant.get(b"FontDescriptor")).and_then(|d| d.get(b"FontFile2").cloned()) else { return Vec::new() };
-    let program = doc.resolve(&program);
-    let Object::Stream(stream) = program.as_ref() else { return Vec::new() };
-    let Some(bytes) = reads.decode(stream, MAX_SFNT) else { return Vec::new() };
-    let Some(loca) = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| face.loca(None).ok()) else { return Vec::new() };
+    let font_file2 = |doc: &Document, reads: &mut Reads<'_>| {
+        let program = dict(doc, descendant.get(b"FontDescriptor")).and_then(|d| d.get(b"FontFile2").cloned())?;
+        let program = doc.resolve(&program);
+        let Object::Stream(stream) = program.as_ref() else { return None };
+        reads.decode(stream, MAX_SFNT)
+    };
+    if !is_subset {
+        if known_glyphless == Some(false) {
+            return (Vec::new(), false);
+        }
+        let cid_to_gid = descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o));
+        let Some(Object::Stream(map)) = cid_to_gid.as_deref() else { return (Vec::new(), false) };
+        let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false) };
+        let Some(mapped_gid) = shared_single_gid(&map) else { return (Vec::new(), false) };
+        let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false) };
+        let glyphless = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| only_outlined_gid(&face)) == Some(mapped_gid);
+        return (Vec::new(), glyphless);
+    }
+    let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false) };
+    let Some(loca) = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| face.loca(None).ok()) else { return (Vec::new(), false) };
     let outlined = |gid: u32| loca.get_raw(gid as usize).zip(loca.get_raw(gid as usize + 1)).is_some_and(|(start, end)| end > start);
     match descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o)).as_deref() {
-        None | Some(Object::Name(_)) => bit_set_below_64k((0..loca.len().min(0x1_0000) as u32).filter(|&gid| outlined(gid))),
+        None | Some(Object::Name(_)) => (bit_set_below_64k((0..loca.len().min(0x1_0000) as u32).filter(|&gid| outlined(gid))), false),
         Some(Object::Stream(map)) => {
-            let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return Vec::new() };
-            bit_set_below_64k(
+            let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false) };
+            if known_glyphless.is_none()
+                && let Some(single_gid) = only_outlined_gid_from_loca(&loca)
+                && shared_single_gid(&map) == Some(single_gid)
+            {
+                return (Vec::new(), true);
+            }
+            let cids = bit_set_below_64k(
                 map.as_chunks::<2>()
                     .0
                     .iter()
                     .enumerate()
                     .filter(|(_, gid)| outlined(u32::from(u16::from_be_bytes(**gid))))
                     .map(|(cid, _)| cid as u32),
-            )
+            );
+            (cids, false)
         }
-        Some(_) => Vec::new(),
+        Some(_) => (Vec::new(), false),
     }
 }
 
@@ -880,18 +994,22 @@ pub fn base_font_name(doc: &Document, font: &Dict) -> String {
 /// Codespace ranges and CID mappings from an embedded CMap stream, at most
 /// [`MAX_CMAP_RANGES`] of each (every glyph searches them).
 #[allow(clippy::type_complexity)]
-fn parse_cmap(data: &[u8]) -> (Vec<(usize, Vec<u8>, Vec<u8>)>, Vec<(u32, u32, u32)>) {
+fn parse_cmap(data: &[u8]) -> (Vec<(usize, Vec<u8>, Vec<u8>)>, Vec<(u32, u32, u32)>, bool) {
     let (mut spaces, mut cids) = (Vec::new(), Vec::new());
+    let mut dropped = false;
+    let mut seen = HashSet::new();
     let mut toks = Lexer::new(data);
     while let Some(t) = toks.next() {
         match t {
             Tok::Word(b"begincodespacerange") => {
                 while let Some([lo, hi]) = entry(&mut toks, b"endcodespacerange") {
-                    if let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi)
-                        && lo.len() == hi.len()
-                        && spaces.len() < MAX_CMAP_RANGES
-                    {
-                        spaces.push((lo.len(), lo, hi));
+                    if let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) {
+                        // A code is at most four bytes; a repeated range can never match first, so it only costs every glyph a comparison.
+                        if lo.len() != hi.len() || !(1..=4).contains(&lo.len()) || spaces.len() >= MAX_CMAP_RANGES {
+                            dropped = true;
+                        } else if seen.insert((lo.clone(), hi.clone())) {
+                            spaces.push((lo.len(), lo, hi));
+                        }
                     }
                 }
             }
@@ -917,7 +1035,7 @@ fn parse_cmap(data: &[u8]) -> (Vec<(usize, Vec<u8>, Vec<u8>)>, Vec<(u32, u32, u3
         }
     }
     spaces.sort_by_key(|s| s.0);
-    (spaces, cids)
+    (spaces, cids, dropped)
 }
 
 impl Metrics {
@@ -933,6 +1051,7 @@ impl Metrics {
             default: 500.0,
             explicit_default: false,
             std14: Some(crate::Std14::Helvetica),
+            std14_named: false,
             scale: 0.001,
             ascent: 0.9,
             descent: -0.25,
@@ -946,7 +1065,9 @@ impl Metrics {
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             outlined_cids: Vec::new(),
+            glyphless: false,
             past_allowance: false,
+            codespaces_dropped: false,
         }
     }
 
@@ -963,25 +1084,32 @@ impl Metrics {
     /// it reads (a page's, say): each stream pays for what it decodes, usable or not. A stream the
     /// allowance can't pay for is left unread, and [`Metrics::past_allowance`] says so.
     pub fn from_dict_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Self {
-        let mut reads = Reads::new(doc, budget);
-        let mut m = Self::read_metrics(doc, font, &mut reads);
+        Self::from_dict_with_reads(font, &mut Reads::new(doc, budget), None, None)
+    }
+
+    fn from_dict_with_reads(font: &Dict, reads: &mut Reads<'_>, known_glyphless: Option<bool>, unicode: Option<Unicode>) -> Self {
+        let doc = reads.doc;
+        let mut m = Self::read_metrics(doc, font, reads);
         let base = base_font_name(doc, font);
         m.subset = base.len() > 7 && base.as_bytes()[6] == b'+' && base[..6].bytes().all(|b| b.is_ascii_uppercase());
         let (bold, italic) = style_from_name(&base);
         m.bold |= bold;
         m.italic |= italic;
         m.base_font = base;
-        if m.composite && m.subset {
-            m.outlined_cids = cids_with_outlines(doc, font, &mut reads);
+        m.glyphless = has_glyphless_font_name(doc, font);
+        if m.composite && !m.glyphless {
+            let (outlines, structural_glyphless) = composite_outlines_and_glyphless(doc, font, m.subset, known_glyphless, reads);
+            m.outlined_cids = outlines;
+            m.glyphless = structural_glyphless;
         }
         m.code_len = match &m.codes {
             Codes::One => 1,
             Codes::Two => 2,
-            Codes::Ranges(r) => r.last().map_or(2, |x| x.0),
+            Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
-        m.unicode = unicode_map(doc, font, m.composite, &mut reads);
-        if m.std14.is_some() {
-            embedded_widths(doc, font, &mut m, &mut reads);
+        m.unicode = unicode.unwrap_or_else(|| unicode_map(doc, font, m.composite, reads));
+        if m.std14.is_some() && !m.glyphless {
+            embedded_widths(doc, font, &mut m, reads);
         }
         m.past_allowance = reads.refused;
         let mut reverse = HashMap::new();
@@ -1019,7 +1147,8 @@ impl Metrics {
                 && let Object::Stream(s) = &*e
                 && let Some(data) = reads.decode(s, MAX_CMAP_BYTES)
             {
-                let (spaces, cids) = parse_cmap(&data);
+                let (spaces, cids, dropped) = parse_cmap(&data);
+                m.codespaces_dropped = dropped;
                 if !spaces.is_empty() {
                     m.codes = Codes::Ranges(spaces);
                 }
@@ -1099,7 +1228,9 @@ impl Metrics {
                 let base = String::from_utf8_lossy(font.name(b"BaseFont").unwrap_or(b"")).into_owned();
                 // The real face, bold and italic included: the published metrics differ by style,
                 // so Times-Bold is not Times-Roman and neither is Helvetica scaled.
-                m.std14 = crate::Std14::from_base_font(&base).or(Some(crate::Std14::Helvetica));
+                let recognised = crate::Std14::recognise(&base);
+                m.std14_named = matches!(recognised, Some((_, crate::Std14Match::Alias)));
+                m.std14 = recognised.map(|(face, _)| face).or(Some(crate::Std14::Helvetica));
             }
         }
         if let Some(d) = descriptor {
@@ -1148,7 +1279,7 @@ impl Metrics {
         out
     }
 
-    fn cid(&self, code: u32) -> u32 {
+    pub(crate) fn cid(&self, code: u32) -> u32 {
         if self.cid_map.is_empty() {
             return code;
         }
@@ -1173,6 +1304,24 @@ impl Metrics {
                 w => w / 1000.0,
             },
             None => self.default * self.scale,
+        }
+    }
+
+    /// Whether [`Metrics::width`] of `code` is a width the font declares: a `/Widths` entry (or
+    /// the embedded program's advance where `/Widths` is absent), a `/W` entry or an explicit
+    /// `/DW`, or the published metrics of the standard-14 face `/BaseFont` names. It is not for a
+    /// `/MissingWidth`, the implied `/DW` of 1000, or a standard-14 face guessed from the name.
+    pub fn width_declared(&self, code: u32) -> bool {
+        if self.composite {
+            let cid = self.cid(code);
+            return self.explicit_default || self.cid_widths.contains_key(&cid) || self.cid_ranges.find(cid).is_some();
+        }
+        if code.checked_sub(self.first).and_then(|i| self.widths.get(i as usize)).is_some() {
+            return true;
+        }
+        match self.std14.filter(|_| self.std14_named) {
+            Some(f) => u8::try_from(self.std14_code(f, code)).is_ok_and(|c| f.width(c) != 0.0),
+            None => false,
         }
     }
 
@@ -1209,6 +1358,9 @@ impl Metrics {
     /// Only asked for codes the font's Unicode mapping gives: a subset's `ToUnicode` lists the
     /// glyphs it kept, while its `/W` leaves out those of the default width (#1443).
     fn has_glyph(&self, code: u32) -> bool {
+        if self.glyphless {
+            return false;
+        }
         if self.composite {
             let cid = self.cid(code);
             // CID 0 is `.notdef` (an unmapped code lands there too), whatever ToUnicode says: Word
@@ -1258,9 +1410,9 @@ impl Metrics {
     /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
-        // A refused read cannot establish the mappings or glyphs needed to write new text.
-        // Empty text needs neither and remains usable for erasing existing text.
-        if self.past_allowance && !text.is_empty() {
+        // A glyphless OCR font has no real letterforms; a refused read cannot establish the mappings
+        // or glyphs needed to write new text (empty text still encodes unless glyphless).
+        if self.glyphless || (self.past_allowance && !text.is_empty()) {
             return None;
         }
         // The lowest code showing each wanted character. Explicit entries and the encoding are
@@ -2075,6 +2227,17 @@ mod encoding_tests {
             assert!(embedded_sfnt_within(&doc, &font, &mut budget).is_none());
         }
         assert_eq!(budget.remaining(), 0);
+    }
+
+    #[test]
+    fn named_glyphless_ocr_fonts_are_recognised_without_a_shared_gid_map() {
+        for base in ["GlyphlessFont", "ABCDEF+Glyphless", "HiddenHorzOCR", "ABCDEF+HiddenVertOCR"] {
+            let (doc, d) = simple(base, None, Some(Object::name("WinAnsiEncoding")));
+            let m = Metrics::from_dict(&doc, &d);
+            assert!(m.glyphless && is_glyphless(&doc, &d), "{base} must be marked glyphless by name alone");
+            assert!(!m.has_glyph(b'A'.into()), "{base} must not claim visible glyph outlines");
+            assert!(m.encode("A").is_none(), "{base} must not encode replacement text");
+        }
     }
 }
 
