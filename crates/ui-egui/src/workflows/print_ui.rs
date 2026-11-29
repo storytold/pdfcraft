@@ -1107,6 +1107,7 @@ mod tests {
             display_override: None,
             ready: None,
             reopen: false,
+            target_group: None,
         });
         app.print_requests.push((path.clone(), None));
         app.open_queued_print();
