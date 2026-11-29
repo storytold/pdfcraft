@@ -241,6 +241,10 @@ impl<'a> Detach<'a> {
             return None;
         }
         let mut out = action.clone();
+        // A structure destination names an element of the source's structure tree.
+        if s == Some(b"GoTo") {
+            out.remove(b"SD");
+        }
         let listed = match s {
             Some(b"SubmitForm" | b"ResetForm") => Some((&b"Fields"[..], action.int(b"Flags").is_some_and(|f| f & 1 != 0))),
             Some(b"Hide") => Some((&b"T"[..], false)),

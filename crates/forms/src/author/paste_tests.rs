@@ -79,3 +79,51 @@ fn a_chain_naming_one_action_many_times_stops_within_its_budget() {
     assert_eq!(cx.budget, 0, "every action looked at counts against the budget");
     assert!(cx.dropped > 0, "the chain is cut where the budget ran out");
 }
+
+#[test]
+fn a_chain_longer_than_the_depth_limit_is_cut_there() {
+    let (doc, field, _) = setup();
+    let mut chain = action(&[("S", s("JavaScript")), ("JS", text("last"))]);
+    for _ in 0..MAX_ACTION_DEPTH + 8 {
+        chain = action(&[("S", s("JavaScript")), ("JS", text("1")), ("Next", chain)]);
+    }
+    let mut cx = detach(&doc, field);
+    let out = cx.detached(&chain, 0).unwrap();
+    let mut kept = 0;
+    let mut at = Some(&out);
+    while let Some(a) = at {
+        kept += 1;
+        at = a.as_dict().and_then(|d| d.get(b"Next"));
+    }
+    assert_eq!(kept, MAX_ACTION_DEPTH + 1, "actions at depths 0 to the limit are kept");
+    assert_eq!(cx.dropped, 1);
+}
+
+#[test]
+fn the_action_budget_is_shared_by_the_field_and_its_widgets() {
+    let (mut doc, field, _) = setup();
+    let looped = doc.add(Dict::new());
+    doc.set(looped, action(&[("S", s("JavaScript")), ("JS", text("1")), ("Next", Object::Array(vec![Object::Ref(looped); 8]))]));
+    let mut cx = detach(&doc, field);
+    let mut own = Dict::new();
+    own.set(b"A".to_vec(), Object::Ref(looped));
+    cx.actions(&mut own);
+    let uri = action(&[("S", s("URI")), ("URI", text("https://example.com"))]);
+    let mut widget = Dict::new();
+    widget.set(b"AA".to_vec(), action(&[("E", uri)]));
+    cx.actions(&mut widget);
+    assert_eq!(cx.budget, 0);
+    assert!(widget.get(b"AA").is_none(), "the field's chain spent the budget the widget's actions share: {widget:?}");
+}
+
+#[test]
+fn a_go_to_keeps_its_named_destination_but_not_its_structure_destination() {
+    let (mut doc, field, _) = setup();
+    let elem = doc.add(Dict::new());
+    let mut cx = detach(&doc, field);
+    let goto = action(&[("S", s("GoTo")), ("D", text("chapter")), ("SD", Object::Array(vec![Object::Ref(elem), s("Fit")]))]);
+    let out = cx.detached(&goto, 0).unwrap();
+    let out = out.as_dict().unwrap();
+    assert_eq!(out.get(b"D"), Some(&text("chapter")));
+    assert!(out.get(b"SD").is_none(), "{out:?}");
+}

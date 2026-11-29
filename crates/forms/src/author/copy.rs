@@ -8,9 +8,10 @@ use std::collections::HashMap;
 
 use super::{Dict, Document, Field, FieldKind, FormError, ObjRef, Object, PdfString, Widget, fields, invalid, page_refs};
 
-/// Keys a copy never takes from its source: what ties a field into the tree, names it, or binds
-/// it to a structure element or an XFA template node.
-pub(super) const COPY_DROPS: [&[u8]; 8] = [b"Kids", b"Parent", b"T", b"NM", b"StructParent", b"PCSom", b"PCXfaNode", b"PCItems"];
+/// Keys a copy never takes from its source: what ties a field into the tree or onto its page
+/// (the copy is put on its own, [`put`]), names it, or binds it to a structure element or an XFA
+/// template node. A pasted widget keeping its `/P` would carry the source's whole page tree.
+pub(super) const COPY_DROPS: [&[u8]; 9] = [b"Kids", b"Parent", b"P", b"T", b"NM", b"StructParent", b"PCSom", b"PCXfaNode", b"PCItems"];
 
 /// Give widget `w` a look of its own: every stream its `/AP` reaches (`/N`, `/D`, `/R`, directly
 /// or per state) is added again as a new object, and an indirect `/MK` or `/BS` becomes direct,
