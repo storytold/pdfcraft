@@ -71,8 +71,9 @@ update the numbers.
 - **Missing:** our own renderer (M2: `model` crate, font engine, DisplayList devices, ADR-0004), or
   an owner decision to adopt another engine; and any measurement of rendering against Acrobat.
 - **Progress:** non-embedded Type 0 fonts in Adobe CJK collections use ranked bundled faces, with
-  further faces tried by Unicode for missing glyphs. Coverage remains limited by the available
-  fonts and by collection-specific glyph forms.
+  further faces tried by Unicode for missing glyphs. Installed CJK faces are limited to on-screen
+  rendering. CNS1 may use a Japanese Han face without a bundled Traditional Chinese face; missing
+  Unicode mappings and joined-script shaping remain unsupported.
 - **Evidence:** pages are drawn by `craft-pdf` from the pinned `craft-libs` revision; the CJK
   fallback hook is patched in `vendor/hayro-interpret`. `lopdf` still backs document inspection.
   All 7 rendering P0 features are `partial`. User reports: TikZ pattern

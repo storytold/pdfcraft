@@ -146,7 +146,6 @@ fn system_fallback(query: &FontQuery) -> Option<(FontData, u32)> {
     let FontQuery::Fallback(query) = query else { return None };
     crate::system_font::fallback(query)
 }
-
 /// Hard cap on a rendered side, to bound memory at extreme zoom levels (tiling arrives in M3.3).
 pub const MAX_SIDE: f32 = 8192.0;
 /// Hard cap on rendered pixels per page (~64 MP ≈ 256 MB RGBA).
