@@ -4,6 +4,7 @@ use super::*;
 fn varied_page(n: usize) -> Page {
     let blocks = (0..n)
         .map(|i| Block {
+            tag_level: None,
             cell: None,
             rows: Vec::new(),
             element: None,
@@ -49,6 +50,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
 
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -235,6 +237,7 @@ fn word_keeps_a_page_with_a_clear_image_and_big_title_in_flow() {
 fn word_overlap_does_not_consume_invoice_body_space() {
     let mut p = table_page();
     p.blocks.push(Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -397,6 +400,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     let mut p = page();
     p.height = 2400.0;
     p.blocks.push(Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -471,6 +475,7 @@ fn rtf_paras(r: &str) -> Vec<Vec<RtfRun>> {
 fn rtf_escapes_and_sizes() {
     let mut p = page();
     p.blocks.push(Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -570,6 +575,7 @@ fn rtf_keeps_pages_without_text() {
 /// A 3-column table with a spanning header row and a hole in the last row.
 fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -600,6 +606,7 @@ fn table_page() -> Page {
             // A2's row is missing its third cell (an empty cell in the grid).
             cell("Totals", 72.0, 530.0, 240.0),
             Block {
+                tag_level: None,
                 cell: None,
                 rows: Vec::new(),
                 element: None,
@@ -678,6 +685,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             let (row, col) = (i / 2, i / 2 + i % 2);
             let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
             Block {
+                tag_level: None,
                 cell: None,
                 rows: Vec::new(),
                 element: None,
@@ -712,6 +720,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                 (0..n).map(move |col| {
                     let (x, y) = (20.0 + col as f64 * 22.0, 700.0 - row as f64 * 14.0);
                     Block {
+                        tag_level: None,
                         cell: None,
                         rows: Vec::new(),
                         element: None,
@@ -740,6 +749,7 @@ fn word_opens_tables_up_to_its_column_limit() {
 
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
     Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -885,6 +895,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
 #[test]
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -1208,6 +1219,7 @@ fn markdown_has_headings_paragraphs_and_page_rules_in_order() {
 #[test]
 fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -1272,6 +1284,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 #[test]
 fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -1316,6 +1329,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     // Text turned 90 degrees clockwise (rotation = -90°): lines run top to bottom (y = 540
     // down to 468) and follow each other right to left (x = 676, 654.4, 632.8, 611.2).
     let turned_line = |t: &str, x: f64, size: f64| Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -1905,6 +1919,7 @@ fn word_text_boxes_have_a_fallback_for_word_2007() {
 fn word_rotated_text_is_a_turned_line() {
     let mut p = page();
     p.blocks.push(Block {
+        tag_level: None,
         cell: None,
         rows: Vec::new(),
         element: None,
@@ -2456,4 +2471,30 @@ fn number_labels_are_read_strictly() {
     for not in ["0.", "1234.", "1.5", "a.", "A)", "J.", "", ")", "1", "1.)", "١."] {
         assert_eq!(number_of(not), None, "{not}");
     }
+}
+
+/// On a page whose tags mark its headings, the tags say which paragraphs are headings: a large
+/// line tagged as a paragraph is body text, a small one tagged `H1` a heading. A page with no
+/// heading tags keeps telling headings by size.
+#[test]
+fn heading_tags_decide_the_headings() {
+    let tagged = |t: &str, size: f64, y: f64, l: u8| Block { size, tag_level: Some(l), ..line(t, 72.0, 400.0, y) };
+    let styles = |blocks: Vec<Block>| {
+        let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+        let xml = part(&docx(&[p], "Tags"), "word/document.xml");
+        xml.split("<w:p>")
+            .skip(1)
+            .map(|p| p.split("<w:pStyle w:val=\"").nth(1).and_then(|s| s.split('"').next()).unwrap_or("").to_string())
+            .collect::<Vec<_>>()
+    };
+    let body = |y: f64| tagged("Ordinary body text runs along at the body size.", 10.0, y, 0);
+    let page = vec![tagged("Example table", 10.0, 700.0, 1), tagged("This is an example of a data table.", 16.0, 680.0, 0), body(660.0), body(640.0)];
+    assert_eq!(styles(page), ["Heading1", "", "", ""]);
+    // Untagged, the large line is a heading by its size.
+    let plain = vec![
+        Block { size: 16.0, ..line("A large line.", 72.0, 400.0, 700.0) },
+        Block { tag_level: None, ..body(660.0) },
+        Block { tag_level: None, ..body(640.0) },
+    ];
+    assert_eq!(styles(plain).first().map(String::as_str), Some("Heading1"));
 }

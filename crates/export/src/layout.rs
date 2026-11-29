@@ -29,6 +29,9 @@ pub struct Block {
     /// The paragraph a Tagged PDF puts this text in (its structure element), `None` for untagged
     /// text: blocks of one paragraph are its runs, in their order, wherever they stand.
     pub element: Option<u32>,
+    /// The heading level a Tagged PDF's structure gives the block: 1 to 6 for `H1` to `H6`, 0
+    /// for a paragraph or any other type; `None` untagged.
+    pub tag_level: Option<u8>,
 }
 
 /// One row of a [`Block`]: its text, and the break before it (`None` for the first row).
@@ -185,8 +188,13 @@ pub(crate) fn body_size(pages: &[Page]) -> f64 {
     by.into_iter().max_by_key(|e| e.1).map_or(11.0, |e| e.0 as f64 / 2.0)
 }
 
-/// Heading level for a block: 1 for ≥ 1.6× the body size, 2 for ≥ 1.25×, 0 for body text.
-fn level(b: &Block, body: f64) -> u8 {
+/// Heading level for a block: 1 for ≥ 1.6× the body size, 2 for ≥ 1.25×, 0 for body text. On a
+/// page whose tags mark headings (`tags`), a tagged block's level is its tag's: `H1` is 1, `H2`
+/// and deeper 2, and a tagged paragraph is body text however large it is set.
+fn level(b: &Block, body: f64, tags: bool) -> u8 {
+    if tags && let Some(l) = b.tag_level {
+        return l.min(2);
+    }
     let short = b.text.len() < 200;
     if short && b.size >= body * 1.6 {
         1
@@ -365,16 +373,22 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
 /// [`paragraphs`] as the flowing writers lay them out, top to bottom: a paragraph that wraps onto
 /// the next line is joined to it (`flow::join_wrapped`). `body` is the body text size.
 pub(crate) fn flowing_paragraphs<'a>(blocks: &'a [Block], skip: &[bool], body: f64) -> Vec<Vec<Run<'a>>> {
-    super::flow::join_wrapped(paragraphs(blocks, skip), |runs| para_level(runs, body))
+    let tags = heading_tags(blocks);
+    super::flow::join_wrapped(paragraphs(blocks, skip), |runs| para_level(runs, body, tags))
+}
+
+/// Whether a page's tags mark any heading: then they say which of its paragraphs are headings.
+fn heading_tags(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| b.tag_level.is_some_and(|l| l > 0))
 }
 
 /// A paragraph's heading level: the lowest of its runs', so body text that runs on after a bold
 /// lead-in on the same line keeps the paragraph body text. A marker set smaller than the first run
 /// (a footnote number, "st" in "1st") does not count, so a heading keeps its footnote marker.
-fn para_level(runs: &[Run], body: f64) -> u8 {
+fn para_level(runs: &[Run], body: f64, tags: bool) -> u8 {
     let Some(first) = runs.first() else { return 0 };
     let marker = |r: &Run| r.block.size < first.block.size * 0.9 && r.block.text.trim().chars().count() <= 3;
-    runs.iter().filter(|r| !marker(r)).map(|r| level(r.block, body)).min().unwrap_or(0)
+    runs.iter().filter(|r| !marker(r)).map(|r| level(r.block, body, tags)).min().unwrap_or(0)
 }
 
 /// A cell is short: taller blocks are body text (or a multi-column layout), not table cells.
@@ -1282,6 +1296,7 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
             out.push(Item::PageBreak);
         }
         let (tables, consumed) = tables(&p.blocks, &p.rules);
+        let tags = heading_tags(&p.blocks);
         // A paragraph sits where its first run does: its other runs follow along its line and the
         // lines it wraps onto.
         let mut parts: Vec<([f64; 4], f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
@@ -1289,7 +1304,7 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
             .filter_map(|runs| {
                 let first = runs.first()?.block;
                 let x1 = runs.iter().map(|r| r.block.rect[2]).fold(first.rect[2], f64::max);
-                let lvl = para_level(&runs, body);
+                let lvl = para_level(&runs, body, tags);
                 Some(([first.rect[0], first.rect[1], x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
             })
             .collect();

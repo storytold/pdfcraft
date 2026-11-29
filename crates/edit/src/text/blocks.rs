@@ -437,6 +437,9 @@ pub struct ReadingBlocks {
     /// first line belongs to, by object number. Reading splits a paragraph where its style
     /// changes; blocks of one element are runs of one paragraph.
     pub elements: Vec<Option<u32>>,
+    /// For each of `blocks`, the heading level its structure element's type gives it (1 to 6
+    /// for `H1` to `H6`, 0 for a paragraph or any other type); `None` untagged.
+    pub levels: Vec<Option<u8>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
@@ -446,10 +449,11 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     let (lines, truncated) = reading_lines(doc, page)?;
     let blocks = regions::group_reading_blocks(&lines);
     let tagged = lines.iter().any(|l| l.element.is_some());
-    let in_table = if tagged { super::structure::page_cells(doc, &page_dict(doc, page)?.dict) } else { Default::default() };
+    let (in_table, levels_of) = if tagged { super::structure::page_cells_and_levels(doc, &page_dict(doc, page)?.dict) } else { Default::default() };
     let elements: Vec<Option<u32>> = blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element)).collect();
     let cells = elements.iter().map(|e| e.and_then(|e| in_table.get(&e).copied())).collect();
-    Ok(ReadingBlocks { blocks, truncated, cells, elements })
+    let levels = elements.iter().map(|e| e.and_then(|e| levels_of.get(&e).copied())).collect();
+    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.

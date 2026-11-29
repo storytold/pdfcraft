@@ -269,13 +269,14 @@ impl crate::Document {
                 let forms_unread = reading.truncated;
                 let cells = reading.cells;
                 let elements = reading.elements;
+                let levels = reading.levels;
                 let blocks = reading
                     .blocks
                     .into_iter()
                     .enumerate()
-                    .map(|(k, b)| ((cells.get(k).copied().flatten(), elements.get(k).copied().flatten()), b))
+                    .map(|(k, b)| ((cells.get(k).copied().flatten(), elements.get(k).copied().flatten(), levels.get(k).copied().flatten()), b))
                     .filter(|(_, b)| !b.text.trim().is_empty())
-                    .map(|((cell, element), b)| {
+                    .map(|((cell, element, tag_level), b)| {
                         let (bold, italic) = weight_and_slant(&b.base_font);
                         // `text` is trimmed; the editor text keeps the source's own spaces.
                         let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
@@ -314,6 +315,7 @@ impl crate::Document {
                             }),
                             rows,
                             element,
+                            tag_level,
                         }
                     })
                     .collect();

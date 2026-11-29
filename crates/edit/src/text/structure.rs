@@ -127,30 +127,49 @@ fn table_span(doc: &Document, dict: &Dict, key: &[u8]) -> u32 {
     found.filter(|n| *n >= 1).map_or(1, |n| u32::try_from(n).unwrap_or(MAX_SPAN).min(MAX_SPAN))
 }
 
-/// For each block-level element on the page that is in a table cell, that cell.
-pub(crate) fn page_cells(doc: &Document, page: &Dict) -> HashMap<u32, TableCell> {
-    page_structure(doc, page).1
+/// For each block-level element on the page that is in a table cell, that cell; and for each
+/// block-level element the heading level its type gives it (0 for a paragraph, a cell or any
+/// other type that is not a heading).
+pub(crate) fn page_cells_and_levels(doc: &Document, page: &Dict) -> (HashMap<u32, TableCell>, HashMap<u32, u8>) {
+    let (_, cells, levels) = page_structure(doc, page);
+    (cells, levels)
 }
 
-/// [`page_elements`] and [`page_cells`] in one walk.
-fn page_structure(doc: &Document, page: &Dict) -> (HashMap<i64, u32>, HashMap<u32, TableCell>) {
-    let (mut out, mut cells) = (HashMap::new(), HashMap::new());
-    let Some(key) = page.get(b"StructParents").and_then(|k| doc.resolve(k).as_int()) else { return (out, cells) };
-    let Some(root) = doc.trailer().get(b"Root").and_then(|r| doc.dict(r)) else { return (out, cells) };
-    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| doc.dict(t)) else { return (out, cells) };
+/// The heading level a block-level element's type gives it: 1 to 6 for `H1` to `H6`, 1 for `H`,
+/// 0 for any other type (ISO 32000-2 §14.8.4.3.2).
+fn heading_level(kind: &[u8]) -> u8 {
+    match kind {
+        b"H" | b"H1" | b"Title" => 1,
+        [b'H', d @ b'2'..=b'6'] => d - b'0',
+        _ => 0,
+    }
+}
+
+/// What one walk of a page's structure gives: [`page_elements`], each block-level element's
+/// table cell, and each one's [`heading_level`].
+type Structure = (HashMap<i64, u32>, HashMap<u32, TableCell>, HashMap<u32, u8>);
+
+/// [`page_elements`], the elements' table cells and their heading levels in one walk.
+fn page_structure(doc: &Document, page: &Dict) -> Structure {
+    let (mut out, mut cells, mut levels) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let Some(key) = page.get(b"StructParents").and_then(|k| doc.resolve(k).as_int()) else { return (out, cells, levels) };
+    let Some(root) = doc.trailer().get(b"Root").and_then(|r| doc.dict(r)) else { return (out, cells, levels) };
+    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| doc.dict(t)) else { return (out, cells, levels) };
     let roles = tree.get(b"RoleMap").and_then(|m| doc.dict(m)).unwrap_or_default();
-    let Some(parents) = tree.get(b"ParentTree").and_then(|p| doc.dict(p)) else { return (out, cells) };
-    let Some(array) = number_tree_get(doc, &parents, key) else { return (out, cells) };
-    let Some(array) = doc.resolve(&array).as_array().cloned() else { return (out, cells) };
+    let Some(parents) = tree.get(b"ParentTree").and_then(|p| doc.dict(p)) else { return (out, cells, levels) };
+    let Some(array) = number_tree_get(doc, &parents, key) else { return (out, cells, levels) };
+    let Some(array) = doc.resolve(&array).as_array().cloned() else { return (out, cells, levels) };
     let mut blocks: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
     for (mcid, entry) in array.iter().enumerate().take(MAX_MCIDS) {
         let Some(element) = entry.as_ref() else { continue };
         let block = *blocks.entry(element).or_insert_with(|| {
             let block = block_of(doc, &roles, element);
-            if let Some(b) = block
-                && let Some(cell) = cell_of(doc, &roles, b)
-            {
-                cells.insert(b.num, cell);
+            if let Some(b) = block {
+                if let Some(cell) = cell_of(doc, &roles, b) {
+                    cells.insert(b.num, cell);
+                }
+                let kind = doc.dict(&Object::Ref(b)).and_then(|d| d.get(b"S").and_then(Object::as_name).map(|s| role(&roles, s))).unwrap_or_default();
+                levels.insert(b.num, heading_level(&kind));
             }
             block
         });
@@ -158,7 +177,7 @@ fn page_structure(doc: &Document, page: &Dict) -> (HashMap<i64, u32>, HashMap<u3
             out.insert(mcid, block.num);
         }
     }
-    (out, cells)
+    (out, cells, levels)
 }
 
 /// The table cell `block` is in: the nearest `TH`/`TD` up its `/P` chain (the block itself
@@ -344,6 +363,13 @@ mod tests {
     /// Document > Table > TBody > TR > [TH (MCID 0), TD > P (MCID 1)], and a P outside the table
     /// (MCID 2). A TR outside a Table is not a table.
     #[test]
+    fn heading_types_give_heading_levels() {
+        for (kind, level) in [(&b"H1"[..], 1), (b"H", 1), (b"Title", 1), (b"H2", 2), (b"H6", 6), (b"H7", 0), (b"P", 0), (b"TD", 0), (b"", 0)] {
+            assert_eq!(heading_level(kind), level, "{}", String::from_utf8_lossy(kind));
+        }
+    }
+
+    #[test]
     fn table_cells_name_their_row_and_table() {
         let mut doc = Document::new_empty();
         let root = doc.add(Object::Null);
@@ -373,7 +399,7 @@ mod tests {
         let table_attrs = Object::Dict(dict(vec![("O", name("Table")), ("ColSpan", Object::Int(3))]));
         with_attrs(&mut doc, cell, "TD", Object::Array(vec![layout, Object::Int(0), table_attrs]));
         let page = dict(vec![("StructParents", Object::Int(0))]);
-        let cells = page_cells(&doc, &page);
+        let cells = page_cells_and_levels(&doc, &page).0;
         let at = |cell: ObjRef, header, row_span, col_span| TableCell { table: table.num, row: row.num, cell: cell.num, header, row_span, col_span };
         assert_eq!(cells.get(&head.num), Some(&at(head, true, 2, 1)));
         assert_eq!(cells.get(&inner.num), Some(&at(cell, false, 1, 3)));
