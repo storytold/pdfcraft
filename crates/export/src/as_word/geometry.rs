@@ -61,22 +61,47 @@ pub(crate) fn shading(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Optio
     }
     let page_area = (page.0 * page.1).abs();
     let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
-    fills
+    let white = |f: &Fill| f.color.iter().all(|c| *c >= WHITE);
+    // The fills that touch it and are not the page, in painting order.
+    let near: Vec<&Fill> = fills
         .iter()
-        .enumerate()
-        .filter(|(_, f)| {
+        .filter(|f| {
             let r = f.rect;
             r.iter().all(|v| v.is_finite())
-                && !f.color.iter().all(|c| *c >= WHITE)
                 && !(page_area.is_finite() && page_area > 0.0 && area(r) > page_area * MAX_FILL_SHARE)
-                && r[0] - SLACK <= rect[0]
-                && r[1] - SLACK <= rect[1]
-                && rect[2] <= r[2] + SLACK
-                && rect[3] <= r[3] + SLACK
+                && r[0] < rect[2]
+                && rect[0] < r[2]
+                && r[1] < rect[3]
+                && rect[1] < r[3]
         })
-        // Smallest first; of equal ones, the last painted.
-        .min_by(|(i, a), (j, b)| area(a.rect).total_cmp(&area(b.rect)).then(j.cmp(i)))
-        .map(|(_, f)| f.color)
+        .collect();
+    let holds = |r: [f64; 4]| r[0] - SLACK <= rect[0] && r[1] - SLACK <= rect[1] && rect[2] <= r[2] + SLACK && rect[3] <= r[3] + SLACK;
+    // Smallest first; of equal ones, the last painted.
+    let whole = near
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !white(f) && holds(f.rect))
+        .min_by(|(i, a), (j, b)| area(a.rect).total_cmp(&area(b.rect)).then(j.cmp(i)));
+    if let Some((_, f)) = whole {
+        return Some(f.color);
+    }
+    // A box painted in strips (a cell's padding bands and a box behind each line, as Word
+    // writes them): every point of a 3 × 3 grid over the text under one colour, the last fill
+    // painted at each point.
+    let inset = |lo: f64, hi: f64| (lo + SLACK).min((lo + hi) / 2.0);
+    let (x0, x1) = (inset(rect[0], rect[2]), -inset(-rect[2], -rect[0]));
+    let (y0, y1) = (inset(rect[1], rect[3]), -inset(-rect[3], -rect[1]));
+    let mut colour: Option<[f64; 3]> = None;
+    for x in [x0, (x0 + x1) / 2.0, x1] {
+        for y in [y0, (y0 + y1) / 2.0, y1] {
+            let top = near.iter().rev().find(|f| f.rect[0] <= x && x <= f.rect[2] && f.rect[1] <= y && y <= f.rect[3])?;
+            if white(top) || colour.is_some_and(|c| c != top.color) {
+                return None;
+            }
+            colour = Some(top.color);
+        }
+    }
+    colour
 }
 
 /// How far (points, at least) a line's centre may be from the column's and still be centred.
@@ -138,6 +163,30 @@ mod tests {
         assert_eq!(shading(&fills, [50.0, 150.0, 200.0, 160.0], size), None, "white paper is no shading");
         assert_eq!(shading(&fills, [50.0, 300.0, 200.0, 310.0], size), None, "a page-sized fill is the background");
         assert_eq!(shading(&fills, [f64::NAN, 0.0, 1.0, 1.0], size), None);
+    }
+
+    /// A cell background painted in strips (padding bands and a box behind each line, as Word
+    /// writes it) shades the cell's two lines of text; a white box over part of it does not.
+    #[test]
+    fn a_box_painted_in_strips_shades_the_text_on_it() {
+        let blue = [0.553, 0.702, 0.886];
+        let strip = |rect: [f64; 4]| Fill { rect, color: blue };
+        let fills = [
+            strip([84.8, 632.6, 161.5, 647.5]),
+            strip([84.8, 591.4, 90.0, 632.6]),
+            strip([156.4, 591.4, 161.5, 632.6]),
+            strip([84.8, 576.5, 161.5, 591.4]),
+            strip([90.0, 618.0, 156.4, 632.6]),
+            strip([90.0, 603.4, 156.4, 618.0]),
+            strip([90.0, 591.4, 156.4, 603.4]),
+        ];
+        let size = (612.0, 792.0);
+        let two_lines = [90.0, 600.0, 140.0, 626.0];
+        assert_eq!(shading(&fills, two_lines, size), Some(blue));
+        let mut covered = fills.to_vec();
+        covered.push(Fill { rect: [88.0, 610.0, 158.0, 640.0], color: [1.0; 3] });
+        assert_eq!(shading(&covered, two_lines, size), None, "white paper over the strips");
+        assert_eq!(shading(&fills[..4], two_lines, size), None, "the frame alone leaves the text unshaded");
     }
 
     #[test]
