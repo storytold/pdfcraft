@@ -915,6 +915,34 @@ fn deleting_a_page_removes_a_chain_of_bookmarks_to_it() {
 }
 
 #[test]
+fn deleting_a_page_removes_a_deep_chain_of_bookmarks_to_it() {
+    // Two thousand nested bookmarks to A2, built bottom-up from one added bookmark: the removal
+    // cascades through every level and leaves only the bookmark to A1.
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Top", 1).unwrap();
+    let mut parent = *crate::outline::items(&doc).last().unwrap();
+    let dest = doc.get(parent).as_dict().and_then(|d| d.get(b"Dest").cloned()).unwrap();
+    for level in 0..2_000 {
+        let mut item = Dict::new();
+        item.set(b"Title".to_vec(), Object::String(PdfString::text(&format!("Level {level}"))));
+        item.set(b"Parent".to_vec(), Object::Ref(parent));
+        item.set(b"Dest".to_vec(), dest.clone());
+        let child = doc.add(Object::Dict(item));
+        doc.update_dict(parent, |d| {
+            d.set(b"First".to_vec(), Object::Ref(child));
+            d.set(b"Last".to_vec(), Object::Ref(child));
+        })
+        .unwrap();
+        parent = child;
+    }
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep"]);
+    }
+}
+
+#[test]
 fn deleting_the_last_child_page_later_removes_the_kept_heading() {
     // Deleting A2 keeps "Part" as a heading for its child to A3; deleting A3 next leaves it empty.
     let mut doc = doc_a();

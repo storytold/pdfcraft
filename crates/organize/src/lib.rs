@@ -12,6 +12,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, XrefEntry};
+use std::collections::{HashMap, HashSet};
 
 mod attachments;
 mod boxes;
@@ -361,24 +362,32 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
             d.remove(key);
         })?;
     }
+    if stripped.is_empty() {
+        return Ok(());
+    }
     let destinationless = |h: ObjRef| doc.get(h).as_dict().is_some_and(|d| !d.contains(b"Dest") && !d.contains(b"A"));
     // An item goes once it has no destination and every child of it goes, and it either lost its
     // destination here or has children: so removal cascades up any depth, and a heading kept by an
-    // earlier deletion goes once this call removes its last children.
-    let mut orphans: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
-    loop {
-        let before = orphans.len();
-        for &h in &outline_items {
-            if orphans.contains(&h) || !destinationless(h) {
-                continue;
-            }
-            let kids = outline::children(doc, h);
-            if (stripped.contains(&h) || !kids.is_empty()) && kids.iter().all(|k| orphans.contains(k)) {
-                orphans.insert(h);
-            }
+    // earlier deletion goes once this call removes its last children. Each item counts its
+    // children still present, and a removal notifies its parents, so the work is linear in the outline.
+    let mut parents: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+    let mut present: HashMap<ObjRef, usize> = HashMap::new();
+    for &h in &outline_items {
+        let kids = outline::children(doc, h);
+        present.insert(h, kids.len());
+        for k in kids {
+            parents.entry(k).or_default().push(h);
         }
-        if orphans.len() == before {
-            break;
+    }
+    let mut queue: Vec<ObjRef> = stripped.iter().copied().filter(|h| present.get(h) == Some(&0) && destinationless(*h)).collect();
+    let mut orphans: HashSet<ObjRef> = queue.iter().copied().collect();
+    while let Some(h) = queue.pop() {
+        for &p in parents.get(&h).map(Vec::as_slice).unwrap_or_default() {
+            let Some(left) = present.get_mut(&p) else { continue };
+            *left = left.saturating_sub(1);
+            if *left == 0 && destinationless(p) && orphans.insert(p) {
+                queue.push(p);
+            }
         }
     }
     outline::unlink_items(doc, &orphans.into_iter().collect::<Vec<_>>())?;
