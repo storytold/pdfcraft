@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use super::super::layout::Page;
+use super::super::layout::{Item, Page, Run};
 
 /// The top band (a fraction of the page height) a running header sits in.
 const HEADER_BAND: f64 = 0.16;
@@ -240,6 +240,121 @@ pub(crate) fn split(page: &Page, running: &Running, index: usize, band: Option<B
         fills: if band.is_none() { page.fills.clone() } else { Vec::new() },
         ..page.clone()
     }
+}
+
+/// A part's text line no taller than this many times its size is one line of text: only those
+/// share a line with other text.
+const ONE_LINE: f64 = 1.7;
+/// At most this many stretches of a part are matched into lines, so a hostile part stays quick;
+/// past it each stretch is a line of its own.
+const MAX_STRETCHES: usize = 128;
+
+/// What a header or footer part is made of, in order.
+pub(crate) enum Piece<'a> {
+    /// A table or a picture, flowed as the body flows it.
+    Item(Item<'a>),
+    /// One line of text: its stretches from left to right (the runs of each), and its heading
+    /// level.
+    Line(Vec<Vec<Run<'a>>>, u8),
+}
+
+/// The box around `runs`' blocks; `None` when it is not finite.
+pub(crate) fn runs_box(runs: &[Run]) -> Option<[f64; 4]> {
+    let first = runs.first()?.block.rect;
+    let b = runs.iter().fold(first, |a, r| {
+        let q = r.block.rect;
+        [a[0].min(q[0]), a[1].min(q[1]), a[2].max(q[2]), a[3].max(q[3])]
+    });
+    b.iter().all(|v| v.is_finite()).then_some(b)
+}
+
+/// Whether boxes `a` and `b` share a line: they overlap by more than half the shorter's height.
+fn same_line(a: [f64; 4], b: [f64; 4]) -> bool {
+    let overlap = a[3].min(b[3]) - a[1].max(b[1]);
+    overlap > 0.5 * (a[3] - a[1]).min(b[3] - b[1])
+}
+
+/// The items of a header or footer part with its text set line by line, as the page sets it: a
+/// paragraph the body flow joined over several lines (two lines set flush right, a title above a
+/// date) is a line each, and the paragraphs that share a line (a title at the left, the page
+/// number at the right) are its stretches. A line goes where its first stretch was.
+pub(crate) fn lines(items: Vec<Item<'_>>) -> Vec<Piece<'_>> {
+    /// One stretch of text: its runs, heading level, box, and whether it is one line tall.
+    struct Stretch<'a> {
+        runs: Vec<Run<'a>>,
+        lvl: u8,
+        rect: Option<[f64; 4]>,
+        one_line: bool,
+    }
+    enum Slot<'a> {
+        Item(Item<'a>),
+        Stretch(usize),
+    }
+    let mut stretches: Vec<Option<Stretch>> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
+    for it in items {
+        let Item::Para(runs, lvl) = it else {
+            slots.push(Slot::Item(it));
+            continue;
+        };
+        // The paragraph's runs, a line each: a run goes on the line before when it shares it.
+        let mut split: Vec<Vec<Run>> = Vec::new();
+        for r in runs {
+            match split.last_mut() {
+                Some(line) if runs_box(line).is_some_and(|b| same_line(b, r.block.rect)) => line.push(r),
+                _ => split.push(vec![r]),
+            }
+        }
+        for line in split {
+            let rect = runs_box(&line);
+            let size = line.iter().map(|r| r.block.size).fold(0.0, f64::max);
+            let one_line = rect.is_some_and(|b| size.is_finite() && size > 0.0 && b[3] - b[1] <= ONE_LINE * size);
+            slots.push(Slot::Stretch(stretches.len()));
+            stretches.push(Some(Stretch { runs: line, lvl, rect, one_line }));
+        }
+    }
+    // Each stretch's line: the first line before it that it shares, clear of that line's
+    // stretches; a line of its own otherwise.
+    let mut line_of: Vec<usize> = Vec::with_capacity(stretches.len());
+    for (k, s) in stretches.iter().enumerate() {
+        let Some(s) = s.as_ref().filter(|s| s.one_line) else {
+            line_of.push(k);
+            continue;
+        };
+        let other = |j: usize| stretches.get(j).and_then(Option::as_ref);
+        let joins = |j: usize| other(j).is_some_and(|a| a.one_line && matches!((a.rect, s.rect), (Some(a), Some(b)) if same_line(a, b)));
+        let clear = |line: usize| {
+            line_of
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| **l == line)
+                .all(|(j, _)| matches!((other(j).and_then(|a| a.rect), s.rect), (Some(a), Some(b)) if a[2] <= b[0] || b[2] <= a[0]))
+        };
+        let line =
+            if stretches.len() > MAX_STRETCHES { None } else { (0..k).filter(|&j| line_of.get(j) == Some(&j)).find(|&j| joins(j) && clear(j)) };
+        line_of.push(line.unwrap_or(k));
+    }
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        match slot {
+            Slot::Item(it) => out.push(Piece::Item(it)),
+            Slot::Stretch(k) => {
+                // A line is written once, where its first stretch is; its stretches left to right.
+                if line_of.get(k) != Some(&k) {
+                    continue;
+                }
+                let mut members: Vec<Stretch> =
+                    line_of.iter().enumerate().filter(|(_, l)| **l == k).filter_map(|(j, _)| stretches.get_mut(j).and_then(Option::take)).collect();
+                members.sort_by(|a, b| {
+                    let x = |s: &Stretch| s.rect.map_or(f64::INFINITY, |r| r[0]);
+                    x(a).total_cmp(&x(b))
+                });
+                let lvl = members.iter().map(|s| s.lvl).min().unwrap_or(0);
+                out.push(Piece::Line(members.into_iter().map(|s| s.runs).collect(), lvl));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

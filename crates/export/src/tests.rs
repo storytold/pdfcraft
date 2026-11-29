@@ -2400,6 +2400,48 @@ fn the_body_runs_down_to_the_footer() {
     assert!(bottoms.iter().all(|b| *b == "800"), "{bottoms:?}");
 }
 
+/// A running header keeps its lines as the PDF sets them: a title at the left and the page number
+/// at the right of one line are one paragraph with a right tab stop, and a date set flush right
+/// below them is a right-aligned line of its own. The footer's first line takes no room from the
+/// header built before it.
+#[test]
+fn a_running_header_keeps_its_lines_and_their_alignment() {
+    let pages: Vec<Page> = (1..=3)
+        .map(|n| Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: vec![
+                line("ACME Annual Report", 72.0, 170.0, 740.0),
+                line(&format!("Page {n}"), 505.0, 540.0, 740.0),
+                line("March 2026", 482.0, 540.0, 726.0),
+                line("The body of the page.", 72.0, 400.0, 400.0),
+                line("Printed in the USA", 72.0, 160.0, 30.0),
+            ],
+            ..Page::default()
+        })
+        .collect();
+    let doc = craft_docx::read(&docx(&pages, "Header")).unwrap();
+    let paras = |kind: craft_wordmodel::PartKind| -> Vec<craft_wordmodel::Paragraph> {
+        doc.parts
+            .values()
+            .filter(|p| p.kind == kind)
+            .flat_map(|p| p.blocks.iter().filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.clone()) } else { None }))
+            .collect()
+    };
+    let header = paras(craft_wordmodel::PartKind::Header);
+    let texts: Vec<String> = header.iter().map(|p| p.plain_text()).collect();
+    assert_eq!(texts.len(), 2, "one paragraph per line: {texts:?}");
+    let (top, date) = (&header[0], &header[1]);
+    assert!(texts[0].starts_with("ACME Annual Report\t") && texts[0].contains("Page"), "{texts:?}");
+    assert!(matches!(top.props.align, None | Some(craft_wordmodel::props::Align::Left)), "{:?}", top.props.align);
+    let tabs = top.props.tabs.clone().unwrap_or_default();
+    assert!(tabs.iter().any(|t| t.align == craft_wordmodel::props::TabAlign::Right), "{tabs:?}");
+    assert_eq!(texts[1], "March 2026");
+    assert_eq!(date.props.align, Some(craft_wordmodel::props::Align::Right));
+    let footer = paras(craft_wordmodel::PartKind::Footer);
+    assert!(footer.first().is_some_and(|p| p.props.space_before.unwrap_or(0.0) < 12.0), "{:?}", footer.first().map(|p| p.props.space_before));
+}
+
 /// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
 /// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
 /// spanning two columns over its sub-headers, and a header whose words the tags put in a

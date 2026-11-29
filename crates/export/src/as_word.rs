@@ -17,7 +17,7 @@ use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
 use craft_wordmodel::props::NumRef;
-use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps, VMerge};
+use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TabAlign, TabLeader, TabStop, TableProps, VMerge};
 use craft_wordmodel::section::{Columns, SectionStart};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
 use running::Band;
@@ -859,6 +859,53 @@ impl<'a> Builder<'a> {
         self.prev_bottom = Some(lines.last_bottom - bottom);
     }
 
+    /// One line of a header or footer, its `stretches` left to right, as one paragraph: each
+    /// stretch after the first follows a tab to a stop where the page sets it (a right stop at
+    /// the column's right edge for one set flush right, a centre stop for one centred, a left
+    /// stop where it starts otherwise), and a first stretch that is centred or flush right
+    /// follows one too.
+    fn flow_line(&mut self, stretches: Vec<Vec<crate::layout::Run<'a>>>, lvl: u8, sec: &SectionProps) {
+        let (left, right) = column(sec);
+        let width = right - left;
+        if stretches.len() < 2 || !(width.is_finite() && width > 0.0) {
+            return self.flow(Item::Para(stretches.into_iter().flatten().collect(), lvl), sec);
+        }
+        let mut runs = Vec::new();
+        let mut tabs = Vec::new();
+        let mut indent = None;
+        for (k, mut s) in stretches.into_iter().enumerate() {
+            let Some(rect) = running::runs_box(&s) else {
+                runs.extend(s);
+                continue;
+            };
+            let stop = match geometry::align(rect, (left, right)) {
+                Some(Align::Right) => Some((width, TabAlign::Right)),
+                Some(Align::Center) => Some((width / 2.0, TabAlign::Center)),
+                _ if k > 0 => Some(((rect[0] - left).clamp(0.0, width), TabAlign::Left)),
+                _ => {
+                    indent = Some(rect[0] - left).filter(|i| *i > MIN_INDENT);
+                    None
+                }
+            };
+            if let (Some((pos, align)), Some(first)) = (stop, s.first()) {
+                tabs.push(TabStop { pos: layout_number(pos) as f32, align, leader: TabLeader::None });
+                runs.push(crate::layout::Run { block: first.block, text: "\t".into() });
+            }
+            // A space that ends a stretch would hold it off its stop.
+            if let Some(last) = s.last_mut() {
+                last.text.truncate(last.text.trim_end().len());
+            }
+            runs.extend(s);
+        }
+        self.flow(Item::Para(runs, lvl), sec);
+        if let Some(Block::Para(p)) = self.body.last_mut() {
+            p.props.align = None;
+            p.props.indent_left = indent.map(|i| layout_number(i) as f32);
+            p.props.indent_first = None;
+            p.props.tabs = Some(tabs);
+        }
+    }
+
     /// Flows `page`'s items in the text column of `sec`, its pictures last.
     fn flow_page(&mut self, page: &'a Page, sec: &SectionProps) {
         (self.fills, self.rules, self.rule_colors, self.page_size) =
@@ -1029,9 +1076,17 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     (b.fills, b.rules, b.rule_colors, b.page_size, b.page_number) =
         (Vec::new(), only.rules.clone(), only.rule_colors.clone(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
     (b.tables, b.used_rules) = (Vec::new(), vec![false; only.rules.len()]);
-    for it in items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)) {
-        b.flow(it, &sec);
+    // The part's paragraphs follow on from nothing: the gap from another part or the body is
+    // not room this part takes.
+    let prev_bottom = b.prev_bottom.take();
+    let pieces = running::lines(items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)).collect());
+    for piece in pieces {
+        match piece {
+            running::Piece::Item(it) => b.flow(it, &sec),
+            running::Piece::Line(stretches, lvl) => b.flow_line(stretches, lvl, &sec),
+        }
     }
+    b.prev_bottom = prev_bottom;
     b.flush_pictures(&sec);
     b.picture_row = None;
     b.page_number = None;
