@@ -149,11 +149,14 @@ fn rule_strips(dark: &[bool], w: usize, h: usize) -> Vec<[usize; 4]> {
         return Vec::new();
     }
     let at = |x: usize, y: usize| dark.get(y * w + x).copied().unwrap_or(false);
-    // A rule may lean a little: a row is read together with the rows within `lean` of it.
+    // A rule may lean a little: a row is read together with the rows within `lean` of it, and a
+    // column with the columns. The bands are read once, by a sliding count, so a pass over the
+    // grid reads each pixel once whatever the lean (review on #8461).
     let lean = |len: usize| len.div_ceil(2 * LEAN).max(1);
     let (lean_y, lean_x) = (lean(w), lean(h));
-    let row_inked = |x: usize, y: usize| (y.saturating_sub(lean_y)..=(y + lean_y).min(h - 1)).any(|yy| at(x, yy));
-    let column_inked = |x: usize, y: usize| (x.saturating_sub(lean_x)..=(x + lean_x).min(w - 1)).any(|xx| at(xx, y));
+    let (row_band, column_band) = (smeared_rows(dark, w, h, lean_y), smeared_columns(dark, w, h, lean_x));
+    let row_inked = |x: usize, y: usize| row_band.get(y * w + x).copied().unwrap_or(false);
+    let column_inked = |x: usize, y: usize| column_band.get(y * w + x).copied().unwrap_or(false);
     // A pixel is the row's own, the rule's and not lettering's, when the piece of ink it belongs
     // to runs the length of the rule's own ink (to within a junction's gap): lettering beside a
     // rule, a piece of its own, is not, whichever of its rows the lean reads; a second rule within
@@ -294,6 +297,60 @@ fn ink_pieces(dark: &[bool], w: usize, h: usize) -> (Vec<u32>, Vec<[usize; 4]>) 
     (piece, bounds)
 }
 
+/// Whether any pixel of the `w` × `h` grid within `lean` rows above or below each pixel is ink:
+/// the rows a leaning rule may run through, counted down each column by a sliding window.
+fn smeared_rows(dark: &[bool], w: usize, h: usize, lean: usize) -> Vec<bool> {
+    let at = |x: usize, y: usize| dark.get(y * w + x).copied().unwrap_or(false);
+    let mut out = vec![false; w * h];
+    let mut count = vec![0usize; w];
+    let add = |y: usize, count: &mut [usize], on: bool| {
+        for (x, n) in count.iter_mut().enumerate() {
+            if at(x, y) {
+                *n = if on { *n + 1 } else { n.saturating_sub(1) };
+            }
+        }
+    };
+    for y in 0..lean.min(h) {
+        add(y, &mut count, true);
+    }
+    for y in 0..h {
+        if y + lean < h {
+            add(y + lean, &mut count, true);
+        }
+        for (x, &n) in count.iter().enumerate() {
+            if let Some(o) = out.get_mut(y * w + x) {
+                *o = n > 0;
+            }
+        }
+        if y >= lean {
+            add(y - lean, &mut count, false);
+        }
+    }
+    out
+}
+
+/// Whether any pixel within `lean` columns left or right of each pixel is ink ([`smeared_rows`]
+/// the other way round), counted along each row by a sliding window.
+fn smeared_columns(dark: &[bool], w: usize, h: usize, lean: usize) -> Vec<bool> {
+    let at = |x: usize, y: usize| dark.get(y * w + x).copied().unwrap_or(false);
+    let mut out = vec![false; w * h];
+    for y in 0..h {
+        let mut n = (0..lean.min(w)).filter(|&x| at(x, y)).count();
+        for x in 0..w {
+            if x + lean < w && at(x + lean, y) {
+                n += 1;
+            }
+            if let Some(o) = out.get_mut(y * w + x) {
+                *o = n > 0;
+            }
+            if x >= lean && at(x - lean, y) {
+                n = n.saturating_sub(1);
+            }
+        }
+    }
+    out
+}
+
 /// The stretches `[start, end)` of `0..n` where `is` holds.
 fn runs(n: usize, is: impl Fn(usize) -> bool) -> Vec<[usize; 2]> {
     let mut out: Vec<[usize; 2]> = Vec::new();
@@ -339,6 +396,30 @@ mod tests {
 
         fn strips(&self) -> Vec<[usize; 4]> {
             rule_strips(&self.dark, self.w, self.h)
+        }
+    }
+
+    /// The bands read by the sliding counts are the bands read pixel by pixel: every pixel within
+    /// the lean of ink, and no other, down the columns and along the rows, at the grid's edges too.
+    #[test]
+    fn the_sliding_counts_read_the_same_bands_as_the_pixels() {
+        let mut g = Grid::new(60, 40);
+        g.rect(0, 10, 60, 12);
+        g.letters(8, 20, 50, 30);
+        g.rect(57, 0, 60, 40);
+        g.rect(20, 38, 23, 40);
+        let at = |x: usize, y: usize| g.dark[y * g.w + x];
+        for lean in [1, 2, 5] {
+            let rows = smeared_rows(&g.dark, g.w, g.h, lean);
+            let columns = smeared_columns(&g.dark, g.w, g.h, lean);
+            for y in 0..g.h {
+                for x in 0..g.w {
+                    let row = (y.saturating_sub(lean)..=(y + lean).min(g.h - 1)).any(|yy| at(x, yy));
+                    let column = (x.saturating_sub(lean)..=(x + lean).min(g.w - 1)).any(|xx| at(xx, y));
+                    assert_eq!(rows[y * g.w + x], row, "rows at ({x}, {y}), lean {lean}");
+                    assert_eq!(columns[y * g.w + x], column, "columns at ({x}, {y}), lean {lean}");
+                }
+            }
         }
     }
 
