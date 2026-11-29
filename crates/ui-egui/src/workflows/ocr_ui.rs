@@ -1140,20 +1140,35 @@ pub(crate) fn run_batch_files(
         let r = pdfcraft_engine::ocr::recognize_file(&name, Arc::new(bytes), None, settings.clone(), recognizers, javascript, |_, _| true);
         match r {
             Ok(res) if res.skipped() => skipped += 1,
-            Ok(res) => match write(&name, &res) {
-                Ok(()) => {
-                    ok += 1;
-                    words += res.words();
-                    if let Some(note) = low_confidence_note(&name, &res, settings.low_confidence_threshold) {
-                        notes.push(note);
+            Ok(res) => {
+                notes.extend(unread_page_notes(&name, &res.pages));
+                match write(&name, &res) {
+                    Ok(()) => {
+                        ok += 1;
+                        words += res.words();
+                        if let Some(note) = low_confidence_note(&name, &res, settings.low_confidence_threshold) {
+                            notes.push(note);
+                        }
                     }
+                    Err(e) => failed.push(format!("{name}: {e}")),
                 }
-                Err(e) => failed.push(format!("{name}: {e}")),
-            },
+            }
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     batch_summary(ok, words, skipped, &failed, &notes, not_run)
+}
+
+/// Report unread pages individually without counting pages that already contain text.
+#[cfg(not(target_arch = "wasm32"))]
+fn unread_page_notes<'a>(name: &'a str, pages: &'a [OcrPage]) -> impl Iterator<Item = String> + 'a {
+    pages.iter().filter_map(move |page| {
+        let reason = page.skipped.as_deref().filter(|reason| *reason != OcrPage::EXISTING_TEXT)?;
+        Some(crate::i18n::fmt(
+            tl!("{name}: page {page} could not be read: {reason}"),
+            &[("name", name), ("page", &(page.page + 1).to_string()), ("reason", reason)],
+        ))
+    })
 }
 
 /// The batch's low-confidence note for one file: its words at or under `threshold` (60 by
@@ -1165,7 +1180,7 @@ pub(crate) fn low_confidence_note(name: &str, res: &pdfcraft_engine::ocr::FileRe
 }
 
 /// The batch summary: what was read, the skipped files as their own bucket, the failures, the
-/// low-confidence notes and (on a cancel) how many files were not run.
+/// unread-page and low-confidence notes and (on a cancel) how many files were not run.
 fn batch_summary(ok: usize, words: usize, skipped: usize, failed: &[String], notes: &[String], not_run: Option<usize>) -> String {
     let mut msg = if ok == 1 {
         crate::i18n::fmt(tl!("Recognized {w} words in 1 file"), &[("w", &words.to_string())])
@@ -1494,6 +1509,19 @@ mod tests {
         let count = JobCount::default();
         let msg = run_batch_files(files, settings, &recognizers, true, &count, &wake, |_, _| Err("disk full".into()));
         assert!(msg.contains("; failed: scan.pdf: disk full"), "{msg}");
+    }
+
+    #[test]
+    fn batch_summary_reports_unread_pages_of_a_partially_read_file() {
+        let mut pages = vec![one_word_page(None, Vec::new())];
+        for (page, reason) in [(1, "missing model"), (2, OcrPage::EXISTING_TEXT), (3, "invalid image")] {
+            pages.push(OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(reason.into()), notes: Vec::new() });
+        }
+        let notes: Vec<_> = unread_page_notes("scan.pdf", &pages).collect();
+        let summary = batch_summary(1, 1, 0, &[], &notes, None);
+        assert!(summary.contains("scan.pdf: page 2 could not be read: missing model"), "{summary}");
+        assert!(summary.contains("scan.pdf: page 4 could not be read: invalid image"), "{summary}");
+        assert!(!summary.contains("page 3"), "{summary}");
     }
 
     /// The batch note follows the settings' low-confidence threshold (60 by default), not a

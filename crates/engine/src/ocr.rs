@@ -35,16 +35,11 @@ pub fn requires_tesseract(language: &str) -> bool {
     matches!(language, "it" | "it+en")
 }
 
-/// Report the missing trained data for the Tesseract-only choices.
-fn require_tesseract_data(engine: &dyn Recognizer, language: &str) -> Result<(), String> {
+/// The first missing trained-data code for the Tesseract-only choices.
+fn missing_tesseract_data(engine: &dyn Recognizer, language: &str) -> Option<&'static str> {
     let installed = engine.languages();
     let required: &[_] = if language == "it" { &["ita"] } else { &["ita", "eng"] };
-    for &code in required {
-        if !installed.iter().any(|(installed_code, _)| installed_code == code) {
-            return Err(format!("Tesseract language data is missing: {code}.traineddata"));
-        }
-    }
-    Ok(())
+    required.iter().copied().find(|code| !installed.iter().any(|(installed_code, _)| installed_code == code))
 }
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
@@ -346,6 +341,11 @@ fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     if let Cached::Fresh(found) = cached_tesseract(configured) {
         return found;
     }
+    probe_tesseract(configured)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_tesseract(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     let key = configured.map(str::to_string);
     // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
     let found = match configured {
@@ -572,7 +572,16 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
             return Err("The selected document language requires Tesseract".into());
         }
         let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
-        require_tesseract_data(primary.as_ref(), &settings.language)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let primary = if missing_tesseract_data(primary.as_ref(), &settings.language).is_some() {
+            // Packs can be installed while PdfCraft is open. Re-probe on the worker before refusing.
+            probe_tesseract(configured.as_deref()).ok_or_else(tesseract_unavailable)?
+        } else {
+            primary
+        };
+        if let Some(code) = missing_tesseract_data(primary.as_ref(), &settings.language) {
+            return Err(format!("Tesseract language data is missing: {code}.traineddata"));
+        }
         return Ok(Recognizers { primary, secondary: None });
     }
     let tesseract =
@@ -1474,6 +1483,30 @@ mod tests {
             Ok(r) => panic!("a bogus configured path must not resolve: {:?}", r.primary.id()),
             Err(e) => assert!(e.contains("tesseract"), "{e}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn italian_packs_installed_after_discovery_are_accepted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-new-packs-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let program = dir.join("fake-tesseract");
+        std::fs::write(&program, "#!/bin/sh\ncat \"$0.packs\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let packs = dir.join("fake-tesseract.packs");
+        std::fs::write(&packs, "eng\n").unwrap();
+        let mut settings = OcrSettings {
+            language: "it".into(),
+            engine: EngineChoice::Tesseract,
+            tesseract_path: Some(program.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(recognizers(&settings), Err(e) if e.contains("ita.traineddata")));
+        std::fs::write(&packs, "eng\nita\n").unwrap();
+        settings.language = "it+en".into();
+        assert_eq!(recognizers(&settings).unwrap().primary.id(), "tesseract");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A failed engine probe is remembered only for the negative TTL — a program installed
