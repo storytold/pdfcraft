@@ -46,7 +46,9 @@ pub use background::page_background;
 mod rules;
 pub use rules::{PaintedRule, page_rules, painted_rules};
 mod fills;
+mod hide_text;
 pub use fills::{Fill, MAX_FILLS, page_fills};
+pub use hide_text::{MAX_HIDDEN_FORMS, hide_text};
 pub mod objects;
 pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
@@ -98,6 +100,8 @@ pub use place::{add_type3_fonts, stamp, stamp_with_fonts, undrawable_message};
 
 #[cfg(test)]
 mod find_replace_rows_tests;
+#[cfg(test)]
+mod hide_text_tests;
 #[cfg(test)]
 mod marked_isolation_tests;
 #[cfg(test)]

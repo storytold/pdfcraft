@@ -2935,3 +2935,93 @@ fn a_drawn_figure_keeps_its_place_on_a_flowing_page() {
         .count();
     assert_eq!(drawn, 5, "three boxes and two arrows drawn in place");
 }
+
+/// A page with body text down its left column and, on the right, a figure drawn as one group of
+/// artwork at `FIGURE`, with its labels: "Interpret" and "Record".
+const FIGURE: [f64; 4] = [320.0, 400.0, 520.0, 550.0];
+fn figure_page() -> Page {
+    let mut blocks: Vec<Block> =
+        (0..12).map(|k| line(&format!("Body line {k} of the paper, set in the column."), 72.0, 300.0, 700.0 - 14.0 * f64::from(k))).collect();
+    blocks.push(line("Interpret", 420.0, 470.0, 500.0));
+    blocks.push(line("Record", 340.0, 380.0, 410.0));
+    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+}
+
+/// A group of artwork holding only labels is a figure to picture; one holding a paragraph, an
+/// icon too small to be a figure, one that is mostly a picture of the page's own, a grid of
+/// figures (a table excerpt) and a box that isn't one are not.
+#[test]
+fn a_group_of_artwork_with_labels_is_a_figure() {
+    let p = figure_page();
+    assert!(drawn_figure_at(&p, FIGURE), "two labels, nothing else");
+    let mut paragraph = p.clone();
+    paragraph.blocks.push(Block { size: 10.0, ..block(&"A sentence of the paper that runs on and on. ".repeat(3), 330.0, 430.0, 510.0, 466.0) });
+    assert!(!drawn_figure_at(&paragraph, FIGURE), "a paragraph inside keeps it flowing");
+    let icon = [415.0, 495.0, 475.0, 515.0];
+    let mut tip = p.clone();
+    tip.blocks.push(line("TIP", 420.0, 440.0, 498.0));
+    assert!(!drawn_figure_at(&tip, icon), "an icon in the text is too small");
+    let mut pictured = p.clone();
+    pictured.images = page().images;
+    pictured.images[0].rect = [325.0, 405.0, 515.0, 545.0];
+    assert!(!drawn_figure_at(&pictured, FIGURE), "a picture with labels on it keeps its labels already");
+    pictured.images[0].rect = [330.0, 520.0, 380.0, 545.0];
+    assert!(drawn_figure_at(&pictured, FIGURE), "a small picture is a part of the drawing");
+    let mut grid = p.clone();
+    grid.blocks.truncate(12);
+    for (r, y) in [500.0, 486.0, 472.0].into_iter().enumerate() {
+        for (c, x) in [330.0, 390.0, 450.0].into_iter().enumerate() {
+            grid.blocks.push(line(&format!("{},{}50", r + 1, c + 2), x, x + 40.0, y));
+        }
+    }
+    assert!(!drawn_figure_at(&grid, FIGURE), "a grid of figures is a table");
+    let mut ruled = p.clone();
+    ruled.blocks.truncate(12);
+    for (y, row) in [(500.0, ["North", "South"]), (480.0, ["East", "West"])] {
+        for (x, t) in [330.0, 420.0].into_iter().zip(row) {
+            ruled.blocks.push(line(t, x + 5.0, x + 45.0, y));
+        }
+    }
+    let words = ruled.clone();
+    assert!(drawn_figure_at(&words, FIGURE), "words in rows and columns, unruled, are labels");
+    ruled.rules = [476.0, 496.0, 516.0]
+        .into_iter()
+        .map(|y| [330.0, y, 510.0, y])
+        .chain([330.0, 420.0, 510.0].into_iter().map(|x| [x, 476.0, x, 516.0]))
+        .collect();
+    ruled.rule_widths = vec![1.0; ruled.rules.len()];
+    ruled.rule_colors = vec![None; ruled.rules.len()];
+    assert!(!drawn_figure_at(&ruled, FIGURE), "a table the page rules is a table");
+    assert!(!drawn_figure_at(&p, [f64::NAN, 400.0, 520.0, 550.0]) && !drawn_figure_at(&p, [520.0, 400.0, 320.0, 550.0]));
+}
+
+/// A figure pictured from its artwork keeps its place on a flowing page: the picture floats where
+/// the figure is, the text keeps above and below it, its labels are text boxes on it, and a
+/// smaller picture the figure draws inside it (with no label on it) goes with it instead of
+/// flowing as a picture of its own.
+#[test]
+fn a_pictured_figure_keeps_its_labels_and_parts_in_place() {
+    use craft_wordmodel::para::Wrap;
+    let mut p = figure_page();
+    let png = page().images[0].clone();
+    p.images =
+        vec![Image { rect: FIGURE, size: [200.0, 150.0], ..png.clone() }, Image { rect: [330.0, 520.0, 380.0, 545.0], size: [50.0, 25.0], ..png }];
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Paper")).unwrap();
+    let objects = body_objects(&doc);
+    let mut boxes: Vec<String> =
+        objects.iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Shape { story: Some(_), .. })).map(|o| shape_text(&doc, o)).collect();
+    boxes.sort();
+    assert_eq!(boxes, ["Interpret", "Record"], "the labels are text boxes");
+    let pictures: Vec<_> = objects
+        .iter()
+        .filter_map(|o| match o {
+            craft_wordmodel::InlineObject::Image { float, .. } => Some(float),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 2, "{objects:?}");
+    assert!(pictures.iter().all(|f| f.wrap == Wrap::TopAndBottom), "both pictures keep their place: {pictures:?}");
+    assert!(pictures[0].z < pictures[1].z, "the part lies on the figure");
+    let paras: Vec<String> = body_paragraphs(&doc).iter().map(|p| p.plain_text()).filter(|t| !t.trim().is_empty()).collect();
+    assert!(paras.iter().all(|t| t.starts_with("Body line")), "only the body flows: {paras:?}");
+}

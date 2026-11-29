@@ -16326,3 +16326,56 @@ fn weight_and_slant_read_style_abbreviations() {
     assert_eq!(w("Mediator"), (false, false));
     assert_eq!(w("Sans-Circuit"), (false, false));
 }
+
+/// A figure a page places as a group of artwork (a form XObject drawing a curved shape, with two
+/// labels and a small picture) is pictured for Word without its text: the picture covers the
+/// figure and shows the shape, its labels, which stay text boxes, are not in it, and the small
+/// picture stays as the file holds it, on top of it.
+#[test]
+fn a_drawn_figure_is_pictured_without_its_labels() {
+    let body: String =
+        (0..8).map(|k| format!("BT /F1 10 Tf 72 {} Td (Body line {k} of the paper, set in its column.) Tj ET ", 700 - 14 * k)).collect();
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm0 5 0 R >> >> >>")
+        .stream("", format!("{body} q 1 0 0 1 300 400 cm /Fm0 Do Q 305 545 m 340 545 l S"))
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 150] /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 7 0 R >> >>",
+            "0 0 1 rg 20 20 m 20 80 l 60 120 100 120 100 80 c 100 20 l h f \
+             BT 0 Tr /F1 10 Tf 120 100 Td (Interpret) Tj ET BT /F1 10 Tf 120 40 Td (Record) Tj ET q 30 0 0 20 160 5 cm /Im0 Do Q",
+        )
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [128u8])
+        .build();
+    let mut s = Session::new();
+    let id = s.open("figure.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert!(pages[0].images.len() == 1 && pages[0].blocks.iter().any(|b| b.text == "Interpret"), "the figure draws a small picture");
+    assert_eq!(pages[0].rules.len(), 1, "a line the page draws over the figure");
+    d.picture_drawn_figures(&mut pages);
+    assert!(pages[0].rules.is_empty() && pages[0].rule_widths.is_empty(), "the picture holds the line");
+    // The picture of the figure, and on it the small picture as the file holds it.
+    let [picture, part] = pages[0].images.as_slice() else { panic!("two pictures: {:?}", pages[0].images.len()) };
+    assert_eq!(part.rect, [460.0, 405.0, 490.0, 425.0], "the small picture stays as it is, on top");
+    let r = picture.rect;
+    assert!(r[0] <= 300.0 && r[1] <= 400.0 && r[2] >= 500.0 && r[3] >= 550.0 && r[2] - r[0] < 202.0, "the figure's box: {r:?}");
+    let img = craft_image_codecs::decode(&picture.bytes).unwrap();
+    let (w, rgba) = (img.width(), img.to_rgba8());
+    let scale = f64::from(w) / (r[2] - r[0]);
+    let px = |x: f64, y: f64| {
+        let (i, j) = (((x - r[0]) * scale) as usize, ((r[3] - y) * scale) as usize);
+        let k = (j * w as usize + i) * 4;
+        [rgba[k], rgba[k + 1], rgba[k + 2]]
+    };
+    assert_eq!(px(360.0, 460.0), [0, 0, 255], "the curved shape is drawn");
+    // Where the labels are set (page 420–470 across, from their baselines up).
+    let mut inked = 0;
+    for (x, y) in
+        (0..50).flat_map(|i| (0..8).flat_map(move |j| [(420.0 + f64::from(i), 501.0 + f64::from(j)), (420.0 + f64::from(i), 441.0 + f64::from(j))]))
+    {
+        inked += usize::from(px(x, y).iter().any(|c| *c < 200));
+    }
+    assert_eq!(inked, 0, "the labels are not in the picture");
+}

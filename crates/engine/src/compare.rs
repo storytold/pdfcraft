@@ -24,6 +24,11 @@ const DRAWN_PAGE_DPI: f64 = 150.0;
 /// incomplete.
 const MAX_DRAWN_PAGES: usize = 100;
 
+/// The resolution a drawn figure is pictured at ([`Document::picture_drawn_figures`]).
+const DRAWN_FIGURE_DPI: f64 = 200.0;
+/// At most this many drawn figures are pictured in one export.
+const MAX_DRAWN_FIGURES: usize = 200;
+
 /// Acrobat's compare colours: replaced blue, inserted green, deleted red.
 pub fn colour(kind: Kind) -> crate::Rgb {
     match kind {
@@ -216,6 +221,15 @@ pub struct OfficeExport {
 /// `Err(false)`: it can't be encoded).
 type PreparedImage = Result<(&'static str, Arc<[u8]>), bool>;
 
+/// `r`, a box in the page's default user space, on the visible page in points, y up: export
+/// uses the visible page, and raw PDF coordinates include CropBox offsets and precede /Rotate
+/// and /UserUnit.
+fn view_rect(info: &pdfcraft_render::PageInfo, r: [f64; 4]) -> [f64; 4] {
+    let a = info.user_to_view(r[0] as f32, r[1] as f32);
+    let b = info.user_to_view(r[2] as f32, r[3] as f32);
+    [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
+}
+
 /// Displayed points per user-space unit on `info`'s page (`/UserUnit`), 1 when the page has no
 /// usable size.
 pub(crate) fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
@@ -276,11 +290,7 @@ impl crate::Document {
             .map(|(i, info)| {
                 // Export uses the visible page in points, y up. Raw PDF coordinates include
                 // CropBox offsets and precede /Rotate and /UserUnit.
-                let visible_rect = |r: [f64; 4]| {
-                    let a = info.user_to_view(r[0] as f32, r[1] as f32);
-                    let b = info.user_to_view(r[2] as f32, r[3] as f32);
-                    [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
-                };
+                let visible_rect = |r: [f64; 4]| view_rect(info, r);
                 let unit = display_unit(info);
                 let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
@@ -435,6 +445,70 @@ impl crate::Document {
         missed
     }
 
+    /// Figures a flowing page draws as a group of artwork (a form XObject, drawn with curves as
+    /// easily as with boxes) holding only labels ([`pdfcraft_export::drawn_figure_at`]) keep their
+    /// drawing as a lossless picture of it without its text, at [`DRAWN_FIGURE_DPI`], which Word
+    /// sets in place with the labels as text boxes on it. The page's boxes and lines inside it go
+    /// with the picture; the pictures it draws inside it stay as they are, on top of it. At most
+    /// [`MAX_DRAWN_FIGURES`]; a page that can't be drawn without its text keeps its figures as
+    /// they were.
+    pub(crate) fn picture_drawn_figures(&self, pages: &mut [pdfcraft_export::Page]) {
+        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
+        let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
+        let mut count = 0usize;
+        for (i, page) in pages.iter().enumerate() {
+            if count >= MAX_DRAWN_FIGURES {
+                break;
+            }
+            let Some(info) = self.info.pages.get(i) else { continue };
+            if page.blocks.is_empty() {
+                continue;
+            }
+            let Ok(placed) = pdfcraft_edit::page_images(cos, i) else { continue };
+            let mut regions: Vec<[f64; 4]> = Vec::new();
+            for r in placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)) {
+                let apart = |g: &[f64; 4]| r[2] <= g[0] || g[2] <= r[0] || r[3] <= g[1] || g[3] <= r[1];
+                if count < MAX_DRAWN_FIGURES && regions.iter().all(apart) && pdfcraft_export::drawn_figure_at(page, r) {
+                    regions.push(r);
+                    count += 1;
+                }
+            }
+            if !regions.is_empty() {
+                found.push((i, regions));
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        // The pages as exports draw them, without their text.
+        let src = self.export_source();
+        let Ok(mut copy) = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), src.config.password.as_deref()) else { return };
+        found.retain(|(i, _)| pdfcraft_edit::hide_text(&mut copy, *i).is_ok());
+        let Ok(bytes) = pdfcraft_cos::write_incremental(&copy, &pdfcraft_cos::SaveOptions::default()) else { return };
+        let mut ex = crate::export::Exporter::from_source(crate::export::ExportSource { bytes: Arc::new(bytes), ..src });
+        for (i, regions) in found {
+            let Some(page) = pages.get_mut(i) else { continue };
+            for region in regions {
+                let Ok(Some((png, rect))) = ex.region_png_unless_blank(i, region, DRAWN_FIGURE_DPI) else { continue };
+                // Beneath the pictures the page draws in it, which stay as they are.
+                let at =
+                    page.images.iter().position(|im| im.rect[0] < rect[2] && rect[0] < im.rect[2] && im.rect[1] < rect[3] && rect[1] < im.rect[3]);
+                page.images.insert(
+                    at.unwrap_or(page.images.len()),
+                    pdfcraft_export::Image { ext: "png", bytes: Arc::from(png), rect, size: [rect[2] - rect[0], rect[3] - rect[1]], rotation: 0.0 },
+                );
+                // The picture holds the drawing: its lines and boxes are not drawn again.
+                let inside = |r: &[f64; 4]| r[0] >= rect[0] - 0.5 && r[1] >= rect[1] - 0.5 && r[2] <= rect[2] + 0.5 && r[3] <= rect[3] + 0.5;
+                let keep: Vec<bool> = page.rules.iter().map(|r| !inside(r)).collect();
+                let kept = |k: usize| keep.get(k).copied().unwrap_or(true);
+                page.rule_colors = page.rule_colors.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, c)| *c).collect();
+                page.rule_widths = page.rule_widths.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, w)| *w).collect();
+                page.rules = page.rules.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, r)| *r).collect();
+                page.fills.retain(|f| !inside(&f.rect));
+            }
+        }
+    }
+
     /// The document as a Word, PowerPoint, HTML or RTF file.
     pub fn export_office(&self, format: OfficeFormat) -> Vec<u8> {
         self.export_office_checked(format).bytes
@@ -447,6 +521,9 @@ impl crate::Document {
         let (mut pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
         if !matches!(format, OfficeFormat::Markdown) {
             truncated_pages.extend(self.picture_drawn_pages(&mut pages));
+            if matches!(format, OfficeFormat::Docx) {
+                self.picture_drawn_figures(&mut pages);
+            }
             truncated_pages.sort_unstable();
             truncated_pages.dedup();
         }
