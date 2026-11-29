@@ -1647,8 +1647,8 @@ fn remove_image_crop(doc: &mut Document, p: &pdfcraft_model::Page, all: &[Conten
 }
 
 /// The XObject names used by `Do` in what draws with the page's resources besides the page's own
-/// content: the Form XObjects, tiling patterns, Type 3 glyphs and soft-mask groups the page's
-/// resources hold, those the resources of each of them hold in turn, and the page's annotation
+/// content: the Form XObjects, tiling patterns, Type 3 glyphs (of fonts under `/Font` or selected
+/// by an ExtGState) and soft-mask groups the page's resources hold, those the resources of each of them hold in turn, and the page's annotation
 /// appearances. Such content that doesn't bind a name itself looks it up in the resources it is
 /// drawn with, down to the page's: a form without `/Resources` does so in any reader, and the
 /// bundled renderer does even for one with resources of its own. A name it uses must stay unbound
@@ -1732,13 +1732,20 @@ fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collectio
         for o in entries(b"Pattern") {
             walk.read(&o, |d| value(d, b"PatternType").is_some_and(|t| t.as_int() == Some(1)))?;
         }
+        // The fonts `Tf` selects, then those `gs` does: an ExtGState's `/Font` is `[font size]`.
+        // A font in both is read once.
+        let mut fonts = entries(b"Font");
         for o in entries(b"ExtGState") {
-            let mask = doc.resolve(&o).as_dict().and_then(|gs| value(gs, b"SMask"));
+            let gs = doc.resolve(&o);
+            let Some(gs) = gs.as_dict() else { continue };
+            let mask = value(gs, b"SMask");
             if let Some(group) = mask.as_deref().and_then(Object::as_dict).and_then(|m| m.get(b"G")) {
                 walk.read(group, any)?;
             }
+            let font = value(gs, b"Font");
+            fonts.extend(font.as_deref().and_then(Object::as_array).and_then(|a| a.first()).cloned());
         }
-        for o in entries(b"Font") {
+        for o in fonts {
             let font = doc.resolve(&o);
             let Some(font) = font.as_dict().filter(|f| name_is(f, b"Subtype", b"Type3")) else { continue };
             if walk.seen(&o) {

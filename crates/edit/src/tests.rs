@@ -4516,8 +4516,8 @@ fn replacing_an_image_preserves_occupied_resource_names() {
 /// a soft mask's group (masking a blue square at 10,500) and an annotation's appearance
 /// (150,500). None has resources that bind the name, so a renderer looks it up in the page's.
 fn inherited_names_page() -> Document {
-    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Annots [13 0 R] /Resources << /XObject << /Im0 5 0 R /Fm0 7 0 R >> /Pattern << /P0 9 0 R >> /Font << /T3 10 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 12 0 R >> >> >> >> >>";
-    let content = "q 100 0 0 100 10 650 cm /Im0 Do Q q 1 0 0 1 150 650 cm /Fm0 Do Q q /Pattern cs /P0 scn 290 650 100 100 re f Q BT /T3 100 Tf 430 650 Td (a) Tj ET q /Masked gs 0 0 1 rg 10 500 100 100 re f Q";
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Annots [13 0 R] /Resources << /XObject << /Im0 5 0 R /Fm0 7 0 R >> /Pattern << /P0 9 0 R >> /Font << /T3 10 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 12 0 R >> >> /Glyphs << /Font [15 0 R 100] >> /Same << /Font [10 0 R 100] >> >> >> >>";
+    let content = "q 100 0 0 100 10 650 cm /Im0 Do Q q 1 0 0 1 150 650 cm /Fm0 Do Q q /Pattern cs /P0 scn 290 650 100 100 re f Q BT /T3 100 Tf 430 650 Td (a) Tj ET q /Masked gs 0 0 1 rg 10 500 100 100 re f Q BT /Glyphs gs 430 500 Td (a) Tj /Same gs 0 -150 Td (a) Tj ET";
     let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /Filter /ASCIIHexDecode";
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
     build(&[
@@ -4542,6 +4542,9 @@ fn inherited_names_page() -> Document {
         ),
         "<< /Type /Annot /Subtype /Square /Rect [150 500 250 600] /AP << /N 14 0 R >> >>",
         &stream(form, "100 0 0 100 0 0 cm /PCImg64 Do"),
+        // A Type 3 font that only an ExtGState selects; the one `/Same` selects is also under `/Font`.
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 16 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] >>",
+        &stream("", "100 0 d0 100 0 0 100 0 0 cm /PCImg65 Do"),
     ])
 }
 
@@ -4570,6 +4573,8 @@ fn replacing_an_image_leaves_names_inherited_by_nested_content_unbound() {
         (480, 700, "a Type 3 glyph"),
         (60, 550, "a soft mask"),
         (200, 550, "an annotation"),
+        (480, 550, "a Type 3 glyph in a font an ExtGState selects"),
+        (480, 400, "a Type 3 glyph in a font both an ExtGState and the font resources select"),
     ] {
         assert_eq!(colour_at(x, y), WHITE, "{what} still draws nothing");
     }
