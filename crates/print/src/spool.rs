@@ -7,10 +7,10 @@ pub use craft_print::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use craft_print::DuplexSession;
-pub use craft_print::DuplexSource;
+pub use craft_print::CapabilitiesSession;
 #[cfg(windows)]
-pub use craft_print::query_worker;
+pub use craft_print::helper_main;
+pub use craft_print::{CapabilitiesSource, query};
 
 #[cfg(any(windows, test))]
 mod windows_duplex;
@@ -129,38 +129,45 @@ pub fn two_sided(printer: &str) -> Option<bool> {
     craft_print::two_sided(printer)
 }
 
-/// Queue discovery with the shared worker's isolation and deadline on Windows.
-/// Windows hosts must dispatch `query_worker` before normal startup.
-pub fn query_printers() -> Vec<Printer> {
-    if missing_print_dll().is_some() {
-        return Vec::new();
+/// Queue names with the shared Windows helper's isolation and deadline.
+pub fn query_printers() -> Result<Vec<Printer>, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() {
+        return Err(unavailable(dll));
     }
-    craft_print::query_printers()
+    craft_print::query::printers().map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
 
-/// Selected-printer duplex support, isolated and cancellable on Windows.
-pub fn query_two_sided(printer: &str, cancelled: &std::sync::atomic::AtomicBool) -> Option<bool> {
-    if missing_print_dll().is_some() {
-        return None;
-    }
-    craft_print::query_two_sided(printer, cancelled)
-}
-
-/// Paper sizes and default paper with the Windows worker's deadline and cancellation.
-pub fn query_paper_info(printer: &str, cancelled: &std::sync::atomic::AtomicBool) -> Option<PaperInfo> {
-    if missing_print_dll().is_some() {
+/// Selected-printer metadata. Windows hosts dispatch `helper_main()` before normal startup.
+pub fn query_capabilities(printer: &str, cancelled: &std::sync::atomic::AtomicBool) -> Option<query::Capabilities> {
+    if missing_print_dll().is_some() || cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return None;
     }
     #[cfg(windows)]
     {
-        let (papers, default) = craft_print::query_paper_info(printer, cancelled)?;
-        let default = default.map(|size| resolve_paper_name(&papers, size));
-        Some((papers, default))
+        craft_print::query::capabilities(printer, cancelled)
     }
     #[cfg(not(windows))]
     {
-        (!cancelled.load(std::sync::atomic::Ordering::Acquire)).then(|| printer_paper_info(printer))
+        let (papers, default) = printer_paper_info(printer);
+        if papers.is_empty() && default.is_none() {
+            return None;
+        }
+        Some(query::Capabilities {
+            two_sided: None,
+            papers: papers
+                .into_iter()
+                .map(|(name, (width_pt, height_pt))| query::Paper { name, size: query::PaperSize { width_pt, height_pt } })
+                .collect(),
+            default_paper: default.map(|(_, (width_pt, height_pt))| query::PaperSize { width_pt, height_pt }),
+        })
     }
+}
+
+/// Convert driver dimensions to PdfCraft's canonical paper names.
+pub fn capability_papers(caps: &query::Capabilities) -> PaperInfo {
+    let papers: Vec<_> = caps.papers.iter().map(|p| (p.name.clone(), (p.size.width_pt, p.size.height_pt))).collect();
+    let default = caps.default_paper.as_ref().map(|size| resolve_paper_name(&papers, (size.width_pt, size.height_pt)));
+    (papers, default)
 }
 
 /// The driver's job options for a printer (CUPS: its PPD, with the queue's current defaults);
@@ -527,7 +534,7 @@ pub fn wait_printer_preferences(printer: &str) -> Result<(), crate::PrintError> 
 }
 
 /// A named paper with dimensions in points `(width, height)`.
-pub type Paper = craft_print::PrinterPaper;
+pub type Paper = (String, (f64, f64));
 /// A printer's supported papers and configured default paper.
 pub type PaperInfo = (Vec<Paper>, Option<Paper>);
 
@@ -539,7 +546,6 @@ pub fn printer_papers(printer: &str) -> Vec<Paper> {
     if missing_print_dll().is_some() {
         return Vec::new();
     }
-    let _provider = print_ticket_provider();
     printer_papers_internal(printer)
 }
 
@@ -547,7 +553,7 @@ pub fn printer_papers(printer: &str) -> Vec<Paper> {
 fn printer_papers_internal(printer: &str) -> Vec<Paper> {
     #[cfg(test)]
     PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
-    craft_print::printer_papers(printer)
+    query_capabilities(printer, &std::sync::atomic::AtomicBool::new(false)).map(|caps| capability_papers(&caps).0).unwrap_or_default()
 }
 
 /// The paper sizes supported by `printer` on CUPS: its PPD's (see [`cups_paper_info`]); none on
@@ -773,29 +779,24 @@ pub fn printer_default_paper(printer: &str) -> Option<Paper> {
 }
 
 /// Reads the supported paper sizes and the default paper size configured for `printer`.
-pub fn printer_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
-    if missing_print_dll().is_some() {
-        return (Vec::new(), None);
+pub fn printer_paper_info(printer: &str) -> PaperInfo {
+    #[cfg(windows)]
+    {
+        query_capabilities(printer, &std::sync::atomic::AtomicBool::new(false)).map(|caps| capability_papers(&caps)).unwrap_or_default()
     }
-    #[cfg(windows)]
-    let _provider = print_ticket_provider();
-    #[cfg(windows)]
-    let (papers, default) = craft_print::printer_paper_info(printer);
     #[cfg(not(windows))]
-    let (papers, cups_default) = cups_paper_info(printer);
-    #[cfg(windows)]
-    let default_paper = default.map(|size| resolve_paper_name(&papers, size));
-    #[cfg(not(windows))]
-    let default_paper = cups_default;
-    (papers, default_paper)
+    {
+        cups_paper_info(printer)
+    }
 }
 
 /// Shows the printer driver's Page Setup / DocumentProperties dialog (Windows).
 ///
-/// Returns the paper size and orientation selected by the user. Other per-job driver
+/// Uses the supplied paper names without another capability read. Returns the paper size
+/// and orientation selected by the user. Other per-job driver
 /// settings (such as tray or quality) are not captured; general driver settings should
 /// be configured through [`open_printer_preferences`] (Properties…).
-pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<Option<Paper>, crate::PrintError> {
+pub fn show_printer_properties(printer: &str, parent: Option<isize>, papers: &[Paper]) -> Result<Option<Paper>, crate::PrintError> {
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -810,12 +811,11 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
             }
         };
         let page = craft_print::rgb::page(printer, Some(&devmode)).map_err(|e| crate::PrintError::Spool(e.to_string()))?;
-        let papers = printer_papers(printer);
-        Ok(Some(resolve_paper_name(&papers, page.paper)))
+        Ok(Some(resolve_paper_name(papers, page.paper)))
     }
     #[cfg(not(windows))]
     {
-        let _ = (printer, parent);
+        let _ = (printer, parent, papers);
         Ok(None)
     }
 }

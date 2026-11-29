@@ -92,15 +92,15 @@ pdfcraft-cli run    --script steps.json [--root DIR] [--report]
 ",
     mcp_usage!(),
     "\
-pdfcraft-cli ui     --control FILE <method> [key=value …] [--out shot.png]
-                                                           drive a running app started with --control FILE
+pdfcraft-cli ui     --control PORT (--control-token-file FILE | --control-token TOKEN) <method> [key=value …] [--out shot.png]
+                                                           drive a running app started with --control PORT
 help and feedback: https://discord.gg/artcraft"
 );
 
 fn main() -> ExitCode {
     #[cfg(windows)]
-    if let Some(success) = pdfcraft_engine::print::spool::query_worker() {
-        return if success { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    if let Some(code) = pdfcraft_engine::print::spool::helper_main() {
+        std::process::exit(code);
     }
     // Before anything uses aws-lc: an `OPENSSL_ia32cap` naming a CPU feature this processor lacks
     // would stop it, so the CLI runs again without it (#2916, `pdfcraft_platform::crypto_env`).

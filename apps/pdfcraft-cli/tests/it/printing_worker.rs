@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+use pdfcraft_engine::print::spool;
 use std::process::Command;
 
 fn query(args: &[&str]) -> std::process::Output {
@@ -39,19 +40,16 @@ fn printer_worker_only_accepts_read_only_queries() {
         vec!["--craft-printer-query", "doc_print", "unused.pdf"],
         vec!["--craft-printer-query", "list", "", "unexpected"],
         vec!["--craft-printer-query", "list", "unexpected-printer"],
+        vec!["--craft-printer-query", "capabilities", ""],
         vec!["--craft-printer-query", "two-sided", ""],
-        vec!["--craft-printer-query", "paper-info", ""],
     ] {
         let output = query(&args);
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
     }
-    let output = query(&["--craft-printer-query", "two-sided", "pdfcraft-test: no such printer 🖨"]);
+    let output = query(&["--craft-printer-query", "capabilities", "pdfcraft-test: no such printer 🖨"]);
     assert!(output.status.success());
-    assert_eq!(serde_json::from_slice::<Option<bool>>(&output.stdout).unwrap(), None);
-    let output = query(&["--craft-printer-query", "paper-info", "pdfcraft-test: no such printer"]);
-    assert!(output.status.success());
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(), serde_json::json!([[], null]));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(), serde_json::Value::Null);
 }
 
 #[test]
@@ -72,23 +70,18 @@ fn printer_worker_preserves_available_names_and_default() {
         let listed: Vec<_> = queues.into_iter().map(|(name, default)| serde_json::json!({"name": name, "default": default})).collect();
         assert_eq!(listed, expected);
     }
-    if let Some(printer) = answer["printers"].as_array().unwrap().iter().find(|p| p["two_sided"].is_boolean()) {
-        let capability = query(&["--craft-printer-query", "two-sided", printer["name"].as_str().unwrap()]);
-        assert!(capability.status.success());
-        assert_eq!(serde_json::from_slice::<Option<bool>>(&capability.stdout).unwrap(), printer["two_sided"].as_bool());
-    }
     if let Some(printer) = answer["printers"].as_array().unwrap().iter().find(|p| p["name"] == "Microsoft Print to PDF") {
-        let name = printer["name"].as_str().unwrap();
-        let expected = pdfcraft_engine::print::spool::printer_paper_info(name);
-        let output = query(&["--craft-printer-query", "paper-info", name]);
+        let output = query(&["--craft-printer-query", "capabilities", printer["name"].as_str().unwrap()]);
         assert!(output.status.success());
-        let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(actual[0], serde_json::json!(expected.0));
-        if let Some((_, (w, h))) = expected.1 {
-            assert!((actual[1][0].as_f64().unwrap() - w).abs() < 0.01);
-            assert!((actual[1][1].as_f64().unwrap() - h).abs() < 0.01);
-        } else {
-            assert!(actual[1].is_null());
+        let caps: Option<spool::query::Capabilities> = serde_json::from_slice(&output.stdout).unwrap();
+        // An installed queue need not have a working PrintTicket provider. Preserve its
+        // independently reported duplex answer, including unknown rather than false.
+        assert_eq!(caps.as_ref().and_then(|c| c.two_sided), printer["two_sided"].as_bool());
+        if let Some(caps) = caps {
+            assert!(caps.papers.iter().all(|p| p.size.width_pt > 0.0 && p.size.height_pt > 0.0));
+            if let Some(paper) = caps.default_paper {
+                assert!(paper.width_pt > 0.0 && paper.height_pt > 0.0);
+            }
         }
     }
 }
