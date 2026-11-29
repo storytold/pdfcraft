@@ -2301,8 +2301,8 @@ fn a_small_glyph_between_a_rows_cells_does_not_split_the_row() {
 /// A purchase order's blank padded cells (#8534 follow-up): under each unit cost the next line
 /// holds a run of spaces drawn as a segment of its own, with no ink. It stacked under the price
 /// as a line of that column and was read next after it, so the price stood alone and the rest of
-/// its row followed a blank line. A blank segment joins the nearest segment on its baseline
-/// instead (the description, here), and the row reads across.
+/// its row followed a blank line. A blank segment with no segment near it on its baseline (the
+/// description is thirty heights away) is left out instead, and the row reads across.
 #[test]
 fn a_blank_padded_cell_under_a_price_neither_breaks_its_row_nor_stands_alone() {
     let mut v = Vec::new();
@@ -2320,6 +2320,99 @@ fn a_blank_padded_cell_under_a_price_neither_breaks_its_row_nor_stands_alone() {
     let t = layout(v).plain_text();
     assert!(t.lines().any(|l| l == "1.3200 EA $660.00 06/24/25") && t.lines().any(|l| l == "2.6400 EA $1,320.00 06/24/25"), "{t}");
     assert!(t.lines().all(|l| !l.trim().is_empty()), "no line of spaces alone: {t}");
+}
+
+/// A line's words, one space apart.
+fn words(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A nutrition table (review on #8638: PDFBOX-2176, page 2): each row is a label, a value, a blank
+/// padded cell, a second value and another blank, each a run of its own. The two values are ten
+/// heights apart, further than a row's chain reaches, and the blank between them had been the
+/// chain's bridge. Joined to the second value, the blank must still bridge the chain, or the
+/// labels read as a column and the values as another.
+#[test]
+fn a_blank_between_two_values_still_bridges_their_row() {
+    let mut v = Vec::new();
+    let rows = [("Calories", "250", "500"), ("Total Fat", "12g", "24g"), ("Sugars", "5g", "10g"), ("Protein", "5g", "10g")];
+    for (r, (label, first, second)) in rows.into_iter().enumerate() {
+        let y = 100.0 + 17.0 * r as f32;
+        word(&mut v, label, 130.0, y, 6.0);
+        word(&mut v, first, 240.0, y, 6.0);
+        word(&mut v, " ", 300.0, y, 6.0);
+        word(&mut v, second, 360.0, y, 6.0);
+        word(&mut v, " ", 430.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    for (label, first, second) in rows {
+        assert!(t.lines().any(|l| words(l) == format!("{label} {first} {second}")), "{t}");
+    }
+}
+
+/// Single-letter column headings (review on #8638: PDFBOX-3449, page 4): `A/B D F C R` is one
+/// segment, its letters eleven points apart, and two blank cells of the leftmost column lie on its
+/// baseline twenty-three heights to its left. Joined to the headings as the nearest text on their
+/// baseline, the blanks put their spaces before `A/B` and widened its reach to the margin; a blank
+/// with no segment within a line's gap of it is left out instead, and no line of spaces alone
+/// remains either.
+#[test]
+fn a_blank_far_from_the_text_on_its_baseline_is_left_out() {
+    let mut v = Vec::new();
+    word(&mut v, " ", 36.0, 100.0, 6.0);
+    word(&mut v, " ", 96.0, 100.0, 6.0);
+    word(&mut v, "A/B ", 379.0, 100.0, 6.0);
+    for (k, letter) in ["D", "F", "C", "R"].into_iter().enumerate() {
+        word(&mut v, letter, 414.0 + 17.0 * k as f32, 100.0, 6.0);
+    }
+    word(&mut v, "Shared-", 501.0, 100.0, 6.0);
+    word(&mut v, "Requirement", 100.0, 80.0, 6.0);
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l == "A/B D F C R Shared-"), "{t}");
+    assert!(t.lines().all(|l| !l.trim().is_empty()), "no line of spaces alone: {t}");
+}
+
+/// The same page's `R I` (two runs of one segment, seven points apart) with a blank cell three
+/// heights to its left, drawn after it as a segment of its own. The blank joins the segment, and
+/// its gap must stay out of the segment's word-gap measure: in it, the typical gap rose from the
+/// trailing space's zero to the seven points between `R` and `I`, and they read `RI` (review on
+/// #8638). The headings above read `DFCR` by the same measure when their blanks still joined from
+/// the margin.
+#[test]
+fn a_blank_joined_to_a_line_leaves_its_word_gaps_alone() {
+    let mut v = Vec::new();
+    word(&mut v, "R", 454.0, 100.0, 6.0);
+    word(&mut v, "I ", 467.0, 100.0, 6.0);
+    word(&mut v, " ", 420.0, 100.0, 6.0);
+    word(&mut v, "Requirement", 100.0, 80.0, 6.0);
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| words(l) == "R I"), "{t}");
+}
+
+/// A balance sheet (review on #8638: PDFBOX-3887, page 4): on each row the label stands thirty
+/// heights left of the amounts, and before the first amount lies a blank cell, six heights off.
+/// The blank, the amount and the second amount made a chain of three, a row; joined to the first
+/// amount, the blank must still count, or two amounts are no row and the columns read down.
+#[test]
+fn a_blank_joined_to_a_cell_still_counts_in_its_row() {
+    let mut v = Vec::new();
+    let rows = [
+        ("Restricted cash (Note 3)", "20,630", "4,554"),
+        ("Investments (Note 4)", "50,000", "50,000"),
+        ("GST refund receivable (Note 5)", "19,907", "7,349"),
+        ("Employee advances", "176", "189"),
+    ];
+    for (r, (label, first, second)) in rows.into_iter().enumerate() {
+        let y = 100.0 + 14.0 * r as f32;
+        word(&mut v, label, 43.0, y, 6.0);
+        word(&mut v, "  ", 384.0, y, 6.0);
+        word(&mut v, first, 454.0, y, 6.0);
+        word(&mut v, second, 541.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    for (_, first, second) in rows {
+        assert!(t.lines().any(|l| words(l) == format!("{first} {second}")), "{t}");
+    }
 }
 
 /// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in

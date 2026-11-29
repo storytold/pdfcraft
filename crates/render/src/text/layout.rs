@@ -173,7 +173,8 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
 ///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`). A segment
-///    of spaces alone joins the nearest segment on its baseline: it marks out no cell.
+///    of spaces alone marks out no cell: it joins the nearest segment on its baseline within a
+///    line's gap, bridging the row's chain for it, or is left out when none is near.
 /// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally. A segment
 ///    reaching under [`UNDER_ROW`] or more segments of one line stacks under none of them (a table
 ///    row is not a heading over the row below it). The cells of a table row, [`ROW_CELLS`] or more segments on
@@ -484,10 +485,17 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             let cluster_text = |i: usize| sc.anchor.get(i).and_then(|&a| glyphs.get(a)).map_or("", |g| g.text.as_str());
             // Word gaps relative to this line's typical letter gap (handles tracking).
             // Long runs of repeated punctuation belong to leaders, not letter tracking: a TOC leader
-            // must not raise the threshold above the word gaps in its title (#3086).
+            // must not raise the threshold above the word gaps in its title (#3086). The gaps beside
+            // a run of spaces alone (a blank cell joined to the segment) say nothing about its
+            // letters either: a blank cell a few heights off had raised the typical gap to the gap
+            // between two one-letter headings, and `R I` read `RI` (review on #8638).
+            let blank_runs = segs[si].blank_runs(&glyphs);
             sc.gaps.clear();
             sc.gaps.extend(sc.placed.windows(2).enumerate().filter_map(|(w, pair)| {
                 let &[p, c] = pair else { return None };
+                if blank_runs.iter().any(|r| (r.start..r.end).contains(&p) || (r.start..r.end).contains(&c)) {
+                    return None;
+                }
                 let gap = (*sc.cluster_gap.get(w + 1)?)?;
                 let (p, c) = (glyphs.get(p)?, glyphs.get(c)?);
                 if p.text == c.text && p.text.chars().all(|ch| !ch.is_alphanumeric() && !ch.is_whitespace()) {
@@ -551,40 +559,56 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
 }
 
 /// A segment of spaces alone (a blank padded cell of a report, drawn as a run of its own) has no
-/// ink and marks out no cell: it joins the nearest segment on its baseline, its spaces placed
-/// with that segment's glyphs and its box left out, so it neither stacks under the cell above it
-/// as a line of that column nor is read next after it, which left a price standing alone and the
-/// rest of its row after a blank line (#8534). A blank with no segment on its baseline stays.
+/// ink and marks out no cell. One within a line's gap ([`SAME_LINE_GAP`]) of a segment on its
+/// baseline joins the nearest ([`Seg::take_blank`]): its spaces are placed with that segment's
+/// glyphs and its box widens that segment's reach, not its box, so the row's chain still runs
+/// through the blank as it did when the blank stood alone, and the blank is no cell of its own. One
+/// with no such neighbour is left out of the reading order. Standing alone, it stacked under the
+/// cell above it as a line of that column and was read next after it, which left a price standing
+/// alone and the rest of its row after a blank line (#8534); joined to a segment a page's width
+/// away, its spaces came before that segment's text and its gaps went into the segment's word-gap
+/// measure, which closed the gaps between single-letter column headings (review on #8638, where a
+/// blank between two values had also been the bridge of their row's chain). A line of spaces alone
+/// says nothing.
 fn attach_blank_segments(segs: &mut Vec<Seg>) {
-    let mut b = 0;
-    while b < segs.len() {
-        let sb = &segs[b];
-        if sb.ink.is_finite() {
-            b += 1;
-            continue;
-        }
-        let host = (0..segs.len())
-            .filter(|&a| {
-                let sa = &segs[a];
-                a != b
-                    && sa.ink.is_finite()
-                    && sa.barcode == sb.barcode
-                    && (sa.cy() - sb.cy()).abs() < sa.h.min(sb.h) * 0.3
-                    && (sa.h / sb.h - 1.0).abs() < 0.35
-            })
-            .min_by(|&x, &y| {
-                let gap = |a: usize| (sb.bbox[0] - segs[a].bbox[2]).max(segs[a].bbox[0] - sb.bbox[2]);
-                gap(x).total_cmp(&gap(y))
-            });
-        match host {
-            Some(a) => {
-                let sb = segs.remove(b);
-                let a = if b < a { a - 1 } else { a };
-                segs[a].take_runs(sb);
+    // Until no blank joins: a blank beyond a segment's reach may be within it once the blank
+    // between them has joined.
+    loop {
+        let mut joined = false;
+        let mut b = 0;
+        while b < segs.len() {
+            let sb = &segs[b];
+            if sb.ink.is_finite() {
+                b += 1;
+                continue;
             }
-            None => b += 1,
+            let gap = |a: &Seg| (sb.bbox[0] - a.reach[1]).max(a.reach[0] - sb.bbox[2]);
+            let host = (0..segs.len())
+                .filter(|&a| {
+                    let sa = &segs[a];
+                    a != b
+                        && sa.ink.is_finite()
+                        && sa.barcode == sb.barcode
+                        && (sa.cy() - sb.cy()).abs() < sa.h.min(sb.h) * 0.3
+                        && (sa.h / sb.h - 1.0).abs() < 0.35
+                        && gap(sa) < SAME_LINE_GAP * sa.h.max(sb.h)
+                })
+                .min_by(|&x, &y| gap(&segs[x]).total_cmp(&gap(&segs[y])));
+            match host {
+                Some(a) => {
+                    let sb = segs.remove(b);
+                    let a = if b < a { a - 1 } else { a };
+                    segs[a].take_blank(sb);
+                    joined = true;
+                }
+                None => b += 1,
+            }
+        }
+        if !joined {
+            break;
         }
     }
+    segs.retain(|s| s.ink.is_finite());
 }
 
 /// The segments on each baseline, within a fifth of a height of the one before as [`same_line`]
@@ -745,7 +769,8 @@ fn fills_its_column(segs: &[Seg], members: &[usize]) -> bool {
 /// Which segments are the cells of a table row: [`ROW_CELLS`] or more segments of one of `lines`
 /// (each line's segments by their left edge), each within [`SAME_LINE_GAP`] of the next, more than
 /// half of them cells, narrower than [`CELL_WIDTH`] heights (#8534; the cases are the tests
-/// `table_rows_of_cells_drawn_one_by_one_read_across` and `columns_of_prose_are_no_table_rows`).
+/// `table_rows_of_cells_drawn_one_by_one_read_across` and `columns_of_prose_are_no_table_rows`),
+/// the blank cells joined to them ([`Seg::blanks`]) counted as cells.
 /// A chain that holds a line of
 /// a column of prose (`prose`, from [`prose_members`]) is no row, whatever is beside the line: the
 /// line stays in its paragraph and the short segments beside it (line numbers, margin notes) read
@@ -766,8 +791,12 @@ fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> Vec<bool> {
                 continue;
             }
             let chain = line.get(start..k).unwrap_or_default();
-            let cells = chain.iter().filter(|&&c| cell(c)).count();
-            if chain.len() >= ROW_CELLS && cells * 2 > chain.len() && chain.iter().all(|&c| !segs[c].barcode && !is_prose(c)) {
+            // A blank cell joined to a segment counts as a cell of the chain, as it did standing
+            // alone: a blank, an amount and a second amount are a row (review on #8638).
+            let blanks: usize = chain.iter().map(|&c| segs[c].blanks).sum();
+            let members = chain.len() + blanks;
+            let cells = chain.iter().filter(|&&c| cell(c)).count() + blanks;
+            if members >= ROW_CELLS && cells * 2 > members && chain.iter().all(|&c| !segs[c].barcode && !is_prose(c)) {
                 for &c in chain {
                     if let Some(cell) = row_cell.get_mut(c) {
                         *cell = true;
