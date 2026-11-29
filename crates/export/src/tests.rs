@@ -3386,6 +3386,21 @@ fn a_layout_table_in_the_band_is_no_table_across_the_columns() {
     assert!(three_columns_under(under_a_band(band), "Filing Basics"));
 }
 
+/// A title in the first column that reaches a little lower than the introduction beside it, over
+/// the other two columns, is in the band above the columns with it, not the first column's text;
+/// the rule under the band then crosses no column text, and the page is three columns.
+#[test]
+fn a_title_beside_the_band_is_in_the_band() {
+    let band = vec![
+        Block { size: 14.0, bold: true, ..block("Filing Basics", 42.0, 699.0, 196.0, 727.0) },
+        line("These rules apply to everyone who files a return this year, wherever", 223.0, 570.0, 718.0),
+        line("they live, and whatever they earn, unless a later section says otherwise.", 223.0, 570.0, 700.0),
+    ];
+    let mut p = under_a_band(band);
+    p.rules = vec![[42.0, 695.0, 570.0, 695.0]];
+    assert!(three_columns_under(p, "Filing Basics"));
+}
+
 /// A ruled form header as Word draws it: a centred title row across the table, three rows of two
 /// centred cells, and a centred row across the table under them, every cell boxed.
 fn ruled_form_header() -> Page {

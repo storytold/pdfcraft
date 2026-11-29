@@ -81,9 +81,9 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     };
     let (top_cut, bottom_cut) = bands(text, &side);
     let part_of = |r: &[f64; 4]| {
-        if top_cut.is_some_and(|t| r[1] >= t - 0.5) {
+        if top_cut.is_some_and(|t| in_top(r, t)) {
             Some(Part::Top)
-        } else if bottom_cut.is_some_and(|c| r[3] <= c + 0.5) {
+        } else if bottom_cut.is_some_and(|c| in_bottom(r, c)) {
             Some(Part::Bottom)
         } else {
             side(r).map(Part::Column)
@@ -225,7 +225,7 @@ fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<usize>) -> (Option<
         let (top, bottom) = cuts(t);
         column
             .iter()
-            .filter(|(r, _)| !top.is_some_and(|c| r[1] >= c - 0.5) && !bottom.is_some_and(|c| r[3] <= c + 0.5))
+            .filter(|(r, _)| !top.is_some_and(|c| in_top(r, c)) && !bottom.is_some_and(|c| in_bottom(r, c)))
             .map(|(_, n)| *n)
             .fold(0usize, usize::saturating_add)
     };
@@ -237,6 +237,18 @@ fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<usize>) -> (Option<
         }
     }
     cuts(best.1)
+}
+
+/// Whether box `r` belongs to the band above the columns, which ends at `cut`: it stands above
+/// the cut, or beside the band's lowest text with most of its height above it (a title in the
+/// first column that reaches a little lower than the text across the other columns beside it).
+fn in_top(r: &[f64; 4], cut: f64) -> bool {
+    r[1] >= cut - 0.5 || (r[1] + r[3]) / 2.0 > cut
+}
+
+/// Whether box `r` belongs to the band below the columns, which starts at `cut`: as [`in_top`].
+fn in_bottom(r: &[f64; 4], cut: f64) -> bool {
+    r[3] <= cut + 0.5 || (r[1] + r[3]) / 2.0 < cut
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
