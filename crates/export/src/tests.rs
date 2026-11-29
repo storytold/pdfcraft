@@ -4305,6 +4305,22 @@ fn a_one_line_text_box_has_room_to_stay_one_line() {
     assert_eq!(w, 108.0, "a box of two lines keeps its width");
 }
 
+/// A one-line text box set in a face whose widths Word's substitute has gets the room the
+/// substitute needs past the line's end, measured, at any size and width: no more than an em past
+/// the PDF's line, where a share of the width would give a long line far more than it needs.
+#[test]
+fn a_one_line_text_box_has_the_room_its_substitute_needs() {
+    for (size, text) in [(8.0, "A short field"), (12.0, "468 Example Avenue, Springfield, ST 00000"), (20.0, "A title set large across the band")] {
+        let pdf = pdfcraft_fonts::Std14::Helvetica.text_width(text, size);
+        let field = Block { size, font: "Helvetica".into(), ..block(text, 100.0, 700.0, 100.0 + pdf, 700.0 + 1.2 * size) };
+        let other = line("Other text on the page keeps it positioned.", 72.0, 300.0, 400.0);
+        let boxes = positioned_boxes(vec![field, other]);
+        let Some((_, w, _, _)) = boxes.iter().find(|b| b.0.starts_with(text)).cloned() else { panic!("{size}: {boxes:?}") };
+        let w = f64::from(w);
+        assert!(w >= pdf + 0.5 * size && w <= pdf + 1.5 * size, "{size}: {w} for a line of {pdf}");
+    }
+}
+
 /// A block drawn in `rows` (text and left edge, top down, 10 pt apart from `top`) of a column
 /// that ends at `right`, its wraps joined with spaces as the reading blocks give them.
 fn rowed(rows: &[(&str, f64)], right: f64, top: f64) -> Block {

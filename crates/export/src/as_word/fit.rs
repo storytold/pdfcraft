@@ -83,6 +83,18 @@ pub(super) fn fit(mut props: CharProps, text: &str, measured: &str, pdf_width: f
     props
 }
 
+/// How much wider (points; negative when narrower) Word sets `text` than the PDF's `pdf_width`,
+/// once [`fit`] has scaled and spaced it, where `measured` is the text the PDF's width covers.
+/// `None` when the substitute's widths are not known: then nothing says how wide Word sets it.
+pub(super) fn overflow(props: &CharProps, text: &str, measured: &str, pdf_width: f64) -> Option<f64> {
+    let fitted = fit(props.clone(), text, measured, pdf_width);
+    let natural = width(&fitted, measured)?;
+    let scale = fitted.scale.map_or(100.0, f64::from) / 100.0;
+    let spacing = fitted.spacing.map_or(0.0, f64::from) * measured.chars().count() as f64;
+    let set = natural * scale + spacing;
+    (set.is_finite() && pdf_width.is_finite()).then_some(set - pdf_width)
+}
+
 /// The most a paragraph is condensed, as a share of its text size per character.
 const MAX_CONDENSE_SHARE: f64 = 0.03;
 

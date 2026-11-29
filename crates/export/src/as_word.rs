@@ -1863,7 +1863,9 @@ fn watermark(page: &Page, bl: &crate::layout::Block, body: f64) -> bool {
 }
 
 /// The share of its width a one-line text box gets as room past its line's end, besides its
-/// text size ([`text_float`]).
+/// text size ([`text_float`]), when the substitute font's widths are not known: a text face's
+/// average advance can differ from another's by about this much (a condensed face against a
+/// regular one).
 const BOX_SLACK: f64 = 0.25;
 
 /// How far apart (points) the left edges of a block's rows must be for their centres or right
@@ -2060,7 +2062,23 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
     });
     let rows = rows.as_deref();
     let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || one_line(bh, bl.size));
-    let slack = if one_line || rows.is_some() { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
+    // The room past the line's end: how much wider than the PDF Word sets the widest of its runs,
+    // once each is fitted to its PDF width (`fit`), and one em more, room for a word, for the
+    // rounding of Word's own line breaking. Where a substitute's widths are not
+    // known, a share of the width ([`BOX_SLACK`]) stands for what can't be measured.
+    let slack = if one_line || rows.is_some() {
+        let props = with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font);
+        let own: Vec<(&str, f64)> = match rows {
+            Some(_) => bl.rows.iter().zip(&bl.row_boxes).map(|(r, b)| (r.text.as_str(), b[2] - b[0])).collect(),
+            None => vec![(bl.text.as_str(), bl.rect[2] - bl.rect[0])],
+        };
+        let over = own.iter().map(|(t, pw)| fit::overflow(&props, t.trim_end(), t, *pw)).collect::<Option<Vec<f64>>>();
+        let measured = (bl.rotation.abs() <= 0.1 && lead.is_empty()).then_some(over).flatten().filter(|v| !v.is_empty());
+        let past = measured.map_or(BOX_SLACK * w, |v| v.into_iter().fold(0.0, f64::max));
+        layout_number(past + bl.size.max(0.0))
+    } else {
+        0.0
+    };
     // The line keeps its alignment: a box grows past the end its text runs to, so a centred
     // title stays centred on its band and a line set flush right stays flush with its edge.
     let align = if bl.rotation.abs() > 0.1 { Some(Align::Center) } else { box_align(page, bl, rows) };
