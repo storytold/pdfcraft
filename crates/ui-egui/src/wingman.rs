@@ -120,9 +120,13 @@ impl Host for PdfHost<'_> {
             "document" => Some(
                 json!({"name":doc.name,"pages":doc.info.pages.len(),"currentPage":n+1,"copyAllowed":doc.allows_copying(),"assembleAllowed":doc.allows_assembly()}),
             ),
-            "page" => {
-                doc.info.pages.get(n).map(|p| json!({"page":n+1,"label":p.label,"width":p.width,"height":p.height,"crop":p.crop,"rotate":p.rotation}))
-            }
+            "page" => doc.info.pages.get(n).map(|p| {
+                let mut page = json!({"page":n+1,"width":p.width,"height":p.height,"crop":p.crop,"rotate":p.rotation});
+                if doc.allows_copying() {
+                    page["label"] = json!(p.label);
+                }
+                page
+            }),
             "selection" if doc.allows_copying() => Some(json!({"pages":view.target_pages().into_iter().take(128).map(|n|n+1).collect::<Vec<_>>(),
                 "annotation":view.session.comments.primary().map(|(p,i)|json!({"page":p+1,"index":i})),
                 "text":view.selected_text().map(|t|t.chars().take(8192).collect::<String>())})),
