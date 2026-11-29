@@ -157,6 +157,10 @@ the character, and an edit of it is refused, as before, for the glyph no font ha
 Google Docs put a mark of their own on a space glyph, which is blank, or wrap the text of a run
 in them; both are left out.
 
+Typed or pasted text goes without the same marks, by the same rule: a zero-width space copied
+from a web page, or a byte order mark at the start of a paste, no longer fails Edit text on a
+missing glyph. A mark the paragraph already holds for a drawn glyph stays, as above.
+
 Select text within the editor before changing size, colour, font, underline or spacing to
 format that selection. Automation supports up to 1024 disjoint UTF-8 byte ranges with the
 same properties; invalid or overlapping ranges fail atomically. Untouched source formatting

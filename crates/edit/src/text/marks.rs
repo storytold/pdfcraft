@@ -37,6 +37,14 @@ impl InvisibleMarks {
     pub(crate) fn strip(self, text: &str) -> std::borrow::Cow<'_, str> {
         if text.chars().any(|c| self.drops(c)) { text.chars().filter(|c| !self.drops(*c)).collect::<String>().into() } else { text.into() }
     }
+
+    /// Typed `text` without the marks, except those `source` (the text it replaces) holds: those
+    /// stand for a glyph drawn on the page (`MarkedContent::end` keeps them), so an edit keeps
+    /// them too. A mark typed or pasted in with the text goes (#7971).
+    pub(crate) fn strip_typed<'a>(self, text: &'a str, source: &str) -> std::borrow::Cow<'a, str> {
+        let drops = |c: char| self.drops(c) && !source.contains(c);
+        if text.chars().any(drops) { text.chars().filter(|c| !drops(*c)).collect::<String>().into() } else { text.into() }
+    }
 }
 
 /// The zero-width characters [`InvisibleMarks`] always leaves out.

@@ -104,3 +104,5 @@ mod paragraph_spacing_break_tests;
 mod paragraph_spacing_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_format_chars_tests;
