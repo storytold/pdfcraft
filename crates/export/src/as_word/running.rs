@@ -115,14 +115,15 @@ fn fold_digits(text: &str) -> String {
 /// Each block's line key: the line it is on in its band, as the text the line reads in order
 /// (digits folded, spaces dropped). A footer is the same line on every page however the page
 /// splits it into runs, sizes or fonts (a page an edit redrew in a fallback font, a page number
-/// set larger than the rest), so the line matches where its blocks don't.
-fn line_keys(p: &Page) -> Vec<Option<Key>> {
+/// set larger than the rest), so the line matches where its blocks don't. Blocks `taken` by a
+/// table are on no line.
+fn line_keys(p: &Page, taken: &[bool]) -> Vec<Option<Key>> {
     let n = p.blocks.len().min(MAX_ITEMS);
     let mut keys: Vec<Option<Key>> = vec![None; n];
     // Lines: (band, bottom, top, blocks).
     let mut lines: Vec<(Band, f64, f64, Vec<usize>)> = Vec::new();
     for (j, b) in p.blocks.iter().enumerate().take(n) {
-        let Some(band) = band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1) else { continue };
+        let Some(band) = band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1 && !taken.get(j).copied().unwrap_or(false)) else { continue };
         let (lo, hi) = (b.rect[1], b.rect[3]);
         let found = lines.iter_mut().find(|(lb, l0, l1, _)| *lb == band && hi.min(*l1) - lo.max(*l0) > 0.5 * (hi - lo).min(*l1 - *l0));
         match found {
@@ -160,21 +161,33 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
     if pages.len() < MIN_PAGES {
         return running;
     }
+    // The text of a table a Tagged PDF declares is the table's, though a table that runs over
+    // several pages repeats its header at the top of each: "At least" over p1040's EIC tables is
+    // no running header. (A table found from the layout alone may be a row of running text.)
+    let taken: Vec<Vec<bool>> = pages
+        .iter()
+        .map(|p| {
+            let banded = || p.blocks.iter().take(MAX_ITEMS).any(|b| band(b.rect, p.height).is_some());
+            if p.blocks.iter().any(|b| b.cell.is_some()) && banded() { super::super::layout::tables(&p.blocks, &p.rules).1 } else { Vec::new() }
+        })
+        .collect();
     // Each item's key, per page; then on how many pages each key is.
     let block_keys: Vec<Vec<Option<Key>>> = pages
         .iter()
-        .map(|p| {
+        .zip(&taken)
+        .map(|(p, taken)| {
             p.blocks
                 .iter()
                 .take(MAX_ITEMS)
-                .map(|b| {
-                    let band = band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1)?;
+                .enumerate()
+                .map(|(j, b)| {
+                    let band = band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1 && !taken.get(j).copied().unwrap_or(false))?;
                     Some(Key { band, y: snap(b.rect[1]), content: hash_of((fold_digits(&b.text), snap(b.size))) })
                 })
                 .collect()
         })
         .collect();
-    let line_keys: Vec<Vec<Option<Key>>> = pages.iter().map(line_keys).collect();
+    let line_keys: Vec<Vec<Option<Key>>> = pages.iter().zip(&taken).map(|(p, taken)| line_keys(p, taken)).collect();
     let image_keys: Vec<Vec<Option<Key>>> = pages
         .iter()
         .map(|p| {
@@ -408,6 +421,47 @@ mod tests {
         let pages = vec![page(vec![bad.clone()], Vec::new()), page(vec![bad], Vec::new()), Page { height: f64::NAN, ..Page::default() }];
         assert!(!detect(&pages).has(Band::Footer));
         assert_eq!(fold_digits(" Page 12 of 340 "), "Page # of #");
+    }
+
+    /// A tagged table over the top of each page repeats the header its rules draw ("At least"
+    /// over p1040's EIC tables): that header is the table's, not a running header, while the
+    /// page's own header line still is.
+    #[test]
+    fn a_tagged_tables_repeated_header_is_not_running() {
+        let at = |text: &str, r: [f64; 4]| Block { text: text.into(), rect: r, size: 7.0, ..Block::default() };
+        let tag = |row: u32, cell: u32| Some(crate::layout::CellTag { table: 1, row, cell, ..crate::layout::CellTag::default() });
+        let rules = vec![
+            [40.0, 760.0, 200.0, 760.5],
+            [100.0, 745.0, 200.0, 745.5],
+            [40.0, 730.0, 200.0, 730.5],
+            [40.0, 730.0, 40.5, 760.0],
+            [100.0, 730.0, 100.5, 760.0],
+            [150.0, 730.0, 150.5, 745.0],
+            [200.0, 730.0, 200.5, 760.0],
+        ];
+        let pages: Vec<Page> = (1..=3)
+            .map(|n| {
+                let blocks = vec![
+                    at(&format!("ACME | Page {n}"), [40.0, 775.0, 200.0, 784.0]),
+                    at("Amount", [45.0, 735.0, 90.0, 755.0]),
+                    at("Your credit is", [110.0, 748.0, 190.0, 757.0]),
+                    at("0", [135.0, 733.0, 140.0, 742.0]),
+                    at("1", [185.0, 733.0, 190.0, 742.0]),
+                    Block { cell: tag(10, 100), ..at(&format!("{n}7,600"), [60.0, 715.0, 90.0, 725.0]) },
+                    Block { cell: tag(10, 101), ..at(&format!("{n}2"), [138.0, 715.0, 145.0, 725.0]) },
+                    Block { cell: tag(10, 102), ..at(&format!("{n},234"), [178.0, 715.0, 195.0, 725.0]) },
+                    Block { cell: tag(11, 103), ..at(&format!("{n}7,650"), [60.0, 702.0, 90.0, 712.0]) },
+                    Block { cell: tag(11, 104), ..at(&format!("{n}9"), [141.0, 702.0, 145.0, 712.0]) },
+                    Block { cell: tag(11, 105), ..at(&format!("{n},240"), [178.0, 702.0, 195.0, 712.0]) },
+                ];
+                Page { rules: rules.clone(), ..page(blocks, Vec::new()) }
+            })
+            .collect();
+        let r = detect(&pages);
+        for (i, flags) in r.blocks.iter().enumerate() {
+            assert_eq!(flags.first(), Some(&Some(Band::Header)), "page {i}: the page's header line");
+            assert!(flags.iter().skip(1).all(Option::is_none), "page {i}: the table's text is body text: {flags:?}");
+        }
     }
 
     /// A footer is the same line on every page however a page splits it: most pages draw the
