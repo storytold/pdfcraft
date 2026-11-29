@@ -3273,6 +3273,26 @@ fn table_rows_keep_the_height_the_pdf_gives_them() {
     assert!(second >= 10.0 && (second - third).abs() < 0.5 && (last - third).abs() < 0.5, "{heights:?}");
 }
 
+/// A cell whose text the PDF wraps over several lines nearly as wide as its column keeps room for
+/// those lines in Word: the cell margins shrink so its lines wrap where the PDF wraps them, not a
+/// word early, which would make the row and the page longer.
+#[test]
+fn a_wrapped_cell_keeps_the_width_of_its_lines() {
+    let cell = |text: &str, rect: [f64; 4]| Cell { rect, text: text.into(), size: 8.0, span: 1, font: "Helvetica".into(), ..Cell::default() };
+    let wrapped = cell("Exempt payees 1 through 4 and 6 through 11 and all C corporations, as the chart shows.", [170.0, 576.0, 298.0, 612.0]);
+    let t = Table {
+        rect: [72.0, 576.0, 300.0, 612.0],
+        cols: vec![72.0, 170.0],
+        rows: vec![vec![cell("Broker transactions", [72.0, 602.0, 150.0, 612.0]), wrapped.clone()]],
+        ruled: None,
+    };
+    let w = crate::as_word::shaded_table(&t, &[], &[], (612.0, 792.0), None);
+    let margin = f64::from(w.props.cell_margins.map_or(5.4, |m| m[1]));
+    let column = w.grid.get(1).map_or(0.0, |c| f64::from(*c));
+    let lines = wrapped.rect[2] - wrapped.rect[0];
+    assert!(column - 2.0 * margin >= lines - 0.01, "the column ({column} pt, margins {margin}) leaves less than the {lines} pt its lines take");
+}
+
 /// A table of figures set flush right in narrow columns, in a condensed face, keeps each figure
 /// on one line in Word's substitute: every column ends right of its figures on the page, and is
 /// as wide as its widest figure in the substitute plus the cell margins the table gives it.

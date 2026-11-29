@@ -333,7 +333,9 @@ const MIN_CELL_MARGIN: f64 = 1.0;
 const MAX_CELL_PAD: f64 = 36.0;
 
 /// The text of one column of a table: where it ends furthest right on the page, and how wide its
-/// widest one-line cell sets in Word's substitute font (0 when none is known).
+/// widest cell is: a one-line cell as it sets in Word's substitute font, a cell of several lines
+/// as wide as the PDF sets its lines, so they wrap where the PDF wraps them (0 when none is
+/// known).
 #[derive(Clone, Copy, Debug)]
 struct ColumnText {
     right: f64,
@@ -352,7 +354,12 @@ fn column_text(t: &Table) -> Vec<ColumnText> {
             {
                 col.right = col.right.max(c.rect[2]);
                 let one_line = c.rect[3] - c.rect[1] <= 1.6 * c.size && !c.text.contains('\n');
-                if let Some(w) = one_line.then(|| fit::width(&with_font(chr(c.size, c.bold, c.italic, c.color), &c.font), c.text.trim())).flatten() {
+                let width = if one_line {
+                    fit::width(&with_font(chr(c.size, c.bold, c.italic, c.color), &c.font), c.text.trim())
+                } else {
+                    Some(c.rect[2] - c.rect[0]).filter(|w| *w > 0.0)
+                };
+                if let Some(w) = width {
                     col.widest = col.widest.max(w);
                 }
             }
