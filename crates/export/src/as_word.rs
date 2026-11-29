@@ -1195,18 +1195,127 @@ fn picture_float<'a>(b: &mut Builder<'a>, page_height: f64, im: &'a Image, n: us
 }
 
 /// What a flowing page draws in place instead of flowing, by index into its blocks and
-/// pictures: a margin stamp (turned text beside the body text, an arXiv identifier), and a
-/// picture with the text set on it (a figure's labels), which keep together.
+/// pictures: a margin stamp (turned text beside the body text, an arXiv identifier), a picture
+/// with the text set on it (a figure's labels), which keep together, and a figure the page draws
+/// with boxes and lines (`regions`), with its labels.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Islands {
     pub(crate) blocks: Vec<bool>,
     pub(crate) images: Vec<bool>,
+    pub(crate) regions: Vec<[f64; 4]>,
 }
 
 impl Islands {
     fn any(&self) -> bool {
-        self.blocks.iter().chain(&self.images).any(|x| *x)
+        self.blocks.iter().chain(&self.images).any(|x| *x) || !self.regions.is_empty()
     }
+
+    /// Whether `r` lies in one of the drawn figures.
+    fn in_region(&self, r: &[f64; 4]) -> bool {
+        self.regions.iter().any(|g| r[0] >= g[0] - 0.5 && r[1] >= g[1] - 0.5 && r[2] <= g[2] + 0.5 && r[3] <= g[3] + 0.5)
+    }
+}
+
+/// Parts of a drawing this close (points) belong to one figure.
+const FIGURE_LINK: f64 = 6.0;
+/// A drawn figure has at least this many boxes and lines, one of them a filled box.
+const MIN_FIGURE_PARTS: usize = 4;
+/// A figure's label is at most this many characters, and this many lines of its size tall.
+const MAX_LABEL_CHARS: usize = 80;
+const MAX_LABEL_LINES: f64 = 3.5;
+
+/// The figures `page` draws with boxes and lines: clusters of its filled boxes and rules (parts
+/// within [`FIGURE_LINK`] of each other), with at least [`MIN_FIGURE_PARTS`] parts and a coloured
+/// box among them, holding two or more labels and nothing but labels (short upright text), no
+/// table, and less than [`MAX_FIGURE`] of the page. Each figure's box, and the blocks it holds.
+/// Pages with more parts than [`MAX_DRAWINGS`] have none.
+fn drawn_figures(page: &Page) -> Vec<([f64; 4], Vec<usize>)> {
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
+    let area = |r: &[f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let page_area = page.width * page.height;
+    // (box, is a coloured fill)
+    let parts: Vec<([f64; 4], bool)> = page
+        .fills
+        .iter()
+        .filter(|f| finite(&f.rect) && !f.color.iter().all(|c| *c >= 0.99) && area(&f.rect) < MAX_FIGURE * page_area)
+        .map(|f| (f.rect, true))
+        .chain(page.rules.iter().filter(|r| finite(r)).map(|r| (*r, false)))
+        .collect();
+    if parts.len() < MIN_FIGURE_PARTS || parts.len() > MAX_DRAWINGS {
+        return Vec::new();
+    }
+    // Clusters by union-find over parts that come within the link distance.
+    let mut root: Vec<usize> = (0..parts.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while let Some(&r) = root.get(i) {
+            if r == i {
+                break;
+            }
+            let up = root.get(r).copied().unwrap_or(r);
+            if let Some(slot) = root.get_mut(i) {
+                *slot = up;
+            }
+            i = r;
+        }
+        i
+    }
+    let near = |a: &[f64; 4], b: &[f64; 4]| {
+        a[0] - FIGURE_LINK <= b[2] && b[0] - FIGURE_LINK <= a[2] && a[1] - FIGURE_LINK <= b[3] && b[1] - FIGURE_LINK <= a[3]
+    };
+    for i in 0..parts.len() {
+        for j in i + 1..parts.len() {
+            if let (Some(a), Some(b)) = (parts.get(i), parts.get(j))
+                && near(&a.0, &b.0)
+            {
+                let (ri, rj) = (find(&mut root, i), find(&mut root, j));
+                if let Some(slot) = root.get_mut(ri) {
+                    *slot = rj;
+                }
+            }
+        }
+    }
+    let mut clusters: std::collections::BTreeMap<usize, ([f64; 4], usize, bool)> = std::collections::BTreeMap::new();
+    for i in 0..parts.len() {
+        let Some(&(r, fill)) = parts.get(i) else { continue };
+        let k = find(&mut root, i);
+        let e = clusters.entry(k).or_insert((r, 0, false));
+        e.0 = [e.0[0].min(r[0]), e.0[1].min(r[1]), e.0[2].max(r[2]), e.0[3].max(r[3])];
+        e.1 += 1;
+        e.2 |= fill;
+    }
+    let label = |b: &crate::layout::Block| {
+        b.rotation.abs() <= 0.1 && b.text.chars().count() <= MAX_LABEL_CHARS && b.rect[3] - b.rect[1] <= MAX_LABEL_LINES * b.size.max(1.0)
+    };
+    let mut tables: Option<Vec<[f64; 4]>> = None;
+    let mut out = Vec::new();
+    for (bbox, count, filled) in clusters.into_values() {
+        if count < MIN_FIGURE_PARTS || !filled || area(&bbox) > MAX_FIGURE * page_area {
+            continue;
+        }
+        let inside: Vec<usize> = page
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                finite(&b.rect)
+                    && b.rect[0] >= bbox[0] - 2.0
+                    && b.rect[2] <= bbox[2] + 2.0
+                    && b.rect[1] >= bbox[1] - 2.0
+                    && b.rect[3] <= bbox[3] + 2.0
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if inside.len() < 2 || inside.iter().any(|&i| page.blocks.get(i).is_some_and(|b| !label(b))) {
+            continue;
+        }
+        // A table drawn with shaded cells is a table, not a figure.
+        let tables = tables.get_or_insert_with(|| crate::layout::tables(&page.blocks, &page.rules).0.into_iter().map(|t| t.rect).collect());
+        if tables.iter().any(|t| overlaps(*t, bbox)) {
+            continue;
+        }
+        out.push((bbox, inside));
+    }
+    out
 }
 
 /// A label lies on a picture when at least this share of its box does.
@@ -1219,7 +1328,7 @@ const MAX_FIGURE: f64 = 0.5;
 /// text, and each picture that has upright text lying on it ([`ON_PICTURE`]), with that text.
 /// The pairwise test is bounded; past the budget there are no more labels.
 pub(crate) fn islands(page: &Page) -> Islands {
-    let mut out = Islands { blocks: vec![false; page.blocks.len()], images: vec![false; page.images.len()] };
+    let mut out = Islands { blocks: vec![false; page.blocks.len()], images: vec![false; page.images.len()], regions: Vec::new() };
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
     let upright = |b: &crate::layout::Block| b.rotation.abs() <= 0.1 && finite(&b.rect);
     let span = page
@@ -1237,6 +1346,14 @@ pub(crate) fn islands(page: &Page) -> Islands {
                 *slot = true;
             }
         }
+    }
+    for (region, labels) in drawn_figures(page) {
+        for i in labels {
+            if let Some(slot) = out.blocks.get_mut(i) {
+                *slot = true;
+            }
+        }
+        out.regions.push(region);
     }
     let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
     let mut budget: usize = 1_000_000;
@@ -1268,9 +1385,31 @@ pub(crate) fn islands(page: &Page) -> Islands {
 /// `page` without its `islands`: what flows.
 pub(crate) fn without(page: &Page, islands: &Islands) -> Page {
     let keep = |set: &[bool], i: usize| !set.get(i).copied().unwrap_or(false);
+    // A drawn figure's boxes and lines go with it.
+    let drawn = |k: usize| page.rules.get(k).is_some_and(|r| islands.in_region(r));
+    let kept_rules = || (0..page.rules.len()).filter(|k| !drawn(*k));
     Page {
         blocks: page.blocks.iter().enumerate().filter(|(i, _)| keep(&islands.blocks, *i)).map(|(_, b)| b.clone()).collect(),
         images: page.images.iter().enumerate().filter(|(i, _)| keep(&islands.images, *i)).map(|(_, im)| im.clone()).collect(),
+        rules: kept_rules().filter_map(|k| page.rules.get(k).copied()).collect(),
+        rule_colors: kept_rules().map(|k| page.rule_colors.get(k).copied().flatten()).collect(),
+        rule_widths: kept_rules().map(|k| page.rule_widths.get(k).copied().unwrap_or(f64::NAN)).collect(),
+        fills: page.fills.iter().filter(|f| !islands.in_region(&f.rect)).cloned().collect(),
+        ..page.clone()
+    }
+}
+
+/// `page` with only what it draws in `region`: its boxes and lines there.
+fn drawn_in(page: &Page, region: [f64; 4]) -> Page {
+    let islands = Islands { regions: vec![region], ..Islands::default() };
+    let inside = |k: &usize| page.rules.get(*k).is_some_and(|r| islands.in_region(r));
+    Page {
+        blocks: Vec::new(),
+        images: Vec::new(),
+        rules: (0..page.rules.len()).filter(inside).filter_map(|k| page.rules.get(k).copied()).collect(),
+        rule_colors: (0..page.rules.len()).filter(inside).map(|k| page.rule_colors.get(k).copied().flatten()).collect(),
+        rule_widths: (0..page.rules.len()).filter(inside).map(|k| page.rule_widths.get(k).copied().unwrap_or(f64::NAN)).collect(),
+        fills: page.fills.iter().filter(|f| islands.in_region(&f.rect)).cloned().collect(),
         ..page.clone()
     }
 }
@@ -1293,6 +1432,35 @@ fn island_floats<'a>(b: &mut Builder<'a>, page: &Page, source: &'a Page, islands
         {
             anchor.push_object(pic, &CharProps::default());
         }
+    }
+    for &region in &islands.regions {
+        // The figure's drawing in place, and an empty frame over it that the text keeps above
+        // and below, as it does a picture.
+        drawing(b, &drawn_in(page, region), &mut anchor);
+        let (w, h) = (layout_number(region[2] - region[0]).max(1.0), layout_number(region[3] - region[1]).max(1.0));
+        let float = Float {
+            wrap: Wrap::TopAndBottom,
+            h_rel: Anchor::Page,
+            v_rel: Anchor::Page,
+            x: layout_number(region[0]) as f32,
+            y: layout_number(page.height - region[3]) as f32,
+            z: Z_DRAWING,
+            ..Float::default()
+        };
+        let frame = InlineObject::Shape {
+            kind: ShapeKind::Rectangle,
+            w: w as f32,
+            h: h as f32,
+            fill: None,
+            stroke: None,
+            stroke_width: 0.0,
+            float,
+            story: None,
+            freeform: None,
+            effects: Default::default(),
+            extra: Default::default(),
+        };
+        anchor.push_object(frame, &CharProps::default());
     }
     for (i, bl) in page.blocks.iter().enumerate().filter(|(i, _)| islands.blocks.get(*i).copied().unwrap_or(false)) {
         anchor.push_object(text_float(b, page.height, bl, i, body), &CharProps::default());

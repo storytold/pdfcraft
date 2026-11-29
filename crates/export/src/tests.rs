@@ -2817,3 +2817,49 @@ fn a_landscape_page_is_a_landscape_section() {
     assert_eq!(xml.matches("w:orient=\"landscape\"").count(), 1, "{xml}");
     assert!(xml.contains("<w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/>"), "{xml}");
 }
+
+/// A figure the page draws with boxes and lines (a flow chart) keeps its place on a flowing page:
+/// its boxes and lines are drawn where they are, its labels are text boxes on them, and an empty
+/// frame as big as the figure keeps the flowing text above and below it. Its labels do not flow
+/// as paragraphs.
+#[test]
+fn a_drawn_figure_keeps_its_place_on_a_flowing_page() {
+    use craft_wordmodel::para::{Anchor, Wrap};
+    let mut blocks: Vec<Block> =
+        (0..12).map(|k| line(&format!("Body line {k} of the paper, set in the column."), 72.0, 300.0, 700.0 - 14.0 * f64::from(k))).collect();
+    blocks.push(line("Interpret", 90.0, 140.0, 395.0));
+    blocks.push(line("Record", 200.0, 240.0, 395.0));
+    blocks.push(line("Compile", 90.0, 140.0, 335.0));
+    let grey = [0.85, 0.85, 0.85];
+    let fills = [[80.0, 385.0, 160.0, 415.0], [190.0, 385.0, 270.0, 415.0], [80.0, 325.0, 160.0, 355.0]]
+        .map(|rect| crate::layout::Fill { rect, color: grey })
+        .to_vec();
+    // Arrows from box to box.
+    let rules = vec![[160.0, 400.0, 190.0, 400.0], [120.0, 355.0, 120.0, 385.0]];
+    let p = Page { width: 612.0, height: 792.0, blocks, fills, rule_colors: vec![None; 2], rule_widths: vec![1.0; 2], rules, ..Page::default() };
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Paper")).unwrap();
+    let objects = body_objects(&doc);
+    let mut boxes: Vec<String> =
+        objects.iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Shape { story: Some(_), .. })).map(|o| shape_text(&doc, o)).collect();
+    boxes.sort();
+    assert_eq!(boxes, ["Compile", "Interpret", "Record"], "the labels are text boxes");
+    let paras: Vec<String> = body_paragraphs(&doc).iter().map(|p| p.plain_text()).filter(|t| !t.trim().is_empty()).collect();
+    assert!(paras.iter().all(|t| t.starts_with("Body line")), "only the body flows: {paras:?}");
+    assert_eq!(paras.len(), 12, "{paras:?}");
+    let frame = objects
+        .iter()
+        .find_map(|o| match o {
+            craft_wordmodel::InlineObject::Shape { float, fill: None, stroke: None, story: None, w, h, .. } if float.wrap == Wrap::TopAndBottom => {
+                Some((float, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("a frame the text keeps clear of");
+    assert_eq!((frame.0.h_rel, frame.0.v_rel), (Anchor::Page, Anchor::Page));
+    assert_eq!((frame.0.x, frame.0.y, frame.1, frame.2), (80.0, 792.0 - 415.0, 190.0, 90.0), "the figure's box");
+    let drawn = objects
+        .iter()
+        .filter(|o| matches!(o, craft_wordmodel::InlineObject::Shape { float, story: None, .. } if float.wrap == Wrap::BehindText))
+        .count();
+    assert_eq!(drawn, 5, "three boxes and two arrows drawn in place");
+}
