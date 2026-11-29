@@ -96,8 +96,9 @@ fn any_name_record(font: &FontRef, ids: &[skrifa::string::StringId], found: impl
 /// Bits 1 to 3 should be exclusive, but fonts in the wild set several (the TeX Gyre faces carry
 /// 0x000C: Preview & Print plus Editable). The OpenType specification resolves that in favour of
 /// the least restrictive bit (OS/2 versions 0 to 2) and gives Restricted only to the value 2
-/// alone, so an Editable bit wins over Preview & Print or Restricted. Bitmap-only (0x0200)
-/// still refuses: there are no outlines to embed.
+/// alone, so an Editable bit wins over Preview & Print or Restricted. Applied whatever the OS/2
+/// version, since later versions only forbid setting several bits. Bitmap-only (0x0200) still
+/// refuses: there are no outlines to embed.
 fn permits_editable_embedding(fs_type: u16) -> bool {
     const RESTRICTED: u16 = 0x0002;
     const PREVIEW_AND_PRINT: u16 = 0x0004;
