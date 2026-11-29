@@ -2235,7 +2235,12 @@ fn pictures_side_by_side_stay_side_by_side_over_their_captions() {
     assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
     let first_row = xml.split("<w:tr>").nth(1).unwrap_or_default();
     assert_eq!(first_row.matches("<w:drawing>").count(), 2, "{xml}");
-    assert!(xml.split("<w:tr>").nth(2).unwrap_or_default().contains("Scan to pay"), "{xml}");
+    let captions = xml.split("<w:tr>").nth(2).unwrap_or_default();
+    assert!(captions.contains("Scan to pay"), "{xml}");
+    // Each caption is centred under its picture, in the picture's cell.
+    assert_eq!(captions.matches("<w:jc w:val=\"center\"/>").count(), 2, "{captions}");
+    let widths = |row: &str| row.split("<w:tcW w:w=\"").skip(1).filter_map(|s| s.split('"').next()).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(widths(captions), widths(first_row));
     // Alone, the pictures are one row of a borderless table.
     let alone = Page { blocks: Vec::new(), ..p };
     let xml = part(&docx(&[alone], "QR"), "word/document.xml");

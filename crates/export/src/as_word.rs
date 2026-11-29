@@ -428,7 +428,16 @@ impl<'a> Builder<'a> {
 
     /// Table `t` with the row of pictures `ims` over it, when it has a column under each
     /// picture's centre.
-    fn captioned(&mut self, ims: &[&'a Image], t: &craft_wordmodel::Table, sec: &SectionProps) -> Option<craft_wordmodel::Table> {
+    /// Captions centred under their pictures (each cell of `src`'s single row) keep the
+    /// pictures' cells, written at body index `at`, and are centred in them.
+    fn captioned(
+        &mut self,
+        at: usize,
+        ims: &[&'a Image],
+        src: &Table,
+        t: &craft_wordmodel::Table,
+        sec: &SectionProps,
+    ) -> Option<craft_wordmodel::Table> {
         if t.grid.len() != ims.len() {
             return None;
         }
@@ -441,8 +450,28 @@ impl<'a> Builder<'a> {
             }
             x = end;
         }
-        let row = self.picture_cells(ims, &t.grid, sec)?;
+        let centred = matches!(&src.rows[..], [cells] if cells.len() == ims.len()
+        && cells.iter().zip(ims).all(|(c, im)| {
+            let (w, mid) = (im.rect[2] - im.rect[0], (im.rect[0] + im.rect[2]) / 2.0);
+            c.span == 1 && ((c.rect[0] + c.rect[2]) / 2.0 - mid).abs() <= (0.15 * w).max(6.0)
+        }));
         let mut merged = t.clone();
+        if centred && let Some(Block::Table(pictures)) = self.body.get(at) {
+            merged.grid.clone_from(&pictures.grid);
+            merged.props.width = pictures.props.width;
+            merged.props.indent = pictures.props.indent;
+            for row in &mut merged.rows {
+                for (cell, w) in row.cells.iter_mut().zip(&pictures.grid) {
+                    cell.props.width = Some(*w);
+                    for b in cell.blocks.iter_mut() {
+                        if let Block::Para(p) = std::sync::Arc::make_mut(b) {
+                            p.props.align = Some(Align::Center);
+                        }
+                    }
+                }
+            }
+        }
+        let row = self.picture_cells(ims, &merged.grid, sec)?;
         merged.rows.insert(0, row);
         Some(merged)
     }
@@ -604,17 +633,17 @@ impl<'a> Builder<'a> {
                 }
                 self.body.push(Block::Para(p));
             }
-            Item::Table(t) => {
+            Item::Table(src) => {
                 let t = if self.rtf.is_none() {
-                    shaded_table_painted(&t, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0))
+                    shaded_table_painted(&src, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0))
                 } else {
-                    table(&t)
+                    table(&src)
                 };
                 // A table under a row of pictures, a column under each, is their captions: the
                 // pictures become its first row, so each stays over its caption.
                 if let Some((at, ims)) = row
                     && at + 1 == self.body.len()
-                    && let Some(merged) = self.captioned(&ims, &t, sec)
+                    && let Some(merged) = self.captioned(at, &ims, &src, &t, sec)
                 {
                     if let Some(slot) = self.body.get_mut(at) {
                         *slot = Block::Table(merged);
