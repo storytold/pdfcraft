@@ -1391,8 +1391,21 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
     if slack > 0.0 {
         p.props.align = align;
     }
+    let mut y = y;
     let text = match rows {
         Some(boxes) => {
+            // The rows exactly as far apart as the PDF sets them, not at the pitch Word gives
+            // the font it sets them in. Word puts an exact line's room beyond the font's height
+            // above its text, so the box starts that much higher and the first row stays on its
+            // baseline.
+            if let (Some(top), Some(last)) = (boxes.first(), boxes.last()) {
+                let pitch = (top[3] - last[3]) / boxes.len().saturating_sub(1).max(1) as f64;
+                let size = bl.size.max(1.0);
+                if pitch.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(&pitch) {
+                    p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
+                    y = layout_number(y - (pitch - (top[3] - top[1])));
+                }
+            }
             // Where the rows start: the first may start further in (it follows text set before it
             // on its line, a bold label), the others where the box does.
             let left = boxes.iter().skip(1).map(|r| r[0]).fold(f64::INFINITY, f64::min);

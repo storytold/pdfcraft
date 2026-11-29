@@ -3281,3 +3281,20 @@ fn a_text_box_keeps_its_lines_alignment() {
     let (_, _, float, align) = find("Field label");
     assert_eq!((align, float.x), (None, 72.0));
 }
+
+/// A text box sets its rows as far apart as the PDF does, not at the pitch of the font Word
+/// sets them in, and starts as much higher as Word puts that pitch's room above the text, so
+/// the first row stays on its baseline.
+#[test]
+fn a_text_box_keeps_the_pdfs_line_pitch() {
+    use craft_wordmodel::props::LineSpacing;
+    // Rows 9 pt tall, 12 pt apart.
+    let rows = rowed(&[("Request for Taxpayer ", 72.0), ("Identification Number ", 72.0), ("and Certification", 72.0)], 300.0, 700.0);
+    let boxes = vec![[72.0, 691.0, 300.0, 700.0], [72.0, 679.0, 300.0, 688.0], [72.0, 667.0, 300.0, 676.0]];
+    let block = Block { row_boxes: boxes, rect: [72.0, 667.0, 300.0, 700.0], ..rows };
+    let found = positioned_boxes(vec![block]);
+    let (_, _, float, para) = found.iter().find(|b| b.0.starts_with("Request")).cloned().expect("the box");
+    let Some(LineSpacing::Exactly(pitch)) = para.props.line_spacing else { panic!("{:?}", para.props.line_spacing) };
+    assert!((pitch - 12.0).abs() < 0.01, "{pitch}");
+    assert!(float.y < 792.0 - 700.0 - 1.0, "the box starts above the first row's top: {}", float.y);
+}
