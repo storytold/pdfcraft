@@ -750,7 +750,9 @@ impl<'a> Builder<'a> {
     /// column `[left, right]`, as its bottom or top border (`w:pBdr`, ECMA-376 Part 1 §17.3.1.24):
     /// a horizontal rule as wide as the paragraph or half the column, that no table frame holds
     /// and no other paragraph has taken. Without it, a rule under a heading, between bands or
-    /// over a footer is lost.
+    /// over a footer is lost. A rule that reaches across into the next column (over both columns
+    /// of a page set in two) belongs to neither column's paragraphs: as one's border it would push
+    /// that column's text down, and mid-column once the column runs on.
     fn rule_border(&mut self, bbox: [f64; 4], size: f64, column: (f64, f64)) -> Option<Borders> {
         if !bbox.iter().all(|v| v.is_finite()) {
             return None;
@@ -762,10 +764,13 @@ impl<'a> Builder<'a> {
         let mut best: Option<(usize, bool, f64)> = None;
         for (k, r) in self.rules.iter().enumerate().take(4096) {
             let thick = r[3] - r[1];
-            let wide = r[2] - r[0] >= (bbox[2] - bbox[0]).min((column.1 - column.0) * 0.5) - 1.0;
+            let half = (column.1 - column.0) * 0.5;
+            let wide = r[2] - r[0] >= (bbox[2] - bbox[0]).min(half) - 1.0;
+            let across = r[0] < column.0 - half || r[2] > column.1 + half;
             if self.used_rules.get(k).copied().unwrap_or(false)
                 || !(0.0..=3.0).contains(&thick)
                 || !wide
+                || across
                 || r[0] >= bbox[2]
                 || r[2] <= bbox[0]
                 || in_table(r)

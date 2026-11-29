@@ -2856,6 +2856,22 @@ fn a_two_column_page_is_two_word_columns() {
     assert!(xml.contains("<w:type w:val=\"continuous\"/>"), "{xml}");
 }
 
+/// A rule drawn across both columns above them is no border of a column's first paragraph, which
+/// it would push down; a rule under a paragraph inside its column still is.
+#[test]
+fn a_rule_across_both_columns_is_no_column_paragraph_border() {
+    let mut p = two_column_page();
+    p.blocks.remove(0);
+    p.rules = vec![[72.0, 712.0, 540.0, 712.5], [72.0, 677.0, 297.0, 677.5]];
+    let doc = craft_docx::read(&docx(&[p], "Paper")).unwrap();
+    let bordered: Vec<(String, bool)> = body_paragraphs(&doc)
+        .iter()
+        .filter_map(|p| p.props.borders.as_ref().map(|b| (p.plain_text(), b.top.as_ref().is_some_and(|l| l.width > 0.0))))
+        .collect();
+    assert_eq!(bordered.len(), 1, "{bordered:?}");
+    assert!(bordered.iter().all(|(text, top)| text.starts_with("Left paragraph 0") && !top), "{bordered:?}");
+}
+
 /// A page whose upper part holds full-width listings and captions sets the text below them in two
 /// columns: the listings reach part of the way across, over the gutter, and the captions stand low
 /// on the page, but the columns are still two Word columns, the listings and captions above them.
