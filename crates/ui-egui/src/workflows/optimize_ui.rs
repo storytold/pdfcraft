@@ -426,7 +426,10 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new(OPTIMIZE_KEY, tl!("PDF Optimizer"), shared)
         .tabs(tabs)
         .shared_rows(SharedRows::Above)
-        .extra_buttons(vec![(AUDIT_ACTION.to_string(), tl!("Audit space usage…").into())])
+        .extra_buttons(vec![(
+            AUDIT_ACTION.to_string(),
+            craft::ui::sections::FooterButton::new(tl!("Audit space usage…"), craft::ui::sections::DialogRole::Other),
+        )])
         .footer_note(tl!("Each image is measured where pages draw it; an image is replaced only if the result is smaller."))
         .values(Bind::bound(fields))
 }

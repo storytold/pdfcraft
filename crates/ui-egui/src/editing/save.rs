@@ -193,6 +193,7 @@ impl PdfCraftApp {
             filters: vec![FileFilter::new("PDF", &["pdf"])],
             purpose: "document".into(),
             saved: Some(saved),
+            directory: None,
         };
         let step = self.save_flow.start(self.host.files(), &self.watch, document, target);
         if step == SaveStep::Busy {
@@ -325,7 +326,7 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn run_save_step(&mut self, ctx: &egui::Context, step: SaveStep<DocId>) -> bool {
         match step {
-            SaveStep::Write { key, path, target } => self.write_step(ctx, key, &path, target),
+            SaveStep::Write { key, path, target, .. } => self.write_step(ctx, key, &path, target),
             SaveStep::AskChangedOnDisk { key, .. } => {
                 // The file on disk is another version than the document came from (#2166).
                 let name = self.session.get(key).map(|d| d.name.clone()).unwrap_or_default();
