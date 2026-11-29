@@ -581,7 +581,8 @@ pub(crate) struct Run<'a> {
 /// continues another on the same line ([`continued_from`]: an italic case name, a link, a
 /// superscript) is a run in its own style inside that block's paragraph, not a paragraph of its
 /// own (#4158). Blocks marked in `skip` (table cells, a slide title) are left out and join
-/// nothing. Paragraphs come in the order of their first runs in `blocks`.
+/// nothing. A part of a tagged list item that runs on below the item's lines ([`continues_item`])
+/// is in the item's paragraph. Paragraphs come in the order of their first runs in `blocks`.
 pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<'a>>> {
     let skipped = |i: usize| skip.get(i).copied().unwrap_or(false);
     let members = chains(blocks, &continued_from(blocks), &skipped);
@@ -591,19 +592,34 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
     // told from its geometry to continue the line before. Its parts keep their content order.
     let mut merged: Vec<Vec<usize>> = Vec::new();
     let mut by_element: HashMap<u32, usize> = HashMap::new();
+    // The list items, by the elements of their parts: a later part of an item's element that
+    // runs on below it (its text after a link) belongs to the item.
+    let mut items: HashMap<u32, usize> = HashMap::new();
     for m in members.into_iter().filter(|m| !m.is_empty()) {
         // A part that opens with a bullet starts an item of its own: bullets typed at the start
         // of lines inside one tagged paragraph still read as a list.
         let opens_item = m.iter().min().and_then(|&i| blocks.get(i)).is_some_and(|b| super::flow::is_bullet(b) || super::flow::list_item(&b.text));
         let element = m.iter().find_map(|&i| blocks.get(i).and_then(|b| b.element)).filter(|_| !opens_item);
-        match element.and_then(|e| by_element.get(&e).copied()).and_then(|k| merged.get_mut(k)) {
-            Some(into) => {
+        let into = element.and_then(|e| {
+            by_element.get(&e).or_else(|| items.get(&e).filter(|&&k| merged.get(k).is_some_and(|item| continues_item(blocks, item, &m))))
+        });
+        match into.copied().and_then(|k| Some((k, merged.get_mut(k)?))) {
+            Some((k, into)) => {
                 into.extend(m);
                 into.sort_unstable();
+                // The element's later parts (on in the next column) run on where this one went.
+                if let Some(e) = element {
+                    by_element.entry(e).or_insert(k);
+                }
             }
             None => {
                 if let Some(e) = element {
                     by_element.insert(e, merged.len());
+                }
+                if opens_item {
+                    for e in m.iter().filter_map(|&i| blocks.get(i).and_then(|b| b.element)) {
+                        items.insert(e, merged.len());
+                    }
                 }
                 merged.push(m);
             }
@@ -633,6 +649,44 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             runs
         })
         .collect()
+}
+
+/// How far past one line pitch (as a fraction of it) a list item's next line may start below its
+/// last and still run on in it.
+const PITCH_SLACK: f64 = 0.15;
+
+/// The line pitch of `parts` (block indices): the step from one row's top to the next in the
+/// block of most rows; `None` when every block is one row.
+fn line_pitch(blocks: &[Block], parts: &[usize]) -> Option<f64> {
+    let b = parts.iter().filter_map(|&i| blocks.get(i)).filter(|b| b.row_boxes.len() >= 2).max_by_key(|b| b.row_boxes.len())?;
+    let (first, last) = (b.row_boxes.first()?, b.row_boxes.last()?);
+    let steps = u32::try_from(b.row_boxes.len().saturating_sub(1)).ok()?;
+    Some((first[3] - last[3]) / f64::from(steps)).filter(|p| p.is_finite() && *p > 0.0)
+}
+
+/// Whether the tagged part `part` (block indices) runs on in the list item `item`: it starts
+/// below the item's last line, no further down than one line pitch (the item's own, else the
+/// part's, else a line's height), and it stands in the item's column (their spans across the
+/// page overlap). A part of the same element after a space (a note set as a paragraph of its
+/// own) is a paragraph of its own.
+fn continues_item(blocks: &[Block], item: &[usize], part: &[usize]) -> bool {
+    let rows = |parts: &[usize], row: fn(&Block) -> [f64; 4]| parts.iter().filter_map(|&i| blocks.get(i)).map(row).collect::<Vec<_>>();
+    let (item_rows, part_rows) = (rows(item, last_row), rows(part, first_row));
+    // The item's last line and the part's first: the lowest and the highest.
+    let (Some(end), Some(start)) =
+        (item_rows.iter().copied().min_by(|a, b| a[3].total_cmp(&b[3])), part_rows.iter().copied().max_by(|a, b| a[3].total_cmp(&b[3])))
+    else {
+        return false;
+    };
+    // Lines set one by one show no pitch: a line's own height stands for it.
+    let height = item_rows.iter().chain(&part_rows).map(|r| r[3] - r[1]).fold(0.0, f64::max);
+    let pitch = line_pitch(blocks, item).or_else(|| line_pitch(blocks, part)).unwrap_or(height);
+    let span = |parts: &[usize]| {
+        parts.iter().filter_map(|&i| blocks.get(i)).fold([f64::INFINITY, f64::NEG_INFINITY], |[l, r], b| [l.min(b.rect[0]), r.max(b.rect[2])])
+    };
+    let (a, b) = (span(item), span(part));
+    let step = end[3] - start[3];
+    step > 0.0 && step <= pitch * (1.0 + PITCH_SLACK) && a[0].max(b[0]) < a[1].min(b[1])
 }
 
 /// [`paragraphs`] as the flowing writers lay them out, top to bottom: a paragraph that wraps onto

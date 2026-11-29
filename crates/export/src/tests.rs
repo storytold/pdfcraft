@@ -1737,6 +1737,52 @@ fn a_line_wraps_into_its_own_column() {
     assert!(texts.iter().any(|t| t == "a left column note starts here"), "{texts:?}");
 }
 
+/// A tagged list item whose text runs on after a link onto the line below, back under its bullet,
+/// is one paragraph: that part of the item's element continues the item's lines. A note of the
+/// same element set a line further down, after space, stays a paragraph of its own.
+#[test]
+fn a_tagged_list_item_runs_on_after_its_link() {
+    let tagged = |e: u32, b: Block| Block { element: Some(e), ..b };
+    let rows = |b: Block, rows: &[[f64; 4]]| Block { row_boxes: rows.to_vec(), ..b };
+    let item = vec![
+        line("A paragraph of the left column.", 42.0, 200.0, 640.0),
+        line("A paragraph of the middle column.", 224.0, 380.0, 640.0),
+        tagged(2, line("•", 418.0, 423.0, 689.0)),
+        tagged(1, line("The ", 428.0, 446.0, 689.0)),
+        tagged(1, Block { italic: true, ..line("Online EIN Application ", 446.0, 570.0, 689.0) }),
+        tagged(
+            1,
+            rows(
+                block("(IRS.gov/EIN) helps you get an employer identification number (EIN) at\nno cost.", 406.0, 666.5, 570.0, 689.5),
+                &[[406.0, 677.5, 570.0, 689.5], [406.0, 666.5, 450.0, 678.5]],
+            ),
+        ),
+    ];
+    let item: Vec<Block> = item.into_iter().map(|b| Block { size: 10.0, ..b }).collect();
+    let texts = word_texts(item);
+    assert!(texts.iter().any(|t| t.contains("Online EIN Application (IRS.gov/EIN) helps")), "{texts:?}");
+    let note = vec![
+        tagged(5, line("•", 36.0, 42.0, 700.0)),
+        tagged(
+            5,
+            rows(
+                block(
+                    "Individual. Enter the name shown on your tax return, the name the\nSocial Security Administration has, or\nthe name on your card.",
+                    44.0,
+                    682.0,
+                    290.0,
+                    712.0,
+                ),
+                &[[44.0, 700.0, 290.0, 712.0], [36.0, 691.0, 280.0, 703.0], [36.0, 682.0, 200.0, 694.0]],
+            ),
+        ),
+        tagged(5, line("Note for ITIN applicant: enter your name as on your application.", 36.0, 280.0, 670.0)),
+    ];
+    let note: Vec<Block> = note.into_iter().map(|b| Block { size: 10.0, ..b }).collect();
+    let texts = word_texts(note);
+    assert!(texts.iter().any(|t| t.starts_with("Note for ITIN applicant")), "{texts:?}");
+}
+
 /// An index entry that ends in its page numbers near the right edge is followed by the next entry,
 /// not by its own wrap: the next entry's first word would have fitted on its line. A line of prose
 /// that ends in a number still runs on into a capitalised word too long to have fitted after it.
