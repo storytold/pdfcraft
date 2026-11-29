@@ -4,6 +4,11 @@ pub use craft_nightly::BuildFlavor;
 
 pub const COMPILED: BuildFlavor = if cfg!(pdfcraft_nightly_v1) { BuildFlavor::NightlyV1 } else { BuildFlavor::Stable };
 
+/// The packaging/version probe must work even when no profile location can be resolved.
+pub fn version_query(args: &[std::ffi::OsString]) -> bool {
+    matches!(args, [arg] if arg == "--version" || arg == "-V")
+}
+
 pub fn needs_native_error(flavor: BuildFlavor, desktop_session: bool) -> bool {
     desktop_session && flavor == BuildFlavor::NightlyV1
 }
@@ -19,6 +24,14 @@ pub fn version(flavor: BuildFlavor, stable: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{BuildFlavor, needs_native_error, version};
+
+    #[test]
+    fn plain_version_queries_are_unambiguous() {
+        assert!(super::version_query(&["--version".into()]));
+        assert!(super::version_query(&["-V".into()]));
+        assert!(!super::version_query(&["--".into(), "--version".into()]));
+        assert!(!super::version_query(&["--version".into(), "example".into()]));
+    }
 
     #[test]
     fn only_a_nightly_desktop_refusal_requests_a_native_dialog() {

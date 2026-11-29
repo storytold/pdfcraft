@@ -125,7 +125,12 @@ fn report_launch_profile_error(error: &str) {
 /// Select the immutable launch profile before logging, updates, fonts or saved state, and answer
 /// the version query before any of that: `None` means the query has been answered.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
-    let early = launch_profile::prepare(build_flavor::COMPILED, std::env::args_os().skip(1)).unwrap_or_else(|error| {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
+        return None;
+    }
+    let early = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
         report_launch_profile_error(&error.to_string());
         std::process::exit(2)
     });
@@ -284,7 +289,7 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
-    let mut startup = startup::Arguments::parse(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()));
+    let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }

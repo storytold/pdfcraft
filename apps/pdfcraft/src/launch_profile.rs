@@ -54,7 +54,7 @@ mod tests {
     fn stable_build_refuses_nightly_launch_flags() {
         let spec = profile_root::spec();
         let err = parse_startup(BuildFlavor::Stable, &spec, nightly(), &StartupOptions::new()).unwrap_err();
-        assert_eq!(err, ProfileError::NightlyFlagsInStableBuild);
+        assert!(matches!(err, ProfileError::NightlyFlagsInStableBuild));
     }
 
     #[test]
