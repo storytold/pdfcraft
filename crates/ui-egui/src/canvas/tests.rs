@@ -745,7 +745,7 @@ fn history_search_view() -> DocView {
     let mut v = view(5, PageDisplay::Single, true);
     v.session.texts.insert(3, Arc::new(match_page_text()));
     let mut matches = FindMatches::new(0);
-    matches.set_page(1, vec![0..5]);
+    matches.set_page(1, [0..5].into());
     matches.set_page(3, vec![0..5, 5..10]);
     v.find = Some(Find { query: "match".into(), matches, ..Default::default() });
     v
