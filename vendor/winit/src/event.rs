@@ -281,8 +281,7 @@ pub enum WindowEvent {
     ///
     /// ## Platform-specific
     ///
-    /// - Available on **macOS**, **iOS**, and **Wayland** compositors supporting
-    ///   `zwp_pointer_gestures_v1` (PdfCraft backport of winit#4338).
+    /// - Only available on **macOS** and **iOS**.
     /// - On iOS, not recognized by default. It must be enabled when needed.
     PinchGesture {
         device_id: DeviceId,

@@ -18,27 +18,21 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 
 ## Window-stack provenance after the egui 0.37 migration
 
-The checked-in, resolved Cargo graph pins `winit` to tomasmark79/winit
-`0bc1a9b7b239d62ee3cb4ce498aa6bf3af208b5a` (storytold/winit#20 pinch port, a
-fast-forward of main's `a517b384` IME pin) and the egui crates to storytold/egui
+The checked-in, resolved Cargo graph pins `winit` to storytold/winit
+`0dfcec0eb62fda5904137a63a6dd0c3d83295f45` and the egui crates to storytold/egui
 `f5025284445ea19c35f746d96fc0b75468b3f560`. Neither `vendor/winit` nor
 `vendor/egui-wgpu` is a root `[patch.crates-io]` path entry. The retained copies
 record the app's earlier patches; their source-reading tests establish provenance,
 while the resolved forks and their behavioral tests establish runtime behavior.
 
-The temporary winit pin adds native Wayland pinch delivery on top of the reviewed
-Craft branch; [storytold/winit#20](https://github.com/storytold/winit/pull/20)
-tracks its integration there. Return to the storytold fork once that PR is merged.
-The runtime port preserves the newer file-drag and IME seat teardown. Its four
-`wayland_pinch` tests cover the production scale/lifecycle policy; PdfCraft's
-`winit_wayland_pinch` target additionally checks cumulative zoom through egui.
-The retained vendor pinch copy is provenance, not the runtime dependency.
-
-The 2026-11-01 review follow-up verified this runtime pin on GNOME Shell 50.5/Wayland:
-the contributor confirmed PDF-only pinch zoom in both directions and subsequent
-two-finger scrolling. Two completed traces showed no axis events during 17 pinch
-gestures, including two cancellations. KDE/Sway and physical seat removal remain
-untested; the winit fork's `PATCHES.md` records the upstream commit and adaptations.
+The maintained winit revision includes [the native Wayland pinch backport](https://github.com/storytold/winit/pull/20),
+with rotation from [the companion contribution](https://github.com/storytold/winit/pull/21).
+This lets PdfCraft's existing pointer-anchored zoom receive two-finger touchpad pinches on
+Wayland compositors that offer the pointer-gestures protocol. It does not change canvas rotation
+or touch the retained copies below. The fork's production gesture tests cover scale, phase
+and rotation; the existing PdfCraft UI test covers pointer-anchored zoom. Physical GNOME
+pinch evidence in [the original contribution](https://github.com/storytold/pdfcraft/pull/1580)
+used the earlier pinch-only revision, not this exact resolved stack.
 
 The retained winit copy has upstream base `e9809ef54b18499bb4f2cac945719ecc2a61061b`,
 as recorded in `vendor/winit/.cargo_vcs_info.json`. Its thirteen patch rows below
