@@ -503,6 +503,22 @@ pub fn rect_quad(r: [f64; 4]) -> [f64; 8] {
     [x0, y1, x1, y1, x0, y0, x1, y0]
 }
 
+/// The up-to-four strips that cover `outer` minus `keep`, as quads in [`rect_quad`]'s order: the
+/// bottom and top strips span `outer`'s full width, the left and right ones fill the band between
+/// them. `keep` is clamped to `outer`, and a strip without area is left out, so a `keep` that covers
+/// `outer` gives none. Both rectangles are `[x0 y0 x1 y1]` in the same space.
+pub fn outside_quads(keep: [f64; 4], outer: [f64; 4]) -> Vec<[f64; 8]> {
+    let [ox0, oy0, ox1, oy1] = normalize(outer);
+    let [kx0, ky0, kx1, ky1] = normalize(keep);
+    let (kx0, kx1) = (kx0.clamp(ox0, ox1), kx1.clamp(ox0, ox1));
+    let (ky0, ky1) = (ky0.clamp(oy0, oy1), ky1.clamp(oy0, oy1));
+    [[ox0, oy0, ox1, ky0], [ox0, ky1, ox1, oy1], [ox0, ky0, kx0, ky1], [kx1, ky0, ox1, ky1]]
+        .into_iter()
+        .filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
+        .map(rect_quad)
+        .collect()
+}
+
 impl Shape {
     /// Return the PDF `/Subtype` name for this annotation shape.
     pub fn subtype(&self) -> &'static str {

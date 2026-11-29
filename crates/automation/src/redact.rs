@@ -3,12 +3,16 @@
 
 use pdfcraft_engine::{
     Edit, HIDDEN, Hidden, NewAnnotation, REDACT_MAX_WORDS, REDACT_VALIDATORS, REDACTION_CODE_SETS, RedactPattern, RedactRegex, RedactValidator,
-    RedactionCodeSet, Shape, Style, find_pattern, rect_quad, redact_word_list, redacted_file_name,
+    RedactionCodeSet, Shape, Style, find_pattern, outside_quads, rect_quad, redact_word_list, redacted_file_name,
 };
 use serde_json::{Value, json};
 
 use crate::comments::{DEFAULT_AUTHOR, parse_color};
 use crate::{Args, Automation, Result, ToolError, failed};
+
+/// How far, in user units, the strips of an `outside` mark reach from the origin: far past any
+/// page, so content drawn off the page or hidden by its crop box is outside the kept box too.
+const OUTSIDE_REACH: f64 = 32_767.0;
 
 impl Automation {
     pub(crate) fn redact_mark(&mut self, a: &Args) -> Result<Value> {
@@ -28,6 +32,13 @@ impl Automation {
                 None => (0..n).collect(),
             }
         };
+        let outside = a.opt_bool("outside")?.unwrap_or(false);
+        if outside && a.get("rect").is_none() {
+            return Err(ToolError::InvalidArgs("outside requires rect (with page)".into()));
+        }
+        if outside && (a.get("overlay").is_some() || a.get("code_set").is_some()) {
+            return Err(ToolError::InvalidArgs("overlay and code_set can't be shown on an outside mark: its boxes run off the page".into()));
+        }
         let overlay = match (a.opt_str("overlay")?, a.opt_str("code_set")?) {
             (Some(_), Some(_)) => return Err(ToolError::InvalidArgs("pass overlay or code_set with codes, not both".into())),
             (Some(o), None) => o.to_string(),
@@ -81,7 +92,19 @@ impl Automation {
             let r: Vec<f64> = a.get("rect").and_then(Value::as_array).map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
             let r = <[f64; 4]>::try_from(r).map_err(|_| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
             let q = info.view_rect_to_quad([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
-            marks.push((page, vec![q]));
+            if outside {
+                // The kept box in user space; the strips around it reach past the page in every direction.
+                let keep = info.view_rect_to_user([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]).map(f64::from);
+                let c = info.crop.map(f64::from);
+                let outer = [c[0].min(-OUTSIDE_REACH), c[1].min(-OUTSIDE_REACH), c[2].max(OUTSIDE_REACH), c[3].max(OUTSIDE_REACH)];
+                let quads = outside_quads(keep, outer);
+                if quads.is_empty() {
+                    return Err(failed("the kept rect covers everything, so nothing is outside it to mark"));
+                }
+                marks.push((page, quads));
+            } else {
+                marks.push((page, vec![q]));
+            }
         } else if a.opt_bool("whole_pages")?.unwrap_or(false) {
             let info = &self.doc(a)?.info;
             for &p in &pages {
