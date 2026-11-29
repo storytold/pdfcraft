@@ -541,6 +541,8 @@ pub struct Subform {
     pub column_widths: Vec<f64>,
     /// `<overflow leader="…">`: the named child (a header row) is repeated after a page break.
     pub overflow_leader: Option<String>,
+    /// The subform's own `access`, a default for everything inside it (XFA 3.3 p. 842).
+    pub access: Access,
 }
 
 /// A positioned group without a box of its own.
@@ -560,6 +562,8 @@ pub struct ExclGroup {
     pub scripts: Vec<Script>,
     /// One of the buttons must be chosen (`<validate nullTest="error">` on the group).
     pub required: bool,
+    /// The group's own `access`, which its buttons take when it is stricter (XFA 3.3 p. 714).
+    pub access: Access,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -597,13 +601,28 @@ pub struct Script {
     pub formcalc: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What the person filling the form may do with an object (XFA 3.3 p. 842), least restrictive
+/// first, so the stricter of two is their [`Ord::max`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
     #[default]
     Open,
     ReadOnly,
     Protected,
     NonInteractive,
+}
+
+impl Access {
+    /// The `access` attribute's or property's value, or `None` for one it doesn't name.
+    pub fn parse(a: &str) -> Option<Access> {
+        Some(match a {
+            "open" => Access::Open,
+            "readOnly" => Access::ReadOnly,
+            "protected" => Access::Protected,
+            "nonInteractive" => Access::NonInteractive,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

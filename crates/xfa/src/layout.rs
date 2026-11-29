@@ -225,6 +225,33 @@ pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Su
     instance_count(&sf.occur, from_data)
 }
 
+/// Give each field among `nodes` the stricter of its own access and `inherited`, the access of
+/// the containers it is in: a subform's or exclusion group's own access applies to everything
+/// inside it, and the strictest wins, nonInteractive, protected, readOnly, open (XFA 3.3 p. 842).
+/// Nothing past [`MAX_DEPTH`] is changed.
+fn inherit_access(nodes: &mut [Node], inherited: Access, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for n in nodes {
+        match n {
+            Node::Subform(s) => {
+                s.access = s.access.max(inherited);
+                inherit_access(&mut s.children, s.access, depth + 1);
+            }
+            Node::Area(a) => inherit_access(&mut a.children, inherited, depth + 1),
+            Node::Field(f) => f.access = f.access.max(inherited),
+            Node::ExclGroup(g) => {
+                g.access = g.access.max(inherited);
+                for f in &mut g.fields {
+                    f.access = f.access.max(g.access);
+                }
+            }
+            Node::Draw(_) => {}
+        }
+    }
+}
+
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).
 pub fn layout(tpl: &Template, data: Option<&DataNode>) -> Result<Form, XfaError> {
     layout_inner(tpl, data, None)
@@ -251,8 +278,11 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         }],
     };
     let values = collect_values(tpl, data);
-    // One copy of the root for the whole layout: measurements are cached by node address.
-    let root_node = Node::Subform(Box::new(tpl.root.clone()));
+    // One copy of the root for the whole layout: measurements are cached by node address. Each
+    // field in it takes the access its containers give it.
+    let mut root = tpl.root.clone();
+    inherit_access(&mut root.children, root.access, 0);
+    let root_node = Node::Subform(Box::new(root));
     let mut template_names = HashSet::new();
     collect_names(std::slice::from_ref(&root_node), &mut template_names, 0);
     let mut l = Layouter {
