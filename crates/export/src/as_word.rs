@@ -823,7 +823,24 @@ impl<'a> Builder<'a> {
             p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
         }
         let pitch = pitch.unwrap_or(DEFAULT_PITCH * size);
-        let before = self.prev_bottom.map_or(0.0, |prev| prev - lines.first_bottom - pitch);
+        // A border adds its line and its distance from the text to the paragraph's height
+        // (ECMA-376 §17.3.1.42 and §17.3.1.7). The rule it stands for lies in the gap measured
+        // here, so a top border takes its room out of the space before, and a bottom border out
+        // of the space before the next paragraph; a gap too small for it narrows its distance.
+        let room = |b: &Option<Border>| b.as_ref().map_or(0.0, |b| f64::from(b.width.max(0.0) + b.space.max(0.0)));
+        let (top, bottom) = p.props.borders.as_ref().map_or((0.0, 0.0), |b| (room(&b.top), room(&b.bottom)));
+        let before = match self.prev_bottom {
+            Some(prev) => {
+                let gap = prev - lines.first_bottom - pitch - top;
+                if gap < 0.0
+                    && let Some(b) = p.props.borders.as_mut().and_then(|b| b.top.as_mut())
+                {
+                    b.space = (f64::from(b.space) + gap).max(0.0) as f32;
+                }
+                gap
+            }
+            None => 0.0,
+        };
         p.props.space_before = Some(layout_number(before.clamp(0.0, MAX_SPACE)) as f32);
         p.props.space_after = Some(0.0);
         if p.props.numbering.is_none() && matches!(p.props.align, None | Some(Align::Left)) {
@@ -839,7 +856,7 @@ impl<'a> Builder<'a> {
         if lines.justified(right) && matches!(p.props.align, None | Some(Align::Left)) {
             p.props.align = Some(Align::Justify);
         }
-        self.prev_bottom = Some(lines.last_bottom);
+        self.prev_bottom = Some(lines.last_bottom - bottom);
     }
 
     /// Flows `page`'s items in the text column of `sec`, its pictures last.

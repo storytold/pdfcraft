@@ -2790,6 +2790,36 @@ fn paragraphs_keep_their_measured_spacing() {
     assert_eq!(xml.matches("<w:jc w:val=\"both\"/>").count(), 2, "justified: {xml}");
 }
 
+/// A rule the page draws over a paragraph (a footnote's) becomes its top border, and Word adds
+/// the border's line and its distance from the text to the paragraph's height. The rule lies in
+/// the gap the PDF leaves, so the space before shrinks by as much: the paragraph starts as far
+/// down as it does without the rule, and a column that fills a PDF page still fits a Word page.
+#[test]
+fn a_rule_over_a_paragraph_takes_its_room_from_the_space_before() {
+    let first = paragraph_rows("The column's last paragraph runs over three rows of text here.", 700.0, 12.0, 18.0, 300.0);
+    let note = paragraph_rows("A footnote set under a short rule at the foot of the column.", 636.0, 12.0, 0.0, 300.0);
+    // The room the note's paragraph takes above its first line, points: space before, and the
+    // top border's line (`w:sz`, eighths of a point) and distance (`w:space`, points).
+    let room = |rules: Vec<[f64; 4]>| {
+        let page = Page { width: 612.0, height: 792.0, blocks: vec![first.clone(), note.clone()], rules, ..Page::default() };
+        let xml = part(&docx(&[page], "Rule"), "word/document.xml");
+        let para = xml.split("<w:p>").find(|p| p.contains("A footnote")).unwrap_or_default().to_string();
+        let attr = |tag: &str, name: &str| -> f64 {
+            let Some(at) = para.find(tag) else { return 0.0 };
+            let rest = &para[at..];
+            let rest = &rest[..rest.find("/>").unwrap_or(rest.len())];
+            let key = format!("{name}=\"");
+            rest.find(&key).and_then(|k| rest[k + key.len()..].split('"').next()?.parse().ok()).unwrap_or(0.0)
+        };
+        (attr("<w:spacing", "w:before") / 20.0 + attr("<w:top ", "w:sz") / 8.0 + attr("<w:top ", "w:space"), para)
+    };
+    let (plain, _) = room(Vec::new());
+    let (ruled, para) = room(vec![[72.0, 642.0, 540.0, 642.0]]);
+    assert!(para.contains("<w:top w:val=\"single\""), "the rule is the note's top border: {para}");
+    assert!(plain > 20.0, "the note sits below a gap: {plain}");
+    assert!((ruled - plain).abs() <= 0.5, "the border's room comes out of the gap: {ruled} against {plain}");
+}
+
 /// A paragraph the reader split where a word is set in italic, its rest starting mid-line after
 /// that word and running on over the next rows, is one paragraph, spaced as the page has it.
 #[test]
