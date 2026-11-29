@@ -9,4 +9,3 @@ Content and page-image reads honor the PDF’s copy permissions. Edits use the s
 For example: “Reply to the reviewer on @page and bookmark the page as Final review.”
 
 Configure an endpoint using the pane’s configuration button. The app stores `wingman.json` in its own settings directory; a Nightly profile uses its own copy. Use read-only access for inspection, and switch to edit access to change the document. A visual request captures the document page or slide, never the desktop.
-
