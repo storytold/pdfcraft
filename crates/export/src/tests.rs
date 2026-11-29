@@ -2168,6 +2168,44 @@ fn a_long_bulleted_list_keeps_every_bullet_with_its_item() {
     assert!(items.iter().enumerate().all(|(n, p)| *p == format!("item {n};")), "{items:?}");
 }
 
+/// A numbered list whose items are set like paragraphs: each label a tab in from the column's
+/// edge, its text a tab further, and the item's next lines back at the edge, so the text's box
+/// starts left of its own first line. Each label stays with its item, an item of one row in the
+/// same list keeps its label too, and an item that ends mid-sentence does not run on into the next.
+fn wrapped_label_list() -> Vec<Block> {
+    // An item: its label, and its text over `rows` rows (the first after the label).
+    let item = |label: &str, text: &str, rows: usize, top: f64| {
+        let rows: Vec<[f64; 4]> = (0..rows)
+            .map(|k| if k == 0 { [433.0, top - 11.0, 572.0, top] } else { [406.0, top - 11.0 - 11.5 * k as f64, 560.0, top - 11.5 * k as f64] })
+            .collect();
+        let bottom = rows.last().map_or(top - 11.0, |r| r[1]);
+        let x0 = if rows.len() > 1 { 406.0 } else { 433.0 };
+        [
+            Block { size: 10.0, ..block(label, 418.0, top - 11.0, 425.5, top) },
+            Block { size: 10.0, row_boxes: rows, ..block(text, x0, bottom, 572.0, top) },
+        ]
+    };
+    let mut blocks = vec![Block { size: 10.0, ..block("Who may claim:", 406.0, 689.0, 520.0, 700.0) }];
+    blocks.extend(item("1.", "Any person you claim as a dependent on the return.", 2, 686.0));
+    blocks.extend(item("a.", "Your child whom you claim under the rule for parents.", 2, 660.0));
+    blocks.extend(item("b.", "Any person who lived with you all year, or", 1, 634.0));
+    blocks.extend(item("c.", "Any person you claimed under a multiple support agreement.", 2, 620.0));
+    blocks.extend(item("2.", "Your unmarried child who is not your dependent here.", 2, 594.0));
+    blocks
+}
+
+#[test]
+fn a_list_label_stays_with_its_item_that_wraps_back_under_it() {
+    let texts = word_texts(wrapped_label_list());
+    for label in ["1.", "a.", "b.", "c.", "2."] {
+        assert!(!texts.iter().any(|t| t.trim() == label), "{label} is a paragraph of its own: {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.starts_with("a.") && t.contains("Your child")), "{texts:?}");
+    // An item that ends mid-sentence ends before the next item's label.
+    assert!(texts.iter().any(|t| t.starts_with("b.") && t.ends_with("all year, or")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("c.") && t.contains("multiple support")), "{texts:?}");
+}
+
 /// The texts of the Word list items `blocks` export to, in order.
 fn word_list_items(blocks: Vec<Block>) -> Vec<String> {
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };

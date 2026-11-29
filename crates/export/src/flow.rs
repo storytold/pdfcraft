@@ -221,6 +221,78 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Whether `text` is a list item's number or letter set on its own: one to three digits, or one
+/// letter, and a full stop or a closing parenthesis ("1.", "a.", "12)").
+fn is_item_label(text: &str) -> bool {
+    let t = text.trim();
+    let Some(mark) = t.chars().last() else { return false };
+    let Some(head) = t.strip_suffix(mark) else { return false };
+    let digits = head.chars().all(|c| c.is_ascii_digit()) && (1..=3).contains(&head.len());
+    let letter = head.chars().count() == 1 && head.chars().all(char::is_alphabetic);
+    matches!(mark, '.' | ')') && (digits || letter)
+}
+
+/// The numbered and lettered list items of a page whose text wraps back under its label, as
+/// (label, text): the label ("1.", "a.") is a block of one row, and the item's text starts after
+/// it on its line, within [`BULLET_GAP`] times its size. The text is a block of several rows whose
+/// box reaches left past the label (its later rows start at the column's edge), so its box starts
+/// left of its own first line and it reads as no run on from its label; a table's cell never
+/// wraps back under the cell before it. An item of one row is in the same list when its label
+/// and its text stand where such an item's do (the list's tab stops). At most
+/// [`BULLET_BUDGET`] blocks are looked at.
+pub(crate) fn wrapped_label_items(blocks: &[Block]) -> Vec<(usize, usize)> {
+    let mut budget = BULLET_BUDGET;
+    let labels: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .take_while(|_| step(&mut budget))
+        .filter(|(_, b)| b.row_boxes.len() <= 1 && b.rect[2] - b.rect[0] <= 3.0 * b.size && is_item_label(&b.text))
+        .map(|(i, _)| i)
+        .collect();
+    if labels.is_empty() {
+        return Vec::new();
+    }
+    // Every block, by where its first row starts.
+    let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (first_row(b)[0], i)).collect();
+    by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The text on label `a`'s line that starts nearest after it and passes `fits`.
+    let mut text_of = |a: &Block, ai: usize, fits: &dyn Fn(&Block) -> bool| {
+        let k = by_start.partition_point(|(x, _)| *x < a.rect[2] - 1.0);
+        by_start
+            .get(k..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|(x, _)| *x <= a.rect[2] + BULLET_GAP * a.size)
+            .take_while(|_| step(&mut budget))
+            .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
+            .find(|(bi, b)| *bi != ai && on_one_line(a.rect, first_row(b)) && (a.rotation - b.rotation).abs() <= 0.1 && fits(b))
+            .map(|(bi, _)| bi)
+    };
+    let mut out = Vec::new();
+    let mut rest = Vec::new();
+    for ai in labels {
+        let Some(a) = blocks.get(ai) else { continue };
+        match text_of(a, ai, &|b: &Block| b.row_boxes.len() > 1 && b.rect[0] < a.rect[0] - 1.0) {
+            Some(text) => out.push((ai, text)),
+            None => rest.push(ai),
+        }
+    }
+    // Where the items that wrap back put their labels and their texts.
+    let stops: Vec<(f64, f64)> =
+        out.iter().filter_map(|&(ai, ti)| Some((blocks.get(ai)?.rect[0], first_row(blocks.get(ti)?)[0]))).take(MAX_LIST_STOPS).collect();
+    for ai in rest {
+        let Some(a) = blocks.get(ai) else { continue };
+        let Some(&(_, tab)) = stops.iter().find(|(x, _)| (x - a.rect[0]).abs() <= 1.0) else { continue };
+        if let Some(text) = text_of(a, ai, &|b: &Block| b.row_boxes.len() <= 1 && (b.rect[0] - tab).abs() <= 1.0) {
+            out.push((ai, text));
+        }
+    }
+    out
+}
+
+/// At most this many tab stops of a page's lists are kept for [`wrapped_label_items`].
+const MAX_LIST_STOPS: usize = 64;
+
 /// Whether `text` opens like a list item: a bullet, a dash or `*`; one to three digits followed
 /// by `.` or `)`; or one letter followed by `)` ("a)", "а)"); then a space or nothing. "1.5 kg",
 /// "i.e." and "2026. Year" are text.
@@ -380,7 +452,9 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let (end, start) = (last_row(a), first_row(b));
     let size = a.size;
     let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
-    if !alike || end[3] - end[1] > ONE_LINE * size || list_item(&first.text) || ends_sentence(&last.text) {
+    // A label set as a block of its own ("a.", [`wrapped_label_items`]) opens an item too.
+    let label = next.len() > 1 && is_item_label(&first.text);
+    if !alike || end[3] - end[1] > ONE_LINE * size || list_item(&first.text) || label || ends_sentence(&last.text) {
         return false;
     }
     // The last line: the runs at the end of `prev` that share the last run's line.

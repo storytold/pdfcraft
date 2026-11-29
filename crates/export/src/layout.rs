@@ -315,7 +315,7 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
         })
         .collect();
     justified_runs(blocks, &mut from);
-    for (bullet, text) in super::flow::bullet_items(blocks) {
+    for (bullet, text) in super::flow::bullet_items(blocks).into_iter().chain(super::flow::wrapped_label_items(blocks)) {
         if let Some(slot @ None) = from.get_mut(text) {
             *slot = Some(bullet);
         }
