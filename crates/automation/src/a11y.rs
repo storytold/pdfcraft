@@ -213,10 +213,13 @@ const MAX_TAG_PAGE: usize = 1000;
 impl Automation {
     pub(crate) fn accessibility_autotag_apply(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
-        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
+        let mut warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
         let tags = self.accessibility_tags(a)?;
+        if let Some(listing) = tags["warnings"].as_array() {
+            warnings.extend(listing.iter().filter_map(Value::as_str).map(String::from));
+        }
         let out = json!({
-            "tags": tags["tags"], "count": tags["count"],
+            "tags": tags["tags"], "count": tags["count"], "truncated": tags["truncated"],
             "note": "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. Review heading roles, reading order and remaining accessibility findings manually.",
         });
         Ok(with_warnings(out, warnings))
