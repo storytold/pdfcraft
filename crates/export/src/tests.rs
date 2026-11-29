@@ -2206,6 +2206,29 @@ fn a_list_label_stays_with_its_item_that_wraps_back_under_it() {
     assert!(texts.iter().any(|t| t.starts_with("c.") && t.contains("multiple support")), "{texts:?}");
 }
 
+/// A Word list item whose lines wrap back under its label, as the PDF sets it, indents its first
+/// line to the label and its other lines not at all, instead of hanging every line after the
+/// label: Word would set its lines narrower than the PDF does.
+#[test]
+fn a_list_item_that_wraps_back_under_its_label_indents_its_first_line() {
+    let mut blocks = wrapped_label_list();
+    blocks.push(Block { size: 10.0, ..block("•", 418.0, 563.0, 423.0, 574.0) });
+    blocks.push(Block {
+        size: 10.0,
+        row_boxes: vec![[433.0, 563.0, 572.0, 574.0], [406.0, 551.5, 560.0, 562.5]],
+        ..block("You lived apart from your spouse for the last six months of the year.", 406.0, 551.5, 572.0, 574.0)
+    });
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "Lines"), "word/document.xml");
+    let items: Vec<&str> = xml.split("<w:p>").filter(|p| p.contains("<w:numPr>")).collect();
+    assert!(items.len() >= 2, "a numbered and a bulleted item: {xml}");
+    for item in items {
+        assert!(!item.contains("w:hanging"), "{item}");
+        assert!(item.contains("w:firstLine"), "{item}");
+        assert!(item.contains("<w:tab "), "a tab takes the text past the label: {item}");
+    }
+}
+
 /// The texts of the Word list items `blocks` export to, in order.
 fn word_list_items(blocks: Vec<Block>) -> Vec<String> {
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };

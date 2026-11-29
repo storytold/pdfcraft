@@ -971,8 +971,12 @@ impl<'a> Builder<'a> {
                     // Where the text starts: a separate bullet's text runs from its own block; text
                     // that follows its bullet in one run, or sits tight against it ("•Install"),
                     // starts a standard hanging indent later: Word's hang must hold the bullet.
-                    let own = runs.first().map(|r| r.block.rect[0]).filter(|x| skip > 0 && *x - bullet_x >= 0.5 * marker.size);
+                    // A text that wraps back under its label starts on its first row, not at its box.
+                    let own = runs.first().map(|r| crate::layout::first_row(r.block)[0]).filter(|x| skip > 0 && *x - bullet_x >= 0.5 * marker.size);
                     let text_x = own.unwrap_or(bullet_x + LIST_HANG);
+                    // Where the item's lines after the first start, when they wrap back left of its
+                    // label (an item set like a paragraph, its first line indented).
+                    let wrap_x = measure::lines(&runs).filter(|l| l.count > 1).map(|l| l.left).filter(|x| *x < bullet_x - MIN_INDENT);
                     let list = match marker_kind {
                         Ok(bullet) => self.bullet_list(bullet, label),
                         Err((kind, n)) => self.numbered_list(kind, n, label),
@@ -985,6 +989,16 @@ impl<'a> Builder<'a> {
                         p.props.numbering = Some(NumRef { num, level: 0 });
                         p.props.indent_left = Some(layout_number(indent) as f32);
                         p.props.indent_first = Some(-(layout_number(hang) as f32));
+                        // Lines that wrap back under the label: the item's indent is theirs, its
+                        // label is indented on the first line, and a tab stop takes the text to
+                        // where it starts.
+                        if let Some(wrap_x) = wrap_x {
+                            let indent = (wrap_x - left).max(0.0);
+                            p.props.indent_left = Some(layout_number(indent) as f32);
+                            p.props.indent_first = Some(layout_number(bullet_x - left - indent) as f32);
+                            p.props.tabs =
+                                Some(vec![TabStop { pos: layout_number(text_x - left) as f32, align: TabAlign::Left, leader: TabLeader::None }]);
+                        }
                     }
                 }
                 if word && let Some(first) = runs.first() {
