@@ -3365,6 +3365,31 @@ fn a_paragraph_alone_on_a_tall_band_keeps_its_height() {
     assert_eq!(borders(two, fills, "THANK YOU"), None);
 }
 
+/// A picture first on a page keeps its distance from the top of the text column, and what
+/// follows it keeps its distance from the picture's bottom, so a logo set well down the page
+/// does not move everything under it up.
+#[test]
+fn a_picture_keeps_the_space_above_and_below_it() {
+    let body = |t: &str, y: f64| line(t, 72.0, 540.0, y);
+    let first = Page { width: 612.0, height: 792.0, blocks: vec![body("Text that starts at the top of the first page.", 708.0)], ..Page::default() };
+    let logo = Image {
+        ext: "png",
+        bytes: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03".as_slice().into(),
+        rect: [206.0, 520.0, 406.0, 660.0],
+        size: [200.0, 140.0],
+        rotation: 0.0,
+    };
+    let last = Page { width: 612.0, height: 792.0, blocks: vec![body("A line well under the logo.", 460.0)], images: vec![logo], ..Page::default() };
+    let doc = craft_docx::read(&docx(&[first, last], "Logo")).unwrap();
+    let paras = body_paragraphs(&doc);
+    let at = paras.iter().position(|p| p.objects.iter().any(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. }))).expect("the logo");
+    let before = |k: usize| paras.get(k).and_then(|p| p.props.space_before).unwrap_or(0.0);
+    // The column starts at the first page's text, 720 pt up: the logo's top is 60 pt under it.
+    assert!((before(at) - 60.0).abs() < 2.0, "space above the logo: {}", before(at));
+    assert!(paras.get(at + 1).is_some_and(|p| p.plain_text().starts_with("A line")));
+    assert!(before(at + 1) > 30.0, "space under the logo: {}", before(at + 1));
+}
+
 /// A centred paragraph of several lines wraps at the measure the PDF sets it in, narrower than
 /// the column: it is indented from both edges to its widest line, with a little room to spare.
 #[test]

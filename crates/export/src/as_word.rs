@@ -500,6 +500,11 @@ struct Builder<'a> {
     /// The bottom of the last line of the paragraph just written, while paragraphs follow one
     /// another down a column: the next one's space before is measured from it.
     prev_bottom: Option<f64>,
+    /// The top of the text column (y up) of the page being flowed, and the body index its flow
+    /// starts at: a picture first on the page is spaced from it. `None` for a running part and for
+    /// a page's columns after the first flow of it.
+    flow_top: Option<f64>,
+    flow_start: usize,
     /// The page's line pitch as a share of the text size, from its paragraphs of several lines:
     /// a paragraph of one line is spaced with it.
     line_ratio: Option<f64>,
@@ -541,6 +546,8 @@ impl<'a> Builder<'a> {
             bullets: Vec::new(),
             numbered: None,
             prev_bottom: None,
+            flow_top: None,
+            flow_start: 0,
             line_ratio: None,
             floats: Vec::new(),
             flowed_bottom: None,
@@ -551,12 +558,23 @@ impl<'a> Builder<'a> {
     /// borderless table of one row, a picture centred in each cell.
     fn flush_pictures(&mut self, sec: &SectionProps) {
         let mut ims = std::mem::take(&mut self.pending_pictures);
+        if ims.is_empty() {
+            return;
+        }
+        // The space above a picture: from the paragraph before it, or from the top of the page's
+        // text column when nothing came before it on the page. What follows is spaced from its
+        // bottom.
+        let above = self.prev_bottom.take().or(if self.body.len() == self.flow_start { self.flow_top } else { None });
         if ims.len() < 2 {
             if let Some(im) = ims.pop()
                 && let Some(media) = self.add_media(im)
             {
                 let mut p = picture(media, im, sec);
                 p.props.align = geometry::align(im.rect, column(sec));
+                if let Some(gap) = above.map(|y| y - im.rect[3]).filter(|g| g.is_finite() && *g > 0.0) {
+                    p.props.space_before = Some(layout_number(gap.min(MAX_SPACE)) as f32);
+                }
+                self.prev_bottom = Some(im.rect[1]).filter(|y| y.is_finite());
                 self.body.push(Block::Para(p));
             }
             return;
@@ -1078,12 +1096,14 @@ impl<'a> Builder<'a> {
         ratios.sort_by(f64::total_cmp);
         self.line_ratio = ratios.get(ratios.len() / 2).copied();
         self.prev_bottom = None;
+        self.flow_start = self.body.len();
         self.flowed_bottom = None;
         self.used_rules = vec![false; page.rules.len()];
         for it in page_items {
             self.flow(it, sec);
         }
         self.flush_pictures(sec);
+        self.flow_top = None;
     }
 
     /// Flows the two columns of `split` (and what spans the page above and below them) in `sec`:
@@ -1240,8 +1260,8 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
             running::Piece::Line(stretches, lvl) => b.flow_line(stretches, lvl, &sec),
         }
     }
-    b.prev_bottom = prev_bottom;
     b.flush_pictures(&sec);
+    b.prev_bottom = prev_bottom;
     b.picture_row = None;
     b.page_number = None;
     let mut blocks = std::mem::replace(&mut b.body, saved);
@@ -2208,6 +2228,7 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                 let page = flows.get(i).unwrap_or(page);
                 sec.headers.default = header.map(|h| h.0);
                 sec.footers.default = footer.map(|f| f.0);
+                b.flow_top = Some(page.height - f64::from(sec.margin_top));
                 match splits.get(i).and_then(Option::as_ref) {
                     Some(split) => sec = b.flow_columns(split, sec),
                     None => b.flow_page(page, &sec),
