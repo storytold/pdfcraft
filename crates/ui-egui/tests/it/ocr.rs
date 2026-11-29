@@ -463,6 +463,7 @@ fn page_sidebar_names_the_count_and_fits_it_under_the_page() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
         app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
         app
     });
