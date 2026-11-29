@@ -3250,6 +3250,28 @@ fn a_two_column_page_is_two_word_columns() {
     assert!(xml.contains("<w:type w:val=\"continuous\"/>"), "{xml}");
 }
 
+/// A tagged paragraph that the left column ends with a word broken at a hyphen and the right
+/// column goes on with is one paragraph in Word, its word whole behind a soft hyphen: Word runs
+/// it on from one column into the next.
+#[test]
+fn a_tagged_paragraph_runs_on_into_the_next_column() {
+    let mut p = two_column_page();
+    let last_left = p.blocks.iter().rposition(|b| b.text.starts_with("Left")).unwrap_or(0);
+    let first_right = p.blocks.iter().position(|b| b.text.starts_with("Right paragraph 0")).unwrap_or(0);
+    if let Some(b) = p.blocks.get_mut(last_left) {
+        b.text = "The last paragraph of the left column ends with a word re-".into();
+        b.element = Some(41);
+    }
+    if let Some(b) = p.blocks.get_mut(first_right) {
+        b.text = "ceived at the top of the right column.".into();
+        b.element = Some(41);
+    }
+    assert!(crate::columns::columns(&p).is_some_and(|s| s.columns.len() == 2), "the page is in columns");
+    let xml = part(&docx(&[p], "Paper"), "word/document.xml");
+    let joined = xml.find("word re</w:t><w:softHyphen/><w:t xml:space=\"preserve\">ceived at the top");
+    assert!(joined.is_some(), "{xml}");
+}
+
 /// Two columns of an instruction booklet stand a little less than an em of their text apart: a
 /// gutter of 10 pt between columns of 12 pt text still splits the page.
 #[test]

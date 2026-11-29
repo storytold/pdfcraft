@@ -1391,12 +1391,19 @@ impl<'a> Builder<'a> {
         let space = widths.first().map_or(0.0, |w| w.1);
         let cols = SectionProps { start, columns: Columns { count, space, separator: false, widths }, ..sec.clone() };
         let at = self.body.len();
+        let runs_on = runs_on_columns(split);
         // Each column flows as a page with that column's margins, so its text is measured from
         // the column's own left edge.
         for (k, (column, [from, to])) in split.columns.iter().zip(&bounds).enumerate() {
             let margin_left = if k == 0 { sec.margin_left } else { *from as f32 };
             let margin_right = if k == last { sec.margin_right } else { sec.page_w - *to as f32 };
+            let start = self.body.len();
             self.flow_page(column, &SectionProps { margin_left, margin_right, ..sec.clone() });
+            // A paragraph the column before ends and this one goes on with is one paragraph,
+            // which Word runs on into this column.
+            if let Some(Some(font)) = runs_on.get(k) {
+                join_paragraph_at(&mut self.body, start, font);
+            }
         }
         self.draw_gutter_rules(split, at);
         if !has(&split.bottom) {
@@ -1422,6 +1429,63 @@ impl<'a> Builder<'a> {
         self.doc.ensure_nonempty();
         self.doc
     }
+}
+
+/// Per column of `split`, whether its first paragraph goes on with the paragraph the column
+/// before ends: both are parts of one element of a Tagged PDF's structure, which the text of a
+/// whole page joins into one paragraph wherever its parts stand ([`super::layout::paragraphs`]).
+/// `Some` holds the PDF font that the paragraph before ends in.
+fn runs_on_columns(split: &columns::Split) -> Vec<Option<String>> {
+    let mut out = Vec::with_capacity(split.columns.len());
+    let mut ends: Option<(u32, String)> = None;
+    for column in &split.columns {
+        let column_items = items(std::slice::from_ref(column));
+        let first = body_runs(column_items.first()).and_then(|runs| runs.first().and_then(|r| r.block.element));
+        out.push(match (&ends, first) {
+            (Some((e, font)), Some(f)) if *e == f => Some(font.clone()),
+            _ => None,
+        });
+        ends = body_runs(column_items.last()).and_then(|runs| {
+            let last = runs.last()?;
+            Some((last.block.element?, last.block.font.clone()))
+        });
+    }
+    out
+}
+
+/// The runs of `it` when it is a paragraph of body text.
+fn body_runs<'b, 'a>(it: Option<&'b Item<'a>>) -> Option<&'b [super::layout::Run<'a>]> {
+    match it {
+        Some(Item::Para(runs, 0)) => Some(runs),
+        _ => None,
+    }
+}
+
+/// Joins the paragraph at `at` in `body` to the paragraph just before it: at the wrap between
+/// them a word broken by a hyphen reads whole ([`super::flow::soften_wrap_hyphen`], `font` being
+/// the PDF font the paragraph before ends in), and other words meet at a space. Nothing changes
+/// unless both are paragraphs and the one before ends no section.
+fn join_paragraph_at(body: &mut Vec<Block>, at: usize, font: &str) {
+    let Some(before) = at.checked_sub(1) else { return };
+    if !matches!(body.get(before), Some(Block::Para(p)) if p.section.is_none()) || !matches!(body.get(at), Some(Block::Para(_))) {
+        return;
+    }
+    let Block::Para(next) = body.remove(at) else { return };
+    let Some(Block::Para(prev)) = body.get_mut(before) else { return };
+    let props = prev.runs.last().map(|r| r.props.clone()).unwrap_or_default();
+    let mut tail = prev.text.clone();
+    super::flow::soften_wrap_hyphen(&mut tail, &next.text, font);
+    if tail != prev.text {
+        // The hyphen, one byte, becomes a soft hyphen in the same run.
+        prev.text.pop();
+        if let Some(r) = prev.runs.last_mut() {
+            r.len = r.len.saturating_sub(1);
+        }
+        prev.push_text("\u{00AD}", &props);
+    } else if !prev.text.ends_with(char::is_whitespace) && !prev.text.ends_with('-') && !next.text.starts_with(char::is_whitespace) {
+        prev.push_text(" ", &props);
+    }
+    prev.append(next);
 }
 
 /// A paragraph holding the picture `media`, scaled down to fit between the margins of `sec`, side
