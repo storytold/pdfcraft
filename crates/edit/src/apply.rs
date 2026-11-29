@@ -60,21 +60,26 @@ struct Scan {
     streams: std::collections::HashMap<ObjRef, Recorded>,
     settings: std::collections::HashMap<ObjRef, Recorded>,
     budget: usize,
+    /// Some settings went [`Recorded::Unread`].
+    unread: bool,
 }
 
 /// What a content stream records.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recorded {
     /// No header and footer, or one whose settings can't be read (from before they were recorded,
-    /// another tool's, unreadable, or past the scan's text budget).
+    /// another tool's, or unreadable).
     Nothing,
+    /// Settings past the scan's text budget ([`MAX_SCAN_TEXT`]), not read: they may be any
+    /// header and footer's, so a listed one may be on more pages than the scan found.
+    Unread,
     /// Settings, listed as `found[k]`, or not listed (`None`) past [`MAX_HEADER_FOOTERS`].
     Settings(Option<usize>),
 }
 
 impl Scan {
     fn of(doc: &Document) -> Self {
-        let mut scan = Self { found: Vec::new(), streams: Default::default(), settings: Default::default(), budget: MAX_SCAN_TEXT };
+        let mut scan = Self { found: Vec::new(), streams: Default::default(), settings: Default::default(), budget: MAX_SCAN_TEXT, unread: false };
         for (i, page) in page_list(doc).iter().enumerate() {
             for o in content_list(doc, page).iter() {
                 if let Recorded::Settings(Some(k)) = scan.stream(doc, o)
@@ -117,7 +122,14 @@ impl Scan {
     }
 
     fn read_settings(&mut self, doc: &Document, value: &Object) -> Recorded {
-        let Some(settings) = HeaderFooter::from_object_within(doc, value, &mut self.budget) else { return Recorded::Nothing };
+        let Some(settings) = HeaderFooter::from_object_within(doc, value, &mut self.budget) else {
+            // Running out of budget spends all of it.
+            if self.budget == 0 {
+                self.unread = true;
+                return Recorded::Unread;
+            }
+            return Recorded::Nothing;
+        };
         if let Some(k) = self.found.iter().position(|m| m.settings == settings) {
             return Recorded::Settings(Some(k));
         }
@@ -130,7 +142,9 @@ impl Scan {
 }
 
 /// The headers and footers that record their settings, in page order, each with the pages it is
-/// on. Marks from before settings were recorded, or from another tool, are not listed.
+/// on. Marks from before settings were recorded, or from another tool, are not listed. In a file
+/// recording more text than one scan reads ([`MAX_SCAN_TEXT`]) a mark may be on more pages than
+/// it lists, and [`remove_header_footer`] refuses rather than leave it on the others.
 pub fn header_footers(doc: &Document) -> Vec<HeaderFooterMark> {
     Scan::of(doc).found
 }
@@ -449,9 +463,16 @@ pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Resu
 /// Remove the header and footer recorded with `old` from every page it is on, and no other
 /// header and footer: what [`update_header_footer`] takes away before it adds the new one, so
 /// Update's preview can show the pages as OK will leave them. Returns how many mark streams
-/// went; an error when no header and footer records `old` any more.
+/// went; an error when no header and footer records `old` any more, or when the document records
+/// more header and footer text than one scan reads, so not every page it is on can be known.
 pub fn remove_header_footer(doc: &mut Document, old: &HeaderFooter) -> Result<usize, EditError> {
-    let on = header_footers(doc).into_iter().find(|m| m.settings == *old).map(|m| m.pages);
+    let scan = Scan::of(doc);
+    if scan.unread {
+        return Err(EditError::Invalid(
+            "this document records too much header and footer text to find every page one is on: replace the headers and footers on the pages instead".into(),
+        ));
+    }
+    let on = scan.found.into_iter().find(|m| m.settings == *old).map(|m| m.pages);
     let on = on.ok_or_else(|| EditError::Invalid("that header and footer is no longer in the document".into()))?;
     remove_matching(doc, &on, MarkKind::HeaderFooter, |doc, o| recorded_settings(doc, o).as_ref() == Some(old))
 }

@@ -3953,11 +3953,17 @@ fn header_footer_update_changes_the_one_named() {
     ] {
         assert!(matches!(a.call("doc_header_footer", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
     }
-    // The Update command changes a document: it must not run the read-only listing and report success.
-    let by_command = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "update": 1, "header_left": "VIA COMMAND" } });
+    // The Update command runs the update, and only with an index: without one, the tool would add
+    // a header and footer instead.
     let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
-    assert!(a.call("command_run", &by_command).is_err());
-    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), listed);
+    let no_index = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "header_left": "NO INDEX" } });
+    assert!(matches!(a.call("command_run", &no_index), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), listed, "nothing changed");
+    let by_command = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "update": 1, "header_left": "VIA COMMAND" } });
+    ok(&mut a, "command_run", by_command);
+    let texts = page_text(&mut a, doc);
+    assert!(texts[0].contains("VIA COMMAND") && !texts[0].contains("THIRD"), "{texts:?}");
+    assert!(texts[1].contains("MOVED") && texts[1].contains("SECOND"), "the others stay: {texts:?}");
 }
 
 #[test]

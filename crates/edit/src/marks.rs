@@ -249,7 +249,8 @@ impl HeaderFooter {
     }
 
     /// [`from_object`](Self::from_object), converting at most `budget` bytes of text, which it
-    /// takes from: `None` once that is spent. Bounds what one scan of a document converts.
+    /// takes from: `None` once that is spent, leaving it 0 so a scan can tell settings it could not
+    /// afford from ones it could not read. Bounds what one scan of a document converts.
     pub(crate) fn from_object_within(doc: &Document, o: &Object, budget: &mut usize) -> Option<Self> {
         #[cfg(test)]
         DECODED.with(|n| n.set(n.get() + 1));
@@ -271,7 +272,11 @@ impl HeaderFooter {
                     .map(|t| {
                         read(doc, t, |t| {
                             let s = t.as_string().filter(|s| s.bytes.len() <= MAX_RECORDED_TEXT)?;
-                            *budget = budget.checked_sub(s.bytes.len())?;
+                            let Some(left) = budget.checked_sub(s.bytes.len()) else {
+                                *budget = 0;
+                                return None;
+                            };
+                            *budget = left;
                             Some(s.to_text())
                         })
                     })

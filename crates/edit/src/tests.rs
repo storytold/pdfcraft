@@ -428,6 +428,37 @@ fn settings_shared_by_many_streams_are_read_once_in_a_scan() {
     assert!(unrecorded_header_footer_pages(&doc).is_empty());
 }
 
+/// #6352 review: past the scan's text budget, settings went unread like a header that records
+/// none, so a header and footer listed itself on only the pages before that, and Update removed
+/// it from those alone. Update now refuses instead, and the unread ones are not offered as older.
+#[test]
+fn update_refuses_when_the_scan_cannot_find_every_page_of_a_header() {
+    let (mut doc, mark) = one_recorded_header();
+    let pages = crate::page_list(&doc);
+    let Object::Stream(real) = (*doc.get(mark)).clone() else { panic!("a stream") };
+    // Page 0: the real header, then 200 others recording 96 KiB of text each, past the budget.
+    let big = HeaderFooter { text: std::array::from_fn(|_| "x".repeat(16 * 1024)), ..HeaderFooter::default() };
+    let mut heavy = real.clone();
+    heavy.dict.set(b"PCHeaderFooter".to_vec(), big.to_object());
+    let mut first = crate::contents(&mut doc, &pages[0]).unwrap();
+    first.extend((0..200).map(|_| Object::Ref(doc.add(Object::Stream(heavy.clone())))));
+    // Page 1: the real header again, in a stream of its own, which the scan no longer reads.
+    let mut second = crate::contents(&mut doc, &pages[1]).unwrap();
+    second.push(Object::Ref(doc.add(Object::Stream(real))));
+    let page_refs: Vec<_> = pages.iter().map(|p| p.obj).collect();
+    doc.update_dict(page_refs[0], |d| d.set(b"Contents".to_vec(), Object::Array(first.clone()))).unwrap();
+    doc.update_dict(page_refs[1], |d| d.set(b"Contents".to_vec(), Object::Array(second.clone()))).unwrap();
+
+    let real = with_text("Real");
+    let listed = header_footers(&doc);
+    assert_eq!(listed.iter().find(|m| m.settings == real).map(|m| m.pages.as_slice()), Some(&[0][..]), "the scan stops short");
+    assert!(unrecorded_header_footer_pages(&doc).is_empty(), "settings it did not read are not offered as older ones");
+    assert!(matches!(remove_header_footer(&mut doc, &real), Err(EditError::Invalid(_))));
+    assert!(matches!(update_header_footer(&mut doc, &real, &[0], &with_text("New"), &cx()), Err(EditError::Invalid(_))));
+    assert_eq!(crate::contents(&mut doc, &pages[0]).unwrap(), first, "page 0 is as it was");
+    assert_eq!(crate::contents(&mut doc, &pages[1]).unwrap(), second, "and the header stays on page 1");
+}
+
 #[test]
 fn settings_a_rewriting_tool_made_indirect_are_still_listed() {
     let (mut doc, mark) = one_recorded_header();
