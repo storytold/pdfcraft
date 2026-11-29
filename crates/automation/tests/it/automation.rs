@@ -1451,6 +1451,16 @@ fn split_files_splits_each_file_and_reports_the_ones_that_fail() {
     }
     assert!(!dir.join("x").exists());
 
+    // A part never replaces an input of the same run that sits in out_dir, read yet or not.
+    std::fs::create_dir_all(dir.join("same")).unwrap();
+    std::fs::write(dir.join("same").join("e.pdf"), fixture(2)).unwrap();
+    let later = fixture(3);
+    std::fs::write(dir.join("same").join("e-part1.pdf"), &later).unwrap();
+    let r = ok(&mut a, "doc_split_files", json!({ "paths": ["same/e.pdf", "same/e-part1.pdf"], "every": 1, "out_dir": "same" }));
+    assert_eq!(r["split"].as_u64(), Some(2), "{r}");
+    assert_eq!(r["results"][1]["files"].as_array().map(Vec::len), Some(3), "{r}");
+    assert_eq!(std::fs::read(dir.join("same").join("e-part1.pdf")).unwrap(), later);
+
     // Names that differ only before sanitizing (`:` is written as `_`) land on the same part files, so the second is refused too.
     #[cfg(unix)]
     {
