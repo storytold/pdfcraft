@@ -216,12 +216,40 @@ fn shaded_table_painted(
 ) -> craft_wordmodel::Table {
     let colour = rule_colour(t, rules, colors);
     let (frame_left, frame_right) = table_frame(t, fills, rules);
-    // Each column ends where the next one's text starts, less the padding its first cell has.
+    let text = column_text(t);
+    // Each column ends where the next one's text starts, less the padding its first cell has, yet
+    // not inside its own text: a column of figures set flush right ends past its text's right
+    // edge, as far into the gap to the next column as the padding goes, at most halfway. A
+    // padding wider than `MAX_CELL_PAD` is a frame that reaches past the table, not a cell's.
     let pad = t.cols.first().map_or(0.0, |c| (c - frame_left).max(0.0));
-    let mut edges: Vec<f64> = t.cols.iter().enumerate().map(|(k, c)| if k == 0 { frame_left } else { c - pad }).collect();
+    let mut edges: Vec<f64> = t
+        .cols
+        .iter()
+        .enumerate()
+        .map(|(k, &c)| {
+            if k == 0 {
+                return frame_left;
+            }
+            let own = text.get(k - 1).map_or(f64::NEG_INFINITY, |t| t.right);
+            if own.is_finite() && own < c && pad <= MAX_CELL_PAD { (c - pad).max(own + pad.min((c - own) / 2.0)) } else { c - pad }
+        })
+        .collect();
     edges.push(frame_right.max(t.rect[2]));
+    // Word pads each cell by its margins, 5.4 pt left and right unless the table sets them. Where
+    // a column is narrower than that and its widest one-line text in Word's font, the margins
+    // shrink, to no less than `MIN_CELL_MARGIN`; a column whose text still doesn't fit widens, so
+    // its figures stay on one line.
+    let room = |k: usize, w: f64| text.get(k).filter(|t| t.widest > 0.0).map_or(f64::INFINITY, |t| (w - t.widest) / 2.0);
+    let margin = edges.windows(2).enumerate().map(|(k, w)| room(k, w[1] - w[0])).fold(WORD_CELL_MARGIN, f64::min).max(MIN_CELL_MARGIN);
     // Whole twips, at least 20 pt wide, and within Word's range of 3 pt to 22 inches.
-    let widths: Vec<f32> = edges.windows(2).map(|w| (((w[1] - w[0]).max(20.0) * 20.0).round().clamp(60.0, 31680.0) / 20.0) as f32).collect();
+    let widths: Vec<f32> = edges
+        .windows(2)
+        .enumerate()
+        .map(|(k, w)| {
+            let need = text.get(k).filter(|t| t.widest > 0.0).map_or(0.0, |t| t.widest + 2.0 * margin);
+            (((w[1] - w[0]).max(20.0) * 20.0).round().max((need * 20.0).ceil()).clamp(60.0, 31680.0) / 20.0) as f32
+        })
+        .collect();
     let [top, left, bottom, right] = t.ruled.unwrap_or_default();
     let inside = t.ruled.is_some();
     let rule =
@@ -238,6 +266,7 @@ fn shaded_table_painted(
         width: Some(widths.iter().sum()),
         fixed: true,
         indent: column_left.map(|l| layout_number(frame_left - l) as f32).filter(|i| i.abs() >= 1.0),
+        cell_margins: (margin < WORD_CELL_MARGIN).then(|| [0.0, layout_number(margin) as f32, 0.0, layout_number(margin) as f32]),
         ..TableProps::default()
     };
     let heights = row_heights(t);
@@ -294,6 +323,43 @@ fn shaded_table_painted(
         })
         .collect();
     craft_wordmodel::Table { props, grid: widths, rows, ..Default::default() }
+}
+
+/// Word's cell margin, left and right, when a table sets none (points).
+const WORD_CELL_MARGIN: f64 = 5.4;
+/// The narrowest cell margin a table's columns shrink Word's to (points).
+const MIN_CELL_MARGIN: f64 = 1.0;
+/// The widest padding (points) a table's first column has left of its text in a frame of its own.
+const MAX_CELL_PAD: f64 = 36.0;
+
+/// The text of one column of a table: where it ends furthest right on the page, and how wide its
+/// widest one-line cell sets in Word's substitute font (0 when none is known).
+#[derive(Clone, Copy, Debug)]
+struct ColumnText {
+    right: f64,
+    widest: f64,
+}
+
+/// [`ColumnText`] of each column of `t`, from the cells that span only it.
+fn column_text(t: &Table) -> Vec<ColumnText> {
+    let mut out = vec![ColumnText { right: f64::NEG_INFINITY, widest: 0.0 }; t.cols.len()];
+    for row in &t.rows {
+        let mut column = 0usize;
+        for c in row {
+            let span = c.span.max(1);
+            if let (1, false, Some(col)) = (span, c.merged || c.rect == [0.0; 4], out.get_mut(column))
+                && c.rect.iter().all(|v| v.is_finite())
+            {
+                col.right = col.right.max(c.rect[2]);
+                let one_line = c.rect[3] - c.rect[1] <= 1.6 * c.size && !c.text.contains('\n');
+                if let Some(w) = one_line.then(|| fit::width(&with_font(chr(c.size, c.bold, c.italic, c.color), &c.font), c.text.trim())).flatten() {
+                    col.widest = col.widest.max(w);
+                }
+            }
+            column = column.saturating_add(span);
+        }
+    }
+    out
 }
 
 /// The height of each row of `t` on the page, as far as its text tells: from the top of a row's

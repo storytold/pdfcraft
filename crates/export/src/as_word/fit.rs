@@ -38,6 +38,16 @@ fn face(props: &CharProps) -> Option<Std14> {
     }
 }
 
+/// How wide `text` sets on one line in Word's substitute font for `props`, points; `None` when the
+/// substitute's widths are not known.
+pub(super) fn width(props: &CharProps, text: &str) -> Option<f64> {
+    let size = props.size.map_or(12.0, f64::from);
+    if !fits_win_ansi(text) || !size.is_finite() || size <= 0.0 {
+        return None;
+    }
+    Some(face(props)?.text_width(text, size)).filter(|w| w.is_finite())
+}
+
 /// `props` for the run `text`, with the scale and spacing that keep it as wide in Word's substitute
 /// font as the PDF sets `measured`, which is `text` with the spaces the PDF's width covers after
 /// it: `pdf_width` points. `props` as they are when the substitute's widths are not known or the

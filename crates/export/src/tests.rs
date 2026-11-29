@@ -3119,6 +3119,48 @@ fn table_rows_keep_the_height_the_pdf_gives_them() {
     assert!(second >= 10.0 && (second - third).abs() < 0.5 && (last - third).abs() < 0.5, "{heights:?}");
 }
 
+/// A table of figures set flush right in narrow columns, in a condensed face, keeps each figure
+/// on one line in Word's substitute: every column ends right of its figures on the page, and is
+/// as wide as its widest figure in the substitute plus the cell margins the table gives it.
+#[test]
+fn narrow_columns_of_figures_keep_each_figure_on_one_line() {
+    // Each column's figures end at `right`; the condensed face sets them 0.75 times as wide as Arial.
+    let figure = |text: &str, right: f64, top: f64| {
+        let w = pdfcraft_fonts::Std14::Helvetica.text_width(text, 6.5) * 0.75;
+        Cell {
+            rect: [right - w, top - 9.2, right, top],
+            text: text.into(),
+            size: 6.5,
+            span: 1,
+            font: "HelveticaNeue-Condensed".into(),
+            ..Cell::default()
+        }
+    };
+    let rights = [75.7, 109.5, 133.3, 156.9, 180.5, 203.8];
+    let rows: Vec<Vec<Cell>> = [673.4, 666.4, 659.4]
+        .iter()
+        .map(|&top| ["37,600", "37,650", "0", "2,047", "4,146", "5,040"].iter().zip(rights).map(|(t, r)| figure(t, r, top)).collect())
+        .collect();
+    let cols: Vec<f64> = rows[0].iter().map(|c| c.rect[0]).collect();
+    let t = Table { rect: [cols[0], 650.2, 203.8, 673.4], cols, rows, ruled: None };
+    // The rule under the header runs from the table's left edge, 18 pt left of its first figures.
+    let rules = [[42.2, 673.4, 207.0, 675.4]];
+    let w = crate::as_word::shaded_table(&t, &[], &rules, (612.0, 792.0), None);
+    let margin = f64::from(w.props.cell_margins.map_or(5.4, |m| m[1]));
+    let mut edge = 42.2;
+    for (k, col) in w.grid.iter().enumerate() {
+        edge += f64::from(*col);
+        let text = &t.rows[0][k];
+        assert!(edge >= text.rect[2], "column {k} ends at {edge}, inside its figures ending at {}", text.rect[2]);
+        let arial = pdfcraft_fonts::Std14::Helvetica.text_width(&text.text, 6.5);
+        assert!(
+            f64::from(*col) - 2.0 * margin >= arial - 0.01,
+            "column {k} ({col} pt, margins {margin}) is narrower than {:?} in Arial ({arial})",
+            text.text
+        );
+    }
+}
+
 /// A table the PDF sets below a picture that text keeps above and below starts below it: a
 /// paragraph the picture pushes down comes before the table, since a table may run under it.
 /// A table with nothing floating above it gets no such paragraph.
