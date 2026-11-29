@@ -75,14 +75,7 @@ pub(crate) fn shading(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Optio
                 && rect[1] < r[3]
         })
         .collect();
-    let holds = |r: [f64; 4]| r[0] - SLACK <= rect[0] && r[1] - SLACK <= rect[1] && rect[2] <= r[2] + SLACK && rect[3] <= r[3] + SLACK;
-    // Smallest first; of equal ones, the last painted.
-    let whole = near
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| !white(f) && holds(f.rect))
-        .min_by(|(i, a), (j, b)| area(a.rect).total_cmp(&area(b.rect)).then(j.cmp(i)));
-    if let Some((_, f)) = whole {
+    if let Some(f) = band_fill(&near, rect) {
         return Some(f.color);
     }
     // A box painted in strips (a cell's padding bands and a box behind each line, as Word
@@ -102,6 +95,43 @@ pub(crate) fn shading(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Optio
         }
     }
     colour
+}
+
+/// Of `near`, the fills that touch `rect` and are not the page, in painting order, the one `rect`
+/// lies wholly on (give or take [`SLACK`]): the smallest, the last painted of equal ones. White
+/// fills don't count.
+fn band_fill<'a>(near: &[&'a Fill], rect: [f64; 4]) -> Option<&'a Fill> {
+    let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let white = |f: &Fill| f.color.iter().all(|c| *c >= WHITE);
+    let holds = |r: [f64; 4]| r[0] - SLACK <= rect[0] && r[1] - SLACK <= rect[1] && rect[2] <= r[2] + SLACK && rect[3] <= r[3] + SLACK;
+    near.iter()
+        .enumerate()
+        .filter(|(_, f)| !white(f) && holds(f.rect))
+        .min_by(|(i, a), (j, b)| area(a.rect).total_cmp(&area(b.rect)).then(j.cmp(i)))
+        .map(|(_, f)| *f)
+}
+
+/// The box of the filled band `rect` lies wholly on, as [`shading`] finds its colour; `None`
+/// when it lies on none.
+pub(crate) fn band(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Option<[f64; 4]> {
+    if !rect.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let page_area = (page.0 * page.1).abs();
+    let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let near: Vec<&Fill> = fills
+        .iter()
+        .filter(|f| {
+            let r = f.rect;
+            r.iter().all(|v| v.is_finite())
+                && !(page_area.is_finite() && page_area > 0.0 && area(r) > page_area * MAX_FILL_SHARE)
+                && r[0] < rect[2]
+                && rect[0] < r[2]
+                && r[1] < rect[3]
+                && rect[1] < r[3]
+        })
+        .collect();
+    band_fill(&near, rect).map(|f| f.rect)
 }
 
 /// How far (points, at least) a line's centre may be from the column's and still be centred.

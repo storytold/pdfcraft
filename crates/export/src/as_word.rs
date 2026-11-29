@@ -1307,6 +1307,40 @@ const ONE_LINE: f64 = 1.7;
 /// text size ([`text_float`]).
 const BOX_SLACK: f64 = 0.25;
 
+/// How far apart (points) the left edges of a block's rows must be for their centres or right
+/// edges lining up to say how the rows are set: rows of a ragged paragraph start together.
+const RAGGED_ROWS: f64 = 4.0;
+/// How far apart (points, at least) centred rows' centres may be, or rows set flush right their
+/// right edges.
+const ROWS_LINED_UP: f64 = 4.0;
+
+/// The alignment of upright block `bl` of `page` in its text box: of its `rows`, when they are
+/// known, centred when their centres line up and their left edges don't, flush right when their
+/// right edges do and their left edges are well apart; of a line, how it sits on the filled band
+/// it lies on ([`geometry::align`]). `None` for left, also when nothing says otherwise.
+fn box_align(page: &Page, bl: &crate::layout::Block, rows: Option<&[[f64; 4]]>) -> Option<Align> {
+    if let Some(rows) = rows {
+        let spread = |f: &dyn Fn(&[f64; 4]) -> f64| {
+            let (lo, hi) = rows.iter().map(f).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            hi - lo
+        };
+        let widest = rows.iter().map(|r| r[2] - r[0]).fold(0.0, f64::max);
+        let lefts = spread(&|r| r[0]);
+        if !(lefts.is_finite() && lefts > RAGGED_ROWS) {
+            return None;
+        }
+        if spread(&|r| (r[0] + r[2]) / 2.0) <= ROWS_LINED_UP.max(widest * 0.015) {
+            return Some(Align::Center);
+        }
+        if spread(&|r| r[2]) <= ROWS_LINED_UP && lefts > 0.2 * widest {
+            return Some(Align::Right);
+        }
+        return None;
+    }
+    let band = geometry::band(&page.fills, bl.rect, (page.width, page.height))?;
+    geometry::align(bl.rect, (band[0], band[2]))
+}
+
 /// The box of each row upright block `bl` was drawn in, top down, when it was drawn in several
 /// and they are known, with finite coordinates.
 fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
@@ -1343,13 +1377,19 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
     let rows = pdf_rows(bl);
     let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || bh <= ONE_LINE * bl.size);
     let slack = if one_line || rows.is_some() { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
-    let x = if bl.rotation.abs() > 0.1 { x - slack / 2.0 } else { x };
+    // The line keeps its alignment: a box grows past the end its text runs to, so a centred
+    // title stays centred on its band and a line set flush right stays flush with its edge.
+    let align = if bl.rotation.abs() > 0.1 { Some(Align::Center) } else { box_align(page, bl, rows) };
+    let x = match align {
+        Some(Align::Center) => x - slack / 2.0,
+        Some(Align::Right) => x - slack,
+        _ => x,
+    };
     let w = w + slack;
     let mut p = Paragraph::new();
     p.props = ParaProps { space_before: Some(0.0), space_after: Some(0.0), ..ParaProps::default() };
-    // A turned line keeps its centre, where the box turns about.
-    if slack > 0.0 && bl.rotation.abs() > 0.1 {
-        p.props.align = Some(Align::Center);
+    if slack > 0.0 {
+        p.props.align = align;
     }
     let text = match rows {
         Some(boxes) => {
@@ -1357,11 +1397,13 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
             // on its line, a bold label), the others where the box does.
             let left = boxes.iter().skip(1).map(|r| r[0]).fold(f64::INFINITY, f64::min);
             let first = boxes.first().map_or(left, |r| r[0]);
-            if left - bl.rect[0] > MIN_INDENT {
-                p.props.indent_left = Some(layout_number(left - bl.rect[0]) as f32);
-            }
-            if (first - left).abs() > MIN_INDENT {
-                p.props.indent_first = Some(layout_number(first - left) as f32);
+            if p.props.align.is_none() {
+                if left - bl.rect[0] > MIN_INDENT {
+                    p.props.indent_left = Some(layout_number(left - bl.rect[0]) as f32);
+                }
+                if (first - left).abs() > MIN_INDENT {
+                    p.props.indent_first = Some(layout_number(first - left) as f32);
+                }
             }
             let rows: Vec<&str> = bl.rows.iter().map(|r| r.text.trim_end()).collect();
             rows.join("\n")

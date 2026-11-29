@@ -3240,3 +3240,44 @@ fn a_text_box_keeps_the_rows_of_the_pdf() {
     assert!(first >= 18.0, "the first row starts clear of the label: {first}");
     assert!(para.props.indent_left.unwrap_or(0.0) < 1.0, "the other rows start at the box's edge");
 }
+
+/// A text box's paragraph takes its line's alignment: a title centred on its band is centred
+/// in its box, which keeps its centre at the title's; rows centred on one another are centred;
+/// a line set flush right on its band stays flush with the line's end. A line set flush left
+/// on no band stays left.
+#[test]
+fn a_text_box_keeps_its_lines_alignment() {
+    use craft_wordmodel::props::Align;
+    let navy = [0.05, 0.1, 0.3];
+    let white = |b: Block| Block { color: [1.0; 3], ..b };
+    let title = white(line("THANK YOU FOR YOUR TRUST", 200.0, 412.0, 700.0));
+    let address = white(line("Main Street, Springfield", 380.0, 560.0, 680.0));
+    let rows = white(rowed(&[("Master Bathroom, Hallway Bathroom & Kitchen", 64.0), ("Remodel", 261.0)], 0.0, 650.0));
+    // `rowed` gives every row the same right edge: set each row's own.
+    let rows = Block { row_boxes: vec![[64.0, 640.0, 554.0, 650.0], [261.0, 630.0, 351.0, 640.0]], rect: [64.0, 630.0, 554.0, 650.0], ..rows };
+    let plain = line("Field label", 72.0, 140.0, 500.0);
+    let stamp = Block { rotation: 90.0, ..line("VOID", 200.0, 212.0, 400.0) };
+    let fills = vec![Fill { rect: [50.0, 620.0, 562.0, 720.0], color: navy }];
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![title, address, rows, plain, stamp], fills, ..Page::default() };
+    let doc = craft_docx::read(&docx(&[p], "Bands")).unwrap();
+    let boxes: Vec<(String, f32, craft_wordmodel::para::Float, Option<Align>)> = body_objects(&doc)
+        .into_iter()
+        .filter_map(|o| {
+            let craft_wordmodel::InlineObject::Shape { story: Some(id), w, float, .. } = o else { return None };
+            let align =
+                doc.parts.get(id)?.blocks.iter().find_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.props.align) } else { None })?;
+            Some((shape_text(&doc, o), *w, float.clone(), align))
+        })
+        .collect();
+    let find = |t: &str| boxes.iter().find(|b| b.0.starts_with(t)).cloned().expect(t);
+    let (_, w, float, align) = find("THANK YOU");
+    assert_eq!(align, Some(Align::Center));
+    assert!(w > 212.0 && (float.x + w / 2.0 - 306.0).abs() < 0.5, "centred on the title's centre: {} + {w}", float.x);
+    let (_, _, _, align) = find("Master Bathroom");
+    assert_eq!(align, Some(Align::Center), "rows centred on one another");
+    let (_, w, float, align) = find("Main Street");
+    assert_eq!(align, Some(Align::Right));
+    assert!((float.x + w - 560.0).abs() < 0.5, "the line ends where it does: {} + {w}", float.x);
+    let (_, _, float, align) = find("Field label");
+    assert_eq!((align, float.x), (None, 72.0));
+}
