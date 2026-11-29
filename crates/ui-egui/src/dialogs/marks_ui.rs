@@ -10,7 +10,7 @@ use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
-use craft::ui::contract::Show;
+use craft::ui::contract::{Props, Show};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{
@@ -30,6 +30,9 @@ use crate::PdfCraftApp;
 
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
+
+pub(crate) const WATERMARK_DIALOG_KEY: &str = "marks.watermark";
+pub(crate) const WATERMARK_TEXT_KEY: &str = "wm.text";
 
 /// The preview page's longer side, in points.
 const PREVIEW_SIDE: f32 = 190.0;
@@ -223,7 +226,7 @@ const BOX_NAMES: [&str; 6] =
 fn dialog_key(kind: MarkKind) -> &'static str {
     match kind {
         MarkKind::HeaderFooter => "marks.header_footer",
-        MarkKind::Watermark => "marks.watermark",
+        MarkKind::Watermark => WATERMARK_DIALOG_KEY,
         MarkKind::Background => "marks.background",
         MarkKind::PrinterMarks => "marks.printer_marks",
     }
@@ -379,7 +382,7 @@ fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFiel
             f.set("file.page", FieldValue::Int(d.file_page as i64));
             if kind == MarkKind::Watermark {
                 f.set("file.scale", FieldValue::Number(d.wm.scale * 100.0));
-                f.set("wm.text", FieldValue::Text(d.wm.text.clone()));
+                f.set(WATERMARK_TEXT_KEY, FieldValue::Text(d.wm.text.clone()));
                 f.set("wm.fit", FieldValue::Bool(d.fit));
                 f.set("wm.size", FieldValue::Number(if d.wm.font_size == 0.0 { 72.0 } else { d.wm.font_size }));
                 f.set("marks.wm.colour", colour_value(d.wm.color));
@@ -444,7 +447,7 @@ fn read_fields(d: &mut MarksDraft, f: &DialogFields, kind: MarkKind, m: &MarginU
             let scale = f.number("file.scale").map(|p| p / 100.0);
             if kind == MarkKind::Watermark {
                 d.wm.scale = scale.unwrap_or(d.wm.scale);
-                if let Some(text) = f.text("wm.text") {
+                if let Some(text) = f.text(WATERMARK_TEXT_KEY) {
                     text.clone_into(&mut d.wm.text);
                 }
                 d.fit = f.bool("wm.fit").unwrap_or(d.fit);
@@ -607,7 +610,25 @@ fn rows(kind: MarkKind, g: &Geometry) -> Vec<Param> {
             let source = [("text".to_string(), tl!("Text").to_string()), ("file".to_string(), tl!("File").to_string())];
             rows.push(Param::new("source", tl!("Source"), ParamKind::radio(source.map(|(i, l)| (i, l.into())).to_vec(), Some("text".into()))));
             file_rows(&mut rows);
-            rows.push(Param::new("wm.text", tl!("Text"), ParamKind::text("")).multiline(2).hint("CONFIDENTIAL").enabled_when("source", "text"));
+            let label = tl!("Text");
+            rows.push(
+                Param::custom(WATERMARK_TEXT_KEY, label, move |ui, fields, _| {
+                    let text = fields.text(WATERMARK_TEXT_KEY).unwrap_or_default().to_owned();
+                    // Scroll the text within the field so it cannot push other rows out of view.
+                    let shown = TextField::new(label, craft::ui::contract::Bind::given(text))
+                        .id_salt("text")
+                        .lines(2)
+                        .max_lines(2)
+                        .placeholder("CONFIDENTIAL")
+                        .show(ui);
+                    if let Some(text) = shown.value() {
+                        fields.set(WATERMARK_TEXT_KEY, FieldValue::Text(text.clone()));
+                    }
+                    shown.response
+                })
+                .opens_with(FieldValue::Text(String::new()))
+                .enabled_when("source", "text"),
+            );
             rows.push(Param::new("wm.fit", tl!("Fit to page"), ParamKind::bool(true)).enabled_when("source", "text"));
             rows.push(Param::number("wm.size", tl!("Size"), 72.0, 1.0, 0).bounds(Some(6.0), Some(300.0)).enabled_when("wm.fit", false));
             rows.push(Param::new("marks.wm.colour", tl!("Colour"), ParamKind::color(None)));

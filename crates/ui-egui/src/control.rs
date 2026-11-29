@@ -50,12 +50,15 @@ use craft::automation::dialogs::dialog_method;
 use craft::automation::screenshot::{DocumentId, ScreenshotParams, settle_ms};
 use craft::automation::synthetic::input_method;
 use craft::automation::{ControlRequest, Reply, access};
+use craft::ui::dialog::{FieldRefusal, dialog_id};
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::Value;
 
 use crate::PdfCraftApp;
+use crate::marks_ui::{WATERMARK_DIALOG_KEY, WATERMARK_TEXT_KEY};
 
 mod host;
 mod requests;
@@ -127,6 +130,18 @@ impl PdfCraftApp {
                 }
                 Err(e) => Reply::from_result(Err(e)),
             };
+        }
+        // The custom watermark editor still exposes a text field to automation.
+        let watermark_dialog = dialog_id(WATERMARK_DIALOG_KEY);
+        if method == "ui.dialog.set"
+            && params.get("field").and_then(Value::as_str) == Some(WATERMARK_TEXT_KEY)
+            && !params.get("value").is_some_and(Value::is_string)
+            && params.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "dialog" | "field" | "value")))
+            && craft::automation::dialogs::dialog_id(&self.dialogs, params).ok() == Some(watermark_dialog)
+            && self.dialogs.get_by_id::<HostedParamDialog>(watermark_dialog).is_some_and(|dialog| dialog.fields().text("source") == Some("text"))
+        {
+            let value = params.get("value").unwrap_or(&Value::Null);
+            return Reply::from_result(Err(FieldRefusal::Rejects(value).message(WATERMARK_TEXT_KEY)));
         }
         if let Some(result) = dialog_method(&mut self.dialogs, ctx, method, params) {
             return Reply::from_result(result);
