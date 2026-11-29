@@ -4330,6 +4330,9 @@ fn glyphs_inside_a_zero_area_clip_are_not_extracted() {
         "q 150 200 -80 -60 re W n BT /F1 12 Tf 1 0 0 1 80 150 Tm (negative) Tj ET Q",
         // Invisible text (`3 Tr`, OCR layers) with no clip is still extracted.
         "BT /F1 12 Tf 3 Tr 1 0 0 1 50 150 Tm (ocr) Tj ET",
+        // Invisible text inside a zero-area clip is extracted as without the clip: the clip hides
+        // only what paints.
+        "q 0 0 0 0 re W n BT /F1 12 Tf 3 Tr 1 0 0 1 50 150 Tm (ocr) Tj ET Q",
     ]);
     assert_eq!(marked_text(&pdf, 0).plain_text(), "5");
     assert_eq!(marked_text(&pdf, 1).plain_text(), "after");
@@ -4337,6 +4340,7 @@ fn glyphs_inside_a_zero_area_clip_are_not_extracted() {
     assert_eq!(marked_text(&pdf, 3).plain_text(), "partially clipped");
     assert_eq!(marked_text(&pdf, 4).plain_text(), "negative");
     assert_eq!(marked_text(&pdf, 5).plain_text(), "ocr");
+    assert_eq!(marked_text(&pdf, 6).plain_text(), "ocr");
 }
 
 /// Nested clips intersect: an empty clip inside a normal clip, or two disjoint or edge-touching

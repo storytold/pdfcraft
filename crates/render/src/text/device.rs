@@ -469,7 +469,9 @@ impl<'a> Device<'a> for TextDevice {
     }
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, _: &Paint<'a>, mode: &GlyphDrawMode) {
-        if self.clip_empty() {
+        // Invisible text (`3 Tr`, an OCR layer) paints nothing whatever the clip, so a clip can't
+        // hide it; whether it is extracted stays the text filter's choice below (#8213).
+        if self.clip_empty() && !matches!(mode, GlyphDrawMode::Invisible) {
             // A replacement that loses a glyph this way keeps only the glyphs it still draws, as one
             // the crop box cuts does: its full text would bring the hidden glyph back.
             self.actual_cropped |= self.actual.is_some();
