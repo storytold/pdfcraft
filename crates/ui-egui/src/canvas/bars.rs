@@ -73,7 +73,7 @@ pub(super) fn notices(
     secured: bool,
     repaired: bool,
     lock_offer: bool,
-    signed: Option<(&'static str, Tone, &str, String)>,
+    signed: Option<(&'static str, Tone, &str, String, String)>,
     ui: &mut egui::Ui,
 ) -> Option<Notice> {
     // Full screen shows the page and nothing else (#1459), so the notice bar above the pages waits
@@ -140,11 +140,25 @@ pub(super) fn notices(
             return Some(Notice::LockSignatures);
         }
     }
-    if let Some((icon, tone, template, arg)) = signed {
+    if let Some((icon, tone, template, arg, key)) = signed {
+        // State-aware dismissal: if the signature state changed since dismissal,
+        // show the bar again; preserve dismissal across reloads when it is unchanged (#8637).
+        if view.signature_dismissed.as_deref() == Some(key.as_str()) {
+            return None;
+        }
+        view.signature_dismissed = None;
         let out = bar(tone, IconId::new(icon), crate::i18n::fmt(tl!(template), &[("by", &arg)]))
             .action(NoticeAction::new(tl!("Signature panel").to_string()))
+            .dismiss()
             .show(ui);
+        if out.dismissed {
+            view.signature_dismissed = Some(key);
+            return None;
+        }
         return (out.action == Some(0)).then_some(Notice::Signatures);
+    } else {
+        // No signature bar: clear any stale dismissal so a later signature isn't wrongly hidden (#8637).
+        view.signature_dismissed = None;
     }
     if view.notice_dismissed {
         return None;

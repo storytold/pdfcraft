@@ -914,3 +914,78 @@ fn signing_preserves_destination_opening_attributes() {
     assert_eq!(xattr::get(&dest, "com.apple.quarantine").unwrap(), Some(b"0082;1234;Preview;".to_vec()));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The signature problem banner ("At least one signature has problems.") gets a Dismiss button
+/// (#8637): the reader can hide it instead of it taking up screen space for good.
+#[test]
+fn the_signature_problem_banner_can_be_dismissed() {
+    let dir = dir().join("dismiss-banner");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature's verdict is Unknown, so the problem banner shows.
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner can be dismissed");
+    // A redraw doesn't bring it back.
+    h.state_mut().views[0].invalidate_content();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the dismissed signature banner stays dismissed");
+}
+
+/// When the signature verdict changes after dismissal, the banner reappears with
+/// the new verdict (#8637).
+#[test]
+fn the_signature_banner_reappears_when_the_verdict_changes() {
+    let dir = dir().join("dismiss-banner-verdict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature's verdict is Unknown, so the problem banner shows.
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner can be dismissed");
+    // Trust the signer: the verdict changes from Unknown to Valid, clearing the
+    // dismissal so a new banner shows. Click the signature's row in the panel.
+    {
+        use egui::accesskit::Role;
+        h.query_all_by_label_contains("Signed by Grace Hopper")
+            .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::Row))
+            .expect("the signature's row in the Signatures panel")
+            .click();
+    }
+    h.run_steps(2);
+    h.get_by_label("Add to trusted certificates").click();
+    h.run_steps(3);
+    h.get_by_label("Signed and all signatures are valid.");
+}
+
+/// A dismissal survives a reload of the same signed document (#8637): replacing the
+/// document keeps the key, and the frames around the reload still show a signature bar,
+/// so the bar's "no signature" branch doesn't clear it.
+#[test]
+fn the_signature_dismissal_survives_a_reload() {
+    let dir = dir().join("dismiss-banner-reload");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the banner is dismissed");
+    // Replace the document in place with the same signed bytes, as a file-change reload does.
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    let info = h.state().session.get(id).unwrap().info.clone();
+    h.state_mut().views[0].document_replaced(&ctx, &info);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "a reload of the same signed document keeps the dismissal");
+}
