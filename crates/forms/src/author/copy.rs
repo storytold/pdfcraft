@@ -194,7 +194,7 @@ fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dic
 /// widgets has, so resetting the copy never asks for a button it lacks.
 fn off_unless_copied(doc: &Document, picked: &[&Widget], field: &mut Dict, key: &[u8]) {
     let Some(v) = field.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(<[u8]>::to_vec)) else { return };
-    if v != b"Off" && !picked.iter().any(|w| w.on_state.as_deref().map(str::as_bytes) == Some(v.as_slice())) {
+    if v != b"Off" && !picked.iter().any(|w| w.on_state.as_deref().map(crate::name_bytes).as_deref() == Some(v.as_slice())) {
         field.set(key.to_vec(), Object::name("Off"));
     }
 }

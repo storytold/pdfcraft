@@ -7940,6 +7940,27 @@ fn a_radio_copy_with_its_default_button_keeps_it() {
     assert_eq!(c.name(b"DV"), Some(&b"S"[..]));
 }
 
+/// A check box whose on state is `/A#23B` (the name `A#B`) and whose `/DV` names it.
+fn hash_named_check_box() -> Document {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        "<< /FT /Btn /T (agree) /V /A#23B /DV /A#23B /Type /Annot /Subtype /Widget /AS /A#23B /Rect [50 700 65 715] /P 3 0 R /AP << /N << /A#23B 6 0 R /Off 6 0 R >> >> >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ])
+}
+
+/// The copied button's on state is compared as name bytes: `/A#23B` keeps a `/DV /A#23B`.
+#[test]
+fn a_copy_keeps_a_default_whose_name_has_a_hash() {
+    let mut doc = hash_named_check_box();
+    let copy = copy_field(&mut doc, "agree", &[0], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    assert_eq!(c.name(b"DV"), Some(&b"A#B"[..]), "the copied button is the default");
+}
+
 /// A renumbered button's rollover look (`/AP /R`) is renamed with `/N` and `/D`.
 #[test]
 fn copying_a_numbered_radio_button_renames_its_rollover_look() {

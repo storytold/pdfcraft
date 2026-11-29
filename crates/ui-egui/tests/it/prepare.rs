@@ -2228,11 +2228,7 @@ fn a_paste_in_a_turned_view_moves_right_and_down_as_shown() {
     let (mut h, _clipboard, before) = copy_paste_harness();
     h.state_mut().views[0].view.rotation = 180;
     copy_two_fields(&mut h);
-    h.event(egui::Event::Paste(
-        "consent
-shade"
-            .into(),
-    ));
+    h.event(egui::Event::Paste("consent\nshade".into()));
     h.run_steps(3);
     let s = h.state();
     let form = &s.session.get(s.views[0].id).unwrap().form;
