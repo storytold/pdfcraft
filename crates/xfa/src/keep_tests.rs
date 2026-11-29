@@ -1,0 +1,175 @@
+//! `<keep>` in a flowing layout: objects tied to their neighbours (`next`, `previous`) move on
+//! together, and subforms kept `intact` move whole (XFA 3.3 pp. 291–292, 311–314, 357–359).
+
+use super::*;
+use crate::model::Rect;
+
+/// Every piece of the widget at `som`: its page and rectangle.
+fn widget_pieces(form: &Form, som: &str) -> Vec<(usize, Rect)> {
+    let on =
+        |p: &Page| p.items.iter().filter_map(|i| if let Item::Widget(w) = i { (w.som == som).then_some(w.rect) } else { None }).collect::<Vec<_>>();
+    form.pages.iter().enumerate().flat_map(|(i, p)| on(p).into_iter().map(move |r| (i, r))).collect()
+}
+
+/// A form laying `body` out top to bottom on pages of one 720pt content area, or of two 340pt
+/// ones stacked (`two_areas`).
+fn kept_form(body: &str, two_areas: bool) -> Form {
+    let areas = if two_areas {
+        r#"<contentArea x="36pt" y="36pt" w="540pt" h="340pt"/><contentArea x="36pt" y="400pt" w="540pt" h="340pt"/>"#
+    } else {
+        r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#
+    };
+    let xml = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><occur max="-1"/>{areas}<medium short="612pt" long="792pt"/></pageArea></pageSet>
+{body}
+</subform></template></xdp:xdp>"#
+    );
+    match layout_xml(&xml) {
+        Ok(form) => form,
+        Err(e) => panic!("layout failed: {e:?}"),
+    }
+}
+
+/// A 200pt-wide field `h` points tall, with `keep` inside it.
+fn field(name: &str, h: u32, keep: &str) -> String {
+    format!(r#"<field name="{name}" w="200pt" h="{h}pt"><ui><textEdit/></ui>{keep}</field>"#)
+}
+
+/// The page and rectangle of the widget at `som` (below `form[0].`).
+fn at(form: &Form, som: &str) -> (usize, Rect) {
+    match widget_pieces(form, &format!("form[0].{som}")).first() {
+        Some(&p) => p,
+        None => panic!("{som} not laid out"),
+    }
+}
+
+fn page(form: &Form, som: &str) -> usize {
+    at(form, som).0
+}
+
+#[test]
+fn a_field_kept_with_the_next_moves_on_with_it() {
+    for (k2, k3) in [(r#"<keep next="contentArea"/>"#, ""), ("", r#"<keep previous="contentArea"/>"#)] {
+        let form = kept_form(&[field("a1", 400, ""), field("a2", 250, k2), field("a3", 200, k3)].concat(), false);
+        assert_eq!(page(&form, "a2[0]"), page(&form, "a3[0]"), "{k2}{k3}");
+        assert!(page(&form, "a1[0]") < page(&form, "a2[0]"), "{k2}{k3}");
+    }
+}
+
+#[test]
+fn a_run_taller_than_a_content_area_is_laid_as_it_comes() {
+    let next = r#"<keep next="contentArea"/>"#;
+    let form = kept_form(&[field("a1", 100, ""), field("a2", 400, next), field("a3", 400, "")].concat(), false);
+    assert_eq!(page(&form, "a1[0]"), page(&form, "a2[0]"));
+}
+
+#[test]
+fn a_page_break_wins_over_a_tie() {
+    let next = r#"<keep next="contentArea"/>"#;
+    let body = [
+        field("a1", 400, ""),
+        field("a2", 250, next),
+        format!(r#"<subform name="s" layout="tb"><breakBefore targetType="pageArea"/>{}</subform>"#, field("a3", 200, "")),
+    ]
+    .concat();
+    let form = kept_form(&body, false);
+    assert_eq!(page(&form, "a1[0]"), page(&form, "a2[0]"));
+    assert!(page(&form, "a2[0]") < page(&form, "s[0].a3[0]"));
+}
+
+#[test]
+fn a_subform_kept_with_the_next_moves_on_with_it_but_its_children_tie_only_inside() {
+    let next = r#"<keep next="contentArea"/>"#;
+    let s = |keep: &str, inner: &str| format!(r#"<subform name="s" layout="tb">{keep}{}{}</subform>"#, field("b1", 100, ""), field("b2", 250, inner));
+    // The subform's own keep ties it to the field after it.
+    let form = kept_form(&[field("a1", 300, ""), s(next, ""), field("a3", 200, "")].concat(), false);
+    assert_eq!(page(&form, "s[0].b1[0]"), page(&form, "a3[0]"));
+    assert!(page(&form, "a1[0]") < page(&form, "s[0].b1[0]"));
+    // Its last child's keep has no sibling after it to hold to.
+    let form = kept_form(&[field("a1", 300, ""), s("", next), field("a3", 200, "")].concat(), false);
+    assert_eq!(page(&form, "a1[0]"), page(&form, "s[0].b2[0]"));
+    assert!(page(&form, "s[0].b2[0]") < page(&form, "a3[0]"));
+}
+
+#[test]
+fn instances_of_a_kept_subform_stay_together() {
+    let item = format!(r#"<subform name="item" layout="tb"><occur min="3" max="3"/><keep next="contentArea"/>{}</subform>"#, field("f", 100, ""));
+    let form = kept_form(&[field("p", 500, ""), item].concat(), false);
+    let pages: Vec<usize> = (0..3).map(|i| page(&form, &format!("item[{i}].f[0]"))).collect();
+    assert!(pages.iter().all(|&p| p == pages[0]) && page(&form, "p[0]") < pages[0], "{pages:?}");
+}
+
+#[test]
+fn a_tie_passes_through_a_subform_set() {
+    let set = format!(
+        r#"<subformSet name="set" relation="ordered"><subform name="s" layout="tb"><keep next="contentArea"/>{}</subform></subformSet>"#,
+        field("a2", 250, "")
+    );
+    let form = kept_form(&[field("a1", 400, ""), set, field("a3", 200, "")].concat(), false);
+    let a2 = form.pages.iter().position(|p| p.items.iter().any(|i| matches!(i, Item::Widget(w) if w.som.ends_with(".s[0].a2[0]"))));
+    assert_eq!(a2, Some(page(&form, "a3[0]")));
+    assert!(Some(page(&form, "a1[0]")) < a2);
+}
+
+#[test]
+fn a_table_row_kept_with_the_next_moves_on_with_it() {
+    let row = |name: &str, h: u32, keep: &str| format!(r#"<subform name="{name}" layout="row">{keep}{}</subform>"#, field("c", h, ""));
+    let table = format!(
+        r#"<subform name="t" layout="table" columnWidths="200pt">{}{}{}</subform>"#,
+        row("r1", 400, ""),
+        row("r2", 250, r#"<keep next="contentArea"/>"#),
+        row("r3", 200, "")
+    );
+    let form = kept_form(&table, false);
+    assert_eq!(page(&form, "t[0].r2[0].c[0]"), page(&form, "t[0].r3[0].c[0]"));
+    assert!(page(&form, "t[0].r1[0].c[0]") < page(&form, "t[0].r2[0].c[0]"));
+}
+
+#[test]
+fn a_page_tie_keeps_to_one_page_but_not_one_content_area() {
+    let body = [field("a1", 300, ""), field("a2", 300, r#"<keep next="pageArea"/>"#), field("a3", 300, "")].concat();
+    let form = kept_form(&body, true);
+    let ((p2, r2), (p3, r3)) = (at(&form, "a2[0]"), at(&form, "a3[0]"));
+    assert_eq!(p2, p3);
+    assert!(page(&form, "a1[0]") < p2 && r2.y != r3.y);
+}
+
+#[test]
+fn a_subform_kept_intact_moves_whole() {
+    let s = |intact: &str| {
+        format!(r#"<subform name="s" layout="tb"><keep intact="{intact}"/>{}{}</subform>"#, field("f1", 250, ""), field("f2", 250, ""))
+    };
+    let form = kept_form(&[field("p", 300, ""), s("contentArea")].concat(), false);
+    assert_eq!(page(&form, "s[0].f1[0]"), page(&form, "s[0].f2[0]"));
+    assert!(page(&form, "p[0]") < page(&form, "s[0].f1[0]"));
+    // `none` lets a break split it.
+    let form = kept_form(&[field("p", 300, ""), s("none")].concat(), false);
+    assert!(page(&form, "s[0].f1[0]") < page(&form, "s[0].f2[0]"));
+}
+
+#[test]
+fn a_subform_kept_intact_but_taller_than_an_area_starts_in_an_empty_one() {
+    let s = format!(r#"<subform name="s" layout="tb"><keep intact="contentArea"/>{}{}</subform>"#, field("f1", 400, ""), field("f2", 400, ""));
+    let form = kept_form(&[field("p", 100, ""), s].concat(), false);
+    assert!(page(&form, "p[0]") < page(&form, "s[0].f1[0]"));
+}
+
+#[test]
+fn a_subform_kept_intact_to_a_page_moves_to_the_next_page_and_may_split_there() {
+    let s = format!(r#"<subform name="s" layout="tb"><keep intact="pageArea"/>{}{}</subform>"#, field("f1", 200, ""), field("f2", 200, ""));
+    let form = kept_form(&[field("p", 300, ""), s].concat(), true);
+    let ((p1, r1), (p2, r2)) = (at(&form, "s[0].f1[0]"), at(&form, "s[0].f2[0]"));
+    assert_eq!(p1, p2);
+    assert!(page(&form, "p[0]") < p1 && r1.y != r2.y);
+}
+
+#[test]
+fn a_tiled_subform_kept_intact_moves_whole() {
+    let tiles: String = (0..4).map(|i| field(&format!("t{i}"), 100, "")).collect();
+    let s = |keep: &str| format!(r#"<subform name="s" layout="lr-tb" w="540pt">{keep}{tiles}</subform>"#);
+    let form = kept_form(&[field("p", 600, ""), s(r#"<keep intact="contentArea"/>"#)].concat(), false);
+    assert_eq!(page(&form, "s[0].t0[0]"), page(&form, "s[0].t3[0]"));
+    assert!(page(&form, "p[0]") < page(&form, "s[0].t0[0]"));
+}

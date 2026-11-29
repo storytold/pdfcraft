@@ -1,7 +1,8 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
+use super::keep::{self, Scope};
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
+    Ctx, Frame, Hold, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
 };
 
@@ -25,7 +26,8 @@ impl Layouter<'_> {
         // ("splittable: in margins and where consensus exists among contained objects", XFA 3.3
         // p. 1520), so it starts here and the rest goes on in the next content area, as one
         // taller than a content area does. Anything else that fits one moves there whole.
-        let flows_on = matches!(node, Node::Subform(s) if matches!(s.layout, Layout::LrTb | Layout::RlTb) && s.common.h.is_none());
+        // One kept intact (XFA 3.3 p. 292) moves whole instead.
+        let flows_on = matches!(node, Node::Subform(s) if matches!(s.layout, Layout::LrTb | Layout::RlTb) && s.common.h.is_none() && keep::splits(&s.common.keep));
         if !splits && !flows_on && y + h > rect.bottom() + 0.01 && h <= rect.h + 0.01 {
             self.make_room(h, 0.0)?;
         }
@@ -318,6 +320,7 @@ impl Layouter<'_> {
 
     /// [`Self::flow_subform`] once where the subform shows is set.
     pub(super) fn flow_subform_in(&mut self, node: &Node, avail: Option<(f64, f64)>, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+        let (lead, tail) = self.take_ties();
         if depth > MAX_DEPTH {
             return Ok(());
         }
@@ -354,6 +357,8 @@ impl Layouter<'_> {
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
             let ctx = ctx_parent.with_som(&sf.common, sib + i);
+            let intact = sf.common.keep.intact;
+            self.keep_before(node, avail.map_or(self.cursor().0.w, |a| a.1), ctx_parent, (depth, sib, i), (lead, tail))?;
             let (rect, _, _) = self.cursor();
             // When a break moved to a content area of a different width (such as switching from a
             // portrait master to a landscape master), a width from the old content area no longer
@@ -363,7 +368,7 @@ impl Layouter<'_> {
                 _ => self.frames.last().map_or((rect.x, rect.w), Frame::inner_width),
             };
             let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
-            if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() {
+            if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() || intact == Some(Hold::ContentArea) {
                 // Not splittable: one block.
                 let (_, h) = self.size_at(node, w, ctx_parent, depth, sib + i);
                 self.flow_block(node, x, (w, h), ctx_parent, depth, sib + i)?;
@@ -395,7 +400,12 @@ impl Layouter<'_> {
             match sf.layout {
                 Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
                 _ => {
-                    let sibs = SomIndices::of(&sf.children);
+                    // A set's members are tied to what lies round the set (it is looked through).
+                    let mut scope = Scope::new(&sf.children, &ctx, depth + 1);
+                    if sf.set {
+                        scope.lead = if i == 0 { lead } else { keep::tie(node, node) };
+                        scope.tail = if i + 1 == instances { tail } else { None };
+                    }
                     for (ci, child) in sf.children.iter().enumerate() {
                         if !child.common().presence.occupies() {
                             continue;
@@ -407,12 +417,12 @@ impl Layouter<'_> {
                                 (inner_x, inner_w) = f.inner_width();
                             }
                         }
-                        let csib = sibs.at(ci);
                         if flows_as_subform(child) {
-                            self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, csib)?;
+                            self.pass_ties(&scope, ci, inner_w);
+                            self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, scope.sib(ci, 0))?;
                             continue;
                         }
-                        self.flow_instances(child, inner_x, inner_w, &ctx, depth + 1, csib)?;
+                        self.flow_instances(&scope, ci, inner_x, inner_w)?;
                     }
                 }
             }
@@ -453,6 +463,8 @@ impl Layouter<'_> {
         });
         let sibs = SomIndices::of(&sf.children);
         let lead_h = lead.map_or(0.0, |(li, l)| self.row_height(l, &cols, inner_w, ctx, depth + 1, sibs.at(li)));
+        let mut scope = Scope::new(&sf.children, ctx, depth + 1);
+        scope.cols = Some(&cols);
         for (ci, child) in sf.children.iter().enumerate() {
             if !child.common().presence.occupies() {
                 continue;
@@ -466,7 +478,8 @@ impl Layouter<'_> {
                 for inst in 0..instances {
                     let h = self.row_height(row, &cols, inner_w, ctx, depth + 1, csib.saturating_add(inst));
                     let led = lead.filter(|(li, _)| *li != ci);
-                    if self.make_room(h, led.map_or(0.0, |_| lead_h))?
+                    let kept = self.keep_run(&scope, ci, inst, inner_w)?;
+                    if (self.make_room(h, led.map_or(0.0, |_| lead_h))? || kept)
                         && let Some((li, l)) = led
                     {
                         let (_, y, _) = self.cursor();
@@ -480,10 +493,11 @@ impl Layouter<'_> {
                 continue;
             }
             if flows_as_subform(child) {
+                self.pass_ties(&scope, ci, inner_w);
                 self.flow_subform(child, Some((x, inner_w)), ctx, depth + 1, csib)?;
                 continue;
             }
-            self.flow_instances(child, x, inner_w, ctx, depth + 1, csib)?;
+            self.flow_instances(&scope, ci, x, inner_w)?;
         }
         Ok(())
     }
@@ -492,12 +506,17 @@ impl Layouter<'_> {
     /// repeating positioned subform gets one for each row the data or its `occur` gives it, XFA
     /// 3.3, "Repeating Elements using Occurrence Limits", p. 263), each as tall as its own
     /// content; the data rows past them are reported.
-    fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+    /// The node is child `ci` of `s`; an instance heading a run of objects tied to each other
+    /// moves on with the run when the run doesn't fit here ([`Self::keep_run`]).
+    fn flow_instances(&mut self, s: &Scope<'_, '_>, ci: usize, x: f64, inner_w: f64) -> Result<(), XfaError> {
+        let Some(node) = s.children.get(ci) else { return Ok(()) };
+        let (ctx, depth) = (s.ctx, s.depth);
         for instance in 0..self.laid_out_instances(node, &ctx.som) {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
-            let sib = sib.saturating_add(instance);
+            self.keep_run(s, ci, instance, inner_w)?;
+            let sib = s.sib(ci, instance);
             let size = self.size_at(node, inner_w, ctx, depth, sib);
             self.flow_block(node, x, size, ctx, depth, sib)?;
         }
