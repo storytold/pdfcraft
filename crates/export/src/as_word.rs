@@ -1310,9 +1310,15 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
     let body = body_size(std::slice::from_ref(page)).max(1.0);
     // The text boxes in reading order, which a screen reader follows; the file's block order isn't
     // the reading order.
-    let blocks = reading_order(page, page.blocks.iter().map(|bl| (bl.rect, bl.size, bl)).collect());
-    for (i, bl) in blocks.into_iter().enumerate() {
-        anchor.push_object(text_float(b, page, bl, i, body), &CharProps::default());
+    // A line set in several styles is one box: the one-row blocks it opens with are runs of the
+    // block they run on into.
+    let leads = run_ons(page);
+    let absorbed: Vec<bool> = (0..page.blocks.len()).map(|i| leads.iter().any(|l| l.contains(&i))).collect();
+    let parts = page.blocks.iter().enumerate().filter(|(i, _)| !absorbed.get(*i).copied().unwrap_or(false));
+    let blocks = reading_order(page, parts.map(|(i, bl)| (bl.rect, bl.size, (i, bl))).collect());
+    for (n, (i, bl)) in blocks.into_iter().enumerate() {
+        let lead: Vec<&crate::layout::Block> = leads.get(i).into_iter().flatten().filter_map(|&k| page.blocks.get(k)).collect();
+        anchor.push_object(text_float(b, page, bl, &lead, n, body), &CharProps::default());
     }
     drawing(b, page, &mut anchor);
     for (n, im) in page.images.iter().enumerate() {
@@ -1404,13 +1410,110 @@ fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
     known.then_some(bl.row_boxes.as_slice())
 }
 
+/// How far (as a fraction of the text size) a one-row block may end before the block it runs on
+/// into starts: about a word space, well short of a tab stop or a column gap.
+const RUN_ON_GAP: f64 = 0.6;
+
+/// A gap between two runs wider than this (as a fraction of the text size) is a word space the
+/// text left out, as reading takes it.
+const RUN_SPACE: f64 = 0.12;
+
+/// The first row of upright block `bl`, when it is known: its own box for a block of one line.
+fn known_first_row(bl: &crate::layout::Block) -> Option<[f64; 4]> {
+    if bl.rotation.abs() > 0.1 || !bl.rect.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    match pdf_rows(bl) {
+        Some(rows) => rows.first().copied(),
+        None => (bl.rows.len() <= 1 && bl.rect[3] - bl.rect[1] <= ONE_LINE * bl.size.max(1.0)).then_some(bl.rect),
+    }
+}
+
+/// Whether upright one-row block `a` of `page` runs on into block `b` on its line: `b`'s first row
+/// starts about a word space after `a` ends, on its baseline, with no rule between them (a cell's
+/// edge) and in the same table cell or tagged paragraph.
+fn runs_on(page: &Page, a: &crate::layout::Block, b: &crate::layout::Block) -> bool {
+    let (Some(end), Some(start)) = (known_first_row(a).filter(|_| a.rows.len() <= 1), known_first_row(b)) else { return false };
+    let size = a.size.min(b.size);
+    let gap = start[0] - end[2];
+    let different = |x: Option<u32>, y: Option<u32>| matches!((x, y), (Some(x), Some(y)) if x != y);
+    // Looked at last, for the few pairs the rest lets through.
+    let crossed = || {
+        page.rules
+            .iter()
+            .take(MAX_DRAWINGS)
+            .any(|r| r[2] - r[0] <= 3.0 && r[2] >= end[2] - 0.5 && r[0] <= start[0] + 0.5 && r[3].min(start[3]) - r[1].max(start[1]) > 0.0)
+    };
+    size.is_finite()
+        && size > 0.0
+        && a.size.max(b.size) <= size * 1.3
+        && gap >= -0.3 * size
+        && gap <= RUN_ON_GAP * size
+        && (end[1] - start[1]).abs() <= 0.25 * size
+        && a.cell == b.cell
+        && !different(a.element, b.element)
+        && !crossed()
+}
+
+/// For each block of `page`, the one-row blocks, left to right, that run on into it on its line
+/// ([`runs_on`]): they are set as its first runs, in their own styles, in its box. A block that
+/// runs on into another is in that one's list, and in no other.
+fn run_ons(page: &Page) -> Vec<Vec<usize>> {
+    let n = page.blocks.len();
+    let mut leads = vec![Vec::new(); n];
+    // Bound the pairwise test on hostile pages: past it, blocks keep boxes of their own.
+    if n > 4000 {
+        return leads;
+    }
+    // Each block's successor: the one it runs on into that starts nearest its end.
+    let next: Vec<Option<usize>> = page
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            page.blocks
+                .iter()
+                .enumerate()
+                .filter(|(k, bl)| *k != i && runs_on(page, a, bl))
+                .min_by(|(_, x), (_, y)| x.rect[0].total_cmp(&y.rect[0]))
+                .map(|(k, _)| k)
+        })
+        .collect();
+    let has_prev: Vec<bool> = (0..n).map(|k| next.contains(&Some(k))).collect();
+    for start in (0..n).filter(|&i| !has_prev.get(i).copied().unwrap_or(true)) {
+        // Walk the chain from a block nothing runs on into; it is acyclic because each step
+        // moves right, and bounded by the page's blocks.
+        let mut chain = vec![start];
+        let mut at = start;
+        while let Some(Some(k)) = next.get(at).copied()
+            && chain.len() <= n
+            && !chain.contains(&k)
+        {
+            chain.push(k);
+            at = k;
+        }
+        if let Some((&last, lead)) = chain.split_last()
+            && !lead.is_empty()
+            && let Some(slot) = leads.get_mut(last)
+        {
+            *slot = lead.to_vec();
+        }
+    }
+    leads
+}
+
 /// Block `bl` of `page` as a text box at its place, turned as the PDF turns it: a [`watermark`]
-/// behind the page's text, other text in front, in `order` within its layer.
-fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: usize, body: f64) -> InlineObject {
+/// behind the page's text, other text in front, in `order` within its layer. The blocks in `lead`
+/// run on into it on its first row ([`run_ons`]): the box starts where they do, with them as its
+/// first runs.
+fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&crate::layout::Block], order: usize, body: f64) -> InlineObject {
     let page_height = page.height;
     let rotation = layout_number(-bl.rotation).rem_euclid(360.0);
     let (sin, cos) = rotation.to_radians().sin_cos();
-    let (bw, bh) = (layout_number(bl.rect[2] - bl.rect[0]).max(1.0), layout_number(bl.rect[3] - bl.rect[1]).max(1.0));
+    // The box holds the runs before the block on its first row too.
+    let union = |a: [f64; 4], r: [f64; 4]| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])];
+    let rect = lead.iter().map(|l| l.rect).fold(bl.rect, union);
+    let (bw, bh) = (layout_number(rect[2] - rect[0]).max(1.0), layout_number(rect[3] - rect[1]).max(1.0));
     let h = if bl.rotation.abs() > 0.1 { layout_number(bl.size).max(1.0) } else { bh };
     // Recover the unrotated width from the axis-aligned box. Use the larger axis so quarter
     // turns and 45-degree watermarks do not divide by (nearly) zero.
@@ -1422,14 +1525,22 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
         (bh - h * cos.abs()) / sin.abs()
     };
     let w = layout_number(w).max(1.0);
-    let (x, y) = (layout_number(bl.rect[0] + (bw - w) / 2.0), layout_number(page_height - bl.rect[3] + (bh - h) / 2.0));
+    let (x, y) = (layout_number(rect[0] + (bw - w) / 2.0), layout_number(page_height - rect[3] + (bh - h) / 2.0));
     // A box exactly as wide as its line wraps the line's last word in Word: the PDF measures the
     // line by its glyphs, a little short of their advances, and Word may set it in a wider
     // substitute font. A line that is one line in the PDF gets room to stay one; the box grows
     // past its end, or both ends of a turned one, so the line starts where the PDF's does.
     // A block whose rows are known keeps them: each row ends in a line break, as the PDF breaks
     // it, and the box has the same room, so Word does not wrap the rows again at its own width.
-    let rows = pdf_rows(bl);
+    // The first row starts where the runs before it do.
+    let rows: Option<Vec<[f64; 4]>> = pdf_rows(bl).map(|r| {
+        let mut r = r.to_vec();
+        if let Some(first) = r.first_mut() {
+            *first = lead.iter().map(|l| l.rect).fold(*first, union);
+        }
+        r
+    });
+    let rows = rows.as_deref();
     let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || bh <= ONE_LINE * bl.size);
     let slack = if one_line || rows.is_some() { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
     // The line keeps its alignment: a box grows past the end its text runs to, so a centred
@@ -1466,8 +1577,8 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
             let left = boxes.iter().skip(1).map(|r| r[0]).fold(f64::INFINITY, f64::min);
             let first = boxes.first().map_or(left, |r| r[0]);
             if p.props.align.is_none() {
-                if left - bl.rect[0] > MIN_INDENT {
-                    p.props.indent_left = Some(layout_number(left - bl.rect[0]) as f32);
+                if left - rect[0] > MIN_INDENT {
+                    p.props.indent_left = Some(layout_number(left - rect[0]) as f32);
                 }
                 if (first - left).abs() > MIN_INDENT {
                     p.props.indent_first = Some(layout_number(first - left) as f32);
@@ -1478,6 +1589,20 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
         }
         None => bl.text.clone(),
     };
+    for (k, run) in lead.iter().enumerate() {
+        let next = lead.get(k + 1).copied().unwrap_or(bl);
+        let mut text = run.text.clone();
+        // The word space between two runs, when the source had one or the page shows a gap.
+        if !text.ends_with(char::is_whitespace)
+            && !next.text.starts_with(char::is_whitespace)
+            && (run.space_around[1]
+                || next.space_around[0]
+                || known_first_row(next).map_or(next.rect[0], |r| r[0]) - run.rect[2] > RUN_SPACE * run.size.min(next.size))
+        {
+            text.push(' ');
+        }
+        push_text(&mut p, &text, with_font(chr(run.size, run.bold, run.italic, run.color), &run.font));
+    }
     push_text(&mut p, &text, with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font));
     let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
     if let Some(part) = b.doc.parts.get_mut(&story) {
@@ -1875,7 +2000,7 @@ fn island_floats<'a>(b: &mut Builder<'a>, page: &Page, source: &'a Page, islands
         anchor.push_object(frame, &CharProps::default());
     }
     for (i, bl) in page.blocks.iter().enumerate().filter(|(i, _)| islands.blocks.get(*i).copied().unwrap_or(false)) {
-        anchor.push_object(text_float(b, page, bl, i, body), &CharProps::default());
+        anchor.push_object(text_float(b, page, bl, &[], i, body), &CharProps::default());
     }
     b.body.push(Block::Para(anchor));
 }

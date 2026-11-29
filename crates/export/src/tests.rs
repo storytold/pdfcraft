@@ -3225,7 +3225,7 @@ fn rowed(rows: &[(&str, f64)], right: f64, top: f64) -> Block {
 
 /// A text box of several rows breaks them where the PDF does, with room to spare, so Word does
 /// not wrap them again at its own width; a block that starts on a line after a label ("Note:")
-/// keeps its first row clear of the label, its other rows starting at the box's edge.
+/// takes the label as its first run, its rows all starting at the box's edge.
 #[test]
 fn a_text_box_keeps_the_rows_of_the_pdf() {
     let give = rowed(&[("Give form to the ", 496.0), ("requester. Do not ", 496.0), ("send to the IRS.", 496.0)], 574.0, 748.0);
@@ -3236,10 +3236,11 @@ fn a_text_box_keeps_the_rows_of_the_pdf() {
     let (text, w, _, _) = find("Give form");
     assert_eq!(text.lines().collect::<Vec<_>>(), ["Give form to the", "requester. Do not", "send to the IRS."], "{text:?}");
     assert!(w > 78.0, "room past the rows' ends: {w}");
-    let (_, _, float, para) = find("If the account");
-    assert_eq!(float.x, 86.0, "the box starts where the rows under the label do");
+    let (text, _, float, para) = find("Note: If the account");
+    assert_eq!(text.lines().count(), 2, "{text:?}");
+    assert_eq!(float.x, 86.0, "the box starts where the label and the rows under it do");
     let first = para.props.indent_first.unwrap_or(0.0) + para.props.indent_left.unwrap_or(0.0);
-    assert!(first >= 18.0, "the first row starts clear of the label: {first}");
+    assert!(first.abs() < 1.0, "the first row starts with the label: {first}");
     assert!(para.props.indent_left.unwrap_or(0.0) < 1.0, "the other rows start at the box's edge");
 }
 
@@ -3370,4 +3371,50 @@ fn row_boxes_outside_their_block_are_not_its_rows() {
     assert_eq!(text, "Tax tables and the earned income credit tables.", "the block's own text");
     assert_eq!((w, float.x), (225.0, 150.0), "the block's own box");
     assert_eq!((para.props.indent_left, para.props.indent_first, para.props.line_spacing), (None, None, None));
+}
+
+/// On a positioned page, a line set in several styles is one text box with a run per style: a
+/// bold lead-in and the paragraph that runs on after it a word space later. As separate boxes,
+/// Word's wider substitute bold ran into the text after it. Two labels a rule apart (a form's
+/// cells) keep boxes of their own.
+#[test]
+fn a_line_in_several_styles_is_one_text_box_on_a_positioned_page() {
+    let lead = Block { bold: true, ..line("Certification instructions.", 72.0, 190.0, 600.0) };
+    let rest = Block {
+        rows: vec![
+            crate::layout::Row { text: "You must cross out item 2 above.".into(), wrap: None },
+            crate::layout::Row { text: "See the instructions.".into(), wrap: None },
+        ],
+        row_boxes: vec![[193.0, 600.0, 400.0, 612.0], [72.0, 588.0, 300.0, 600.0]],
+        size: 10.0,
+        ..block("You must cross out item 2 above.\nSee the instructions.", 72.0, 588.0, 400.0, 612.0)
+    };
+    let name = Block { bold: true, ..line("Name", 72.0, 100.0, 500.0) };
+    let value = line("Value", 103.0, 150.0, 500.0);
+    let stamp = Block { rotation: 90.0, ..line("VOID", 200.0, 212.0, 400.0) };
+    let p = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![lead, rest, name, value, stamp],
+        rules: vec![[101.5, 495.0, 101.5, 515.0]],
+        rule_colors: vec![None],
+        rule_widths: vec![0.5],
+        ..Page::default()
+    };
+    let doc = craft_docx::read(&docx(&[p], "Form")).unwrap();
+    let boxes: Vec<(String, Vec<bool>)> = body_objects(&doc)
+        .into_iter()
+        .filter_map(|o| {
+            let craft_wordmodel::InlineObject::Shape { story: Some(id), .. } = o else { return None };
+            let para =
+                doc.parts.get(id)?.blocks.iter().find_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.clone()) } else { None })?;
+            Some((shape_text(&doc, o), para.runs.iter().map(|r| r.props.bold == Some(true)).collect()))
+        })
+        .collect();
+    let texts: Vec<&str> = boxes.iter().map(|b| b.0.as_str()).collect();
+    let line = boxes.iter().find(|b| b.0.starts_with("Certification instructions. You must")).unwrap_or_else(|| panic!("{texts:?}"));
+    assert_eq!(line.1.first(), Some(&true), "the lead-in keeps its bold: {:?}", line.1);
+    assert!(line.1.iter().any(|b| !b), "the rest stays regular: {:?}", line.1);
+    assert!(!texts.iter().any(|t| t.starts_with("You must")), "{texts:?}");
+    assert!(texts.contains(&"Name") && texts.contains(&"Value"), "a rule between them keeps them apart: {texts:?}");
 }
