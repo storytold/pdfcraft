@@ -327,7 +327,7 @@ fn validate_for(
 
 #[cfg(test)]
 mod tests {
-    use super::{AUTOSAVE, NIGHTLY_FLATPAK_ID, PROFILE_FOLDERS, Platform, probe_writable, validate_for};
+    use super::{NIGHTLY_FLATPAK_ID, PROFILE_FOLDERS, Platform, probe_writable, validate_for};
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
