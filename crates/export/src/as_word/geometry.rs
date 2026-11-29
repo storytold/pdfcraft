@@ -134,6 +134,41 @@ pub(crate) fn band(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Option<[
     band_fill(&near, rect).map(|f| f.rect)
 }
 
+/// The thickest a strip along a band's edge is (points), and the most of the band's height it
+/// takes: a rule painted over the band's edge, not a second band.
+const MAX_STRIP: f64 = 6.0;
+const MAX_STRIP_SHARE: f64 = 0.25;
+
+/// A rule painted along the bottom edge of `band` (`top`: its top edge), as a thin fill in
+/// another colour lying over that edge across the band's width (a gold line under a navy title
+/// band): its colour and thickness. Without it the band's border takes the band's own colour
+/// and the rule is lost.
+pub(crate) fn edge_strip(fills: &[Fill], band: [f64; 4], top: bool) -> Option<([f64; 3], f64)> {
+    let height = band[3] - band[1];
+    let width = band[2] - band[0];
+    if !band.iter().all(|v| v.is_finite()) || height <= 0.0 || width <= 0.0 {
+        return None;
+    }
+    let edge = if top { band[3] } else { band[1] };
+    fills
+        .iter()
+        .rev()
+        .filter(|f| {
+            let r = f.rect;
+            let thick = r[3] - r[1];
+            let at_edge = if top { (r[3] - edge).abs() <= SLACK } else { (r[1] - edge).abs() <= SLACK };
+            r.iter().all(|v| v.is_finite())
+                && thick > 0.0
+                && thick <= MAX_STRIP.min(MAX_STRIP_SHARE * height)
+                && at_edge
+                && r[0] <= band[0] + SLACK
+                && r[2] >= band[2] - SLACK
+                && r[2] - r[0] <= width + 2.0 * SLACK
+        })
+        .find(|f| f.rect != band)
+        .map(|f| (f.color, f.rect[3] - f.rect[1]))
+}
+
 /// How far (points, at least) a line's centre may be from the column's and still be centred.
 const CENTRE_SLACK: f64 = 4.0;
 

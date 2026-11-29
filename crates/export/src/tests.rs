@@ -3351,6 +3351,14 @@ fn a_paragraph_alone_on_a_tall_band_keeps_its_height() {
     let (Some(top), Some(bottom)) = (band.top, band.bottom) else { panic!("{band:?}") };
     assert_eq!((top.color, bottom.color), (Some(craft_wordmodel::Rgb(20, 51, 77)), Some(craft_wordmodel::Rgb(20, 51, 77))));
     assert!(top.space > 0.0 && bottom.space > 20.0, "{top:?} {bottom:?}");
+    // A gold rule painted over the band's bottom edge is its bottom border, as thick.
+    let gold = [0.78, 0.65, 0.3];
+    let ruled = vec![fills[0], Fill { rect: [48.0, 405.0, 564.0, 408.0], color: gold }];
+    let band = borders(blocks.clone(), ruled, "THANK YOU").expect("the band's room");
+    let (Some(top), Some(bottom)) = (band.top, band.bottom) else { panic!("{band:?}") };
+    assert_eq!(top.color, Some(craft_wordmodel::Rgb(20, 51, 77)), "the top edge has no rule");
+    assert_eq!(bottom.color, Some(craft_wordmodel::Rgb(199, 166, 77)), "{bottom:?}");
+    assert!(bottom.width > 2.0, "as thick as the rule: {bottom:?}");
     // A second paragraph on the band: neither reaches to its edges.
     let mut two = blocks;
     two.push(Block { color: [1.0; 3], ..line("A second line on the band.", 120.0, 400.0, 415.0) });

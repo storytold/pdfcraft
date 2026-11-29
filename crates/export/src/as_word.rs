@@ -938,10 +938,14 @@ impl<'a> Builder<'a> {
             let above = band[3] - (lines.first_bottom + pitch);
             let below = lines.last_bottom - band[1];
             let mut borders = p.props.borders.unwrap_or_default();
-            for (side, room) in [(&mut borders.top, above), (&mut borders.bottom, below)] {
+            for (side, room, top) in [(&mut borders.top, above, true), (&mut borders.bottom, below, false)] {
                 if side.is_none() && room.is_finite() && room > MIN_BAND_ROOM {
-                    let space = (room - BAND_LINE).clamp(0.0, 31.0) as f32;
-                    *side = Some(Border { style: BorderStyle::Single, width: BAND_LINE as f32, color: Some(colour), space });
+                    // A rule painted along the band's edge is the border, in its colour and as
+                    // thick; otherwise a hairline in the band's colour.
+                    let strip = geometry::edge_strip(&self.fills, band, top).filter(|(c, _)| rgb(*c) != colour);
+                    let (color, line) = strip.map_or((colour, BAND_LINE), |(c, w)| (rgb(c), w.min(room - MIN_BAND_ROOM / 2.0).max(BAND_LINE)));
+                    let space = (room - line).clamp(0.0, 31.0) as f32;
+                    *side = Some(Border { style: BorderStyle::Single, width: line as f32, color: Some(color), space });
                 }
             }
             if borders != Borders::default() {
