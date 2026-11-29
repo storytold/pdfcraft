@@ -3207,3 +3207,36 @@ fn a_one_line_text_box_has_room_to_stay_one_line() {
     let (_, w, _, _) = find("A paragraph");
     assert_eq!(w, 108.0, "a box of two lines keeps its width");
 }
+
+/// A block drawn in `rows` (text and left edge, top down, 10 pt apart from `top`) of a column
+/// that ends at `right`, its wraps joined with spaces as the reading blocks give them.
+fn rowed(rows: &[(&str, f64)], right: f64, top: f64) -> Block {
+    let size = 9.0;
+    let boxes: Vec<[f64; 4]> = rows.iter().enumerate().map(|(k, (_, x))| [*x, top - 10.0 * (k as f64 + 1.0), right, top - 10.0 * k as f64]).collect();
+    let wrap = crate::layout::Wrap { before: [0.0; 4], next_word: [0.0; 4], marked: Some(false), gap: 1 };
+    let rows_of: Vec<crate::layout::Row> =
+        rows.iter().enumerate().map(|(k, (t, _))| crate::layout::Row { text: (*t).into(), wrap: (k > 0).then_some(wrap) }).collect();
+    let left = rows.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+    let text = rows.iter().map(|r| r.0.trim_end()).collect::<Vec<_>>().join(" ");
+    Block { size, rows: rows_of, row_boxes: boxes, ..block(&text, left, top - 10.0 * rows.len() as f64, right, top) }
+}
+
+/// A text box of several rows breaks them where the PDF does, with room to spare, so Word does
+/// not wrap them again at its own width; a block that starts on a line after a label ("Note:")
+/// keeps its first row clear of the label, its other rows starting at the box's edge.
+#[test]
+fn a_text_box_keeps_the_rows_of_the_pdf() {
+    let give = rowed(&[("Give form to the ", 496.0), ("requester. Do not ", 496.0), ("send to the IRS.", 496.0)], 574.0, 748.0);
+    let label = Block { bold: true, ..line("Note:", 86.0, 104.0, 590.0) };
+    let note = rowed(&[("If the account is in more than one name, see the ", 106.0), ("instructions for line 1.", 86.0)], 440.0, 600.0);
+    let boxes = positioned_boxes(vec![give, label, note]);
+    let find = |t: &str| boxes.iter().find(|b| b.0.starts_with(t)).cloned().expect(t);
+    let (text, w, _, _) = find("Give form");
+    assert_eq!(text.lines().collect::<Vec<_>>(), ["Give form to the", "requester. Do not", "send to the IRS."], "{text:?}");
+    assert!(w > 78.0, "room past the rows' ends: {w}");
+    let (_, _, float, para) = find("If the account");
+    assert_eq!(float.x, 86.0, "the box starts where the rows under the label do");
+    let first = para.props.indent_first.unwrap_or(0.0) + para.props.indent_left.unwrap_or(0.0);
+    assert!(first >= 18.0, "the first row starts clear of the label: {first}");
+    assert!(para.props.indent_left.unwrap_or(0.0) < 1.0, "the other rows start at the box's edge");
+}

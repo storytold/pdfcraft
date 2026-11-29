@@ -1307,6 +1307,14 @@ const ONE_LINE: f64 = 1.7;
 /// text size ([`text_float`]).
 const BOX_SLACK: f64 = 0.25;
 
+/// The box of each row upright block `bl` was drawn in, top down, when it was drawn in several
+/// and they are known, with finite coordinates.
+fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
+    let known =
+        bl.rotation.abs() <= 0.1 && bl.rows.len() >= 2 && bl.row_boxes.len() == bl.rows.len() && bl.row_boxes.iter().flatten().all(|v| v.is_finite());
+    known.then_some(bl.row_boxes.as_slice())
+}
+
 /// Block `bl` of `page` as a text box at its place, turned as the PDF turns it: a [`watermark`]
 /// behind the page's text, other text in front, in `order` within its layer.
 fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: usize, body: f64) -> InlineObject {
@@ -1330,8 +1338,11 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
     // line by its glyphs, a little short of their advances, and Word may set it in a wider
     // substitute font. A line that is one line in the PDF gets room to stay one; the box grows
     // past its end, or both ends of a turned one, so the line starts where the PDF's does.
+    // A block whose rows are known keeps them: each row ends in a line break, as the PDF breaks
+    // it, and the box has the same room, so Word does not wrap the rows again at its own width.
+    let rows = pdf_rows(bl);
     let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || bh <= ONE_LINE * bl.size);
-    let slack = if one_line { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
+    let slack = if one_line || rows.is_some() { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
     let x = if bl.rotation.abs() > 0.1 { x - slack / 2.0 } else { x };
     let w = w + slack;
     let mut p = Paragraph::new();
@@ -1340,7 +1351,24 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
     if slack > 0.0 && bl.rotation.abs() > 0.1 {
         p.props.align = Some(Align::Center);
     }
-    push_text(&mut p, &bl.text, with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font));
+    let text = match rows {
+        Some(boxes) => {
+            // Where the rows start: the first may start further in (it follows text set before it
+            // on its line, a bold label), the others where the box does.
+            let left = boxes.iter().skip(1).map(|r| r[0]).fold(f64::INFINITY, f64::min);
+            let first = boxes.first().map_or(left, |r| r[0]);
+            if left - bl.rect[0] > MIN_INDENT {
+                p.props.indent_left = Some(layout_number(left - bl.rect[0]) as f32);
+            }
+            if (first - left).abs() > MIN_INDENT {
+                p.props.indent_first = Some(layout_number(first - left) as f32);
+            }
+            let rows: Vec<&str> = bl.rows.iter().map(|r| r.text.trim_end()).collect();
+            rows.join("\n")
+        }
+        None => bl.text.clone(),
+    };
+    push_text(&mut p, &text, with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font));
     let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
     if let Some(part) = b.doc.parts.get_mut(&story) {
         // No inset, and the box grows to fit its text.
