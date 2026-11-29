@@ -1,4 +1,7 @@
 //! Read the active PDF and submit edits through its permission, undo and view-refresh path.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parity;
+
 use crate::{PdfCraftApp, comments::CommentTool};
 use craft_wingman::{Host, Tool, commands::Action};
 use pdfcraft_engine::{Edit, NewAnnotation, NoteIcon, Shape};
