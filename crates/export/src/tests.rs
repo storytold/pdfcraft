@@ -2306,3 +2306,23 @@ fn a_tight_bullet_hangs_like_its_neighbours() {
     let xml = part(&docx(&[p], "List"), "word/document.xml");
     assert!(xml.contains("w:hanging=\"360\""), "{xml}");
 }
+
+/// A page's body may run down to just above its footer: Word setting a line a little lower than
+/// the PDF must not push it onto a page of its own.
+#[test]
+fn the_body_runs_down_to_the_footer() {
+    let pages: Vec<Page> = [(1, "Scope of the work."), (2, "Payment and schedule."), (3, "Warranty and changes.")]
+        .into_iter()
+        .map(|(n, body)| Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: vec![line(body, 72.0, 400.0, 400.0), line(&format!("ACME | Page {n}"), 250.0, 360.0, 24.0)],
+            ..Page::default()
+        })
+        .collect();
+    let xml = part(&docx(&pages, "Footer"), "word/document.xml");
+    let bottoms: Vec<&str> = xml.split("w:bottom=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert_eq!(bottoms.len(), 3, "{xml}");
+    // The footer's top is 36pt up; the body may come within 4pt of it.
+    assert!(bottoms.iter().all(|b| *b == "800"), "{bottoms:?}");
+}

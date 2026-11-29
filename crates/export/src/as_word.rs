@@ -28,6 +28,9 @@ const LIST_STYLE: &str = "ListParagraph";
 /// own bullet lists hang a quarter inch).
 const LIST_HANG: f64 = 18.0;
 
+/// The room (points) a section keeps between its body and the top of its footer.
+const FOOTER_GAP: f64 = 4.0;
+
 /// A run's formatting: its size, bold, italic and colour (none for black, the default).
 fn chr(size: f64, bold: bool, italic: bool, color: [f64; 3]) -> CharProps {
     let [r, g, b] = rgb8(color);
@@ -922,10 +925,24 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     let mut b = Builder::new(pages, meta, None);
     let header = header_src.as_ref().map(|(i, page, only)| running_part(&mut b, *i, page, only, margins, Band::Header));
     let footer = footer_src.as_ref().map(|(i, page, only)| running_part(&mut b, *i, page, only, margins, Band::Footer));
+    // The footer's top (points from the page's bottom edge): each page is a section of its own,
+    // so the body may run down to just above the footer without taking a later page's text, and
+    // a line Word sets a little lower than the PDF still fits instead of spilling onto a page of
+    // its own.
+    let footer_top = footer_src.as_ref().and_then(|(_, _, only)| {
+        let tops = only.blocks.iter().map(|x| x.rect[3]).chain(only.images.iter().map(|x| x.rect[3]));
+        tops.filter(|t| t.is_finite()).reduce(f64::max)
+    });
     let mut last = SectionProps::default();
     for (i, page) in body.iter().enumerate() {
         b.page = i;
         let mut sec = measured_section(page, margins, header.map(|h| h.1), footer.map(|f| f.1));
+        if footer.is_some()
+            && let Some(top) = footer_top
+        {
+            let room = (top + FOOTER_GAP).clamp(geometry::MIN_MARGIN, f64::from(sec.margin_bottom)) as f32;
+            sec.margin_bottom = sec.margin_bottom.min(room);
+        }
         match pages.get(i) {
             // A positioned page keeps every item where the PDF has it, running ones included.
             Some(source) if positioned(page) => positioned_page(&mut b, source),
