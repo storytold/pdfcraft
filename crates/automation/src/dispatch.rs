@@ -954,23 +954,31 @@ impl Automation {
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
-    /// of its editor text, written as `text_edit` writes the paragraph.
+    /// of its editor text, written as `text_edit` writes the paragraph: a raised or lowered run
+    /// (`mode` "rise", the default) or the Unicode forms of its characters ("characters").
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Script, toggle};
+        use pdfcraft_engine::text_script::{Runs, Script, toggle};
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
             "subscript" => Script::Sub,
             other => return Err(ToolError::InvalidArgs(format!("unknown script {other:?} (superscript, subscript)"))),
         };
+        let characters = match a.opt_str("mode")?.unwrap_or("rise") {
+            "rise" => false,
+            "characters" => true,
+            other => return Err(ToolError::InvalidArgs(format!("unknown mode {other:?} (rise, characters)"))),
+        };
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
-        let text = {
+        let (block, lines) = {
             let doc = self.doc(a)?;
             let blocks = doc.text_blocks(page);
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
-            blocks.get(index).map(|b| b.editor_text.clone()).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?
+            let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+            (block, doc.text_lines(page))
         };
+        let text = block.editor_text.as_str();
         let range = match a.opt_ints("range")? {
             None => None,
             Some(r) => {
@@ -990,9 +998,21 @@ impl Automation {
                 Some(range)
             }
         };
-        let (toggled, _) = toggle(&text, range.as_ref(), script)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled });
+        let args = if characters {
+            let (toggled, _) = toggle(text, range.as_ref(), script)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
+        } else {
+            let ranges: Vec<Value> = Runs::of(&block, &lines)
+                .rise_ranges(range.as_ref(), script)
+                .into_iter()
+                .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
+                .collect();
+            if ranges.is_empty() {
+                return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
+            }
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": text, "ranges": ranges })
+        };
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),

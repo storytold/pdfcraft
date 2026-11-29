@@ -651,7 +651,8 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     let invalid_range = ranges.iter().any(|range| {
         range.range.start >= range.range.end
             || draft.get(range.range.clone()).is_none()
-            || [range.size, range.char_spacing, range.scale].iter().flatten().any(|value| !value.is_finite())
+            || [range.size, range.char_spacing, range.scale, range.rise].iter().flatten().any(|value| !value.is_finite())
+            || range.rise.is_some_and(|value| value.abs() > 14_400.0)
             || range.size.is_some_and(|value| value <= 0.0 || value > 14_400.0)
             || range.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
     });
@@ -886,6 +887,7 @@ fn apply_range_styles<'a>(
                     underline: None,
                     char_spacing: None,
                     scale: None,
+                    rise: None,
                 };
                 let range = selected.unwrap_or(&default_range);
                 let mut line = lines.get(source).unwrap_or(first).clone();
@@ -913,6 +915,12 @@ fn apply_range_styles<'a>(
                 }
                 if let Some(scale) = range.scale {
                     line.origin.state.scale = (scale / 100.0).clamp(0.1, 10.0);
+                }
+                if let Some(rise) = range.rise {
+                    // The baseline read is the raised one; keep the line's own baseline where it was.
+                    let unraised = line.origin.baseline - line.rise();
+                    line.origin.state.rise = rise / line.origin.k.max(1e-6);
+                    line.origin.baseline = unraised + line.rise();
                 }
                 index = styled_lines.len();
                 styled_lines.push(line);
