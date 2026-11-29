@@ -1822,7 +1822,12 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
     // A line set in several styles is one box: the one-row blocks it opens with are runs of the
     // block they run on into.
     let leads = run_ons(page);
-    let absorbed: Vec<bool> = (0..page.blocks.len()).map(|i| leads.iter().any(|l| l.contains(&i))).collect();
+    let mut absorbed = vec![false; page.blocks.len()];
+    for i in leads.iter().flatten() {
+        if let Some(a) = absorbed.get_mut(*i) {
+            *a = true;
+        }
+    }
     let parts = page.blocks.iter().enumerate().filter(|(i, _)| !absorbed.get(*i).copied().unwrap_or(false));
     let blocks = reading_order(page, parts.map(|(i, bl)| (bl.rect, bl.size, (i, bl))).collect());
     for (n, (i, bl)) in blocks.into_iter().enumerate() {
@@ -1982,16 +1987,26 @@ fn run_ons(page: &Page) -> Vec<Vec<usize>> {
                 .map(|(k, _)| k)
         })
         .collect();
-    let has_prev: Vec<bool> = (0..n).map(|k| next.contains(&Some(k))).collect();
+    let mut has_prev = vec![false; n];
+    for k in next.iter().flatten() {
+        if let Some(slot) = has_prev.get_mut(*k) {
+            *slot = true;
+        }
+    }
+    // Each block joins one chain at most. A step may go a little left (a run may overlap the one
+    // before it), so chains could cycle or meet: a block already walked ends the walk.
+    let mut walked = vec![false; n];
     for start in (0..n).filter(|&i| !has_prev.get(i).copied().unwrap_or(true)) {
-        // Walk the chain from a block nothing runs on into; it is acyclic because each step
-        // moves right, and bounded by the page's blocks.
         let mut chain = vec![start];
         let mut at = start;
+        if let Some(w) = walked.get_mut(start) {
+            *w = true;
+        }
         while let Some(Some(k)) = next.get(at).copied()
-            && chain.len() <= n
-            && !chain.contains(&k)
+            && let Some(w) = walked.get_mut(k)
+            && !*w
         {
+            *w = true;
             chain.push(k);
             at = k;
         }

@@ -1409,25 +1409,30 @@ fn split_shared_columns(xs: &mut Vec<f64>, t: &Table) {
     }
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[2] >= r[0];
     let column_of = |x: f64| xs.iter().rposition(|e| *e <= x);
-    let mut splits: Vec<f64> = Vec::new();
-    for j in 0..xs.len().saturating_sub(1) {
-        let (Some(&a), Some(&z)) = (xs.get(j), xs.get(j + 1)) else { break };
-        // The extents of the cells in this column of each row that has two or more there.
-        let mut spans: Vec<[f64; 2]> = Vec::new();
-        for row in &t.rows {
-            let here: Vec<[f64; 2]> = row
-                .iter()
-                .filter(|c| !c.text.trim().is_empty() && !c.merged && finite(&c.rect))
-                .map(|c| [c.rect[0], c.rect[2]])
-                .filter(|r| {
-                    let inset = COL_TOL.min((r[1] - r[0]) / 2.0);
-                    column_of(r[0] + inset) == Some(j) && column_of(r[1] - inset) == Some(j)
-                })
-                .collect();
-            if here.len() >= 2 {
-                spans.extend(here);
+    // The extents of each column's cells, from the rows that have two or more cells there. Each
+    // cell's column is found once.
+    let mut spans: Vec<Vec<[f64; 2]>> = vec![Vec::new(); xs.len()];
+    for row in &t.rows {
+        let mut here: Vec<(usize, [f64; 2])> = row
+            .iter()
+            .filter(|c| !c.text.trim().is_empty() && !c.merged && finite(&c.rect))
+            .filter_map(|c| {
+                let r = [c.rect[0], c.rect[2]];
+                let inset = COL_TOL.min((r[1] - r[0]) / 2.0);
+                let j = column_of(r[0] + inset)?;
+                (column_of(r[1] - inset) == Some(j)).then_some((j, r))
+            })
+            .collect();
+        here.sort_by_key(|(j, _)| *j);
+        for group in here.chunk_by(|p, q| p.0 == q.0).filter(|g| g.len() >= 2) {
+            if let Some(column) = group.first().and_then(|(j, _)| spans.get_mut(*j)) {
+                column.extend(group.iter().map(|(_, r)| *r));
             }
         }
+    }
+    let mut splits: Vec<f64> = Vec::new();
+    for (j, mut spans) in spans.into_iter().enumerate() {
+        let (Some(&a), Some(&z)) = (xs.get(j), xs.get(j + 1)) else { break };
         spans.sort_by(|p, q| p[0].total_cmp(&q[0]));
         let mut reach = f64::NEG_INFINITY;
         for s in spans {

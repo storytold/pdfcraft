@@ -193,15 +193,18 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     // band above, as the rule is its underline and the columns start under it.
     let first_gutter = edges.first().map_or(f64::INFINITY, |e| e[0]);
     let last_gutter = edges.last().map_or(f64::NEG_INFINITY, |e| e[1]);
+    // Under some of the column text (below the highest bottom of a column's block): not a rule
+    // over the page.
+    let highest_bottom =
+        text.iter().filter(|b| entries && matches!(part_of(&b.rect), Some(Part::Column(_)))).map(|b| b.rect[1]).fold(f64::NEG_INFINITY, f64::max);
     let title_rule = page
         .rules
         .iter()
+        .filter(|_| entries)
         .filter(|r| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= RULE_THICK && r[0] < first_gutter && r[2] > last_gutter)
         .map(|r| r[1])
-        // Under some of the column text: not a rule over the page.
-        .filter(|y| text.iter().any(|b| b.rect[1] >= *y && matches!(part_of(&b.rect), Some(Part::Column(_)))))
-        .reduce(f64::max)
-        .filter(|_| entries);
+        .filter(|y| *y <= highest_bottom)
+        .reduce(f64::max);
     let place = |r: &[f64; 4]| if title_rule.is_some_and(|y| r[1] >= y - 0.5) { Some(Part::Top) } else { part_of(r) };
     let part = |want: Part| Page {
         // Blocks with no text or no place go with the top band, where they do no harm.
