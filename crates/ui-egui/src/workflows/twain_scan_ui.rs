@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use egui::{Align, Layout};
-use pdfcraft_engine::{DocId, ImageResolution};
-use pdfcraft_twain::{PaperSource, PixelMode, ScanBatch, ScanRequest, TwainDevice, TwainError};
+use pdfcraft_engine::{DocId, EditError, ImageResolution, Session};
+use pdfcraft_twain::{PaperSource, PixelMode, ScanBatch, ScanRequest, ScannedPage, TwainDevice, TwainError};
 
 use crate::PdfCraftApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
@@ -377,9 +377,7 @@ impl PdfCraftApp {
         let incomplete_reason = batch.incomplete_reason;
         let pages = batch.pages;
         let count = pages.len();
-        let dpi = pages.first().map(|p| p.dpi_x).filter(|d| d.is_finite() && (1.0..=1200.0).contains(d)).unwrap_or(fallback_dpi.clamp(1.0, 1200.0));
-        let images: Vec<(String, Vec<u8>)> = pages.into_iter().enumerate().map(|(i, p)| (format!("scan-{}.bmp", i + 1), p.bmp_bytes)).collect();
-        let bytes = match self.session.create_from_images_with_resolution(&images, ImageResolution::Dpi(dpi)) {
+        let bytes = match build_scanned_pdf(&self.session, pages, fallback_dpi) {
             Ok(b) => b,
             Err(e) => return self.notify(e.to_string()),
         };
@@ -430,5 +428,58 @@ impl PdfCraftApp {
                 }
             }
         }
+    }
+}
+
+fn scanned_page_resolution(dpi_x: f64, dpi_y: f64, fallback_dpi: f64) -> ImageResolution {
+    let fallback = if fallback_dpi.is_finite() { fallback_dpi.clamp(1.0, 1200.0) } else { 72.0 };
+    let x = Some(dpi_x).filter(|d| d.is_finite() && (1.0..=1200.0).contains(d)).unwrap_or(fallback);
+    let y = Some(dpi_y).filter(|d| d.is_finite() && (1.0..=1200.0).contains(d)).unwrap_or(fallback);
+    ImageResolution::DpiXY(x, y)
+}
+
+fn build_scanned_pdf(session: &Session, pages: Vec<ScannedPage>, fallback_dpi: f64) -> Result<Arc<Vec<u8>>, EditError> {
+    let images: Vec<(String, Vec<u8>, ImageResolution)> = pages
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| (format!("scan-{}.bmp", i + 1), p.bmp_bytes, scanned_page_resolution(p.dpi_x, p.dpi_y, fallback_dpi)))
+        .collect();
+    session.create_from_images_with_resolutions(&images)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_bmp_24bit(width: i32, height: i32, dpi_x: f64, dpi_y: f64) -> Vec<u8> {
+        let stride = ((width * 3 + 3) / 4) * 4;
+        let img_bytes = (stride * height.abs()) as usize;
+        let mut dib = vec![0u8; 40 + img_bytes];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&width.to_le_bytes());
+        dib[8..12].copy_from_slice(&height.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib[20..24].copy_from_slice(&(img_bytes as u32).to_le_bytes());
+        pdfcraft_twain::dib::dib_to_bmp(&dib, dpi_x, dpi_y).expect("valid BMP")
+    }
+
+    #[test]
+    fn scanned_pages_with_non_square_dpi_produce_expected_pdf_page_sizes() {
+        let mut session = Session::new();
+        // Page 1: 300×600 px at 300×600 DPI must produce a 72×72 pt (1 in × 1 in) page, not 72×144 pt.
+        // Page 2: 600×300 px at 600×300 DPI must produce a 72×72 pt page using its own X and Y DPI.
+        let pages = vec![
+            ScannedPage { bmp_bytes: sample_bmp_24bit(300, 600, 300.0, 600.0), dpi_x: 300.0, dpi_y: 600.0 },
+            ScannedPage { bmp_bytes: sample_bmp_24bit(600, 300, 600.0, 300.0), dpi_x: 600.0, dpi_y: 300.0 },
+        ];
+        let pdf_bytes = build_scanned_pdf(&session, pages, 600.0).expect("PDF creation succeeds");
+        let id = session.open("Scan.pdf", None, pdf_bytes, None).expect("generated PDF opens");
+        let doc = session.get(id).expect("document present");
+        assert_eq!(doc.info.pages.len(), 2);
+        let p0 = &doc.info.pages[0];
+        let p1 = &doc.info.pages[1];
+        assert!((p0.width - 72.0).abs() < 0.05 && (p0.height - 72.0).abs() < 0.05, "page 1: {} × {}", p0.width, p0.height);
+        assert!((p1.width - 72.0).abs() < 0.05 && (p1.height - 72.0).abs() < 0.05, "page 2: {} × {}", p1.width, p1.height);
     }
 }
