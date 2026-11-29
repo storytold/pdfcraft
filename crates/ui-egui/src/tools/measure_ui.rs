@@ -111,6 +111,8 @@ pub struct MeasureView {
     pub location: Option<measure::geo::Location>,
     /// The location last clicked with the Geospatial location tool.
     pub pinned: Option<measure::geo::Location>,
+    /// On a map page, the measurement on the Earth (or why the points can't be measured there).
+    pub geodesic: Option<Result<measure::geo::GeoMeasure, String>>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -143,6 +145,7 @@ impl Default for MeasureView {
             geo: Vec::new(),
             location: None,
             pinned: None,
+            geodesic: None,
         }
     }
 }
@@ -210,6 +213,7 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.geodesic = None;
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -438,6 +442,18 @@ impl<'a> MeasureTool<'a> {
                 Err(e) => self.view.error = Some(e.to_string()),
             }
         }
+        if let Some(page) = self.view.page {
+            let kind = self.tool.kind();
+            self.view.geodesic = match geo_of(&mut self.view.geo, self.doc, page) {
+                Ok(geo) => geo.measure(kind, &points),
+                Err(_) => None,
+            };
+        }
+    }
+
+    /// Whether `point` of `page` is on a usable map.
+    fn on_map(&mut self, page: usize, point: Point) -> bool {
+        geo_of(&mut self.view.geo, self.doc, page).as_ref().is_ok_and(|geo| geo.locate(point).is_some())
     }
 
     fn finish(&mut self, page: usize) {
@@ -497,9 +513,16 @@ impl CanvasTool for MeasureTool<'_> {
             self.view.page = Some(page);
         }
         if self.view.points.is_empty() {
+            self.view.geodesic = None;
             match self.doc.measurement_scale_or(page, point, self.units.per_point(), self.units.label()) {
                 Ok(scale) => {
                     self.view.scale = Some(scale);
+                    self.view.error = None;
+                }
+                // A map's geospatial measure dictionary is no drawing scale: there the
+                // measurement is read on the Earth instead.
+                Err(_) if self.on_map(page, point) => {
+                    self.view.scale = None;
                     self.view.error = None;
                 }
                 Err(e) => {
@@ -616,8 +639,13 @@ impl CanvasTool for MeasureTool<'_> {
             });
             label(name.to_string(), at + egui::vec2(cx.slop, -cx.slop * 3.0), good);
         }
-        if let Some(reading) = &self.view.reading {
-            label(reading.label.clone(), at + egui::vec2(cx.slop, cx.slop), accent);
+        let text = match (&self.view.geodesic, &self.view.reading) {
+            (Some(Ok(m)), _) => Some(m.label.clone()),
+            (_, Some(reading)) => Some(reading.label.clone()),
+            _ => None,
+        };
+        if let Some(text) = text {
+            label(text, at + egui::vec2(cx.slop, cx.slop), accent);
         }
     }
 
@@ -648,6 +676,15 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
     let minimum = if tool == Tool::Area { 3 } else { 2 };
     if state.points.len() < minimum {
         state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &minimum.to_string())]));
+        return;
+    }
+    // On a map there is no drawing scale to save with: the reading on the Earth stays in the panel,
+    // and saying so beats saving nothing silently.
+    if state.scale.is_none() && state.geodesic.is_some() {
+        state.error = Some(tl!("Measurements on a map can't be saved yet. The reading stays in the panel.").into());
+        state.points.clear();
+        state.page = None;
+        state.reading = None;
         return;
     }
     if let Some(scale) = state.scale.clone() {
@@ -724,15 +761,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
         .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
         .show(ui);
-    if let Some(reading) = &state.reading {
-        let mut lines = vec![format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y), format!("{}: {:.2}°", tl!("Angle"), reading.angle)];
-        if let Some(scale) = &state.scale {
-            lines.push(scale.ratio.clone());
-        }
-        Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
-    } else {
-        Notice::new(Tone::Neutral, tl!("Click the first point to begin.")).show(ui);
-    }
+    reading_section(ui, state);
     Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
         TextField::new(tl!("Label"), Bind::bound(&mut state.label)).show(ui);
     });
@@ -916,6 +945,32 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         export_csv(app);
     }
 }
+/// The current reading: on the Earth on a map page, and by the drawing scale where one applies.
+fn reading_section(ui: &mut egui::Ui, state: &MeasureView) {
+    match &state.geodesic {
+        Some(Ok(m)) => {
+            let mut lines = vec![crate::i18n::fmt(tl!("Coordinate system: {name}"), &[("name", &m.crs.name)])];
+            if m.method == measure::geo::Method::Approximate {
+                lines.push(tl!("Approximate: the map's projection isn't supported yet.").to_string());
+            }
+            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("On the ground: {reading}"), &[("reading", &m.label)])).lines(lines).show(ui);
+        }
+        Some(Err(why)) => {
+            Notice::new(Tone::Warn, tl!("This can't be measured on the map.")).lines([why.clone()]).show(ui);
+        }
+        None => {}
+    }
+    if let Some(reading) = &state.reading {
+        let mut lines = vec![format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y), format!("{}: {:.2}°", tl!("Angle"), reading.angle)];
+        if let Some(scale) = &state.scale {
+            lines.push(scale.ratio.clone());
+        }
+        Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
+    } else if state.geodesic.is_none() {
+        Notice::new(Tone::Neutral, tl!("Click the first point to begin.")).show(ui);
+    }
+}
+
 /// The Geospatial location part of the panel: the page's coordinate system, the location under
 /// the pointer and the one clicked. Shown while the tool is on, on a map page, or while a location
 /// is kept (it stays to copy). Whether the tool was picked.
