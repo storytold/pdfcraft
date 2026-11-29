@@ -390,7 +390,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // A cell of a table row stacked in a block with the cells above and below it, as the lines of a
     // paragraph, and the table read column by column (#8534); it leaves that block and stands alone,
     // so the row is read across in step 3 and its cells join one line in step 4.
-    let (row_cell, bridged) = row_cells(&segs, &lines.members, &prose_members(&segs, &blocks));
+    let (row_of, bridged) = row_cells(&segs, &lines.members, &prose_members(&segs, &blocks));
+    let row_cell: Vec<bool> = row_of.iter().map(Option::is_some).collect();
     if row_cell.iter().any(|&c| c) {
         blocks = split_at_cells(&segs, blocks, &row_cell);
     }
@@ -418,20 +419,21 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         // - shares its first line: their first lines overlap by at least 30% of the taller one (a table or form row,
         //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
         //   only touches it, or a small superscript or footnote marker, is not a row).
-        // A cell of a table row (`row_cell`) goes on along its row before down its column: the nearest unread cell of
-        // its line to its right comes next. A smaller line under a description (a heat number, a part number) was
-        // read before the rest of the row, between the description and its length and price.
-        let line_of_cell = |b: usize| match blocks[b].0.as_slice() {
-            &[s] if row_cell.get(s).copied().unwrap_or(false) => lines.of_seg.get(s).copied(),
+        // A cell of a table row (`row_of`) goes on along its row before down its column: the nearest unread cell of
+        // its own row to its right comes next. A smaller line under a description (a heat number, a part number) was
+        // read before the rest of the row, between the description and its length and price. Only the cells of one
+        // row chain: a table beside it on the same baselines has rows of its own (review on #8638).
+        let row_of_cell = |b: usize| match blocks[b].0.as_slice() {
+            &[s] => row_of.get(s).copied().flatten(),
             _ => None,
         };
         let next_in_row = block_order.last().and_then(|&prev| {
-            let l = line_of_cell(prev)?;
+            let l = row_of_cell(prev)?;
             let x = blocks[prev].1[0];
             remaining
                 .iter()
                 .copied()
-                .filter(|&r| line_of_cell(r) == Some(l) && blocks[r].1[0] > x)
+                .filter(|&r| row_of_cell(r) == Some(l) && blocks[r].1[0] > x)
                 .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
         });
         let next_in_column = next_in_row.or_else(|| {
@@ -800,14 +802,16 @@ fn fills_its_column(segs: &[Seg], members: &[usize]) -> bool {
 /// row bridges the gap between them. Only two cells ([`CELL_WIDTH`]) side by side make a
 /// boundary: a full line of a column of prose that ends near a table beside it is no cell, and
 /// had it made one, every heading and short last line of the column, starting at its margin
-/// twenty heights from the table, joined the table's rows. Returns the row cells and, for each segment, whether it chains to the one before it across
-/// such a gap ([`joins_line`] puts it on that line).
-fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> (Vec<bool>, Vec<bool>) {
+/// twenty heights from the table, joined the table's rows. Returns, for each segment, the row it is a cell of (a number of
+/// its own for each row chain, so two tables side by side on one baseline keep their rows apart) and whether it chains
+/// to the one before it across such a gap ([`joins_line`] puts it on that line).
+fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> (Vec<Option<u32>>, Vec<bool>) {
     let cell = |c: usize| segs[c].bbox[2] - segs[c].bbox[0] < CELL_WIDTH * segs[c].h;
     let is_prose = |c: usize| prose.get(c).copied().unwrap_or(false);
     // The left edges of two neighbouring cells of a row, by the first.
     let mut bridges: Vec<[f32; 2]> = Vec::new();
-    let mut row_cell = vec![false; segs.len()];
+    let mut row_of: Vec<Option<u32>> = vec![None; segs.len()];
+    let mut rows: u32 = 0;
     let mut bridged = vec![false; segs.len()];
     for pass in 0..2 {
         let mut known = std::mem::take(&mut bridges);
@@ -843,10 +847,11 @@ fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> (Vec<bool>, 
                 let cells = chain.iter().filter(|&&c| cell(c)).count() + blanks;
                 if members >= ROW_CELLS && cells * 2 > members && chain.iter().all(|&c| !segs[c].barcode && !is_prose(c)) {
                     for &c in chain {
-                        if let Some(cell) = row_cell.get_mut(c) {
-                            *cell = true;
+                        if let Some(row) = row_of.get_mut(c) {
+                            *row = Some(rows);
                         }
                     }
+                    rows = rows.saturating_add(1);
                     bridges.extend(chain.windows(2).filter(|w| cell(w[0]) && cell(w[1])).map(|w| [segs[w[0]].bbox[0], segs[w[1]].bbox[0]]));
                     for &n in &over_gap {
                         if let Some(b) = bridged.get_mut(n) {
@@ -862,7 +867,7 @@ fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> (Vec<bool>, 
             break;
         }
     }
-    (row_cell, bridged)
+    (row_of, bridged)
 }
 
 /// `blocks` with every segment that is a cell of a table row (`row_cell`) as a block of its own,

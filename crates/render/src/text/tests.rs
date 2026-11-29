@@ -4458,3 +4458,22 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// Two tables side by side on one baseline (review on #8638): the last cell of the left table's row
+/// goes on to the note under it, not along the baseline into the right table's row, a row of its own.
+/// Rows of two such tables that share every baseline still read in turn, left then right: once a row
+/// ends and no column goes on, the next block is the highest unread one.
+#[test]
+fn a_rows_cell_reads_on_along_its_own_table_only() {
+    let mut v = Vec::new();
+    for col in 0..3 {
+        word(&mut v, &format!("L0{col}"), 40.0 * col as f32, 100.0, 4.0);
+        for (row, y) in [(0, 100.0), (1, 130.0)] {
+            word(&mut v, &format!("R{row}{col}"), 400.0 + 40.0 * col as f32, y, 4.0);
+        }
+    }
+    word(&mut v, "note", 80.0, 112.0, 4.0);
+    let t = layout(v).plain_text();
+    let lines: Vec<String> = t.lines().map(words).collect();
+    assert_eq!(lines, ["L00 L01 L02", "note", "R00 R01 R02", "R10 R11 R12"], "{t}");
+}
