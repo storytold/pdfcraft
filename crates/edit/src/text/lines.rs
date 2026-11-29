@@ -591,10 +591,14 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
 /// Caret rows give every character of a line the line's baseline (see `caret::draft_rows`). A run
 /// that joins from another baseline, within the offset the join admits, can't take it: the line
 /// then keeps no caret geometry and the editor uses its fallback, as for an `/ActualText` span
-/// across baselines. A tenth of a point is far above matrix rounding and far below a visible offset.
+/// across baselines. The tolerance is relative: a glyph nudged by a few hundredths of an em (TeX's
+/// composed ©, adjacent labels set a fraction of a point apart) keeps the row, as its caret is off
+/// by less than a pixel, while a lowered TeX "E" or a baseline-shifted radical (0.08 em and more)
+/// drops it. Runs of only spaces draw nothing to misplace a caret against.
 fn keep_one_caret_baseline(line: &mut TextLine, shown: &Shown) {
     let across = |point| to_frame(line.direction(), point).1;
-    if (across((line.origin.x, line.origin.baseline)) - across((shown.start_x, shown.baseline))).abs() >= 0.1 {
+    let offset = (across((line.origin.x, line.origin.baseline)) - across((shown.start_x, shown.baseline))).abs();
+    if !shown.text.trim().is_empty() && offset >= (line.size * 0.04).max(0.1) {
         line.characters.clear();
     }
 }
