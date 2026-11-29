@@ -636,39 +636,43 @@ impl<'a> Shapes<'a> {
     /// it, `1½`). `text_h` is the text's height, not the region's ink rows: a rule or a
     /// dimension line through the region is no guide to the glyph.
     fn fraction_glyphs(&self, text_h: f32) -> Vec<FractionInk> {
+        let strokes: Vec<usize> = (0..self.components.len()).filter(|&id| self.is_fraction_stroke(id, text_h)).collect();
+        if strokes.is_empty() {
+            return Vec::new();
+        }
         // A numeral's size; the cross of a `±` may have it (and more ink than the numeral
-        // beside it), but is part of the sign.
-        let numeral = |id: usize, k: &Component| {
-            (0.28..=0.75).contains(&(k.height() as f32 / text_h))
-                && k.width() as f32 <= 0.75 * text_h
-                && k.pixels >= 4
-                && !self.is_part_of_plus_minus(id)
-        };
+        // beside it), but is part of the sign. Telling a sign's part searches the region, so
+        // each component of the size is told once, for every stroke, and after the cheap tests.
+        let numeral_sized =
+            |k: &Component| (0.28..=0.75).contains(&(k.height() as f32 / text_h)) && k.width() as f32 <= 0.75 * text_h && k.pixels >= 4;
+        let sign: Vec<bool> = self.components.iter().enumerate().map(|(id, k)| numeral_sized(k) && self.is_part_of_plus_minus(id)).collect();
+        let numeral = |id: usize, k: &Component| numeral_sized(k) && !sign.get(id).copied().unwrap_or(false);
         let reach = 0.35 * text_h;
         fn largest<'c>(ks: impl Iterator<Item = (usize, &'c Component)>) -> Option<(usize, &'c Component)> {
             ks.max_by_key(|(_, k)| k.pixels)
         }
         let mut out = Vec::new();
-        for (s, stroke) in self.components.iter().enumerate().filter(|&(id, _)| self.is_fraction_stroke(id, text_h)) {
+        for s in strokes {
+            let Some(stroke) = self.components.get(s) else { continue };
             let at_the_top = |k: &Component| (k.top - stroke.top) as f32 <= 0.2 * text_h && (k.bottom - stroke.top) as f32 <= 0.72 * text_h;
             let at_the_foot = |k: &Component| (stroke.bottom - k.bottom) as f32 <= 0.2 * text_h && (k.top - stroke.top) as f32 >= 0.28 * text_h;
             let Some((n, numerator)) = largest(self.components.iter().enumerate().filter(|&(id, k)| {
                 id != s
-                    && numeral(id, k)
                     && at_the_top(k)
                     && k.centre_x() < stroke.centre_x()
                     && k.right < stroke.right
                     && k.right as f32 >= stroke.left as f32 - reach
+                    && numeral(id, k)
             })) else {
                 continue;
             };
             let Some((d, denominator)) = largest(self.components.iter().enumerate().filter(|&(id, k)| {
                 id != s
-                    && numeral(id, k)
                     && at_the_foot(k)
                     && k.centre_x() > stroke.centre_x()
                     && k.left > stroke.left
                     && k.left as f32 <= stroke.right as f32 + reach
+                    && numeral(id, k)
             })) else {
                 continue;
             };
@@ -683,7 +687,7 @@ impl<'a> Shapes<'a> {
             // the whole number (`1½`), and a small ring after it the `°` of `22½°`.
             let within = |k: &Component, l: i64, r: i64| (k.right.min(r) - k.left.max(l) + 1) * 2 > k.width();
             let reaches = |k: &Component, l: i64, r: i64| k.left <= r && k.right >= l;
-            let small_numeral = |id: usize, k: &Component| numeral(id, k) && (at_the_top(k) || at_the_foot(k)) && !self.is_degree(k);
+            let small_numeral = |id: usize, k: &Component| (at_the_top(k) || at_the_foot(k)) && numeral(id, k) && !self.is_degree(k);
             let intruder = self.components.iter().enumerate().any(|(id, k)| {
                 id != s
                     && id != n
