@@ -494,6 +494,7 @@ fn reversing_selected_pages_keeps_a_draft_note_on_a_page_that_stays() {
 #[test]
 fn deleting_a_page_cancels_a_draft_note_on_a_later_page_that_moves_up() {
     let mut h = organize(4);
+    let ctx = h.ctx.clone();
     h.get_by_label("Page 1").click();
     h.run_steps(2);
     // Page 4 moves up to page 3 once page 1 goes, so its draft must not land on another page.
@@ -505,6 +506,9 @@ fn deleting_a_page_cancels_a_draft_note_on_a_later_page_that_moves_up() {
         focus: false,
     });
     assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    // The ask opens the dialog; confirming it deletes the page.
+    h.state_mut().confirm_delete_pages(&ctx);
     h.run_steps(3);
     assert_eq!(page_texts(h.state()), ["Page 2", "Page 3", "Page 4"]);
     assert!(h.state().views[0].session.comments.composer.is_none());
