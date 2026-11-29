@@ -30,6 +30,9 @@ pub(super) struct Lines {
     pub(super) wrapped_right: Option<[f64; 2]>,
     /// Where the line that ends furthest right ends.
     pub(super) right: f64,
+    /// How far apart (points) the lines' centres are, the furthest left and the furthest right:
+    /// about nothing for centred lines. A last line whose end is not known is left out.
+    pub(super) centre_spread: f64,
 }
 
 impl Lines {
@@ -70,12 +73,15 @@ fn rows(b: &Block) -> Option<Vec<[f64; 4]>> {
 pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
     let mut boxes: Vec<[f64; 4]> = Vec::new();
     let mut seen: Vec<*const Block> = Vec::new();
+    let mut guessed_end = false;
     for r in runs {
         let ptr: *const Block = r.block;
         if seen.contains(&ptr) || seen.len() >= MAX_LINES {
             continue;
         }
         seen.push(ptr);
+        // Without the rows the page drew, a block's last row ends where the block does.
+        guessed_end |= r.block.row_boxes.is_empty() && r.block.rows.iter().any(|row| row.wrap.is_some());
         boxes.extend(rows(r.block)?);
     }
     boxes.sort_by(|a, b| b[3].total_cmp(&a[3]));
@@ -100,5 +106,19 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
     let wrapped_right = (!wrapped.is_empty())
         .then(|| [wrapped.iter().map(|l| l[2]).fold(f64::INFINITY, f64::min), wrapped.iter().map(|l| l[2]).fold(f64::NEG_INFINITY, f64::max)]);
     let right = merged.iter().map(|l| l[2]).fold(f64::NEG_INFINITY, f64::max);
-    Some(Lines { count: merged.len(), pitch, first_bottom: first[1], last_bottom: last[1], first_left: first[0], left, wrapped_right, right })
+    // The lines whose ends are known: the last one's may be guessed.
+    let known = if guessed_end { wrapped } else { merged.as_slice() };
+    let centres = known.iter().map(|l| (l[0] + l[2]) / 2.0);
+    let centre_spread = centres.clone().fold(f64::NEG_INFINITY, f64::max) - centres.fold(f64::INFINITY, f64::min);
+    Some(Lines {
+        count: merged.len(),
+        pitch,
+        first_bottom: first[1],
+        last_bottom: last[1],
+        first_left: first[0],
+        left,
+        wrapped_right,
+        right,
+        centre_spread,
+    })
 }

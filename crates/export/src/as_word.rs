@@ -58,6 +58,8 @@ const BAND_LINE: f64 = 0.5;
 const MAX_BAND_TEXTS: usize = 2_000;
 /// An indent smaller than this (points) is the column's edge.
 const MIN_INDENT: f64 = 1.0;
+/// How far apart (a share of the text size) the centres of a centred paragraph's lines may be.
+const CENTRE_SPREAD: f64 = 1.0;
 /// The room (a share of the text size) centred lines get past their widest on either side.
 const CENTRED_SLACK: f64 = 0.5;
 
@@ -1050,6 +1052,12 @@ impl<'a> Builder<'a> {
             return;
         };
         let size = size.max(1.0);
+        // Centred lines share their centre. A paragraph that reads as centred only by its box, its
+        // lines starting together (or a note's first line at its mark, the rest at its text) and
+        // ending ragged, is set from the left, with the indents its lines have.
+        if p.props.align == Some(Align::Center) && lines.count > 1 && lines.centre_spread > CENTRE_SPREAD * size {
+            p.props.align = None;
+        }
         let fits = |pitch: &f64| pitch.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(pitch);
         let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.map(|r| r * size)).filter(fits);
         if let Some(pitch) = pitch {

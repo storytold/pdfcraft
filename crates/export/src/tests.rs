@@ -1737,6 +1737,50 @@ fn a_line_wraps_into_its_own_column() {
     assert!(texts.iter().any(|t| t == "a left column note starts here"), "{texts:?}");
 }
 
+/// A note whose box sits as far in from either edge of the column hangs at its mark: its first
+/// line starts at the mark and the rest at its text, set from the left, not centred. Lines that
+/// share their centre stay centred.
+#[test]
+fn a_note_hangs_at_its_mark() {
+    let rows = |b: Block, rows: &[[f64; 4]]| Block { row_boxes: rows.to_vec(), ..b };
+    let body = |t: &str, y: f64| line(t, 36.0, 576.0, y);
+    let mut blocks = vec![
+        body("A full line of the body text that runs from one edge of the column to the other.", 720.0),
+        Block { size: 6.0, ..block("*", 46.0, 700.8, 49.0, 709.4) },
+        Block {
+            size: 8.0,
+            ..rows(
+                block(
+                    "If the amount is at least $64,400 but less than $64,430, and you have two qualifying\nchildren, your credit is $3.",
+                    58.0,
+                    690.0,
+                    566.0,
+                    711.4,
+                ),
+                &[[58.0, 700.0, 566.0, 711.4], [58.0, 690.0, 160.0, 701.4]],
+            )
+        },
+        body("Another full line of the body text that runs from one edge of the column to the other.", 660.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks: blocks.clone(), ..Page::default() };
+    let xml = part(&docx(&[p], "Note"), "word/document.xml");
+    let note = xml.split("<w:p>").find(|p| p.contains("64,400")).unwrap_or_default();
+    assert!(!note.contains("<w:jc w:val=\"center\"/>") && note.contains("w:hanging="), "{note}");
+    // A centred title over two lines, the second shorter and centred under the first.
+    blocks[1] = Block { size: 8.0, ..block("Notes", 290.0, 721.0, 322.0, 729.0) };
+    blocks[2] = Block {
+        size: 8.0,
+        ..rows(
+            block("A title set centred over two lines\nof the column", 156.0, 690.0, 456.0, 711.4),
+            &[[156.0, 700.0, 456.0, 711.4], [256.0, 690.0, 356.0, 701.4]],
+        )
+    };
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "Title"), "word/document.xml");
+    let title = xml.split("<w:p>").find(|p| p.contains("A title set")).unwrap_or_default();
+    assert!(title.contains("<w:jc w:val=\"center\"/>"), "{title}");
+}
+
 /// A note's mark set in the margin before its note ("*", "**"), smaller and a tab stop to its
 /// left, opens the note's paragraph rather than standing on a line of its own.
 #[test]
