@@ -244,6 +244,24 @@ fn auto_ocr_engine(settings: &OcrSettings) -> EngineChoice {
     if requires_tesseract(&settings.language) { EngineChoice::Tesseract } else { settings.engine }
 }
 
+/// Why Edit's automatic reading cannot run now: its engine is missing, or Tesseract lacks the
+/// language data the document language needs. Never waits on a process.
+fn auto_ocr_unavailable_reason(settings: &OcrSettings) -> Option<String> {
+    pdfcraft_engine::ocr::engine_unavailable_reason(auto_ocr_engine(settings))
+        .or_else(|| pdfcraft_engine::ocr::language_unavailable_reason(&settings.language))
+}
+
+/// How often scans set aside for want of an engine are looked at again while no probe runs: the
+/// engine checks retry on their own schedule, and this gives them a frame to be seen in.
+const SET_ASIDE_RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// While scans wait for an engine, ask for a later frame so they are taken up without input:
+/// soon while the Tesseract probe runs, else after [`SET_ASIDE_RECHECK`].
+fn keep_checking_set_aside_scans(ctx: &egui::Context) {
+    let after = if pdfcraft_engine::ocr::engine_probe_running() { std::time::Duration::from_millis(200) } else { SET_ASIDE_RECHECK };
+    ctx.request_repaint_after(after);
+}
+
 /// Every engine the dialog offers, in its order.
 const ENGINES: [EngineChoice; 3] = [EngineChoice::Auto, EngineChoice::Ocrs, EngineChoice::Tesseract];
 
@@ -588,19 +606,21 @@ impl PdfCraftApp {
     /// Without an engine the page waits for one (see [`Self::await_ocr_models`]).
     pub(crate) fn auto_ocr_scanned_page(&mut self, ctx: &egui::Context) {
         // Pages set aside for want of an engine are read once it can run: Tesseract's probe
-        // finishing or finding a new language pack, or the web models arriving. The check is
-        // cached and never waits on a process, so it may run every frame.
+        // finishing, the program or a language pack installed meanwhile, or the web models
+        // arriving. The checks are cached and never wait on a process, so they may run every frame.
         if self.views.iter().any(|v| !v.auto_ocr_awaiting_models.is_empty()) {
-            if pdfcraft_engine::ocr::engine_unavailable_reason(auto_ocr_engine(&self.ocr_draft.settings())).is_none() {
+            if auto_ocr_unavailable_reason(&self.ocr_draft.settings()).is_none() {
                 self.ocr_models_loaded();
             } else {
-                keep_asking_while_probing(ctx);
+                keep_checking_set_aside_scans(ctx);
             }
         }
         let Some(scan) = self.scan_to_read() else { return };
         let mut settings = self.ocr_draft.settings();
-        if pdfcraft_engine::ocr::engine_unavailable_reason(auto_ocr_engine(&settings)).is_some() {
+        if auto_ocr_unavailable_reason(&settings).is_some() {
             self.await_ocr_models(&scan);
+            // Nothing wakes the app when an engine turns up: look again without waiting for input.
+            keep_checking_set_aside_scans(ctx);
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
@@ -1395,15 +1415,38 @@ mod tests {
             app.mode = Mode::Read;
             // The answer may change once the background Tesseract probe lands: start it (the first
             // ask does) and wait for it.
-            let engine = auto_ocr_engine(&app.ocr_draft.settings());
-            let _ = pdfcraft_engine::ocr::engine_unavailable_reason(engine);
+            let settings = app.ocr_draft.settings();
+            let _ = auto_ocr_unavailable_reason(&settings);
             let settle = std::time::Instant::now();
             while pdfcraft_engine::ocr::engine_probe_running() && settle.elapsed() < std::time::Duration::from_secs(60) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            let can_run = pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none();
+            let can_run = auto_ocr_unavailable_reason(&settings).is_none();
             app.auto_ocr_scanned_page(&egui::Context::default());
             assert_eq!(app.views[0].auto_ocr_awaiting_models.is_empty(), can_run, "{language}: set aside exactly while no engine can run");
+        }
+    }
+
+    /// A scan set aside for want of an engine is looked at again without input: nothing wakes the
+    /// app when the engine or a language pack turns up, so setting it aside asks for a later
+    /// frame. (Where this machine can read the scan, it is not set aside and the run waits in
+    /// the manual queue.)
+    #[test]
+    fn a_scan_set_aside_for_want_of_an_engine_asks_for_a_later_look() {
+        for language in ["en", "it"] {
+            let (mut app, _jobs) = app_on_manual_jobs();
+            app.ocr_draft.language = language.into();
+            // A new context asks for its first frames: let them pass, so only what reading asks
+            // for is left.
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                ctx.run_pass(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            }
+            assert!(!ctx.has_requested_repaint(), "an idle context asks for nothing");
+            app.auto_ocr_scanned_page(&ctx);
+            if !app.views[0].auto_ocr_awaiting_models.is_empty() {
+                assert!(ctx.has_requested_repaint(), "{language}: a later frame is asked for");
+            }
         }
     }
     /// A finished run Edit started is applied only once Read mode and dialogs are gone, and waits

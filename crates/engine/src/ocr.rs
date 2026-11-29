@@ -388,17 +388,65 @@ fn tesseract_engine_now(configured: Option<&str>) -> Probe {
         Cached::Stale(found) => Some(found),
         Cached::Missing => None,
     };
+    probe_in_background(configured);
+    known.map_or(Probe::Pending, Probe::Known)
+}
+
+/// Starts one background thread that probes `configured` and fills the cache, unless one is
+/// running already. Never waits.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_in_background(configured: Option<&str>) {
     if !PROBING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let configured = configured.map(str::to_string);
         let started = std::thread::Builder::new().name("pdfcraft-tesseract-probe".into()).spawn(move || {
-            let _ = tesseract_engine(configured.as_deref());
+            let _ = probe_tesseract(configured.as_deref());
             PROBING.store(false, std::sync::atomic::Ordering::Release);
         });
         if started.is_err() {
             PROBING.store(false, std::sync::atomic::Ordering::Release);
         }
     }
-    known.map_or(Probe::Pending, Probe::Known)
+}
+
+/// How long ago the cached probe of `configured` ran; `None` when there is none.
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_probe_age(configured: Option<&str>) -> Option<Duration> {
+    let slot = TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    slot.as_ref().filter(|c| c.key.as_deref() == configured).map(|c| c.at.elapsed())
+}
+
+/// Why `language` cannot be read yet for want of Tesseract or of its language data, for the UI
+/// thread: it never waits on a process. `None` for a language the built-in models read, and when
+/// Tesseract has every pack the language needs. A Tesseract found without a needed pack is probed
+/// again in the background once [`NEGATIVE_TTL`] has passed since its last probe, so a pack
+/// installed while PdfCraft runs is found without a restart.
+pub fn language_unavailable_reason(language: &str) -> Option<String> {
+    if !requires_tesseract(language) {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(tesseract_unavailable())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+        let engine = match tesseract_engine_now(configured.as_deref()) {
+            Probe::Known(Some(engine)) => engine,
+            Probe::Known(None) => return Some(tesseract_unavailable()),
+            Probe::Pending => return Some(tesseract_checking()),
+        };
+        let code = missing_tesseract_data(engine.as_ref(), language)?;
+        if cached_probe_age(configured.as_deref()).is_none_or(|age| age >= NEGATIVE_TTL) {
+            probe_in_background(configured.as_deref());
+        }
+        Some(missing_language_data(code))
+    }
+}
+
+/// Why recognition in a language cannot run: Tesseract lacks the trained data `code` names.
+fn missing_language_data(code: &str) -> String {
+    format!("Tesseract language data is missing: {code}.traineddata")
 }
 
 /// Whether the Tesseract probe is running in the background right now. The interface asks it
@@ -580,7 +628,7 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
             primary
         };
         if let Some(code) = missing_tesseract_data(primary.as_ref(), &settings.language) {
-            return Err(format!("Tesseract language data is missing: {code}.traineddata"));
+            return Err(missing_language_data(code));
         }
         return Ok(Recognizers { primary, secondary: None });
     }
