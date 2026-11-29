@@ -21,11 +21,11 @@ use craft::theme::ModeChoice;
 const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("app.theme", "Switch theme", "moon"),
     ("home.unpin_tool", "Unpin tool", "pin-off"),
-    ("form.calculation_order.back", "Back to Prepare a form", "chevron-left"),
+    ("form.calculation_order.back", "Back to Prepare a form", "chevron_left"),
     // Labels distinct from the Combine grid's Expand and Collapse, which can show beside them.
-    ("tools.expand", "Expand all tools", "maximize-2"),
+    ("tools.expand", "Expand all tools", "maximize_2"),
     ("tools.collapse", "Collapse all tools", "minimize-2"),
-    ("tools.all", "Back to all tools", "layout-grid"),
+    ("tools.all", "Back to all tools", "layout_grid"),
     // The rail's button names the side it moves the rail to.
     ("view.rail.left", "Dock navigation rail on Left", "panel-left"),
     ("view.rail.right", "Dock navigation rail on Right", "panel-right"),
@@ -33,7 +33,7 @@ const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("bookmark.paste", "Paste bookmarks", "clipboard-paste"),
     ("bookmark.expand_all", "Expand all bookmarks", "chevrons-down"),
     ("bookmark.collapse_all", "Collapse all bookmarks", "chevrons-up"),
-    ("bookmark.expand_level", "Expand top-level bookmarks", "chevron-down"),
+    ("bookmark.expand_level", "Expand top-level bookmarks", "chevron_down"),
     ("layers.reset_visibility", "Reset to Initial Visibility", "layers"),
     (PANEL, "Side panel", "panel-right"),
     (DOCUMENT, "Switch to document", "file"),
@@ -122,7 +122,10 @@ pub(crate) fn shared_catalog(mac: bool) -> Option<AppCatalog> {
 /// The command state for this frame: the gate, the catalog and a state row for every command. The rows go into the
 /// app's tracked states (`PdfCraftApp::command_states`) only when one changed, so the runtime reads them again only then.
 pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> CommandInput {
-    let gated = menus::gated(app);
+    // The dialogs and prompts `modal_open` counts gate every command. The palette doesn't: it lists and runs the
+    // commands as the window under it has them, closing before the pick runs, and its modal layer keeps the keys from
+    // them while it is open.
+    let gated = app.modal_open();
     // Edit ▸ Paste asks the platform for the clipboard in the pass the row is picked, as production's menu did, and
     // reaches the app with what it holds, as ⌘V does. Organize pastes its own picked pages and Prepare Form its own
     // fields, at once, as `run_fired` sends them.
