@@ -168,8 +168,10 @@ impl<'a> PictureMark<'a> {
         }
     }
 
-    /// Draws the mark on the page drawn as `page` at `s` pixels a point, with `painter`.
+    /// Draws the mark on the page drawn as `page` at `s` pixels a point, with `painter`, kept to
+    /// the page: OK crops a mark at the page edge.
     pub(super) fn paint(self, painter: &egui::Painter, page: Rect, s: f32, layer: Layer) {
+        let painter = painter.with_clip_rect(painter.clip_rect().intersect(page));
         let placed = self.place(page, s);
         match layer {
             Layer::Over => {

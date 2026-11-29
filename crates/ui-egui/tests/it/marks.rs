@@ -803,6 +803,23 @@ fn a_mark_from_a_file_previews_its_picture_where_ok_puts_it() {
     near(corner.y, r.bottom(), "top-left corner, down");
 }
 
+/// OK crops a mark at the page edge, so the preview keeps it to the page too, not to the pane
+/// around it.
+#[test]
+fn a_mark_from_a_file_is_kept_to_the_page() {
+    let mut h = open_with_file("edit.watermark", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), content_fixture());
+    // Page 2 turns landscape, so the pane around it is wider or taller than the page itself.
+    show_page(&mut h, 1);
+    // Pushed past the page's right and top edges, whichever way they face on screen.
+    for (field, value) in [("file.scale", 30.0), ("wm.rotation", 0.0), ("wm.offset.0", 140.0), ("wm.offset.1", 190.0)] {
+        set_field(&mut h, MarkKind::Watermark, field, json!(value));
+    }
+    let (page, (clip, mark)) = wait_for(&mut h, "the file's picture", one_mark);
+    let mark = mark.calc_bounds();
+    assert!(!page.expand(1.0).contains_rect(mark), "the mark crosses the page's edge: {mark:?} on {page:?}");
+    assert!(page.expand(0.5).contains_rect(clip), "the mark is clipped at the page edge: clip {clip:?}, page {page:?}");
+}
+
 /// The grid that draws the page with a red picture behind it, if one was painted last frame.
 fn red_behind(h: &Rig, page: egui::Rect) -> Option<Arc<egui::Mesh>> {
     clipped_meshes(h).into_iter().map(|(_, m)| m).find(|m| {
