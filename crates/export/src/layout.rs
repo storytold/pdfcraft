@@ -1817,37 +1817,43 @@ fn framed(
 
 /// A cell's paragraphs as its text: lines top to bottom, a line apart; runs that share a line
 /// (a letter in a fallback font, a link) left to right, a space between them only where the
-/// source had one.
+/// source had one. A run is placed by its first row and the next one follows its last: a link in
+/// the middle of a paragraph splits it into a part that ends on the link's line and a part that
+/// starts there, though its box reaches back to the cell's edge on the rows below.
 fn cell_text(mut ps: Vec<&Block>) -> String {
-    let mid = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
-    let same_line = |a: &Block, b: &Block| (a.rect[1] <= mid(b) && mid(b) <= a.rect[3]) || (b.rect[1] <= mid(a) && mid(a) <= b.rect[3]);
-    ps.sort_by(|a, b| mid(b).total_cmp(&mid(a)));
+    let mid = |r: [f64; 4]| (r[1] + r[3]) / 2.0;
+    let same_line = |a: [f64; 4], b: [f64; 4]| (a[1] <= mid(b) && mid(b) <= a[3]) || (b[1] <= mid(a) && mid(a) <= b[3]);
+    ps.sort_by(|a, b| mid(first_row(b)).total_cmp(&mid(first_row(a))));
     let mut lines: Vec<Vec<&Block>> = Vec::new();
     for b in ps {
         match lines.last_mut() {
-            Some(line) if line.iter().any(|a| same_line(a, b)) => line.push(b),
+            Some(line) if line.iter().any(|a| same_line(first_row(a), first_row(b))) => line.push(b),
             _ => lines.push(vec![b]),
         }
     }
     let mut out = String::new();
-    for (n, mut line) in lines.into_iter().enumerate() {
-        if n > 0 {
-            out.push('\n');
-        }
-        // A run that goes on to later lines starts its box at the cell's edge, yet its first line
-        // follows the runs beside it: it goes last, the others left to right.
-        let low = line.iter().map(|b| b.rect[3] - b.rect[1]).fold(f64::INFINITY, f64::min);
-        let tall = |b: &Block| b.rect[3] - b.rect[1] > low * 1.5;
-        line.sort_by(|a, b| tall(a).cmp(&tall(b)).then(a.rect[0].total_cmp(&b.rect[0])));
-        let mut prev: Option<&Block> = None;
+    let mut prev: Option<&Block> = None;
+    for mut line in lines {
+        // A run whose rows are not known and that goes on to later lines starts its box at the
+        // cell's edge, yet its first line follows the runs beside it: it goes last, the others
+        // left to right.
+        let low = line.iter().map(|b| first_row(b)[3] - first_row(b)[1]).fold(f64::INFINITY, f64::min);
+        let tall = |b: &Block| first_row(b)[3] - first_row(b)[1] > low * 1.5;
+        line.sort_by(|a, b| tall(a).cmp(&tall(b)).then(first_row(a)[0].total_cmp(&first_row(b)[0])));
+        let mut first = true;
         for b in line {
-            if let Some(p) = prev
-                && (p.space_around[1] || b.space_around[0])
-            {
-                out.push(' ');
+            if let Some(p) = prev {
+                // A new line, unless the run before ends on the line this one starts on.
+                let on_its_line = !p.row_boxes.is_empty() && same_line(last_row(p), first_row(b));
+                if first && !on_its_line {
+                    out.push('\n');
+                } else if p.space_around[1] || b.space_around[0] {
+                    out.push(' ');
+                }
             }
             out.push_str(b.text.trim());
             prev = Some(b);
+            first = false;
         }
     }
     out

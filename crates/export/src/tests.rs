@@ -2483,6 +2483,60 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
     assert_eq!(docx_tables(&docx(&[page], "Tagged")).len(), 1);
 }
 
+/// A link set inside a cell's paragraph splits it into the part before, which ends on the link's
+/// line, and the part after, which starts there though its box reaches back to the cell's edge
+/// on the rows below: the cell reads in the order of those rows, the links where they stand.
+#[test]
+fn a_link_in_a_cell_stays_where_it_stands() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let rows = |b: Block, boxes: Vec<[f64; 4]>| Block { cell: tag(11, 101), row_boxes: boxes, ..b };
+    let blocks = vec![
+        Block { cell: tag(10, 100), ..block("Question", 72.0, 700.0, 300.0, 712.0) },
+        Block {
+            space_around: [false, true],
+            ..rows(
+                block(
+                    "Was your main home in the
+United States for most of the year? See",
+                    72.0,
+                    666.0,
+                    300.0,
+                    692.0,
+                ),
+                vec![[72.0, 680.0, 300.0, 692.0], [72.0, 666.0, 200.0, 678.0]],
+            )
+        },
+        rows(block("Main home", 200.0, 666.0, 245.0, 678.0), Vec::new()),
+        Block {
+            space_around: [true, false],
+            ..rows(
+                block(
+                    "and the rest, later. Members
+of the military",
+                    72.0,
+                    652.0,
+                    300.0,
+                    678.0,
+                ),
+                vec![[245.0, 666.0, 300.0, 678.0], [72.0, 652.0, 150.0, 664.0]],
+            )
+        },
+        Block { cell: tag(10, 102), ..block("Answer", 320.0, 700.0, 400.0, 712.0) },
+        Block { cell: tag(11, 103), ..block("Yes", 320.0, 680.0, 400.0, 692.0) },
+    ];
+    let (found, _) = tables(&blocks, &[]);
+    let cell = found.iter().flat_map(|t| t.rows.iter().flatten()).find(|c| c.text.contains("Main home")).map(|c| c.text.clone());
+    assert_eq!(
+        cell.as_deref(),
+        Some(
+            "Was your main home in the
+United States for most of the year? See Main home and the rest, later. Members
+of the military"
+        ),
+        "{found:?}"
+    );
+}
+
 /// A tagged table whose tags leave out the header the page draws over it (p1040's EIC tables)
 /// takes that header as its first rows, on the grid its rules draw: a heading over two columns
 /// spans them, one beside two header rows spans those, and the table's figures, set flush right,
