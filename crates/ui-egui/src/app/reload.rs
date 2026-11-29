@@ -40,12 +40,9 @@ impl PdfCraftApp {
         // watching; the versions recorded stay, so a save still asks about a file changed on disk.
         let mut files: Vec<(DocId, PathBuf)> = Vec::new();
         if self.reload_changed_files {
-            for view in &self.views {
-                let Some(path) = self.session.get(view.id).and_then(|d| d.path.as_deref()) else { continue };
-                // Two tabs of one document watch its file once.
-                if !files.iter().any(|(id, _)| *id == view.id) {
-                    files.push((view.id, PathBuf::from(path)));
-                }
+            for doc in self.session.docs() {
+                let Some(path) = doc.path.as_deref() else { continue };
+                files.push((doc.id, PathBuf::from(path)));
             }
         }
         self.watch.set(files);
@@ -58,7 +55,19 @@ impl PdfCraftApp {
             return;
         }
         let mut latest: Vec<Changed<DocId>> = Vec::new();
-        for change in self.watch.take_changes() {
+        self.watch_changes.extend(self.watch.take_changes());
+        let changes = std::mem::take(&mut self.watch_changes);
+        for change in changes {
+            if !self.views.iter().any(|view| view.id == change.key) {
+                if self.session.get(change.key).is_some() {
+                    if let Some(previous) = self.watch_changes.iter_mut().find(|previous| previous.key == change.key) {
+                        *previous = change;
+                    } else {
+                        self.watch_changes.push(change);
+                    }
+                }
+                continue;
+            }
             if let Some(slot) = latest.iter_mut().find(|c| c.key == change.key) {
                 *slot = change;
             } else {

@@ -235,7 +235,13 @@ fn every_registered_command_is_implemented() {
                 assert!(app.views[0].view_history(false));
             }
         }
-        assert!(app.execute(&egui::Context::default(), spec.id), "{} is registered but not implemented (or wrongly disabled)", spec.id);
+        // Detaching needs a native host that retains the window and its live document.
+        if spec.id == "file.detach_tab" {
+            let mut host = pdfcraft_ui_egui::tab_windows::NativeWindows::new(app);
+            assert!(host.root_mut().execute(&egui::Context::default(), spec.id));
+        } else {
+            assert!(app.execute(&egui::Context::default(), spec.id), "{} is registered but not implemented (or wrongly disabled)", spec.id);
+        }
     }
 }
 

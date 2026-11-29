@@ -282,6 +282,9 @@ impl PdfCraftApp {
     /// Whether a registered command can run now. The engine judges the document (security,
     /// contents, undo history); view state it can't see is checked here.
     pub(crate) fn command_enabled(&self, spec: &CommandSpec) -> bool {
+        if spec.id == "file.detach_tab" {
+            return self.active.and_then(|i| self.views.get(i)).is_some_and(|v| self.can_detach_tab(v.view_key()));
+        }
         // Undo and Redo act on the Combine files list while its tab shows.
         if self.combine_showing() && matches!(spec.needs, commands::Needs::Undo | commands::Needs::Redo) {
             return self.combine_can_undo(spec.needs == commands::Needs::Undo);
@@ -334,6 +337,15 @@ impl PdfCraftApp {
 
     /// Why the command can't run right now, for the user.
     fn disabled_reason(&self, spec: &CommandSpec) -> String {
+        if spec.id == "file.detach_tab" {
+            return if !self.managed_windows {
+                tl!("Moving tabs to new windows requires the Windows desktop app").to_string()
+            } else if self.active.is_none() {
+                tl!("Open a document first").to_string()
+            } else {
+                tl!("Finish the current operation before moving this tab to a new window").to_string()
+            };
+        }
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
@@ -433,6 +445,9 @@ impl PdfCraftApp {
                 None => {}
             },
             "file.close_all" => self.close_all(ctx),
+            "file.detach_tab" => {
+                return Some(active.and_then(|i| self.views.get(i)).map(|v| v.view_key()).is_some_and(|key| self.request_detach_tab(key, None)));
+            }
             // PLAN: assumed the dialog openers are `PdfCraftApp` methods named as the sheet gives them (dialogs A-3..A-10), taking no argument unless the sheet names one.
             "file.revert" => self.ask_revert(),
             "file.properties" => self.open_properties(ctx, PropsTab::Description),

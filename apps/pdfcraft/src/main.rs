@@ -718,7 +718,14 @@ fn app_creator<'a>(
                 log::warn!("--{k} {v}: {e}");
             }
         }
-        Ok(Box::new(app))
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Box::new(pdfcraft_ui_egui::tab_windows::NativeWindows::new(app)))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(Box::new(app))
+        }
     })
 }
 

@@ -108,6 +108,7 @@ const FILE: &[&str] = &[
     SEP,
     "file.close",
     "file.close_all",
+    "file.detach_tab",
     SEP,
     "optimize.reduce",
     "optimize.advanced",

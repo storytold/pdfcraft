@@ -101,6 +101,7 @@ mod platform;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_dialog;
 mod state;
+pub mod tab_windows;
 mod tools;
 mod workflows;
 
@@ -452,6 +453,8 @@ pub struct PdfCraftApp {
     /// Open documents' files, watched for changes on disk.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) watch: craft::platform::watch::FileWatch<DocId>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) watch_changes: Vec<craft::platform::watch::Changed<DocId>>,
     // PLAN: assumed Option<DocId>, the document whose changed file waits to be reloaded (pdf-shell-w14).
     /// A document whose changed file waits to be reloaded.
     #[cfg(not(target_arch = "wasm32"))]
@@ -665,6 +668,12 @@ pub struct PdfCraftApp {
     pub(crate) recovered: Vec<craft::platform::autosave::RecoveryEntry>,
     /// When each document is due for its next autosave.
     pub(crate) autosave: craft::platform::autosave::Autosave,
+    /// A native host keeps the shared engine alive while document windows come and go.
+    pub(crate) managed_windows: bool,
+    pub(crate) document_window_count: usize,
+    pub(crate) window_close_requested: bool,
+    pub(crate) window_close_ready: bool,
+    pub(crate) detach_request: Option<(u64, Option<egui::Pos2>)>,
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
