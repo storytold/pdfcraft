@@ -3355,6 +3355,37 @@ fn only_running_text_in_three_columns_is_word_columns() {
     }
 }
 
+/// The three columns of [`three_column_page`] below `band`: a title in the first column and an
+/// introduction across the other two, as a booklet opens a chapter.
+fn under_a_band(band: Vec<Block>) -> Page {
+    let mut p = three_column_page();
+    p.blocks.retain(|b| b.rect[3] < 630.0);
+    p.blocks.extend(band);
+    p
+}
+
+/// Whether the Word document for `page` sets it in three columns with `title` above them.
+fn three_columns_under(page: Page, title: &str) -> bool {
+    let xml = part(&docx(&[page], "Booklet"), "word/document.xml");
+    let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
+    xml.matches("w:num=\"3\"").count() == 1 && at(title) < at("<w:sectPr") && at("<w:sectPr") < at("Column 0 line")
+}
+
+/// A booklet lays out the band above its columns as a tagged table: a title in the first column
+/// beside an introduction over the other two. The table's cells are on both sides of a gutter,
+/// but in the band, which flows in one column: the page is still three columns.
+#[test]
+fn a_layout_table_in_the_band_is_no_table_across_the_columns() {
+    let cell = |k: u32, b: Block| Block { cell: Some(CellTag { table: 7, row: 0, cell: k, ..CellTag::default() }), ..b };
+    let band = vec![
+        cell(0, Block { size: 14.0, bold: true, ..block("Filing Basics", 42.0, 718.0, 196.0, 740.0) }),
+        cell(1, line("These rules apply to everyone who files a return this year, wherever", 223.0, 570.0, 718.0)),
+        cell(1, line("Have you tried filing online?", 233.0, 380.0, 700.0)),
+        cell(1, line("It is the fastest way to get a refund, and it is free if you are eligible.", 223.0, 570.0, 686.0)),
+    ];
+    assert!(three_columns_under(under_a_band(band), "Filing Basics"));
+}
+
 /// A ruled form header as Word draws it: a centred title row across the table, three rows of two
 /// centred cells, and a centred row across the table under them, every cell boxed.
 fn ruled_form_header() -> Page {

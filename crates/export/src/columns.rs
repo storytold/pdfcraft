@@ -132,8 +132,15 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     if fill.iter().zip(&chars).any(|(f, c)| f / (*c).max(1) as f64 <= FILLS_COLUMN - f64::EPSILON) {
         return None;
     }
-    // A tagged table with cells on both sides of a gutter is a table, not columns.
-    let mut sides: Vec<(u32, usize)> = text.iter().filter_map(|b| Some((b.cell?.table, side(&b.rect)?))).collect();
+    // A tagged table with cells in columns on both sides of a gutter is a table, not columns. One
+    // in a band (a title beside an introduction) flows there, in one column.
+    let mut sides: Vec<(u32, usize)> = text
+        .iter()
+        .filter_map(|b| match part_of(&b.rect) {
+            Some(Part::Column(k)) => Some((b.cell?.table, k)),
+            _ => None,
+        })
+        .collect();
     sides.sort_unstable();
     sides.dedup();
     if sides.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if a == b)) {
