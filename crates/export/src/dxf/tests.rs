@@ -298,6 +298,13 @@ fn chords_past_the_point_cap_are_not_written_and_say_so() {
     assert!(outcome.truncated);
     let written = points(&file);
     assert!(written > 0 && written <= 300, "{written}");
+    // One subpath of chained cubics: the chords that fit are written, and the run stops there
+    // rather than growing past the cap.
+    let chained = format!("0 0 m {}S", "50 200 150 -200 200 0 c ".repeat(50));
+    let (file, outcome) = within(&chained, &opts, DxfLimits { points: 300, ..DxfLimits::default() });
+    assert!(outcome.truncated);
+    let written = points(&file);
+    assert!(written > 100 && written <= 300, "{written}");
     // Under the default cap the same page is written whole, far past 300 points.
     let (file, outcome) = within(&content, &opts, DxfLimits::default());
     assert!(!outcome.truncated && points(&file) > 1000, "{}", points(&file));

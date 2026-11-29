@@ -143,12 +143,13 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) {
             run.push(q[0]);
         }
         let chords = flatten(q, fit.tolerance);
-        // The run is written as one polyline: it must fit with its chords, or it is not kept.
+        // The run is written as one polyline. When its chords would take it past the cap, the
+        // run so far, which fits, is written and the output ends there.
         let pending = out.points.saturating_add(run.len()).saturating_add(chords.len()).saturating_add(1);
         if pending > out.max_points {
+            flush(run, false, fit.scale, out);
             out.full = true;
             out.outcome.truncated = true;
-            run.clear();
             return;
         }
         run.extend(chords);
