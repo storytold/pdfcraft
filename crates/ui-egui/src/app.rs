@@ -287,6 +287,10 @@ impl PdfCraftApp {
             status_captions_lang: None,
             views: Vec::new(),
             closed_tabs: Vec::new(),
+            tab_groups: Vec::new(),
+            next_group_id: 1,
+            editing_group: None,
+            group_title_draft: String::new(),
             rename_draft: None,
             rename_returned: rename_ui::Returned::default(),
             active: None,
@@ -365,6 +369,7 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            at_exit: None,
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -400,6 +405,7 @@ impl PdfCraftApp {
             unlock_prompt: None,
             screen_mode: Default::default(),
             host_dirty: None,
+            os_events: None,
             close_guard: None,
             close_guard_dialog: None,
             props_session: None,
@@ -463,6 +469,7 @@ impl PdfCraftApp {
             last_copied_file: None,
             clipboard,
             page_props_draft: None,
+            delete_pages_draft: None,
             form_preview: false,
             #[cfg(not(target_arch = "wasm32"))]
             recovery: store,
@@ -705,7 +712,12 @@ impl eframe::App for PdfCraftApp {
     /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.updater.start_pending_update();
+        if !crate::settings::is_nightly() {
+            self.updater.start_pending_update();
+        }
+        if let Some(at_exit) = self.at_exit.take() {
+            at_exit();
+        }
     }
 
     /// Each frame's work before drawing: the update check, opens, control-channel requests, the
@@ -742,6 +754,10 @@ impl PdfCraftApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
+        // Files the operating system asked to open reach the intake before this frame opens it.
+        if let Some(poll) = &self.os_events {
+            poll();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
         // Notices raised outside `ui` (opened files, the control channel) translate too.
