@@ -1594,7 +1594,7 @@ fn a_paragraph_breaks_where_its_line_does_not_run_on() {
 #[test]
 fn a_line_never_runs_on_into_the_other_column() {
     let left = ["The tenant keeps the rooms and the", "stairs clean and in good repair for", "the whole of the term of the lease"];
-    let right = ["The landlord keeps the roof and the", "outer walls sound and dry for the", "whole of the term of the lease too"];
+    let right = ["The landlord keeps the roof and the", "outer walls sound and dry for the", "whole of each year of the lease too"];
     let mut blocks = Vec::new();
     for (n, (l, r)) in left.iter().zip(right).enumerate() {
         let y = 700.0 - 14.0 * n as f64;
@@ -1606,7 +1606,7 @@ fn a_line_never_runs_on_into_the_other_column() {
         assert!(paragraphs.iter().any(|p| p.contains(line)), "{line}: {paragraphs:?}");
     }
     for p in &paragraphs {
-        assert!(!(left.iter().any(|l| p.contains(l)) && right.iter().any(|r| p.contains(r))), "{p:?} mixes the columns");
+        assert!(!(left.iter().any(|l| p.contains(l)) && right.iter().any(|r| p.contains(r))), "{p:?} mixes the columns: {paragraphs:?}");
     }
 }
 
@@ -2595,4 +2595,67 @@ fn a_margin_stamp_and_a_labelled_figure_do_not_position_the_page() {
         .expect("the picture");
     assert_eq!((pic.wrap, pic.h_rel, pic.v_rel), (Wrap::TopAndBottom, Anchor::Page, Anchor::Page));
     assert_eq!((pic.x, pic.y), (80.0, 792.0 - 440.0), "at its place");
+}
+
+/// A paper's page: a title across the page, then two columns of running text.
+fn two_column_page() -> Page {
+    let mut blocks = vec![Block { size: 18.0, ..block("A Study of Two Columns", 150.0, 720.0, 460.0, 740.0) }];
+    for k in 0..14 {
+        let y = 680.0 - 30.0 * f64::from(k);
+        blocks.push(block(&format!("Left paragraph {k} runs across the whole of the left column and wraps."), 72.0, y, 297.0, y + 24.0));
+        blocks.push(block(&format!("Right paragraph {k} runs across the whole of the right column and wraps."), 315.0, y, 540.0, y + 24.0));
+    }
+    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+}
+
+/// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
+/// column's text before a column break and the right's after it, and the title above them in a
+/// section of one column.
+#[test]
+fn a_two_column_page_is_two_word_columns() {
+    let xml = part(&docx(&[two_column_page()], "Paper"), "word/document.xml");
+    // 72..297 and 315..540: 225 pt columns (4500 twips) 18 pt (360) apart.
+    assert_eq!(xml.matches("w:num=\"2\"").count(), 1, "{xml}");
+    assert!(xml.contains("<w:col w:w=\"4500\" w:space=\"360\"/><w:col w:w=\"4500\""), "{xml}");
+    let brk = xml.find("w:type=\"column\"").expect("a column break");
+    let (last_left, first_right) = (xml.find("Left paragraph 13").unwrap_or(usize::MAX), xml.find("Right paragraph 0").unwrap_or(0));
+    assert!(last_left < brk && brk < first_right, "left, break, right");
+    // The title's section ends before the columns, in one column; the columns' starts below it.
+    let title = xml.find("A Study of Two Columns").unwrap_or(usize::MAX);
+    let first_sect = xml.find("<w:sectPr").unwrap_or(0);
+    assert!(title < first_sect && first_sect < last_left, "{xml}");
+    assert!(xml.contains("<w:type w:val=\"continuous\"/>"), "{xml}");
+}
+
+/// A page of one column, a two-column table with a cell per line, and a ruled table get no
+/// columns; hostile geometry gives none and no panic.
+#[test]
+fn only_running_text_in_two_columns_is_word_columns() {
+    let one: Vec<Block> =
+        (0..20).map(|k| line(&format!("Line {k} of a page set in one column across its width."), 72.0, 540.0, 700.0 - 14.0 * f64::from(k))).collect();
+    let mut cells = Vec::new();
+    for k in 0..12 {
+        cells.push(line(&format!("Item {k}"), 72.0, 120.0, 700.0 - 14.0 * f64::from(k)));
+        cells.push(line(&format!("${k}.00"), 400.0, 440.0, 700.0 - 14.0 * f64::from(k)));
+    }
+    let mut ruled = two_column_page();
+    ruled.rules = vec![[72.0, 500.0, 540.0, 500.0]];
+    for page in [
+        Page { width: 612.0, height: 792.0, blocks: one, ..Page::default() },
+        Page { width: 612.0, height: 792.0, blocks: cells, ..Page::default() },
+        ruled,
+    ] {
+        let xml = part(&docx(&[page], "One"), "word/document.xml");
+        assert!(!xml.contains("w:num=\"2\""), "{xml}");
+    }
+    let mut nan = two_column_page();
+    nan.blocks[3].rect = [f64::NAN, 0.0, f64::INFINITY, 1.0];
+    let single = Page { blocks: vec![block("Alone", 72.0, 700.0, 540.0, 712.0)], ..two_column_page() };
+    let many = Page {
+        blocks: (0..10_000).map(|k| block("x", f64::from(k % 500), f64::from(k / 500), f64::from(k % 500) + 1.0, f64::from(k / 500) + 1.0)).collect(),
+        ..two_column_page()
+    };
+    for page in [nan, single, many] {
+        let _ = docx(&[page], "Hostile");
+    }
 }

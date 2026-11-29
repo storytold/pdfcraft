@@ -10,12 +10,14 @@ mod running;
 
 use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
+use super::columns;
 use super::layout::{Fill, Image, Item, Page, Table, body_size, items, reading_order};
 use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
 use craft_wordmodel::props::NumRef;
 use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps, VMerge};
+use craft_wordmodel::section::{Columns, SectionStart};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
 use running::Band;
 
@@ -729,7 +731,60 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// End a page: its section ends here, and the next page's starts on a new page.
+    /// Flows `page`'s items in the text column of `sec`, its pictures last.
+    fn flow_page(&mut self, page: &'a Page, sec: &SectionProps) {
+        (self.fills, self.rules, self.rule_colors, self.page_size) =
+            (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
+        let page_items = items(std::slice::from_ref(page));
+        self.tables = page_items.iter().filter_map(|it| if let Item::Table(t) = it { Some(t.rect) } else { None }).collect();
+        self.used_rules = vec![false; page.rules.len()];
+        for it in page_items {
+            self.flow(it, sec);
+        }
+        self.flush_pictures(sec);
+    }
+
+    /// Ends the left column: what follows starts the next one.
+    fn column_break(&mut self) {
+        let mut p = Paragraph::new();
+        p.props = exact_1pt();
+        p.push_text(&craft_wordmodel::para::COLUMN_BREAK.to_string(), &CharProps::default());
+        self.body.push(Block::Para(p));
+    }
+
+    /// Flows the two columns of `split` (and what spans the page above and below them) in `sec`:
+    /// the band above in one column, then a section of two columns as wide as the PDF's with a
+    /// column break between them, then the band below in one column again. Returns the section the
+    /// page ends with.
+    fn flow_columns(&mut self, split: &'a columns::Split, sec: SectionProps) -> SectionProps {
+        let has = |p: &Page| !p.blocks.is_empty() || !p.images.is_empty();
+        let mut start = sec.start;
+        if has(&split.top) {
+            self.flow_page(&split.top, &sec);
+            self.end_page(sec.clone());
+            start = SectionStart::Continuous;
+        }
+        let [l_end, r_start] = split.gutter;
+        let (left, right) = (f64::from(sec.margin_left), f64::from(sec.page_w - sec.margin_right));
+        let widths = [l_end - left, r_start - l_end, right - r_start].map(|w| layout_number(w).max(0.0) as f32);
+        let columns = Columns { count: 2, space: widths[1], separator: false, widths: vec![(widths[0], widths[1]), (widths[2], 0.0)] };
+        let cols = SectionProps { start, columns, ..sec.clone() };
+        // Each column flows as a page with that column's margins.
+        let left_sec = SectionProps { margin_right: sec.page_w - l_end as f32, ..sec.clone() };
+        let right_sec = SectionProps { margin_left: r_start as f32, ..sec.clone() };
+        self.flow_page(&split.left, &left_sec);
+        self.column_break();
+        self.flow_page(&split.right, &right_sec);
+        if !has(&split.bottom) {
+            return cols;
+        }
+        self.end_page(cols);
+        self.flow_page(&split.bottom, &sec);
+        SectionProps { start: SectionStart::Continuous, ..sec }
+    }
+
+    /// Ends a section: what follows starts as the next section's `start` says (a new page for the
+    /// next page, below on the same page for its columns).
     fn end_page(&mut self, sec: SectionProps) {
         let mut p = Paragraph::new();
         p.props = exact_1pt();
@@ -1258,6 +1313,8 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     // What flows of each page that flows: the margins come from it, not from a stamp in the margin.
     let flows: Vec<Page> = body.iter().map(|p| without(p, &islands(p))).collect();
     let flowing: Vec<&Page> = body.iter().zip(&flows).filter(|(p, _)| !positioned(p)).map(|(_, f)| f).collect();
+    // Two-column pages among them, split at the gutter.
+    let splits: Vec<Option<columns::Split>> = body.iter().zip(&flows).map(|(p, f)| if positioned(p) { None } else { columns::columns(f) }).collect();
     let margins = geometry::margins(&flowing);
 
     let mut b = Builder::new(pages, meta, None);
@@ -1293,15 +1350,10 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                 let page = flows.get(i).unwrap_or(page);
                 sec.headers.default = header.map(|h| h.0);
                 sec.footers.default = footer.map(|f| f.0);
-                (b.fills, b.rules, b.rule_colors, b.page_size) =
-                    (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
-                let page_items = items(std::slice::from_ref(page));
-                b.tables = page_items.iter().filter_map(|it| if let Item::Table(t) = it { Some(t.rect) } else { None }).collect();
-                b.used_rules = vec![false; page.rules.len()];
-                for it in page_items {
-                    b.flow(it, &sec);
+                match splits.get(i).and_then(Option::as_ref) {
+                    Some(split) => sec = b.flow_columns(split, sec),
+                    None => b.flow_page(page, &sec),
                 }
-                b.flush_pictures(&sec);
             }
         }
         if i + 1 < pages.len() {

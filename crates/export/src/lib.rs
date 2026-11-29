@@ -23,6 +23,7 @@ mod as_rtf;
 mod as_word;
 mod breaks;
 mod clip;
+mod columns;
 mod flow;
 mod layout;
 
