@@ -1505,7 +1505,8 @@ fn a_non_interactive_field_draws_its_data() {
  <field name="verdict" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Approved</text><text>Rejected</text></items><items save="1" presence="hidden"><text>APR</text><text>REJ</text></items></field>
  <field name="field" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
  <field access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>static note</text></value></field>
-</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+ <field name="memo" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field><memo>data memo</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#;
     use base64::Engine;
     let gif = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
     let xdp = xdp.replace("GIF_DATA", &gif);
@@ -1522,6 +1523,9 @@ fn a_non_interactive_field_draws_its_data() {
     // A nameless field is not bound, so it keeps its own text and not a named field's data.
     assert!(shown.iter().any(|t| t.contains("static note")), "a nameless field shows its template text: {shown:?}");
     assert_eq!(shown.iter().filter(|t| t.contains("bound elsewhere")).count(), 1, "only the named field shows its data: {shown:?}");
+    // A `match="none"` field is not bound either, though a data node has its name.
+    assert!(shown.iter().any(|t| t.contains("template memo")), "an unbound field shows its template text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("data memo")), "an unbound field does not draw same-named data: {shown:?}");
 }
 
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
