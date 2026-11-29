@@ -298,6 +298,7 @@ impl crate::Document {
                 let elements = reading.elements;
                 let levels = reading.levels;
                 let row_rects = reading.row_rects;
+                let row_words = reading.row_words;
                 let blocks = reading
                     .blocks
                     .into_iter()
@@ -343,6 +344,10 @@ impl crate::Document {
                             }),
                             rows,
                             row_boxes: row_rects.get(k).map(|r| r.iter().map(|&r| visible_rect(r)).collect()).unwrap_or_default(),
+                            row_words: row_words
+                                .get(k)
+                                .map(|rows| rows.iter().map(|words| words.iter().map(|&w| visible_rect(w)).collect()).collect())
+                                .unwrap_or_default(),
                             element,
                             tag_level,
                         }

@@ -28,6 +28,9 @@ pub struct Block {
     pub rows: Vec<Row>,
     /// The box of each row the page drew the text in, top down (y up); empty when not known.
     pub row_boxes: Vec<[f64; 4]>,
+    /// The boxes of the words on each of `row_boxes`' rows (y up); empty when not known. The
+    /// spaces between them are the row's word spaces, which a justified line stretches.
+    pub row_words: Vec<Vec<[f64; 4]>>,
     /// The paragraph a Tagged PDF puts this text in (its structure element), `None` for untagged
     /// text: blocks of one paragraph are its runs, in their order, wherever they stand.
     pub element: Option<u32>,
@@ -311,12 +314,181 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
                 .map(|(ai, _, _)| ai)
         })
         .collect();
+    justified_runs(blocks, &mut from);
     for (bullet, text) in super::flow::bullet_items(blocks) {
         if let Some(slot @ None) = from.get_mut(text) {
             *slot = Some(bullet);
         }
     }
     from
+}
+
+/// The widest gap (as a fraction of the font size) a justified line may stretch a word space to.
+/// A wider gap is a column's or a cell's.
+const JUSTIFIED_GAP: f64 = 1.0;
+
+/// How much wider than the line's own word spaces (their median) a gap between two runs may be
+/// and still be one of them: the spaces of a justified line are stretched alike, give or take
+/// rounding and a glyph's side bearing.
+const SPACE_SLACK: f64 = 1.3;
+
+/// [`SPACE_SLACK`] after a run that ends a sentence: typesetters set a sentence's space wider than
+/// a word space, and a justified line stretches it more.
+const SENTENCE_SLACK: f64 = 2.0;
+
+/// At least this many word spaces on a line say how wide it sets them.
+const MIN_SPACES: usize = 2;
+
+/// How many rows near a line are looked at to measure it or to find its neighbours' edges; a page
+/// with many rows on one line stays quick.
+const LINE_PROBE: usize = 256;
+
+/// How close (points) a run must start to where a neighbouring line starts to stand on that
+/// line's column edge.
+const EDGE_TOL: f64 = 1.0;
+
+/// How many line heights above or below a line its neighbours, whose edges make a column, are
+/// looked for.
+const EDGE_REACH: f64 = 3.0;
+
+/// The rows of a page's blocks, by their vertical middle: `(middle, block, row, box)`.
+struct Rows(Vec<(f64, usize, usize, [f64; 4])>);
+
+impl Rows {
+    fn new(blocks: &[Block]) -> Self {
+        let mut rows: Vec<(f64, usize, usize, [f64; 4])> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.rotation.abs() <= 0.1)
+            .flat_map(|(bi, b)| {
+                let boxes = if b.row_boxes.is_empty() { std::slice::from_ref(&b.rect) } else { b.row_boxes.as_slice() };
+                boxes.iter().enumerate().map(move |(ri, r)| (0.5 * (r[1] + r[3]), bi, ri, *r))
+            })
+            .filter(|(m, _, _, r)| m.is_finite() && r.iter().all(|v| v.is_finite()))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Rows(rows)
+    }
+
+    /// The rows whose middle lies from `lo` to `hi`, at most [`LINE_PROBE`] of them.
+    fn between(&self, lo: f64, hi: f64) -> impl Iterator<Item = &(f64, usize, usize, [f64; 4])> {
+        let k = self.0.partition_point(|(m, ..)| m.total_cmp(&lo).is_lt());
+        self.0.get(k..).unwrap_or_default().iter().take_while(move |(m, ..)| *m <= hi).take(LINE_PROBE)
+    }
+}
+
+/// The width of the word spaces on the line that block `bi`'s first row is on, measured on the
+/// rows set beside that row on its line (those reached from it across gaps of up to
+/// [`JUSTIFIED_GAP`] of `size`) and on the row itself: the widest of their own word spaces (each
+/// row's median, over the rows with at least [`MIN_SPACES`] of them). A formula's thin spaces are
+/// narrower than the line's, so the widest row tells. Rows without a letter or a digit (leader
+/// dots) space their own marks and are left out. `None` when no row says.
+fn line_space(blocks: &[Block], rows: &Rows, bi: usize, size: f64) -> Option<f64> {
+    let row = first_row(blocks.get(bi)?);
+    let overlaps = |r: &[f64; 4]| r[3].min(row[3]) - r[1].max(row[1]) > 0.5 * (r[3] - r[1]).min(row[3] - row[1]);
+    let mut line: Vec<(usize, usize, [f64; 4])> =
+        rows.between(row[1], row[3]).filter(|(.., r)| overlaps(r)).map(|&(_, bi, ri, r)| (bi, ri, r)).collect();
+    line.sort_by(|a, b| a.2[0].total_cmp(&b.2[0]));
+    // The rows joined to `row` by gaps a justified line can have: the line is split where a gap
+    // is wider, and the piece that holds `row` is kept.
+    let reach = JUSTIFIED_GAP * size;
+    let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut end = f64::NEG_INFINITY;
+    for (b, ri, r) in line {
+        match pieces.last_mut() {
+            Some(piece) if r[0] - end <= reach => piece.push((b, ri)),
+            _ => pieces.push(vec![(b, ri)]),
+        }
+        end = end.max(r[2]);
+    }
+    let piece = pieces.iter().find(|piece| piece.contains(&(bi, 0)))?;
+    piece
+        .iter()
+        .filter_map(|&(b, ri)| {
+            let block = blocks.get(b)?;
+            let text = block.rows.get(ri).map_or(block.text.as_str(), |r| r.text.as_str());
+            if !text.chars().any(char::is_alphanumeric) {
+                return None;
+            }
+            let mut words: Vec<[f64; 4]> = block.row_words.get(ri)?.iter().copied().filter(|w| w.iter().all(|v| v.is_finite())).collect();
+            words.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut spaces: Vec<f64> = words.windows(2).filter_map(|w| Some(w.get(1)?[0] - w.first()?[2])).filter(|g| *g > 0.0).collect();
+            spaces.sort_by(f64::total_cmp);
+            spaces.get(spaces.len() / 2).copied().filter(|_| spaces.len() >= MIN_SPACES)
+        })
+        .reduce(f64::max)
+}
+
+/// Whether `start` (a run's first row) starts where a line near it starts: the run stands on a
+/// column's or a cell's edge, so the gap before it is a column gap however wide the line's word
+/// spaces are. A line starts at a block's first row unless that block continues another on its
+/// line (`from`), and at each of its later rows.
+fn on_column_edge(rows: &Rows, from: &[Option<usize>], start: [f64; 4]) -> bool {
+    let height = start[3] - start[1];
+    let middle = 0.5 * (start[1] + start[3]);
+    if !(height.is_finite() && height > 0.0) {
+        return false;
+    }
+    rows.between(middle - EDGE_REACH * height, middle + EDGE_REACH * height).any(|&(m, bi, ri, r)| {
+        (m - middle).abs() >= 0.5 * height && (ri > 0 || from.get(bi).is_some_and(Option::is_none)) && (r[0] - start[0]).abs() <= EDGE_TOL
+    })
+}
+
+/// Whether `text` is a list item's number or letter alone: a word of up to four characters that
+/// opens with a letter or a digit and ends in `.` or `)` ("2.", "b)", "iv.").
+fn list_marker(text: &str) -> bool {
+    let t = text.trim();
+    t.chars().count() <= 4 && t.ends_with(['.', ')']) && t.chars().next().is_some_and(char::is_alphanumeric) && !t.contains(char::is_whitespace)
+}
+
+/// Joins the runs a justified line set apart ([`continued_from`]'s second pass). Justifying a line
+/// stretches each of its word spaces alike, so a run in another font (a code word, a formula, small
+/// capitals) can stand more than [`INLINE_GAP`] after the run before it. A block no run continues
+/// yet continues the run ending nearest before it on its line, up to [`JUSTIFIED_GAP`] before, when
+/// that gap is no wider than the line's own word spaces ([`line_space`]) and the block doesn't
+/// start on a column edge that lines near it start on ([`on_column_edge`]).
+fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
+    let rows = Rows::new(blocks);
+    let first: Vec<Option<usize>> = from.to_vec();
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (last_row(b)[2], i)).collect();
+    by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (bi, b) in blocks.iter().enumerate() {
+        if first.get(bi).is_none_or(Option::is_some) || b.rotation.abs() > 0.1 || !(b.size.is_finite() && b.size > 0.0) {
+            continue;
+        }
+        let start = first_row(b);
+        let overlaps = |r: &[f64; 4]| r[3].min(start[3]) - r[1].max(start[1]) > 0.5 * (r[3] - r[1]).min(start[3] - start[1]);
+        // The block ending nearest before `b` on its line, more than an inline gap before it.
+        let (lo, hi) = (start[0] - JUSTIFIED_GAP * b.size, start[0] - INLINE_GAP * b.size);
+        let k = by_end.partition_point(|(end, _)| end.total_cmp(&lo).is_lt());
+        let j = by_end.partition_point(|(end, _)| end.total_cmp(&hi).is_lt());
+        let Some((ai, gap)) = by_end
+            .get(k..j)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .take(CONTINUATION_PROBE)
+            .filter(|(_, ai)| *ai != bi)
+            .filter_map(|(end, ai)| blocks.get(*ai).filter(|a| a.rotation.abs() <= 0.1 && overlaps(&last_row(a))).map(|_| (*ai, start[0] - end)))
+            .next()
+        else {
+            continue;
+        };
+        // A list item's number ("2.", "b)") stands a tab before its text; whether they read as one
+        // item is the lists' business, not the line's spacing.
+        if blocks.get(ai).is_some_and(|a| list_marker(&a.text)) {
+            continue;
+        }
+        let Some(space) = line_space(blocks, &rows, bi, b.size) else { continue };
+        let ends_sentence = blocks.get(ai).is_some_and(|a| a.text.trim_end().ends_with(['.', '?', '!']));
+        let slack = if ends_sentence { SENTENCE_SLACK } else { SPACE_SLACK };
+        if gap <= slack * space
+            && !on_column_edge(&rows, &first, start)
+            && let Some(slot) = from.get_mut(bi)
+        {
+            *slot = Some(ai);
+        }
+    }
 }
 
 /// The blocks of each paragraph, from `from` (each block's block it continues, [`continued_from`]):

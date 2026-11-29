@@ -133,6 +133,7 @@ mod tests {
     fn block(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
         Block {
             row_boxes: Vec::new(),
+            row_words: Vec::new(),
             tag_level: None,
             cell: None,
             rows: Vec::new(),

@@ -31,6 +31,7 @@ fn sample_page() -> Page {
         blocks: vec![
             Block {
                 row_boxes: Vec::new(),
+                row_words: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -47,6 +48,7 @@ fn sample_page() -> Page {
             },
             Block {
                 row_boxes: Vec::new(),
+                row_words: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -63,6 +65,7 @@ fn sample_page() -> Page {
             },
             Block {
                 row_boxes: Vec::new(),
+                row_words: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -197,6 +200,7 @@ fn assert_tags_balance(name: &str, xml: &str) {
 fn pptx_package_parts_are_complete_and_consistent() {
     let cell = |t: &str, x: f64, y: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -309,6 +313,7 @@ fn pptx_package_parts_are_complete_and_consistent() {
 fn hostile_sizes_do_not_overflow_the_slide_position() {
     let huge = |text: &str, size: f64, y: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -396,6 +401,7 @@ fn pptx_slide_dimensions_and_clamping() {
 fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
     let cell = |t: &str, x: f64, y: f64, w: f64, sz: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -420,6 +426,7 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
             // Heading outside the table (short width, does not span table columns)
             Block {
                 row_boxes: Vec::new(),
+                row_words: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),

@@ -443,6 +443,10 @@ pub struct ReadingBlocks {
     /// For each of `blocks`, the box of each of its rows (the lines on it together), top down, in
     /// user space.
     pub row_rects: Vec<Vec<[f64; 4]>>,
+    /// For each of `blocks`, the boxes of the words on each of its rows (the lines' `ink`), in
+    /// user space, row by row as in `row_rects`: the spaces between them are the row's word
+    /// spaces, which a justified line stretches.
+    pub row_words: Vec<Vec<Vec<[f64; 4]>>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
@@ -471,7 +475,11 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
                 .collect()
         })
         .collect();
-    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels, row_rects })
+    let row_words = blocks
+        .iter()
+        .map(|b| b.rows.iter().map(|row| row.iter().filter_map(|&i| lines.get(i)).flat_map(|l| l.ink.iter().copied()).collect()).collect())
+        .collect();
+    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels, row_rects, row_words })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.

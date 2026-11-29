@@ -5,6 +5,7 @@ fn varied_page(n: usize) -> Page {
     let blocks = (0..n)
         .map(|i| Block {
             row_boxes: Vec::new(),
+            row_words: Vec::new(),
             tag_level: None,
             cell: None,
             rows: Vec::new(),
@@ -62,6 +63,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -251,6 +253,7 @@ fn word_overlap_does_not_consume_invoice_body_space() {
     let mut p = table_page();
     p.blocks.push(Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -457,6 +460,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     p.height = 2400.0;
     p.blocks.push(Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -533,6 +537,7 @@ fn rtf_escapes_and_sizes() {
     let mut p = page();
     p.blocks.push(Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -634,6 +639,7 @@ fn rtf_keeps_pages_without_text() {
 fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -667,6 +673,7 @@ fn table_page() -> Page {
             cell("Totals", 72.0, 530.0, 240.0),
             Block {
                 row_boxes: Vec::new(),
+                row_words: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -747,6 +754,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
             Block {
                 row_boxes: Vec::new(),
+                row_words: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -784,6 +792,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                     let (x, y) = (20.0 + col as f64 * 22.0, 700.0 - row as f64 * 14.0);
                     Block {
                         row_boxes: Vec::new(),
+                        row_words: Vec::new(),
                         tag_level: None,
                         cell: None,
                         rows: Vec::new(),
@@ -814,6 +823,7 @@ fn word_opens_tables_up_to_its_column_limit() {
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
     Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -964,6 +974,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1297,6 +1308,7 @@ fn markdown_has_headings_paragraphs_and_page_rules_in_order() {
 fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1364,6 +1376,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1411,6 +1424,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     // down to 468) and follow each other right to left (x = 676, 654.4, 632.8, 611.2).
     let turned_line = |t: &str, x: f64, size: f64| Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1670,6 +1684,43 @@ fn a_slanted_word_after_a_wrapped_run_stays_in_its_paragraph() {
         ["Our prediction is based on blacklisting traces that failed. The VM also sets a counter that it keeps for a few more times in our \
 implementation. This backoff counter ends."]
     );
+}
+
+/// A justified line stretches its word spaces alike, so a formula after the run before it stands
+/// further off than a run on a line set loose may: it still runs on from it when the gap is no
+/// wider than the line's own word spaces. The same gap on a line whose words are set close, or
+/// before a run that starts where the line below starts (a column), keeps them apart.
+#[test]
+fn a_run_on_a_justified_line_runs_on_across_a_stretched_space() {
+    // A run of four words spaced `space` apart, ending at 165, and the formula 6 pt after it.
+    let words = |space: f64| {
+        let mut x = 72.0;
+        [20.0, 10.0, 38.0, 10.0]
+            .iter()
+            .map(|w| {
+                let b = [x, 700.0, x + w, 712.0];
+                x += w + space;
+                b
+            })
+            .collect::<Vec<_>>()
+    };
+    let lead = |space: f64| {
+        let row = words(space);
+        let end = row.last().map_or(165.0, |w| w[2]);
+        Block { row_words: vec![row], ..line("loop is recorded as", 72.0, end, 700.0) }
+    };
+    let formula = |x0: f64| line("{i5, i7}", x0, x0 + 39.0, 700.0);
+    let stretched = lead(5.0);
+    let after = stretched.rect[2] + 6.0;
+    assert_eq!(word_texts(vec![stretched.clone(), formula(after)]), ["loop is recorded as {i5, i7}"]);
+    // Words set close: the gap is no word space of the line.
+    let close = lead(2.5);
+    let texts = word_texts(vec![close.clone(), formula(close.rect[2] + 6.0)]);
+    assert!(!texts.iter().any(|t| t.contains("as {i5")), "{texts:?}");
+    // The lines below start where the formula does: a column's edge.
+    let below = vec![stretched, formula(after), line("left", 72.0, 100.0, 686.0), line("cell", after, after + 20.0, 686.0)];
+    let texts = word_texts(below);
+    assert!(!texts.iter().any(|t| t.contains("as {i5")), "{texts:?}");
 }
 
 /// On a page of columns, a line in the right column runs on into the line below it in that column,
@@ -2101,6 +2152,7 @@ fn word_rotated_text_is_a_turned_line() {
     let mut p = page();
     p.blocks.push(Block {
         row_boxes: Vec::new(),
+        row_words: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
