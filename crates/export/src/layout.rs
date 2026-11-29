@@ -1367,6 +1367,7 @@ fn drawn_header(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
             xs.remove(j + 1);
         }
     }
+    split_shared_columns(&mut xs, t);
     let ncols = xs.len().checked_sub(1).filter(|n| (1..=MAX_COLS).contains(n))?;
     let nrows = ys.len().checked_sub(1).filter(|n| *n >= 1)?;
     let mut rows = header_cells(blocks, &boxes, &xs, &ys, ncols, nrows)?;
@@ -1409,6 +1410,54 @@ fn drawn_header(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
     let used = boxes.iter().flat_map(|b| b.1.iter().copied()).collect();
     let (&left, &right, &top) = (xs.first()?, xs.last()?, ys.first()?);
     Some((Table { rect: [left, t.rect[1], right, top], cols: xs.get(..ncols)?.to_vec(), rows, ruled: t.ruled }, used))
+}
+
+/// The most cells of a table looked at for header columns they share.
+const MAX_SHARED_CELLS: usize = 100_000;
+
+/// Splits the header columns `xs` (left to right) where table `t` sets two cells of one row in
+/// one of them: a header box over several columns of figures with no rule between them ("Your
+/// tax is" over four filing statuses). Each such column splits in the middle of each gap the
+/// text of those rows leaves across it, so each figure gets a column and the box spans them.
+fn split_shared_columns(xs: &mut Vec<f64>, t: &Table) {
+    if t.rows.iter().map(Vec::len).fold(0usize, usize::saturating_add) > MAX_SHARED_CELLS {
+        return;
+    }
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[2] >= r[0];
+    let column_of = |x: f64| xs.iter().rposition(|e| *e <= x);
+    let mut splits: Vec<f64> = Vec::new();
+    for j in 0..xs.len().saturating_sub(1) {
+        let (Some(&a), Some(&z)) = (xs.get(j), xs.get(j + 1)) else { break };
+        // The extents of the cells in this column of each row that has two or more there.
+        let mut spans: Vec<[f64; 2]> = Vec::new();
+        for row in &t.rows {
+            let here: Vec<[f64; 2]> = row
+                .iter()
+                .filter(|c| !c.text.trim().is_empty() && !c.merged && finite(&c.rect))
+                .map(|c| [c.rect[0], c.rect[2]])
+                .filter(|r| {
+                    let inset = COL_TOL.min((r[1] - r[0]) / 2.0);
+                    column_of(r[0] + inset) == Some(j) && column_of(r[1] - inset) == Some(j)
+                })
+                .collect();
+            if here.len() >= 2 {
+                spans.extend(here);
+            }
+        }
+        spans.sort_by(|p, q| p[0].total_cmp(&q[0]));
+        let mut reach = f64::NEG_INFINITY;
+        for s in spans {
+            if reach.is_finite() && s[0] > reach && s[0] > a && reach < z {
+                splits.push((reach + s[0]) / 2.0);
+            }
+            reach = reach.max(s[1]);
+        }
+    }
+    if splits.is_empty() {
+        return;
+    }
+    xs.extend(splits);
+    xs.sort_by(f64::total_cmp);
 }
 
 /// The boxes of the header the page draws over table `t` ([`with_drawn_header`]), at least two,

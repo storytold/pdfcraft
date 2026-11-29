@@ -2526,6 +2526,41 @@ fn a_tagged_table_takes_the_header_its_rules_draw() {
     assert_eq!(consumed, [true, true, true, true, true, true, true, true, true, true, false]);
 }
 
+/// A drawn header box over two columns of figures with no rule between them (a tax table's "Your
+/// tax is" over its filing statuses) still takes the table: the box spans the two columns, and
+/// each figure keeps a cell of its own, where two figures in one column made the page give up
+/// the header and set its labels as a staircase of paragraphs.
+#[test]
+fn a_header_box_over_two_columns_of_figures_spans_them() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let blocks = vec![
+        block("At least", 45.0, 735.0, 90.0, 755.0),
+        block("Single Married Your tax is", 105.0, 735.0, 195.0, 755.0),
+        Block { cell: tag(10, 100), ..block("3,000", 60.0, 715.0, 90.0, 725.0) },
+        Block { cell: tag(10, 101), ..block("303", 110.0, 715.0, 125.0, 725.0) },
+        Block { cell: tag(10, 102), ..block("304", 160.0, 715.0, 175.0, 725.0) },
+        Block { cell: tag(11, 103), ..block("3,050", 60.0, 702.0, 90.0, 712.0) },
+        Block { cell: tag(11, 104), ..block("308", 110.0, 702.0, 125.0, 712.0) },
+        Block { cell: tag(11, 105), ..block("309", 160.0, 702.0, 175.0, 712.0) },
+    ];
+    // The header's outline and the rule between its two boxes: none between the figure columns.
+    let rules = vec![
+        [40.0, 760.0, 200.0, 760.5],
+        [40.0, 730.0, 200.0, 730.5],
+        [40.0, 730.0, 40.5, 760.0],
+        [100.0, 730.0, 100.5, 760.0],
+        [200.0, 730.0, 200.5, 760.0],
+    ];
+    let (found, consumed) = tables(&blocks, &rules);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let t = &found[0];
+    let text = |r: usize| t.rows[r].iter().map(|c| (c.text.as_str(), c.span)).collect::<Vec<_>>();
+    assert_eq!(text(0), [("At least", 1), ("Single Married Your tax is", 2)]);
+    assert_eq!(text(1), [("3,000", 1), ("303", 1), ("304", 1)]);
+    assert_eq!(text(2), [("3,050", 1), ("308", 1), ("309", 1)]);
+    assert!(consumed.iter().all(|c| *c), "{consumed:?}");
+}
+
 /// Side-by-side groups a Tagged PDF tags as rows of their own (a tax table: each line holds
 /// three `TR`s, one per group of columns) are one row of the grid where the page draws them on
 /// one line; rows on lines of their own stay apart.
