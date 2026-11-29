@@ -15,7 +15,7 @@ use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 
@@ -23,6 +23,29 @@ use crate::{DocId, Edit, EditError, Session};
 
 pub mod dictionary;
 pub(crate) mod layer;
+
+/// Document languages offered by PdfCraft. The browser uses the built-in model only.
+#[cfg(target_arch = "wasm32")]
+pub use pdfcraft_ocr::LANGUAGES;
+#[cfg(not(target_arch = "wasm32"))]
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("it", "Italian"), ("it+en", "Italian + English")];
+
+/// Whether a document language needs Tesseract, even when the engine is Automatic.
+pub fn requires_tesseract(language: &str) -> bool {
+    matches!(language, "it" | "it+en")
+}
+
+/// Report the missing trained data for the Tesseract-only choices.
+fn require_tesseract_data(engine: &dyn Recognizer, language: &str) -> Result<(), String> {
+    let installed = engine.languages();
+    let required: &[_] = if language == "it" { &["ita"] } else { &["ita", "eng"] };
+    for &code in required {
+        if !installed.iter().any(|(installed_code, _)| installed_code == code) {
+            return Err(format!("Tesseract language data is missing: {code}.traineddata"));
+        }
+    }
+    Ok(())
+}
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
 pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -> Result<usize, String> {
@@ -108,7 +131,7 @@ impl OutputMode {
 pub struct OcrSettings {
     /// Resolution pages are rendered at for recognition (Acrobat's "Downsample to" choices).
     pub dpi: f32,
-    /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
+    /// Document language from [`LANGUAGES`]. Italian choices require Tesseract.
     pub language: String,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
@@ -541,6 +564,14 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
+    if requires_tesseract(&settings.language) {
+        if settings.engine == EngineChoice::Ocrs {
+            return Err("The selected document language requires Tesseract".into());
+        }
+        let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
+        require_tesseract_data(primary.as_ref(), &settings.language)?;
+        return Ok(Recognizers { primary, secondary: None });
+    }
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());

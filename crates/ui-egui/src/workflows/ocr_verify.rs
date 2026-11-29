@@ -254,7 +254,7 @@ pub struct OcrVerify {
 }
 
 fn dictionary_path(dir: &std::path::Path, language: &str) -> Result<PathBuf, String> {
-    if language.is_empty() || language.len() > 32 || !language.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
+    if language.is_empty() || language.len() > 32 || !language.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'+')) {
         return Err("invalid OCR dictionary language".into());
     }
     Ok(dir.join(format!("ocr-dictionary-{language}.txt")))
@@ -635,6 +635,9 @@ impl OcrVerify {
     fn reread_settings(&self, draft: &super::ocr_ui::OcrDraft) -> OcrSettings {
         let mut settings = draft.settings();
         settings.language = self.dictionary_language.clone();
+        if pdfcraft_engine::ocr::requires_tesseract(&settings.language) && settings.engine == pdfcraft_engine::ocr::EngineChoice::Ocrs {
+            settings.engine = pdfcraft_engine::ocr::EngineChoice::Tesseract;
+        }
         settings
     }
 
