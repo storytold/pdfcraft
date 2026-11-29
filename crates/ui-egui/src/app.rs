@@ -404,6 +404,7 @@ impl PdfCraftApp {
             unlock_prompt: None,
             screen_mode: Default::default(),
             host_dirty: None,
+            os_events: None,
             close_guard: None,
             close_guard_dialog: None,
             props_session: None,
