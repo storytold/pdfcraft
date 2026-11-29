@@ -2041,6 +2041,23 @@ fn added_text_drops_zero_width_characters_instead_of_refusing_them() {
     assert!(add_content(&mut fixture(), 0, &Content::Text(blank)).is_err());
 }
 
+/// The Add-text box is sized before the text is stored, so it must not count what will be dropped.
+#[test]
+fn added_text_measures_a_spaced_paste_without_its_zero_width_characters() {
+    let plain = AddedText {
+        rect: [72.0, 600.0, 132.0, 700.0],
+        text: "abc def".into(),
+        size: 14.0,
+        char_spacing: 5.0,
+        align: Align::Right,
+        ..AddedText::default()
+    };
+    let pasted = AddedText { text: "a\u{2060}\u{2060}b\u{200B}c d\u{FEFF}ef".into(), ..plain.clone() };
+    assert_eq!(crate::added::text_width(&pasted), crate::added::text_width(&plain));
+    assert_eq!(crate::added::lines(&pasted), crate::added::lines(&plain));
+    assert_eq!(crate::added::text_rect(&pasted), crate::added::text_rect(&plain));
+}
+
 #[test]
 fn added_hebrew_text_is_drawn_right_to_left_and_stays_searchable() {
     let mut doc = fixture();
