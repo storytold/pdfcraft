@@ -222,6 +222,26 @@ pub(crate) const MAX_COLS: usize = 63;
 /// text that changed font or colour, such as a link inside a sentence, not two table cells.
 const INLINE_GAP: f64 = 0.5;
 
+/// The widest gap (as a fraction of the font size) after a run-in lead ([`leads`]): a caption's
+/// "Figure 2." is set an em space or less before its text.
+const LEAD_GAP: f64 = 1.5;
+
+/// Whether block `a` is a run-in lead of block `b` on its line ("Figure 2." before the caption's
+/// text): a line's start in another weight or slant that ends in a full stop or a colon, and `b`
+/// runs on over the rows below, starting where `a` starts, so `a` stands at the start of `b`'s
+/// paragraph however wide the space after it is set. A table's cell never wraps back under the
+/// cell before it.
+fn leads(a: &Block, b: &Block) -> bool {
+    let lead = first_row(a);
+    let styled = a.bold != b.bold || a.italic != b.italic;
+    styled
+        && a.row_boxes.len() <= 1
+        && a.text.trim_end().ends_with(['.', ':'])
+        && b.row_boxes.len() > 1
+        && lead[0].is_finite()
+        && (b.rect[0] - lead[0]).abs() <= COL_TOL
+}
+
 /// How many blocks ending near a block's start are looked at to find the one it continues; a
 /// page laid out so that many end at the same place stays quick.
 const CONTINUATION_PROBE: usize = 64;
@@ -271,17 +291,22 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
                 return None;
             }
             let start = first_row(b);
-            let k = by_end.partition_point(|(end, _)| *end < start[0] - INLINE_GAP * b.size);
+            // The blocks ending from a lead's gap before `b` starts to an overhang past it, nearest
+            // first (in `total_cmp`'s order, as `by_end` is sorted).
+            let (lo, hi) = (start[0] - LEAD_GAP * b.size, start[0] + overhang(b.size));
+            let k = by_end.partition_point(|(end, _)| end.total_cmp(&lo).is_lt());
+            let j = by_end.partition_point(|(end, _)| end.total_cmp(&hi).is_le());
             by_end
-                .get(k..)
+                .get(k..j)
                 .unwrap_or_default()
                 .iter()
-                .take_while(|(end, _)| *end <= start[0] + overhang(b.size))
+                .rev()
                 .take(CONTINUATION_PROBE)
                 .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, last_row(a), a)))
                 .filter(|(_, end, a)| {
                     a.rotation.abs() <= 0.1 && end[3].min(start[3]) - end[1].max(start[1]) > 0.5 * (end[3] - end[1]).min(start[3] - start[1])
                 })
+                .filter(|(_, end, a)| start[0] - end[2] <= INLINE_GAP * b.size || leads(a, b))
                 .min_by(|(_, a, _), (_, c, _)| (a[2] - start[0]).abs().total_cmp(&(c[2] - start[0]).abs()))
                 .map(|(ai, _, _)| ai)
         })

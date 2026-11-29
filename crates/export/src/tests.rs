@@ -1624,6 +1624,24 @@ fn a_slanted_word_that_leans_into_the_next_stays_in_its_line() {
     assert_eq!(word_texts(over), ["A label", "over another"]);
 }
 
+/// A caption's bold "Figure 2." starts its paragraph though the space after it is set wider than
+/// a word space: the caption's text runs on over the rows below, back under the lead.
+#[test]
+fn a_caption_lead_starts_its_caption() {
+    let text = "State machine of the tracer and the conditions that cause transitions to a new activity, in the dark box and \
+in the light gray boxes.";
+    let blocks = vec![
+        Block { bold: true, ..line("Figure 2.", 72.0, 120.0, 700.0) },
+        Block {
+            size: 10.0,
+            row_boxes: vec![[126.0, 700.0, 540.0, 712.0], [72.0, 686.0, 540.0, 698.0], [72.0, 672.0, 300.0, 684.0]],
+            ..block(text, 72.0, 672.0, 540.0, 712.0)
+        },
+        line("The next paragraph.", 72.0, 200.0, 640.0),
+    ];
+    assert_eq!(word_texts(blocks), [format!("Figure 2. {text}").as_str(), "The next paragraph."]);
+}
+
 /// A block that starts mid-line after a slanted word, runs on over the rows below and ends just
 /// before another slanted word still has that word and the text after it in its paragraph,
 /// though it starts right of them.
