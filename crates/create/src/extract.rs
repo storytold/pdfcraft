@@ -54,7 +54,7 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
     let all = pdfcraft_model::pages(doc);
     let mut out = ImageExport::default();
     let mut seen = HashSet::new();
-    let mut masks = Masks::new();
+    let mut masks = Masks::default();
     let mut held = 0usize;
     for &p in pages {
         let Some(page) = all.get(p) else { continue };
@@ -101,8 +101,14 @@ pub fn image_file(doc: &Document, image: ObjRef) -> Result<(&'static str, Vec<u8
 
 /// [`image_file`] within `budget`, for a caller making a file of many images.
 pub fn image_file_within(doc: &Document, image: ObjRef, budget: &mut ImageBudget) -> Result<(&'static str, Vec<u8>), String> {
+    image_file_reusing(doc, image, budget, &mut Masks::default())
+}
+
+/// [`image_file_within`], keeping the masks it has to copy in `masks` for the next image of the
+/// same document.
+pub fn image_file_reusing(doc: &Document, image: ObjRef, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
     match &*doc.get(image) {
-        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => self::image(doc, s, budget, &mut Masks::new()),
+        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => self::image(doc, s, budget, masks),
         _ => Err("not an image".into()),
     }
 }
@@ -662,21 +668,23 @@ fn stencil_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut Ima
     Some(with_mask(doc, r, masks, |m| gray_plane(doc, m, w, h, budget))?.into_iter().map(|v| 255 - v).collect())
 }
 
-/// The mask streams of one export that [`sized`] had to copy, by object: a mask many images share
-/// is copied once, not once per image.
-type Masks = HashMap<ObjRef, Stream>;
+/// The mask streams that [`sized`] had to copy for the images made so far, by object: a mask many
+/// images share is copied once, not once per image. A caller making files of many images from
+/// one document keeps one for all of them ([`image_file_reusing`]).
+#[derive(Default)]
+pub struct Masks(HashMap<ObjRef, Stream>);
 
 /// `f` on mask stream `r` with its `/Width` and `/Height` made direct ([`sized`]), taking the copy
 /// from `masks` or keeping it there. `None` when `r` is not a stream.
 fn with_mask<T>(doc: &Document, r: ObjRef, masks: &mut Masks, f: impl FnOnce(&Stream) -> Option<T>) -> Option<T> {
-    if let Some(m) = masks.get(&r) {
+    if let Some(m) = masks.0.get(&r) {
         return f(m);
     }
     let obj = doc.get(r);
     let Object::Stream(m) = &*obj else { return None };
     match sized(doc, m) {
         std::borrow::Cow::Borrowed(m) => f(m),
-        std::borrow::Cow::Owned(made) => f(masks.entry(r).or_insert(made)),
+        std::borrow::Cow::Owned(made) => f(masks.0.entry(r).or_insert(made)),
     }
 }
 
