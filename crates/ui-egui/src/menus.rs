@@ -219,6 +219,39 @@ const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
 const HELP: &[&str] =
     &["help.shortcuts", SEP, "help.app_page", "help.github", "help.website", "help.discord", SEP, "help.check_updates", SEP, "help.about"];
 
+/// Where the menu bar lists command `id`: the English titles of its menu and submenu, top menu first,
+/// as [`MenuBar`] builds them. The shortcuts window groups its rows by them. `None` for a command
+/// the bar lists by something other than its id (tools, documents, side panels) or not at all.
+pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
+    const PLACES: &[(&[&str], &[&str])] = &[
+        (FILE, &["File"]),
+        (CREATE, &["File", "Create"]),
+        (EXPORT, &["File", "Export"]),
+        (PROTECT, &["File", "Protect"]),
+        (EDIT, &["Edit"]),
+        (PAGES, &["Edit", "Pages"]),
+        (SIGN, &["Sign"]),
+        (WINDOW, &["Window"]),
+        (HELP, &["Help"]),
+        (ZOOM, &["View", "Zoom"]),
+        (&[ROTATE_CW, ROTATE_CCW], &["View", "Rotate view"]),
+        (NAVIGATION, &["View", "Page navigation"]),
+        (DISPLAY, &["View", "Page display"]),
+        (PANES, &["View"]),
+        (PANE_COMMANDS, &["View"]),
+        (MODES, &["View"]),
+        (THEMES, &["View", "Display theme"]),
+        (&["view.palette"], &["View"]),
+    ];
+    if id == SEP {
+        return None;
+    }
+    if FILL.iter().any(|(fill, _)| *fill == id) {
+        return Some(&["Sign", "Fill & Sign"]);
+    }
+    PLACES.iter().find(|(ids, _)| ids.contains(&id)).map(|(_, path)| *path)
+}
+
 /// A registry shortcut as a craft-keymap chord: `command` is ⌘ (Ctrl elsewhere) and `mac_ctrl`
 /// the Control key on macOS. `None` for a key craft-keymap doesn't name.
 pub(crate) fn chord(s: Shortcut) -> Option<Chord> {
@@ -264,8 +297,9 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions::new(APP_NAME).label(&translate)
 }
 
-/// Whether a dialog, a prompt or the command palette holds the window: the one gate over commands
-/// and the menus.
+/// Whether a dialog, a prompt or the command palette holds the window: the gate over the menu bar's
+/// keys and the native menu. The command gate (`commands::catalog::command_input`) leaves the
+/// palette out, so the palette lists and runs the commands as the window under it has them.
 pub(crate) fn gated(app: &PdfCraftApp) -> bool {
     app.modal_open() || app.palette_open
 }
@@ -280,7 +314,7 @@ pub(crate) fn text_editing(ctx: &egui::Context) -> bool {
 impl PdfCraftApp {
     /// The app's menus for this frame, before the platform layout: every item's label, shortcut,
     /// enabled and checked state follow the item's command (`commands::catalog::command_input`). A
-    /// modal dialog doesn't grey anything here; that is the command gate's job ([`gated`]).
+    /// modal dialog doesn't grey anything here; the command gate there does.
     pub fn menu_bar(&self, ctx: &egui::Context) -> MenuBar {
         let mac = crate::commands::mac_shortcuts(ctx);
         let mut used: Vec<&str> = Vec::new();
@@ -514,6 +548,9 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     let gate = Gate::default().modal(gated(app)).text_editing(text_editing(ctx));
     let clicks = app.native_menu.as_mut().map(|native| {
+        // The menu events since the last frame, before the gate as craft-menu asks: clicks wait
+        // for `take_clicks`, key equivalents become the key presses they were.
+        native.poll(ctx);
         native.set_gate(gate);
         native.take_clicks(ctx)
     });
