@@ -596,7 +596,9 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
         && line.element == shown.element
         && line.paint == shown.paint
         && same(&line.origin.tm[..4], &shown.tm.0[..4])
-        && same(&line.origin.ctm, &shown.state.ctm.0)
+        // The CTM may move each object: a producer that places every glyph with its own `cm`
+        // sets one word in many objects (p1040's table headers). The pen checks where they sit.
+        && same(&line.origin.ctm[..4], &shown.state.ctm.0[..4])
         && within(&[a.char_spacing, a.word_spacing], &[b.char_spacing, b.word_spacing], em.max(1e-6))
         && same(&[a.scale, a.rise], &[b.scale, b.rise])
         && a.fill.len() == b.fill.len()

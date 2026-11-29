@@ -11790,6 +11790,37 @@ fn a_tj_with_a_surplus_array_reads_the_last_one() {
     assert_eq!(lines[0].text, "LASTARR", "the operand immediately before TJ, as the page draws: {lines:?}");
 }
 
+/// A producer that places every glyph with a `cm` of its own (p1040's tax table headers) sets
+/// one word in many text objects: it reads as the word, not one letter per line ("M arried"),
+/// and a gap a word space wide between two such words is still a space.
+#[test]
+fn a_word_set_one_glyph_per_matrix_reads_as_one_word() {
+    // Helvetica advances at 10 pt; the second word starts a space (2.78 pt) after the first.
+    let mut x = 72.0;
+    let mut content = String::new();
+    for (glyph, advance) in [
+        ("M", 8.33),
+        ("a", 5.56),
+        ("r", 3.33),
+        ("r", 3.33),
+        ("i", 2.22),
+        ("e", 5.56),
+        ("d", 5.56),
+        (" ", 2.78),
+        ("o", 5.56),
+        ("n", 5.56),
+        ("e", 5.56),
+    ] {
+        // The space is not drawn: only the gap says it is there.
+        if glyph != " " {
+            content.push_str(&format!("q 1 0 0 1 {x:.2} 700 cm BT /F1 10 Tf 0 0 Td ({glyph}) Tj ET Q\n"));
+        }
+        x += advance;
+    }
+    let lines = text::text_lines(&text_page(&content), 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["Married one"]);
+}
+
 /// A producer wrote `0.0001 Tc` on one word of a line (Word through macOS Quartz). That spacing
 /// can't be seen, so the word stays on its line; spacing that can be seen still keeps runs apart.
 #[test]
