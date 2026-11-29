@@ -40,6 +40,9 @@ const MAX_LIST_START: u32 = 20;
 
 /// The room (points) a section keeps between its body and the top of its footer.
 const FOOTER_GAP: f64 = 4.0;
+/// The room (points) a section without a footer gives its body below the PDF's lowest line: less
+/// than a line, so a column holds the lines the PDF gives it and no more.
+const BOTTOM_SLACK: f64 = 2.0;
 /// A line pitch is read as one between these shares of the text size; outside them it is two
 /// lines' worth of a paragraph whose rows were misread.
 const MIN_PITCH: f64 = 0.8;
@@ -2381,6 +2384,11 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         {
             let room = (top + FOOTER_GAP).clamp(geometry::MIN_MARGIN, f64::from(sec.margin_bottom)) as f32;
             sec.margin_bottom = sec.margin_bottom.min(room);
+        } else if margins.is_some_and(|m| m[2] <= f64::from(sec.margin_bottom) + 0.01) {
+            // The lowest line of the PDF's text ends at the measured margin, at its descenders;
+            // Word's line box reaches a little below them, and a column that holds exactly the
+            // PDF's lines would push its last one onto the next column or page.
+            sec.margin_bottom = (sec.margin_bottom - BOTTOM_SLACK as f32).max(sec.margin_bottom.min(geometry::MIN_MARGIN as f32));
         }
         match pages.get(i) {
             // A positioned page keeps every item where the PDF has it, running ones included.

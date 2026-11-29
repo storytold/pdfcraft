@@ -2771,6 +2771,27 @@ fn a_tight_bullet_hangs_like_its_neighbours() {
     assert!(xml.contains("w:hanging=\"360\""), "{xml}");
 }
 
+/// Without a footer, a page's body reaches a little below its lowest line: Word's line box ends
+/// a little below the descenders the PDF's box ends at, and a column holding exactly the PDF's
+/// lines must not push its last one on.
+#[test]
+fn the_body_reaches_below_its_lowest_line() {
+    let pages: Vec<Page> = ["Scope of the work.", "Payment and schedule."]
+        .into_iter()
+        .map(|body| Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: vec![line(body, 72.0, 400.0, 700.0), line(body, 72.0, 400.0, 60.0)],
+            ..Page::default()
+        })
+        .collect();
+    let xml = part(&docx(&pages, "No footer"), "word/document.xml");
+    let bottoms: Vec<f64> = xml.split("w:bottom=\"").skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect();
+    assert_eq!(bottoms.len(), 2, "{xml}");
+    // The lowest line ends 60pt up (1200 twentieths).
+    assert!(bottoms.iter().all(|b| *b < 1200.0 && *b > 1100.0), "{bottoms:?}");
+}
+
 /// A page's body may run down to just above its footer: Word setting a line a little lower than
 /// the PDF must not push it onto a page of its own.
 #[test]
