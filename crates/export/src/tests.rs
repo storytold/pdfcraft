@@ -4621,3 +4621,58 @@ fn a_table_is_no_wider_than_its_text_column() {
     let indent = w.props.indent.unwrap_or(0.0);
     assert!(indent >= 0.0 && indent + total <= 468.05, "{indent} + {total} pt in a 468 pt column: {:?}", w.grid);
 }
+
+/// An index page: a title over the first column, a rule under it across the page, and three
+/// columns of short entries, each an entry and its page reference a little after it; the tags
+/// set the whole index as one table.
+fn index_page() -> Page {
+    let at = |t: &str, x0: f64, x1: f64, y: f64| Block { size: 8.0, ..block(t, x0, y, x1, y + 8.0) };
+    let mut blocks = vec![Block { size: 12.0, ..block("Index to Instructions", 42.0, 730.0, 160.0, 742.0) }];
+    for (c, left) in [42.0, 224.0, 406.0].into_iter().enumerate() {
+        for k in 0..20u32 {
+            let y = 700.0 - 9.5 * f64::from(k);
+            // Entries of different lengths; every fifth a sub-entry set a little in.
+            let (indent, width) = (if k % 5 == 4 { 8.0 } else { 0.0 }, 40.0 + f64::from((k * 7 + c as u32 * 3) % 50));
+            let tag = Some(CellTag { table: 1, row: k, cell: c as u32, header: false, ..CellTag::default() });
+            let entry = format!("Entry {c} {k}");
+            blocks.push(Block { cell: tag, ..at(&entry, left + indent, left + indent + width, y) });
+            let x = left + indent + width + 6.0;
+            blocks.push(Block { cell: tag, color: [0.0, 0.3, 0.8], ..at(&format!("{}", 10 + k), x, x + 8.0, y) });
+        }
+    }
+    Page { width: 612.0, height: 792.0, blocks, rules: vec![[42.0, 724.0, 570.0, 724.0]], ..Page::default() }
+}
+
+/// An index's entries flow in three Word columns under its title, each entry and its reference
+/// one paragraph, and no table, though they don't fill their columns as running text does.
+#[test]
+fn an_index_in_three_columns_flows_in_three_columns() {
+    let p = index_page();
+    let split = crate::columns::columns(&p);
+    assert!(split.as_ref().is_some_and(|s| s.columns.len() == 3 && s.top.blocks.len() == 1), "{:?}", split.map(|s| s.gutters));
+    let xml = part(&docx(&[p], "Index"), "word/document.xml");
+    assert!(xml.contains("w:num=\"3\""), "three columns");
+    assert!(!xml.contains("<w:tbl>"), "no table");
+    assert!(xml.contains(">Entry 1 7 </w:t>") || xml.contains(">Entry 1 7</w:t>"), "{xml}");
+    let para = xml.split("</w:p>").find(|p| p.contains(">Entry 1 7")).unwrap_or_default();
+    assert!(para.contains(">17</w:t>"), "the entry and its reference are one paragraph: {para}");
+}
+
+/// A form of two columns, conditions on the left and a short answer on the right of each ("If
+/// you… / Then use…"), has too few lines to be an index: it is not columns.
+#[test]
+fn a_form_of_short_answers_beside_conditions_is_not_columns() {
+    // An introduction across the page above the form.
+    let intro = "For 2025, you will use Form 1040 or 1040-SR, and one or more schedules.";
+    let mut blocks = vec![Block { size: 9.0, ..block(intro, 72.0, 730.0, 540.0, 742.0) }];
+    for k in 0..7 {
+        let y = 700.0 - 40.0 * f64::from(k);
+        blocks.push(Block {
+            size: 9.0,
+            ..block("Have additional income, such as business income, or\nunemployment compensation.", 72.0, y - 20.0, 360.0, y)
+        });
+        blocks.push(Block { size: 12.0, bold: true, ..block(&format!("Schedule {k}, Part I"), 380.0, y - 14.0, 470.0, y - 2.0) });
+    }
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    assert!(crate::columns::columns(&p).is_none());
+}

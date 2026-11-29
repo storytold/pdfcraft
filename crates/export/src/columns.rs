@@ -5,7 +5,7 @@
 //! positioned text. Only the simple case is taken: text across a gutter only above and below the
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
-use super::layout::{Block, Page, body_size};
+use super::layout::{Block, Page, body_size, first_row, last_row};
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
@@ -135,11 +135,19 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     if share(in_columns, all) < IN_COLUMNS || chars.iter().any(|c| share(*c, in_columns) < per_column) {
         return None;
     }
-    if fill.iter().zip(&chars).any(|(f, c)| f / (*c).max(1) as f64 <= FILLS_COLUMN - f64::EPSILON) {
+    let column_of = |r: &[f64; 4]| match part_of(r) {
+        Some(Part::Column(k)) => Some(k),
+        _ => None,
+    };
+    // Lines that don't fill their columns are a table's cells, or the entries of an index.
+    let short_lines = fill.iter().zip(&chars).any(|(f, c)| f / (*c).max(1) as f64 <= FILLS_COLUMN - f64::EPSILON);
+    let entries = short_lines && entries_in_columns(text, &column_of, n, em);
+    if short_lines && !entries {
         return None;
     }
     // A tagged table with cells in columns on both sides of a gutter is a table, not columns. One
-    // in a band (a title beside an introduction) flows there, in one column.
+    // in a band (a title beside an introduction) flows there, in one column. An index the tags
+    // set as one table is still its columns of entries.
     let mut sides: Vec<(u32, usize)> = text
         .iter()
         .filter_map(|b| match part_of(&b.rect) {
@@ -149,7 +157,7 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
         .collect();
     sides.sort_unstable();
     sides.dedup();
-    if sides.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if a == b)) {
+    if !entries && sides.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if a == b)) {
         return None;
     }
     // Columns are wide enough for running text.
@@ -169,7 +177,9 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
             && edges.iter().any(|e| r[0] < e[0] && r[2] > e[1])
             && column_y.is_some_and(|[l, h]| r[3] >= l - 0.5 && r[1] <= h + 0.5)
     };
-    if page.rules.iter().any(joins) || page.fills.iter().any(|f| joins(&f.rect)) {
+    // A rule across an index's columns (under its title, set among the first entries) parts
+    // nothing.
+    if (!entries && page.rules.iter().any(joins)) || page.fills.iter().any(|f| joins(&f.rect)) {
         return None;
     }
     // A picture across a gutter between the columns is not columns. (A table across one has
@@ -178,13 +188,157 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     if page.images.iter().any(|im| finite(&im.rect) && part_of(&im.rect).is_none()) {
         return None;
     }
+    // An index's title stands over its first column, above a rule across all of them: it is the
+    // band above, as the rule is its underline and the columns start under it.
+    let first_gutter = edges.first().map_or(f64::INFINITY, |e| e[0]);
+    let last_gutter = edges.last().map_or(f64::NEG_INFINITY, |e| e[1]);
+    let title_rule = page
+        .rules
+        .iter()
+        .filter(|r| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= 3.0 && r[0] < first_gutter && r[2] > last_gutter)
+        .map(|r| r[1])
+        // Under some of the column text: not a rule over the page.
+        .filter(|y| text.iter().any(|b| b.rect[1] >= *y && matches!(part_of(&b.rect), Some(Part::Column(_)))))
+        .reduce(f64::max)
+        .filter(|_| entries);
+    let place = |r: &[f64; 4]| if title_rule.is_some_and(|y| r[1] >= y - 0.5) { Some(Part::Top) } else { part_of(r) };
     let part = |want: Part| Page {
         // Blocks with no text or no place go with the top band, where they do no harm.
-        blocks: page.blocks.iter().filter(|b| finite(&b.rect).then(|| part_of(&b.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
-        images: page.images.iter().filter(|im| finite(&im.rect).then(|| part_of(&im.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
+        blocks: page.blocks.iter().filter(|b| finite(&b.rect).then(|| place(&b.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
+        images: page.images.iter().filter(|im| finite(&im.rect).then(|| place(&im.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
         ..page.clone()
     };
-    Some(Split { top: part(Part::Top), columns: (0..n).map(|k| part(Part::Column(k))).collect(), bottom: part(Part::Bottom), gutters: edges })
+    let mut columns: Vec<Page> = (0..n).map(|k| part(Part::Column(k))).collect();
+    if entries {
+        for column in &mut columns {
+            run_on_entries(&mut column.blocks, em);
+        }
+    }
+    Some(Split { top: part(Part::Top), columns, bottom: part(Part::Bottom), gutters: edges })
+}
+
+/// An index or a list of short entries in columns has at least this many lines in each column.
+const MIN_ENTRIES: usize = 12;
+/// An entry starts at its column's left edge, or a sub-entry at most this many ems in from it.
+const ENTRY_INDENT: f64 = 2.5;
+/// At least this share of a column's lines start at its left edge ([`ENTRY_INDENT`]) with a
+/// letter: entries are words, not the figures of a table's rows.
+const AT_EDGE: f64 = 0.85;
+/// At least this share of a column's lines end in a page reference (a figure): an index entry's.
+const REFERENCES: f64 = 0.5;
+/// A word this many ems or more past the text before it on its line starts another entry beside
+/// it: the line is in two columns.
+const ENTRY_GAP: f64 = 2.0;
+/// The line pitch of the columns differs by at most this ratio: entries set alike in each.
+const PITCH_SPREAD: f64 = 1.2;
+
+/// Whether the column text of `text` (`column_of` gives a block's column of `n`, `None` for a
+/// band's) is an index or a list of short entries in columns, whose lines don't fill their
+/// column ([`FILLS_COLUMN`]) as running text does: each column holds many lines
+/// ([`MIN_ENTRIES`]), nearly all starting at the column's left edge with a word, half or more
+/// ending in a page reference, and the columns' lines are about as far apart. A form's labels
+/// and values, a table's rows of figures and a few lines side by side are not.
+fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<usize>, n: usize, em: f64) -> bool {
+    let mut pitches = Vec::with_capacity(n);
+    for k in 0..n {
+        let mut blocks: Vec<&Block> = text.iter().copied().filter(|b| column_of(&b.rect) == Some(k)).collect();
+        let mid = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
+        blocks.sort_by(|a, b| mid(b).total_cmp(&mid(a)));
+        // The column's lines, top down: the blocks whose middles fall in the first one's height.
+        let mut lines: Vec<Vec<&Block>> = Vec::new();
+        for b in blocks {
+            match lines.last_mut() {
+                Some(line) if line.first().is_some_and(|a| a.rect[1] <= mid(b) && mid(b) <= a.rect[3]) => line.push(b),
+                _ => lines.push(vec![b]),
+            }
+        }
+        if lines.len() < MIN_ENTRIES {
+            return false;
+        }
+        // Two entries side by side on a line are two columns, not one.
+        let side_by_side = |line: &mut Vec<&Block>| {
+            line.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+            line.windows(2)
+                .any(|w| matches!(w, [a, b] if b.rect[0] - a.rect[2] > ENTRY_GAP * em && b.text.trim_start().starts_with(char::is_alphabetic)))
+        };
+        if lines.iter_mut().any(side_by_side) {
+            return false;
+        }
+        let left = lines.iter().flatten().map(|b| b.rect[0]).fold(f64::INFINITY, f64::min);
+        let starts_entry = |line: &[&Block]| {
+            line.iter()
+                .min_by(|a, b| a.rect[0].total_cmp(&b.rect[0]))
+                .is_some_and(|b| b.rect[0] - left <= ENTRY_INDENT * em && b.text.trim_start().starts_with(char::is_alphabetic))
+        };
+        let ends_in_reference = |line: &[&Block]| {
+            line.iter().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2])).is_some_and(|b| b.text.trim_end().ends_with(|c: char| c.is_ascii_digit()))
+        };
+        let at_edge = lines.iter().filter(|l| starts_entry(l)).count();
+        let referenced = lines.iter().filter(|l| ends_in_reference(l)).count();
+        let share = |m: usize| m as f64 / lines.len() as f64;
+        if share(at_edge) < AT_EDGE || share(referenced) < REFERENCES {
+            return false;
+        }
+        // The usual step from one line to the next, leaving out the space between groups.
+        let mut steps: Vec<f64> = lines
+            .windows(2)
+            .filter_map(|w| Some(mid(w.first()?.first()?) - mid(w.get(1)?.first()?)))
+            .filter(|s| *s > 0.0 && *s <= 3.0 * em)
+            .collect();
+        steps.sort_by(f64::total_cmp);
+        let Some(&pitch) = steps.get(steps.len() / 2) else { return false };
+        pitches.push(pitch);
+    }
+    let (low, high) = pitches.iter().fold((f64::INFINITY, 0.0f64), |(l, h), p| (l.min(*p), h.max(*p)));
+    low > 0.0 && high <= low * PITCH_SPREAD
+}
+
+/// In the `blocks` of a column of index entries, each page reference set a little after the
+/// entry it follows on its line (more than a word space, up to [`ENTRY_GAP`] `em`) moves up to
+/// where that text ends, so it runs on in the entry's paragraph ("Alimony paid 95") instead of
+/// standing in a column of a table of its own. A reference that opens with a figure or a
+/// bracket keeps a word space before it. A Tagged PDF may set each column of an index as a table,
+/// an entry and its references a row: the entries are lines that flow in their column, and they
+/// lose their cells.
+fn run_on_entries(blocks: &mut [Block], em: f64) {
+    for b in blocks.iter_mut() {
+        b.cell = None;
+    }
+    let mid = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
+    let mut order: Vec<usize> = (0..blocks.len()).filter(|&i| blocks.get(i).is_some_and(|b| finite(&b.rect))).collect();
+    let rect = |i: usize| blocks.get(i).map_or([0.0; 4], |b| b.rect);
+    order.sort_by(|&a, &b| mid(&rect(b)).total_cmp(&mid(&rect(a))));
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    for i in order {
+        match lines.last_mut() {
+            Some(line) if line.first().is_some_and(|&a| rect(a)[1] <= mid(&rect(i)) && mid(&rect(i)) <= rect(a)[3]) => line.push(i),
+            _ => lines.push(vec![i]),
+        }
+    }
+    for mut line in lines {
+        line.sort_by(|&a, &b| first_row_of(blocks, a)[0].total_cmp(&first_row_of(blocks, b)[0]));
+        for pair in line.windows(2) {
+            let [a, b] = pair else { continue };
+            let end = blocks.get(*a).map_or(f64::NAN, |x| last_row(x)[2]);
+            let Some(next) = blocks.get_mut(*b) else { continue };
+            let gap = first_row(next)[0] - end;
+            let reference = next.text.trim_start().starts_with(|c: char| !c.is_alphabetic());
+            if reference && gap > 0.0 && gap <= ENTRY_GAP * em {
+                next.space_around[0] |= next.text.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == '(');
+                if let Some(r) = next.row_boxes.first_mut() {
+                    r[0] = end;
+                }
+                if next.row_boxes.len() <= 1 {
+                    next.rect[0] = end;
+                }
+            }
+        }
+    }
+}
+
+/// The first row of block `i` of `blocks` ([`first_row`]); nowhere when there is no such block.
+fn first_row_of(blocks: &[Block], i: usize) -> [f64; 4] {
+    blocks.get(i).map_or([f64::NAN; 4], first_row)
 }
 
 /// The most pairs of a band split and a column block weighed in choosing the bands; past it the
