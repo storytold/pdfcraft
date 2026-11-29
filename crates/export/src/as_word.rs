@@ -1387,7 +1387,9 @@ const ROW_SLACK: f64 = 1.0;
 
 /// The box of each row upright block `bl` was drawn in, top down, when it was drawn in several
 /// and they are known: finite, inside the block's box and in order down it. Rows measured
-/// somewhere else (in a space the block's box was not mapped from) say nothing about it.
+/// somewhere else (in a space the block's box was not mapped from) say nothing about it. This
+/// guard keeps a reader's wrong rows from placing a box's lines somewhere else on the page: rows
+/// of blocks after a contents entry once came from the page's first lines.
 fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
     let r = bl.rect;
     let inside = |b: &[f64; 4]| {

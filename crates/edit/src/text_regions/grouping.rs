@@ -154,16 +154,35 @@ pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
         {
             // Tab leaders are a single reading row, even when the title, dots and page
             // number are separate text objects far apart. Do not merge neighbouring entries.
-            blocks.extend(group_layout(lines.get(start..offset).unwrap_or_default(), false));
+            blocks.extend(at(group_layout(lines.get(start..offset).unwrap_or_default(), false), |i| vec![start + i]));
             let mut line = first.clone();
             line.text = text;
             line.rect = row.iter().map(|line| line.rect).reduce(union).unwrap_or(first.rect);
-            blocks.extend(group_layout(std::slice::from_ref(&line), false));
+            // The entry is read as one joined line; its block stands for every line on the row.
+            let entry: Vec<usize> = (offset..offset + row.len()).collect();
+            blocks.extend(at(group_layout(std::slice::from_ref(&line), false), |_| entry.clone()));
             start = offset + row.len();
         }
         offset += row.len();
     }
-    blocks.extend(group_layout(lines.get(start..).unwrap_or_default(), false));
+    blocks.extend(at(group_layout(lines.get(start..).unwrap_or_default(), false), |i| vec![start + i]));
+    blocks
+}
+
+/// Blocks grouped from part of a page's lines, their line indexes turned into indexes into
+/// all of them by `to`, which gives the page lines a part's line stands for. Readers look rows
+/// and structure up by these indexes: left relative to the part, the blocks after a contents
+/// entry pointed at the page's first lines, and their row boxes landed outside them.
+fn at(mut blocks: Vec<TextBlock>, to: impl Fn(usize) -> Vec<usize>) -> Vec<TextBlock> {
+    for block in &mut blocks {
+        block.lines = block.lines.iter().flat_map(|&i| to(i)).collect();
+        for row in &mut block.rows {
+            *row = row.iter().flat_map(|&i| to(i)).collect();
+        }
+        for span in &mut block.spans {
+            span.1 = to(span.1).first().copied().unwrap_or(span.1);
+        }
+    }
     blocks
 }
 

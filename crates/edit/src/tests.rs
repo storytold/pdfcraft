@@ -11993,6 +11993,26 @@ fn reading_keeps_dotted_leader_entries_whole_and_in_order() {
     );
 }
 
+/// The blocks after a dotted-leader entry keep their own lines: reading grouped them apart from
+/// the entry and indexed their lines from that group's start, so their row boxes were the page's
+/// first lines' (off the block, on p1040's contents page) and exports set them in the wrong place.
+#[test]
+fn rows_after_a_contents_entry_lie_inside_their_block() {
+    let content = "BT /F1 12 Tf 72 700 Td (Scope) Tj ET BT /F1 12 Tf 250 700 Td (..........) Tj ET BT /F1 12 Tf 500 700 Td (3) Tj ET
+                   q 1 0 0 1 20 -300 cm BT /F1 12 Tf 72 600 Td (Body text under a matrix.) Tj ET                    BT /F1 12 Tf 72 582 Td (Its second row.) Tj ET Q";
+    let read = text::reading_blocks_checked(&text_page(content), 0).unwrap();
+    assert_eq!(read.blocks.len(), 2, "{:?}", read.blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+    for (block, rows) in read.blocks.iter().zip(&read.row_rects) {
+        assert_eq!(rows.len(), block.rows.len(), "{}", block.text);
+        let inside =
+            |r: &[f64; 4]| r[0] >= block.rect[0] - 0.5 && r[1] >= block.rect[1] - 0.5 && r[2] <= block.rect[2] + 0.5 && r[3] <= block.rect[3] + 0.5;
+        assert!(rows.iter().all(inside), "{}: {rows:?} outside {:?}", block.text, block.rect);
+    }
+    // The entry's one row reaches from its title to its page number.
+    let entry = read.row_rects.first().and_then(|r| r.first()).unwrap();
+    assert!(entry[2] > 500.0 && entry[0] < 80.0, "{entry:?}");
+}
+
 /// #3803: Tesseract and PDFium write invisible (`3 Tr`) OCR layers in a `/Glyphless` CIDFontType2
 /// whose `/ToUnicode` and `/W` cover Latin text while `/CIDToGIDMap` maps every CID to GID 1 (a
 /// solid rectangle). Rewriting such text as visible (`0 Tr`) must substitute a real font rather
