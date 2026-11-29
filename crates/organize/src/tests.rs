@@ -1610,8 +1610,8 @@ fn layers_are_registered_with_their_default_state() {
     assert!(!catalog(&out).contains(b"OCProperties"));
 }
 
-/// Issue #8238: inserting a file rebuilds `/OCProperties /D` and used to drop `/Name`, `/BaseState`
-/// and `/Order`. PDF/A-2 and PDF/A-3 require the name (ISO 19005-2/-3 clause 6.9).
+/// Issue #8238: inserting a file rebuilds `/OCProperties /D` and used to drop `/Name` and
+/// `/Order`. PDF/A-2 and PDF/A-3 require the name (ISO 19005-2/-3 clause 6.9).
 #[test]
 fn inserted_file_keeps_its_layer_configuration() {
     let layers = open(build(
@@ -1637,7 +1637,6 @@ fn inserted_file_keeps_its_layer_configuration() {
     let groups = props.get(b"OCGs").and_then(Object::as_array).unwrap();
     let config = props.get(b"D").and_then(Object::as_dict).unwrap();
     assert_eq!(config.get(b"Name").and_then(Object::as_string).map(|s| s.to_text()).as_deref(), Some("Layers"));
-    assert_eq!(config.get(b"BaseState").and_then(Object::as_name), Some(b"OFF".as_slice()));
     let order = config.get(b"Order").and_then(Object::as_array).unwrap();
     assert_eq!(order.len(), 3, "{order:?}");
     assert_eq!(order[0].as_string().map(|s| s.to_text()).as_deref(), Some("Group"));
@@ -1650,7 +1649,7 @@ fn inserted_file_keeps_its_layer_configuration() {
     assert_eq!(order[1], by_name("B").unwrap(), "order follows the source, not the property list");
     assert_eq!(order[2], by_name("A").unwrap());
     let off = config.get(b"OFF").and_then(Object::as_array).unwrap();
-    assert!(off.contains(&order[1]) && off.contains(&order[2]), "base state OFF still hides both layers");
+    assert!(off.contains(&order[1]) && off.contains(&order[2]), "the source's base state OFF still hides both layers");
 
     // A source configuration with no name still gets one: clause 6.9 rejects an empty `/D`.
     let unnamed = open(build(
@@ -1674,6 +1673,81 @@ fn inserted_file_keeps_its_layer_configuration() {
     let props = host.resolve(catalog(&host).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
     let config = props.get(b"D").and_then(Object::as_dict).unwrap();
     assert_eq!(config.get(b"Name").and_then(Object::as_string).map(|s| s.to_text()).as_deref(), Some("Default"));
+}
+
+/// A one-page file whose page uses `groups` (the bodies of objects 4 on), with `/D` as `config`.
+/// `extra` objects follow the groups.
+fn layered(groups: &[&str], config: &str, extra: &[String]) -> Document {
+    let refs: Vec<String> = (0..groups.len()).map(|i| format!("{} 0 R", i + 4)).collect();
+    let used: String = refs.iter().enumerate().map(|(i, r)| format!("/L{i} {r} ")).collect();
+    let mut bodies = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{}] /D {config} >> >>", refs.join(" ")),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Resources << /Properties << {used}>> >> >>"),
+    ];
+    bodies.extend(groups.iter().map(|name| format!("<< /Type /OCG /Name ({name}) >>")));
+    bodies.extend_from_slice(extra);
+    open(build(&bodies, "/Root 1 0 R"))
+}
+
+fn layer_config(doc: &Document) -> Dict {
+    let props = doc.resolve(catalog(doc).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
+    doc.resolve(props.get(b"D").unwrap()).as_dict().cloned().unwrap()
+}
+
+/// A host layer named in neither `/ON` nor `/OFF` is visible only through the default base state,
+/// so inserting a file whose base state is `/OFF` must not change it.
+#[test]
+fn inserting_a_base_state_off_file_leaves_host_layers_visible() {
+    let mut host = layered(&["Host"], "<< /Name (Host layers) >>", &[]);
+    let source = layered(&["Shown", "Hidden"], "<< /BaseState /OFF /ON [4 0 R] >>", &[]);
+    insert_file_pages(&mut host, &source, "source", &[0], 1, FieldConflicts::Rename).unwrap();
+    let out = full_roundtrip(&host);
+    let config = layer_config(&out);
+    assert_ne!(config.get(b"BaseState").and_then(Object::as_name), Some(b"OFF".as_slice()), "the host's layer would be hidden");
+    let names = |key: &[u8]| -> Vec<String> {
+        let groups = config.get(key).and_then(Object::as_array).cloned().unwrap_or_default();
+        groups.iter().map(|g| out.resolve(g).as_dict().unwrap().get(b"Name").and_then(Object::as_string).unwrap().to_text()).collect()
+    };
+    assert!(!names(b"OFF").contains(&"Host".to_string()));
+    assert!(names(b"ON").contains(&"Shown".to_string()), "the copied layers keep their own state");
+    assert!(names(b"OFF").contains(&"Hidden".to_string()));
+}
+
+/// A damaged `/Order` can refer to itself, share arrays so that following every path takes
+/// exponential time, or nest without end. Each insert finishes, and every copied layer is listed.
+#[test]
+fn hostile_layer_orders_are_bounded() {
+    let itself = vec!["[4 0 R 5 0 R]".to_string()];
+    let each_other = vec!["[6 0 R]".to_string(), "[5 0 R 4 0 R]".to_string()];
+    let mut doubling: Vec<String> = (6..70).map(|next| format!("[{next} 0 R {next} 0 R]")).collect();
+    doubling.push("[4 0 R]".into());
+    let mut deep: Vec<String> = (6..20_000).map(|next| format!("[{next} 0 R]")).collect();
+    deep.push("[4 0 R]".into());
+    for (what, extra) in [("itself", itself), ("each other", each_other), ("doubling", doubling), ("deep", deep)] {
+        let source = layered(&["A"], "<< /Order 5 0 R >>", &extra);
+        let mut host = open(build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+                "<< /Type /Page /Parent 2 0 R >>".into(),
+            ],
+            "/Root 1 0 R",
+        ));
+        insert_file_pages(&mut host, &source, "source", &[0], 1, FieldConflicts::Rename).unwrap();
+        // Saved and reopened: what is written must be shallow enough to be read back.
+        let out = full_roundtrip(&host);
+        let mut pending = layer_config(&out).get(b"Order").and_then(Object::as_array).cloned().unwrap_or_default();
+        let mut listed = 0;
+        while let Some(entry) = pending.pop() {
+            match entry {
+                Object::Ref(_) => listed += 1,
+                Object::Array(items) => pending.extend(items),
+                _ => {}
+            }
+        }
+        assert!(listed > 0, "{what}: the copied layer is missing from /Order");
+    }
 }
 
 /// The top-level bookmarks' titles, in order.
