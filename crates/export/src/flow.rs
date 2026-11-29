@@ -127,9 +127,11 @@ const FULL_LINE: (f64, f64) = (3.0, 0.12);
 /// it and still be at the same left edge.
 const SAME_LEFT: f64 = 2.0;
 
-/// How many paragraphs before one (top to bottom, then left to right) are looked at for the line it
-/// wraps from: other columns' paragraphs that start between the two lines come between them.
-const WRAP_LOOKBACK: usize = 8;
+/// How many paragraph pairs [`join_wrapped`] may compare on one page. Any earlier paragraph can
+/// hold the line a paragraph wraps from: on a page of columns, the other columns' paragraphs that
+/// start between the two lines come between them, as many as there are columns and lines. Past
+/// the budget the paragraphs left stand on their own, so a hostile page of many stays quick.
+const WRAP_BUDGET: usize = 4_000_000;
 
 /// How far after its bullet (as a multiple of the bullet's size) a list item's text may start: a
 /// tab stop away.
@@ -411,11 +413,11 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
     // On a page of columns, a paragraph that starts on another column's line can come between a
     // line and the line it wraps onto, so the paragraphs just before are all looked at.
     let mut out: Vec<(Vec<Run<'a>>, u8)> = Vec::with_capacity(paras.len());
+    let mut budget = WRAP_BUDGET;
     for para in paras {
         let lvl = level(&para);
-        let start = out.len().saturating_sub(WRAP_LOOKBACK);
         let into =
-            out.get_mut(start..).unwrap_or_default().iter_mut().rev().find(|(prev, l)| *l == 0 && lvl == 0 && wraps_into(prev, &para, [left, right]));
+            out.iter_mut().rev().take_while(|_| lvl == 0 && step(&mut budget)).find(|(prev, l)| *l == 0 && wraps_into(prev, &para, [left, right]));
         match into {
             Some((prev, _)) => {
                 // The line break was a word space, unless the line ends in a hyphen; the hyphen

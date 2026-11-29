@@ -1764,6 +1764,30 @@ fn a_line_wraps_into_its_own_column() {
     assert!(texts.iter().any(|t| t == "a left column note starts here"), "{texts:?}");
 }
 
+/// However many columns a page has, a line in the last column runs on into the line below it, though
+/// every other column starts a paragraph between the two lines (here eleven columns, at two text
+/// sizes).
+#[test]
+fn a_line_wraps_into_its_own_column_past_any_number_of_columns() {
+    for size in [9.0, 12.0] {
+        let (pitch, width, gap) = (1.2 * size, 130.0, 12.0);
+        let at = |k: usize| 36.0 + k as f64 * (width + gap);
+        let row = |t: &str, k: usize, x1: f64, top: f64| Block { size, ..block(t, at(k), top - size, x1, top) };
+        // Each other column ends a paragraph on the last column's line and starts another under it.
+        let mut blocks = Vec::new();
+        for k in 0..10 {
+            blocks.push(row("its paragraph ends here.", k, at(k) + width, 700.0));
+            blocks.push(row("A new one starts", k, at(k) + 80.0, 700.0 - pitch));
+        }
+        blocks.push(row("the last column sentence runs on", 10, at(10) + width, 700.0));
+        blocks.push(row("into the line below it", 10, at(10) + 80.0, 700.0 - pitch));
+        let paras: Vec<Vec<crate::layout::Run>> = blocks.iter().map(|b| vec![crate::layout::Run { block: b, text: b.text.clone() }]).collect();
+        let joined = crate::flow::join_wrapped(paras, |_| 0);
+        let texts: Vec<String> = joined.iter().map(|p| p.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert!(texts.iter().any(|t| t == "the last column sentence runs on into the line below it"), "{size}: {texts:?}");
+    }
+}
+
 /// A note whose box sits as far in from either edge of the column hangs at its mark: its first
 /// line starts at the mark and the rest at its text, set from the left, not centred. Lines that
 /// share their centre stay centred.
