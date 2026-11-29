@@ -2631,6 +2631,51 @@ fn a_tagged_table_takes_the_header_its_rules_draw() {
     assert_eq!(consumed, [true, true, true, true, true, true, true, true, true, true, false]);
 }
 
+/// A table's drawn header is the boxes stacked on its top, however tall they are at the page's
+/// scale: a header drawn three or six times as large is still the header, and a boxed field
+/// higher up the page, whose box stands on no header box, is no part of it.
+#[test]
+fn a_drawn_header_is_the_boxes_stacked_on_its_table_at_any_scale() {
+    for k in [1.0, 3.0, 6.0] {
+        let (x, y) = (|v: f64| 40.0 + (v - 40.0) * k, |v: f64| 600.0 + (v - 600.0) * k);
+        let at = |t: &str, x0: f64, y0: f64, x1: f64, y1: f64| Block { size: 10.0 * k, ..block(t, x(x0), y(y0), x(x1), y(y1)) };
+        let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+        let blocks = vec![
+            at("Name of the filer", 45.0, 772.0, 120.0, 780.0),
+            at("Amount", 45.0, 735.0, 90.0, 755.0),
+            at("Your credit is", 110.0, 748.0, 190.0, 757.0),
+            at("0", 135.0, 733.0, 140.0, 742.0),
+            at("1", 185.0, 733.0, 190.0, 742.0),
+            Block { cell: tag(10, 100), ..at("37,600", 60.0, 715.0, 90.0, 725.0) },
+            Block { cell: tag(10, 101), ..at("12", 138.0, 715.0, 145.0, 725.0) },
+            Block { cell: tag(10, 102), ..at("1,234", 178.0, 715.0, 195.0, 725.0) },
+            Block { cell: tag(11, 103), ..at("37,650", 60.0, 702.0, 90.0, 712.0) },
+            Block { cell: tag(11, 104), ..at("9", 141.0, 702.0, 145.0, 712.0) },
+            Block { cell: tag(11, 105), ..at("34", 186.0, 702.0, 195.0, 712.0) },
+        ];
+        let r = |x0: f64, y0: f64, x1: f64, y1: f64| [x(x0), y(y0), x(x1), y(y1)];
+        let rules = vec![
+            // The field's box, apart from the header's.
+            r(40.0, 768.0, 200.0, 768.5),
+            r(40.0, 785.0, 200.0, 785.5),
+            r(40.0, 768.0, 40.5, 785.0),
+            r(200.0, 768.0, 200.5, 785.0),
+            // The header's grid.
+            r(40.0, 760.0, 200.0, 760.5),
+            r(100.0, 745.0, 200.0, 745.5),
+            r(40.0, 730.0, 200.0, 730.5),
+            r(40.0, 730.0, 40.5, 760.0),
+            r(100.0, 730.0, 100.5, 760.0),
+            r(150.0, 730.0, 150.5, 745.0),
+            r(200.0, 730.0, 200.5, 760.0),
+        ];
+        let (found, consumed) = tables(&blocks, &rules);
+        let first = found.first().and_then(|t| t.rows.first()).map(|row| row.iter().map(|c| c.text.clone()).collect::<Vec<_>>());
+        assert_eq!(first, Some(vec!["Amount".to_string(), "Your credit is".to_string()]), "{k}: {found:?}");
+        assert!(!consumed.first().copied().unwrap_or(true), "{k}: the field is not the header");
+    }
+}
+
 /// A drawn header box over two columns of figures with no rule between them (a tax table's "Your
 /// tax is" over its filing statuses) still takes the table: the box spans the two columns, and
 /// each figure keeps a cell of its own, where two figures in one column made the page give up

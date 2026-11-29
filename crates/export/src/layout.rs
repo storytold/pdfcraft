@@ -1279,11 +1279,11 @@ const JOIN_TOL: f64 = 1.5;
 const MAX_HEADER_RULES: usize = 4000;
 /// The most cells a drawn header has.
 const MAX_HEADER_CELLS: usize = 256;
-/// How far (points) above a table's text a drawn header may reach.
-const MAX_HEADER_HEIGHT: f64 = 144.0;
+/// The most boxed blocks above a table that are looked at for its drawn header.
+const MAX_HEADER_CANDIDATES: usize = 4096;
 
 /// Tagged table `t` with the header the page draws over it as its first rows, when its tags leave
-/// the header out (p1040's EIC tables tag only the figures). The header is the untagged text just
+/// the header out (a table of figures can tag only its figures). The header is the untagged text just
 /// above the table that the page's rules box: each block's cell runs between the vertical rules
 /// beside it and the rules over and under it (a rule that ends between its text and the row below
 /// ends it too), so a heading over several columns spans them and one beside several rows spans
@@ -1477,7 +1477,11 @@ fn header_boxes(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
         .map(|r| [r[0], r[2], (r[1] + r[3]) / 2.0])
         .collect();
     let top_of_table = t.rect[3];
-    let reach = [t.rect[0] - 2.0 * SNAP, t.rect[2] + 2.0 * SNAP];
+    // A cell's padding, between its rules and its text, grows with the text: the header's rules
+    // stand up to [`SNAP`] or one em of the table's text (its largest cell size) from it.
+    let text_size = t.rows.iter().flatten().map(|c| c.size).filter(|s| s.is_finite() && *s > 0.0).fold(0.0, f64::max);
+    let snap = SNAP.max(text_size);
+    let reach = [t.rect[0] - 2.0 * snap, t.rect[2] + 2.0 * snap];
     let covers = |v: &[f64; 3], y: f64| v[1] - JOIN_TOL <= y && y <= v[2] + JOIN_TOL;
     let mut boxes: Vec<HeaderBox> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
@@ -1485,7 +1489,7 @@ fn header_boxes(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
         if b.cell.is_some() || consumed.get(i) == Some(&true) || b.rotation.abs() > 0.5 || b.text.trim().is_empty() || !finite(&r) {
             continue;
         }
-        if r[1] < top_of_table - COL_TOL || r[1] > top_of_table + MAX_HEADER_HEIGHT || r[0] < reach[0] || r[2] > reach[1] {
+        if r[1] < top_of_table - COL_TOL || r[0] < reach[0] || r[2] > reach[1] {
             continue;
         }
         let mid = (r[1] + r[3]) / 2.0;
@@ -1510,7 +1514,7 @@ fn header_boxes(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
         if !top.is_finite() || !bottom.is_finite() || top < r[3] - JOIN_TOL || bottom > r[1] + JOIN_TOL {
             continue;
         }
-        if boxes.len() >= MAX_HEADER_CELLS {
+        if boxes.len() >= MAX_HEADER_CANDIDATES {
             return None;
         }
         boxes.push(([left[0], bottom, right[0], top], vec![i]));
@@ -1528,7 +1532,21 @@ fn header_boxes(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
             None => merged.push((rect, members)),
         }
     }
-    if merged.len() < 2 {
+    // The header is the boxes stacked on the table: each one stands on the table's top or on the
+    // top of another such box (its rule is the other's). Boxed text higher up the page, a form's
+    // fields above its table, is no part of it. Lowest first, so a box finds the boxes under it
+    // already taken.
+    merged.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    let mut stacked: Vec<HeaderBox> = Vec::with_capacity(merged.len());
+    for b in merged {
+        let bottom = b.0[1];
+        let on_table = (top_of_table - COL_TOL..=top_of_table + snap).contains(&bottom);
+        if on_table || stacked.iter().any(|s| (s.0[3] - bottom).abs() <= JOIN_TOL) {
+            stacked.push(b);
+        }
+    }
+    let merged = stacked;
+    if merged.len() < 2 || merged.len() > MAX_HEADER_CELLS {
         return None;
     }
     let overlap = |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] - JOIN_TOL && b[0] < a[2] - JOIN_TOL && a[1] < b[3] - JOIN_TOL && b[1] < a[3] - JOIN_TOL;
@@ -1537,7 +1555,7 @@ fn header_boxes(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Tab
     }
     // The header ends where the table starts.
     let low = merged.iter().map(|b| b.0[1]).fold(f64::INFINITY, f64::min);
-    (top_of_table - COL_TOL..=top_of_table + SNAP).contains(&low).then_some(merged)
+    (top_of_table - COL_TOL..=top_of_table + snap).contains(&low).then_some(merged)
 }
 
 /// The header rows of `boxes` on the grid of columns `xs` (left to right) and rows `ys` (top
