@@ -17,7 +17,9 @@ use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
 use craft_wordmodel::props::NumRef;
-use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TabAlign, TabLeader, TabStop, TableProps, VMerge};
+use craft_wordmodel::props::{
+    Align, Border, BorderStyle, Borders, CellProps, HeightRule, LineSpacing, RowProps, TabAlign, TabLeader, TabStop, TableProps, VMerge,
+};
 use craft_wordmodel::section::{Columns, SectionStart};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
 use running::Band;
@@ -43,6 +45,8 @@ const MIN_PITCH: f64 = 0.8;
 const MAX_PITCH: f64 = 3.0;
 /// A page with no paragraph of several lines spaces its lines this many times their size.
 const DEFAULT_PITCH: f64 = 1.2;
+/// Points by which a float may overlap what lies above or below it and still be between them.
+const FLOAT_SLACK: f64 = 2.0;
 /// The most space before a paragraph (points); more is a gap that a page or column break made.
 const MAX_SPACE: f64 = 72.0;
 /// An indent smaller than this (points) is the column's edge.
@@ -184,11 +188,11 @@ fn rule_colour(t: &Table, rules: &[[f64; 4]], colors: &[Option<[f64; 3]>]) -> Op
 /// of `page` size, as wide as the frame its fills and `rules` draw ([`table_frame`]), placed in a
 /// text column whose left edge is `column_left`.
 pub(crate) fn shaded_table(t: &Table, fills: &[Fill], rules: &[[f64; 4]], page: (f64, f64), column_left: Option<f64>) -> craft_wordmodel::Table {
-    shaded_table_painted(t, fills, rules, &[], page, column_left)
+    shaded_table_painted(t, fills, rules, &[], page, column_left, None)
 }
 
 /// [`shaded_table`], its borders in the colour its rules are painted in (`colors`, by index of
-/// `rules`).
+/// `rules`), its cells' lines `line_ratio` times their size apart (the page's pitch).
 fn shaded_table_painted(
     t: &Table,
     fills: &[Fill],
@@ -196,6 +200,7 @@ fn shaded_table_painted(
     colors: &[Option<[f64; 3]>],
     page: (f64, f64),
     column_left: Option<f64>,
+    line_ratio: Option<f64>,
 ) -> craft_wordmodel::Table {
     let colour = rule_colour(t, rules, colors);
     let (frame_left, frame_right) = table_frame(t, fills, rules);
@@ -223,16 +228,19 @@ fn shaded_table_painted(
         indent: column_left.map(|l| layout_number(frame_left - l) as f32).filter(|i| i.abs() >= 1.0),
         ..TableProps::default()
     };
+    let heights = row_heights(t);
     let rows = t
         .rows
         .iter()
-        .map(|row| {
+        .zip(heights)
+        .map(|(row, height)| {
             let mut cells = Vec::new();
             let mut column = 0usize;
             for c in row {
                 let span = c.span.max(1);
                 let w: f32 = widths.iter().skip(column).take(span).sum();
                 let mut p = Paragraph::new();
+                p.props = cell_spacing(c.size, line_ratio);
                 push_text(&mut p, &c.text, with_font(chr(c.size, c.bold, c.italic, c.color), &c.font));
                 // A one-line cell keeps its alignment in the cell, as a one-line paragraph does in
                 // its column.
@@ -269,10 +277,61 @@ fn shaded_table_painted(
                     ..Default::default()
                 });
             }
-            craft_wordmodel::Row { cells, ..Default::default() }
+            let props = RowProps { height: height.map(|h| layout_number(h) as f32), height_rule: HeightRule::AtLeast, ..RowProps::default() };
+            craft_wordmodel::Row { props, cells, ..Default::default() }
         })
         .collect();
     craft_wordmodel::Table { props, grid: widths, rows, ..Default::default() }
+}
+
+/// The height of each row of `t` on the page, as far as its text tells: from the top of a row's
+/// text to the top of the next row's, and for the last row its text's height and the room the
+/// other rows leave below their text (the median). `None` for a row whose height is unknown (no
+/// text, or rows out of order). A row is at least as tall as this, so its cells keep the room
+/// they have in the PDF.
+fn row_heights(t: &Table) -> Vec<Option<f64>> {
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] >= r[1];
+    // Each row's text from top to bottom, from its cells that start in it.
+    let text: Vec<Option<[f64; 2]>> = t
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter().filter(|c| !c.merged && c.rows_below == 0 && c.rect != [0.0; 4] && finite(&c.rect)).fold(None, |acc: Option<[f64; 2]>, c| {
+                Some(acc.map_or([c.rect[3], c.rect[1]], |[top, bottom]| [top.max(c.rect[3]), bottom.min(c.rect[1])]))
+            })
+        })
+        .collect();
+    let mut heights: Vec<Option<f64>> = text
+        .iter()
+        .enumerate()
+        .map(|(k, own)| {
+            let ([top, bottom], [next, _]) = (own.as_ref()?, text.get(k + 1)?.as_ref()?);
+            let h = top - next;
+            (h >= top - bottom && h <= MAX_ROW).then_some(h)
+        })
+        .collect();
+    let mut room: Vec<f64> = heights.iter().zip(&text).filter_map(|(h, own)| Some(h.as_ref()? - (own.as_ref()?[0] - own.as_ref()?[1]))).collect();
+    room.sort_by(f64::total_cmp);
+    if let (Some(room), Some(Some([top, bottom])), Some(last)) = (room.get(room.len() / 2), text.last(), heights.last_mut()) {
+        *last = Some(top - bottom + room).filter(|h| *h <= MAX_ROW);
+    }
+    heights
+}
+
+/// The tallest row (points) read from a table's text: 22 inches, Word's largest page.
+const MAX_ROW: f64 = 1584.0;
+
+/// The spacing of a cell's paragraph of text `size`: none before or after, as the cell's padding
+/// and the row's rules make the room around it in the PDF, and its lines `line_ratio` times their
+/// size apart, as the page's paragraphs are, or single without a ratio. Normal's space after and
+/// line spacing would make every row taller than the PDF's.
+fn cell_spacing(size: f64, line_ratio: Option<f64>) -> ParaProps {
+    let pitch = line_ratio.map(|r| r * size).filter(|p| p.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(p) && size > 0.0);
+    let line_spacing = match pitch {
+        Some(p) => LineSpacing::Exactly(layout_number(p) as f32),
+        None => LineSpacing::Multiple(1.0),
+    };
+    ParaProps { space_before: Some(0.0), space_after: Some(0.0), line_spacing: Some(line_spacing), ..ParaProps::default() }
 }
 
 /// A page's section: its size, with margins of an eighth of each side, at most an inch.
@@ -429,6 +488,11 @@ struct Builder<'a> {
     /// The page's line pitch as a share of the text size, from its paragraphs of several lines:
     /// a paragraph of one line is spaced with it.
     line_ratio: Option<f64>,
+    /// The page's floats that text keeps above and below (Word only): the boxes (y up) of its
+    /// islands, and the bottom of what flowed last on the page, so a table that the PDF sets
+    /// below a float starts below it ([`Builder::clear_floats`]).
+    floats: Vec<[f64; 4]>,
+    flowed_bottom: Option<f64>,
 }
 
 impl<'a> Builder<'a> {
@@ -462,6 +526,8 @@ impl<'a> Builder<'a> {
             numbered: None,
             prev_bottom: None,
             line_ratio: None,
+            floats: Vec::new(),
+            flowed_bottom: None,
         }
     }
 
@@ -688,6 +754,7 @@ impl<'a> Builder<'a> {
                 if self.pending_pictures.last().is_some_and(|last| !side_by_side(last, im)) {
                     self.flush_pictures(sec);
                 }
+                self.flowed_to(std::iter::once(im.rect[1]));
                 self.pending_pictures.push(im);
                 return;
             }
@@ -697,6 +764,7 @@ impl<'a> Builder<'a> {
         let it_kind = if matches!(it, Item::Para(..)) { ItemKind::Para } else { ItemKind::Other };
         match it {
             Item::Para(mut runs, lvl) => {
+                self.flowed_to(runs.iter().map(|r| r.block.rect[1]));
                 let mut p = Paragraph::new();
                 if matches!(lvl, 1 | 2) {
                     p.props.style = Some(format!("Heading{lvl}"));
@@ -773,8 +841,10 @@ impl<'a> Builder<'a> {
                 self.body.push(Block::Para(p));
             }
             Item::Table(src) => {
+                self.clear_floats(src.rect[3]);
+                self.flowed_bottom = Some(src.rect[1]);
                 let t = if self.rtf.is_none() {
-                    shaded_table_painted(&src, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0))
+                    shaded_table_painted(&src, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0), self.line_ratio)
                 } else {
                     table(&src)
                 };
@@ -805,6 +875,28 @@ impl<'a> Builder<'a> {
         // Space is measured between paragraphs that follow one another; anything else starts over.
         if !matches!(it_kind, ItemKind::Para) {
             self.prev_bottom = None;
+        }
+    }
+
+    /// Notes that what flowed last on the page reaches down to the lowest of `bottoms` (y up).
+    fn flowed_to(&mut self, bottoms: impl Iterator<Item = f64>) {
+        if let Some(low) = bottoms.filter(|y| y.is_finite()).reduce(f64::min) {
+            self.flowed_bottom = Some(low);
+        }
+    }
+
+    /// Before a table whose top is at `top` (y up): when a float that text keeps above and below
+    /// lies between it and what flowed before it on the page, a 1 pt paragraph that the float
+    /// pushes below itself. Text makes way for such a float, but a table is not always moved
+    /// clear of it, so the table would start above the float, as far up as the float is tall,
+    /// with its rows hidden under it.
+    fn clear_floats(&mut self, top: f64) {
+        let above = self.flowed_bottom.unwrap_or(f64::INFINITY);
+        let between = |f: &[f64; 4]| f[1] >= top - FLOAT_SLACK && f[3] <= above + FLOAT_SLACK;
+        if self.rtf.is_none() && top.is_finite() && self.floats.iter().any(between) {
+            let mut p = Paragraph::new();
+            p.props = exact_1pt();
+            self.body.push(Block::Para(p));
         }
     }
 
@@ -925,6 +1017,7 @@ impl<'a> Builder<'a> {
         ratios.sort_by(f64::total_cmp);
         self.line_ratio = ratios.get(ratios.len() / 2).copied();
         self.prev_bottom = None;
+        self.flowed_bottom = None;
         self.used_rules = vec![false; page.rules.len()];
         for it in page_items {
             self.flow(it, sec);
@@ -1773,6 +1866,8 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
             source => {
                 // Stamps and labelled pictures stay where they are; the rest flows.
                 let islands = islands(page);
+                let pictured = page.images.iter().zip(&islands.images).filter(|(_, on)| **on).map(|(im, _)| im.rect);
+                b.floats = islands.regions.iter().copied().chain(pictured).collect();
                 if let Some(source) = source {
                     island_floats(&mut b, page, source, &islands);
                 }

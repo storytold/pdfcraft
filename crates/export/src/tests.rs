@@ -3025,3 +3025,97 @@ fn a_pictured_figure_keeps_its_labels_and_parts_in_place() {
     let paras: Vec<String> = body_paragraphs(&doc).iter().map(|p| p.plain_text()).filter(|t| !t.trim().is_empty()).collect();
     assert!(paras.iter().all(|t| t.starts_with("Body line")), "only the body flows: {paras:?}");
 }
+
+/// A table whose rows' text sits at `tops` (y up), three 10 pt cells a row, one line each.
+fn table_at(tops: &[f64]) -> Table {
+    let cell = |x: f64, top: f64| Cell { rect: [x, top - 10.0, x + 60.0, top], text: "cell".into(), size: 10.0, span: 1, ..Cell::default() };
+    Table {
+        rect: [72.0, tops.last().copied().unwrap_or(0.0) - 10.0, 300.0, tops.first().copied().unwrap_or(0.0)],
+        cols: vec![72.0, 150.0, 230.0],
+        rows: tops.iter().map(|&top| vec![cell(72.0, top), cell(150.0, top), cell(230.0, top)]).collect(),
+        ruled: None,
+    }
+}
+
+/// A cell's paragraph takes the room its text takes in the PDF: no space after it and no more
+/// than single line spacing, where the Normal style would add 6 pt after and 1.16 lines.
+#[test]
+fn cell_paragraphs_take_no_space_after_and_single_lines() {
+    let t = crate::as_word::table(&table_at(&[700.0, 680.0, 660.0]));
+    let paras: Vec<&craft_wordmodel::Paragraph> = t
+        .rows
+        .iter()
+        .flat_map(|r| &r.cells)
+        .flat_map(|c| &c.blocks)
+        .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None })
+        .collect();
+    assert!(!paras.is_empty());
+    for p in paras {
+        assert_eq!(p.props.space_after, Some(0.0), "{:?}", p.props);
+        let single = match p.props.line_spacing {
+            Some(craft_wordmodel::props::LineSpacing::Multiple(m)) => m <= 1.0,
+            Some(craft_wordmodel::props::LineSpacing::Exactly(pt) | craft_wordmodel::props::LineSpacing::AtLeast(pt)) => pt <= 1.2 * 10.0,
+            None => false,
+        };
+        assert!(single, "{:?}", p.props.line_spacing);
+    }
+}
+
+/// Each row is at least as tall as the PDF sets it, from one row's text to the next: a row
+/// followed by a wider gap is taller, and the last row keeps the room the others leave.
+#[test]
+fn table_rows_keep_the_height_the_pdf_gives_them() {
+    let t = crate::as_word::table(&table_at(&[700.0, 670.0, 655.0, 640.0]));
+    let heights: Vec<f32> = t.rows.iter().map(|r| r.props.height.unwrap_or(0.0)).collect();
+    assert!(t.rows.iter().all(|r| r.props.height_rule == craft_wordmodel::props::HeightRule::AtLeast));
+    let [first, second, third, last] = heights[..] else { panic!("{heights:?}") };
+    assert!(first > second, "the wider gap makes the taller row: {heights:?}");
+    assert!(second >= 10.0 && (second - third).abs() < 0.5 && (last - third).abs() < 0.5, "{heights:?}");
+}
+
+/// A table the PDF sets below a picture that text keeps above and below starts below it: a
+/// paragraph the picture pushes down comes before the table, since a table may run under it.
+/// A table with nothing floating above it gets no such paragraph.
+#[test]
+fn a_table_below_a_float_starts_below_it() {
+    // A ruled grid of four rows of three cells, its first row's text at `top`.
+    let rules = |top: f64| -> Vec<[f64; 4]> {
+        let across = (0..5).map(|r| top + 13.0 - 14.0 * f64::from(r)).map(|y| [70.0, y, 430.0, y + 0.5]);
+        let down = [70.0, 190.0, 310.0, 430.0].map(|x| [x, top - 43.0, x + 0.5, top + 13.5]);
+        across.chain(down).collect()
+    };
+    let grid = |top: f64| -> Vec<Block> {
+        (0..4)
+            .flat_map(|r| {
+                (0..3).map(move |c| line(&format!("R{r}C{c}"), 72.0 + 120.0 * f64::from(c), 120.0 + 120.0 * f64::from(c), top - 14.0 * f64::from(r)))
+            })
+            .collect()
+    };
+    let text = |y: f64| {
+        (0..3).map(move |k| line("Text that runs on over three lines across the page, as body text does.", 72.0, 540.0, y - 14.0 * f64::from(k)))
+    };
+    let mut blocks: Vec<Block> = text(740.0).collect();
+    blocks.push(line("label", 100.0, 140.0, 600.0));
+    blocks.push(line("other", 200.0, 240.0, 580.0));
+    blocks.extend(grid(500.0));
+    let picture = Image { rect: [80.0, 560.0, 290.0, 680.0], size: [210.0, 120.0], ..page().images.remove(0) };
+    let below = Page { width: 612.0, height: 792.0, blocks, images: vec![picture.clone()], rules: rules(500.0), ..Page::default() };
+    // Whether a paragraph with no text and nothing anchored on it comes right before the table.
+    let spaced = |p: &Page| {
+        let doc = craft_docx::read(&docx(std::slice::from_ref(p), "Floats")).unwrap();
+        let at = doc.body.iter().position(|b| matches!(&**b, craft_wordmodel::Block::Table(_))).expect("a table");
+        match doc.body.get(at.wrapping_sub(1)).map(|b| &**b) {
+            Some(craft_wordmodel::Block::Para(p)) => p.plain_text().is_empty() && p.objects.is_empty(),
+            _ => false,
+        }
+    };
+    assert!(spaced(&below), "a paragraph the picture pushes down");
+    // The picture under the table: the table follows the text above it.
+    let mut blocks: Vec<Block> = text(740.0).collect();
+    blocks.extend(grid(660.0));
+    blocks.push(line("label", 100.0, 140.0, 300.0));
+    blocks.push(line("other", 200.0, 240.0, 280.0));
+    let picture = Image { rect: [80.0, 260.0, 290.0, 380.0], ..picture };
+    let above = Page { width: 612.0, height: 792.0, blocks, images: vec![picture], rules: rules(660.0), ..Page::default() };
+    assert!(!spaced(&above));
+}
