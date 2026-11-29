@@ -1874,3 +1874,63 @@ fn cancelling_subset_label_crop_resets_completed_marker_on_reentry() {
     assert!(h.state().print_draft.crops[0].is_some());
     assert!(h.state().print_draft.crops[1].is_some(), "page 1 crop must be recomputed upon re-entry");
 }
+
+fn many_page_ink_pdf(count: usize) -> Vec<u8> {
+    let content = "0 0 0 rg 20 20 50 50 re f";
+    let mut objects = Vec::with_capacity(2 + count * 2);
+    let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
+    objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_owned());
+    objects.push(format!("<< /Type /Pages /Kids [{}] /Count {count} /MediaBox [0 0 200 300] >>", kids.join(" ")));
+    for i in 0..count {
+        let content_id = 4 + i * 2;
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /Resources << >> /Contents {content_id} 0 R >>"));
+        objects.push(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()));
+    }
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    bytes
+}
+
+#[test]
+fn changing_handling_while_label_print_waits_releases_print_button() {
+    let bytes = many_page_ink_pdf(40);
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "many.pdf", None, bytes).unwrap();
+    });
+    h.open();
+    h.pick(None);
+    h.run_steps(1);
+
+    // Start Label crop detection in the background.
+    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
+    h.run_steps(1);
+
+    // Queue Print while crops are still running (or if crops already finished, print completes immediately).
+    let (ctx, id) = (h.ctx.clone(), h.id());
+    h.h.state_mut().dialogs.confirm_by_id(&ctx, id);
+    h.run_steps(1);
+    if !h.is_open() {
+        assert!(!h.saved(0).is_empty());
+        return;
+    }
+
+    // Switch away from Label before crops complete: queued print is cancelled and OK is released.
+    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Size);
+    h.run_steps(2);
+    assert!(h.is_open(), "dialog stays open after switching handling");
+
+    // Pressing Print again works and is not stuck disabled.
+    h.ok();
+    assert!(!h.is_open(), "second Print completes after held OK was released");
+    assert!(!h.saved(0).is_empty());
+}

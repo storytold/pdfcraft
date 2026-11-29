@@ -263,7 +263,11 @@ impl PdfCraftApp {
             if let Some(pending) = self.print_tasks.label_crops.take() {
                 pending.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            self.print_tasks.pending_print = false;
+            if std::mem::take(&mut self.print_tasks.pending_print)
+                && let Some(print) = self.dialogs.get_mut::<HostedPrint>()
+            {
+                print.release_ok();
+            }
         }
     }
 
