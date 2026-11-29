@@ -802,3 +802,49 @@ fn a_mark_from_a_file_previews_its_picture_where_ok_puts_it() {
     near(corner.x, r.left(), "top-left corner, across");
     near(corner.y, r.bottom(), "top-left corner, down");
 }
+
+/// The grid that draws the page with a red picture behind it, if one was painted last frame.
+fn red_behind(h: &Rig, page: egui::Rect) -> Option<Arc<egui::Mesh>> {
+    clipped_meshes(h).into_iter().map(|(_, m)| m).find(|m| {
+        let centre = m.vertices.iter().min_by(|a, b| a.pos.distance(page.center()).total_cmp(&b.pos.distance(page.center())));
+        m.vertices.len() > 4 && centre.is_some_and(|v| is_red(v.color))
+    })
+}
+
+/// Whether the preview of the page shown, settled, has the red picture behind it.
+fn shows_behind(h: &mut Rig) -> bool {
+    // Frames for the backdrop check and the picture, then what the last one painted.
+    h.steps(8);
+    let (page, ()) = wait_for(h, "the page", |_, _| Some(()));
+    red_behind(h, page).is_some()
+}
+
+/// A background from a file shows where OK lets it show, as a colour does: through the page's
+/// white, but not on a page whose own white backdrop stays (Replace unticked) or on a scan.
+#[test]
+fn a_background_from_a_file_previews_only_where_ok_lets_it_show() {
+    let mut h = open_with_file("edit.background", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), backdrop_fixture());
+    set_field(&mut h, MarkKind::Background, "file.scale", json!(50.0));
+    set_field(&mut h, MarkKind::Background, "bg.opacity", json!(100.0));
+    let (page, grid) = wait_for(&mut h, "the picture behind page 1", red_behind);
+    // 150 × 150 pt in the middle of the 300 × 400 page.
+    let s = page.width() / 300.0;
+    let colour_at = |x: f32, y: f32| {
+        let at = egui::pos2(page.left() + x * s, page.bottom() - y * s);
+        grid.vertices.iter().min_by(|a, b| a.pos.distance(at).total_cmp(&b.pos.distance(at))).map(|v| v.color).unwrap_or_default()
+    };
+    assert!(is_red(colour_at(150.0, 140.0)), "inside, near the bottom edge");
+    assert_eq!(colour_at(150.0, 110.0), egui::Color32::WHITE, "below it");
+    assert!(red_marks(&h).is_empty(), "nothing is painted over the page");
+    // Unticked, page 1 keeps its white backdrop, which hides the background.
+    h.get_by_label(REPLACE).click();
+    h.steps(2);
+    assert!(!shows_behind(&mut h), "page 1 keeps its backdrop");
+    h.get_by_label(REPLACE).click();
+    h.steps(2);
+    assert!(shows_behind(&mut h), "ticked again, it shows");
+    show_page(&mut h, 1);
+    assert!(!shows_behind(&mut h), "a picture covers page 2");
+    show_page(&mut h, 2);
+    assert!(shows_behind(&mut h), "page 3 is bare paper");
+}

@@ -242,17 +242,21 @@ fn behind(color: [f64; 3], opacity: f64) -> Color32 {
     rgb32(color.map(|c| 1.0 - a * (1.0 - c)))
 }
 
-/// The preview's tint for a background colour on a page whose own backdrop is `found` (`None`
-/// when it has none, or the check hasn't reached it): no colour where the page will still hide
-/// the background after OK, because a picture covers it (a scan) or it keeps its white backdrop
-/// with Replace unticked.
-fn background_tint(d: &MarksDraft, found: Option<Backdrop>) -> Color32 {
-    let hidden = match found {
+/// Whether a page whose own backdrop is `found` (`None` when it has none, or the check hasn't
+/// reached it) will still hide the background after OK: a picture covers it (a scan), or it keeps
+/// its white backdrop with Replace unticked.
+fn backdrop_hides(d: &MarksDraft, found: Option<Backdrop>) -> bool {
+    match found {
         Some(Backdrop::Image) => true,
         Some(Backdrop::Fill) => !d.bg.replace_backdrop,
         None => false,
-    };
-    if hidden { Color32::WHITE } else { behind(d.bg.color, d.bg.opacity) }
+    }
+}
+
+/// The preview's tint for a background colour on a page whose own backdrop is `found`: no colour
+/// where the page will still hide it ([`backdrop_hides`]).
+fn background_tint(d: &MarksDraft, found: Option<Backdrop>) -> Color32 {
+    if backdrop_hides(d, found) { Color32::WHITE } else { behind(d.bg.color, d.bg.opacity) }
 }
 
 /// The page (0-based) the preview shows: the current one when the range selects it, otherwise the
@@ -1138,8 +1142,14 @@ impl PdfCraftApp {
 
         let pager = PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page };
         // A background, or a watermark that appears behind the page, shows where the page is
-        // white; a watermark on top covers the page.
-        let layer = if kind == MarkKind::Background || d.wm.behind { Layer::Behind(ready_texture(&picture)) } else { Layer::Over };
+        // white, unless the page's own backdrop will hide it; a watermark on top covers the page.
+        let layer = if kind == MarkKind::Background {
+            if backdrop_hides(d, d.backdrops.found(doc, target).flatten()) { Layer::Hidden } else { Layer::Behind(ready_texture(&picture)) }
+        } else if d.wm.behind {
+            Layer::Behind(ready_texture(&picture))
+        } else {
+            Layer::Over
+        };
         let file = preview.file_picture(ctx, d).map(|p| (p, layer));
         let overlay = size.map(|size| overlay(kind, d, size, file));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {

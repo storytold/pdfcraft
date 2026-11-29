@@ -130,11 +130,13 @@ impl std::hash::Hash for FileKey {
 }
 
 /// Where the preview draws the picture: over the page, behind its content (multiplying the
-/// page's own picture `page`, a white sheet without one).
+/// page's own picture `page`, a white sheet without one), or not at all, because the page's own
+/// backdrop will hide it after OK.
 #[derive(Clone, Copy)]
 pub(super) enum Layer {
     Over,
     Behind(Option<egui::TextureId>),
+    Hidden,
 }
 
 /// A picture mark as OK draws it: its scale relative to the page, its turn (degrees
@@ -176,6 +178,7 @@ impl<'a> PictureMark<'a> {
             Layer::Behind(tex) => {
                 painter.add(tinted_page(page, tex, |pos| placed.behind(pos)));
             }
+            Layer::Hidden => {}
         }
     }
 }
