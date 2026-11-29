@@ -17,8 +17,29 @@ use pdfcraft_cos::{Dict, Document};
 
 pub use craft_dxf::model::write::Format as DxfVersion;
 
-/// Most segments one export reads (about 100 MB of subpaths).
-pub const MAX_DXF_SEGMENTS: usize = 2_000_000;
+/// Most segments one export reads. Each is held as at most about 100 bytes while the page is
+/// read (a cubic and, for a one-segment subpath, the subpath around it), about 100 MB at the cap.
+pub const MAX_DXF_SEGMENTS: usize = 1_000_000;
+
+/// Most points one export writes: polyline vertices (chords included), centres and control
+/// points, with one more for each entity. Each becomes a few hundred bytes of model, tags and
+/// text while the file is built, a few hundred MB at the cap.
+pub const MAX_DXF_POINTS: usize = 1_000_000;
+
+/// What one export may read and write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxfLimits {
+    /// Segments read from the page.
+    pub segments: usize,
+    /// Points written (see [`MAX_DXF_POINTS`]).
+    pub points: usize,
+}
+
+impl Default for DxfLimits {
+    fn default() -> Self {
+        Self { segments: MAX_DXF_SEGMENTS, points: MAX_DXF_POINTS }
+    }
+}
 
 /// The drawing unit, declared in the file (`$INSUNITS`, R2000 and later).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,7 +111,8 @@ pub struct DxfOutcome {
 pub enum DxfError {
     /// The document has no page at that index.
     NoPage,
-    /// The scale is not a finite number above zero, or the tolerance is not finite.
+    /// The scale is not a finite number above zero, the tolerance is not finite, or the page
+    /// at that scale is too large for a finite size.
     BadOptions,
 }
 
@@ -98,7 +120,7 @@ impl std::fmt::Display for DxfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             DxfError::NoPage => "the page does not exist",
-            DxfError::BadOptions => "the DXF scale must be a finite number above zero, and the tolerance finite",
+            DxfError::BadOptions => "the DXF scale must be a finite number above zero that keeps the page size finite, and the tolerance finite",
         })
     }
 }
@@ -107,15 +129,21 @@ impl std::error::Error for DxfError {}
 
 /// Page `index` (0-based) of `doc` as a DXF file.
 pub fn dxf(doc: &Document, index: usize, opts: &DxfOptions) -> Result<(Vec<u8>, DxfOutcome), DxfError> {
-    dxf_within(doc, index, opts, MAX_DXF_SEGMENTS)
+    dxf_within(doc, index, opts, DxfLimits::default())
 }
 
-/// [`dxf`], reading at most `max_segments` segments.
-pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, max_segments: usize) -> Result<(Vec<u8>, DxfOutcome), DxfError> {
+/// [`dxf`], within `limits`. A limit that is reached ends the export there and sets
+/// [`DxfOutcome::truncated`].
+pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLimits) -> Result<(Vec<u8>, DxfOutcome), DxfError> {
     if !(opts.scale.is_finite() && opts.scale > 0.0 && opts.tolerance.is_finite()) {
         return Err(DxfError::BadOptions);
     }
     let page = pdfcraft_model::page_at(doc, index).ok_or(DxfError::NoPage)?;
+    let (w, h) = page.display_size(doc);
+    let s = opts.units.per_point() * opts.scale;
+    if !(s.is_finite() && (w * s).is_finite() && (h * s).is_finite()) {
+        return Err(DxfError::BadOptions);
+    }
     // User space to display space; a page's view matrix is invertible (a turn and a scale of at
     // least 1/MAX_USER_UNIT), and identity is the fallback for a page that somehow isn't.
     let view = Matrix(page.view_matrix(doc)).invert().unwrap_or_default();
@@ -123,16 +151,16 @@ pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, max_segments:
     let empty = Dict::new();
     let resources = resources.as_ref().and_then(|o| o.as_dict()).unwrap_or(&empty);
     let walked = match page.dict.get(b"Contents") {
-        Some(c) => walk::walk(doc, c, resources, view, max_segments),
+        Some(c) => walk::walk(doc, c, resources, view, limits.segments),
         None => walk::Walked::default(),
     };
-    let (w, h) = page.display_size(doc);
-    Ok(write(&walked, [w, h], opts))
+    Ok(write(&walked, [w, h], opts, limits.points))
 }
 
-/// The walked paths as a DXF file, the page `size` in PDF points.
-fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions) -> (Vec<u8>, DxfOutcome) {
-    let mut outcome = DxfOutcome {
+/// The walked paths as a DXF file, the page `size` in PDF points, writing at most
+/// `max_points` points.
+fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: usize) -> (Vec<u8>, DxfOutcome) {
+    let outcome = DxfOutcome {
         skipped_text: walked.text_objects,
         skipped_images: walked.images,
         unreadable_streams: walked.unreadable,
@@ -141,9 +169,12 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions) -> (Vec<u8>, 
     };
     let s = opts.units.per_point() * opts.scale;
     let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance.abs(), splines: opts.version.r2000() };
-    let mut kinds = Vec::new();
+    let mut out = fit::Out::new(outcome, max_points);
     for sp in &walked.subpaths {
-        fit::subpath(sp, &fit, &mut kinds, &mut outcome);
+        if out.full {
+            break;
+        }
+        fit::subpath(sp, &fit, &mut out);
     }
     let limits = [0.0, 0.0, size[0] * s, size[1] * s];
     let drawing = Drawing {
@@ -152,11 +183,11 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions) -> (Vec<u8>, 
         metric: opts.units == DxfUnits::Millimetres,
         extents: extents(&walked.subpaths, s).unwrap_or(limits),
         limits,
-        entities: kinds.into_iter().map(entity).collect(),
+        entities: out.kinds.into_iter().map(entity).collect(),
         ..Drawing::default()
     };
     let (tags, _) = drawing.tags();
-    (craft_dxf::write_ascii(&tags).into_bytes(), outcome)
+    (craft_dxf::write_ascii(&tags).into_bytes(), out.outcome)
 }
 
 fn entity(kind: EntityKind) -> Entity {
@@ -178,7 +209,8 @@ fn entity(kind: EntityKind) -> Entity {
     Entity { common, kind }
 }
 
-/// The box of every point of the subpaths, control points included, scaled.
+/// The box of every point of the subpaths, control points included, scaled; `None` when
+/// there are none or the scaled box is not finite.
 fn extents(subpaths: &[fit::Subpath], s: f64) -> Option<[f64; 4]> {
     let mut b: Option<[f64; 4]> = None;
     let mut grow = |p: fit::Pt| {
@@ -194,7 +226,7 @@ fn extents(subpaths: &[fit::Subpath], s: f64) -> Option<[f64; 4]> {
             }
         }
     }
-    b.map(|e| e.map(|v| v * s))
+    b.map(|e| e.map(|v| v * s)).filter(|e| e.iter().all(|v| v.is_finite()))
 }
 
 #[cfg(test)]

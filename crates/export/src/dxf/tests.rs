@@ -4,7 +4,7 @@ use craft_dxf::model::{Document as Dxf, Entity, EntityKind};
 use pdfcraft_cos::Document;
 use pdfcraft_testkit::Pdf;
 
-use super::{DxfError, DxfOptions, DxfOutcome, DxfUnits, DxfVersion, dxf, dxf_within};
+use super::{DxfError, DxfLimits, DxfOptions, DxfOutcome, DxfUnits, DxfVersion, dxf, dxf_within};
 
 /// A one-page document drawing `content`, with `attrs` in the page dictionary and `extra`
 /// objects from 5 on (the form `/F` is object 5).
@@ -261,18 +261,107 @@ fn a_rotated_page_exports_as_shown() {
     }
 }
 
+fn within(content: &str, opts: &DxfOptions, limits: DxfLimits) -> (Vec<u8>, DxfOutcome) {
+    dxf_within(&page(content, "", &[]), 0, opts, limits).unwrap()
+}
+
+/// Every vertex, centre and control point written, with one more for each entity: what the
+/// point cap counts.
+fn points(file: &[u8]) -> usize {
+    entities(file)
+        .iter()
+        .map(|k| match k {
+            EntityKind::LwPolyline(p) => p.vertices.len(),
+            EntityKind::Polyline(p) => p.vertices.len(),
+            EntityKind::Spline(s) => s.control.len(),
+            _ => 1,
+        } + 1)
+        .sum()
+}
+
 #[test]
-fn hostile_content_is_bounded_and_reported() {
-    // More segments than the cap: the walk stops and says so.
-    let (_, outcome) = dxf_within(&page(&"0 0 m 1 1 l S ".repeat(500), "", &[]), 0, &R2000, 100).unwrap();
-    assert!(outcome.truncated && outcome.polylines <= 100);
-    // Deep `q` nesting, non-finite and missing operands, a curve with no current point.
-    let content = format!("{} 0 0 m 1e400 0 l 5 l 1 2 3 4 5 6 c S 1 2 3 4 5 6 c S", "q ".repeat(1000));
-    let (file, outcome) = export(&content, &R2000);
+fn more_segments_than_the_cap_end_the_walk_and_say_so() {
+    let limits = DxfLimits { segments: 100, ..DxfLimits::default() };
+    let (file, outcome) = within(&"0 0 m 1 1 l S ".repeat(500), &R2000, limits);
     assert!(outcome.truncated);
-    assert!(craft_dxf::parse(&file).is_ok());
-    // A form drawing itself under two names is entered once on each branch.
+    let found = entities(&file);
+    assert!(!found.is_empty() && found.len() <= 100, "{}", found.len());
+}
+
+/// On R12 every cubic becomes up to 64 chords: the points written are capped, not only the
+/// segments read.
+#[test]
+fn chords_past_the_point_cap_are_not_written_and_say_so() {
+    let content = "0 0 m 50 200 150 -200 200 0 c S ".repeat(50);
+    let opts = DxfOptions { version: DxfVersion::R12, tolerance: 0.001, ..R2000 };
+    let (file, outcome) = within(&content, &opts, DxfLimits { points: 300, ..DxfLimits::default() });
+    assert!(outcome.truncated);
+    let written = points(&file);
+    assert!(written > 0 && written <= 300, "{written}");
+    // Under the default cap the same page is written whole, far past 300 points.
+    let (file, outcome) = within(&content, &opts, DxfLimits::default());
+    assert!(!outcome.truncated && points(&file) > 1000, "{}", points(&file));
+}
+
+#[test]
+fn splines_count_against_the_point_cap() {
+    let content = "0 0 m 50 200 150 -200 200 0 c S ".repeat(50);
+    let (file, outcome) = within(&content, &R2000, DxfLimits { points: 52, ..DxfLimits::default() });
+    assert!(outcome.truncated);
+    // Four control points and the entity: ten splines fit in 52.
+    assert_eq!((outcome.splines, entities(&file).len()), (10, 10));
+}
+
+/// `q` nested past the stack bound ends the walk: a path painted under it is not read.
+#[test]
+fn q_nested_past_the_bound_ends_the_walk() {
+    let (file, outcome) = export(&format!("0 0 m 10 0 l S {} 0 0 m 0 10 l S", "q ".repeat(1000)), &R2000);
+    assert!(outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(p.vertices[1].y, 0.0);
+    // Nesting within the bound is followed to the end.
+    let (file, outcome) = export(&format!("{} 0 0 m 10 0 l S", "q ".repeat(200)), &R2000);
+    assert!(!outcome.truncated && entities(&file).len() == 1);
+}
+
+/// `1.0e999` reads as an infinite real: a point it puts out of reach is skipped, and the path
+/// after it is drawn.
+#[test]
+fn a_non_finite_operand_skips_its_operator_only() {
+    let (file, outcome) = export("1.0e999 0 m 10 10 l S 0 0 m 10 0 l 10 1.0e999 l 20 0 l S", &R2000);
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    let mm = 25.4 / 72.0;
+    assert_eq!(p.vertices.len(), 3, "{p:?}");
+    for (v, x) in p.vertices.iter().zip([0.0, 10.0, 20.0]) {
+        assert!((v.x - x * mm).abs() < 1e-9 && v.y.abs() < 1e-9, "{p:?}");
+    }
+}
+
+/// An operator short of operands, or a curve with no current point, is skipped.
+#[test]
+fn missing_operands_skip_their_operator_only() {
+    let (file, outcome) = export("5 m 1 2 3 4 5 6 c S 0 0 m 5 l 10 0 l 1 2 c 20 0 l S", &R2000);
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(p.vertices.len(), 3, "{p:?}");
+}
+
+#[test]
+fn a_scale_that_makes_the_page_infinite_is_refused() {
+    let d = page("0 0 m 10 0 l S", "/MediaBox [0 0 1.0e300 1.0e300]", &[]);
+    assert_eq!(dxf(&d, 0, &DxfOptions { scale: 1e10, ..R2000 }), Err(DxfError::BadOptions));
+    assert!(dxf(&d, 0, &R2000).is_ok());
+    assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: f64::MAX, ..R2000 }), Err(DxfError::BadOptions));
+}
+
+#[test]
+fn a_form_drawing_itself_under_two_names_is_entered_once() {
     let f = form("0 0 m 1 0 l S /F Do /G Do", "/Resources << /XObject << /F 5 0 R /G 5 0 R >> >>");
-    let (_, outcome) = dxf(&page("/F Do", "", &[&f]), 0, &R2000).unwrap();
-    assert!(outcome.polylines >= 1);
+    let (file, outcome) = dxf(&page("/F Do", "", &[&f]), 0, &R2000).unwrap();
+    assert!(!outcome.truncated);
+    assert_eq!(entities(&file).len(), 1);
 }

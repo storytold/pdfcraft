@@ -45,17 +45,58 @@ const MAX_CHORDS: u32 = 64;
 /// Samples (plus the start) along a cubic when testing it against a circle.
 const ARC_SAMPLES: u32 = 10;
 
-/// The entities of one subpath, appended to `out`, with the counts in `outcome`.
-pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Vec<EntityKind>, outcome: &mut DxfOutcome) {
-    if sp.segs.is_empty() {
+/// The entities written so far, their counts, and the points left for more.
+#[derive(Debug)]
+pub(crate) struct Out {
+    pub(crate) kinds: Vec<EntityKind>,
+    pub(crate) outcome: DxfOutcome,
+    /// Points written: vertices, centres and control points, and one more for each entity.
+    points: usize,
+    max_points: usize,
+    /// The point cap was reached: nothing more is written.
+    pub(crate) full: bool,
+}
+
+impl Out {
+    pub(crate) fn new(outcome: DxfOutcome, max_points: usize) -> Self {
+        Self { kinds: Vec::new(), outcome, points: 0, max_points, full: false }
+    }
+
+    /// Whether an entity of `points` points still fits under the cap. When it does not, the
+    /// output is full and marked truncated.
+    fn room(&mut self, points: usize) -> bool {
+        let total = self.points.saturating_add(points).saturating_add(1);
+        if self.full || total > self.max_points {
+            self.full = true;
+            self.outcome.truncated = true;
+            return false;
+        }
+        self.points = total;
+        true
+    }
+
+    /// `kind`, of `points` points, unless the output is full.
+    fn push(&mut self, kind: EntityKind, points: usize) -> bool {
+        let fits = self.room(points);
+        if fits {
+            self.kinds.push(kind);
+        }
+        fits
+    }
+}
+
+/// The entities of one subpath, appended to `out`.
+pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Out) {
+    if sp.segs.is_empty() || out.full {
         return;
     }
     if fit.fit_arcs
         && sp.closed
         && let Some((c, r)) = circle_fit(sp, fit.tolerance)
     {
-        out.push(EntityKind::Circle { center: scaled(c, fit.scale), radius: r * fit.scale });
-        outcome.circles += 1;
+        if out.push(EntityKind::Circle { center: scaled(c, fit.scale), radius: r * fit.scale }, 1) {
+            out.outcome.circles = out.outcome.circles.saturating_add(1);
+        }
         return;
     }
     let mut run = vec![sp.start];
@@ -63,11 +104,14 @@ pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Vec<EntityKind>, outcom
     for seg in &sp.segs {
         match *seg {
             Seg::Line(to) => run.push(to),
-            Seg::Cubic(c1, c2, to) => curve([at, c1, c2, to], fit, &mut run, out, outcome),
+            Seg::Cubic(c1, c2, to) => curve([at, c1, c2, to], fit, &mut run, out),
+        }
+        if out.full {
+            return;
         }
         at = end_of(*seg);
     }
-    flush(&mut run, sp.closed, fit.scale, out, outcome);
+    flush(&mut run, sp.closed, fit.scale, out);
 }
 
 fn end_of(seg: Seg) -> Pt {
@@ -78,23 +122,37 @@ fn end_of(seg: Seg) -> Pt {
 
 /// One cubic: an ARC or SPLINE of its own (ending the straight run before it), or chords added
 /// to the run.
-fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Vec<EntityKind>, outcome: &mut DxfOutcome) {
+fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) {
     let arc = if fit.fit_arcs { arc_fit(q, fit.tolerance) } else { None };
     if let Some((c, r, a0, a1)) = arc {
-        flush(run, false, fit.scale, out, outcome);
-        out.push(EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 });
-        outcome.arcs += 1;
+        flush(run, false, fit.scale, out);
+        let arc = EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 };
+        if !out.push(arc, 1) {
+            return;
+        }
+        out.outcome.arcs = out.outcome.arcs.saturating_add(1);
     } else if fit.splines {
-        flush(run, false, fit.scale, out, outcome);
-        out.push(EntityKind::Spline(spline(q, fit.scale)));
-        outcome.splines += 1;
+        flush(run, false, fit.scale, out);
+        if !out.push(EntityKind::Spline(spline(q, fit.scale)), 4) {
+            return;
+        }
+        out.outcome.splines = out.outcome.splines.saturating_add(1);
     } else {
         // `flush` left the run empty or `run` ends at q[0]: the chords continue it.
         if run.is_empty() {
             run.push(q[0]);
         }
-        run.extend(flatten(q, fit.tolerance));
-        outcome.splines_flattened += 1;
+        let chords = flatten(q, fit.tolerance);
+        // The run is written as one polyline: it must fit with its chords, or it is not kept.
+        let pending = out.points.saturating_add(run.len()).saturating_add(chords.len()).saturating_add(1);
+        if pending > out.max_points {
+            out.full = true;
+            out.outcome.truncated = true;
+            run.clear();
+            return;
+        }
+        run.extend(chords);
+        out.outcome.splines_flattened = out.outcome.splines_flattened.saturating_add(1);
         return;
     }
     run.push(q[3]);
@@ -102,11 +160,11 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Vec<EntityKind>, ou
 
 /// A straight run of at least two points as one LWPOLYLINE, closed by its flag (the first
 /// point is not repeated). The run is emptied either way.
-fn flush(run: &mut Vec<Pt>, closed: bool, s: f64, out: &mut Vec<EntityKind>, outcome: &mut DxfOutcome) {
-    if run.len() >= 2 {
+fn flush(run: &mut Vec<Pt>, closed: bool, s: f64, out: &mut Out) {
+    if run.len() >= 2 && out.room(run.len()) {
         let vertices = run.iter().map(|p| LwVertex { x: p.x * s, y: p.y * s, ..LwVertex::default() }).collect();
-        out.push(EntityKind::LwPolyline(LwPolyline { vertices, closed, plinegen: false, const_width: 0.0, elevation: 0.0 }));
-        outcome.polylines += 1;
+        out.kinds.push(EntityKind::LwPolyline(LwPolyline { vertices, closed, plinegen: false, const_width: 0.0, elevation: 0.0 }));
+        out.outcome.polylines = out.outcome.polylines.saturating_add(1);
     }
     run.clear();
 }
