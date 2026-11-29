@@ -284,7 +284,8 @@ fn section(page: &Page) -> SectionProps {
     SectionProps {
         page_w: pt(w),
         page_h: pt(h),
-        landscape: false,
+        // A page wider than tall prints turned (`w:orient`); its size is already as shown.
+        landscape: w > h,
         margin_top: pt(my),
         margin_bottom: pt(my),
         margin_left: pt(mx),
