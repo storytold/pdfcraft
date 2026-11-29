@@ -7962,6 +7962,31 @@ fn copying_a_numbered_radio_button_renames_its_rollover_look() {
     assert_eq!(names, ["0", "Off"]);
 }
 
+/// A copy of one widget of a field is one dictionary: the field's `/AA` triggers and the
+/// widget's both survive the merge.
+#[test]
+fn a_single_widget_copy_keeps_the_field_and_widget_triggers() {
+    let mut doc = numbered_radio();
+    let pick = field(&fields(&doc), "pick").obj;
+    let js = |code: &str| {
+        let mut a = Dict::new();
+        a.set(b"S".to_vec(), Object::name("JavaScript"));
+        a.set(b"JS".to_vec(), Object::String(PdfString::literal(code.as_bytes().to_vec())));
+        Object::Dict(a)
+    };
+    let aa = |key: &[u8], code: &str| {
+        let mut d = Dict::new();
+        d.set(key.to_vec(), js(code));
+        Object::Dict(d)
+    };
+    doc.update_dict(pick, |d| d.set(b"AA".to_vec(), aa(b"C", "calc()"))).unwrap();
+    doc.update_dict(ObjRef::new(8, 0), |d| d.set(b"AA".to_vec(), aa(b"U", "up()"))).unwrap();
+    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    let keys: Vec<String> = c.get(b"AA").and_then(|a| a.as_dict()).unwrap().iter().map(|(k, _)| name_text(k)).collect();
+    assert!(keys.contains(&"C".to_string()) && keys.contains(&"U".to_string()), "{keys:?}");
+}
+
 #[test]
 fn a_copied_signed_signature_field_is_drawn_blank() {
     let mut doc = fixture();

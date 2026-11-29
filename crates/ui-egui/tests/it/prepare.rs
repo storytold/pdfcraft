@@ -2221,6 +2221,56 @@ fn pasting_under_a_dialog_does_nothing() {
     assert_eq!(names(&h), before, "Paste under a dialog pasted fields behind it");
 }
 
+/// Review of #8604: with only the view turned (View ▸ Rotate View, the page's `/Rotate` left
+/// alone), a paste still lands right and down on screen.
+#[test]
+fn a_paste_in_a_turned_view_moves_right_and_down_as_shown() {
+    let (mut h, _clipboard, before) = copy_paste_harness();
+    h.state_mut().views[0].view.rotation = 180;
+    copy_two_fields(&mut h);
+    h.event(egui::Event::Paste(
+        "consent
+shade"
+            .into(),
+    ));
+    h.run_steps(3);
+    let s = h.state();
+    let form = &s.session.get(s.views[0].id).unwrap().form;
+    let copy = form.iter().find(|f| !before.contains(&f.name)).unwrap();
+    let source = form.iter().find(|f| f.name == "consent").unwrap();
+    let (a, b) = (source.widgets[0].rect, copy.widgets[0].rect);
+    let moved = [b[0] - a[0], b[1] - a[1]];
+    assert!((moved[0] + 18.0).abs() < 0.01 && (moved[1] - 18.0).abs() < 0.01, "{moved:?}");
+}
+
+/// Review of #8604: a copied radio button deleted from its group's front still pastes as
+/// itself, not as the button that took its place in the list.
+#[test]
+fn a_paste_after_a_widget_is_deleted_copies_the_same_button() {
+    use pdfcraft_engine::{Edit, NewField};
+    let (mut h, _clipboard, _) = copy_paste_harness();
+    let ctx = h.ctx.clone();
+    for (x, export) in [(220.0, "a"), (260.0, "b"), (300.0, "c")] {
+        let kind = NewField::Radio { group: Some("cup".into()), export: export.into() };
+        assert!(h.state_mut().apply_edit(&ctx, Edit::AddField { page: 0, rect: [x, 280.0, x + 20.0, 300.0], kind, name: Some("cup".into()) }));
+    }
+    let exports = |h: &Harness<'static, PdfCraftApp>, name: &str| -> Vec<String> {
+        let s = h.state();
+        let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).cloned().unwrap();
+        f.widgets.iter().filter_map(|w| w.on_state.clone()).collect()
+    };
+    assert_eq!(exports(&h, "cup"), ["a", "b", "c"]);
+    h.state_mut().views[0].session.prepare.selected = Some(("cup".into(), 1));
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteWidget { name: "cup".into(), widget: 0 }));
+    let before = names(&h);
+    h.event(egui::Event::Paste("cup".into()));
+    h.run_steps(3);
+    let copy = names(&h).into_iter().find(|n| !before.contains(n)).expect("a copy was pasted");
+    assert_eq!(exports(&h, &copy), ["b"], "the copy is of the button that was copied");
+}
+
 #[test]
 fn a_paste_on_a_turned_page_moves_right_and_down_as_shown() {
     let (mut h, _clipboard, before) = copy_paste_harness_turned(180);

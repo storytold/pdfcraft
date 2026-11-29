@@ -266,8 +266,12 @@ fn attach(doc: &mut Document, page_ref: ObjRef, mut field: Dict, mut kids: Vec<D
     match kids.pop() {
         // One widget: field and widget in one dictionary, as added fields are.
         Some(only) if kids.is_empty() => {
+            let triggers = merged_triggers(doc, &field, &only);
             for (k, v) in only.iter() {
                 field.set(k.clone(), v.clone());
+            }
+            if let Some(aa) = triggers {
+                field.set(b"AA".to_vec(), Object::Dict(aa));
             }
             let r = doc.add(Object::Dict(field));
             add_to_page(doc, page_ref, r)?;
@@ -287,4 +291,17 @@ fn attach(doc: &mut Document, page_ref: ObjRef, mut field: Dict, mut kids: Vec<D
             Ok(parent)
         }
     }
+}
+
+/// The field's and its single widget's `/AA` in one dictionary, for a copy where the two
+/// become one: the field's triggers (`K`, `F`, `V`, `C`) and the widget's (`E`, `X`, ...) use
+/// different keys, so both are kept, the widget's winning a key both have. `None` unless both
+/// have one.
+fn merged_triggers(doc: &Document, field: &Dict, widget: &Dict) -> Option<Dict> {
+    let aa = |d: &Dict| d.get(b"AA").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned());
+    let (mut merged, own) = (aa(field)?, aa(widget)?);
+    for (k, v) in own.iter() {
+        merged.set(k.clone(), v.clone());
+    }
+    Some(merged)
 }

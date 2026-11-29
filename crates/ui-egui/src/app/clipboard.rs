@@ -134,8 +134,10 @@ impl PdfCraftApp {
             return false;
         }
         if self.is_preparing()
-            && let Some(names) = self.views.get_mut(i).and_then(|v| crate::prepare::copy_selected(&mut v.session.prepare))
+            && let Some(names) = self.copy_selected_fields(i)
         {
+            // A whole-document text copy still running would put its older text over the names.
+            self.cancel_text_copies();
             return self.put_text(&names);
         }
         // Objects selected together in Edit a PDF take the copy.
@@ -155,6 +157,13 @@ impl PdfCraftApp {
         let Some(sel) = self.views.get(i).and_then(|v| v.session.image_selection.clone()) else { return false };
         let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         self.may_copy(id) && self.copy_page_image(sel.page, sel.index)
+    }
+
+    /// Prepare's Copy in view `i`: its selected fields, with their widgets' objects.
+    fn copy_selected_fields(&mut self, i: usize) -> Option<String> {
+        let view = self.views.get_mut(i)?;
+        let form = self.session.get(view.id).map(|d| d.form.clone()).unwrap_or_default();
+        crate::prepare::copy_selected(&mut view.session.prepare, &form)
     }
 
     /// Cut on the canvas: objects selected in Edit a PDF, else the selected image.
@@ -580,5 +589,32 @@ mod review_tests {
         assert_eq!(jobs.waiting(), 1, "the selection's copy started");
         assert!(app.comment_clipboard.is_none(), "the comment was not copied");
         assert!(writes.lock().unwrap().is_empty(), "no comment payload reached the clipboard");
+    }
+
+    /// Review of #8604: Copy of the selected fields while a whole-document text copy is still
+    /// running drops that copy, so its older text can't land over the field names later.
+    #[test]
+    fn copying_fields_drops_a_running_text_copy() {
+        let ctx = &egui::Context::default();
+        let (mut app, writes) = app_with_clipboard();
+        let jobs = Arc::new(ManualJobs::new());
+        app.text_copies = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions::default());
+        let field = pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 20.0, 50.0, 50.0],
+            kind: pdfcraft_engine::NewField::CheckBox,
+            name: Some("consent".into()),
+        };
+        assert!(app.apply_edit(ctx, field));
+        let id = app.views[0].id;
+        app.views[0].session.texts.clear();
+        app.views[0].session.all_text = true;
+        assert!(app.copy_selected_text(0));
+        assert!(app.text_copies.contains(&id), "the document's text copy is running");
+        assert!(app.execute(ctx, "form.prepare"));
+        app.views[0].session.prepare.selected = Some(("consent".into(), 0));
+        assert!(app.copy_from_canvas(ctx, 0));
+        assert!(!app.text_copies.contains(&id), "the older text copy was dropped");
+        assert_eq!(writes.lock().unwrap().len(), 1, "the field names reached the clipboard");
     }
 }
