@@ -207,6 +207,9 @@ fn a_soft_mask_shared_with_an_image_that_is_not_resized_stays_as_it_was() {
     let own = stream(&doc, big).dict.reference(b"SMask").unwrap();
     assert_ne!(own, mask, "the resized image gets its own mask");
     assert_eq!(stream(&doc, own).dict.int(b"Width"), Some(150));
+    let samples = decoded_image(&doc, &stream(&doc, own)).unwrap();
+    assert_eq!(samples.len(), 150 * 150);
+    assert!(samples.iter().any(|&v| v != 0), "the resized mask keeps its samples");
     assert_eq!(stream(&doc, small).dict.reference(b"SMask"), Some(mask));
     let kept = stream(&doc, mask);
     assert_eq!((kept.dict.int(b"Width"), kept.raw), (Some(800), mask_before.raw));
