@@ -382,7 +382,8 @@ impl Rows {
 /// [`JUSTIFIED_GAP`] of `size`) and on the row itself: the widest of their own word spaces (each
 /// row's median, over the rows with at least [`MIN_SPACES`] of them). A formula's thin spaces are
 /// narrower than the line's, so the widest row tells. Rows without a letter or a digit (leader
-/// dots) space their own marks and are left out. `None` when no row says.
+/// dots) space their own marks and are left out. When no row says, the gaps between the rows
+/// tell, if there are at least [`MIN_SPACES`] of them and they are alike. `None` otherwise.
 fn line_space(blocks: &[Block], rows: &Rows, bi: usize, size: f64) -> Option<f64> {
     let row = first_row(blocks.get(bi)?);
     let overlaps = |r: &[f64; 4]| r[3].min(row[3]) - r[1].max(row[1]) > 0.5 * (r[3] - r[1]).min(row[3] - row[1]);
@@ -392,19 +393,21 @@ fn line_space(blocks: &[Block], rows: &Rows, bi: usize, size: f64) -> Option<f64
     // The rows joined to `row` by gaps a justified line can have: the line is split where a gap
     // is wider, and the piece that holds `row` is kept.
     let reach = JUSTIFIED_GAP * size;
-    let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut pieces: Vec<Vec<(usize, usize, f64)>> = Vec::new();
     let mut end = f64::NEG_INFINITY;
     for (b, ri, r) in line {
+        // Each row with the gap before it on the line.
+        let gap = r[0] - end;
         match pieces.last_mut() {
-            Some(piece) if r[0] - end <= reach => piece.push((b, ri)),
-            _ => pieces.push(vec![(b, ri)]),
+            Some(piece) if gap <= reach => piece.push((b, ri, gap)),
+            _ => pieces.push(vec![(b, ri, f64::NAN)]),
         }
         end = end.max(r[2]);
     }
-    let piece = pieces.iter().find(|piece| piece.contains(&(bi, 0)))?;
-    piece
+    let piece = pieces.iter().find(|piece| piece.iter().any(|&(b, ri, _)| (b, ri) == (bi, 0)))?;
+    let own = piece
         .iter()
-        .filter_map(|&(b, ri)| {
+        .filter_map(|&(b, ri, _)| {
             let block = blocks.get(b)?;
             let text = block.rows.get(ri).map_or(block.text.as_str(), |r| r.text.as_str());
             if !text.chars().any(char::is_alphanumeric) {
@@ -416,7 +419,15 @@ fn line_space(blocks: &[Block], rows: &Rows, bi: usize, size: f64) -> Option<f64
             spaces.sort_by(f64::total_cmp);
             spaces.get(spaces.len() / 2).copied().filter(|_| spaces.len() >= MIN_SPACES)
         })
-        .reduce(f64::max)
+        .reduce(f64::max);
+    // A line of runs with no word spaces of their own (code words, each a run in its monospace
+    // font, with the commas between them) shows its spaces only between its runs: the gaps a
+    // justified line stretched alike, more than an inline gap each.
+    own.or_else(|| {
+        let gaps: Vec<f64> = piece.iter().map(|&(.., gap)| gap).filter(|g| *g > INLINE_GAP * size).collect();
+        let (lo, hi) = gaps.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), g| (lo.min(*g), hi.max(*g)));
+        (gaps.len() >= MIN_SPACES && hi <= SPACE_SLACK * lo).then_some(hi)
+    })
 }
 
 /// Whether `start` (a run's first row) starts where a line near it starts: the run stands on a

@@ -1798,6 +1798,31 @@ fn a_note_mark_opens_its_note() {
     assert!(texts.iter().any(|t| t == "** If the amount is $64,430 or more, you cannot take the credit."), "{texts:?}");
 }
 
+/// A justified line made only of code words, each a run in its monospace font with a comma after
+/// it, has no word spaces of its own to measure: the gaps between its runs, stretched alike, are
+/// its word spaces, and the line is one paragraph. Gaps that differ are not a line's spaces.
+#[test]
+fn a_line_of_code_words_is_one_line() {
+    // As TraceMonkey sets them (y up): the regular text a little lower than the code words.
+    let at = |t: &str, x0: f64, x1: f64, code: bool| {
+        let (y0, y1) = if code { (86.4, 93.9) } else { (86.4, 94.4) };
+        Block { size: 8.97, font: if code { "CMTT9" } else { "NimbusRomNo9L-Regu" }.into(), ..block(t, x0, y0, x1, y1) }
+    };
+    let joined = |second: f64| {
+        let blocks = vec![
+            at("(", 317.0, 320.0, false),
+            at("3d-morph", 320.0, 357.66, true),
+            at(",", 357.66, 359.9, false),
+            at("bitops-3bit-bits-in-byte", 365.1, 478.07, true),
+            at(",", 478.07, 480.31, false),
+            at("bitops-bitwise-", second, second + 70.61, true),
+        ];
+        crate::layout::paragraphs(&blocks, &[]).len()
+    };
+    assert_eq!(joined(485.51), 1, "gaps alike");
+    assert_eq!(joined(489.0), 3, "gaps that differ");
+}
+
 /// A tagged list item whose text runs on after a link onto the line below, back under its bullet,
 /// is one paragraph: that part of the item's element continues the item's lines. A note of the
 /// same element set a line further down, after space, stays a paragraph of its own.
