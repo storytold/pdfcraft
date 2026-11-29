@@ -522,17 +522,13 @@ fn selected_text_menu_uses_compact_icon_buttons_for_actions() {
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);
     h.run_steps(3);
-    for label in ["Add comment", "Underline", "Strikethrough", "Replace text", "Copy"] {
-        let btn = h.get_by_label(label);
+    let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+    for label in ["Add comment", "Highlight", "Underline", "Strikethrough", "Replace text", "Copy"] {
+        let btn = toolbar.get_by_label(label);
         let rect = btn.rect();
         assert!(rect.width() <= 32.0, "button '{label}' should be a compact icon button, got width {}", rect.width());
     }
-    let highlights: Vec<_> = h.query_all_by_label("Highlight").collect();
-    assert_eq!(highlights.len(), 2, "one on toolbar, one in selection actions");
-    for btn in &highlights {
-        assert!(btn.rect().width() <= 40.0);
-    }
-    h.get_by_label("Underline").click();
+    toolbar.get_by_label("Underline").click();
     h.run_steps(3);
     let c = comments(&h);
     assert_eq!(c.len(), 1);
@@ -547,13 +543,14 @@ fn selected_text_menu_opens_at_the_end_of_selected_text() {
     h.run_steps(3);
     let start_rect = h.state().views[0].glyph_screen_rect(0, 0).unwrap();
     let end_rect = h.state().views[0].glyph_screen_rect(0, 18).unwrap();
-    let add_comment_btn = h.get_by_label("Add comment").rect();
-    let copy_btn = h.get_by_label("Copy").rect();
+    let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+    let bar_rect = toolbar.rect();
+    let add_comment_btn = toolbar.get_by_label("Add comment").rect();
     assert!(add_comment_btn.left() > start_rect.left(), "bar should open towards the end of the text, not at the start");
     assert!(
-        (copy_btn.right() - end_rect.right()).abs() < 16.0,
-        "bar right edge {} should be near end glyph right {}",
-        copy_btn.right(),
+        (bar_rect.center().x - end_rect.right()).abs() < 16.0,
+        "bar center x {} should be at the forward selection endpoint {}",
+        bar_rect.center().x,
         end_rect.right()
     );
 }

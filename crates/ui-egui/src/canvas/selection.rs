@@ -474,22 +474,25 @@ pub(crate) fn one_undo_step(mut edits: Vec<Edit>) -> Option<Edit> {
 }
 
 /// Where the selection bar goes: next to the selected text where the drag ended, which is on
-/// screen, as a rectangle of the page as shown. Forward, the last rectangle on the head's page;
-/// backward (the head is earlier in reading order than the anchor, on the same page or across
-/// pages), the first one on the head's page. Otherwise (a column, or nothing selected on the
-/// head's page) the last rectangle on the last page with text selected.
+/// screen, as a zero-width edge at the endpoint of the page rect as shown. Forward, the right
+/// edge of the last rectangle on the head's page; backward (the head is earlier in reading order
+/// than the anchor, on the same page or across pages), the left edge of the first one on the
+/// head's page. Otherwise (a column, or nothing selected on the head's page) the right edge of
+/// the last rectangle on the last page with text selected.
 pub(super) fn bar_anchor(selection: &TextSelection, texts: &dyn PageTexts) -> Option<(usize, kurbo::Rect)> {
     let at_head = || {
         let FwSpan::Run { anchor, head, head_page, .. } = selection.span else { return None };
         let backward = (head_page, head) < (selection.page, anchor);
         let rects = selection.rects_on(head_page, texts.page(head_page)?);
-        let rect = if backward { rects.first() } else { rects.last() };
-        rect.map(|r| (head_page, *r))
+        let rect = if backward { rects.first() } else { rects.last() }?;
+        let x = if backward { rect.x0 } else { rect.x1 };
+        Some((head_page, kurbo::Rect::new(x, rect.y0, x, rect.y1)))
     };
     at_head().or_else(|| {
         selection.pages().rev().find_map(|p| {
             let rects = selection.rects_on(p, texts.page(p)?);
-            rects.last().map(|r| (p, *r))
+            let rect = rects.last()?;
+            Some((p, kurbo::Rect::new(rect.x1, rect.y0, rect.x1, rect.y1)))
         })
     })
 }
