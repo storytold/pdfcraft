@@ -2811,7 +2811,8 @@ fn a_paragraph_that_resumes_after_an_italic_word_stays_whole() {
 /// landscape section.
 #[test]
 fn a_landscape_page_is_a_landscape_section() {
-    let page = |w: f64, h: f64| Page { width: w, height: h, blocks: vec![block("Text on the page.", 72.0, h - 100.0, 300.0, h - 88.0)], ..Page::default() };
+    let page =
+        |w: f64, h: f64| Page { width: w, height: h, blocks: vec![block("Text on the page.", 72.0, h - 100.0, 300.0, h - 88.0)], ..Page::default() };
     let xml = part(&docx(&[page(612.0, 792.0), page(792.0, 612.0), page(612.0, 792.0)], "Mixed"), "word/document.xml");
     assert_eq!(xml.matches("w:orient=\"landscape\"").count(), 1, "{xml}");
     assert!(xml.contains("<w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/>"), "{xml}");

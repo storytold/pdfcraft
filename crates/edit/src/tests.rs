@@ -17679,3 +17679,11 @@ fn fills_and_rules_in_an_icc_space_keep_their_colours() {
     let rules = crate::painted_rules(&doc, 0).unwrap();
     assert_eq!(rules.iter().map(|r| (r.rect, r.color)).collect::<Vec<_>>(), [([84.0, 600.0, 400.0, 600.0], Some([0.2, 0.4, 0.6]))]);
 }
+
+/// A line typeset tight leaves its word spaces as `TJ` gaps smaller than a space (0.196 em
+/// here, as TeX squeezes a full line); they still read as spaces.
+#[test]
+fn a_tight_line_keeps_its_word_spaces() {
+    let doc = text_page("BT /F1 10 Tf 72 700 Td [(with)-196(nested)-196(loops.)-196(The)-196(narra)1(ti)25(v)15(e)] TJ ET");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "with nested loops. The narrative");
+}

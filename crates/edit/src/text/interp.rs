@@ -555,6 +555,11 @@ fn typical_tracking(gaps: &mut [f64], limit: f64) -> f64 {
     gaps.get(at).copied().filter(|n| n.is_finite() && *n <= limit).unwrap_or(0.0).max(0.0)
 }
 
+/// A `TJ` gap wider than this share of the text size, beyond the line's tracking, is a word space
+/// the text left out. A typeset line squeezes its spaces to about two thirds of the font's own
+/// (TeX shrinks a Times space of 0.25 em to 0.167 em); kerning inside a word stays under 0.1 em.
+const WORD_GAP_EM: f64 = 0.15;
+
 fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f64 {
     let mut gaps = Vec::new();
     let mut previous = false;
@@ -901,11 +906,11 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     if vertical.is_some() {
                         // Down by n/1000 em, not scaled by `Tz`.
                         let dy = -n / 1000.0 * ts.size;
-                        if -dy > ts.size * 0.2 && !text.ends_with(' ') {
+                        if -dy > ts.size * WORD_GAP_EM && !text.ends_with(' ') {
                             text.push(' ');
                             gap_space = true;
                         }
-                        if dy.abs() > ts.size.abs() * 0.2 {
+                        if dy.abs() > ts.size.abs() * WORD_GAP_EM {
                             in_word = false;
                         }
                         y_text += dy;
@@ -913,13 +918,13 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     }
                     let dx = -n / 1000.0 * ts.size * ts.scale;
                     // A large gap inside TJ reads as a space.
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 && !text.ends_with(' ') {
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP_EM && !text.ends_with(' ') {
                         text.push(' ');
                         gap_space = true;
                     }
                     // Tracking and kerning keep a word together; a larger jump
                     // ends it (whatever the sign of the size or `Tz`).
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx < -(ts.size * ts.scale).abs() * 0.2 {
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP_EM || dx < -(ts.size * ts.scale).abs() * WORD_GAP_EM {
                         in_word = false;
                     }
                     x_text += dx;
