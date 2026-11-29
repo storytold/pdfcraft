@@ -87,8 +87,11 @@ fn luma(c: &[f64; 3]) -> f64 {
 /// The shades the ring's light pixels are sorted into to find the paper's.
 const SHADES: usize = 32;
 
-/// The luma below which a pixel is ink rather than paper of any shade.
-const INK: f64 = 0.5;
+/// The luma below which a pixel is ink rather than paper of any shade: a rule or lettering on a
+/// scan sits well under it, while a shaded field a word sits on (a grey table header, a dark scan
+/// at 0.4) is paper and keeps its shade (review of #8512: at 0.5 a field at 0.4 with a white speck
+/// was taken for rule all round, and its cover painted white).
+const INK: f64 = 0.3;
 
 /// The paper's colour among the pixels of the ring around a word. Of the ring's light pixels,
 /// those at least as light as the midpoint between its darkest and its lightest, the paper is the
@@ -149,6 +152,10 @@ mod tests {
         // #8512 again).
         let mut ring: Vec<[f64; 3]> = pixels(97, 0.1).chain(pixels(3, 0.9)).collect();
         assert_eq!(paper_colour(&mut ring), [0.9; 3]);
+        // A dark grey field (luma 0.4) with a few white specks is paper, not rule all round: the
+        // field keeps its grey, the specks don't make it white (review of #8512, third round).
+        let mut ring: Vec<[f64; 3]> = pixels(97, 0.4).chain(pixels(3, 1.0)).collect();
+        assert_eq!(paper_colour(&mut ring), [0.4; 3]);
         // Paper alone, and nothing.
         let mut ring: Vec<[f64; 3]> = pixels(20, 0.95).collect();
         assert_eq!(paper_colour(&mut ring), [0.95; 3]);
