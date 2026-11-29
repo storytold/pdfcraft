@@ -1469,6 +1469,27 @@ fn two_column_and_turned_text_export_in_reading_order() {
     }
 }
 
+/// A paragraph reaches down over every line its runs fill, not only its first run's: the bullet
+/// of a long item is a run one line tall, and the item after it in its column is read next, not
+/// the top of the next column.
+#[test]
+fn a_column_reads_on_past_a_long_bulleted_item() {
+    let rows =
+        |x0: f64, top: f64, n: usize| -> Vec<[f64; 4]> { (0..n).map(|k| [x0, top - 12.0 - 14.0 * k as f64, 290.0, top - 14.0 * k as f64]).collect() };
+    let item = |t: &str, top: f64| {
+        let r = rows(84.0, top, 6);
+        let bottom = r.last().map_or(top, |b| b[1]);
+        [Block { size: 10.0, ..block("•", 72.0, top - 12.0, 77.0, top) }, Block { size: 10.0, row_boxes: r, ..block(t, 84.0, bottom, 290.0, top) }]
+    };
+    let mut blocks: Vec<Block> = item("First item runs over six lines of its column", 700.0).into();
+    blocks.extend(item("Second item runs over six lines of its column", 606.0));
+    blocks.push(Block { size: 10.0, ..block("The next column starts here.", 320.0, 630.0, 540.0, 700.0) });
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let md = markdown(std::slice::from_ref(&p));
+    let at = |s: &str| md.find(s).unwrap_or_else(|| panic!("{s} missing: {md}"));
+    assert!(at("First item") < at("Second item") && at("Second item") < at("The next column"), "{md}");
+}
+
 /// #5149: two columns of two rows are a table when ruled lines draw its grid, and the docx keeps
 /// its borders; the same text without rules (or with rules that only underline it) stays paragraphs.
 #[test]

@@ -1602,15 +1602,17 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         }
         let (tables, consumed) = tables(&p.blocks, &p.rules);
         let tags = heading_tags(&p.blocks);
-        // A paragraph sits where its first run does: its other runs follow along its line and the
-        // lines it wraps onto.
+        // A paragraph starts where its first run does: its other runs follow along its line and the
+        // lines it wraps onto, down to the lowest of them, so what follows it in its column is read
+        // after it.
         let mut parts: Vec<([f64; 4], f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
             .into_iter()
             .filter_map(|runs| {
                 let first = runs.first()?.block;
                 let x1 = runs.iter().map(|r| r.block.rect[2]).fold(first.rect[2], f64::max);
+                let y0 = runs.iter().map(|r| r.block.rect[1]).filter(|y| y.is_finite()).fold(first.rect[1], f64::min);
                 let lvl = para_level(&runs, body, tags);
-                Some(([first.rect[0], first.rect[1], x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
+                Some(([first.rect[0], y0, x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
             })
             .collect();
         parts.extend(tables.into_iter().map(|t| (t.rect, body, Item::Table(t))));
