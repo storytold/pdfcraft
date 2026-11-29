@@ -6,6 +6,9 @@
 //! under nodes named after its named ancestor subforms, repeated instances as repeated sibling
 //! elements. Areas are named in SOM expressions but are not data scopes, so their contents bind
 //! under the area's parent ([`data_path`]). Explicit `bind ref` expressions are not followed.
+//! A field the names leave unbound may bind to a same-named attribute of a data value beside
+//! its data node (XFA 3.3 p. 202, "Match Attributes"), unless the root subform binds in
+//! `matchTemplate` mode, where every field has a node of its own (p. 185).
 
 use std::collections::HashMap;
 
@@ -59,6 +62,10 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+    /// The non-namespaced attributes of a data value (an element with no element children, not
+    /// marked a group), in document order: values a field can bind to (XFA 3.3 p. 202). A
+    /// group's attributes are not kept, as binding ignores them (p. 181).
+    pub attributes: Vec<(String, String)>,
 }
 
 /// A path into the data: `(name, index among same-named siblings)` per level.
@@ -104,14 +111,47 @@ impl DataNode {
         self.get(parent).map_or(0, |n| n.children.iter().filter(|c| c.name == name).count())
     }
 
+    /// The text at `path`: the node's, or the attribute the field there binds to.
     pub fn text_at(&self, path: &[(String, usize)]) -> Option<&str> {
-        self.get(path).map(|n| n.text.as_str())
+        match self.get(path) {
+            Some(n) => Some(n.text.as_str()),
+            None => self.attribute_at(path),
+        }
+    }
+
+    /// The attribute a field at `path` binds to when no element there has its name: the
+    /// `index`-th attribute named so among the data values beside it (XFA 3.3 p. 202).
+    pub fn attribute_at(&self, path: &[(String, usize)]) -> Option<&str> {
+        let ((name, index), parent) = path.split_last()?;
+        let parent = self.get(parent)?;
+        if parent.children.iter().any(|c| &c.name == name) {
+            return None;
+        }
+        parent.children.iter().flat_map(|c| &c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v.as_str())
+    }
+
+    /// [`Self::attribute_at`], to change.
+    fn attribute_at_mut(&mut self, path: &[(String, usize)]) -> Option<&mut String> {
+        let ((name, index), parent) = path.split_last()?;
+        let parent = self.get_mut(parent)?;
+        if parent.children.iter().any(|c| &c.name == name) {
+            return None;
+        }
+        parent.children.iter_mut().flat_map(|c| &mut c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v)
+    }
+
+    fn get_mut(&mut self, path: &[(String, usize)]) -> Option<&mut DataNode> {
+        let mut node = self;
+        for (name, idx) in path {
+            node = node.children.iter_mut().filter(|c| &c.name == name).nth(*idx)?;
+        }
+        Some(node)
     }
 
     /// The value at `path`: its text, or, for a container whose children are all `value`
     /// elements (one way a multi-select list's picks are stored), those on separate lines.
     pub fn value_at(&self, path: &[(String, usize)]) -> Option<String> {
-        let n = self.get(path)?;
+        let Some(n) = self.get(path) else { return self.attribute_at(path).map(str::to_string) };
         if !n.holds_picks() {
             return Some(n.text.clone());
         }
@@ -178,7 +218,9 @@ impl DataNode {
         let mut budget = build::MAX_NEW_NAME_BYTES;
         match op {
             DataOp::Value { path, text } => {
-                if let Some(n) = self.ensure(path, &mut budget) {
+                if let Some(v) = self.attribute_at_mut(path) {
+                    v.clone_from(text);
+                } else if let Some(n) = self.ensure(path, &mut budget) {
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
                     let picks = if n.children.is_empty() { n.group } else { n.children.iter().all(|c| c.name == "value" && c.children.is_empty()) };

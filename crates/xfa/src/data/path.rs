@@ -1,18 +1,41 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
+/// `n` as a data node; `attributes`: whether a data value keeps its attributes.
+fn to_node(n: crate::xml::Node, depth: usize, attributes: bool) -> DataNode {
     let name = n.tag_name().name().to_string();
     let children: Vec<DataNode> =
-        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
+        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1, attributes)).collect() } else { Vec::new() };
     // The text of a leaf is its value (its text nodes: a comment is not part of it); a
     // container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
-    DataNode { name, text, children, group }
+    // Namespaced attributes (`xfa:dataNode`, `xmlns`) direct the loader and are not data.
+    let attributes = if attributes && children.is_empty() && !group {
+        n.attributes().filter(|a| a.namespace().is_none()).map(|a| (a.name().to_string(), a.value().to_string())).collect()
+    } else {
+        Vec::new()
+    };
+    DataNode { name, text, children, group, attributes }
+}
+
+/// Whether the template in `doc` binds direct matches only: its root subform says
+/// `mergeMode="matchTemplate"` (XFA 3.3 p. 172). No field is left to bind to an attribute then.
+fn match_template(doc: &crate::xml::Document) -> bool {
+    let root = doc.root_element();
+    let is_template = |n: &crate::xml::Node| n.is_element() && n.tag_name().name() == "template";
+    let template = if is_template(&root) {
+        Some(root)
+    } else {
+        root.children().find(|n| is_template(n) && n.children().any(|c| c.is_element() && c.tag_name().name() == "subform"))
+    };
+    template
+        .and_then(|t| t.children().find(|c| c.is_element() && c.tag_name().name() == "subform"))
+        .is_some_and(|sf| sf.attribute("mergeMode") == Some("matchTemplate"))
 }
 
 /// The `xfa:data` element of the datasets packet in `xdp` (or a bare datasets document), as a
-/// tree whose root is that element.
+/// tree whose root is that element. Data values keep their attributes, unless the XDP's template
+/// binds in `matchTemplate` mode.
 pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
         return None;
@@ -21,7 +44,7 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, !match_template(&doc)))
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:
@@ -48,7 +71,7 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
         .or_else(|| doc.descendants().find(|n| is(n, "datasets")))?;
     let data = datasets.children().find(|n| is(n, "data"))?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, true))
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.

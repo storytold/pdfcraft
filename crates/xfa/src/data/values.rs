@@ -157,6 +157,9 @@ pub(super) struct Want {
     pub(super) text: String,
     /// Create the node even for an empty value (an instance of a repeating subform).
     pub(super) ensure: bool,
+    /// A field in `matchTemplate` mode: its node is an element of its own, made even for an
+    /// empty value and never an attribute (XFA 3.3 p. 185).
+    pub(super) own_node: bool,
 }
 
 /// `tpl`, or the document's own template when none is given (parsed once).
@@ -179,8 +182,10 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 }
 
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
-/// picture (or ISO), check and radio states, choice values as saved.
+/// picture (or ISO), check and radio states, choice values as saved. In `matchTemplate` mode
+/// every field gets a data node of its own, empty or not (XFA 3.3 p. 185).
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
+    let own_node = tpl.is_some_and(|t| t.match_template);
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
@@ -204,7 +209,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        out.push(Want { som, path, text, ensure: false, own_node });
     }
     out
 }

@@ -403,10 +403,20 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 Some(e) => edits.push(e),
                 None => skipped(warnings, STRUCTURED, &w.som),
             }
+        } else if let Some((owner, current)) = bound_attribute(node, w, depth, have) {
+            // The field binds to an attribute of a data value: the value goes back into it.
+            if current == w.text {
+                continue;
+            }
+            match attribute_edit(src, owner, w) {
+                Some(e) => edits.push(e),
+                None => skipped(warnings, STRUCTURED, &w.som),
+            }
         } else {
             // Missing: add the rest of the path below the deepest node that exists. An empty
-            // value needs no node, unless the node itself is wanted (a new instance).
-            if w.text.is_empty() && !w.ensure {
+            // value needs no node, unless the node itself is wanted (a new instance, or a field
+            // in `matchTemplate` mode).
+            if w.text.is_empty() && !w.ensure && !w.own_node {
                 continue;
             }
             let mut rest: DataPath = w.path.get(depth..).unwrap_or_default().to_vec();
@@ -442,6 +452,57 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             None => warnings.push("Some XFA data nodes could not be added; their field values were not written".into()),
         }
     }
+}
+
+/// The data value whose attribute the field of `w` binds to, and the attribute's value: when the
+/// walk stopped at the field's parent (`node`, at `depth`) with no element of the field's name
+/// (`have` of them), the `index`-th attribute so named among the data values in `node`, as
+/// [`super::DataNode::attribute_at`] reads it (XFA 3.3 p. 202).
+fn bound_attribute<'a>(node: crate::xml::Node<'a>, w: &Want, depth: usize, have: usize) -> Option<(crate::xml::Node<'a>, &'a str)> {
+    if w.ensure || w.own_node || have != 0 || depth.checked_add(1)? != w.path.len() {
+        return None;
+    }
+    let (name, index) = w.path.last()?;
+    node.children()
+        .filter(|c| c.is_element() && !c.children().any(|g| g.is_element()) && !marked_data_group(*c))
+        .filter_map(|c| c.attribute(name.as_str()).map(|v| (c, v)))
+        .nth(*index)
+}
+
+/// The edit that makes `w`'s text the value of the unprefixed attribute named after its field
+/// on `owner`'s start tag.
+fn attribute_edit(src: &str, owner: crate::xml::Node, w: &Want) -> Option<Edit> {
+    let (name, _) = w.path.last()?;
+    let range = owner.range();
+    let tag_end = start_tag_end(src, &range)?;
+    let at = range.start.checked_add(qname(src, &range)?.len())?.checked_add(1)?;
+    let tag = src.get(..tag_end)?;
+    let mut i = at;
+    loop {
+        let rest = tag.get(i..)?;
+        let start = i.checked_add(rest.len() - rest.trim_start().len())?;
+        let rest = tag.get(start..)?;
+        let key_len = rest.find(|c: char| c == '=' || c.is_whitespace())?;
+        let key = rest.get(..key_len)?;
+        let after_key = rest.get(key_len..)?;
+        let eq = after_key.find('=')?;
+        let after_eq = after_key.get(eq.checked_add(1)?..)?;
+        let quote_at = after_key.len() - after_eq.len() + (after_eq.len() - after_eq.trim_start().len());
+        let quote = after_key.get(quote_at..)?.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+        let value_start = start.checked_add(key_len)?.checked_add(quote_at)?.checked_add(1)?;
+        let value_len = tag.get(value_start..)?.find(quote)?;
+        let value_end = value_start.checked_add(value_len)?;
+        if key == name {
+            return Some(Edit { start: value_start, end: value_end, text: attribute_escape(&w.text) });
+        }
+        i = value_end.checked_add(1)?;
+    }
+}
+
+/// `text` escaped for a quoted attribute value either quote may delimit, with the whitespace an
+/// attribute's value is normalized from kept as references.
+fn attribute_escape(text: &str) -> String {
+    escape(text).0.replace('\'', "&apos;").replace('\n', "&#xA;").replace('\t', "&#x9;")
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
