@@ -1737,6 +1737,23 @@ fn a_line_wraps_into_its_own_column() {
     assert!(texts.iter().any(|t| t == "a left column note starts here"), "{texts:?}");
 }
 
+/// A note's mark set in the margin before its note ("*", "**"), smaller and a tab stop to its
+/// left, opens the note's paragraph rather than standing on a line of its own.
+#[test]
+fn a_note_mark_opens_its_note() {
+    let mark = |t: &str, x1: f64, y: f64| Block { size: 6.0, ..block(t, 42.0, y + 0.8, x1, y + 9.4) };
+    let note = |t: &str, y: f64| Block { size: 8.0, ..block(t, 54.0, y, 540.0, y + 11.4) };
+    let blocks = vec![
+        mark("*", 45.0, 700.0),
+        note("If the amount is at least $64,400 but less than $64,430, your credit is $3.", 700.0),
+        mark("**", 48.0, 680.0),
+        note("If the amount is $64,430 or more, you cannot take the credit.", 680.0),
+    ];
+    let texts = word_texts(blocks);
+    assert!(texts.iter().any(|t| t == "* If the amount is at least $64,400 but less than $64,430, your credit is $3."), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "** If the amount is $64,430 or more, you cannot take the credit."), "{texts:?}");
+}
+
 /// A tagged list item whose text runs on after a link onto the line below, back under its bullet,
 /// is one paragraph: that part of the item's element continues the item's lines. A note of the
 /// same element set a line further down, after space, stays a paragraph of its own.

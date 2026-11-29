@@ -161,6 +161,17 @@ pub(crate) fn is_bullet(b: &Block) -> bool {
     (BULLETS.contains(&c) || DASHES.contains(&c)) && b.rect[2] - b.rect[0] <= 1.5 * b.size
 }
 
+/// Marks that call out a note: a footnote's `*`, `**` or dagger set before its text.
+const NOTE_MARKS: [char; 3] = ['*', '\u{2020}', '\u{2021}'];
+
+/// Whether a block is a note's mark drawn on its own: one to three of [`NOTE_MARKS`], no wider than
+/// one and a half times its size each.
+pub(crate) fn is_note_mark(b: &Block) -> bool {
+    let text = b.text.trim();
+    let n = text.chars().count();
+    (1..=3).contains(&n) && text.chars().all(|c| NOTE_MARKS.contains(&c)) && b.rect[2] - b.rect[0] <= 1.5 * b.size * n as f64
+}
+
 /// Whether no other block on `blocks[i]`'s line starts left of it. Each block looked at takes a
 /// step from `budget`; when the budget runs out the answer is no.
 fn opens_line(i: usize, blocks: &[Block], budget: &mut usize) -> bool {
@@ -179,14 +190,15 @@ fn opens_line(i: usize, blocks: &[Block], budget: &mut usize) -> bool {
 /// The list items of a page whose bullet is a block of its own, as (bullet, text): the text is the
 /// block that starts nearest after the bullet on its line, within [`BULLET_GAP`] times its size.
 /// A dash or a middle dot is a bullet only when it opens its line; inside a line it is
-/// punctuation, or a table cell's "none". The items' texts of a list all start at one tab stop,
+/// punctuation, or a table cell's "none". A note's mark ([`is_note_mark`]) that opens its line
+/// labels its note the same way. The items' texts of a list all start at one tab stop,
 /// so the search looks through every block that starts there, within [`BULLET_BUDGET`].
 pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
     let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.rect[0], i)).collect();
     by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut budget = BULLET_BUDGET;
     let mut out = Vec::new();
-    for (ai, a) in blocks.iter().enumerate().filter(|(_, b)| is_bullet(b)) {
+    for (ai, a) in blocks.iter().enumerate().filter(|(_, b)| is_bullet(b) || is_note_mark(b)) {
         // The text may start a point inside the bullet's box, as a run that continues another can.
         let k = by_start.partition_point(|(x, _)| *x < a.rect[2] - 1.0);
         let text = by_start
@@ -197,11 +209,12 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .take_while(|_| step(&mut budget))
             .filter(|(_, bi)| *bi != ai)
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
-            .find(|(_, b)| on_one_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b))
+            .find(|(_, b)| on_one_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b) && !is_note_mark(b))
             .map(|(bi, _)| bi);
         let Some(text) = text else { continue };
-        let dash = a.text.trim().chars().next().is_some_and(|c| DASHES.contains(&c));
-        if !dash || opens_line(ai, blocks, &mut budget) {
+        // Inside a line, a dash is punctuation and a note's mark refers to a note.
+        let inline_mark = is_note_mark(a) || a.text.trim().chars().next().is_some_and(|c| DASHES.contains(&c));
+        if !inline_mark || opens_line(ai, blocks, &mut budget) {
             out.push((ai, text));
         }
     }
