@@ -6,7 +6,7 @@
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size, first_row, last_row, level};
-use super::typo::RULE_THICK;
+use super::typo::{RULE_THICK, same_line};
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
@@ -248,11 +248,11 @@ fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<u
         let mut blocks: Vec<&Block> = text.iter().copied().filter(|b| column_of(&b.rect) == Some(k)).collect();
         let mid = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
         blocks.sort_by(|a, b| mid(b).total_cmp(&mid(a)));
-        // The column's lines, top down: the blocks whose middles fall in the first one's height.
+        // The column's lines, top down: the blocks on the first one's line.
         let mut lines: Vec<Vec<&Block>> = Vec::new();
         for b in blocks {
             match lines.last_mut() {
-                Some(line) if line.first().is_some_and(|a| a.rect[1] <= mid(b) && mid(b) <= a.rect[3]) => line.push(b),
+                Some(line) if line.first().is_some_and(|a| same_line(a.rect, b.rect)) => line.push(b),
                 _ => lines.push(vec![b]),
             }
         }
@@ -274,9 +274,8 @@ fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<u
                 .min_by(|a, b| a.rect[0].total_cmp(&b.rect[0]))
                 .is_some_and(|b| b.rect[0] - left <= ENTRY_INDENT * em && b.text.trim_start().starts_with(char::is_alphabetic))
         };
-        let ends_in_reference = |line: &[&Block]| {
-            line.iter().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2])).is_some_and(|b| b.text.trim_end().ends_with(|c: char| c.is_ascii_digit()))
-        };
+        let ends_in_reference =
+            |line: &[&Block]| line.iter().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2])).is_some_and(|b| super::flow::ends_in_reference(&b.text));
         let at_edge = lines.iter().filter(|l| starts_entry(l)).count();
         let referenced = lines.iter().filter(|l| ends_in_reference(l)).count();
         let share = |m: usize| m as f64 / lines.len() as f64;
@@ -315,7 +314,7 @@ fn run_on_entries(blocks: &mut [Block], em: f64) {
     let mut lines: Vec<Vec<usize>> = Vec::new();
     for i in order {
         match lines.last_mut() {
-            Some(line) if line.first().is_some_and(|&a| rect(a)[1] <= mid(&rect(i)) && mid(&rect(i)) <= rect(a)[3]) => line.push(i),
+            Some(line) if line.first().is_some_and(|&a| same_line(rect(a), rect(i))) => line.push(i),
             _ => lines.push(vec![i]),
         }
     }

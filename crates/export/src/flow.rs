@@ -325,7 +325,7 @@ pub(crate) fn ends_sentence(text: &str) -> bool {
 
 /// Whether a line's text ends in a page reference: its last word is a number, a range of numbers
 /// ("28-30") or a list of them ("8, 13"), as an index entry's locators are.
-fn ends_in_reference(text: &str) -> bool {
+pub(crate) fn ends_in_reference(text: &str) -> bool {
     let word = text.trim_end().rsplit(char::is_whitespace).next().unwrap_or_default();
     word.chars().any(|c| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | ','))
 }
