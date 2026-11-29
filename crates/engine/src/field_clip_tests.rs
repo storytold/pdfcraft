@@ -216,3 +216,67 @@ fn a_pasted_field_keeps_its_calculation_defaults_and_buttons_but_not_its_layer()
     let (first, second) = (dict(&doc, &Object::Ref(choice.widgets[0].obj)), dict(&doc, &Object::Ref(choice.widgets[1].obj)));
     assert_ne!(normal(&first, b"a"), normal(&second, b"b"), "each button draws with a stream of its own");
 }
+
+/// More objects than one paste may carry.
+const TOO_MANY: usize = MAX_IMPORT_OBJECTS + 1;
+
+/// A form like [`source`] whose page holds more objects than a paste may carry, and whose field
+/// "name" uses none of them.
+fn big_page_source() -> Arc<Vec<u8>> {
+    let contents: String = (7..7 + TOO_MANY).map(|n| format!("{n} 0 R ")).collect();
+    let page = format!("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /Contents [{contents}] >>");
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /F1 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_string(),
+        page,
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /DA (/F1 10 Tf 0 g) /Rect [20 250 180 270] /P 3 0 R >>".to_string(),
+        OBLIQUE.to_string(),
+        "null".to_string(),
+    ];
+    objs.extend((0..TOO_MANY).map(|_| "<< >>".to_string()));
+    pdf(&objs.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_field_on_a_page_of_many_objects_pastes_without_carrying_the_page() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, big_page_source(), None).unwrap();
+    let b = s.open("b.pdf", None, target(), None).unwrap();
+    let clip = s.get(a).unwrap().copy_fields(vec![("name".into(), Vec::new())]).unwrap();
+    let paste = FieldClipboard::new(clip).paste(s.get(b).unwrap(), 0).unwrap();
+    s.apply(b, paste).unwrap();
+    let doc = cos(&s, b);
+    assert_eq!(pdfcraft_forms::fields(&doc).len(), 2);
+    assert!(doc.object_numbers().len() < 100, "only the field and its font came along");
+}
+
+#[test]
+fn a_field_that_uses_more_objects_than_a_paste_may_carry_is_refused() {
+    let names: String = (0..TOO_MANY).map(|i| format!("/X{i} {} 0 R ", i + 7)).collect();
+    let look = "/Tx BMC EMC";
+    let ap = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Resources << /XObject << {names}>> >> /Length {} >>
+stream
+{look}
+endstream",
+        look.len()
+    );
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /Rect [20 250 180 270] /P 3 0 R /AP << /N 6 0 R >> >>".to_string(),
+        "null".to_string(),
+        ap,
+    ];
+    objs.extend((0..TOO_MANY).map(|_| "<< >>".to_string()));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, pdf(&objs.iter().map(String::as_str).collect::<Vec<_>>()), None).unwrap();
+    let b = s.open("b.pdf", None, target(), None).unwrap();
+    let before = s.get(b).unwrap().bytes.clone();
+    let clip = s.get(a).unwrap().copy_fields(vec![("name".into(), Vec::new())]).unwrap();
+    let paste = FieldClipboard::new(clip).paste(s.get(b).unwrap(), 0).unwrap();
+    let err = s.apply(b, paste).unwrap_err().to_string();
+    assert!(err.contains("copy fewer objects"), "{err}");
+    assert_eq!(s.get(b).unwrap().bytes, before, "nothing changed");
+}
