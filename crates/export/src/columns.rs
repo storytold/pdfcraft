@@ -6,6 +6,7 @@
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size, first_row, last_row};
+use super::typo::RULE_THICK;
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
@@ -195,7 +196,7 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     let title_rule = page
         .rules
         .iter()
-        .filter(|r| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= 3.0 && r[0] < first_gutter && r[2] > last_gutter)
+        .filter(|r| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= RULE_THICK && r[0] < first_gutter && r[2] > last_gutter)
         .map(|r| r[1])
         // Under some of the column text: not a rule over the page.
         .filter(|y| text.iter().any(|b| b.rect[1] >= *y && matches!(part_of(&b.rect), Some(Part::Column(_)))))

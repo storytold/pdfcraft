@@ -16,7 +16,7 @@ use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::columns;
 use super::layout::{Cell, Fill, Image, Item, Page, Table, body_size, items, reading_order};
-use super::typo::{one_line, same_line};
+use super::typo::{RULE_THICK, WORD_GAP, one_line, same_line};
 use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
@@ -201,7 +201,7 @@ fn table_frame(t: &Table, fills: &[Fill], rules: &[[f64; 4]]) -> (f64, f64) {
         return (left, right);
     }
     let pad = 12.0;
-    let across = fills.iter().map(|f| f.rect).chain(rules.iter().copied().filter(|q| q[3] - q[1] <= 3.0));
+    let across = fills.iter().map(|f| f.rect).chain(rules.iter().copied().filter(|q| q[3] - q[1] <= RULE_THICK));
     for b in across {
         let mid = (b[1] + b[3]) / 2.0;
         let fits = b.iter().all(|v| v.is_finite()) && mid >= r[1] - pad && mid <= r[3] + pad && b[3] - b[1] <= r[3] - r[1] + 2.0 * pad;
@@ -1921,10 +1921,6 @@ fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
 /// into starts: about a word space, well short of a tab stop or a column gap.
 const RUN_ON_GAP: f64 = 0.6;
 
-/// A gap between two runs wider than this (as a fraction of the text size) is a word space the
-/// text left out, as reading takes it.
-const RUN_SPACE: f64 = 0.12;
-
 /// The first row of upright block `bl`, when it is known: its own box for a block of one line.
 fn known_first_row(bl: &crate::layout::Block) -> Option<[f64; 4]> {
     if bl.rotation.abs() > 0.1 || !bl.rect.iter().all(|v| v.is_finite()) {
@@ -1949,7 +1945,7 @@ fn runs_on(page: &Page, a: &crate::layout::Block, b: &crate::layout::Block) -> b
         page.rules
             .iter()
             .take(MAX_DRAWINGS)
-            .any(|r| r[2] - r[0] <= 3.0 && r[2] >= end[2] - 0.5 && r[0] <= start[0] + 0.5 && r[3].min(start[3]) - r[1].max(start[1]) > 0.0)
+            .any(|r| r[2] - r[0] <= RULE_THICK && r[2] >= end[2] - 0.5 && r[0] <= start[0] + 0.5 && r[3].min(start[3]) - r[1].max(start[1]) > 0.0)
     };
     size.is_finite()
         && size > 0.0
@@ -2105,7 +2101,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
             && !next.text.starts_with(char::is_whitespace)
             && (run.space_around[1]
                 || next.space_around[0]
-                || known_first_row(next).map_or(next.rect[0], |r| r[0]) - run.rect[2] > RUN_SPACE * run.size.min(next.size))
+                || known_first_row(next).map_or(next.rect[0], |r| r[0]) - run.rect[2] > WORD_GAP * run.size.min(next.size))
         {
             text.push(' ');
         }

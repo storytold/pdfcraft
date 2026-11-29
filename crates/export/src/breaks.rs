@@ -6,7 +6,7 @@
 //! so every writer gets a paragraph that rewraps at its own width and keeps the breaks typed.
 
 use super::layout::{Block, Page, Row, Wrap};
-use super::typo::same_line;
+use super::typo::{RULE_THICK, same_line};
 
 /// A neighbour that starts within this many times the font size of a row's end continues the
 /// line (a link, a bold word), a word space or so away; farther away it is the next column or
@@ -23,9 +23,6 @@ const SPACE: f64 = 0.25;
 /// How many neighbour comparisons one page may spend; past it the remaining blocks keep the text
 /// they came with, so a hostile page of many rows stays quick.
 const BUDGET: usize = 4_000_000;
-
-/// A rule at most this thick (points) is a line.
-const RULE_THICK: f64 = 3.0;
 
 /// Decides every unmarked break of `page`'s blocks from the room its row had (see the module
 /// documentation), and rewrites their `text`: a wrap joins with its space, a typed break is a

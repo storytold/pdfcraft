@@ -6,9 +6,8 @@
 //! vertical rules crossing that band, and each block goes to the cell it sits in.
 
 use super::layout::{Block, Cell, MAX_COLS, Table};
+use super::typo::RULE_THICK;
 
-/// Rules at most this thick (points) are lines.
-const THICK: f64 = 3.0;
 /// Points within which two rule positions are one.
 const TOL: f64 = 2.0;
 /// The most rules a page is read with; past it no grid is read.
@@ -35,13 +34,16 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         return (Vec::new(), consumed);
     }
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
-    let lines = joined(rules.iter().filter(|r| finite(r) && r[3] - r[1] <= THICK && r[2] - r[0] > THICK).map(|r| HLine {
+    let lines = joined(rules.iter().filter(|r| finite(r) && r[3] - r[1] <= RULE_THICK && r[2] - r[0] > RULE_THICK).map(|r| HLine {
         y: (r[1] + r[3]) / 2.0,
         x0: r[0],
         x1: r[2],
     }));
-    let vertical: Vec<[f64; 3]> =
-        rules.iter().filter(|r| finite(r) && r[2] - r[0] <= THICK && r[3] - r[1] > THICK).map(|r| [(r[0] + r[2]) / 2.0, r[1], r[3]]).collect();
+    let vertical: Vec<[f64; 3]> = rules
+        .iter()
+        .filter(|r| finite(r) && r[2] - r[0] <= RULE_THICK && r[3] - r[1] > RULE_THICK)
+        .map(|r| [(r[0] + r[2]) / 2.0, r[1], r[3]])
+        .collect();
     if lines.len() < 3 || vertical.len() < 2 {
         return (Vec::new(), consumed);
     }

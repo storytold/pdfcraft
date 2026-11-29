@@ -576,9 +576,7 @@ fn chains(blocks: &[Block], from: &[Option<usize>], skipped: &dyn Fn(usize) -> b
     out
 }
 
-/// A gap between two runs wider than this (as a fraction of the font size) is a word space the
-/// text left out. It is the gap the reading-block grouping uses for the same purpose.
-const WORD_GAP: f64 = 0.12;
+use super::typo::WORD_GAP;
 
 /// One run of a paragraph: a block, and the text it contributes (its own, plus the word space
 /// before the next run when the source had one there or the page shows a gap, but the text has
@@ -735,8 +733,7 @@ fn is_cell_like(b: &Block) -> bool {
     (b.rect[3] - b.rect[1]) <= b.size * 5.0 && !b.text.trim().is_empty()
 }
 
-/// A rule at most this thick (points) is a line, not a filled area.
-const RULE_THICK: f64 = 3.0;
+pub(crate) use super::typo::RULE_THICK;
 
 /// Rule comparisons one page may spend deciding whether its tables are ruled; past it a table
 /// counts as unruled, so a hostile page of many rules and cells stays quick.

@@ -22,6 +22,19 @@ pub(crate) fn same_line(a: [f64; 4], b: [f64; 4]) -> bool {
     a[3].min(b[3]) - a[1].max(b[1]) > 0.5 * (a[3] - a[1]).min(b[3] - b[1])
 }
 
+/// A stroke or a filled area at most this thick (points) is a rule, a line drawn across the text
+/// or around cells, and not a filled box. Rules in print are hairlines to about 2 pt; a box or a
+/// band holds a line of text, so it is several points taller than the thickest rule. The value is
+/// in points because a rule is drawn at a weight of its own, not at the size of the text beside it.
+pub(crate) const RULE_THICK: f64 = 3.0;
+
+/// A gap between two runs wider than this (as a fraction of the text size) is a word space the
+/// text left out. A word space in a justified or tight line shrinks to about a third of an em
+/// less its shrink (TeX's interword glue for a 10 pt face: 3.33 pt, shrinking by 1.11 pt), so
+/// any gap past an eighth of an em is a space; kerning and letter spacing are far smaller. It is
+/// the gap the reading-block grouping uses for the same purpose.
+pub(crate) const WORD_GAP: f64 = 0.12;
+
 #[cfg(test)]
 mod tests {
     use super::*;
