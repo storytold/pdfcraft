@@ -3356,3 +3356,18 @@ LICENCE #000000"
         "The work covers demolition, preparation and installation, each stage inspected before the next."
     );
 }
+
+/// Row boxes that lie outside their block's box (measured in a space the block's box was not
+/// mapped to) say nothing about its rows: the text box keeps the block's box and text, with no
+/// indents or line pitch taken from them.
+#[test]
+fn row_boxes_outside_their_block_are_not_its_rows() {
+    let good = rowed(&[("Tax tables and the earned ", 150.0), ("income credit tables.", 150.0)], 375.0, 670.0);
+    let stray = vec![[145.0, 907.0, 201.0, 921.0], [247.0, 907.0, 304.0, 921.0]];
+    let block = Block { row_boxes: stray, ..good };
+    let found = positioned_boxes(vec![block]);
+    let (text, w, float, para) = found.iter().find(|b| b.0.starts_with("Tax tables")).cloned().expect("the box");
+    assert_eq!(text, "Tax tables and the earned income credit tables.", "the block's own text");
+    assert_eq!((w, float.x), (225.0, 150.0), "the block's own box");
+    assert_eq!((para.props.indent_left, para.props.indent_first, para.props.line_spacing), (None, None, None));
+}

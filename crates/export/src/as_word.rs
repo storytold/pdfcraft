@@ -1382,11 +1382,23 @@ fn box_align(page: &Page, bl: &crate::layout::Block, rows: Option<&[[f64; 4]]>) 
     geometry::align(bl.rect, (band[0], band[2]))
 }
 
+/// How far (points) a row's box may reach past its block's and still be one of its rows.
+const ROW_SLACK: f64 = 1.0;
+
 /// The box of each row upright block `bl` was drawn in, top down, when it was drawn in several
-/// and they are known, with finite coordinates.
+/// and they are known: finite, inside the block's box and in order down it. Rows measured
+/// somewhere else (in a space the block's box was not mapped from) say nothing about it.
 fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
-    let known =
-        bl.rotation.abs() <= 0.1 && bl.rows.len() >= 2 && bl.row_boxes.len() == bl.rows.len() && bl.row_boxes.iter().flatten().all(|v| v.is_finite());
+    let r = bl.rect;
+    let inside = |b: &[f64; 4]| {
+        b.iter().all(|v| v.is_finite())
+            && b[0] >= r[0] - ROW_SLACK
+            && b[1] >= r[1] - ROW_SLACK
+            && b[2] <= r[2] + ROW_SLACK
+            && b[3] <= r[3] + ROW_SLACK
+    };
+    let down = bl.row_boxes.windows(2).all(|w| matches!(w, [a, b] if b[3] < a[3]));
+    let known = bl.rotation.abs() <= 0.1 && bl.rows.len() >= 2 && bl.row_boxes.len() == bl.rows.len() && bl.row_boxes.iter().all(inside) && down;
     known.then_some(bl.row_boxes.as_slice())
 }
 
