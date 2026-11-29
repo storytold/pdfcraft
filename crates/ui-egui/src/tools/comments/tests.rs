@@ -17,15 +17,34 @@ fn hiding_a_comment_type_preserves_another_comments_draft() {
     view.select_keys(&[(0, 0), (0, 1)]);
     view.open_editor(0, 1, "Unfinished note".into());
 
-    view.hidden_types = vec!["Oval".into()];
-    assert!(view.drop_hidden_selection(&annotations));
+    view.set_hidden_types(&["Oval".into()]);
+    assert!(view.drop_hidden_selection(&annotations, 0));
     assert_eq!(view.selection(), [(0, 1)]);
     assert_eq!(view.panel.editing, Some((bridge::thread_id(0, 1), 0, "Unfinished note".into())));
 
     view.clear_selection();
-    view.hidden_types.push("Note".into());
-    assert!(!view.drop_hidden_selection(&annotations));
+    view.set_hidden_types(&["Note".into(), "Oval".into()]);
+    assert!(!view.drop_hidden_selection(&annotations, 0));
     assert_eq!(view.panel.editing, None);
+}
+
+#[test]
+fn hidden_selection_tracks_new_selections_and_document_edits() {
+    let mut annotations = [Annotation { index: 0, ..annotation("Circle", None, false) }, Annotation { index: 1, ..annotation("Text", None, false) }];
+    let mut view = CommentView::default();
+    view.set_hidden_types(&["Oval".into()]);
+    view.select_only((0, 1));
+    assert!(!view.drop_hidden_selection(&annotations, 0));
+
+    view.select_only((0, 0));
+    assert!(view.drop_hidden_selection(&annotations, 0));
+    assert!(view.selection().is_empty());
+
+    annotations[0].subtype = "Text".into();
+    annotations[1].subtype = "Circle".into();
+    view.select_keys(&[(0, 0), (0, 1)]);
+    assert!(!view.drop_hidden_selection(&annotations, 1));
+    assert_eq!(view.selection(), [(0, 0)]);
 }
 
 /// The side of a comment marker in page units, as the app feeds `bridge`: the icon's screen size through the page map's

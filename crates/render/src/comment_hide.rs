@@ -145,6 +145,7 @@ fn canonical_label(name: &str) -> Result<&str, &'static str> {
         "rectangle" | "square" => "Rectangle",
         "oval" | "circle" => "Oval",
         "drawing" | "ink" | "pencil" => "Drawing",
+        "freehand-highlight" | "freehand highlight" | "freehandhighlight" => "Freehand-Highlight",
         "polyline" | "polygonal line" => "Polyline",
         "attachment" | "fileattachment" | "file attachment" => "Attachment",
         "insert text" | "caret" | "inserted text" => "Insert text",
@@ -177,7 +178,8 @@ const COMMENT_TYPES: &[(&str, &[HideRule<'static>])] = &[
     ("Insert text", &[rule("Caret", None, &["Replace"], Some(false))]),
     ("Rectangle", &[rule("Square", None, &[], None)]),
     ("Oval", &[rule("Circle", None, &[], None)]),
-    ("Drawing", &[rule("Ink", None, &[], None)]),
+    ("Drawing", &[rule("Ink", None, &["FreehandHighlight"], None)]),
+    ("Freehand-Highlight", &[rule("Ink", Some("FreehandHighlight"), &[], None)]),
     ("Polyline", &[rule("PolyLine", None, &[], None)]),
     ("Attachment", &[rule("FileAttachment", None, &[], None)]),
     ("Cloud", &[rule("Polygon", Some("PolygonCloud"), &[], None)]),
@@ -252,6 +254,9 @@ mod tests {
             ("Polygon", Some("PolygonCloud"), false, "Cloud"),
             ("Polygon", None, false, "Polygon"),
             ("Circle", None, false, "Oval"),
+            ("Ink", None, false, "Drawing"),
+            ("Ink", Some("FreehandHighlight"), false, "Freehand-Highlight"),
+            ("Square", Some("FreehandHighlight"), false, "Rectangle"),
             ("Text", None, false, "Note"),
         ];
         let others = [
@@ -266,6 +271,8 @@ mod tests {
             "Cloud",
             "Polygon",
             "Oval",
+            "Drawing",
+            "Freehand-Highlight",
             "Note",
         ];
         for (subtype, intent, grouped, expect) in cases {

@@ -121,7 +121,8 @@ impl CommentView {
 /// Per-document commenting state. The selection lives on [`Self::tool`] (`tool.selected`), the one store.
 #[derive(Default)]
 pub struct CommentView {
-    pub(crate) hidden_types: Vec<String>,
+    hidden_types: Vec<String>,
+    hidden_annotations: Option<(u64, HashSet<(usize, usize)>)>,
     /// The annotation tool on the page: its selection, drawing and in-flight edit.
     pub tool: AnnotateTool,
     /// Copied comments hanging on the pointer as one bundle: a click puts their centre there, on the
@@ -325,24 +326,43 @@ impl CommentView {
         self.member = None;
     }
 
-    pub(crate) fn drop_hidden_selection(&mut self, annotations: &[Annotation]) -> bool {
+    pub(crate) fn hidden_types(&self) -> &[String] {
+        &self.hidden_types
+    }
+
+    pub(crate) fn set_hidden_types(&mut self, types: &[String]) -> bool {
+        if self.hidden_types == types {
+            return false;
+        }
+        self.hidden_types = types.to_vec();
+        self.hidden_annotations = None;
+        true
+    }
+
+    pub(crate) fn drop_hidden_selection(&mut self, annotations: &[Annotation], generation: u64) -> bool {
         if self.hidden_types.is_empty() || (self.tool.selected.is_empty() && self.member.is_none() && self.panel.editing.is_none()) {
             return false;
         }
-        let hidden: HashSet<_> = annotations
-            .iter()
-            .filter(|annotation| !crate::comments_panel::type_visible(annotation, &self.hidden_types))
-            .map(|annotation| (annotation.page, annotation.index))
-            .collect();
         let previous = self.primary();
+        // Edits and reloads can reuse the same annotation positions for different comments.
+        if self.hidden_annotations.as_ref().is_none_or(|(cached, _)| *cached != generation) {
+            let hidden = annotations
+                .iter()
+                .filter(|annotation| !crate::comments_panel::type_visible(annotation, &self.hidden_types))
+                .map(|annotation| (annotation.page, annotation.index))
+                .collect();
+            self.hidden_annotations = Some((generation, hidden));
+        }
+        let Some((_, hidden)) = &self.hidden_annotations else { return false };
         self.tool.selected.retain(|id| !hidden.contains(&bridge::key_of(*id)));
-        if self.member.is_some_and(|(member, group)| hidden.contains(&member) || Some(group) != self.primary()) {
+        let primary = self.primary();
+        if self.member.is_some_and(|(member, group)| hidden.contains(&member) || Some(group) != primary) {
             self.member = None;
         }
         if self.panel.editing.as_ref().is_some_and(|(thread, _, _)| hidden.contains(&bridge::thread_key(*thread))) {
             self.panel.editing = None;
         }
-        previous != self.primary()
+        previous != primary
     }
 
     /// What Delete acts on: the group member clicked, while its group is still the selection,
