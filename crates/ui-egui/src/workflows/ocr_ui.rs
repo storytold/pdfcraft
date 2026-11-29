@@ -582,9 +582,11 @@ impl PdfCraftApp {
     /// Without an engine the page waits for one (see [`Self::await_ocr_models`]).
     pub(crate) fn auto_ocr_scanned_page(&mut self, ctx: &egui::Context) {
         let Some(scan) = self.scan_to_read() else { return };
-        // the engine this run will use, not always the built-in one
+        // the engine this run will use, not always the built-in one: a language only Tesseract
+        // reads needs Tesseract, whatever Automatic would otherwise pick
         let mut settings = self.ocr_draft.settings();
-        if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
+        let engine = if requires_tesseract(&settings.language) { EngineChoice::Tesseract } else { settings.engine };
+        if pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_some() {
             self.await_ocr_models(&scan);
             return;
         }
