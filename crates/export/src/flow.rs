@@ -14,6 +14,7 @@
 //! text runs on from its bullet and the bullets stay out of table detection.
 
 use super::layout::{Block, Run, first_row, last_row};
+use super::typo::{one_line, same_line};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
@@ -113,10 +114,6 @@ pub(crate) fn number_label(runs: &[Run]) -> Option<(Numbering, u32, usize, usize
 /// Dashes and a middle dot: list markers at the start of a line, punctuation inside one.
 const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '·'];
 
-/// A run taller than this many times its font size is more than one line: a block of several
-/// rows ends where its widest row does, not where its last one does.
-const ONE_LINE: f64 = 1.6;
-
 /// How far (as a multiple of the font size) the space between two lines may be from none, and
 /// they still follow each other within a paragraph: more is paragraph spacing.
 const LINE_GAP: f64 = 0.5;
@@ -147,12 +144,6 @@ fn step(budget: &mut usize) -> bool {
     budget.checked_sub(1).map(|left| *budget = left).is_some()
 }
 
-/// Whether two boxes ([x0, y0, x1, y1]) share a line: they overlap vertically by more than half
-/// the shorter one, as `layout::continued_from` has it.
-fn on_one_line(a: [f64; 4], b: [f64; 4]) -> bool {
-    a[3].min(b[3]) - a[1].max(b[1]) > 0.5 * (a[3] - a[1]).min(b[3] - b[1])
-}
-
 /// Whether a block is a bullet drawn on its own: one bullet, dash or middle dot, no wider than one
 /// and a half times its size.
 pub(crate) fn is_bullet(b: &Block) -> bool {
@@ -180,7 +171,7 @@ fn opens_line(i: usize, blocks: &[Block], budget: &mut usize) -> bool {
         if !step(budget) {
             return false;
         }
-        if j != i && b.rect[0] < a.rect[0] && on_one_line(a.rect, b.rect) {
+        if j != i && b.rect[0] < a.rect[0] && same_line(a.rect, b.rect) {
             return false;
         }
     }
@@ -209,7 +200,7 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .take_while(|_| step(&mut budget))
             .filter(|(_, bi)| *bi != ai)
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
-            .find(|(_, b)| on_one_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b) && !is_note_mark(b))
+            .find(|(_, b)| same_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b) && !is_note_mark(b))
             .map(|(bi, _)| bi);
         let Some(text) = text else { continue };
         // Inside a line, a dash is punctuation and a note's mark refers to a note.
@@ -265,7 +256,7 @@ pub(crate) fn wrapped_label_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .take_while(|(x, _)| *x <= a.rect[2] + BULLET_GAP * a.size)
             .take_while(|_| step(&mut budget))
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
-            .find(|(bi, b)| *bi != ai && on_one_line(a.rect, first_row(b)) && (a.rotation - b.rotation).abs() <= 0.1 && fits(b))
+            .find(|(bi, b)| *bi != ai && same_line(a.rect, first_row(b)) && (a.rotation - b.rotation).abs() <= 0.1 && fits(b))
             .map(|(bi, _)| bi)
     };
     let mut out = Vec::new();
@@ -454,14 +445,14 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
     // A label set as a block of its own ("a.", [`wrapped_label_items`]) opens an item too.
     let label = next.len() > 1 && is_item_label(&first.text);
-    if !alike || end[3] - end[1] > ONE_LINE * size || list_item(&first.text) || label || ends_sentence(&last.text) {
+    if !alike || !one_line(end[3] - end[1], size) || list_item(&first.text) || label || ends_sentence(&last.text) {
         return false;
     }
     // The last line: the runs at the end of `prev` that share the last run's line.
     let (line_left, line_right) = prev
         .iter()
         .rev()
-        .take_while(|r| on_one_line(last_row(r.block), end))
+        .take_while(|r| same_line(last_row(r.block), end))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(last_row(x.block)[0]), r.max(last_row(x.block)[2])));
     let full = line_right >= right - (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
     // A line ends where it does because the next word would not fit. A line that ends in page
@@ -477,7 +468,7 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     // In the same column, not the one before: the next line starts left of where the last one
     // ends, and its runs reach under it, or it starts less than that line's width left of it (a
     // short last line).
-    let next_right = next.iter().take_while(|r| on_one_line(first_row(r.block), start)).map(|r| first_row(r.block)[2]).fold(start[2], f64::max);
+    let next_right = next.iter().take_while(|r| same_line(first_row(r.block), start)).map(|r| first_row(r.block)[2]).fold(start[2], f64::max);
     let under = start[0] < line_right && (next_right > line_left || line_left - start[0] <= line_right - line_left);
     // Just below: no paragraph space between the two lines.
     let gap = end[1] - start[3];

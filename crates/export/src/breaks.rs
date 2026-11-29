@@ -6,6 +6,7 @@
 //! so every writer gets a paragraph that rewraps at its own width and keeps the breaks typed.
 
 use super::layout::{Block, Page, Row, Wrap};
+use super::typo::same_line;
 
 /// A neighbour that starts within this many times the font size of a row's end continues the
 /// line (a link, a bold word), a word space or so away; farther away it is the next column or
@@ -94,7 +95,7 @@ pub fn settle_breaks(page: &mut Page) {
 fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &mut usize) -> Option<f64> {
     let row = w.before;
     let size = b.size.max(1.0);
-    let on_row = |r: [f64; 4]| r[3].min(row[3]) - r[1].max(row[1]) > 0.5 * (r[3] - r[1]).min(row[3] - row[1]);
+    let on_row = |r: [f64; 4]| same_line(r, row);
     let (mut left, mut right) = (column[0], column[1]);
     // Where the row's line really ends: runs that continue it on the same line count.
     let mut end = row[2];

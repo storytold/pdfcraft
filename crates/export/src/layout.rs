@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::typo::same_line;
+
 /// A paragraph of a page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
@@ -306,9 +308,7 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
                 .rev()
                 .take(CONTINUATION_PROBE)
                 .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, last_row(a), a)))
-                .filter(|(_, end, a)| {
-                    a.rotation.abs() <= 0.1 && end[3].min(start[3]) - end[1].max(start[1]) > 0.5 * (end[3] - end[1]).min(start[3] - start[1])
-                })
+                .filter(|(_, end, a)| a.rotation.abs() <= 0.1 && same_line(*end, start))
                 .filter(|(_, end, a)| start[0] - end[2] <= INLINE_GAP * b.size || leads(a, b))
                 .min_by(|(_, a, _), (_, c, _)| (a[2] - start[0]).abs().total_cmp(&(c[2] - start[0]).abs()))
                 .map(|(ai, _, _)| ai)
@@ -386,7 +386,7 @@ impl Rows {
 /// tell, if there are at least [`MIN_SPACES`] of them and they are alike. `None` otherwise.
 fn line_space(blocks: &[Block], rows: &Rows, bi: usize, size: f64) -> Option<f64> {
     let row = first_row(blocks.get(bi)?);
-    let overlaps = |r: &[f64; 4]| r[3].min(row[3]) - r[1].max(row[1]) > 0.5 * (r[3] - r[1]).min(row[3] - row[1]);
+    let overlaps = |r: &[f64; 4]| same_line(*r, row);
     let mut line: Vec<(usize, usize, [f64; 4])> =
         rows.between(row[1], row[3]).filter(|(.., r)| overlaps(r)).map(|&(_, bi, ri, r)| (bi, ri, r)).collect();
     line.sort_by(|a, b| a.2[0].total_cmp(&b.2[0]));
@@ -468,7 +468,7 @@ fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
             continue;
         }
         let start = first_row(b);
-        let overlaps = |r: &[f64; 4]| r[3].min(start[3]) - r[1].max(start[1]) > 0.5 * (r[3] - r[1]).min(start[3] - start[1]);
+        let overlaps = |r: &[f64; 4]| same_line(*r, start);
         // The block ending nearest before `b` on its line, more than an inline gap before it.
         let (lo, hi) = (start[0] - JUSTIFIED_GAP * b.size, start[0] - INLINE_GAP * b.size);
         let k = by_end.partition_point(|(end, _)| end.total_cmp(&lo).is_lt());
@@ -910,15 +910,7 @@ fn layout_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
             continue;
         }
         let Some(ci) = column_at(b.rect[0]) else { continue };
-        let joins = rows
-            .last()
-            .and_then(|row| row.first())
-            .map(|(_, fi)| {
-                let rb = &blocks[*fi];
-                let overlap = rb.rect[3].min(b.rect[3]) - rb.rect[1].max(b.rect[1]);
-                overlap > 0.5 * (rb.rect[3] - rb.rect[1]).min(b.rect[3] - b.rect[1])
-            })
-            .unwrap_or(false);
+        let joins = rows.last().and_then(|row| row.first()).and_then(|(_, fi)| blocks.get(*fi)).is_some_and(|rb| same_line(rb.rect, b.rect));
         if joins {
             if let Some(row) = rows.last_mut() {
                 row.push((ci, bi));
@@ -1914,14 +1906,8 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
         parts.sort_by(|a, b| b.0[3].total_cmp(&a.0[3]).then(a.0[0].total_cmp(&b.0[0])));
         return parts.into_iter().map(|x| x.2).collect();
     }
-    let beside_left = |cb: &[f64; 4], lb: &[f64; 4]| {
-        let v = lb[3].min(cb[3]) - lb[1].max(cb[1]);
-        lb[2] <= cb[0] + COL_TOL && v > 0.5 * (lb[3] - lb[1]).min(cb[3] - cb[1])
-    };
-    let inline_after = |pb: &[f64; 4], ph: f64, rb: &[f64; 4]| {
-        let v = rb[3].min(pb[3]) - rb[1].max(pb[1]);
-        rb[0] >= pb[2] - 1.0 && rb[0] <= pb[2] + INLINE_GAP * ph && v > 0.5 * (rb[3] - rb[1]).min(pb[3] - pb[1])
-    };
+    let beside_left = |cb: &[f64; 4], lb: &[f64; 4]| lb[2] <= cb[0] + COL_TOL && same_line(*lb, *cb);
+    let inline_after = |pb: &[f64; 4], ph: f64, rb: &[f64; 4]| rb[0] >= pb[2] - 1.0 && rb[0] <= pb[2] + INLINE_GAP * ph && same_line(*rb, *pb);
     let mut remaining: Vec<usize> = (0..parts.len()).collect();
     let mut order: Vec<usize> = Vec::with_capacity(parts.len());
     while let Some(&top) = remaining.iter().max_by(|&&a, &&b| parts[a].0[3].total_cmp(&parts[b].0[3]).then(parts[b].0[0].total_cmp(&parts[a].0[0]))) {

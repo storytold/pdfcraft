@@ -16,6 +16,7 @@ use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::columns;
 use super::layout::{Cell, Fill, Image, Item, Page, Table, body_size, items, reading_order};
+use super::typo::{one_line, same_line};
 use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
@@ -332,7 +333,7 @@ fn shaded_table_painted(
                 push_text(&mut p, &c.text, with_font(chr(c.size, c.bold, c.italic, c.color), &c.font));
                 // A one-line cell keeps its alignment in the cell, as a one-line paragraph does in
                 // its column.
-                let one_line = c.rect != [0.0; 4] && c.rect[3] - c.rect[1] <= 1.6 * c.size;
+                let one_line = c.rect != [0.0; 4] && one_line(c.rect[3] - c.rect[1], c.size);
                 if let (true, Some(&x0), Some(&x1)) = (one_line, edges.get(column), edges.get(column.saturating_add(span))) {
                     p.props.align = geometry::cell_align(c.rect, (x0, x1));
                 }
@@ -531,7 +532,7 @@ fn column_text(t: &Table) -> Vec<ColumnText> {
                 && c.rect.iter().all(|v| v.is_finite())
             {
                 col.right = col.right.max(c.rect[2]);
-                let one_line = c.rect[3] - c.rect[1] <= 1.6 * c.size && !c.text.contains('\n');
+                let one_line = one_line(c.rect[3] - c.rect[1], c.size) && !c.text.contains('\n');
                 let width = if one_line {
                     fit::width(&with_font(chr(c.size, c.bold, c.italic, c.color), &c.font), c.text.trim())
                 } else {
@@ -1626,9 +1627,8 @@ fn join_paragraph_at(body: &mut Vec<Block>, at: usize, font: &str) {
 fn side_by_side(a: &Image, b: &Image) -> bool {
     let (ra, rb) = (a.rect, b.rect);
     let finite = ra.iter().chain(&rb).all(|v| v.is_finite());
-    let shared = ra[3].min(rb[3]) - ra[1].max(rb[1]);
     let apart = ra[2] <= rb[0] + 0.5 || rb[2] <= ra[0] + 0.5;
-    finite && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1 && apart && shared > 0.5 * (ra[3] - ra[1]).min(rb[3] - rb[1])
+    finite && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1 && apart && same_line(ra, rb)
 }
 
 fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {
@@ -1857,8 +1857,6 @@ fn watermark(page: &Page, bl: &crate::layout::Block, body: f64) -> bool {
     !on_fill && over_text
 }
 
-/// A block no taller than this many times its text size is one line.
-const ONE_LINE: f64 = 1.7;
 /// The share of its width a one-line text box gets as room past its line's end, besides its
 /// text size ([`text_float`]).
 const BOX_SLACK: f64 = 0.25;
@@ -1934,7 +1932,7 @@ fn known_first_row(bl: &crate::layout::Block) -> Option<[f64; 4]> {
     }
     match pdf_rows(bl) {
         Some(rows) => rows.first().copied(),
-        None => (bl.rows.len() <= 1 && bl.rect[3] - bl.rect[1] <= ONE_LINE * bl.size.max(1.0)).then_some(bl.rect),
+        None => (bl.rows.len() <= 1 && one_line(bl.rect[3] - bl.rect[1], bl.size.max(1.0))).then_some(bl.rect),
     }
 }
 
@@ -2050,7 +2048,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         r
     });
     let rows = rows.as_deref();
-    let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || bh <= ONE_LINE * bl.size);
+    let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || one_line(bh, bl.size));
     let slack = if one_line || rows.is_some() { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
     // The line keeps its alignment: a box grows past the end its text runs to, so a centred
     // title stays centred on its band and a line set flush right stays flush with its edge.

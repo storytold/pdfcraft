@@ -27,6 +27,7 @@ mod columns;
 mod flow;
 mod lattice;
 mod layout;
+mod typo;
 
 #[cfg(test)]
 use as_docx::MAX_MEDIA;

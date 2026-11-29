@@ -4,6 +4,7 @@
 //! the PDF and a full PDF page fills one Word page.
 
 use crate::layout::{Block, Run};
+use crate::typo::{one_line, same_line};
 
 /// The most lines one paragraph is measured over.
 const MAX_LINES: usize = 10_000;
@@ -59,8 +60,8 @@ fn rows(b: &Block) -> Option<Vec<[f64; 4]>> {
     }
     let wraps: Vec<_> = b.rows.iter().filter_map(|r| r.wrap).take(MAX_LINES).collect();
     let Some(last) = wraps.last() else {
-        // One row: no taller than a line and a half of its size.
-        return (finite(&b.rect) && b.rect[3] - b.rect[1] <= 1.7 * b.size.max(1.0)).then(|| vec![b.rect]);
+        // One row: no taller than one line of its size.
+        return (finite(&b.rect) && one_line(b.rect[3] - b.rect[1], b.size.max(1.0))).then(|| vec![b.rect]);
     };
     let mut out: Vec<[f64; 4]> = wraps.iter().map(|w| w.before).collect();
     let n = last.next_word;
@@ -88,8 +89,7 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
     let mut merged: Vec<[f64; 4]> = Vec::with_capacity(boxes.len());
     for b in boxes {
         if let Some(l) = merged.last_mut() {
-            let overlap = l[3].min(b[3]) - l[1].max(b[1]);
-            if overlap > 0.5 * (l[3] - l[1]).min(b[3] - b[1]) {
+            if same_line(*l, b) {
                 *l = [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])];
                 continue;
             }

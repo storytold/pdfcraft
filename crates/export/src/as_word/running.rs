@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use super::super::layout::{Item, Page, Run};
+use super::super::typo::{one_line, same_line};
 
 /// The top band (a fraction of the page height) a running header sits in.
 const HEADER_BAND: f64 = 0.16;
@@ -125,7 +126,7 @@ fn line_keys(p: &Page, taken: &[bool]) -> Vec<Option<Key>> {
     for (j, b) in p.blocks.iter().enumerate().take(n) {
         let Some(band) = band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1 && !taken.get(j).copied().unwrap_or(false)) else { continue };
         let (lo, hi) = (b.rect[1], b.rect[3]);
-        let found = lines.iter_mut().find(|(lb, l0, l1, _)| *lb == band && hi.min(*l1) - lo.max(*l0) > 0.5 * (hi - lo).min(*l1 - *l0));
+        let found = lines.iter_mut().find(|(lb, l0, l1, _)| *lb == band && same_line([0.0, lo, 0.0, hi], [0.0, *l0, 0.0, *l1]));
         match found {
             Some((_, l0, l1, members)) => {
                 *l0 = l0.min(lo);
@@ -255,9 +256,6 @@ pub(crate) fn split(page: &Page, running: &Running, index: usize, band: Option<B
     }
 }
 
-/// A part's text line no taller than this many times its size is one line of text: only those
-/// share a line with other text.
-const ONE_LINE: f64 = 1.7;
 /// At most this many stretches of a part are matched into lines, so a hostile part stays quick;
 /// past it each stretch is a line of its own.
 const MAX_STRETCHES: usize = 128;
@@ -279,12 +277,6 @@ pub(crate) fn runs_box(runs: &[Run]) -> Option<[f64; 4]> {
         [a[0].min(q[0]), a[1].min(q[1]), a[2].max(q[2]), a[3].max(q[3])]
     });
     b.iter().all(|v| v.is_finite()).then_some(b)
-}
-
-/// Whether boxes `a` and `b` share a line: they overlap by more than half the shorter's height.
-fn same_line(a: [f64; 4], b: [f64; 4]) -> bool {
-    let overlap = a[3].min(b[3]) - a[1].max(b[1]);
-    overlap > 0.5 * (a[3] - a[1]).min(b[3] - b[1])
 }
 
 /// The items of a header or footer part with its text set line by line, as the page sets it: a
@@ -321,7 +313,7 @@ pub(crate) fn lines(items: Vec<Item<'_>>) -> Vec<Piece<'_>> {
         for line in split {
             let rect = runs_box(&line);
             let size = line.iter().map(|r| r.block.size).fold(0.0, f64::max);
-            let one_line = rect.is_some_and(|b| size.is_finite() && size > 0.0 && b[3] - b[1] <= ONE_LINE * size);
+            let one_line = rect.is_some_and(|b| size.is_finite() && size > 0.0 && one_line(b[3] - b[1], size));
             slots.push(Slot::Stretch(stretches.len()));
             stretches.push(Some(Stretch { runs: line, lvl, rect, one_line }));
         }
