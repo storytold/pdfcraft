@@ -43,6 +43,14 @@ fn home_ribbon_opens_the_pane_and_close_returns_focus() {
     h.get_by_role_and_label(Role::CheckBox, "Wingman").click();
     h.run_steps(2);
     assert!(h.state().wingman_open);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+    h.run_steps(3);
+    let message = h.get_by_label("Wingman message");
+    assert!(h.state().views[0].viewport_rect().right() <= message.rect().left());
+    message.click();
+    h.run_steps(2);
+    assert!(h.state().wingman.composer_focused(&ctx));
     h.get_by_label("Close Wingman").click();
     h.run_steps(2);
     assert!(!h.state().wingman_open);
