@@ -58,10 +58,18 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let document_buttons = ui.available_width() >= 200.0;
         // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
         let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        #[cfg(not(target_arch = "wasm32"))]
+        let wingman = (app.show_wingman && app.active_ids().is_some()).then_some(app.wingman_open);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut toggle_wingman = false;
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
                     return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(open) = wingman {
+                    toggle_wingman = craft_wingman::commands::launcher(ui, open, "Wingman").clicked();
                 }
                 if compact_search {
                     IconButton::command(IconId::new("search"), "view.palette").label(tl!("Find tools and commands")).show(ui);
@@ -94,6 +102,13 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     }
                 }
             });
+        #[cfg(not(target_arch = "wasm32"))]
+        if toggle_wingman {
+            app.wingman_open = !app.wingman_open;
+            if !app.wingman_open {
+                app.wingman.close();
+            }
+        }
     });
     if app.palette_open {
         let ctx = ui.ctx().clone();

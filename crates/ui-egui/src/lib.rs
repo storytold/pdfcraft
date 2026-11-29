@@ -42,6 +42,8 @@ mod commands;
 pub mod control;
 mod menus;
 mod properties_session;
+#[cfg(not(target_arch = "wasm32"))]
+mod wingman;
 /// Header & footer / watermark / background dialog types (tests and automation).
 pub mod marks {
     pub use crate::marks_ui::MarksDraft;
@@ -217,6 +219,10 @@ struct PendingDestination {
 }
 
 pub struct PdfCraftApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman: craft_wingman::Wingman,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_open: bool,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
@@ -442,6 +448,7 @@ pub struct PdfCraftApp {
     pub at_exit: Option<Box<dyn FnOnce()>>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
+    pub show_wingman: bool,
     pub show_secured_notice: bool,
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
