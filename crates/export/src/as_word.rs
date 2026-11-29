@@ -19,7 +19,7 @@ use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, Lin
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
 use running::Band;
 
-use super::flow::list_label;
+use super::flow::{Numbering, list_label, number_label};
 
 /// The paragraph style of a list item.
 const LIST_STYLE: &str = "ListParagraph";
@@ -27,6 +27,10 @@ const LIST_STYLE: &str = "ListParagraph";
 /// How far a list item's text starts after its bullet when the PDF wrote both in one run (Word's
 /// own bullet lists hang a quarter inch).
 const LIST_HANG: f64 = 18.0;
+
+/// The highest number a numbered list may start at: a higher one that does not go on from the
+/// list before it is text.
+const MAX_LIST_START: u32 = 20;
 
 /// The room (points) a section keeps between its body and the top of its footer.
 const FOOTER_GAP: f64 = 4.0;
@@ -351,6 +355,9 @@ struct Builder<'a> {
     page_number: Option<String>,
     /// The bullet lists made so far, one per bullet character (Word only).
     bullets: Vec<(char, u32)>,
+    /// The numbered list running: how its labels are written, its Word list, and the number its
+    /// next item has to have to go on in it.
+    numbered: Option<(Numbering, u32, u32)>,
 }
 
 impl<'a> Builder<'a> {
@@ -381,6 +388,7 @@ impl<'a> Builder<'a> {
             page_size: (0.0, 0.0),
             page_number: None,
             bullets: Vec::new(),
+            numbered: None,
         }
     }
 
@@ -548,6 +556,32 @@ impl<'a> Builder<'a> {
         Some(num)
     }
 
+    /// The Word list item `n` of a numbered list written as `kind` goes in: the running list when
+    /// `n` comes next in it, else a new list that starts at `n`, its label formatted as `label`;
+    /// `None` when list ids are all taken.
+    fn numbered_list(&mut self, kind: Numbering, n: u32, label: CharProps) -> Option<u32> {
+        if let Some((k, num, next)) = self.numbered.as_mut()
+            && *k == kind
+            && *next == n
+        {
+            *next = n.saturating_add(1);
+            return Some(*num);
+        }
+        let list = match kind {
+            Numbering::Dot => ListKind::Numbered,
+            Numbering::Paren => ListKind::NumberedParen,
+            Numbering::LetterParen => ListKind::LowerLetter,
+        };
+        let mut levels = levels_for(list);
+        if let Some(first) = levels.first_mut() {
+            first.chr = label;
+            first.start = n;
+        }
+        let num = std::sync::Arc::make_mut(&mut self.doc.numbering).try_add_levels(None, levels).ok()?;
+        self.numbered = Some((kind, num, n.saturating_add(1)));
+        Some(num)
+    }
+
     /// The media key for `im`, or `None` for an empty picture, and past the limits or for one that
     /// can't be prepared, which marks the page as having lost it.
     fn add_media(&mut self, im: &'a Image) -> Option<String> {
@@ -596,8 +630,21 @@ impl<'a> Builder<'a> {
                 let word = self.rtf.is_none();
                 // A bulleted paragraph is an item of a Word list (`w:numPr`): its bullet is the
                 // list's label, not text, and it hangs where the PDF has it.
-                let item = if word && lvl == 0 { list_label(&runs) } else { None };
-                if let Some((bullet, skip, lead)) = item
+                // A bullet's or a number's label: (bullet or numbering, runs it takes, bytes of the
+                // next run it takes).
+                // A number opens a new list only from a low start: a high one that does not go on
+                // from the list before it is a wrapped line's first word ("… pages 1–300. ACM").
+                let goes_on = |kind: Numbering, n: u32| self.numbered.is_some_and(|(k, _, next)| k == kind && next == n);
+                let item = if word && lvl == 0 {
+                    list_label(&runs).map(|(c, skip, lead)| (Ok(c), skip, lead)).or_else(|| {
+                        number_label(&runs)
+                            .filter(|&(kind, n, _, _)| n <= MAX_LIST_START || goes_on(kind, n))
+                            .map(|(kind, n, skip, lead)| (Err((kind, n)), skip, lead))
+                    })
+                } else {
+                    None
+                };
+                if let Some((marker_kind, skip, lead)) = item
                     && let Some(marker) = runs.first().map(|r| r.block)
                 {
                     let label = chr(marker.size, false, false, marker.color);
@@ -611,7 +658,11 @@ impl<'a> Builder<'a> {
                     // starts a standard hanging indent later: Word's hang must hold the bullet.
                     let own = runs.first().map(|r| r.block.rect[0]).filter(|x| skip > 0 && *x - bullet_x >= 0.5 * marker.size);
                     let text_x = own.unwrap_or(bullet_x + LIST_HANG);
-                    if let Some(num) = self.bullet_list(bullet, label) {
+                    let list = match marker_kind {
+                        Ok(bullet) => self.bullet_list(bullet, label),
+                        Err((kind, n)) => self.numbered_list(kind, n, label),
+                    };
+                    if let Some(num) = list {
                         let (left, _) = column(sec);
                         let indent = (text_x - left).max(0.0);
                         let hang = (text_x - bullet_x).clamp(0.0, indent);

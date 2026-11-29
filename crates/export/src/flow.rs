@@ -55,6 +55,61 @@ pub(crate) fn list_label(runs: &[Run]) -> Option<(char, usize, usize)> {
     Some((bullet_char(c), 0, first.text.len() - text.trim_start().len()))
 }
 
+/// How a numbered list item's label is written: `1.`, `1)` or `a)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Numbering {
+    Dot,
+    Paren,
+    LetterParen,
+}
+
+/// The number a label like `12.`, `3)` or `c)` gives its item, and how it is written: one to
+/// three digits (at least 1) and a dot or a closing parenthesis, or a lowercase letter and a
+/// closing parenthesis (`a.` and capitals are left out: they are as often an initial).
+pub(crate) fn number_of(label: &str) -> Option<(Numbering, u32)> {
+    let digits = label.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 {
+        // ASCII digits are one byte each: the cut falls on a character boundary.
+        let mut rest = label.get(digits..)?.chars();
+        let (mark, end) = (rest.next()?, rest.next());
+        let n: u32 = label.get(..digits)?.parse().ok().filter(|n| *n >= 1 && digits <= 3 && end.is_none())?;
+        return match mark {
+            '.' => Some((Numbering::Dot, n)),
+            ')' => Some((Numbering::Paren, n)),
+            _ => None,
+        };
+    }
+    let mut chars = label.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(c @ 'a'..='z'), Some(')'), None) => Some((Numbering::LetterParen, u32::from(c) - u32::from('a') + 1)),
+        _ => None,
+    }
+}
+
+/// A numbered list item's label and where its text starts, as [`list_label`] says for a bullet:
+/// how it is numbered, its number, how many leading runs the label takes, and how many bytes it
+/// takes from the start of the next run's text. The label is a run of its own, or opens the
+/// first run followed by a space.
+pub(crate) fn number_label(runs: &[Run]) -> Option<(Numbering, u32, usize, usize)> {
+    let first = runs.first()?;
+    let rest = runs.get(1..).unwrap_or_default();
+    let text = first.text.trim_start();
+    if let Some((kind, n)) = number_of(text.trim_end())
+        && rest.iter().any(|r| !r.text.trim().is_empty())
+    {
+        let lead = rest.first().map_or(0, |r| r.text.len() - r.text.trim_start().len());
+        return Some((kind, n, 1, lead));
+    }
+    let end = text.find(char::is_whitespace)?;
+    let (kind, n) = number_of(text.get(..end)?)?;
+    let after = text.get(end..)?;
+    if after.trim().is_empty() {
+        return None;
+    }
+    let skipped = first.text.len() - after.trim_start().len();
+    Some((kind, n, 0, skipped))
+}
+
 /// Dashes and a middle dot: list markers at the start of a line, punctuation inside one.
 const DASHES: [char; 4] = ['-', '\u{2013}', '\u{2014}', '·'];
 

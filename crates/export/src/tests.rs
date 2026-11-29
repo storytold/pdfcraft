@@ -2414,3 +2414,46 @@ fn a_tagged_table_keeps_its_row_and_column_spans() {
     let xml = part(&docx(&[p], "Spans"), "word/document.xml");
     assert!(["Wide", "Next", "Below"].iter().all(|t| xml.contains(t)), "{xml}");
 }
+
+/// Numbered paragraphs are items of Word numbered lists that show the same numbers: a list goes
+/// on across a paragraph between its items, starts again where the numbers do, and a lettered
+/// label is a lettered list. A number that is not a label stays text.
+#[test]
+fn numbered_paragraphs_are_word_numbered_lists() {
+    let blocks = vec![
+        line("1. Remove the kitchen cabinets.", 72.0, 300.0, 700.0),
+        line("2. Install the new sink.", 72.0, 250.0, 680.0),
+        line("Then, once the plumbing is inspected:", 72.0, 320.0, 660.0),
+        line("3. Paint the walls.", 72.0, 220.0, 640.0),
+        line("1. Order the tiles.", 72.0, 220.0, 600.0),
+        line("a) Floor tiles first.", 90.0, 240.0, 580.0),
+        line("1.5 mm sheeting goes under them.", 72.0, 320.0, 540.0),
+        line("J. Smith signs for the delivery.", 72.0, 320.0, 520.0),
+        line("300. ACM New York, NY, USA, 1998.", 72.0, 320.0, 500.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let d = docx(&[p], "Numbers");
+    let xml = part(&d, "word/document.xml");
+    let nums: Vec<&str> = xml.split("<w:numId w:val=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert_eq!(nums.len(), 5, "{xml}");
+    assert!(nums[0] == nums[1] && nums[1] == nums[2], "1, 2 and 3 are one list: {nums:?}");
+    assert!(nums[3] != nums[2] && nums[4] != nums[3], "a restart and a lettered list are lists of their own: {nums:?}");
+    assert_eq!(word_list_items(vec![line("1. Remove the kitchen cabinets.", 72.0, 300.0, 700.0)]), ["Remove the kitchen cabinets."]);
+    for text in ["1.5 mm sheeting goes under them.", "J. Smith signs for the delivery.", "300. ACM New York, NY, USA, 1998."] {
+        assert!(xml.contains(text), "{text} stays text: {xml}");
+    }
+    let numbering = part(&d, "word/numbering.xml");
+    assert!(numbering.contains("<w:lvlText w:val=\"%1.\"/>") && numbering.contains("<w:numFmt w:val=\"lowerLetter\"/>"), "{numbering}");
+}
+
+/// The labels a numbered list item can open with, and look-alikes that are not labels.
+#[test]
+fn number_labels_are_read_strictly() {
+    use crate::flow::{Numbering, number_of};
+    assert_eq!(number_of("12."), Some((Numbering::Dot, 12)));
+    assert_eq!(number_of("3)"), Some((Numbering::Paren, 3)));
+    assert_eq!(number_of("c)"), Some((Numbering::LetterParen, 3)));
+    for not in ["0.", "1234.", "1.5", "a.", "A)", "J.", "", ")", "1", "1.)", "١."] {
+        assert_eq!(number_of(not), None, "{not}");
+    }
+}
