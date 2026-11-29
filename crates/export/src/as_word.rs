@@ -6,6 +6,8 @@
 
 mod fit;
 mod geometry;
+mod icons;
+pub use icons::drawn_icons;
 mod measure;
 mod pictures;
 mod running;
@@ -647,6 +649,8 @@ struct Builder<'a> {
     /// below a float starts below it ([`Builder::clear_floats`]).
     floats: Vec<[f64; 4]>,
     flowed_bottom: Option<f64>,
+    /// The icons the next paragraph flowed wraps around ([`icons::icon_paragraphs`], Word only).
+    icons: Vec<&'a Image>,
 }
 
 impl<'a> Builder<'a> {
@@ -685,6 +689,7 @@ impl<'a> Builder<'a> {
             line_ratio: None,
             floats: Vec::new(),
             flowed_bottom: None,
+            icons: Vec::new(),
         }
     }
 
@@ -1018,6 +1023,15 @@ impl<'a> Builder<'a> {
                     let band = p.props.shading.and_then(|_| self.lone_band(bbox));
                     self.measured(&mut p, &runs, size, column(sec), band);
                 }
+                // The icons this paragraph wraps around, where the PDF sets them beside it.
+                let icons = std::mem::take(&mut self.icons);
+                if word && let Some(top) = icons::first_top(&runs) {
+                    for im in icons {
+                        if let Some(media) = self.add_media(im) {
+                            p.push_object(icons::icon_float(media, im, column(sec).0, top), &CharProps::default());
+                        }
+                    }
+                }
                 let condensed = if word { condensed(&runs) } else { None };
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
@@ -1260,9 +1274,16 @@ impl<'a> Builder<'a> {
         self.flow_start = self.body.len();
         self.flowed_bottom = None;
         self.used_rules = vec![false; page.rules.len()];
-        for it in page_items {
+        // Icons set in the text float beside the paragraph that wraps around them (Word only).
+        let icons = if self.rtf.is_none() { icons::icon_paragraphs(&page_items) } else { Vec::new() };
+        for (k, it) in page_items.into_iter().enumerate() {
+            if icons.iter().any(|(icon, _, _)| *icon == k) {
+                continue;
+            }
+            self.icons = icons.iter().filter(|(_, para, _)| *para == k).map(|(_, _, im)| *im).collect();
             self.flow(it, sec);
         }
+        self.icons.clear();
         self.flush_pictures(sec);
         self.flow_top = None;
     }
@@ -1486,9 +1507,14 @@ fn positioned_alone(page: &Page) -> bool {
         return true;
     }
     let body = body_size(std::slice::from_ref(page)).max(1.0);
+    // An icon that the text wraps beside overlaps the box of the paragraph around it, but none of
+    // its lines.
     let overlays = page
         .images
         .iter()
+        .enumerate()
+        .filter(|(k, im)| !(*k < icons::MAX_ICONS && icons::wrapped(page, im)))
+        .map(|(_, im)| im)
         .map(|im| (im.rect, None))
         .chain(page.blocks.iter().enumerate().filter(|(_, b)| b.size >= 2.0 * body).map(|(i, b)| (b.rect, Some(i))));
     // Bound the pairwise test on hostile pages (many overlays times many blocks): past the

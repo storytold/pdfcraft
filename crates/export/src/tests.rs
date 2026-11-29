@@ -4319,3 +4319,68 @@ fn a_line_in_several_styles_is_one_text_box_on_a_positioned_page() {
     assert!(!texts.iter().any(|t| t.starts_with("You must")), "{texts:?}");
     assert!(texts.contains(&"Name") && texts.contains(&"Value"), "a rule between them keeps them apart: {texts:?}");
 }
+
+/// A note that wraps around a small sign: its first three lines start right of the sign, the
+/// rest at the column's edge, so the note's box covers the sign though none of its lines does.
+/// The sign is a picture (`sign`) or a group of artwork with its word on it (`None`).
+fn note_around_a_sign(sign: Option<[f64; 4]>) -> Page {
+    let rows: Vec<[f64; 4]> = (0..6)
+        .map(|k| {
+            let top = 710.0 - 12.0 * f64::from(k);
+            [if k < 3 { 112.0 } else { 72.0 }, top - 11.0, 300.0, top]
+        })
+        .collect();
+    let note = Block {
+        size: 10.0,
+        row_boxes: rows,
+        ..block(
+            "Keep a copy of every form you file, with the records that support it, for at least three years after you file.",
+            72.0,
+            639.0,
+            300.0,
+            710.0,
+        )
+    };
+    let mut blocks = vec![line("The return is due on the fifteenth day of the fourth month.", 72.0, 300.0, 730.0), note];
+    blocks.push(line("Interest is charged on tax not paid by the due date.", 72.0, 300.0, 610.0));
+    let images = sign
+        .map(|rect| Image {
+            ext: "png",
+            bytes: b"\x89PNG\r\n\x1a\n".as_slice().into(),
+            rect,
+            size: [rect[2] - rect[0], rect[3] - rect[1]],
+            rotation: 0.0,
+        })
+        .into_iter()
+        .collect();
+    Page { width: 612.0, height: 792.0, blocks, images, ..Page::default() }
+}
+
+/// A small picture that the text beside it wraps around floats where the PDF sets it, beside the
+/// paragraph that wraps around it, which Word wraps around it too; it is no paragraph of its own
+/// after that text, and the page still flows.
+#[test]
+fn an_icon_the_text_wraps_around_floats_beside_its_paragraph() {
+    let doc = craft_docx::read(&docx(&[note_around_a_sign(Some([72.0, 676.0, 106.0, 710.0]))], "Note")).unwrap();
+    let paras = body_paragraphs(&doc);
+    assert!(paras.iter().all(|p| !p.objects.iter().any(|o| matches!(o, craft_wordmodel::InlineObject::Shape { .. }))), "the page flows");
+    let note = paras.iter().find(|p| p.plain_text().starts_with("Keep a copy")).expect("the note");
+    let float = note.objects.iter().find_map(float_of).expect("the sign floats in the note");
+    assert_eq!(float.wrap, craft_wordmodel::para::Wrap::Square, "{float:?}");
+    assert_eq!(float.v_rel, craft_wordmodel::para::Anchor::Paragraph, "{float:?}");
+    assert!(float.y.abs() <= 1.0, "level with the note's first line: {float:?}");
+    let alone = paras.iter().filter(|p| p.plain_text().trim().is_empty() && !p.objects.is_empty()).count();
+    assert_eq!(alone, 0, "no paragraph holds the sign alone");
+}
+
+/// A small group of artwork with its word on it, that lines of text wrap around, is an icon to
+/// picture; one with no text beside it, one with text running over it and one as large as a
+/// figure are not.
+#[test]
+fn a_drawn_icon_is_small_and_has_text_beside_it() {
+    let mut page = note_around_a_sign(None);
+    page.blocks.push(Block { size: 9.0, ..block("TIP", 78.0, 688.0, 100.0, 697.0) });
+    let regions = [[72.0, 676.0, 106.0, 710.0], [400.0, 676.0, 434.0, 710.0], [72.0, 600.0, 160.0, 710.0], [72.0, 640.0, 106.0, 674.0]];
+    // An icon beside the note; nothing beside one; one as large as a figure; lines over one.
+    assert_eq!(drawn_icons(&page, &regions), [true, false, false, false]);
+}

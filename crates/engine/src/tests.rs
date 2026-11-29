@@ -16398,3 +16398,46 @@ fn a_drawn_figure_is_pictured_without_its_labels() {
     }
     assert_eq!(inked, 0, "the labels are not in the picture");
 }
+
+/// An icon a page sets in its text as a small group of artwork with a word on it (a "tip" sign
+/// that the lines beside it wrap around) is pictured for Word with its word: the picture is at
+/// the icon's box and shows it, and the word is no longer text that would flow as a paragraph of
+/// its own.
+#[test]
+fn an_icon_set_in_the_text_is_pictured_with_its_word() {
+    // Lines beside the icon start right of it; the lines below it start at the column's edge.
+    let body: String = (0..8)
+        .map(|k| {
+            let x = if k < 3 { 112 } else { 72 };
+            format!("BT /F1 10 Tf {x} {} Td (Line {k} of the note, wrapped around the sign.) Tj ET ", 700 - 12 * k)
+        })
+        .collect();
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm0 5 0 R >> >> >>")
+        .stream("", format!("{body} q 1 0 0 1 72 676 cm /Fm0 Do Q"))
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 34 34] /Resources << /Font << /F1 6 0 R >> >>",
+            "0 0 0 rg 2 2 30 30 re f 1 1 1 rg BT /F1 9 Tf 8 13 Td (TIP) Tj ET",
+        )
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("icon.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert!(pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the sign's word is text: {:?}", pages[0].blocks);
+    d.picture_drawn_icons(&mut pages);
+    assert!(!pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the word is in the picture");
+    let [icon] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+    let r = icon.rect;
+    assert!(r[0] >= 71.0 && r[2] <= 107.0 && r[1] >= 675.0 && r[3] <= 711.0, "at the icon's box: {r:?}");
+    let rgba = craft_image_codecs::decode(&icon.bytes).unwrap().to_rgba8();
+    let px: Vec<&[u8]> = rgba.chunks(4).collect();
+    // Dark over more than half of it, with light strokes of the word inside the dark square.
+    assert!(px.iter().filter(|p| p[0] < 60).count() * 2 > px.len(), "the sign is drawn");
+    assert!(px.iter().any(|p| p[0] > 200), "its word is drawn on it");
+    // The body text stays text.
+    assert!(pages[0].blocks.iter().any(|b| b.text.contains("Line 0")), "{:?}", pages[0].blocks);
+}

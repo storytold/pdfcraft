@@ -28,6 +28,8 @@ const MAX_DRAWN_PAGES: usize = 100;
 const DRAWN_FIGURE_DPI: f64 = 200.0;
 /// At most this many drawn figures are pictured in one export.
 const MAX_DRAWN_FIGURES: usize = 200;
+/// At most this many icons of a document are pictured ([`Document::picture_drawn_icons`]).
+const MAX_DRAWN_ICONS: usize = 2_000;
 
 /// Acrobat's compare colours: replaced blue, inserted green, deleted red.
 pub fn colour(kind: Kind) -> crate::Rgb {
@@ -513,13 +515,66 @@ impl crate::Document {
                     pdfcraft_export::Image { ext: "png", bytes: Arc::from(png), rect, size: [rect[2] - rect[0], rect[3] - rect[1]], rotation: 0.0 },
                 );
                 // The picture holds the drawing: its lines and boxes are not drawn again.
-                let inside = |r: &[f64; 4]| r[0] >= rect[0] - 0.5 && r[1] >= rect[1] - 0.5 && r[2] <= rect[2] + 0.5 && r[3] <= rect[3] + 0.5;
-                let keep: Vec<bool> = page.rules.iter().map(|r| !inside(r)).collect();
-                let kept = |k: usize| keep.get(k).copied().unwrap_or(true);
-                page.rule_colors = page.rule_colors.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, c)| *c).collect();
-                page.rule_widths = page.rule_widths.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, w)| *w).collect();
-                page.rules = page.rules.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, r)| *r).collect();
-                page.fills.retain(|f| !inside(&f.rect));
+                drop_drawing_in(page, rect);
+            }
+        }
+    }
+
+    /// Icons a flowing page sets in its text as a small group of artwork with a word or two on it
+    /// (a "tip" sign, [`pdfcraft_export::drawn_icons`]) become a picture of the icon with its
+    /// words, at [`DRAWN_FIGURE_DPI`], which Word floats beside the paragraph that wraps around
+    /// it. The page's text, boxes and lines inside it go with the picture. At most
+    /// [`MAX_DRAWN_ICONS`].
+    pub(crate) fn picture_drawn_icons(&self, pages: &mut [pdfcraft_export::Page]) {
+        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
+        let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
+        let mut count = 0usize;
+        for (i, page) in pages.iter().enumerate() {
+            if count >= MAX_DRAWN_ICONS {
+                break;
+            }
+            let Some(info) = self.info.pages.get(i) else { continue };
+            if page.blocks.is_empty() {
+                continue;
+            }
+            let Ok(placed) = pdfcraft_edit::page_images(cos, i) else { continue };
+            let forms: Vec<[f64; 4]> = placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)).collect();
+            let mut regions: Vec<[f64; 4]> = Vec::new();
+            for (r, icon) in forms.iter().zip(pdfcraft_export::drawn_icons(page, &forms)) {
+                let apart = |g: &[f64; 4]| r[2] <= g[0] || g[2] <= r[0] || r[3] <= g[1] || g[3] <= r[1];
+                if icon && count < MAX_DRAWN_ICONS && regions.iter().all(apart) {
+                    regions.push(*r);
+                    count += 1;
+                }
+            }
+            if !regions.is_empty() {
+                found.push((i, regions));
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        // The pages as exports draw them, with their text: an icon's words are part of it.
+        let mut ex = crate::export::Exporter::from_source(self.export_source());
+        for (i, regions) in found {
+            let Some(page) = pages.get_mut(i) else { continue };
+            for region in regions {
+                // At the icon's own box: the picture's whole pixels reach a little past it, which
+                // would set it over the text beside it.
+                let Ok(Some((png, _))) = ex.region_png_unless_blank(i, region, DRAWN_FIGURE_DPI) else { continue };
+                let rect = region;
+                page.images.push(pdfcraft_export::Image {
+                    ext: "png",
+                    bytes: Arc::from(png),
+                    rect,
+                    size: [rect[2] - rect[0], rect[3] - rect[1]],
+                    rotation: 0.0,
+                });
+                // The picture holds the icon's words and its drawing.
+                let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+                let shared = |r: [f64; 4]| area([r[0].max(rect[0]), r[1].max(rect[1]), r[2].min(rect[2]), r[3].min(rect[3])]);
+                page.blocks.retain(|b| !(area(b.rect) > 0.0 && shared(b.rect) >= 0.5 * area(b.rect)));
+                drop_drawing_in(page, rect);
             }
         }
     }
@@ -537,6 +592,7 @@ impl crate::Document {
         if !matches!(format, OfficeFormat::Markdown) {
             truncated_pages.extend(self.picture_drawn_pages(&mut pages));
             if matches!(format, OfficeFormat::Docx) {
+                self.picture_drawn_icons(&mut pages);
                 self.picture_drawn_figures(&mut pages);
             }
             truncated_pages.sort_unstable();
@@ -561,4 +617,16 @@ impl crate::Document {
         };
         OfficeExport { bytes, truncated_pages }
     }
+}
+
+/// Leaves out the boxes and lines `page` draws inside `rect`, which a picture of that region
+/// holds.
+fn drop_drawing_in(page: &mut pdfcraft_export::Page, rect: [f64; 4]) {
+    let inside = |r: &[f64; 4]| r[0] >= rect[0] - 0.5 && r[1] >= rect[1] - 0.5 && r[2] <= rect[2] + 0.5 && r[3] <= rect[3] + 0.5;
+    let keep: Vec<bool> = page.rules.iter().map(|r| !inside(r)).collect();
+    let kept = |k: usize| keep.get(k).copied().unwrap_or(true);
+    page.rule_colors = page.rule_colors.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, c)| *c).collect();
+    page.rule_widths = page.rule_widths.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, w)| *w).collect();
+    page.rules = page.rules.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, r)| *r).collect();
+    page.fills.retain(|f| !inside(&f.rect));
 }
