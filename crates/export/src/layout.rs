@@ -200,7 +200,7 @@ pub(crate) fn body_size(pages: &[Page]) -> f64 {
 /// Heading level for a block: 1 for ≥ 1.6× the body size, 2 for ≥ 1.25×, 0 for body text. On a
 /// page whose tags mark headings (`tags`), a tagged block's level is its tag's: `H1` is 1, `H2`
 /// and deeper 2, and a tagged paragraph is body text however large it is set.
-fn level(b: &Block, body: f64, tags: bool) -> u8 {
+pub(crate) fn level(b: &Block, body: f64, tags: bool) -> u8 {
     if tags && let Some(l) = b.tag_level {
         return l.min(2);
     }

@@ -5,7 +5,7 @@
 //! positioned text. Only the simple case is taken: text across a gutter only above and below the
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
-use super::layout::{Block, Page, body_size, first_row, last_row};
+use super::layout::{Block, Page, body_size, first_row, last_row, level};
 use super::typo::RULE_THICK;
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
@@ -38,11 +38,11 @@ const PER_COLUMN: f64 = 0.15;
 /// Column text fills its column: its blocks are, weighted by characters, at least this share of
 /// the column's width. Labels and values beside each other are not.
 const FILLS_COLUMN: f64 = 0.6;
-/// A piece of a band that stands in one column is at most this many ems tall, unless it is a
-/// title: set at least [`TITLE`] times the body size.
+/// A piece of a band that stands in one column is at most this many ems of the body tall, two
+/// lines (one line box, [`ONE_LINE`](crate::typo::ONE_LINE), and a pitch of up to 1.3 em), unless
+/// it is a heading by the rule the export sets headings with (`layout::level`): a column's
+/// paragraph is longer, a heading beside the band's text may be as tall as that text.
 const MAX_BAND_PIECE: f64 = 3.0;
-/// A title is set at least this many times the body size (a first-level heading).
-const TITLE: f64 = 1.6;
 /// A gutter is at least this many ems wide: a booklet's columns can stand a little less than an
 /// em of its body text apart.
 const MIN_GUTTER: f64 = 0.8;
@@ -113,7 +113,7 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
             None => return None,
             // A band holds what spans the page and short pieces beside each other (the authors
             // under a title), or a title set large beside its text, not a column's paragraphs.
-            Some(_) if side(&b.rect).is_some() && b.rect[3] - b.rect[1] > MAX_BAND_PIECE * em && b.size < TITLE * em => return None,
+            Some(_) if side(&b.rect).is_some() && b.rect[3] - b.rect[1] > MAX_BAND_PIECE * em && level(b, em, false) == 0 => return None,
             Some(_) => continue,
         };
         if let Some(c) = chars.get_mut(k) {
