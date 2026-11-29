@@ -216,7 +216,10 @@ fn update_can_change_an_earlier_header_and_footer() {
     h.steps(3);
     assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("Over all"), "the newest on the page shown");
     // Chosen through the list, as a user would: open it, then click the earlier one.
-    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Which header and footer:").click();
+    h.query_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.value().is_some_and(|v| v.ends_with(": Over all")))
+        .expect("the list of headers and footers, showing the newest")
+        .click();
     h.steps(2);
     h.get_by_label_contains(": Earlier").click();
     h.steps(3);
