@@ -3934,6 +3934,35 @@ fn rows_of_figures_set_solid_keep_their_pitch() {
     assert!(w.rows[3].props.height.is_some_and(|h| h >= 11.0), "{:?}", w.rows[3].props);
 }
 
+/// An empty cell in rows of figures set solid keeps the rows' pitch: a line of its own, in the
+/// size a padded cell gets, made each row of a page-long tax table taller than the PDF's.
+#[test]
+fn an_empty_cell_in_rows_set_solid_keeps_their_pitch() {
+    let figure = |text: &str, x0: f64, top: f64| Cell {
+        rect: [x0, top - 9.2, x0 + 20.0, top],
+        text: text.into(),
+        size: 6.5,
+        span: 1,
+        font: "Helvetica".into(),
+        ..Cell::default()
+    };
+    let empty = Cell { text: String::new(), size: 11.0, span: 1, ..Cell::default() };
+    let rows: Vec<Vec<Cell>> =
+        [700.0, 693.0, 686.0, 679.0].iter().map(|&top| vec![figure("5,600", 72.0, top), empty.clone(), figure("430", 130.0, top)]).collect();
+    let t = Table { rect: [72.0, 669.8, 150.0, 700.0], cols: vec![72.0, 100.0, 130.0], rows, ruled: None };
+    let w = crate::as_word::shaded_table(&t, &[], &[], (612.0, 792.0), None);
+    for row in 0..3 {
+        let Some(craft_wordmodel::Block::Para(p)) = w.rows[row].cells.get(1).and_then(|c| c.blocks.first()).map(|b| b.as_ref()) else {
+            panic!("row {row} has no empty cell")
+        };
+        assert!(
+            matches!(p.props.line_spacing, Some(craft_wordmodel::props::LineSpacing::Exactly(pt)) if pt <= 7.01),
+            "row {row}: {:?}",
+            p.props.line_spacing
+        );
+    }
+}
+
 /// A table the PDF sets below a picture that text keeps above and below starts below it: a
 /// paragraph the picture pushes down comes before the table, since a table may run under it.
 /// A table with nothing floating above it gets no such paragraph.

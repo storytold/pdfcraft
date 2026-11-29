@@ -314,11 +314,16 @@ fn shaded_table_painted(
         .map(|((row, height), tight)| {
             let mut cells = Vec::new();
             let mut column = 0usize;
+            // An empty cell's line is as tall as the row's smallest text, not a line of its own
+            // size: a taller empty line would make the row taller than the PDF's.
+            let row_size = row.iter().filter(|c| !c.text.trim().is_empty() && c.size > 0.0).map(|c| c.size).reduce(f64::min);
             for c in row {
                 let span = c.span.max(1);
                 let w: f32 = widths.iter().skip(column).take(span).sum();
+                let empty = c.text.trim().is_empty();
+                let size = if empty { row_size.unwrap_or(c.size) } else { c.size };
                 let mut p = Paragraph::new();
-                p.props = cell_spacing(c.size, line_ratio);
+                p.props = cell_spacing(size, line_ratio);
                 push_text(&mut p, &c.text, with_font(chr(c.size, c.bold, c.italic, c.color), &c.font));
                 // A one-line cell keeps its alignment in the cell, as a one-line paragraph does in
                 // its column.
@@ -326,8 +331,9 @@ fn shaded_table_painted(
                 if let (true, Some(&x0), Some(&x1)) = (one_line, edges.get(column), edges.get(column.saturating_add(span))) {
                     p.props.align = geometry::cell_align(c.rect, (x0, x1));
                 }
-                // A one-line cell of a row set tighter than single lines keeps the row's pitch.
-                if let Some(pitch) = tight.filter(|p| one_line && !c.text.contains('\n') && *p >= MIN_PITCH * c.size) {
+                // A one-line cell of a row set tighter than single lines keeps the row's pitch, and
+                // so does an empty one.
+                if let Some(pitch) = tight.filter(|p| (one_line || empty) && !c.text.contains('\n') && *p >= MIN_PITCH * size) {
                     p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
                 }
                 let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
