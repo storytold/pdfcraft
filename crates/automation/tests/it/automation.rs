@@ -1445,10 +1445,21 @@ fn split_files_splits_each_file_and_reports_the_ones_that_fail() {
         json!({ "paths": [], "every": 1, "out_dir": "x" }),
         json!({ "paths": ["a.pdf"], "passwords": [], "every": 1, "out_dir": "x" }),
         json!({ "paths": ["a.pdf"], "out_dir": "x" }),
+        json!({ "paths": ["a.pdf"], "before": [], "out_dir": "x" }),
     ] {
         assert!(matches!(a.call("doc_split_files", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
     }
     assert!(!dir.join("x").exists());
+
+    // Names that differ only before sanitizing (`:` is written as `_`) land on the same part files, so the second is refused too.
+    #[cfg(unix)]
+    {
+        std::fs::write(dir.join("c:d.pdf"), fixture(2)).unwrap();
+        std::fs::write(dir.join("c_d.pdf"), fixture(2)).unwrap();
+        let r = ok(&mut a, "doc_split_files", json!({ "paths": ["c:d.pdf", "c_d.pdf"], "every": 1, "out_dir": "clash" }));
+        assert!(r["results"][1]["error"].as_str().is_some_and(|e| e.contains("already in this split")), "{r}");
+        assert_eq!(std::fs::read_dir(dir.join("clash")).unwrap().count(), r["results"][0]["files"].as_array().unwrap().len());
+    }
 }
 
 #[test]

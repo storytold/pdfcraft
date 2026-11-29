@@ -452,7 +452,7 @@ impl Automation {
         let path = self.resolve(requested, false)?;
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "part".into());
         // Parts are named after the file, so a second file of the same name would write over the first one's parts.
-        if !stems.insert(stem.to_lowercase()) {
+        if !stems.insert(disk_key(dir, &stem)) {
             return Err(failed(format!("another file named {stem:?} is already in this split")));
         }
         let bytes = read_input(&path)?;
@@ -506,6 +506,7 @@ fn split_choice(a: &Args) -> Result<SplitChoice> {
     }
     Ok(match (a.opt_int("every")?, a.opt_ints("before")?) {
         (Some(n), None) if n > 0 => SplitChoice::By(pdfcraft_organize::SplitBy::PageCount(n as usize)),
+        (None, Some(b)) if b.is_empty() => return Err(ToolError::InvalidArgs("before must list at least one page number".into())),
         (None, Some(b)) => SplitChoice::By(pdfcraft_organize::SplitBy::Before(one_based(&b)?)),
         _ if bookmarks => SplitChoice::Bookmarks,
         _ => return Err(ToolError::InvalidArgs("every must be a positive page count".into())),
@@ -534,9 +535,10 @@ fn write_parts(
         }
         let file = format!("{base}.pdf");
         // Equal titles (or titles that sanitize alike) get -2, -3, ... so no part overwrites another; compared case-insensitively.
+        // Compared as written to disk, after `child` sanitizes, so `a:b` and `a_b` count as the same name.
         let mut unique = file;
         let mut n = 1;
-        while !used.insert(unique.to_lowercase()) {
+        while !used.insert(disk_key(dir, &unique)) {
             n += 1;
             unique = format!("{base}-{n}.pdf");
         }
@@ -545,4 +547,9 @@ fn write_parts(
         files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
     }
     Ok(files)
+}
+
+/// The name `child` writes `name` as inside `dir`, lowercased, so names that land on the same file compare equal.
+fn disk_key(dir: &Path, name: &str) -> String {
+    child(dir, name).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
