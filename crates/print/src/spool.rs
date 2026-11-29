@@ -725,9 +725,12 @@ pub(crate) fn with_ppd_media(job: &Job, papers: impl FnOnce(&str) -> Vec<PpdPape
     job
 }
 
-/// Match `paper_pts` against detected driver `papers` within a 1.0 pt tolerance.
-#[cfg(windows)]
-fn resolve_paper_name(papers: &[Paper], paper_pts: (f64, f64)) -> Paper {
+/// Name `paper_pts` by the detected driver `papers` within 1.0 pt, else by the standard sheet of
+/// its size, else by the driver paper or standard sheet nearest it within
+/// [`crate::PAPER_SIZE_EPSILON`] (a driver's default measured in millimetres, #8620); a size
+/// near none is left unnamed.
+#[cfg(any(test, windows))]
+pub(crate) fn resolve_paper_name(papers: &[Paper], paper_pts: (f64, f64)) -> Paper {
     let w_pts = (paper_pts.0 * 100.0).round() / 100.0;
     let h_pts = (paper_pts.1 * 100.0).round() / 100.0;
     let name = papers
@@ -735,6 +738,8 @@ fn resolve_paper_name(papers: &[Paper], paper_pts: (f64, f64)) -> Paper {
         .find(|(_, (w, h))| ((*w - w_pts).abs() <= 1.0 && (*h - h_pts).abs() <= 1.0) || ((*w - h_pts).abs() <= 1.0 && (*h - w_pts).abs() <= 1.0))
         .map(|(n, _)| n.clone())
         .or_else(|| crate::matching_paper(paper_pts).and_then(|idx| crate::PAPERS.get(idx).map(|(n, _)| n.to_string())))
+        .or_else(|| crate::nearest_size(papers.iter().map(|(_, s)| *s), paper_pts).and_then(|i| papers.get(i)).map(|(n, _)| n.clone()))
+        .or_else(|| crate::nearest_paper(paper_pts).and_then(|idx| crate::PAPERS.get(idx).map(|(n, _)| n.to_string())))
         .unwrap_or_default();
     (name, (w_pts, h_pts))
 }

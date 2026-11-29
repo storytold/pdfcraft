@@ -1270,6 +1270,38 @@ fn paper_matching_accepts_rounded_metric_sizes_but_not_custom_or_invalid_sizes()
     }
 }
 
+/// #8620: a page cropped to a label out of a larger sheet (150.9 × 101.2 mm, a point or four from
+/// 4 × 6 in) and a driver's 4 × 6 in stock measured in millimetres (102 × 152 mm, 1.1 pt off) are
+/// the label by the nearest size within five points a side; the exact match stays first, A6 nine
+/// points away stays A6, and a size past the five points is no standard sheet.
+#[test]
+fn a_size_a_few_points_off_a_sheet_is_that_sheet_by_the_nearest_match() {
+    let label = LABEL_PAPER;
+    let cropped = (427.7, 286.9);
+    assert_eq!(matching_paper(cropped), None, "no exact match");
+    assert_eq!(nearest_paper(cropped), Some(label));
+    assert_eq!(nearest_paper((286.9, 427.7)), Some(label));
+    let millimetres = (102.0 * 72.0 / 25.4, 152.0 * 72.0 / 25.4);
+    assert_eq!(nearest_paper(millimetres), Some(label));
+    for (i, (_, size)) in PAPERS.iter().enumerate() {
+        assert_eq!(nearest_paper(*size), Some(i), "an exact size is its own sheet");
+    }
+    let a6 = PAPERS.iter().position(|(n, _)| *n == "A6").unwrap();
+    assert_eq!(nearest_paper((PAPERS[a6].1.0 + 4.0, PAPERS[a6].1.1 - 4.0)), Some(a6), "A6 is not the label nine points away");
+    assert_eq!(nearest_paper((288.0 + PAPER_SIZE_EPSILON + 0.01, 432.0)), None);
+    assert_eq!(nearest_paper((f64::NAN, 432.0)), None);
+    // A driver's own papers, by the same rule: the nearest wins, and a size within none stays unnamed.
+    let papers = [(297.0, 684.0), (283.5, 425.2), (288.0, 432.0)];
+    assert_eq!(nearest_size(papers, (286.9, 427.7)), Some(2));
+    assert_eq!(nearest_size(papers, (284.0, 426.0)), Some(1));
+    assert_eq!(nearest_size(papers, (300.0, 450.0)), None);
+    // Windows' default paper read from the driver: the name of the paper nearest its size, where
+    // the 1.0 pt driver match and the exact standard match both fail.
+    let driver = vec![("4 x 6".to_string(), (288.0, 432.0)), ("A4".to_string(), (595.28, 841.89))];
+    assert_eq!(crate::spool::resolve_paper_name(&driver, millimetres).0, "4 x 6");
+    assert_eq!(crate::spool::resolve_paper_name(&driver, (300.0, 450.0)).0, "");
+}
+
 /// #3752: 13 of the 21 sizes had no media name, so their jobs went out on the queue's default
 /// paper (A4 on the report's queue) whatever the sheets were laid out on.
 #[test]

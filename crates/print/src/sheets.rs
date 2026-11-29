@@ -121,6 +121,38 @@ pub fn matching_paper(size: (f64, f64)) -> Option<usize> {
     PAPERS.iter().position(|(_, p)| (p.0 - size.0).abs() <= 0.5 && (p.1 - size.1).abs() <= 0.5)
 }
 
+/// How far a side of a page or of a driver's paper may be from a sheet's size and still be
+/// matched to it where no size matches exactly: Adobe's 5 points, as the CUPS path allows a
+/// PPD paper for a media name. A page cropped to a label out of a larger sheet (150.9 × 101.2 mm,
+/// 1.1 and 4.3 pt from 4 × 6 in) and a driver that measures its 4 × 6 in stock in millimetres
+/// (102 × 152 mm, 1.1 pt off) are within it; the nearest two standard sizes (A6 and the 4 × 6 in
+/// label) are 9 pt apart, so no standard size is mistaken for another (#8620).
+pub const PAPER_SIZE_EPSILON: f64 = 5.0;
+
+/// The index of the size in `sizes` nearest `size`, either way round, with each side within
+/// [`PAPER_SIZE_EPSILON`]; on a tie the first.
+pub fn nearest_size(sizes: impl IntoIterator<Item = (f64, f64)>, size: (f64, f64)) -> Option<usize> {
+    if !size.0.is_finite() || !size.1.is_finite() {
+        return None;
+    }
+    let size = (size.0.min(size.1), size.0.max(size.1));
+    sizes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let (dw, dh) = ((p.0.min(p.1) - size.0).abs(), (p.0.max(p.1) - size.1).abs());
+            (dw <= PAPER_SIZE_EPSILON && dh <= PAPER_SIZE_EPSILON).then_some((dw + dh, i))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i)| i)
+}
+
+/// The standard sheet `size` matches ([`matching_paper`]), else the one nearest it within
+/// [`PAPER_SIZE_EPSILON`] a side ([`nearest_size`]).
+pub fn nearest_paper(size: (f64, f64)) -> Option<usize> {
+    matching_paper(size).or_else(|| nearest_size(PAPERS.iter().map(|(_, p)| *p), size))
+}
+
 /// The unprintable margin assumed around the sheet for Fit, Multiple and Booklet.
 pub const MARGIN: f64 = 18.0;
 
