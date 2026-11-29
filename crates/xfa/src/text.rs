@@ -1,9 +1,9 @@
 //! Text measurement and line breaking with the standard 14 fonts that stand in for the
 //! template's typefaces (no font programs are embedded in dynamic XFA forms, and none are
-//! bundled here).
+//! bundled here). Thai is measured as the Thai face shapes it, as it is drawn.
 
 use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
-use pdfcraft_fonts::Std14;
+use pdfcraft_fonts::{Std14, shaped_text};
 
 /// The standard-14 family a typeface maps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,10 +129,12 @@ impl Face {
 
     /// Advance of `s` at this face's size: the standard-14 font it is drawn in, at that font's
     /// own widths (ISO 32000-2 Annex D) and encoded as it is written, then the horizontal scale.
+    /// Thai is drawn shaped from the Thai face (see `pdf.rs`), so it is measured that way.
     pub fn width(&self, s: &str) -> f64 {
         #[cfg(test)]
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
-        self.family.std14(self.bold, self.italic).text_width(s, self.size) * self.h_scale
+        let std14 = self.family.std14(self.bold, self.italic);
+        shaped_text::thai_width(s, self.size, |t, size| std14.text_width(t, size)) * self.h_scale
     }
 }
 
@@ -282,24 +284,24 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                 lines.push((done, p.h_align));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
-                // A word longer than a line: break it by character. The piece's advance grows by
-                // each character's (widths add up), so no prefix is measured again.
+                // A word longer than a line: break it by character, a Thai vowel or tone mark
+                // staying on its letter. The piece's advance grows by each character's (widths
+                // add up), so no prefix is measured again.
                 let mut piece = String::new();
                 let mut advance = 0.0;
-                let mut buf = [0u8; 4];
-                for ch in w.text.chars() {
-                    let ch_width = w.face.width(ch.encode_utf8(&mut buf));
-                    piece.push(ch);
+                for ch in char_clusters(&w.text) {
+                    let ch_width = w.face.width(ch);
+                    piece.push_str(ch);
                     advance += ch_width;
-                    if advance > avail - indent(line.first) && piece.len() > ch.len_utf8() {
-                        piece.pop();
+                    if advance > avail - indent(line.first) && piece.len() > ch.len() {
+                        piece.truncate(piece.len() - ch.len());
                         let width = w.face.width(&piece);
                         line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
                         line.width += width;
                         line.size = line.size.max(w.face.size);
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
                         lines.push((done, p.h_align));
-                        piece.push(ch);
+                        piece.push_str(ch);
                         advance = ch_width;
                     }
                 }
@@ -388,16 +390,21 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
 
 /// The width of the widest glyph `w` draws (spaces draw nothing).
 fn widest_glyph(w: &Word) -> f64 {
-    let mut glyph = String::new();
-    w.text
-        .chars()
-        .filter(|c| *c != ' ')
-        .map(|c| {
-            glyph.clear();
-            glyph.push(c);
-            w.face.width(&glyph)
-        })
-        .fold(0.0, f64::max)
+    char_clusters(&w.text).filter(|c| *c != " ").map(|c| w.face.width(c)).fold(0.0, f64::max)
+}
+
+/// `s` split where a line may break inside a word: before each character but a Thai vowel or
+/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]).
+fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        chars.next()?;
+        let end = chars.find(|(_, c)| !shaped_text::joins_previous(*c)).map_or(rest.len(), |(i, _)| i);
+        let (cluster, tail) = rest.split_at(end);
+        rest = tail;
+        Some(cluster)
+    })
 }
 
 /// The left margin of a paragraph's lines and where its first line starts from them, for a
