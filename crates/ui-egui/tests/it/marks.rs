@@ -820,20 +820,61 @@ fn a_mark_from_a_file_is_kept_to_the_page() {
     assert!(page.expand(0.5).contains_rect(clip), "the mark is clipped at the page edge: clip {clip:?}, page {page:?}");
 }
 
-/// The grid that draws the page with a red picture behind it, if one was painted last frame.
-fn red_behind(h: &Rig, page: egui::Rect) -> Option<Arc<egui::Mesh>> {
-    clipped_meshes(h).into_iter().map(|(_, m)| m).find(|m| {
-        let centre = m.vertices.iter().min_by(|a, b| a.pos.distance(page.center()).total_cmp(&b.pos.distance(page.center())));
-        m.vertices.len() > 4 && centre.is_some_and(|v| is_red(v.color))
-    })
+/// What the preview shows at `at` once last frame's meshes are painted in order: each mesh's
+/// texture (white for the default one) times its vertex colours, premultiplied, inside its clip.
+fn shown_at(h: &Rig, at: egui::Pos2) -> egui::Color32 {
+    let uploads = h.uploads.0.lock().unwrap();
+    let mut out = [0.0f32; 4];
+    for (clip, m) in clipped_meshes(h) {
+        if !clip.contains(at) {
+            continue;
+        }
+        for t in m.indices.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.vertices[i as usize]);
+            let cross = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
+            let area = cross(b.pos - a.pos, c.pos - a.pos);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let wb = cross(at - a.pos, c.pos - a.pos) / area;
+            let wc = cross(b.pos - a.pos, at - a.pos) / area;
+            let wa = 1.0 - wb - wc;
+            if wa < -1e-4 || wb < -1e-4 || wc < -1e-4 {
+                continue;
+            }
+            let uv = a.uv.to_vec2() * wa + b.uv.to_vec2() * wb + c.uv.to_vec2() * wc;
+            let texel = match uploads.get(&m.texture_id) {
+                Some(i) if m.texture_id != egui::TextureId::default() => {
+                    let pick = |f: f32, n: usize| ((f * n as f32) as usize).min(n - 1);
+                    i.pixels[pick(uv.y, i.size[1]) * i.size[0] + pick(uv.x, i.size[0])]
+                }
+                _ => egui::Color32::WHITE,
+            };
+            let tint = |k: usize| {
+                let ch = |v: &egui::epaint::Vertex| f32::from(v.color.to_array()[k]) / 255.0;
+                ch(&a) * wa + ch(&b) * wb + ch(&c) * wc
+            };
+            let src: [f32; 4] = std::array::from_fn(|k| f32::from(texel.to_array()[k]) / 255.0 * tint(k));
+            out = std::array::from_fn(|k| src[k] + out[k] * (1.0 - src[3]));
+            break;
+        }
+    }
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgba_premultiplied(byte(out[0]), byte(out[1]), byte(out[2]), byte(out[3]))
 }
 
-/// Whether the preview of the page shown, settled, has the red picture behind it.
+/// The point `(x, y)` points from the bottom left of the 300-point-wide page drawn as `page`.
+fn on_page(page: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    let s = page.width() / 300.0;
+    egui::pos2(page.left() + x * s, page.bottom() - y * s)
+}
+
+/// Whether the preview of the page shown, settled, has the red picture behind it, at its middle.
 fn shows_behind(h: &mut Rig) -> bool {
-    // Frames for the backdrop check and the picture, then what the last one painted.
+    // Frames for the backdrop check, the picture and the page's sheet, then what the last one painted.
     h.steps(8);
     let (page, ()) = wait_for(h, "the page", |_, _| Some(()));
-    red_behind(h, page).is_some()
+    is_red(shown_at(h, page.center()))
 }
 
 /// A background from a file shows where OK lets it show, as a colour does: through the page's
@@ -843,16 +884,11 @@ fn a_background_from_a_file_previews_only_where_ok_lets_it_show() {
     let mut h = open_with_file("edit.background", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), backdrop_fixture());
     set_field(&mut h, MarkKind::Background, "file.scale", json!(50.0));
     set_field(&mut h, MarkKind::Background, "bg.opacity", json!(100.0));
-    let (page, grid) = wait_for(&mut h, "the picture behind page 1", red_behind);
     // 150 × 150 pt in the middle of the 300 × 400 page.
-    let s = page.width() / 300.0;
-    let colour_at = |x: f32, y: f32| {
-        let at = egui::pos2(page.left() + x * s, page.bottom() - y * s);
-        grid.vertices.iter().min_by(|a, b| a.pos.distance(at).total_cmp(&b.pos.distance(at))).map(|v| v.color).unwrap_or_default()
-    };
-    assert!(is_red(colour_at(150.0, 140.0)), "inside, near the bottom edge");
-    assert_eq!(colour_at(150.0, 110.0), egui::Color32::WHITE, "below it");
-    assert!(red_marks(&h).is_empty(), "nothing is painted over the page");
+    let (page, ()) = wait_for(&mut h, "the picture behind page 1", |h, page| is_red(shown_at(h, page.center())).then_some(()));
+    assert!(is_red(shown_at(&h, on_page(page, 150.0, 140.0))), "inside, near the bottom edge");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 110.0)), egui::Color32::WHITE, "below it");
+    assert_eq!(shown_at(&h, on_page(page, 45.0, 45.0)), egui::Color32::BLACK, "the page's black square, outside it");
     // Unticked, page 1 keeps its white backdrop, which hides the background.
     h.get_by_label(REPLACE).click();
     h.steps(2);
@@ -864,4 +900,22 @@ fn a_background_from_a_file_previews_only_where_ok_lets_it_show() {
     assert!(!shows_behind(&mut h), "a picture covers page 2");
     show_page(&mut h, 2);
     assert!(shows_behind(&mut h), "page 3 is bare paper");
+}
+
+/// A picture behind the page shows only where the page paints nothing, as after OK: an opaque
+/// blue box on the page stays blue over it, not blue times the picture (black over red), and
+/// bare paper shows the picture.
+#[test]
+fn a_picture_behind_the_page_is_covered_where_the_page_paints() {
+    let page = picture_pdf(300, 400, "0 0 1 rg 100 150 100 100 re f");
+    let mut h = open_with_file("edit.watermark", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), page);
+    // Fitted to the page's width: 300 × 300 pt from 50 pt up to 350.
+    let settings = [("file.scale", json!(100.0)), ("wm.rotation", json!(0.0)), ("wm.opacity", json!(100.0)), ("wm.behind", json!("behind"))];
+    for (field, value) in settings {
+        set_field(&mut h, MarkKind::Watermark, field, value);
+    }
+    let (page, ()) = wait_for(&mut h, "the picture behind the page", |h, page| is_red(shown_at(h, on_page(page, 40.0, 320.0))).then_some(()));
+    let blue = shown_at(&h, on_page(page, 150.0, 200.0));
+    assert!(blue.b() > 200 && blue.r() < 60 && blue.g() < 60, "the blue box stays blue over the picture: {blue:?}");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 20.0)), egui::Color32::WHITE, "below the picture, white paper");
 }

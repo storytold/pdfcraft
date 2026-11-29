@@ -4534,6 +4534,30 @@ fn update_previews_on_the_page_without_the_marks_it_replaces() {
     assert_eq!((doc.edit_generation(), doc.dirty, doc.can_undo()), (generation, dirty, Some("Add watermark")), "the document is unchanged");
 }
 
+/// A picture behind the page shows only where the page has nothing of its own: the pages on a
+/// transparent sheet are clear where they are bare and opaque where they paint, with the marks an
+/// Update replaces taken away and the others kept.
+#[test]
+fn the_pages_on_glass_are_clear_only_where_they_paint_nothing() {
+    let (mut s, id) = session_with(1);
+    let yellow = Background { color: [1.0, 1.0, 0.0], ..Background::default() };
+    s.apply(id, Edit::AddBackground { pages: vec![0], settings: yellow, replace: false, file: None }).unwrap();
+    let red = Watermark { text: "SECRET".into(), color: [1.0, 0.0, 0.0], opacity: 1.0, ..Watermark::default() };
+    s.apply(id, Edit::AddWatermark { pages: vec![0], settings: red, replace: false, file: None }).unwrap();
+    let doc = s.get(id).unwrap();
+    let alpha = |p: &pdfcraft_render::RenderedPage, x: u32, y: u32| p.rgba[(((300 - y) * p.width + x) * 4 + 3) as usize];
+    let opaque_reds = |p: &pdfcraft_render::RenderedPage| {
+        p.rgba.as_chunks::<4>().0.iter().filter(|[r, g, b, a]| *r > 200 && *g < 80 && *b < 80 && *a == 255).count()
+    };
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(alpha(&page, 5, 5), 0, "bare paper, the background taken away, is clear");
+    assert!(opaque_reds(&page) > 50, "the watermark stays, opaque");
+
+    let page = doc.pages_on_glass(None, false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(page.rgba[(((300 - 5) * page.width + 5) * 4) as usize..][..4], [255, 255, 0, 255], "kept, the background paints the page");
+}
+
 #[test]
 fn marker_indexes_match_after_open_and_save_when_requested() {
     let (mut source, source_id) = session_with(1);

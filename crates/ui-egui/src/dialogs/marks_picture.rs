@@ -2,25 +2,21 @@
 //! the way OK brings the file in ([`pdfcraft_engine::mark_picture`]), laid out where OK puts it,
 //! and drawn on top of the page or behind it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use craft::host::queue::{JobQueue, Priority};
 use egui::emath::Rot2;
-use egui::{Color32, Pos2, Rect, pos2, vec2};
+use egui::{Color32, Rect, pos2, vec2};
+use pdfcraft_engine::{DocId, MarkKind, UnmarkedPages};
 
 /// Pixels along the longer side of the picture as rendered for the preview, whose page is at
 /// most 190 points across: sharp on a screen of more than twice that density.
 pub(super) const PICTURE_SIDE: u32 = 512;
 
-/// A page with a picture behind it is drawn as a grid of cells this many screen points across,
-/// each corner coloured by the picture.
-const CELL: f32 = 2.0;
-
-/// The picture as the engine rendered it, checked, with its summed-area table: made on a job,
-/// uploaded on the UI thread.
+/// The picture as the engine rendered it, checked: made on a job, uploaded on the UI thread.
 pub(super) struct Rendered {
     picture: pdfcraft_engine::MarkPicture,
     pixels: [usize; 2],
-    sums: Vec<[u32; 4]>,
 }
 
 impl Rendered {
@@ -35,39 +31,14 @@ impl Rendered {
         if w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(picture.rgba.len()) {
             return Err("the picture came back incomplete".into());
         }
-        let sums = summed(&picture.rgba, w);
-        Ok(Self { picture, pixels: [w, h], sums })
+        Ok(Self { picture, pixels: [w, h] })
     }
 }
 
-/// The summed-area table of premultiplied RGBA pixels `w` wide (at least 1): entry
-/// `y × (w + 1) + x` holds the channel sums of the pixels above and left of (x, y), so the mean
-/// of any box takes four look-ups whatever its size.
-fn summed(rgba: &[u8], w: usize) -> Vec<[u32; 4]> {
-    let stride = w.saturating_mul(4).max(4);
-    let mut table = Vec::with_capacity((w + 1).saturating_mul(rgba.len() / stride + 1));
-    table.resize(w + 1, [0u32; 4]);
-    for (y, row) in rgba.chunks_exact(stride).enumerate() {
-        table.push([0; 4]);
-        let mut run = [0u32; 4];
-        for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
-            for (r, &c) in run.iter_mut().zip(px) {
-                *r = r.saturating_add(u32::from(c));
-            }
-            let above = table.get(y * (w + 1) + x + 1).copied().unwrap_or_default();
-            table.push(std::array::from_fn(|k| above[k].saturating_add(run[k])));
-        }
-    }
-    table
-}
-
-/// The picture, uploaded: a texture, and its sums for drawing it behind the page.
+/// The picture, uploaded.
 #[derive(Clone)]
 pub(super) struct Picture {
     tex: egui::TextureHandle,
-    /// Its size in pixels, and its summed-area table ([`summed`]).
-    pixels: [usize; 2],
-    sums: Arc<Vec<[u32; 4]>>,
     /// Its size in points, which OK fits to the page.
     size: (f64, f64),
 }
@@ -76,35 +47,8 @@ impl Picture {
     pub(super) fn upload(ctx: &egui::Context, r: Rendered) -> Self {
         let image = crate::canvas::texture_image(r.pixels, r.picture.rgba);
         let tex = ctx.load_texture("mark-file-picture", image, egui::TextureOptions::LINEAR);
-        Self { tex, pixels: r.pixels, sums: Arc::new(r.sums), size: r.picture.size }
+        Self { tex, size: r.picture.size }
     }
-
-    /// Its mean colour over a box ([`box_mean`]).
-    fn mean(&self, u: [f32; 2], v: [f32; 2]) -> Color32 {
-        box_mean(&self.sums, self.pixels, u, v)
-    }
-}
-
-/// The mean colour (premultiplied) of a picture `pixels` in size, from its summed-area table
-/// `sums` ([`summed`]), over the box `u` × `v` (from and to, 0–1 across and down). What of the
-/// box lies outside the picture is transparent.
-fn box_mean(sums: &[[u32; 4]], pixels: [usize; 2], u: [f32; 2], v: [f32; 2]) -> Color32 {
-    let [w, h] = pixels;
-    // The box's edges in whole pixels, at least one pixel across.
-    let edges = |f: [f32; 2], n: usize| {
-        let from = (f[0] * n as f32).round() as i64;
-        (from, ((f[1] * n as f32).round() as i64).max(from.saturating_add(1)))
-    };
-    let ((x0, x1), (y0, y1)) = (edges(u, w), edges(v, h));
-    let area = x1.saturating_sub(x0).saturating_mul(y1.saturating_sub(y0)).max(1).unsigned_abs();
-    let clamp = |e: i64, n: usize| e.clamp(0, n as i64) as usize;
-    let at = |x: i64, y: i64| sums.get(clamp(y, h) * (w + 1) + clamp(x, w)).copied().unwrap_or_default();
-    let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
-    let channel = |k: usize| {
-        let sum = (u64::from(d[k]) + u64::from(a[k])).saturating_sub(u64::from(b[k]) + u64::from(c[k]));
-        ((sum + area / 2) / area).min(255) as u8
-    };
-    Color32::from_rgba_premultiplied(channel(0), channel(1), channel(2), channel(3))
 }
 
 /// The file (by identity) and page (0-based) a picture is rendered for.
@@ -129,13 +73,14 @@ impl std::hash::Hash for FileKey {
     }
 }
 
-/// Where the preview draws the picture: over the page, behind its content (multiplying the
-/// page's own picture `page`, a white sheet without one), or not at all, because the page's own
-/// backdrop will hide it after OK.
+/// Where the preview draws the picture: over the page; behind its content, over white paper and
+/// under the page on a transparent sheet ([`Glass`]), which covers it wherever the page paints;
+/// or not at all, because the page's own backdrop will hide it after OK, or the sheet isn't
+/// rendered yet.
 #[derive(Clone, Copy)]
 pub(super) enum Layer {
     Over,
-    Behind(Option<egui::TextureId>),
+    Behind(egui::TextureId),
     Hidden,
 }
 
@@ -177,8 +122,15 @@ impl<'a> PictureMark<'a> {
             Layer::Over => {
                 painter.add(placed.mesh());
             }
-            Layer::Behind(tex) => {
-                painter.add(tinted_page(page, tex, |pos| placed.behind(pos)));
+            Layer::Behind(glass) => {
+                let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                let mut paper = egui::Mesh::default();
+                paper.add_colored_rect(page, Color32::WHITE);
+                painter.add(paper);
+                painter.add(placed.mesh());
+                let mut sheet = egui::Mesh::with_texture(glass);
+                sheet.add_rect_with_uv(page, full, Color32::WHITE);
+                painter.add(sheet);
             }
             Layer::Hidden => {}
         }
@@ -201,69 +153,77 @@ impl Placed<'_> {
         mesh.rotate(self.turn, self.rect.center());
         mesh
     }
-
-    /// What shows at `pos`, a corner of the page's grid, where the page is white with the
-    /// picture behind it: the picture over white paper, or the paper where the picture isn't.
-    /// The picture is averaged over the grid cell around `pos`, so detail finer than a cell is
-    /// blended, not picked at random.
-    fn behind(&self, pos: Pos2) -> Color32 {
-        let local = self.turn.inverse() * (pos - self.rect.center());
-        let (u, v) = (local.x / self.rect.width() + 0.5, local.y / self.rect.height() + 0.5);
-        let (du, dv) = (CELL / 2.0 / self.rect.width(), CELL / 2.0 / self.rect.height());
-        if ![u, v, du, dv].iter().all(|f| f.is_finite()) || u + du < 0.0 || u - du > 1.0 || v + dv < 0.0 || v - dv > 1.0 {
-            return Color32::WHITE;
-        }
-        let c = self.picture.mean([u - du, u + du], [v - dv, v + dv]).gamma_multiply(self.opacity);
-        let paper = 255 - c.a();
-        Color32::from_rgb(c.r().saturating_add(paper), c.g().saturating_add(paper), c.b().saturating_add(paper))
-    }
 }
 
-/// The page drawn as `page` from its picture `tex` (a white sheet without one) as a grid of
-/// cells, each corner tinted by `tint`: a mesh's colours multiply its texture, which is how what
-/// is behind the page's content shows where the page is white.
-fn tinted_page(page: Rect, tex: Option<egui::TextureId>, tint: impl Fn(Pos2) -> Color32) -> egui::Mesh {
-    let cells = |len: f32| (len / CELL).ceil().clamp(1.0, 512.0) as u32;
-    let (cols, rows) = (cells(page.width()), cells(page.height()));
-    let mut mesh = egui::Mesh::with_texture(tex.unwrap_or_default());
-    for j in 0..=rows {
-        for i in 0..=cols {
-            let f = vec2(i as f32 / cols as f32, j as f32 / rows as f32);
-            let pos = page.min + f * page.size();
-            let uv = if tex.is_some() { pos2(f.x, f.y) } else { egui::epaint::WHITE_UV };
-            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint(pos) });
-        }
-    }
-    for j in 0..rows {
-        for i in 0..cols {
-            let a = j * (cols + 1) + i;
-            let c = a + cols + 1;
-            mesh.add_triangle(a, a + 1, c);
-            mesh.add_triangle(a + 1, c + 1, c);
-        }
-    }
-    mesh
+/// What a sheet render is for: the document version, whether Update takes its marks away and
+/// whether the white backdrops go, the page and the scale (×1000) it is drawn at.
+type GlassKey = (DocId, u64, bool, bool, usize, u32);
+/// The pages a sheet is made from: a [`GlassKey`] without its page and scale.
+type GlassVersion = (DocId, u64, bool, bool);
+
+/// The page shown on a transparent sheet ([`pdfcraft_engine::Document::pages_on_glass`]), drawn
+/// over a picture behind the page so the picture shows only where the page paints nothing. The
+/// pages are made once per document version and Update choice; only the page shown is kept.
+pub(super) struct Glass {
+    pages: Option<(GlassVersion, Option<Arc<Mutex<UnmarkedPages>>>)>,
+    renders: JobQueue<GlassKey, Result<egui::ColorImage, String>>,
+    shown: Option<(GlassKey, egui::TextureHandle)>,
+    failed: Option<GlassKey>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Glass {
+    pub(super) fn new(renders: JobQueue<GlassKey, Result<egui::ColorImage, String>>) -> Self {
+        Self { pages: None, renders, shown: None, failed: None }
+    }
 
-    #[test]
-    fn a_picture_behind_the_page_is_averaged_over_each_cell() {
-        // 2 × 2: opaque red, opaque blue on top; transparent, opaque white below.
-        let rgba = [255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255];
-        let sums = summed(&rgba, 2);
-        assert_eq!(sums.len(), 9);
-        let mean = |u: [f32; 2], v: [f32; 2]| box_mean(&sums, [2, 2], u, v);
-        assert_eq!(mean([0.0, 0.5], [0.0, 0.5]), Color32::from_rgb(255, 0, 0), "one pixel");
-        assert_eq!(mean([0.5, 1.0], [0.5, 1.0]), Color32::WHITE);
-        assert_eq!(mean([0.0, 1.0], [0.0, 0.5]), Color32::from_rgba_premultiplied(128, 0, 128, 255), "red and blue");
-        assert_eq!(mean([0.0, 1.0], [0.0, 1.0]), Color32::from_rgba_premultiplied(128, 64, 128, 191), "all four");
-        assert_eq!(mean([-1.0, 0.0], [0.0, 1.0]), Color32::TRANSPARENT, "outside the picture");
-        assert_eq!(mean([-0.5, 0.5], [0.0, 0.5]), Color32::from_rgba_premultiplied(128, 0, 0, 128), "half outside");
-        // Edges that aren't numbers, or are far off, neither panic nor overflow.
-        mean([f32::NAN, f32::INFINITY], [f32::NEG_INFINITY, 1e30]);
-        assert_eq!(box_mean(&[], [0, 0], [0.0, 1.0], [0.0, 1.0]), Color32::TRANSPARENT, "no pixels");
+    /// `page` of `doc` on the sheet at `scale` pixels a point, without its marks of `without`
+    /// and, with `replace_backdrops`, its white backdrop: `None` while it renders, or when it
+    /// can't be.
+    pub(super) fn texture(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &pdfcraft_engine::Document,
+        without: Option<MarkKind>,
+        replace_backdrops: bool,
+        page: usize,
+        scale: f32,
+    ) -> Option<egui::TextureId> {
+        let version = (doc.id, doc.edit_generation(), without.is_some(), replace_backdrops);
+        if self.pages.as_ref().map(|p| p.0) != Some(version) {
+            self.renders.reprioritize(|_, _| None);
+            self.shown = None;
+            self.failed = None;
+            self.pages = Some((version, doc.pages_on_glass(without, replace_backdrops).ok().map(|p| Arc::new(Mutex::new(p)))));
+        }
+        let want = (version.0, version.1, version.2, version.3, page, (scale * 1000.0) as u32);
+        while let Some(done) = self.renders.try_recv() {
+            match done.result {
+                Ok(image) if done.key == want => {
+                    self.shown = Some((want, ctx.load_texture("marks-preview-glass", image, egui::TextureOptions::LINEAR)))
+                }
+                Err(_) if done.key == want => self.failed = Some(want),
+                _ => {}
+            }
+        }
+        if let Some((key, tex)) = &self.shown
+            && *key == want
+        {
+            return Some(tex.id());
+        }
+        let pages = self.pages.as_ref()?.1.clone()?;
+        if self.failed != Some(want) && !self.renders.contains(&want) {
+            self.renders.reprioritize(|_, _| None);
+            self.renders.submit(want, Priority::VISIBLE, move |cancel| {
+                if cancel.is_cancelled() {
+                    return Err("cancelled".to_string());
+                }
+                let mut pages = pages.lock().map_err(|_| "the pages are unavailable".to_string())?;
+                let out = pages.render_page(page, scale).map_err(|e| e.to_string())?;
+                Ok(crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba))
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.renders.run_inline(1);
+        None
     }
 }
