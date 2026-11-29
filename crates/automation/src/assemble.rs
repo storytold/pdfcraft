@@ -424,11 +424,18 @@ impl Automation {
         let dir = self.resolve(a.str("out_dir")?, true)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
         let mut stems = std::collections::HashSet::new();
-        // Inputs that sit in out_dir are reserved, so a part never takes the name of a file this run has yet to read.
+        // Inputs that sit in out_dir are reserved, so a part never takes the name of a file this run has yet to read:
+        // both the file read (a link's target) and the entry named (the link itself, which a part would replace).
         let same_dir = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok()) == dir.canonicalize().ok();
+        let entry = |p: &str| {
+            let p = Path::new(p);
+            let parent = p.parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| ".".into());
+            Some(self.resolve(&parent, false).ok()?.join(p.file_name()?))
+        };
         let mut used: std::collections::HashSet<String> = paths
             .iter()
-            .filter_map(|p| self.resolve(p, false).ok())
+            .flat_map(|p| [self.resolve(p, false).ok(), entry(p)])
+            .flatten()
             .filter(|p| same_dir(p))
             .filter_map(|p| p.file_name().map(|n| disk_key(&dir, &n.to_string_lossy())))
             .collect();

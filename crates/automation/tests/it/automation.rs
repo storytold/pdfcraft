@@ -1461,6 +1461,18 @@ fn split_files_splits_each_file_and_reports_the_ones_that_fail() {
     assert_eq!(r["results"][1]["files"].as_array().map(Vec::len), Some(3), "{r}");
     assert_eq!(std::fs::read(dir.join("same").join("e-part1.pdf")).unwrap(), later);
 
+    // The same holds when that input is a link: the link itself is the name a part would replace.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(dir.join("linked")).unwrap();
+        std::fs::write(dir.join("linked").join("f.pdf"), fixture(2)).unwrap();
+        std::fs::write(dir.join("linked").join("target.pdf"), &later).unwrap();
+        std::os::unix::fs::symlink("target.pdf", dir.join("linked").join("f-part1.pdf")).unwrap();
+        let r = ok(&mut a, "doc_split_files", json!({ "paths": ["linked/f.pdf", "linked/f-part1.pdf"], "every": 1, "out_dir": "linked" }));
+        assert_eq!(r["results"][1]["files"].as_array().map(Vec::len), Some(3), "{r}");
+        assert!(std::fs::symlink_metadata(dir.join("linked").join("f-part1.pdf")).unwrap().file_type().is_symlink());
+    }
+
     // Names that differ only before sanitizing (`:` is written as `_`) land on the same part files, so the second is refused too.
     #[cfg(unix)]
     {
