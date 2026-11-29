@@ -25,9 +25,35 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use craft_nightly::{BuildFlavor, Launch, NIGHTLY_V1_CONTRACT, Profile, ProfileError, StartupOptions, canonical_profile_root, parse_startup};
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    use craft_nightly::launch_arguments;
+    use craft_nightly::{BuildFlavor, NIGHTLY_V1_CONTRACT, Profile, ProfileError, StartupOptions, canonical_profile_root, parse_startup};
 
     use crate::profile_root;
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    struct TempProfileDir(PathBuf);
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    impl TempProfileDir {
+        fn new(label: &str) -> Self {
+            #[cfg(unix)]
+            let base = std::fs::canonicalize(std::path::Path::new("/tmp")).unwrap_or_else(|_| PathBuf::from("/tmp"));
+            #[cfg(windows)]
+            let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+            let dir = base.join(format!("pc-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    impl Drop for TempProfileDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -46,7 +72,10 @@ mod tests {
         let spec = profile_root::spec();
         for argv in [args(&[]), args(&["--new-window", "a.pdf"]), args(&["--", "--launch-profile", "file.pdf"])] {
             let launch = parse_startup(BuildFlavor::Stable, &spec, argv.clone(), &StartupOptions::new()).unwrap();
-            assert_eq!(launch, Launch { profile: Profile::Stable, passthrough_args: argv, leading_flags: Vec::new() });
+            assert_eq!(launch.profile, Profile::Stable);
+            assert_eq!(launch.passthrough_args, argv);
+            assert!(launch.leading_flags.is_empty());
+            assert!(!launch.has_launcher_separator());
         }
     }
 
@@ -112,5 +141,57 @@ mod tests {
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
             assert!(!launch.is_version_query(), "{argv:?}");
         }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_nightly_profile_accepts_existing_single_instance_socket() {
+        use std::os::unix::net::UnixListener;
+
+        let tmp = TempProfileDir::new("si");
+        let profile = tmp.0.join("p");
+        let single_instance = profile.join("single-instance");
+        std::fs::create_dir_all(&single_instance).unwrap();
+        let expected_root = std::fs::canonicalize(&profile).unwrap();
+
+        let sock_path = single_instance.join("instance.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        // Live listener socket already present inside <profile>/single-instance/.
+        let live_launch = super::prepare(BuildFlavor::NightlyV1, launch_arguments(&profile, &args(&["doc.pdf"]))).unwrap();
+        assert_eq!(live_launch.profile, Profile::NightlyV1(expected_root.clone()));
+        assert_eq!(live_launch.passthrough_args, args(&["doc.pdf"]));
+
+        // Leftover/stale socket remaining after the previous instance exits.
+        drop(listener);
+        assert!(std::fs::symlink_metadata(&sock_path).is_ok(), "stale socket remains on disk");
+        let stale_launch = super::prepare(BuildFlavor::NightlyV1, launch_arguments(&profile, &args(&["after-exit.pdf"]))).unwrap();
+        assert_eq!(stale_launch.profile, Profile::NightlyV1(expected_root));
+        assert_eq!(stale_launch.passthrough_args, args(&["after-exit.pdf"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_nightly_profile_accepts_existing_single_instance_socket() {
+        let tmp = TempProfileDir::new("si");
+        let profile = tmp.0.join("p");
+        let single_instance = profile.join("single-instance");
+        std::fs::create_dir_all(&single_instance).unwrap();
+        let expected_root = std::fs::canonicalize(&profile).unwrap();
+
+        let sock_path = single_instance.join("instance-s1.sock");
+        let listener = uds_windows::UnixListener::bind(&sock_path).unwrap();
+
+        // Live AF_UNIX listener socket already present inside <profile>\single-instance\.
+        let live_launch = super::prepare(BuildFlavor::NightlyV1, launch_arguments(&profile, &args(&["doc.pdf"]))).unwrap();
+        assert_eq!(live_launch.profile, Profile::NightlyV1(expected_root.clone()));
+        assert_eq!(live_launch.passthrough_args, args(&["doc.pdf"]));
+
+        // Leftover/stale socket remaining after the previous instance exits.
+        drop(listener);
+        assert!(std::fs::symlink_metadata(&sock_path).is_ok(), "stale socket remains on disk");
+        let stale_launch = super::prepare(BuildFlavor::NightlyV1, launch_arguments(&profile, &args(&["after-exit.pdf"]))).unwrap();
+        assert_eq!(stale_launch.profile, Profile::NightlyV1(expected_root));
+        assert_eq!(stale_launch.passthrough_args, args(&["after-exit.pdf"]));
     }
 }
