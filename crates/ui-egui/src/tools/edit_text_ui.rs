@@ -75,6 +75,17 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
     byte_of(text, chars.start)..byte_of(text, chars.end)
 }
 
+/// The size and rise of a raised, lowered or restored range `rise` when the size around it was
+/// picked as `chosen`; the range's own without one.
+fn rise_at(chosen: Option<f64>, rise: &pdfcraft_engine::RangeStyle) -> (Option<f64>, Option<f64>) {
+    use pdfcraft_engine::text_script::{RUN_SIZE, Script};
+    match (chosen, rise.rise.and_then(Script::of_rise)) {
+        (Some(base), Some(script)) => (Some(base * RUN_SIZE), Some(base * script.rise_ratio())),
+        (Some(base), None) => (Some(base), rise.rise),
+        (None, _) => (rise.size, rise.rise),
+    }
+}
+
 /// Format text ▸ Superscript or Subscript on text being added, which has no runs to raise: the
 /// Unicode forms of the characters of `text` in the `selection`, or all of it without one
 /// ([`pdfcraft_engine::text_script::toggle`]). A selection follows the converted characters and keeps
@@ -459,12 +470,13 @@ impl LineEditor {
             });
         }
         // A raised or lowered selection takes the selection's other formatting with it: ranges
-        // may not overlap.
+        // may not overlap. A size picked too is the size the runs are raised or lowered from.
         if !self.rise.is_empty() {
             let picked = style.ranges.pop();
+            let chosen = picked.as_ref().and_then(|p| p.size).or(style.size);
             for rise in &self.rise {
                 let mut range = picked.clone().map_or_else(|| rise.clone(), |p| pdfcraft_engine::RangeStyle { range: rise.range.clone(), ..p });
-                (range.size, range.rise) = (rise.size, rise.rise);
+                (range.size, range.rise) = rise_at(chosen, rise);
                 style.ranges.push(range);
             }
         }
@@ -1602,6 +1614,24 @@ mod tests {
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
         };
         (app, ed)
+    }
+
+    /// A size picked with Superscript is the size the run is raised from: 20 pt gives a 12 pt run
+    /// raised 6.8 pt, not the raise worked out from the size the paragraph had.
+    #[test]
+    fn a_size_picked_with_superscript_is_the_size_it_is_raised_from() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.choose_size(20.0);
+        let ranges = ed.style().ranges;
+        assert!(!ranges.is_empty());
+        for r in &ranges {
+            let (size, rise) = (r.size.unwrap_or_default(), r.rise.unwrap_or_default());
+            assert!((size - 12.0).abs() < 1e-9 && (rise - 6.8).abs() < 1e-9, "{ranges:?}");
+        }
     }
 
     #[test]
