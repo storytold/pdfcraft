@@ -937,4 +937,46 @@ mod tests {
         let runs = type3_encode(&fallback, "\u{FE0F}").expect("a lone selector keeps its empty glyph rather than failing");
         assert_eq!(runs, vec![Type3Run { name: "PCLat".into(), bytes: vec![2], spacing: Some(0.0) }]);
     }
+
+    #[test]
+    fn hangul_is_every_korean_block_and_nothing_else() {
+        // The first and last code point of each block: conjoining jamo, compatibility jamo,
+        // extended jamo A, syllables, extended jamo B and the half-width forms.
+        for c in
+            ['\u{1100}', '\u{11FF}', '\u{3131}', '\u{318F}', '\u{A960}', '\u{A97F}', '가', '\u{D7A3}', '\u{D7B0}', '\u{D7FF}', '\u{FFA0}', '\u{FFDC}']
+        {
+            assert!(is_hangul(c), "{c:?}");
+        }
+        // One past each block, Hanja, kana, Latin and Cyrillic are not Hangul.
+        for c in ['\u{10FF}', '\u{1200}', '\u{3190}', '\u{A980}', '\u{D7A4}', '\u{FFDD}', '勞', '働', 'あ', 'A', 'Ж'] {
+            assert!(!is_hangul(c), "{c:?}");
+        }
+    }
+
+    /// Text with Hangul takes the Korean face first in every family and weight (it is the only
+    /// Korean face), behind the Hebrew face when the text has Hebrew too. Hanja alone is not
+    /// Korean text and keeps the Japanese faces.
+    #[test]
+    fn hangul_takes_the_korean_face_first_in_every_style() {
+        use crate::added::Family;
+        let Some(korean) = pdfcraft_fonts::document_korean_font() else {
+            assert!(pdfcraft_fonts::CRAFT_FONTS.is_empty(), "craft-fonts is built in but has no Korean face");
+            eprintln!("built without craft-fonts: the Korean face is checked with CRAFT_FONTS_DIR");
+            return;
+        };
+        for family in [Family::Helvetica, Family::Times, Family::Courier] {
+            for bold in [false, true] {
+                let (faces, script_first) = type3_faces("한글 A1", family, bold).unwrap();
+                assert!(script_first, "{family:?} bold={bold}");
+                assert!(faces.first().is_some_and(|f| std::ptr::eq(*f, korean)), "{family:?} bold={bold}");
+            }
+        }
+        let (faces, script_first) = type3_faces("勞動", Family::Helvetica, false).unwrap();
+        assert!(!script_first && !faces.iter().any(|f| std::ptr::eq(*f, korean)));
+        if pdfcraft_fonts::document_hebrew_font(false).is_some() {
+            let (faces, script_first) = type3_faces("שלום 한글", Family::Helvetica, false).unwrap();
+            assert!(script_first && faces.first().is_some_and(|f| f.has_script("Hebr")));
+            assert!(faces.get(1).is_some_and(|f| std::ptr::eq(*f, korean)));
+        }
+    }
 }
