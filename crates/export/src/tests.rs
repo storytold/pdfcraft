@@ -3434,6 +3434,41 @@ fn columns_a_little_less_than_an_em_apart_are_columns() {
     assert!(split.as_ref().is_some_and(|(n, g)| *n == 2 && g.len() == 1 && g[0][1] - g[0][0] < 12.0), "{split:?}");
 }
 
+/// Whether a gap between two stretches of text is a gutter depends on the page's word spaces: at
+/// any text size, a gap of more than three word spaces parts columns set with tight spacing, and
+/// the same gap on a page whose words stand half as far apart as it is wide is no gutter.
+#[test]
+fn a_gutter_is_wider_than_the_word_spaces_beside_it() {
+    for size in [9.0, 12.0] {
+        let page = |space: f64, gutter: f64| {
+            let width = 30.0 * size;
+            let mut blocks = Vec::new();
+            for k in 0..14 {
+                let top = 700.0 - 2.6 * size * f64::from(k);
+                for x0 in [72.0, 72.0 + width + gutter] {
+                    // Two rows of words of 3 em, `space` apart, filling the column.
+                    let row = |y1: f64| {
+                        let mut words = Vec::new();
+                        let mut x = x0;
+                        while x + 3.0 * size <= x0 + width {
+                            words.push([x, y1 - size, x + 3.0 * size, y1]);
+                            x += 3.0 * size + space;
+                        }
+                        words
+                    };
+                    let rows = vec![row(top), row(top - 1.2 * size)];
+                    let text = format!("Paragraph {k} at {x0} runs across the whole of its column and wraps.");
+                    blocks.push(Block { size, row_words: rows, ..block(&text, x0, top - 2.2 * size, x0 + width, top) });
+                }
+            }
+            Page { width: 72.0 * 2.0 + 2.0 * width + gutter, height: 792.0, blocks, ..Page::default() }
+        };
+        let columns = |p: &Page| crate::columns::columns(p).is_some_and(|s| s.columns.len() == 2);
+        assert!(columns(&page(0.2 * size, 0.9 * size)), "{size}: tight spaces, a gutter of more than three");
+        assert!(!columns(&page(0.4 * size, 0.9 * size)), "{size}: a gutter of two spaces");
+    }
+}
+
 /// A rule drawn across both columns above them is no border of a column's first paragraph, which
 /// it would push down; a rule under a paragraph inside its column still is. The rule across is
 /// drawn where the page has it, a line behind the text.

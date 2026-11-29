@@ -6,7 +6,7 @@
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size, first_row, last_row, level};
-use super::typo::{RULE_THICK, same_line};
+use super::typo::{RULE_THICK, WORD_GAP, same_line};
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
@@ -43,9 +43,19 @@ const FILLS_COLUMN: f64 = 0.6;
 /// it is a heading by the rule the export sets headings with (`layout::level`): a column's
 /// paragraph is longer, a heading beside the band's text may be as tall as that text.
 const MAX_BAND_PIECE: f64 = 3.0;
-/// A gutter is at least this many ems wide: a booklet's columns can stand a little less than an
-/// em of its body text apart.
-const MIN_GUTTER: f64 = 0.8;
+/// A gutter is more than this many of the page's word spaces wide ([`word_space`]). Justifying a
+/// line stretches its spaces to about twice their natural width before the line reads as loose,
+/// so a gap of a row's spaces, or a river of them down several rows, is two spaces or less; a
+/// gutter is set wider, typically an em, which is three or four spaces.
+const GUTTER_SPACES: f64 = 2.5;
+/// A gutter is at least this many ems wide whatever the word spaces: below half an em (an en
+/// space), a gap is within the spacing of a line set tight.
+const MIN_GUTTER: f64 = 0.5;
+/// When the page's word spaces are not known, a gutter is at least this many ems wide: three
+/// word spaces of a quarter em and a little more.
+const UNMEASURED_GUTTER: f64 = 0.8;
+/// At most this many word spaces are measured on a page.
+const MAX_SPACES: usize = 100_000;
 /// Each column is at least this many ems wide.
 const MIN_COLUMN: f64 = 8.0;
 /// The most bins the width is measured in.
@@ -461,10 +471,37 @@ fn slab<'a>(text: &[&'a Block], left: f64, width: f64, n: usize) -> Vec<&'a Bloc
     text.iter().copied().filter(|b| !spans(b) && stretch(b) == best).collect()
 }
 
+/// The page's word space (points): the median gap between the words of the rows of `text` that
+/// are wider than a left-out space ([`WORD_GAP`]: the letter gaps of text set a glyph at a time
+/// are not word spaces). `None` when no row's words are known.
+fn word_space(text: &[&Block]) -> Option<f64> {
+    let mut spaces: Vec<f64> = Vec::new();
+    'rows: for b in text {
+        for row in &b.row_words {
+            for w in row.windows(2) {
+                if spaces.len() >= MAX_SPACES {
+                    break 'rows;
+                }
+                if let [a, z] = w {
+                    let gap = z[0] - a[2];
+                    if gap.is_finite() && gap > WORD_GAP * b.size {
+                        spaces.push(gap);
+                    }
+                }
+            }
+        }
+    }
+    spaces.sort_by(f64::total_cmp);
+    spaces.get(spaces.len() / 2).copied()
+}
+
 /// The gutters of `n` columns in `text` (from `left`, `width` wide), left to right, as
-/// `[start, end]`: in each gutter's [`window`], the widest strip, at least [`MIN_GUTTER`] `em`
-/// wide, that the fewest characters cross. `None` when one has no such strip or two strips meet.
+/// `[start, end]`: in each gutter's [`window`], the widest strip that the fewest characters
+/// cross, at least [`GUTTER_SPACES`] of the page's word spaces wide (and [`MIN_GUTTER`] `em`, or
+/// [`UNMEASURED_GUTTER`] `em` when the spaces are not known). `None` when one has no such strip
+/// or two strips meet.
 fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<Vec<[f64; 2]>> {
+    let narrowest = word_space(text).map_or(UNMEASURED_GUTTER * em, |s| (GUTTER_SPACES * s).max(MIN_GUTTER * em));
     let bins = (width.ceil() as usize).clamp(1, MAX_BINS);
     let step = width / bins as f64;
     let bin = |x: f64| (((x - left) / step).floor().max(0.0) as usize).min(bins);
@@ -493,7 +530,8 @@ fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<
         let [lo, hi] = window(j, n);
         let strip = strip(&cover, bin(left + lo * width), bin(left + hi * width))?;
         let strip = [left + strip[0] as f64 * step, left + (strip[1] + 1) as f64 * step];
-        if strip[1] - strip[0] < MIN_GUTTER * em || out.last().is_some_and(|g| g[1] > strip[0]) {
+        // The strip's ends are whole bins inside the gap: it may be a bin narrower at either end.
+        if strip[1] - strip[0] + 2.0 * step < narrowest || out.last().is_some_and(|g| g[1] > strip[0]) {
             return None;
         }
         out.push(strip);
