@@ -449,4 +449,36 @@ mod tests {
         assert!(fixture.check(Platform::Linux, &private).is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
+
+    #[test]
+    fn mac_fences_bundle_and_library_and_validate_checks_writability() {
+        let mut fixture = Fixture::new();
+        let bundle = fixture.root.join("Apps/PdfCraft Nightly.app");
+        let exe = bundle.join("Contents/MacOS/PdfCraft");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fixture.exe = exe;
+        assert!(fixture.check(Platform::Mac, &bundle.join("Contents/Resources/profile")).unwrap_err().contains("overlap"));
+        let mac_stable = fixture.home().join("Library/Application Support/PdfCraft");
+        assert!(fixture.check(Platform::Mac, &mac_stable).unwrap_err().contains("overlap"));
+        let valid = fixture.root.join("mac-private-profile");
+        assert_eq!(fixture.check(Platform::Mac, &valid).unwrap(), valid);
+        let unwritable = fixture.root.join("unwritable-profile");
+        let err = validate_for(Platform::Linux, &unwritable, |key| fixture.get(key), Some(&fixture.exe), |_| Err(std::io::Error::other("read-only")))
+            .unwrap_err();
+        assert!(err.contains("not writable"));
+        let via_validate = super::validate(&fixture.root.join("current-os-profile"), |key| fixture.get(key), Some(&fixture.exe), probe_writable);
+        assert!(via_validate.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_profile_file_is_refused() {
+        let fixture = Fixture::new();
+        let private = fixture.root.join("nightly-hardlink");
+        assert_eq!(fixture.check(Platform::Linux, &private).unwrap(), private);
+        let external = fixture.root.join("external.ron");
+        std::fs::write(&external, b"shared").unwrap();
+        std::fs::hard_link(&external, private.join("app.ron")).unwrap();
+        assert!(fixture.check(Platform::Linux, &private).unwrap_err().contains("shared"));
+    }
 }

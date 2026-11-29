@@ -211,5 +211,7 @@ mod tests {
         let launch = prepare(parse(nightly()).unwrap(), |_| Ok(checked.clone())).unwrap();
         assert_eq!(launch.profile.root(), Some(checked.as_path()));
         assert!(launch.profile.is_nightly());
+        assert_eq!(super::current(), &Profile::Stable);
+        assert!(super::validate_root(std::path::Path::new("relative"), |_| None, None).is_err());
     }
 }

@@ -546,4 +546,12 @@ mod tests {
         assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket file stays behind");
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
     }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn nightly_profile_root_isolates_the_single_instance_socket() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-si-nightly-{}", std::process::id()));
+        let path = socket_path(Some(&root)).unwrap();
+        assert_eq!(path.parent(), Some(root.join("single-instance").as_path()));
+    }
 }

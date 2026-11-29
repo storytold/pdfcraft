@@ -983,3 +983,31 @@ fn pick_adapter(adapters: &[(u32, u32, eframe::wgpu::DeviceType)], displays: &[D
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nightly_bootstrap_tests {
+    use super::{
+        APP_ICON_PNG, APP_ID, app_icon_png, app_id, app_title, built_version, initialize_nightly_process_identity, is_nightly, nightly_version_line,
+        refusal_dialog,
+    };
+    use crate::build_flavor::BuildFlavor;
+
+    #[test]
+    fn stable_defaults_and_nightly_version_line() {
+        assert!(!is_nightly());
+        assert_eq!(app_id(), APP_ID);
+        assert_eq!(app_title(), "PdfCraft");
+        assert_eq!(app_icon_png(), APP_ICON_PNG);
+        assert!(!built_version().is_empty());
+        assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));
+        assert!(initialize_nightly_process_identity().is_ok());
+    }
+
+    #[test]
+    fn refusal_dialog_never_blocks_macos_or_headless_or_stable() {
+        assert!(refusal_dialog(BuildFlavor::NightlyV1, true, false));
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true));
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false));
+        assert!(!refusal_dialog(BuildFlavor::Stable, true, false));
+    }
+}

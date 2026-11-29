@@ -60,5 +60,6 @@ mod tests {
         let result = configure(true, "nightly-id", |_| Err("native identity refused".into())).map(|()| started.set(true));
         assert_eq!(result.unwrap_err(), "native identity refused");
         assert!(!started.get());
+        assert!(super::initialize(false, "nightly-id").is_ok());
     }
 }

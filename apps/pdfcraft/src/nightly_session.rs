@@ -198,4 +198,33 @@ mod tests {
         assert!(Session::begin(None, "", None).unwrap().is_none());
         assert_eq!(LEASE, "nightly-session.lock");
     }
+
+    #[test]
+    fn begin_with_health_reports_busy_and_complete_refuses_replaced_record() {
+        let fixture = Fixture::new();
+        let (owner, unavailable) = Session::begin_with_health(Some(&fixture.0), "owner", Some("123")).unwrap();
+        assert!(!unavailable);
+        let owner = owner.unwrap();
+        let (secondary, sec_unavailable) = Session::begin_with_health(Some(&fixture.0), "secondary", None).unwrap();
+        assert!(secondary.is_none());
+        assert!(sec_unavailable);
+        std::fs::write(fixture.0.join(RECORD), b"foreign writer").unwrap();
+        assert!(owner.complete().is_err());
+        assert_eq!(std::fs::read(fixture.0.join(RECORD)).unwrap(), b"foreign writer");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_record_or_lease_is_refused() {
+        let fixture = Fixture::new();
+        let target = fixture.0.join("outside.txt");
+        std::fs::write(&target, b"keep").unwrap();
+        for name in [LEASE, RECORD] {
+            let link = fixture.0.join(name);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(Session::begin(Some(&fixture.0), "nightly", None).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+            std::fs::remove_file(&link).unwrap();
+        }
+    }
 }
