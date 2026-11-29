@@ -74,11 +74,16 @@ nightly_refuse_signing_env() {
 }
 
 nightly_copy_notices() {
-  local destination="$1" required
-  for required in README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md; do
-    [[ -f "$ROOT/$required" && ! -L "$ROOT/$required" ]] || nightly_die "missing regular app notice: $required"
+  local destination="$1" f
+  for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md; do
+    [[ -f "$ROOT/$f" && ! -L "$ROOT/$f" ]] || nightly_die "missing regular app notice: $f"
   done
-  copy_docs "$destination"
+  # Copy flat top-level notices and font OFL texts only (never subdirectories like licenses/),
+  # matching packaging/windows/nightly.ps1 and the flat Linux archive policy in nightly-archive.py.
+  for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE COPYRIGHT NOTICE ATTRIBUTION.md; do
+    if [[ -f "$ROOT/$f" ]]; then cp "$ROOT/$f" "$destination/"; fi
+  done
+  copy_font_licences "$destination"
 }
 
 nightly_publish_archive() {
