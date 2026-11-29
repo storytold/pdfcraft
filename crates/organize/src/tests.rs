@@ -943,6 +943,63 @@ fn deleting_a_page_removes_a_deep_chain_of_bookmarks_to_it() {
 }
 
 #[test]
+fn deleting_a_page_under_headings_sharing_one_chain_stays_linear() {
+    // Four thousand headings whose /First and /Last all lead into the same chain of four
+    // thousand bookmarks to A2. Walking each heading's children on its own would visit the chain
+    // once per heading (sixteen million steps); one shared walk visits it once. Every bookmark to A2
+    // must leave the outline, whichever heading led to it.
+    const HEADINGS: usize = 4_000;
+    const CHAIN: usize = 4_000;
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Seed", 1).unwrap();
+    let root = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Outlines").unwrap();
+    let top = crate::outline::children(&doc, root);
+    let (keep, seed) = (top[0], top[1]);
+    let dest = doc.get(seed).as_dict().and_then(|d| d.get(b"Dest").cloned()).unwrap();
+    let headings: Vec<ObjRef> = (0..HEADINGS)
+        .map(|i| {
+            let mut item = Dict::new();
+            item.set(b"Title".to_vec(), Object::String(PdfString::text(&format!("Heading {i}"))));
+            item.set(b"Parent".to_vec(), Object::Ref(root));
+            doc.add(Object::Dict(item))
+        })
+        .collect();
+    let chain: Vec<ObjRef> = (0..CHAIN)
+        .map(|i| {
+            let mut item = Dict::new();
+            item.set(b"Title".to_vec(), Object::String(PdfString::text(&format!("Item {i}"))));
+            item.set(b"Parent".to_vec(), Object::Ref(headings[0]));
+            item.set(b"Dest".to_vec(), dest.clone());
+            doc.add(Object::Dict(item))
+        })
+        .collect();
+    for pair in chain.windows(2) {
+        doc.update_dict(pair[0], |d| d.set(b"Next".to_vec(), Object::Ref(pair[1]))).unwrap();
+    }
+    for &h in &headings {
+        doc.update_dict(h, |d| {
+            d.set(b"First".to_vec(), Object::Ref(chain[0]));
+            d.set(b"Last".to_vec(), Object::Ref(chain[CHAIN - 1]));
+        })
+        .unwrap();
+    }
+    let mut top = vec![keep, seed];
+    top.extend(&headings);
+    crate::outline::relink_and_recount(&mut doc, root, &top).unwrap();
+
+    let started = std::time::Instant::now();
+    delete_pages(&mut doc, &[1]).unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "deleting the page took {took:?}");
+    for d in [&doc, &full_roundtrip(&doc)] {
+        let listed = titles(&bookmarks(d));
+        assert_eq!(listed.first().map(String::as_str), Some("Keep"));
+        assert!(!listed.iter().any(|t| t.contains("Item") || t.contains("Seed")), "a bookmark to the deleted page is still listed");
+    }
+}
+
+#[test]
 fn deleting_the_last_child_page_later_removes_the_kept_heading() {
     // Deleting A2 keeps "Part" as a heading for its child to A3; deleting A3 next leaves it empty.
     let mut doc = doc_a();

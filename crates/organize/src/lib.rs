@@ -362,12 +362,12 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
             d.remove(key);
         })?;
     }
-    prune_emptied(doc, &outline_items, &stripped)
+    prune_emptied(doc, &stripped)
 }
 
 /// Unlink the outline items left empty once `stripped` lost their destinations: an item goes when
 /// it has no destination and all its children go, and it either was stripped or has children.
-fn prune_emptied(doc: &mut Document, outline_items: &HashSet<ObjRef>, stripped: &HashSet<ObjRef>) -> Result<(), OrganizeError> {
+fn prune_emptied(doc: &mut Document, stripped: &HashSet<ObjRef>) -> Result<(), OrganizeError> {
     if stripped.is_empty() {
         return Ok(());
     }
@@ -375,25 +375,25 @@ fn prune_emptied(doc: &mut Document, outline_items: &HashSet<ObjRef>, stripped: 
     // An item goes once it has no destination and every child of it goes, and it either lost its
     // destination here or has children: so removal cascades up any depth, and a heading kept by an
     // earlier deletion goes once this call removes its last children. Each item counts its
-    // children still present, and a removal notifies its parents, so the work is linear in the outline.
-    let mut parents: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+    // children still present, and a removal notifies its one parent from the shared walk, so the
+    // work and memory are linear in the outline.
+    let mut parent_of: HashMap<ObjRef, ObjRef> = HashMap::new();
     let mut present: HashMap<ObjRef, usize> = HashMap::new();
-    for &h in outline_items {
-        let kids = outline::children(doc, h);
+    // The root (first in the walk) is not an item: it is never pruned.
+    for (h, kids) in outline::tree(doc).into_iter().skip(1) {
         present.insert(h, kids.len());
         for k in kids {
-            parents.entry(k).or_default().push(h);
+            parent_of.insert(k, h);
         }
     }
     let mut queue: Vec<ObjRef> = stripped.iter().copied().filter(|h| present.get(h) == Some(&0) && destinationless(*h)).collect();
     let mut orphans: HashSet<ObjRef> = queue.iter().copied().collect();
     while let Some(h) = queue.pop() {
-        for &p in parents.get(&h).map(Vec::as_slice).unwrap_or_default() {
-            let Some(left) = present.get_mut(&p) else { continue };
-            *left = left.saturating_sub(1);
-            if *left == 0 && destinationless(p) && orphans.insert(p) {
-                queue.push(p);
-            }
+        let Some(&p) = parent_of.get(&h) else { continue };
+        let Some(left) = present.get_mut(&p) else { continue };
+        *left = left.saturating_sub(1);
+        if *left == 0 && destinationless(p) && orphans.insert(p) {
+            queue.push(p);
         }
     }
     outline::unlink_items(doc, &orphans.into_iter().collect::<Vec<_>>())?;
