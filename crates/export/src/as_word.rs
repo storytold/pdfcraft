@@ -15,7 +15,7 @@ mod running;
 use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::columns;
-use super::layout::{Fill, Image, Item, Page, Table, body_size, items, reading_order};
+use super::layout::{Cell, Fill, Image, Item, Page, Table, body_size, items, reading_order};
 use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
@@ -233,9 +233,9 @@ fn rule_colour(t: &Table, rules: &[[f64; 4]], colors: &[Option<[f64; 3]>]) -> Op
 
 /// [`table`] with each cell shaded by the fill its text sits on (`w:shd`), of `fills` on a page
 /// of `page` size, as wide as the frame its fills and `rules` draw ([`table_frame`]), placed in a
-/// text column whose left edge is `column_left`.
-pub(crate) fn shaded_table(t: &Table, fills: &[Fill], rules: &[[f64; 4]], page: (f64, f64), column_left: Option<f64>) -> craft_wordmodel::Table {
-    shaded_table_painted(t, fills, rules, &[], page, column_left, None)
+/// text column whose left and right edges are `column`: no wider than it ([`fit_to_column`]).
+pub(crate) fn shaded_table(t: &Table, fills: &[Fill], rules: &[[f64; 4]], page: (f64, f64), column: Option<(f64, f64)>) -> craft_wordmodel::Table {
+    shaded_table_painted(t, fills, rules, &[], page, column, None)
 }
 
 /// [`shaded_table`], its borders in the colour its rules are painted in (`colors`, by index of
@@ -246,9 +246,11 @@ fn shaded_table_painted(
     rules: &[[f64; 4]],
     colors: &[Option<[f64; 3]>],
     page: (f64, f64),
-    column_left: Option<f64>,
+    column: Option<(f64, f64)>,
     line_ratio: Option<f64>,
 ) -> craft_wordmodel::Table {
+    let snapped = snap_columns(t);
+    let t = &snapped;
     let colour = rule_colour(t, rules, colors);
     let (frame_left, frame_right) = table_frame(t, fills, rules);
     let text = column_text(t);
@@ -285,6 +287,9 @@ fn shaded_table_painted(
             (((w[1] - w[0]).max(20.0) * 20.0).round().max((need * 20.0).ceil()).clamp(60.0, 31680.0) / 20.0) as f32
         })
         .collect();
+    let indent = column.map(|(l, _)| layout_number(frame_left - l)).filter(|i| i.abs() >= 1.0);
+    let widest: Vec<f64> = (0..widths.len()).map(|k| text.get(k).map_or(0.0, |t| t.widest.max(0.0))).collect();
+    let (widths, indent, margin) = fit_to_column(widths, Grid { edges: &edges, widest: &widest, margin }, indent, column);
     let [top, left, bottom, right] = t.ruled.unwrap_or_default();
     let inside = t.ruled.is_some();
     let rule =
@@ -300,7 +305,7 @@ fn shaded_table_painted(
         }),
         width: Some(widths.iter().sum()),
         fixed: true,
-        indent: column_left.map(|l| layout_number(frame_left - l) as f32).filter(|i| i.abs() >= 1.0),
+        indent: indent.map(|i| i as f32),
         cell_margins: (margin < WORD_CELL_MARGIN).then(|| [0.0, layout_number(margin) as f32, 0.0, layout_number(margin) as f32]),
         ..TableProps::default()
     };
@@ -370,6 +375,132 @@ fn shaded_table_painted(
         })
         .collect();
     craft_wordmodel::Table { props, grid: widths, rows, ..Default::default() }
+}
+
+/// What a table's columns need, to fit them to a text column ([`fit_to_column`]): their edges
+/// on the page, the widest one-line text of each (0 for none) and the cell margin left and right.
+struct Grid<'a> {
+    edges: &'a [f64],
+    widest: &'a [f64],
+    margin: f64,
+}
+
+/// `widths` (points) of the columns of a table `grid` and its `indent` from the left edge of its
+/// text `column`, made to fit that column, with the cell margin they then take: a table that
+/// would end past the column's right edge moves left, up to the column's left edge, and a table
+/// wider than the column narrows to it. It gives up, in turn, the room its columns took beyond
+/// their width on the page, the room beyond their one-line text, some of the cell margins (to no
+/// less than `MIN_CELL_MARGIN`), and last a share of every column. Whole twips, at least 3 pt.
+fn fit_to_column(widths: Vec<f32>, grid: Grid, indent: Option<f64>, column: Option<(f64, f64)>) -> (Vec<f32>, Option<f64>, f64) {
+    let Grid { edges, widest, margin } = grid;
+    let Some((left, right)) = column else { return (widths, indent, margin) };
+    let room = right - left;
+    let mut w: Vec<f64> = widths.iter().map(|x| f64::from(*x)).collect();
+    let total: f64 = w.iter().sum();
+    let start = indent.unwrap_or(0.0);
+    // A twip of rounding is no overflow.
+    if !(room > 0.0 && room.is_finite() && total.is_finite()) || (start + total <= room + 0.05 && total <= room + 0.05) {
+        return (widths, indent, margin);
+    }
+    if total <= room {
+        return (widths, Some(start.min(room - total)).filter(|i| i.abs() >= 1.0), margin);
+    }
+    // Each column is rounded up to a whole twip at the end: leave room for it.
+    let target = room - 0.05 * w.len() as f64;
+    let pdf = |k: usize| edges.get(k + 1).zip(edges.get(k)).map_or(0.0, |(b, a)| (b - a).max(0.0));
+    let need = |k: usize, m: f64| widest.get(k).filter(|x| **x > 0.0).map_or(0.0, |x| x + 2.0 * m);
+    // Narrows `w` toward `floor` (per column, at least Word's 3 pt), each column by the same share
+    // of its room above it.
+    let shrink = |w: &mut Vec<f64>, floor: &dyn Fn(usize) -> f64| {
+        let excess = w.iter().sum::<f64>() - target;
+        let slack: Vec<f64> = w.iter().enumerate().map(|(k, x)| (x - floor(k).max(3.0)).max(0.0)).collect();
+        let total_slack: f64 = slack.iter().sum();
+        if excess > 0.0 && total_slack > 0.0 {
+            let take = (excess / total_slack).min(1.0);
+            for (x, s) in w.iter_mut().zip(slack) {
+                *x -= s * take;
+            }
+        }
+    };
+    shrink(&mut w, &|k| pdf(k).max(need(k, margin)));
+    shrink(&mut w, &|k| need(k, margin));
+    let mut margin = margin;
+    let over = w.iter().sum::<f64>() - target;
+    let texts = widest.iter().filter(|x| **x > 0.0).count();
+    if over > 0.0 && texts > 0 {
+        margin = (margin - over / (2.0 * texts as f64)).max(MIN_CELL_MARGIN.min(margin));
+        shrink(&mut w, &|k| need(k, margin));
+    }
+    shrink(&mut w, &|_| 0.0);
+    let widths = w.iter().map(|x| ((x * 20.0).ceil().clamp(60.0, 31680.0) / 20.0) as f32).collect();
+    (widths, None, margin)
+}
+
+/// A grid column narrower than this many ems of its table's text is no column of its own: the
+/// text of the rows that start there stands a little off the next column's edge (a figure set
+/// a few points left of the others, a step number before an empty margin cell).
+const SNAP_COLUMN: f64 = 0.8;
+
+/// `t` with each grid column narrower than [`SNAP_COLUMN`] ems of its text (the median cell
+/// size) joined to the column after it, where no row has text in both; such a column would
+/// otherwise widen to a column of its own in Word, and the table past its page.
+fn snap_columns(t: &Table) -> Table {
+    let mut sizes: Vec<f64> =
+        t.rows.iter().flatten().filter(|c| !c.text.trim().is_empty() && c.size.is_finite() && c.size > 0.0).map(|c| c.size).collect();
+    sizes.sort_by(f64::total_cmp);
+    let Some(&em) = sizes.get(sizes.len() / 2) else { return t.clone() };
+    let mut out = t.clone();
+    let mut k = 1;
+    while let (Some(&a), Some(&b)) = (out.cols.get(k - 1), out.cols.get(k)) {
+        match (b - a < SNAP_COLUMN * em).then(|| merge_slots(&out.rows, k)).flatten() {
+            Some(rows) => {
+                out.rows = rows;
+                out.cols.remove(k);
+            }
+            None => k += 1,
+        }
+    }
+    out
+}
+
+/// `rows` with grid slots `k - 1` and `k` made one, or `None` when a row has text in both. In
+/// each row an empty cell of one of the two slots gives way to the other's cell, and a cell
+/// that covers either slot covers the joined one.
+fn merge_slots(rows: &[Vec<Cell>], k: usize) -> Option<Vec<Vec<Cell>>> {
+    let joined = k.checked_sub(1)?;
+    // A slot's index once the two are joined.
+    let at = |j: usize| if j >= k { j - 1 } else { j };
+    let blank = |c: &Cell| c.text.trim().is_empty() && !c.merged && c.rows_below == 0;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells: Vec<Cell> = Vec::with_capacity(row.len());
+        // The cell (index in `cells`) that covers the joined slot, once one does.
+        let mut holder: Option<usize> = None;
+        let mut start = 0usize;
+        for c in row {
+            let end = start.checked_add(c.span.max(1))?;
+            let (from, to) = (at(start), at(end - 1) + 1);
+            start = end;
+            let cell = Cell { span: to - from, ..c.clone() };
+            if !(from..to).contains(&joined) {
+                cells.push(cell);
+                continue;
+            }
+            match holder.and_then(|h| cells.get_mut(h)) {
+                None => {
+                    holder = Some(cells.len());
+                    cells.push(cell);
+                }
+                // An empty cell of the second slot alone gives way.
+                Some(_) if blank(c) && cell.span == 1 => {}
+                // The first slot's empty cell gives way to this one.
+                Some(first) if blank(first) && first.span == 1 => *first = cell,
+                Some(_) => return None,
+            }
+        }
+        out.push(cells);
+    }
+    Some(out)
 }
 
 /// Word's cell margin, left and right, when a table sets none (points).
@@ -1087,7 +1218,7 @@ impl<'a> Builder<'a> {
                 self.clear_floats(src.rect[3]);
                 self.flowed_bottom = Some(src.rect[1]);
                 let mut t = if self.rtf.is_none() {
-                    shaded_table_painted(&src, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0), self.line_ratio)
+                    shaded_table_painted(&src, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec)), self.line_ratio)
                 } else {
                     table(&src)
                 };

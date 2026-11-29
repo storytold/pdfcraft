@@ -4514,3 +4514,56 @@ fn icons_in_a_table_row_go_in_the_cells_beside_them() {
     assert_eq!(reading.objects.len(), 1, "{:?}", reading.plain_text());
     assert!(reading.text.ends_with('\u{fffc}'), "the sign after the text: {:?}", reading.text);
 }
+
+/// A worksheet's step numbers stand a few points right of an empty margin cell, and its amounts a
+/// few points off the next column: such a sliver is no column of its own, which Word would widen
+/// to a column and push the table wider than its text. It joins the column after it, and each
+/// row keeps its text.
+#[test]
+fn a_column_a_few_points_wide_joins_the_next() {
+    let text = |t: &str, x0: f64, x1: f64, top: f64| Cell { rect: [x0, top - 9.0, x1, top], text: t.into(), size: 9.0, span: 1, ..Cell::default() };
+    let pad = Cell { span: 1, ..Cell::default() };
+    // Columns at 46 (empty), 51 (step numbers), 72 (the text) and 470 (the amount's number).
+    let rows = vec![
+        vec![pad.clone(), text("1.", 51.0, 58.0, 700.0), text("Enter the amount from line 11", 72.0, 300.0, 700.0), text("1.", 470.0, 478.0, 700.0)],
+        vec![pad.clone(), text("2.", 51.0, 58.0, 688.0), text("Multiply line 1 by 50%", 72.0, 260.0, 688.0), text("2.", 470.0, 478.0, 688.0)],
+    ];
+    let t = Table { rect: [46.0, 679.0, 478.0, 700.0], cols: vec![46.0, 51.0, 72.0, 470.0], rows, ruled: None };
+    let w = crate::as_word::shaded_table(&t, &[], &[], (612.0, 792.0), None);
+    assert_eq!(w.grid.len(), 3, "{:?}", w.grid);
+    let texts: Vec<String> = w
+        .rows
+        .iter()
+        .flat_map(|r| &r.cells)
+        .filter_map(|c| match c.blocks.first().map(|b| &**b) {
+            Some(craft_wordmodel::Block::Para(p)) => Some(p.text.clone()),
+            _ => None,
+        })
+        .filter(|t| !t.is_empty())
+        .collect();
+    assert_eq!(texts, ["1.", "Enter the amount from line 11", "1.", "2.", "Multiply line 1 by 50%", "2."]);
+}
+
+/// A table whose columns widen in Word past their width on the page (each one-line cell kept on
+/// one line) is never wider than the text column it is set in: it narrows to it.
+#[test]
+fn a_table_is_no_wider_than_its_text_column() {
+    let text = |t: &str, x0: f64, x1: f64| Cell {
+        rect: [x0, 691.0, x1, 700.0],
+        text: t.into(),
+        size: 9.0,
+        span: 1,
+        font: "Helvetica".into(),
+        ..Cell::default()
+    };
+    // Three one-line cells whose text runs past the next column's edge on the page.
+    let long = "a line of text that is wider than its column on the page";
+    let rows = vec![vec![text(long, 72.0, 320.0), text(long, 250.0, 500.0), text(long, 400.0, 540.0)]];
+    let t = Table { rect: [72.0, 691.0, 540.0, 700.0], cols: vec![72.0, 250.0, 400.0], rows, ruled: None };
+    let w = crate::as_word::shaded_table(&t, &[], &[], (612.0, 792.0), Some((72.0, 540.0)));
+    let total: f32 = w.grid.iter().sum();
+    let wide = crate::as_word::shaded_table(&t, &[], &[], (612.0, 792.0), None).grid.iter().sum::<f32>();
+    assert!(wide > 468.0, "set without a column, the table is wider than it: {wide} pt");
+    let indent = w.props.indent.unwrap_or(0.0);
+    assert!(indent >= 0.0 && indent + total <= 468.05, "{indent} + {total} pt in a 468 pt column: {:?}", w.grid);
+}
