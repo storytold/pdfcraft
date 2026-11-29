@@ -1672,6 +1672,20 @@ implementation. This backoff counter ends."]
     );
 }
 
+/// On a page of columns, a line in the right column runs on into the line below it in that column,
+/// not into a paragraph of the left column whose first line starts between the two.
+#[test]
+fn a_line_wraps_into_its_own_column() {
+    let blocks = vec![
+        line("the right column sentence runs on", 406.0, 572.0, 700.0),
+        line("a left column note starts here", 42.0, 287.0, 689.0),
+        line("into the line below it", 406.0, 500.0, 687.5),
+    ];
+    let texts = word_texts(blocks);
+    assert!(texts.iter().any(|t| t == "the right column sentence runs on into the line below it"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "a left column note starts here"), "{texts:?}");
+}
+
 /// A line runs on into the next only when it reaches the right edge of the text and the next
 /// starts just below at the same left edge, in the same size. A line that ends a sentence or ends
 /// short, and a next line that is a heading, a list item, indented or after paragraph space, keep

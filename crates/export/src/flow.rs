@@ -130,6 +130,10 @@ const FULL_LINE: (f64, f64) = (3.0, 0.12);
 /// it and still be at the same left edge.
 const SAME_LEFT: f64 = 2.0;
 
+/// How many paragraphs before one (top to bottom, then left to right) are looked at for the line it
+/// wraps from: other columns' paragraphs that start between the two lines come between them.
+const WRAP_LOOKBACK: usize = 8;
+
 /// How far after its bullet (as a multiple of the bullet's size) a list item's text may start: a
 /// tab stop away.
 const BULLET_GAP: f64 = 3.0;
@@ -286,11 +290,16 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
         b[0].total_cmp(&a[0]).then(a[1].total_cmp(&b[1]))
     });
     // Each paragraph with its heading level. A joined paragraph is body text: only body text joins.
+    // On a page of columns, a paragraph that starts on another column's line can come between a
+    // line and the line it wraps onto, so the paragraphs just before are all looked at.
     let mut out: Vec<(Vec<Run<'a>>, u8)> = Vec::with_capacity(paras.len());
     for para in paras {
         let lvl = level(&para);
-        match out.last_mut() {
-            Some((prev, 0)) if lvl == 0 && wraps_into(prev, &para, [left, right]) => {
+        let start = out.len().saturating_sub(WRAP_LOOKBACK);
+        let into =
+            out.get_mut(start..).unwrap_or_default().iter_mut().rev().find(|(prev, l)| *l == 0 && lvl == 0 && wraps_into(prev, &para, [left, right]));
+        match into {
+            Some((prev, _)) => {
                 // The line break was a word space, unless the line ends in a hyphen; the hyphen
                 // stays, as it may belong to the word ("well-known"). Chinese and Japanese text
                 // wraps between characters, with no space.
@@ -334,7 +343,12 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     // The next line starts under the last one, or at the text's left edge: the last line may be
     // a paragraph's indented first.
     let same_left = (start[0] - line_left).abs() <= SAME_LEFT || ((start[0] - left).abs() <= SAME_LEFT && line_left >= start[0]);
+    // In the same column, not the one before: the next line starts left of where the last one
+    // ends, and its runs reach under it, or it starts less than that line's width left of it (a
+    // short last line).
+    let next_right = next.iter().take_while(|r| on_one_line(first_row(r.block), start)).map(|r| first_row(r.block)[2]).fold(start[2], f64::max);
+    let under = start[0] < line_right && (next_right > line_left || line_left - start[0] <= line_right - line_left);
     // Just below: no paragraph space between the two lines.
     let gap = end[1] - start[3];
-    full && same_left && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
+    full && same_left && under && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
 }
