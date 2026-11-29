@@ -1,7 +1,7 @@
 use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
 use super::order::{
     CELL_WIDTH, FULL_LINE, NONE, PROSE_WIDTH, REDRAW_CANDIDATES, ROW_CELLS, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on,
-    mark_barcode_rows, measure_cluster_gaps, place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
+    mark_barcode_rows, measure_cluster_gaps, place_glyphs, redraws, restarts_run, reverse_rtl, same_baseline, same_line,
 };
 use super::{HashMap, PageText, TextGlyph};
 
@@ -560,7 +560,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
 
 /// A segment of spaces alone (a blank padded cell of a report, drawn as a run of its own) has no
 /// ink and marks out no cell. One within a line's gap ([`SAME_LINE_GAP`]) of a segment on its
-/// baseline joins the nearest ([`Seg::take_blank`]): its spaces are placed with that segment's
+/// baseline (as [`same_line`] reads it) joins the nearest ([`Seg::take_blank`]): its spaces are placed with that segment's
 /// glyphs and its box widens that segment's reach, not its box, so the row's chain still runs
 /// through the blank as it did when the blank stood alone, and the blank is no cell of its own. One
 /// with no such neighbour is left out of the reading order. Standing alone, it stacked under the
@@ -589,7 +589,7 @@ fn attach_blank_segments(segs: &mut Vec<Seg>) {
                     a != b
                         && sa.ink.is_finite()
                         && sa.barcode == sb.barcode
-                        && (sa.cy() - sb.cy()).abs() < sa.h.min(sb.h) * 0.3
+                        && same_baseline(sa, sb)
                         && (sa.h / sb.h - 1.0).abs() < 0.35
                         && gap(sa) < SAME_LINE_GAP * sa.h.max(sb.h)
                 })
@@ -636,10 +636,7 @@ impl Lines {
         by_base.sort_by(|a, b| baseline(&segs[*a]).total_cmp(&baseline(&segs[*b])));
         let mut of_seg = vec![0usize; segs.len()];
         let mut members: Vec<Vec<usize>> = Vec::new();
-        let near = |a: usize, b: usize| {
-            let (a, b) = (&segs[a], &segs[b]);
-            baseline(b) - baseline(a) < 0.2 * a.h.min(b.h)
-        };
+        let near = |a: usize, b: usize| same_baseline(&segs[a], &segs[b]);
         // A segment is on the line of the one sorted just before it, or of the line's first: a
         // small glyph (a footnote mark, a margin note in a smaller size) whose baseline sorts
         // between two cells of a row is within its own fifth of the first cell, and the second

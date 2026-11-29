@@ -907,7 +907,14 @@ pub(super) const FULL_LINE: f32 = 0.8;
 /// cells joined to it ([`Seg::reach`]).
 pub(super) fn same_line(p: &Seg, s: &Seg) -> bool {
     let h = p.h.min(s.h);
-    let baseline = |seg: &Seg| seg.bbox[3] - 0.2 * seg.h;
     let gap = s.reach[0] - p.reach[1];
-    (baseline(p) - baseline(s)).abs() < 0.2 * h && gap > -WORD_GAP * h && gap < SAME_LINE_GAP * p.h.max(s.h)
+    same_baseline(p, s) && gap > -WORD_GAP * h && gap < SAME_LINE_GAP * p.h.max(s.h)
+}
+
+/// Whether the baselines of `p` and `s` (a fifth of the em box above its bottom, as `draw_glyph`
+/// builds it) lie within a fifth of the smaller height, whatever their sizes: the one measure of
+/// a line that [`same_line`], the lines of a page and the blank cells joined to a segment share.
+pub(super) fn same_baseline(p: &Seg, s: &Seg) -> bool {
+    let baseline = |seg: &Seg| seg.bbox[3] - 0.2 * seg.h;
+    (baseline(p) - baseline(s)).abs() < 0.2 * p.h.min(s.h)
 }

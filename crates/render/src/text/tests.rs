@@ -2415,6 +2415,34 @@ fn a_blank_joined_to_a_cell_still_counts_in_its_row() {
     }
 }
 
+/// A blank padded cell joins a segment of its own line only (review on #8638): three rows of
+/// two-letter cells, the second and third twelve heights apart, a blank between them, and a note a
+/// quarter of a height off the row's baseline, nearer the blank than either cell. The note is on
+/// no line of the row as [`same_line`] reads it; had the blank joined it, the blank would no longer
+/// bridge the second and third cells, and every row read down its columns. The blank is drawn
+/// last, so it starts a segment of its own: drawn just before the note, it would run into the
+/// note's segment as one of its glyphs. The first row stays broken by the notes themselves, which
+/// stack as a column starting in it: a note off the baseline between a row's cells parts the row
+/// with no blank there at all, a limit of its own.
+#[test]
+fn a_blank_joins_no_segment_off_its_rows_baseline() {
+    let mut v = Vec::new();
+    for r in 0..3 {
+        let y = 100.0 + 14.0 * r as f32;
+        word(&mut v, &format!("a{r}"), 0.0, y, 6.0);
+        word(&mut v, &format!("b{r}"), 80.0, y, 6.0);
+        word(&mut v, &format!("n{r}"), 160.0, y + 2.5, 6.0);
+        word(&mut v, &format!("c{r}"), 210.0, y, 6.0);
+        word(&mut v, " ", 140.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    let cells = |l: &str| l.split_whitespace().filter(|w| !w.starts_with('n')).collect::<Vec<_>>().join(" ");
+    for r in 1..3 {
+        let row = format!("a{r} b{r} c{r}");
+        assert!(t.lines().any(|l| cells(l) == row), "{row} in {t}");
+    }
+}
+
 /// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in
 /// Helvetica 10 pt, 18 pt between rows and a 6 pt pad each side of the widest cell of a column.
 fn reportlab_table() -> String {
