@@ -297,7 +297,7 @@ fn tools_that_write_a_path_are_held_to_the_write_root() {
     assert_eq!(names(&base.join("outside")), ["pic.png", "secret.pdf"]);
 }
 
-/// A file opened from the read root can be edited but not saved in place: the open, info and list
+/// A file opened from the read root can be edited but not saved in place: the open and info
 /// replies say so before a save is tried (#8286), and say a copy saved in the write root can be.
 #[test]
 fn a_document_says_whether_it_can_be_saved_in_place() {
@@ -306,10 +306,11 @@ fn a_document_says_whether_it_can_be_saved_in_place() {
     assert_eq!(opened["editable"], true, "{opened}");
     assert_eq!(opened["save_in_place"], false, "{opened}");
     assert!(opened["save_in_place_refused"].as_str().is_some_and(|w| w.contains("outside the write root")), "{opened}");
-    let listed = ok(&mut server, "doc_list", json!({}));
-    assert_eq!(listed["documents"][0]["save_in_place"], false, "{listed}");
     let info = ok(&mut server, "doc_info", json!({"doc": 1}));
     assert_eq!(info["document"]["save_in_place"], false, "{info}");
+    // The listing stays a read of session state: no filesystem check per document.
+    let listed = ok(&mut server, "doc_list", json!({}));
+    assert!(listed["documents"][0].get("save_in_place").is_none(), "{listed}");
     // What the reply says matches what a save does.
     refused(&mut server, "doc_save", json!({"doc": 1}), "outside the write root");
 

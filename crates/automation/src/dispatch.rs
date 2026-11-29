@@ -56,9 +56,9 @@ impl Automation {
             "doc_bates_multi" => self.doc_bates_multi(&a)?,
             "doc_open" => self.doc_open(&a)?,
             "doc_batch" => self.doc_batch(&a)?,
-            "doc_list" => {
-                json!({ "documents": self.session.docs().iter().map(|d| self.with_save_in_place(d, summary(d))).collect::<Vec<_>>() })
-            }
+            // The listing reads session state only: whether a document may be saved in place
+            // is a filesystem check, so doc_open and doc_info report it, one document at a time.
+            "doc_list" => json!({ "documents": self.session.docs().iter().map(summary).collect::<Vec<_>>() }),
             "doc_info" => {
                 let id = self.doc(&a)?.id;
                 self.session.refresh_fonts(id);
