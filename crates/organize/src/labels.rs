@@ -365,6 +365,13 @@ fn longest_roman(lo: u64, hi: u64) -> u64 {
     head.max(tail).max(middle)
 }
 
+/// Whether a tree of `ranges` entries, as [`set_page_label_ranges`] writes it, reads back within
+/// the shared budget: the reader charges the node, its reference, one per entry and one per
+/// entry's indirect label dictionary.
+fn written_tree_fits(ranges: usize) -> bool {
+    ranges.checked_mul(2).and_then(|n| n.checked_add(2)).is_some_and(|work| work <= MAX_LABEL_TREE_WORK)
+}
+
 /// Replace all label ranges (an empty list removes `/PageLabels`).
 pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), OrganizeError> {
     pages_root(doc)?;
@@ -375,7 +382,7 @@ pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Resul
         })?;
         return Ok(());
     }
-    if ranges.len() >= MAX_LABEL_TREE_WORK {
+    if !written_tree_fits(ranges.len()) {
         return Err(invalid_label("the number tree has too many entries"));
     }
     // Validate every range and all effective labels before changing any document object.
@@ -492,7 +499,7 @@ fn push_merged_range(merged: &mut Vec<LabelRange>, prefix_left: &mut usize, r: L
             }
     });
     if !continues {
-        if merged.len() + 1 >= MAX_LABEL_TREE_WORK {
+        if !written_tree_fits(merged.len().saturating_add(1)) {
             return Err(invalid_label("the number tree has too many entries"));
         }
         *prefix_left = prefix_left.checked_sub(r.prefix.len()).ok_or_else(|| invalid_label("decoded prefixes exceed 4 MiB in total"))?;

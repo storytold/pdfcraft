@@ -2612,6 +2612,22 @@ fn page_label_scalar_reference_work_is_bounded_before_rewriting() {
     }
 }
 
+/// The writer stores one indirect label dictionary per range, which the reader charges on top of
+/// the entry itself: every tree the writer accepts must read back, and the next one is refused.
+#[test]
+fn written_label_trees_read_back_at_the_work_boundary() {
+    use crate::{LabelRange, LabelStyle};
+    use pdfcraft_cos::page_labels::MAX_LABEL_TREE_WORK;
+    let widest = (MAX_LABEL_TREE_WORK - 2) / 2;
+    let ranges: Vec<_> = (0..=widest).map(|start| LabelRange { start, style: LabelStyle::None, prefix: String::new(), first: 1 }).collect();
+    let mut d = flat_doc(1);
+    crate::set_page_label_ranges(&mut d, &ranges[..widest]).unwrap();
+    assert!(crate::page_labels(&d).is_ok(), "the widest accepted tree reads back");
+    let before = d.modified_objects();
+    assert!(crate::set_page_label_ranges(&mut d, &ranges).unwrap_err().to_string().contains("too many"));
+    assert_eq!(d.modified_objects(), before, "a refused write changes nothing");
+}
+
 #[test]
 fn page_label_limits_validate_the_same_ranges_that_are_written() {
     use crate::{LabelRange, LabelStyle};
