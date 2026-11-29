@@ -725,11 +725,16 @@ pub fn csv(doc: &Document, measurements: &[Measurement]) -> String {
         format!("\"{prefix}{}\"", s.replace('"', "\"\""))
     };
     let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale,MinX,MinY,MaxX,MaxY,Points\r\n".to_string();
-    // Read the page tree once: a plan can have many measurements on each page.
     let pages = pdfcraft_model::pages(doc);
+    // Keep both valid and unavailable transforms for touched pages for this export.
+    let mut transforms = std::collections::HashMap::new();
     for m in measurements {
+        let transform = transforms.entry(m.page).or_insert_with(|| {
+            let page = pages.get(m.page)?;
+            display_transform(doc, page).ok().filter(|(_, height)| height.is_finite())
+        });
         // Unavailable coordinates must not discard a reading or block other rows.
-        let geometry = pages.get(m.page).and_then(|page| csv_geometry(doc, page, &m.points)).map_or_else(
+        let geometry = transform.and_then(|transform| csv_geometry(transform, &m.points)).map_or_else(
             || ",,,,".into(),
             |(bounds, vertices)| {
                 format!(
@@ -758,9 +763,8 @@ pub fn csv(doc: &Document, measurements: &[Measurement]) -> String {
     out
 }
 
-fn csv_geometry(doc: &Document, page: &pdfcraft_model::Page, points: &[Point]) -> Option<([f64; 4], String)> {
+fn csv_geometry((matrix, height): (pdfcraft_content::Matrix, f64), points: &[Point]) -> Option<([f64; 4], String)> {
     check_points(points).ok()?;
-    let (matrix, height) = display_transform(doc, page).ok()?;
     let points: Vec<Point> = points
         .iter()
         .map(|p| {
