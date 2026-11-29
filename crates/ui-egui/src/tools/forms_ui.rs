@@ -210,10 +210,30 @@ pub(crate) fn draft_text(f: &FormField) -> String {
     {
         return shown.clone();
     }
-    if f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE) {
-        return value.replace("\r\n", "\n").replace('\r', "\n");
+    if f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE) && value.contains('\r') {
+        return lf_breaks(&value).collect();
     }
     value
+}
+
+/// The characters of `s` with each CR LF and lone CR read as LF.
+fn lf_breaks(s: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = s.chars().peekable();
+    std::iter::from_fn(move || {
+        let c = chars.next()?;
+        if c == '\r' {
+            chars.next_if_eq(&'\n');
+            return Some('\n');
+        }
+        Some(c)
+    })
+}
+
+/// Whether `text` is the text a text field's editor opened with (`draft_text`), compared
+/// without building that text, since the dirty check runs on every UI pass.
+fn is_draft_text(f: &FormField, text: &str) -> bool {
+    let value = f.value.first().map(String::as_str).unwrap_or("");
+    value == text || (f.has(field_flags::MULTILINE) && value.contains('\r') && lf_breaks(value).eq(text.chars()))
 }
 
 impl Focus {
@@ -674,7 +694,7 @@ pub(crate) fn draft_edit(focus: &Focus, form: &[FormField]) -> Option<Edit> {
     let value = match f.kind {
         // Against the text the editor opened with, so opening and leaving a field whose line
         // breaks the editor normalised writes nothing.
-        FormFieldKind::Text if draft_text(f) != focus.text => FieldValue::Text(focus.text.clone()),
+        FormFieldKind::Text if !is_draft_text(f, &focus.text) => FieldValue::Text(focus.text.clone()),
         // Typed into an editable combo box: a shown text picks its option, anything else is the
         // value itself (the engine maps it, and refuses free text when Edit is clear).
         FormFieldKind::Combo if editable_combo(f) && focus.text != draft_text(f) && f.value.first() != Some(&focus.text) => {
@@ -1063,9 +1083,11 @@ mod tests {
     fn the_editor_keeps_the_line_breaks_a_value_has_on_the_page() {
         for value in ["one\rtwo\r\rfour", "one\r\ntwo\r\n\r\nfour", "one\ntwo\n\nfour"] {
             let f = multiline(value);
-            let focus = open_focus(&f, 0);
+            let mut focus = open_focus(&f, 0);
             assert_eq!(focus.text.split('\n').collect::<Vec<_>>(), ["one", "two", "", "four"], "{value:?}");
             assert!(draft_edit(&focus, std::slice::from_ref(&f)).is_none(), "{value:?}: opening and leaving writes nothing");
+            focus.text.push_str("\nfive");
+            assert!(draft_edit(&focus, std::slice::from_ref(&f)).is_some(), "{value:?}: an edited draft is written");
         }
     }
 
