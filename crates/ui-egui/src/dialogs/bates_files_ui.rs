@@ -132,6 +132,16 @@ struct Numbered {
     bytes: Arc<Vec<u8>>,
 }
 
+/// The size of `path`, when it is a file on a disk this process can see.
+fn size_on_disk(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|meta| meta.len())
+}
+
+/// The run's bytes after `read` and `len` more, if they stay within `max_bytes`.
+fn within(read: u64, len: u64, max_bytes: u64) -> Option<u64> {
+    read.checked_add(len).filter(|total| *total <= max_bytes)
+}
+
 fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -186,7 +196,7 @@ impl PdfCraftApp {
     /// Numbers `request`'s files and writes the copies, or writes nothing and says why.
     fn number_files(&mut self, request: &Request, folder: Option<&Path>) {
         let targets = targets(&request.files, &request.ending, folder);
-        let numbered = self.refuse_targets(&request.files, &targets).and_then(|()| self.number_all(request, targets));
+        let numbered = self.refuse_targets(&request.files, &targets).and_then(|()| self.number_all(request, targets, BATES_MAX_BYTES));
         let (numbered, first, last) = match numbered {
             Ok(done) => done,
             Err(reason) => {
@@ -229,14 +239,14 @@ impl PdfCraftApp {
         Ok(())
     }
 
-    /// Reads and numbers every file in a session of its own, so no tab opens. Gives the copies and
-    /// the run's first and last numbers.
-    fn number_all(&self, request: &Request, targets: Vec<PathBuf>) -> Result<(Vec<Numbered>, u64, u64), String> {
+    /// Reads and numbers every file in a session of its own, so no tab opens, refusing the run once
+    /// its sources come to more than `max_bytes`. Gives the copies and the run's first and last numbers.
+    fn number_all(&self, request: &Request, targets: Vec<PathBuf>, max_bytes: u64) -> Result<(Vec<Numbered>, u64, u64), String> {
         let mut session = Session::new();
         let mut ids = Vec::with_capacity(request.files.len());
         let mut read = 0u64;
         for source in &request.files {
-            ids.push(self.open_source(&mut session, source, &mut read)?);
+            ids.push(self.open_source(&mut session, source, &mut read, max_bytes)?);
         }
         let pages: Vec<usize> = ids.iter().map(|&id| session.get(id).map_or(0, |d| d.info.pages.len())).collect();
         let name = |index: usize| request.files.get(index).map(|p| name_of(p)).unwrap_or_default();
@@ -259,19 +269,26 @@ impl PdfCraftApp {
     }
 
     /// Opens `source` in `session`, refusing a file that can't be read, needs a password or is
-    /// signed (numbering would break its signature).
-    fn open_source(&self, session: &mut Session, source: &Path, read: &mut u64) -> Result<pdfcraft_engine::DocId, String> {
+    /// signed (numbering would break its signature), or that takes the run's bytes in `read` past
+    /// `max_bytes`.
+    fn open_source(&self, session: &mut Session, source: &Path, read: &mut u64, max_bytes: u64) -> Result<pdfcraft_engine::DocId, String> {
         let name = name_of(source);
+        // The sources, their documents and the copies are all held until the copies are written.
+        let too_big = || {
+            let mb = (max_bytes / (1024 * 1024)).to_string();
+            crate::i18n::fmt(tl!("the files come to more than {n} MB at {name}"), &[("n", &mb), ("name", &name)])
+        };
+        // A file on this machine's disk is measured before it is read, so an oversized one is
+        // never loaded. A host with no such disk (the browser) is checked on the bytes it gives.
+        if size_on_disk(source).is_some_and(|len| within(*read, len, max_bytes).is_none()) {
+            return Err(too_big());
+        }
         let bytes = self
             .host
             .files()
             .read(source)
             .map_err(|e| crate::i18n::fmt(tl!("couldn't read {name}: {e}"), &[("name", &name), ("e", &e.to_string())]))?;
-        // The sources, their documents and the copies are all held until the copies are written.
-        *read = u64::try_from(bytes.len()).ok().and_then(|n| read.checked_add(n)).filter(|total| *total <= BATES_MAX_BYTES).ok_or_else(|| {
-            let mb = (BATES_MAX_BYTES / (1024 * 1024)).to_string();
-            crate::i18n::fmt(tl!("the files come to more than {n} MB at {name}"), &[("n", &mb), ("name", &name)])
-        })?;
+        *read = u64::try_from(bytes.len()).ok().and_then(|len| within(*read, len, max_bytes)).ok_or_else(too_big)?;
         let id = session.open(name.clone(), None, Arc::new(bytes), None).map_err(|e| match e {
             OpenError::NeedsPassword | OpenError::WrongPassword => crate::i18n::fmt(tl!("{name} is password-protected"), &[("name", &name)]),
             other => crate::i18n::fmt(tl!("couldn't open {name}: {e}"), &[("name", &name), ("e", &other.to_string())]),
@@ -280,5 +297,79 @@ impl PdfCraftApp {
             return Err(crate::i18n::fmt(tl!("{name} is signed, and numbering it would break the signature"), &[("name", &name)]));
         }
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod tests {
+    use craft::host::{Host, ScriptedFiles};
+
+    use super::*;
+
+    /// A request for `files` that passes every other check.
+    fn request(files: Vec<PathBuf>) -> Request {
+        let format = BatesFormat { start: 1, digits: 6, prefix: String::new(), suffix: String::new(), position: 5 };
+        Request { files, format, ending: "_Bates".into(), to_folder: false }
+    }
+
+    /// The app over a host holding only `files` in memory.
+    fn app(files: ScriptedFiles) -> PdfCraftApp {
+        PdfCraftApp::for_unit_tests_on(Arc::new(Host::builder(crate::APP_INFO).files(Arc::new(files)).build()))
+    }
+
+    /// A file of `len` bytes named `name` in a folder of `test`'s own, with the folder.
+    fn on_disk(test: &str, name: &str, len: usize) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-bates-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, vec![0u8; len]).unwrap();
+        (dir, path)
+    }
+
+    /// Numbers `source` alone, refusing past `max_bytes`, and gives why it stopped.
+    fn refusal_for(app: &PdfCraftApp, source: &Path, max_bytes: u64) -> String {
+        let request = request(vec![source.to_path_buf()]);
+        let targets = targets(&request.files, &request.ending, None);
+        app.number_all(&request, targets, max_bytes).err().expect("the run is refused")
+    }
+
+    #[test]
+    fn a_run_of_more_files_than_the_cap_is_refused_before_anything_is_read() {
+        let files = |n| (0..n).map(|i| PathBuf::from(format!("{i}.pdf"))).collect();
+        assert_eq!(request(files(BATES_MAX_FILES)).refusal(), None, "a run of exactly the cap goes ahead");
+        assert_eq!(request(files(BATES_MAX_FILES + 1)).refusal(), Some(too_many()));
+    }
+
+    #[test]
+    fn a_file_on_disk_past_the_byte_cap_is_refused_without_being_read() {
+        let (dir, big) = on_disk("past", "big.pdf", 64);
+        // The host holds no bytes for the file, so reading it would fail with a different reason.
+        let reason = refusal_for(&app(ScriptedFiles::new()), &big, 63);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(reason.contains("more than") && reason.contains("big.pdf"), "{reason}");
+    }
+
+    #[test]
+    fn a_file_on_disk_exactly_at_the_byte_cap_is_read() {
+        let (dir, full) = on_disk("at", "full.pdf", 64);
+        // Not a PDF: the run gets past the cap and stops at opening it.
+        let reason = refusal_for(&app(ScriptedFiles::new().with_file(&full, [0u8; 64])), &full, 64);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(reason.contains("couldn't open full.pdf"), "{reason}");
+    }
+
+    #[test]
+    fn bytes_from_a_host_without_a_disk_are_held_to_the_cap_once_read() {
+        let path = Path::new("not-on-disk").join("big.pdf");
+        let reason = refusal_for(&app(ScriptedFiles::new().with_file(&path, [0u8; 64])), &path, 63);
+        assert!(reason.contains("more than") && reason.contains("big.pdf"), "{reason}");
+    }
+
+    #[test]
+    fn the_running_total_stops_at_the_cap_and_never_wraps() {
+        assert_eq!(within(0, 64, 64), Some(64));
+        assert_eq!(within(1, 64, 64), None);
+        assert_eq!(within(u64::MAX, 1, u64::MAX), None);
     }
 }
