@@ -14,10 +14,12 @@ mod session;
 mod snap;
 mod transcript;
 
+mod suggestions;
 pub use provider::set_config_dir;
 use provider::{Agent, ToolCall};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
+pub use suggestions::Suggestions;
 
 /// The app owns its edit dispatcher, undo stack and current document. No filesystem or
 /// desktop control is implicitly granted by implementing this interface.
@@ -33,6 +35,13 @@ pub trait Host {
     /// Provide a bounded render of the native editing surface, only after explicit consent.
     fn supports_visual(&self) -> bool {
         false
+    }
+    /// A page-aware host may render an explicitly approved one-based page without changing the view.
+    fn visual_pages(&self) -> Option<usize> {
+        None
+    }
+    fn visual_page_png(&self, page: usize) -> Result<Vec<u8>, String> {
+        Err(format!("Cannot preview page {page} in this editor."))
     }
     fn visual_png(&self) -> Result<Vec<u8>, String> {
         Err("This editor has no visual snapshot.".into())

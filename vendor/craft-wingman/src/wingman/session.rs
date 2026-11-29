@@ -212,8 +212,9 @@ impl Wingman {
                 schemas.push(
                     Tool::new(
                         VISUAL,
-                        "Ask permission to attach the current native document preview to the next request.",
-                        json!({"type":"object","properties":{},"additionalProperties":false}),
+                        "Ask permission to attach a native preview. For a scanned PDF, inspect one page per request and transcribe its visible text.",
+                        if let Some(n)=h.visual_pages(){json!({"type":"object","properties":{"page":{"type":"integer","minimum":1,"maximum":n,"description":"One-based page number; omit for current page."}},"additionalProperties":false})}
+                        else{json!({"type":"object","properties":{},"additionalProperties":false})},
                         false,
                     )
                     .schema(),
@@ -301,8 +302,24 @@ impl Wingman {
                 return Err("This mode does not allow document edits.".into());
             }
             match serde_json::from_str::<Value>(&call.arguments) {
-                Ok(v) if v.as_object().is_some_and(|v| v.is_empty()) && call.name == VISUAL => {
-                    let preview = h.visual_png().and_then(|bytes| document_preview(&t.agent.model, bytes));
+                Ok(v) if call.name == VISUAL => {
+                    let render = if !h.supports_visual() || !t.agent.supports_images {
+                        Err("Visual input unavailable.".into())
+                    } else if t.visual.is_some() {
+                        Err("Inspect one page per request.".into())
+                    } else if v.as_object().is_some_and(|o| o.is_empty()) {
+                        h.visual_png()
+                    } else if v.as_object().is_some_and(|o| o.len() == 1) {
+                        v["page"]
+                            .as_u64()
+                            .and_then(|i| usize::try_from(i).ok())
+                            .filter(|i| h.visual_pages().is_some_and(|n| (1..=n).contains(i)))
+                            .ok_or_else(|| "Invalid preview page.".to_owned())
+                            .and_then(|i| h.visual_page_png(i))
+                    } else {
+                        Err("Invalid preview arguments.".into())
+                    };
+                    let preview = render.and_then(|bytes| document_preview(&t.agent.model, bytes));
                     preview.map(|(message, tokens, receipt)| {
                         t.visual = Some((message, tokens));
                         receipt

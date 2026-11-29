@@ -223,6 +223,8 @@ pub struct PdfCraftApp {
     wingman: craft_wingman::Wingman,
     #[cfg(not(target_arch = "wasm32"))]
     wingman_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_files: wingman::Attachments,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,

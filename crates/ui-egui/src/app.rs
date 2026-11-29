@@ -375,6 +375,8 @@ impl PdfCraftApp {
             wingman: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             wingman_open: false,
+            #[cfg(not(target_arch="wasm32"))]
+            wingman_files: Default::default(),
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
