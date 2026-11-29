@@ -1782,6 +1782,21 @@ fn bulleted_paragraphs_are_word_list_items() {
     }
 }
 
+/// No paragraph keeps Word's widow and orphan control: the PDF ends a column where it ends it,
+/// and Word moving a lone first or last line on would run the column, and the page, long.
+#[test]
+fn paragraphs_break_across_columns_where_the_pdf_does() {
+    let mut blocks = bulleted_list("•");
+    blocks.push(block("A heading", 72.0, 740.0, 200.0, 752.0));
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Columns")).unwrap();
+    let paras = body_paragraphs(&doc);
+    assert!(!paras.is_empty());
+    for para in paras {
+        assert!(!doc.styles.resolve_para(&para.props).widow_control, "{:?} keeps widow control", para.plain_text());
+    }
+}
+
 /// A bullet written in front of its text in one run (`• Item`) makes a list item too, its text
 /// without the bullet.
 #[test]

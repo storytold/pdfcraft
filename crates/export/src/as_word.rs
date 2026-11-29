@@ -484,8 +484,11 @@ fn language(tag: &str) -> CharProps {
 fn styles(font: &str, lang: Option<&str>) -> StyleSheet {
     let mut s = StyleSheet { styles: Vec::new(), ..StyleSheet::default() };
     s.default_chr = CharProps { font: Some(font.to_string()), ..language_tag(lang).map(language).unwrap_or_default() };
-    // As `as_docx` set them: lines at 1.16 and 6 pt after each paragraph.
-    s.default_para = ParaProps { line_spacing: Some(LineSpacing::Multiple(1.16)), ..ParaProps::default() };
+    // As `as_docx` set them: lines at 1.16 and 6 pt after each paragraph. Widow and orphan
+    // control is off: the PDF ends its columns and pages where it ends them, and Word moving a
+    // paragraph's lone first or last line on would make a column longer than the PDF's, pushing
+    // the rest of the page onto another one.
+    s.default_para = ParaProps { line_spacing: Some(LineSpacing::Multiple(1.16)), widow_control: Some(false), ..ParaProps::default() };
     s.default_para_present = true;
     let normal = ParaProps { space_after: Some(6.0), ..ParaProps::default() };
     s.styles.push(Style { id: "Normal".into(), name: "Normal".into(), default: true, builtin: true, para: normal, ..Style::default() });
