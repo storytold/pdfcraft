@@ -824,7 +824,7 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
                     *c = true;
                 }
             }
-            out.push(t);
+            out.push(with_drawn_header(blocks, &mut consumed, rules, t));
             continue;
         }
         // The grid: the cells' left edges, clustered.
@@ -914,7 +914,7 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
             right,
             cells.iter().map(|c| c.2[3]).fold(f64::MIN, f64::max),
         ];
-        out.push(Table { rect, cols: edges, rows: rows_out, ruled: frame });
+        out.push(with_drawn_header(blocks, &mut consumed, rules, Table { rect, cols: edges, rows: rows_out, ruled: frame }));
     }
     (out, consumed)
 }
@@ -968,6 +968,269 @@ fn adopt_strays(blocks: &[Block], consumed: &[bool], cells: &mut Vec<(u32, Vec<u
         cells.push((top.0, members, rect));
         spans.push([beside.len().max(1), 1]);
     }
+}
+
+/// Points within which two rules' positions are one, or two pieces of a rule touch.
+const JOIN_TOL: f64 = 1.5;
+/// The most rules a page is searched with for a table's drawn header; past it there is none.
+const MAX_HEADER_RULES: usize = 4000;
+/// The most cells a drawn header has.
+const MAX_HEADER_CELLS: usize = 256;
+/// How far (points) above a table's text a drawn header may reach.
+const MAX_HEADER_HEIGHT: f64 = 144.0;
+
+/// Tagged table `t` with the header the page draws over it as its first rows, when its tags leave
+/// the header out (p1040's EIC tables tag only the figures). The header is the untagged text just
+/// above the table that the page's rules box: each block's cell runs between the vertical rules
+/// beside it and the rules over and under it (a rule that ends between its text and the row below
+/// ends it too), so a heading over several columns spans them and one beside several rows spans
+/// those. The grid's columns are those boxes' edges, the table's columns fall in them by their
+/// text, and the header's blocks are marked in `consumed`. `t` as it is when there is no such
+/// header, its boxes overlap, or the table's columns don't fit under it.
+fn with_drawn_header(blocks: &[Block], consumed: &mut [bool], rules: &[[f64; 4]], t: Table) -> Table {
+    match drawn_header(blocks, consumed, rules, &t) {
+        Some((table, used)) => {
+            for i in used {
+                if let Some(c) = consumed.get_mut(i) {
+                    *c = true;
+                }
+            }
+            table
+        }
+        None => t,
+    }
+}
+
+/// A header block's box [x0, y0, x1, y1] and the blocks in it.
+type HeaderBox = ([f64; 4], Vec<usize>);
+
+/// [`with_drawn_header`]'s table and the blocks its header takes, or `None`.
+fn drawn_header(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Table) -> Option<(Table, Vec<usize>)> {
+    if rules.len() > MAX_HEADER_RULES || t.rows.is_empty() || !t.rect.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let boxes = header_boxes(blocks, consumed, rules, t)?;
+    let dedup = |mut vs: Vec<f64>| {
+        vs.sort_by(f64::total_cmp);
+        vs.dedup_by(|a, b| (*a - *b).abs() <= JOIN_TOL);
+        vs
+    };
+    let mut xs = dedup(boxes.iter().flat_map(|b| [b.0[0], b.0[2]]).collect());
+    let mut ys = dedup(boxes.iter().flat_map(|b| [b.0[1], b.0[3]]).collect());
+    ys.reverse();
+    // Each column of the table, by the middle of its text.
+    let middles: Vec<Option<f64>> = (0..t.cols.len())
+        .map(|k| {
+            let mut ext = [f64::INFINITY, f64::NEG_INFINITY];
+            for row in &t.rows {
+                let mut c = 0usize;
+                for cell in row {
+                    if c == k && cell.span <= 1 && !cell.merged && cell.rect != [0.0; 4] && cell.rect.iter().all(|v| v.is_finite()) {
+                        ext = [ext[0].min(cell.rect[0]), ext[1].max(cell.rect[2])];
+                    }
+                    c = c.saturating_add(cell.span.max(1));
+                }
+            }
+            let m = (ext[0] + ext[1]) / 2.0;
+            m.is_finite().then_some(m)
+        })
+        .collect();
+    // A gap between columns that neither a header box nor the table's text is in (the space
+    // between two halves of a page-wide table) is no column of its own: it joins the next one.
+    let mut j = 0;
+    while j + 2 < xs.len() {
+        let (Some(&a), Some(&z)) = (xs.get(j), xs.get(j + 1)) else { break };
+        let boxed = boxes.iter().any(|b| b.0[0] < z - JOIN_TOL && b.0[2] > a + JOIN_TOL);
+        let text = middles.iter().flatten().any(|m| *m >= a && *m < z);
+        if boxed || text {
+            j += 1;
+        } else {
+            xs.remove(j + 1);
+        }
+    }
+    let ncols = xs.len().checked_sub(1).filter(|n| (1..=MAX_COLS).contains(n))?;
+    let nrows = ys.len().checked_sub(1).filter(|n| *n >= 1)?;
+    let mut rows = header_cells(blocks, &boxes, &xs, &ys, ncols, nrows)?;
+    // The table's rows, each cell in the columns its text falls in: by the cell's own text, as
+    // figures set flush right start at different edges, which the tags' grid takes for columns.
+    let column_at = |x: f64| xs.iter().rposition(|e| *e <= x).filter(|j| *j < ncols);
+    for old in &t.rows {
+        let mut slots: Vec<Option<Cell>> = vec![None; ncols];
+        let mut taken = vec![false; ncols];
+        for cell in old.iter().filter(|c| !c.text.is_empty() || c.merged || c.rows_below > 0) {
+            let r = cell.rect;
+            if !r.iter().all(|v| v.is_finite()) || r[2] < r[0] {
+                return None;
+            }
+            let inset = COL_TOL.min((r[2] - r[0]) / 2.0);
+            let (first, last) = (column_at(r[0] + inset)?, column_at(r[2] - inset)?);
+            let cover = taken.get_mut(first..=last)?;
+            if cover.iter().any(|t| *t) {
+                return None;
+            }
+            cover.iter_mut().for_each(|t| *t = true);
+            *slots.get_mut(first)? = Some(Cell { span: last - first + 1, ..cell.clone() });
+        }
+        let mut row = Vec::with_capacity(ncols);
+        let mut j = 0usize;
+        while j < ncols {
+            match slots.get_mut(j).and_then(Option::take) {
+                Some(cell) => {
+                    j += cell.span.max(1);
+                    row.push(cell);
+                }
+                None => {
+                    row.push(Cell { size: 11.0, span: 1, ..Cell::default() });
+                    j += 1;
+                }
+            }
+        }
+        rows.push(row);
+    }
+    let used = boxes.iter().flat_map(|b| b.1.iter().copied()).collect();
+    let (&left, &right, &top) = (xs.first()?, xs.last()?, ys.first()?);
+    Some((Table { rect: [left, t.rect[1], right, top], cols: xs.get(..ncols)?.to_vec(), rows, ruled: t.ruled }, used))
+}
+
+/// The boxes of the header the page draws over table `t` ([`with_drawn_header`]), at least two,
+/// apart from each other and ending where the table starts; `None` when there are none such.
+fn header_boxes(blocks: &[Block], consumed: &[bool], rules: &[[f64; 4]], t: &Table) -> Option<Vec<HeaderBox>> {
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
+    // Vertical rules as [x, bottom, top], the pieces of one rule joined.
+    let mut pieces: Vec<[f64; 3]> = rules
+        .iter()
+        .filter(|r| finite(r) && r[2] - r[0] <= RULE_THICK && r[3] - r[1] > RULE_THICK)
+        .map(|r| [(r[0] + r[2]) / 2.0, r[1], r[3]])
+        .collect();
+    pieces.sort_by(|a, b| (a[0] / JOIN_TOL).round().total_cmp(&(b[0] / JOIN_TOL).round()).then(a[1].total_cmp(&b[1])));
+    let mut down: Vec<[f64; 3]> = Vec::with_capacity(pieces.len());
+    for v in pieces {
+        match down.last_mut() {
+            Some(l) if (l[0] - v[0]).abs() <= JOIN_TOL && v[1] <= l[2] + JOIN_TOL && v[2] >= l[1] - JOIN_TOL => {
+                l[1] = l[1].min(v[1]);
+                l[2] = l[2].max(v[2]);
+            }
+            _ => down.push(v),
+        }
+    }
+    // Horizontal rules as [x0, x1, y].
+    let across: Vec<[f64; 3]> = rules
+        .iter()
+        .filter(|r| finite(r) && r[3] - r[1] <= RULE_THICK && r[2] - r[0] > RULE_THICK)
+        .map(|r| [r[0], r[2], (r[1] + r[3]) / 2.0])
+        .collect();
+    let top_of_table = t.rect[3];
+    let reach = [t.rect[0] - 2.0 * SNAP, t.rect[2] + 2.0 * SNAP];
+    let covers = |v: &[f64; 3], y: f64| v[1] - JOIN_TOL <= y && y <= v[2] + JOIN_TOL;
+    let mut boxes: Vec<HeaderBox> = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let r = b.rect;
+        if b.cell.is_some() || consumed.get(i) == Some(&true) || b.rotation.abs() > 0.5 || b.text.trim().is_empty() || !finite(&r) {
+            continue;
+        }
+        if r[1] < top_of_table - COL_TOL || r[1] > top_of_table + MAX_HEADER_HEIGHT || r[0] < reach[0] || r[2] > reach[1] {
+            continue;
+        }
+        let mid = (r[1] + r[3]) / 2.0;
+        let left = down.iter().filter(|v| v[0] <= r[0] + JOIN_TOL && covers(v, mid)).max_by(|a, b| a[0].total_cmp(&b[0]));
+        let right = down.iter().filter(|v| v[0] >= r[2] - JOIN_TOL && covers(v, mid)).min_by(|a, b| a[0].total_cmp(&b[0]));
+        let (Some(left), Some(right)) = (left, right) else { continue };
+        if left[0] < reach[0] || right[0] > reach[1] || right[0] - left[0] <= JOIN_TOL {
+            continue;
+        }
+        let x = (left[0] + right[0]) / 2.0;
+        let crossing = |h: &&[f64; 3]| h[0] <= x && x <= h[1];
+        let over = across.iter().filter(crossing).map(|h| h[2]).filter(|y| *y >= r[3] - JOIN_TOL).fold(f64::INFINITY, f64::min);
+        let top = over.min(left[2]).min(right[2]);
+        let under = across.iter().filter(crossing).map(|h| h[2]).filter(|y| *y <= r[1] + JOIN_TOL).fold(f64::NEG_INFINITY, f64::max);
+        // A rule between the box's sides that stops under the text ends the box there.
+        let inner = down
+            .iter()
+            .filter(|v| v[0] > left[0] + JOIN_TOL && v[0] < right[0] - JOIN_TOL && v[2] <= r[1] + JOIN_TOL)
+            .map(|v| v[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let bottom = under.max(left[1]).max(right[1]).max(inner);
+        if !top.is_finite() || !bottom.is_finite() || top < r[3] - JOIN_TOL || bottom > r[1] + JOIN_TOL {
+            continue;
+        }
+        if boxes.len() >= MAX_HEADER_CELLS {
+            return None;
+        }
+        boxes.push(([left[0], bottom, right[0], top], vec![i]));
+    }
+    // A block whose box lies in another's (a line set under a heading's first, in its cell) is
+    // part of that cell.
+    let inside =
+        |a: &[f64; 4], b: &[f64; 4]| a[0] >= b[0] - JOIN_TOL && a[2] <= b[2] + JOIN_TOL && a[1] >= b[1] - JOIN_TOL && a[3] <= b[3] + JOIN_TOL;
+    let mut merged: Vec<HeaderBox> = Vec::with_capacity(boxes.len());
+    // Largest first, so a box finds the one it lies in already placed.
+    boxes.sort_by(|a, b| ((b.0[2] - b.0[0]) * (b.0[3] - b.0[1])).total_cmp(&((a.0[2] - a.0[0]) * (a.0[3] - a.0[1]))));
+    for (rect, members) in boxes {
+        match merged.iter_mut().find(|m| inside(&rect, &m.0)) {
+            Some(host) => host.1.extend(members),
+            None => merged.push((rect, members)),
+        }
+    }
+    if merged.len() < 2 {
+        return None;
+    }
+    let overlap = |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] - JOIN_TOL && b[0] < a[2] - JOIN_TOL && a[1] < b[3] - JOIN_TOL && b[1] < a[3] - JOIN_TOL;
+    if merged.iter().enumerate().any(|(n, a)| merged.iter().skip(n + 1).any(|b| overlap(&a.0, &b.0))) {
+        return None;
+    }
+    // The header ends where the table starts.
+    let low = merged.iter().map(|b| b.0[1]).fold(f64::INFINITY, f64::min);
+    (top_of_table - COL_TOL..=top_of_table + SNAP).contains(&low).then_some(merged)
+}
+
+/// The header rows of `boxes` on the grid of columns `xs` (left to right) and rows `ys` (top
+/// down): each box a cell spanning the columns and rows it covers, slots it covers below its
+/// first row merged into it, and slots no box covers empty.
+fn header_cells(blocks: &[Block], boxes: &[HeaderBox], xs: &[f64], ys: &[f64], ncols: usize, nrows: usize) -> Option<Vec<Vec<Cell>>> {
+    let start_col = |x: f64| xs.iter().rposition(|e| *e <= x + JOIN_TOL);
+    let end_col = |x: f64| xs.iter().position(|e| *e >= x - JOIN_TOL);
+    let row_at = |y: f64| ys.iter().position(|e| *e <= y + JOIN_TOL);
+    // Each box's [first column, columns, first row, rows].
+    let mut placed: Vec<([usize; 4], &[usize])> = Vec::with_capacity(boxes.len());
+    for (rect, members) in boxes {
+        let (c0, c1, r0, r1) = (start_col(rect[0])?, end_col(rect[2])?, row_at(rect[3])?, row_at(rect[1])?);
+        if c1 <= c0 || r1 <= r0 {
+            return None;
+        }
+        placed.push(([c0, c1 - c0, r0, r1 - r0], members));
+    }
+    let mut rows = Vec::with_capacity(nrows);
+    for r in 0..nrows {
+        let mut row = Vec::new();
+        let mut c = 0usize;
+        while c < ncols {
+            let Some(([_, span, r0, rs], members)) = placed.iter().find(|p| p.0[0] == c && p.0[2] <= r && r < p.0[2] + p.0[3]) else {
+                row.push(Cell { size: 11.0, span: 1, ..Cell::default() });
+                c += 1;
+                continue;
+            };
+            let ps: Vec<&Block> = members.iter().filter_map(|&i| blocks.get(i)).collect();
+            let rect = ps.iter().map(|b| b.rect).reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]).unwrap_or([0.0; 4]);
+            row.push(match ps.first() {
+                Some(first) if *r0 == r => Cell {
+                    text: cell_text(ps.clone()),
+                    size: first.size,
+                    bold: first.bold,
+                    italic: first.italic,
+                    color: first.color,
+                    span: *span,
+                    rect,
+                    rows_below: rs - 1,
+                    merged: false,
+                    font: first.font.clone(),
+                },
+                _ => Cell { size: 11.0, span: *span, rect, merged: true, ..Cell::default() },
+            });
+            c += span;
+        }
+        rows.push(row);
+    }
+    Some(rows)
 }
 
 /// A tagged table whose cells declare row and column spans, laid out as the tags place them

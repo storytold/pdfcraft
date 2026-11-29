@@ -2102,6 +2102,49 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
     assert_eq!(docx_tables(&docx(&[page], "Tagged")).len(), 1);
 }
 
+/// A tagged table whose tags leave out the header the page draws over it (p1040's EIC tables)
+/// takes that header as its first rows, on the grid its rules draw: a heading over two columns
+/// spans them, one beside two header rows spans those, and the table's figures, set flush right,
+/// fall in the columns of the headers above them, not in a staircase of loose paragraphs, though
+/// their left edges differ so much that the tags' grid takes them for two columns ("1,234" and "34").
+#[test]
+fn a_tagged_table_takes_the_header_its_rules_draw() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let blocks = vec![
+        block("Amount", 45.0, 735.0, 90.0, 755.0),
+        block("Your credit is", 110.0, 748.0, 190.0, 757.0),
+        block("0", 135.0, 733.0, 140.0, 742.0),
+        block("1", 185.0, 733.0, 190.0, 742.0),
+        Block { cell: tag(10, 100), ..block("37,600", 60.0, 715.0, 90.0, 725.0) },
+        Block { cell: tag(10, 101), ..block("12", 138.0, 715.0, 145.0, 725.0) },
+        Block { cell: tag(10, 102), ..block("1,234", 178.0, 715.0, 195.0, 725.0) },
+        Block { cell: tag(11, 103), ..block("37,650", 60.0, 702.0, 90.0, 712.0) },
+        Block { cell: tag(11, 104), ..block("9", 141.0, 702.0, 145.0, 712.0) },
+        Block { cell: tag(11, 105), ..block("34", 186.0, 702.0, 195.0, 712.0) },
+        block("A paragraph after the table.", 40.0, 600.0, 300.0, 612.0),
+    ];
+    // The header's grid: its outline, the rule under the heading, and the rule between "0" and "1".
+    let rules = vec![
+        [40.0, 760.0, 200.0, 760.5],
+        [100.0, 745.0, 200.0, 745.5],
+        [40.0, 730.0, 200.0, 730.5],
+        [40.0, 730.0, 40.5, 760.0],
+        [100.0, 730.0, 100.5, 760.0],
+        [150.0, 730.0, 150.5, 745.0],
+        [200.0, 730.0, 200.5, 760.0],
+    ];
+    let (found, consumed) = tables(&blocks, &rules);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let t = &found[0];
+    let text = |r: usize| t.rows[r].iter().map(|c| (c.text.as_str(), c.span, c.rows_below, c.merged)).collect::<Vec<_>>();
+    assert_eq!(text(0), [("Amount", 1, 1, false), ("Your credit is", 2, 0, false)]);
+    assert_eq!(text(1), [("", 1, 0, true), ("0", 1, 0, false), ("1", 1, 0, false)]);
+    assert_eq!(text(2), [("37,600", 1, 0, false), ("12", 1, 0, false), ("1,234", 1, 0, false)]);
+    assert_eq!(text(3), [("37,650", 1, 0, false), ("9", 1, 0, false), ("34", 1, 0, false)]);
+    assert!(t.cols.len() == 3 && (t.cols[1] - 100.0).abs() < 1.0 && (t.cols[2] - 150.0).abs() < 1.0, "the rules' columns: {:?}", t.cols);
+    assert_eq!(consumed, [true, true, true, true, true, true, true, true, true, true, false]);
+}
+
 /// Side-by-side groups a Tagged PDF tags as rows of their own (a tax table: each line holds
 /// three `TR`s, one per group of columns) are one row of the grid where the page draws them on
 /// one line; rows on lines of their own stay apart.
