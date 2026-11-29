@@ -123,6 +123,17 @@ mod tests {
     }
 
     #[test]
+    fn failed_profile_preparation_does_not_start_with_stable() {
+        let dir = TempDir::new("file-root");
+        let root = dir.0.join("not-a-directory");
+        std::fs::write(&root, b"an ordinary file").unwrap();
+        let argv = craft_nightly::launch_arguments(&root, &[]);
+        let result = crate::launch_profile::prepare(craft_nightly::BuildFlavor::NightlyV1, argv);
+        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        assert_eq!(std::fs::read(&root).unwrap(), b"an ordinary file");
+    }
+
+    #[test]
     fn nightly_profile_reopens_after_saving_settings_and_session_state() {
         let dir = TempDir::new("reopen");
         let private = dir.0.join("nightly-reopen");
