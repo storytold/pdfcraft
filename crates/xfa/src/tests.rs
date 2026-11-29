@@ -1528,6 +1528,26 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("data memo")), "an unbound field does not draw same-named data: {shown:?}");
 }
 
+/// A fillable `match="none"` field takes no part in data binding: its widget holds the
+/// template's value, not a same-named data node's, as a bound field beside it holds its data.
+/// It used to take the data node's value.
+#[test]
+fn an_unbound_fillable_field_holds_its_template_value() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="total" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>placeholder</text></value></field>
+ <field name="memo" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+ <field name="code" w="2in" h="0.3in"><ui><barcode/></ui><value><text>template code</text></value><bind match="none"/></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><memo>data memo</memo><code>data code</code></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let form = layout_xml(xdp).unwrap();
+    let all: Vec<&Widget> = form.pages.iter().flat_map(widgets).collect();
+    let by = |n: &str| all.iter().find(|w| w.name == n).unwrap_or_else(|| panic!("no widget {n}"));
+    assert_eq!(by("total").value.as_deref(), Some("42"), "a bound field holds its data");
+    assert_eq!(by("memo").value.as_deref(), Some("template memo"), "an unbound field holds its template value");
+    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
+    assert!(shown.iter().any(|t| t.contains("template code")), "an unbound barcode shows its template value: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("data code")), "an unbound barcode does not show same-named data: {shown:?}");
+}
+
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
 #[test]
 fn som_paths_name_the_template_field_their_numbers_count_to() {
