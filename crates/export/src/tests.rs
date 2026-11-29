@@ -2364,6 +2364,30 @@ fn a_tagged_table_keeps_its_row_and_column_spans() {
         at("34.5%", 300.0, 330.0, 640.0, 650.0, tag(12, 124, 1, 1)),
         at("1199 sec", 380.0, 420.0, 640.0, 650.0, tag(12, 125, 1, 1)),
     ];
+    // Its ruled frame: no rule inside a merged cell, the columns starting at their rules.
+    let v = |x: f64, y0: f64, y1: f64| [x - 0.25, y0, x + 0.25, y1];
+    let h = |y: f64, x0: f64, x1: f64| [x0, y - 0.25, x1, y + 0.25];
+    let rules = vec![
+        v(68.0, 635.0, 705.0),
+        v(136.0, 635.0, 705.0),
+        v(216.0, 635.0, 705.0),
+        v(296.0, 635.0, 705.0),
+        v(376.0, 635.0, 685.0),
+        v(432.0, 635.0, 705.0),
+        h(705.0, 68.0, 432.0),
+        h(685.0, 296.0, 432.0),
+        h(660.0, 68.0, 432.0),
+        h(635.0, 68.0, 432.0),
+    ];
+    let ruled = Page { width: 612.0, height: 792.0, blocks: blocks.clone(), rules, ..Page::default() };
+    let xml = part(&docx(&[ruled], "Spans"), "word/document.xml");
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        assert!(xml.contains(&format!("<w:{side} w:val=\"single\"")), "{side}: {xml}");
+    }
+    assert!(
+        xml.contains("<w:gridCol w:w=\"1360\"/><w:gridCol w:w=\"1600\"/><w:gridCol w:w=\"1600\"/><w:gridCol w:w=\"1600\"/><w:gridCol w:w=\"1120\"/>"),
+        "{xml}"
+    );
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
     let xml = part(&docx(&[p], "Spans"), "word/document.xml");
     assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");

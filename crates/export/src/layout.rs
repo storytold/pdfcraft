@@ -758,15 +758,14 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
         rows.sort_by(|a, b| top(&b.1).total_cmp(&top(&a.1)));
         // Cells that say they span rows or columns are placed by their tags, slot by slot.
         if spans.iter().any(|s| s[0] > 1 || s[1] > 1)
-            && let Some((t, row_blocks)) = spanned(blocks, &cells, &spans, &rows)
+            && let Some((t, row_blocks)) = spanned(blocks, &cells, &spans, &rows, rules, &mut budget)
         {
-            let frame = if rules.is_empty() { None } else { ruled(blocks, rules, &row_blocks, &t.cols, t.rect[2], &mut budget) };
             for &i in row_blocks.iter().flatten() {
                 if let Some(c) = consumed.get_mut(i) {
                     *c = true;
                 }
             }
-            out.push(Table { ruled: frame, ..t });
+            out.push(t);
             continue;
         }
         // The grid: the cells' left edges, clustered.
@@ -918,14 +917,21 @@ fn adopt_strays(blocks: &[Block], consumed: &[bool], cells: &mut Vec<(u32, Vec<u
 /// of each row. `None` when the grid is too wide, a column has no cell starting in it, or the
 /// columns are out of order on the page.
 type Spanned = (Table, Vec<Vec<usize>>);
-fn spanned(blocks: &[Block], cells: &[(u32, Vec<usize>, [f64; 4])], spans: &[[usize; 2]], rows: &[(u32, Vec<usize>)]) -> Option<Spanned> {
+fn spanned(
+    blocks: &[Block],
+    cells: &[(u32, Vec<usize>, [f64; 4])],
+    spans: &[[usize; 2]],
+    rows: &[(u32, Vec<usize>)],
+    rules: &[[f64; 4]],
+    budget: &mut usize,
+) -> Option<Spanned> {
     let nrows = rows.len();
     // (row, column, cell, rows, columns) of each placed cell.
     let mut placed: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
     let mut taken: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
     let mut ncols = 0usize;
     let x0 = |k: usize| cells.get(k).map_or(f64::MAX, |c| c.2[0]);
-    // Each row's extent down the page, from its cells that span only it. A cell whose text
+    // Each row's extent down the page, from its cells that span only it (in rows' order). A cell whose text
     // reaches beside the rows below spans them, whatever its tags say: tags that leave a
     // `RowSpan` out would otherwise shift every later cell of those rows a column left.
     let extent: Vec<Option<[f64; 2]>> = rows
@@ -999,13 +1005,122 @@ fn spanned(blocks: &[Block], cells: &[(u32, Vec<usize>, [f64; 4])], spans: &[[us
         row_blocks.push(sources);
     }
     let right = cells.iter().map(|c| c.2[2]).fold(f64::MIN, f64::max) + COL_TOL;
-    let rect = [
-        edges.first().copied().unwrap_or(0.0),
-        cells.iter().map(|c| c.2[1]).fold(f64::MAX, f64::min),
-        right,
-        cells.iter().map(|c| c.2[3]).fold(f64::MIN, f64::max),
-    ];
-    Some((Table { rect, cols: edges, rows: out_rows, ruled: None }, row_blocks))
+    let (bottom, top) = (cells.iter().map(|c| c.2[1]).fold(f64::MAX, f64::min), cells.iter().map(|c| c.2[3]).fold(f64::MIN, f64::max));
+    // Each row's extent again, now from the cells placed in it alone.
+    let extent: Vec<Option<[f64; 2]>> = (0..nrows)
+        .map(|r| {
+            placed
+                .iter()
+                .filter(|p| p.0 == r && p.3 == 1)
+                .filter_map(|p| cells.get(p.2))
+                .map(|c| [c.2[1], c.2[3]])
+                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
+        })
+        .collect();
+    let grid = Grid { placed: &placed, extent: &extent, ncols };
+    let (edges, right, ruled) = framed(&grid, edges, right, [bottom, top], rules, budget);
+    let rect = [edges.first().copied().unwrap_or(0.0), bottom, right, top];
+    Some((Table { rect, cols: edges, rows: out_rows, ruled }, row_blocks))
+}
+
+/// A spanned table's slots: each placed cell's (row, column, cell, rows, columns), each row's
+/// extent down the page from its cells that span only it, and how many columns there are.
+struct Grid<'g> {
+    placed: &'g [(usize, usize, usize, usize, usize)],
+    extent: &'g [Option<[f64; 2]>],
+    ncols: usize,
+}
+
+/// How far (points) left of a column's text the rule that starts the column may be.
+const SNAP: f64 = 12.0;
+
+/// A spanned table's column `edges` and `right` end moved onto the vertical rules the page
+/// draws just left of each column's text and just right of the last, and whether the rules
+/// separate every pair of neighbouring cells, as [`ruled`] says for a plain grid: a boundary
+/// inside a cell that spans rows or columns needs no rule. `[bottom, top]` is the table's text.
+fn framed(
+    g: &Grid,
+    mut edges: Vec<f64>,
+    right: f64,
+    [bottom, top]: [f64; 2],
+    rules: &[[f64; 4]],
+    budget: &mut usize,
+) -> (Vec<f64>, f64, Option<[bool; 4]>) {
+    let beside = |r: &&[f64; 4]| r[1] < top && bottom < r[3];
+    let vertical: Vec<&[f64; 4]> = rules.iter().filter(|r| r[2] - r[0] <= RULE_THICK && r[3] - r[1] > RULE_THICK).filter(beside).collect();
+    let horizontal: Vec<&[f64; 4]> = rules.iter().filter(|r| r[3] - r[1] <= RULE_THICK && r[2] - r[0] > RULE_THICK).collect();
+    if vertical.is_empty() && horizontal.is_empty() {
+        return (edges, right, None);
+    }
+    let mid = |r: &[f64; 4]| (r[0] + r[2]) / 2.0;
+    let xs: Vec<f64> = vertical.iter().map(|r| mid(r)).collect();
+    // Each column starts at the rule just left of its text, when that rule is not past the
+    // previous column's start; the table ends at the rule just right of its text.
+    for k in 0..edges.len() {
+        let floor = if k == 0 { f64::MIN } else { edges.get(k - 1).copied().unwrap_or(f64::MIN) };
+        if let Some(e) = edges.get(k).copied()
+            && let Some(x) = xs.iter().copied().filter(|x| *x <= e + 0.5 && e - x <= SNAP && *x > floor + 1.0).reduce(f64::max)
+            && let Some(slot) = edges.get_mut(k)
+        {
+            *slot = x;
+        }
+    }
+    let right = xs.iter().copied().filter(|x| *x >= right - COL_TOL - SNAP && *x <= right + SNAP).reduce(f64::min).unwrap_or(right);
+    let mut find = |set: &[&[f64; 4]], hit: &dyn Fn(&[f64; 4]) -> bool| -> bool {
+        set.iter().any(|r| {
+            *budget = budget.saturating_sub(1);
+            *budget > 0 && hit(r)
+        })
+    };
+    let cover = |r: usize, c: usize| g.placed.iter().position(|p| p.0 <= r && r < p.0 + p.3 && p.1 <= c && c < p.1 + p.4);
+    let nrows = g.extent.len();
+    let ends: Vec<f64> = edges.iter().skip(1).copied().chain(std::iter::once(right)).collect();
+    let column_mid = |c: usize| edges.get(c).zip(ends.get(c)).map(|(a, b)| (a + b) / 2.0);
+    let mut inside = true;
+    'rows: for r in 0..nrows {
+        let Some(e) = g.extent.get(r).copied().flatten() else {
+            inside = false;
+            break;
+        };
+        let y = (e[0] + e[1]) / 2.0;
+        for c in 1..g.ncols {
+            if cover(r, c).is_some() && cover(r, c) == cover(r, c - 1) {
+                continue;
+            }
+            let (lo, x) = (edges.get(c - 1).copied().unwrap_or(f64::MIN), edges.get(c).copied().unwrap_or(f64::MAX));
+            if !find(&vertical, &|v| lo + COL_TOL < mid(v) && mid(v) <= x + COL_TOL && v[1] <= y && y <= v[3]) {
+                inside = false;
+                break 'rows;
+            }
+        }
+        let Some(below) = g.extent.get(r + 1).copied().flatten() else { continue };
+        for c in 0..g.ncols {
+            if cover(r, c).is_some() && cover(r, c) == cover(r + 1, c) {
+                continue;
+            }
+            let Some(x) = column_mid(c) else { continue };
+            if !find(&horizontal, &|h| {
+                let hy = (h[1] + h[3]) / 2.0;
+                below[1] - COL_TOL <= hy && hy <= e[0] + COL_TOL && h[0] <= x && x <= h[2]
+            }) {
+                inside = false;
+                break 'rows;
+            }
+        }
+    }
+    if !inside {
+        return (edges, right, None);
+    }
+    let left = edges.first().copied().unwrap_or(0.0);
+    let mids: Vec<f64> = (0..g.ncols).filter_map(column_mid).collect();
+    let mut across = |lo: f64, hi: f64| {
+        mids.iter().all(|&x| find(&horizontal, &|h| lo <= (h[1] + h[3]) / 2.0 && (h[1] + h[3]) / 2.0 <= hi && h[0] <= x && x <= h[2]))
+    };
+    let (over, under) = (across(top - COL_TOL, top + 2.0 * SNAP), across(bottom - 2.0 * SNAP, bottom + COL_TOL));
+    let rows_mid: Vec<f64> = g.extent.iter().flatten().map(|e| (e[0] + e[1]) / 2.0).collect();
+    let mut down = |x: f64| rows_mid.iter().all(|&y| find(&vertical, &|v| (mid(v) - x).abs() <= COL_TOL && v[1] <= y && y <= v[3]));
+    let (by_left, by_right) = (down(left), down(right));
+    (edges, right, Some([over, by_left, under, by_right]))
 }
 
 /// A cell's paragraphs as its text: lines top to bottom, a line apart; runs that share a line
