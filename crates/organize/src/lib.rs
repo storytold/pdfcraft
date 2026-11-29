@@ -312,7 +312,7 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
 fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Dict)]) -> Result<(), OrganizeError> {
     let dead_names = drop_named_destinations(doc, gone)?;
     let mut holders = outline::items(doc);
-    let outline_items: std::collections::HashSet<ObjRef> = holders.iter().copied().collect();
+    let outline_items: HashSet<ObjRef> = holders.iter().copied().collect();
     for (p, _) in keep {
         let annots = doc.get(*p).as_dict().and_then(|d| d.get(b"Annots").cloned()).map(|a| doc.resolve(&a).as_array().cloned().unwrap_or_default());
         holders.extend(
@@ -356,12 +356,18 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
     }
     // Outline items whose destination this call removes. Only these seed the pruning, so a
     // bookmark that never had a destination survives every deletion.
-    let stripped: std::collections::HashSet<ObjRef> = dead.iter().map(|(h, _)| *h).filter(|h| outline_items.contains(h)).collect();
+    let stripped: HashSet<ObjRef> = dead.iter().map(|(h, _)| *h).filter(|h| outline_items.contains(h)).collect();
     for (h, key) in dead {
         doc.update_dict(h, |d| {
             d.remove(key);
         })?;
     }
+    prune_emptied(doc, &outline_items, &stripped)
+}
+
+/// Unlink the outline items left empty once `stripped` lost their destinations: an item goes when
+/// it has no destination and all its children go, and it either was stripped or has children.
+fn prune_emptied(doc: &mut Document, outline_items: &HashSet<ObjRef>, stripped: &HashSet<ObjRef>) -> Result<(), OrganizeError> {
     if stripped.is_empty() {
         return Ok(());
     }
@@ -372,7 +378,7 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
     // children still present, and a removal notifies its parents, so the work is linear in the outline.
     let mut parents: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     let mut present: HashMap<ObjRef, usize> = HashMap::new();
-    for &h in &outline_items {
+    for &h in outline_items {
         let kids = outline::children(doc, h);
         present.insert(h, kids.len());
         for k in kids {
