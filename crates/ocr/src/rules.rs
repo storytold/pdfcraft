@@ -18,6 +18,7 @@
 //! know. Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! rules as they are.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// The shortest run of ink that is a rule, in word heights: the rule of a small title-block
@@ -40,36 +41,36 @@ const PAPER_GAP: usize = 3;
 /// How many columns of a run are measured first, to refuse a filled area cheaply.
 const PROBES: usize = 16;
 
-/// Per-pixel flags: ink, and for each pass (0 along rows, 1 down columns) the band a rule
-/// covers and the part of it that is the rule's own (no stroke crosses there).
-const INK: u8 = 1;
-const BAND: [u8; 2] = [2, 8];
-const OWN: [u8; 2] = [4, 16];
+/// Per-pixel flags, for each pass (0 along rows, 1 down columns): the band a rule covers and
+/// the part of it that is the rule's own (no stroke crosses there).
+const BAND: [u8; 2] = [1, 4];
+const OWN: [u8; 2] = [2, 8];
 
 /// Erase the ruled lines of `pixels` (`width` × `height`, `channels` 1 or 3 bytes a pixel,
 /// its words `word_height` pixels tall), or `None` when it has none or the arguments do not
-/// describe an image: the common page is read as it is, without a copy.
+/// describe an image: the common page is read as it is, without a copy, and costs no
+/// page-sized buffer (a grey page is borrowed; the flags and the paper are allotted at the
+/// first rule).
 pub(crate) fn erase_rules(pixels: &[u8], width: u32, height: u32, channels: usize, word_height: f32) -> Option<Vec<u8>> {
     let (w, h) = (width as usize, height as usize);
     let area = w.checked_mul(h).filter(|&a| a > 0)?;
     if !matches!(channels, 1 | 3) || pixels.len() != area * channels || !word_height.is_finite() || word_height < 1.0 {
         return None;
     }
-    let limits = Limits {
-        min_run: ((MIN_RUN * word_height).round() as usize).max(2 * ASPECT),
-        max_thick: ((MAX_THICK * word_height).round() as usize).max(1),
-    };
-    let gray: Vec<u8> = if channels == 1 {
-        pixels.to_vec()
+    let limits = Limits::of(word_height);
+    let gray: Cow<[u8]> = if channels == 1 {
+        Cow::Borrowed(pixels)
     } else {
-        pixels
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|p| ((299 * u32::from(p[0]) + 587 * u32::from(p[1]) + 114 * u32::from(p[2])) / 1000).min(255) as u8)
-            .collect()
+        Cow::Owned(
+            pixels
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| ((299 * u32::from(p[0]) + 587 * u32::from(p[1]) + 114 * u32::from(p[2])) / 1000).min(255) as u8)
+                .collect(),
+        )
     };
-    let mut sheet = Sheet::new(gray);
+    let mut sheet = Sheet::new(&gray);
     for (pass, rows) in [true, false].into_iter().enumerate() {
         sheet.mark_rules(Lanes { w, h, rows }, pass, &limits);
     }
@@ -80,6 +81,12 @@ pub(crate) fn erase_rules(pixels: &[u8], width: u32, height: u32, channels: usiz
 struct Limits {
     min_run: usize,
     max_thick: usize,
+}
+
+impl Limits {
+    fn of(word_height: f32) -> Limits {
+        Limits { min_run: ((MIN_RUN * word_height).round() as usize).max(2 * ASPECT), max_thick: ((MAX_THICK * word_height).round() as usize).max(1) }
+    }
 }
 
 /// The grid read lane by lane: along rows (`rows`: a lane is a row and `pos` runs along x)
@@ -112,19 +119,24 @@ impl Lanes {
     }
 }
 
-/// The page's grey, flags and the paper grey painted where a rule is erased.
-struct Sheet {
-    gray: Vec<u8>,
+/// The page's grey and, from the first rule found, its flags and the paper grey painted where
+/// a rule is erased: the common page has no rule, and is read from its grey alone.
+struct Sheet<'a> {
+    gray: &'a [u8],
+    /// The grey under which a pixel is ink.
+    threshold: u32,
     flags: Vec<u8>,
     paper: Vec<u8>,
 }
 
-impl Sheet {
-    fn new(gray: Vec<u8>) -> Sheet {
-        let threshold = ink_threshold(&gray);
-        let flags = gray.iter().map(|&g| if u32::from(g) < threshold { INK } else { 0 }).collect();
-        let paper = vec![0; gray.len()];
-        Sheet { gray, flags, paper }
+impl Sheet<'_> {
+    fn new(gray: &[u8]) -> Sheet<'_> {
+        Sheet { gray, threshold: ink_threshold(gray), flags: Vec::new(), paper: Vec::new() }
+    }
+
+    /// Whether the pixel at `i` is ink.
+    fn ink(&self, i: Option<usize>) -> bool {
+        i.and_then(|i| self.gray.get(i)).is_some_and(|&g| u32::from(g) < self.threshold)
     }
 
     fn has(&self, i: Option<usize>, bits: u8) -> bool {
@@ -137,12 +149,12 @@ impl Sheet {
             let mut runs = Vec::new();
             let mut pos = 0;
             while pos < lanes.len() {
-                if !self.has(lanes.at(lane as isize, pos), INK) {
+                if !self.ink(lanes.at(lane as isize, pos)) {
                     pos += 1;
                     continue;
                 }
                 let start = pos;
-                while self.has(lanes.at(lane as isize, pos), INK) {
+                while self.ink(lanes.at(lane as isize, pos)) {
                     pos += 1;
                 }
                 if pos - start >= limits.min_run {
@@ -210,6 +222,11 @@ impl Sheet {
             }
         }
         let bands = nearest_own(&extents, &own, (before, after));
+        // The first rule found gives the page its flags and its paper.
+        if self.flags.is_empty() {
+            self.flags = vec![0; self.gray.len()];
+            self.paper = vec![0; self.gray.len()];
+        }
         let lane = lane as isize;
         for ((pos, own), (b, a)) in run.zip(own).zip(bands) {
             let bits = if own { OWN[pass] | BAND[pass] } else { BAND[pass] };
@@ -233,7 +250,7 @@ impl Sheet {
     /// each counted up to `cap`.
     fn extent(&self, lanes: Lanes, lane: usize, pos: usize, cap: usize) -> (usize, usize) {
         let lane = lane as isize;
-        let reach = |step: isize| (1..=cap).take_while(|&k| self.has(lanes.at(lane + step * k as isize, pos), INK)).count();
+        let reach = |step: isize| (1..=cap).take_while(|&k| self.ink(lanes.at(lane + step * k as isize, pos))).count();
         (reach(-1), reach(1))
     }
 
@@ -244,7 +261,7 @@ impl Sheet {
         let sides = [(lane - (before + PAPER_GAP) as isize, -1isize), (lane + (after + PAPER_GAP) as isize, 1)];
         let samples = sides.into_iter().flat_map(|(edge, step)| {
             [edge, edge + step].into_iter().flat_map(move |l| {
-                run.clone().filter_map(move |pos| lanes.at(l, pos)).filter(|&i| !self.has(Some(i), INK)).filter_map(|i| self.gray.get(i).copied())
+                run.clone().filter_map(move |pos| lanes.at(l, pos)).filter(|&i| !self.ink(Some(i))).filter_map(|i| self.gray.get(i).copied())
             })
         });
         median(samples.map(usize::from)).map_or(255, |g| g as u8)
@@ -471,6 +488,27 @@ mod tests {
         assert!(erased(&stroke, 40.0).is_none(), "a stroke of 40 px lettering");
         assert!(erase_rules(&stroke.0, 100, 60, 3, WORD).is_none(), "a buffer that is not the image described");
         assert!(erase_rules(&stroke.0, 100, 60, 1, f32::NAN).is_none());
+    }
+
+    /// A page without a rule is judged from its grey alone: the flags and the paper grey are
+    /// allotted at the first rule, so the common page costs no page-sized buffer.
+    #[test]
+    fn a_page_without_rules_is_allotted_no_flags_or_paper() {
+        let allotted = |img: &(Vec<u8>, u32, u32)| {
+            let mut sheet = Sheet::new(&img.0);
+            for (pass, rows) in [true, false].into_iter().enumerate() {
+                sheet.mark_rules(Lanes { w: img.1 as usize, h: img.2 as usize, rows }, pass, &Limits::of(WORD));
+            }
+            (sheet.flags.len(), sheet.paper.len())
+        };
+        let mut lettering = page(400, 300, 255);
+        fill(&mut lettering, 20, 20, 360, 100, 0); // a filled box
+        fill(&mut lettering, 20, 150, 5, 40, 0); // a stem
+        fill(&mut lettering, 40, 170, 60, 3, 0); // a dash
+        assert_eq!(allotted(&lettering), (0, 0), "lettering, a box and a dash allot nothing");
+        let mut ruled = lettering.clone();
+        fill(&mut ruled, 20, 250, 360, 5, 0);
+        assert_eq!(allotted(&ruled), (400 * 300, 400 * 300), "a rule allots the page");
     }
 
     /// Lettering whose letters run together along a row is not a rule: its thickness is not
