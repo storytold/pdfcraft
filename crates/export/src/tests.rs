@@ -2532,8 +2532,8 @@ fn heading_tags_decide_the_headings() {
 /// line. White paper is no box, and a hostile number of rules stays capped.
 #[test]
 fn a_positioned_page_keeps_its_boxes_and_lines() {
-    // The turned stamp makes the page positioned.
-    let stamp = Block { rotation: 90.0, ..line("VOID", 20.0, 32.0, 400.0) };
+    // The turned stamp across the text makes the page positioned.
+    let stamp = Block { rotation: 90.0, ..line("VOID", 200.0, 212.0, 400.0) };
     let field = line("Name (as shown on your income tax return)", 72.0, 300.0, 700.0);
     let h = |y: f64, x0: f64, x1: f64| [x0, y, x1, y];
     let v = |x: f64, y0: f64, y1: f64| [x, y0, x, y1];
@@ -2565,4 +2565,34 @@ fn a_positioned_page_keeps_its_boxes_and_lines() {
         Page { rules: (0..5000).map(|k| h(10.0 + f64::from(k) * 0.15, 72.0, 80.0)).collect(), rule_colors: Vec::new(), rule_widths: Vec::new(), ..p };
     let xml = part(&docx(&[many], "Form"), "word/document.xml");
     assert!(xml.matches("prst=\"line\"").count() <= 2000, "capped");
+}
+
+/// A page of plain text with a turned identifier in its margin and a picture with labels set on
+/// it flows: the stamp and the labels are text boxes at their places, the picture is anchored at
+/// its own with the text kept above and below it, and everything else is paragraphs.
+#[test]
+fn a_margin_stamp_and_a_labelled_figure_do_not_position_the_page() {
+    use craft_wordmodel::para::{Anchor, Wrap};
+    let stamp = Block { rotation: 90.0, ..line("arXiv:0000.00000v1 [cs.PL] 1 Jan 2026", 20.0, 32.0, 300.0) };
+    let mut blocks: Vec<Block> =
+        (0..12).map(|k| line(&format!("Body line {k} of the paper, set in the column."), 72.0, 300.0, 700.0 - 14.0 * f64::from(k))).collect();
+    blocks.push(line("loop", 90.0, 110.0, 400.0));
+    blocks.push(line("exit", 200.0, 220.0, 360.0));
+    blocks.push(stamp);
+    let picture = Image { rect: [80.0, 340.0, 290.0, 440.0], size: [210.0, 100.0], ..page().images.remove(0) };
+    let p = Page { width: 612.0, height: 792.0, blocks, images: vec![picture], ..Page::default() };
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Paper")).unwrap();
+    let objects = body_objects(&doc);
+    let mut boxes: Vec<String> =
+        objects.iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Shape { .. })).map(|o| shape_text(&doc, o)).collect();
+    boxes.sort();
+    assert_eq!(boxes, ["arXiv:0000.00000v1 [cs.PL] 1 Jan 2026", "exit", "loop"], "only the stamp and the labels are text boxes");
+    let paras: Vec<String> = body_paragraphs(&doc).iter().map(|p| p.plain_text()).filter(|t| t.starts_with("Body line")).collect();
+    assert_eq!(paras.len(), 12, "the body flows: {paras:?}");
+    let pic = objects
+        .iter()
+        .find_map(|o| if let craft_wordmodel::InlineObject::Image { float, .. } = o { Some(float) } else { None })
+        .expect("the picture");
+    assert_eq!((pic.wrap, pic.h_rel, pic.v_rel), (Wrap::TopAndBottom, Anchor::Page, Anchor::Page));
+    assert_eq!((pic.x, pic.y), (80.0, 792.0 - 440.0), "at its place");
 }

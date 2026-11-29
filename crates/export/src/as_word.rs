@@ -862,6 +862,15 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
 /// Keep those pages as editable, absolutely positioned text boxes. Every other page, including
 /// one with a logo or a big title that sits clear of the text, flows as paragraphs and tables.
 pub(crate) fn positioned(page: &Page) -> bool {
+    let islands = islands(page);
+    if islands.any() {
+        return positioned_alone(&without(page, &islands));
+    }
+    positioned_alone(page)
+}
+
+/// [`positioned`] for a page whose islands are already taken out.
+fn positioned_alone(page: &Page) -> bool {
     if page.blocks.iter().any(|b| b.rotation.abs() > 0.1) {
         return true;
     }
@@ -925,78 +934,196 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
     // the reading order.
     let blocks = reading_order(page, page.blocks.iter().map(|bl| (bl.rect, bl.size, bl)).collect());
     for (i, bl) in blocks.into_iter().enumerate() {
-        let rotation = layout_number(-bl.rotation).rem_euclid(360.0);
-        let (sin, cos) = rotation.to_radians().sin_cos();
-        let (bw, bh) = (layout_number(bl.rect[2] - bl.rect[0]).max(1.0), layout_number(bl.rect[3] - bl.rect[1]).max(1.0));
-        let h = if bl.rotation.abs() > 0.1 { layout_number(bl.size).max(1.0) } else { bh };
-        // Recover the unrotated width from the axis-aligned box. Use the larger axis so quarter
-        // turns and 45-degree watermarks do not divide by (nearly) zero.
-        let w = if bl.rotation.abs() <= 0.1 {
-            bw
-        } else if cos.abs() >= sin.abs() {
-            (bw - h * sin.abs()) / cos.abs()
-        } else {
-            (bh - h * cos.abs()) / sin.abs()
-        };
-        let w = layout_number(w).max(1.0);
-        let (x, y) = (layout_number(bl.rect[0] + (bw - w) / 2.0), layout_number(page.height - bl.rect[3] + (bh - h) / 2.0));
-        let mut p = Paragraph::new();
-        p.props = ParaProps { space_before: Some(0.0), space_after: Some(0.0), ..ParaProps::default() };
-        push_text(&mut p, &bl.text, chr(bl.size, bl.bold, bl.italic, bl.color));
-        let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
-        if let Some(part) = b.doc.parts.get_mut(&story) {
-            // No inset, and the box grows to fit its text.
-            part.body.inset = Some([0; 4]);
-            part.body.auto_fit = true;
-        }
-        // Each layer keeps to its range, however many blocks a hostile page has.
-        let order = u32::try_from(i).unwrap_or(u32::MAX).min(Z_PICTURE - Z_WATERMARK - 1);
-        let watermark = bl.size >= 2.0 * body;
-        let float = Float {
-            wrap: if watermark { Wrap::BehindText } else { Wrap::InFrontOfText },
-            h_rel: Anchor::Page,
-            v_rel: Anchor::Page,
-            x: x as f32,
-            y: y as f32,
-            rot: rotation as f32,
-            z: if watermark { Z_WATERMARK } else { Z_TEXT }.saturating_add(order),
-            ..Float::default()
-        };
-        let shape = InlineObject::Shape {
-            kind: ShapeKind::TextBox,
-            w: w as f32,
-            h: h as f32,
-            fill: None,
-            stroke: None,
-            stroke_width: 0.0,
-            float,
-            story: Some(story),
-            freeform: None,
-            effects: Default::default(),
-            extra: Default::default(),
-        };
-        anchor.push_object(shape, &CharProps::default());
+        anchor.push_object(text_float(b, page.height, bl, i, body), &CharProps::default());
     }
     drawing(b, page, &mut anchor);
     for (n, im) in page.images.iter().enumerate() {
-        let Some(media) = b.add_media(im) else { continue };
-        let (w, h) = (layout_number(im.size[0]).max(1.0), layout_number(im.size[1]).max(1.0));
-        let (x, y) = (layout_number((im.rect[0] + im.rect[2] - w) / 2.0), layout_number(page.height - (im.rect[1] + im.rect[3] + h) / 2.0));
-        let rotation = layout_number(-im.rotation).rem_euclid(360.0);
-        let order = u32::try_from(n).unwrap_or(0).min(Z_TEXT - Z_PICTURE - 1);
-        let float = Float {
-            wrap: Wrap::BehindText,
-            h_rel: Anchor::Page,
-            v_rel: Anchor::Page,
-            x: x as f32,
-            y: y as f32,
-            rot: rotation as f32,
-            z: Z_PICTURE + order,
-            ..Float::default()
-        };
-        let pic =
-            InlineObject::Image { media, w: w as f32, h: h as f32, alt: String::new(), float, crop: [0.0; 4], fx: Default::default(), ole: None };
-        anchor.push_object(pic, &CharProps::default());
+        if let Some(pic) = picture_float(b, page.height, im, n, Wrap::BehindText) {
+            anchor.push_object(pic, &CharProps::default());
+        }
+    }
+    b.body.push(Block::Para(anchor));
+}
+
+/// Block `bl` as a text box at its place on a page `page_height` tall, turned as the PDF turns
+/// it: watermark-sized text (twice the `body` size) behind the page's text, other text in front,
+/// in `order` within its layer.
+fn text_float(b: &mut Builder, page_height: f64, bl: &crate::layout::Block, order: usize, body: f64) -> InlineObject {
+    let rotation = layout_number(-bl.rotation).rem_euclid(360.0);
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    let (bw, bh) = (layout_number(bl.rect[2] - bl.rect[0]).max(1.0), layout_number(bl.rect[3] - bl.rect[1]).max(1.0));
+    let h = if bl.rotation.abs() > 0.1 { layout_number(bl.size).max(1.0) } else { bh };
+    // Recover the unrotated width from the axis-aligned box. Use the larger axis so quarter
+    // turns and 45-degree watermarks do not divide by (nearly) zero.
+    let w = if bl.rotation.abs() <= 0.1 {
+        bw
+    } else if cos.abs() >= sin.abs() {
+        (bw - h * sin.abs()) / cos.abs()
+    } else {
+        (bh - h * cos.abs()) / sin.abs()
+    };
+    let w = layout_number(w).max(1.0);
+    let (x, y) = (layout_number(bl.rect[0] + (bw - w) / 2.0), layout_number(page_height - bl.rect[3] + (bh - h) / 2.0));
+    let mut p = Paragraph::new();
+    p.props = ParaProps { space_before: Some(0.0), space_after: Some(0.0), ..ParaProps::default() };
+    push_text(&mut p, &bl.text, with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font));
+    let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
+    if let Some(part) = b.doc.parts.get_mut(&story) {
+        // No inset, and the box grows to fit its text.
+        part.body.inset = Some([0; 4]);
+        part.body.auto_fit = true;
+    }
+    // Each layer keeps to its range, however many blocks a hostile page has.
+    let order = u32::try_from(order).unwrap_or(u32::MAX).min(Z_PICTURE - Z_WATERMARK - 1);
+    let watermark = bl.size >= 2.0 * body;
+    let float = Float {
+        wrap: if watermark { Wrap::BehindText } else { Wrap::InFrontOfText },
+        h_rel: Anchor::Page,
+        v_rel: Anchor::Page,
+        x: x as f32,
+        y: y as f32,
+        rot: rotation as f32,
+        z: if watermark { Z_WATERMARK } else { Z_TEXT }.saturating_add(order),
+        ..Float::default()
+    };
+    InlineObject::Shape {
+        kind: ShapeKind::TextBox,
+        w: w as f32,
+        h: h as f32,
+        fill: None,
+        stroke: None,
+        stroke_width: 0.0,
+        float,
+        story: Some(story),
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    }
+}
+
+/// Picture `im` at its place on a page `page_height` tall, wrapped as `wrap`, `n`th of the
+/// page's pictures; `None` when it can't be embedded.
+fn picture_float<'a>(b: &mut Builder<'a>, page_height: f64, im: &'a Image, n: usize, wrap: Wrap) -> Option<InlineObject> {
+    let media = b.add_media(im)?;
+    let (w, h) = (layout_number(im.size[0]).max(1.0), layout_number(im.size[1]).max(1.0));
+    let (x, y) = (layout_number((im.rect[0] + im.rect[2] - w) / 2.0), layout_number(page_height - (im.rect[1] + im.rect[3] + h) / 2.0));
+    let rotation = layout_number(-im.rotation).rem_euclid(360.0);
+    let order = u32::try_from(n).unwrap_or(0).min(Z_TEXT - Z_PICTURE - 1);
+    let float = Float {
+        wrap,
+        h_rel: Anchor::Page,
+        v_rel: Anchor::Page,
+        x: x as f32,
+        y: y as f32,
+        rot: rotation as f32,
+        z: Z_PICTURE + order,
+        ..Float::default()
+    };
+    Some(InlineObject::Image { media, w: w as f32, h: h as f32, alt: String::new(), float, crop: [0.0; 4], fx: Default::default(), ole: None })
+}
+
+/// What a flowing page draws in place instead of flowing, by index into its blocks and
+/// pictures: a margin stamp (turned text beside the body text, an arXiv identifier), and a
+/// picture with the text set on it (a figure's labels), which keep together.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Islands {
+    pub(crate) blocks: Vec<bool>,
+    pub(crate) images: Vec<bool>,
+}
+
+impl Islands {
+    fn any(&self) -> bool {
+        self.blocks.iter().chain(&self.images).any(|x| *x)
+    }
+}
+
+/// A label lies on a picture when at least this share of its box does.
+const ON_PICTURE: f64 = 0.5;
+/// A picture with text on it is a figure up to this share of the page; larger, the page stays
+/// positioned.
+const MAX_FIGURE: f64 = 0.5;
+
+/// The [`Islands`] of `page`: turned blocks wholly outside the horizontal span of its upright
+/// text, and each picture that has upright text lying on it ([`ON_PICTURE`]), with that text.
+/// The pairwise test is bounded; past the budget there are no more labels.
+pub(crate) fn islands(page: &Page) -> Islands {
+    let mut out = Islands { blocks: vec![false; page.blocks.len()], images: vec![false; page.images.len()] };
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
+    let upright = |b: &crate::layout::Block| b.rotation.abs() <= 0.1 && finite(&b.rect);
+    let span = page
+        .blocks
+        .iter()
+        .filter(|b| upright(b))
+        .fold(None, |acc: Option<[f64; 2]>, b| Some(acc.map_or([b.rect[0], b.rect[2]], |[l, r]| [l.min(b.rect[0]), r.max(b.rect[2])])));
+    if let Some([left, right]) = span {
+        for (i, b) in page.blocks.iter().enumerate() {
+            if b.rotation.abs() > 0.1
+                && finite(&b.rect)
+                && (b.rect[2] <= left + 0.5 || b.rect[0] >= right - 0.5)
+                && let Some(slot) = out.blocks.get_mut(i)
+            {
+                *slot = true;
+            }
+        }
+    }
+    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let mut budget: usize = 1_000_000;
+    for (k, im) in page.images.iter().enumerate() {
+        // A picture covering much of the page (a scan under its text) is the page, not a figure.
+        if !finite(&im.rect) || im.rotation.abs() > 0.1 || area(im.rect) > MAX_FIGURE * page.width * page.height {
+            continue;
+        }
+        for (i, b) in page.blocks.iter().enumerate() {
+            if budget == 0 {
+                return out;
+            }
+            budget -= 1;
+            let r = b.rect;
+            let shared = [r[0].max(im.rect[0]), r[1].max(im.rect[1]), r[2].min(im.rect[2]), r[3].min(im.rect[3])];
+            if upright(b) && overlaps(im.rect, r) && area(shared) >= ON_PICTURE * area(r) {
+                if let Some(slot) = out.blocks.get_mut(i) {
+                    *slot = true;
+                }
+                if let Some(slot) = out.images.get_mut(k) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `page` without its `islands`: what flows.
+pub(crate) fn without(page: &Page, islands: &Islands) -> Page {
+    let keep = |set: &[bool], i: usize| !set.get(i).copied().unwrap_or(false);
+    Page {
+        blocks: page.blocks.iter().enumerate().filter(|(i, _)| keep(&islands.blocks, *i)).map(|(_, b)| b.clone()).collect(),
+        images: page.images.iter().enumerate().filter(|(i, _)| keep(&islands.images, *i)).map(|(_, im)| im.clone()).collect(),
+        ..page.clone()
+    }
+}
+
+/// Writes the `islands` of `page` (its body, as the running items split it) as floats at their
+/// places, on a paragraph of their own: each picture with text kept above and below it, its
+/// labels and the stamps as text boxes in front. Pictures are embedded from `source`, the page
+/// as read, where they are the same picture at the same place.
+fn island_floats<'a>(b: &mut Builder<'a>, page: &Page, source: &'a Page, islands: &Islands) {
+    if !islands.any() {
+        return;
+    }
+    let mut anchor = Paragraph::new();
+    anchor.props = exact_1pt();
+    let body = body_size(std::slice::from_ref(page)).max(1.0);
+    for (n, im) in page.images.iter().enumerate().filter(|(k, _)| islands.images.get(*k).copied().unwrap_or(false)) {
+        let same = source.images.iter().find(|s| s.rect == im.rect && std::sync::Arc::ptr_eq(&s.bytes, &im.bytes));
+        if let Some(src) = same
+            && let Some(pic) = picture_float(b, page.height, src, n, Wrap::TopAndBottom)
+        {
+            anchor.push_object(pic, &CharProps::default());
+        }
+    }
+    for (i, bl) in page.blocks.iter().enumerate().filter(|(i, _)| islands.blocks.get(*i).copied().unwrap_or(false)) {
+        anchor.push_object(text_float(b, page.height, bl, i, body), &CharProps::default());
     }
     b.body.push(Block::Para(anchor));
 }
@@ -1128,7 +1255,9 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         Some((i, page, running::split(page, &running, i, Some(band))))
     };
     let (header_src, footer_src) = (part_source(Band::Header), part_source(Band::Footer));
-    let flowing: Vec<&Page> = body.iter().filter(|p| !positioned(p)).collect();
+    // What flows of each page that flows: the margins come from it, not from a stamp in the margin.
+    let flows: Vec<Page> = body.iter().map(|p| without(p, &islands(p))).collect();
+    let flowing: Vec<&Page> = body.iter().zip(&flows).filter(|(p, _)| !positioned(p)).map(|(_, f)| f).collect();
     let margins = geometry::margins(&flowing);
 
     let mut b = Builder::new(pages, meta, None);
@@ -1155,7 +1284,13 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         match pages.get(i) {
             // A positioned page keeps every item where the PDF has it, running ones included.
             Some(source) if positioned(page) => positioned_page(&mut b, source),
-            _ => {
+            source => {
+                // Stamps and labelled pictures stay where they are; the rest flows.
+                let islands = islands(page);
+                if let Some(source) = source {
+                    island_floats(&mut b, page, source, &islands);
+                }
+                let page = flows.get(i).unwrap_or(page);
                 sec.headers.default = header.map(|h| h.0);
                 sec.footers.default = footer.map(|f| f.0);
                 (b.fills, b.rules, b.rule_colors, b.page_size) =
