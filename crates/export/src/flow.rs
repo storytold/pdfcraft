@@ -240,6 +240,26 @@ fn ends_sentence(text: &str) -> bool {
         .ends_with(['.', '!', '?', ':', ';', '…', '。', '！', '？'])
 }
 
+/// Whether a line's text ends in a page reference: its last word is a number, a range of numbers
+/// ("28-30") or a list of them ("8, 13"), as an index entry's locators are.
+fn ends_in_reference(text: &str) -> bool {
+    let word = text.trim_end().rsplit(char::is_whitespace).next().unwrap_or_default();
+    word.chars().any(|c| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | ','))
+}
+
+/// How wide (points) the first word of `run` is on the page: its share of the characters of the
+/// run's first row, of that row's width.
+fn first_word_width(run: &Run) -> f64 {
+    let row = first_row(run.block);
+    let line = run.block.text.lines().next().unwrap_or_default().trim();
+    let word = run.text.split_whitespace().next().unwrap_or_default();
+    let chars = line.chars().count();
+    if chars == 0 {
+        return f64::INFINITY;
+    }
+    (row[2] - row[0]).max(0.0) * word.chars().count() as f64 / chars as f64
+}
+
 /// Whether `c` is of the writing that puts no space between words: Chinese and Japanese
 /// characters, their punctuation and fullwidth forms. A line that wraps between two of them
 /// joins without a word space.
@@ -340,6 +360,13 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
         .take_while(|r| on_one_line(last_row(r.block), end))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(last_row(x.block)[0]), r.max(last_row(x.block)[2])));
     let full = line_right >= right - (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
+    // A line ends where it does because the next word would not fit. A line that ends in page
+    // references (an index entry, "Pensions and annuities 28-30") before a line that opens with a
+    // capitalised word short enough to have fitted after it ended there by choice: the next line
+    // is a new entry.
+    if ends_in_reference(&last.text) && first.text.trim_start().starts_with(char::is_uppercase) && right - line_right > first_word_width(first) {
+        return false;
+    }
     // The next line starts under the last one, or at the text's left edge: the last line may be
     // a paragraph's indented first.
     let same_left = (start[0] - line_left).abs() <= SAME_LEFT || ((start[0] - left).abs() <= SAME_LEFT && line_left >= start[0]);

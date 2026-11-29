@@ -1737,6 +1737,30 @@ fn a_line_wraps_into_its_own_column() {
     assert!(texts.iter().any(|t| t == "a left column note starts here"), "{texts:?}");
 }
 
+/// An index entry that ends in its page numbers near the right edge is followed by the next entry,
+/// not by its own wrap: the next entry's first word would have fitted on its line. A line of prose
+/// that ends in a number still runs on into a capitalised word too long to have fitted after it.
+#[test]
+fn an_index_entry_that_ends_in_page_numbers_ends_its_line() {
+    let page = |entry: Block, next: Block| {
+        vec![
+            line("Earned income credit (EIC) 40", 42.0, 150.0, 600.0),
+            line("Jury duty pay 91", 224.0, 285.0, 610.0),
+            entry,
+            next,
+            line("Qualified business income deduction 34", 406.0, 543.7, 681.0),
+        ]
+    };
+    let texts = word_texts(page(line("Pensions and annuities 28-30", 406.0, 507.5, 700.0), line("Premium tax credit 116", 406.0, 489.0, 690.5)));
+    assert!(texts.iter().any(|t| t == "Pensions and annuities 28-30"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Premium tax credit 116"), "{texts:?}");
+    let texts = word_texts(page(
+        line("the amount is carried to line 8 of Form 1040", 406.0, 530.0, 700.0),
+        line("Schedule SE as well.", 406.0, 489.0, 690.5),
+    ));
+    assert!(texts.iter().any(|t| t == "the amount is carried to line 8 of Form 1040 Schedule SE as well."), "{texts:?}");
+}
+
 /// A line runs on into the next only when it reaches the right edge of the text and the next
 /// starts just below at the same left edge, in the same size. A line that ends a sentence or ends
 /// short, and a next line that is a heading, a list item, indented or after paragraph space, keep
