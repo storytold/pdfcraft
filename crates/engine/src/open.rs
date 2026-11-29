@@ -9,7 +9,7 @@ use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
     editor_signatures, guard, info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, xfa,
-    xfa_layout, xfa_values_from_datasets,
+    xfa_apply_static_comb_fields, xfa_layout, xfa_values_from_datasets,
 };
 
 /// Immutable session state needed while a document is prepared away from its owning thread.
@@ -159,7 +159,7 @@ impl Session {
             (Some(_), Ok(Ok(c))) => Some(AsOpened { cos: c.clone(), bytes: bytes.clone() }),
             _ => None,
         };
-        let (bytes, info, cos, xfa) = match (info.xfa, cos) {
+        let (bytes, mut info, cos, xfa) = match (info.xfa, cos) {
             (Some(pdfcraft_render::Xfa::Dynamic), Ok(Ok(cos))) if pdfcraft_xfa::existing_layout(&cos).is_none() => {
                 let mut work = cos.clone();
                 let laid_out = guard(|| xfa_layout(&mut work))
@@ -210,6 +210,36 @@ impl Session {
                 }
             }
             (_, cos) => (bytes, info, cos, None),
+        };
+        // Static combs use the values already read by the normal datasets pass. Keep that
+        // pass independent: its accepted values and warnings survive a failed comb repair.
+        let comb_revision = if xfa.is_none()
+            && info.xfa == Some(pdfcraft_render::Xfa::Static)
+            && let Ok(Ok(doc)) = &cos
+        {
+            guard(|| {
+                let Some((work, names)) = xfa_apply_static_comb_fields(doc, &mut info.warnings)? else { return Ok(None) };
+                let (b, i, c) = rebase(&work)?;
+                let listed = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                Ok(Some((b, i, c, format!("Comb settings updated for {} field(s): {listed}", names.len()))))
+            })
+            .unwrap_or_else(|m| Err(format!("applying comb settings failed unexpectedly ({m})")))
+        } else {
+            Ok(None)
+        };
+        let (bytes, info, cos) = match comb_revision {
+            Ok(Some((b, mut i, c, changed))) => {
+                i.warnings.retain(|w| !info.warnings.contains(w));
+                info.warnings.append(&mut i.warnings);
+                i.warnings = info.warnings;
+                i.warnings.push(changed);
+                (b, i, Ok(Ok(c)))
+            }
+            Ok(None) => (bytes, info, cos),
+            Err(e) => {
+                info.warnings.push(format!("The comb settings in this static XFA form could not be applied: {e}"));
+                (bytes, info, cos)
+            }
         };
         // A laid-out XFA form: its initialize and calculate scripts run now, as on opening in
         // Acrobat; what they change is one more revision, still nothing to save.
