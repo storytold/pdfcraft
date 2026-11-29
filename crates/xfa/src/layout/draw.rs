@@ -456,7 +456,7 @@ impl Layouter<'_> {
     /// A picture laid out in `inner` from its top left according to `aspect` (XFA 3.3 `<image>`).
     /// Sizes are kept finite and clamped to `100_000` pt (matching [`crate::parse::measure`]).
     /// Overflowing `Width`, `Height` and `Actual` pictures are not clipped (layout items carry no
-    /// clip rectangle).
+    /// clip rectangle); the layout report says once that one spilled past its box.
     pub(super) fn draw_image(&mut self, data: &[u8], content_type: &str, inner: Rect, aspect: Aspect) -> Result<(), XfaError> {
         const MAX_IMAGE_EXTENT: f64 = 100_000.0;
         let clamp = |v: f64, fallback: f64| -> f64 {
@@ -502,6 +502,17 @@ impl Layouter<'_> {
                 None => inner,
             },
         };
+        // Layout items carry no clip, so a picture larger than its box paints over its
+        // neighbours: say so in the layout report rather than silently.
+        const SLACK: f64 = 0.01;
+        if fitted.w > inner.w + SLACK || fitted.h > inner.h + SLACK {
+            let name = match aspect {
+                Aspect::Width => "width",
+                Aspect::Height => "height",
+                _ => "actual",
+            };
+            self.warn_once(format!("a picture drawn with aspect=\"{name}\" is larger than its box and spills past it (pictures are not clipped)"));
+        }
         self.push(Item::Image { rect: fitted, data: Arc::new(data.to_vec()), content_type: content_type.to_string() })
     }
 

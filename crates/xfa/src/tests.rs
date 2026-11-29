@@ -9100,3 +9100,80 @@ fn aspect_none_with_large_negative_margins_stays_within_extent_bound() {
     let rb = first_image_rect(&items_bad);
     assert!(rb.w.is_finite() && rb.h.is_finite() && rb.w <= 100_000.0 && rb.h <= 100_000.0, "unknown-size clamped: {rb:?}");
 }
+
+#[test]
+fn a_picture_larger_than_its_box_is_reported_once() {
+    use base64::Engine;
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let spills = |aspect: &str, png: &[u8]| -> Vec<String> {
+        let xdp = format!(
+            r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="box" w="7.5in" h="3in">
+  <draw name="a" x="0pt" y="0pt" w="72pt" h="72pt"><value><image contentType="image/png" aspect="{aspect}">{data}</image></value></draw>
+  <draw name="b" x="0pt" y="100pt" w="72pt" h="72pt"><value><image contentType="image/png" aspect="{aspect}">{data}</image></value></draw>
+ </subform>
+</subform>
+</template></xdp:xdp>"##,
+            data = b64(png)
+        );
+        layout_xml(&xdp).unwrap().warnings.into_iter().filter(|w| w.contains("spills past")).collect()
+    };
+    // 1200 px at 72 dpi is 1200 pt across a 72 pt box; portrait/landscape overflow the other ways.
+    let wide = png_with_header(1200, 10, None);
+    let tall = png_with_header(10, 1200, None);
+    let actual = spills("actual", &wide);
+    assert_eq!(actual.len(), 1, "two overflowing draws, one warning: {actual:?}");
+    assert!(actual[0].contains("aspect=\"actual\""), "{actual:?}");
+    assert!(spills("width", &tall).iter().any(|w| w.contains("aspect=\"width\"")));
+    assert!(spills("height", &wide).iter().any(|w| w.contains("aspect=\"height\"")));
+    // Pictures that fit their box say nothing.
+    for aspect in ["fit", "none"] {
+        assert!(spills(aspect, &wide).is_empty(), "{aspect}");
+    }
+    assert!(spills("actual", &png_with_header(20, 10, None)).is_empty(), "a small actual picture fits");
+}
+
+#[test]
+fn a_flowed_actual_picture_taller_than_a_page_keeps_the_next_object_on_the_next_page() {
+    use base64::Engine;
+    // 1200 px tall at a crafted 1 dpi is 86 400 pt: far taller than the 10 in content area.
+    let data = base64::engine::general_purpose::STANDARD.encode(jpeg_with_jfif(20, 1200, 1, 1, 1));
+    let xdp = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="flow" layout="tb" w="7.5in">
+  <draw name="pic" w="200pt"><value><image contentType="image/jpeg" aspect="actual">{data}</image></value></draw>
+  <draw name="next" w="100pt" h="10pt"><value><image contentType="image/jpeg" aspect="none">{data}</image></value></draw>
+ </subform>
+</subform>
+</template></xdp:xdp>"##
+    );
+    let form = layout_xml(&xdp).unwrap();
+    // The flow gives the oversized picture a page of its own and goes on at the top of the next.
+    let images: Vec<(usize, Rect)> = form
+        .pages
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| p.items.iter().filter_map(move |it| if let Item::Image { rect, .. } = it { Some((i, *rect)) } else { None }))
+        .collect();
+    let [(0, pic), (1, next)] = images[..] else { panic!("the picture on page 1, the next draw on page 2: {images:?}") };
+    assert!(pic.h.is_finite() && pic.h <= 100_000.0, "{pic:?}");
+    assert!((next.y - 36.0).abs() < 0.01, "the next draw starts the second page's content area: {next:?}");
+    assert_eq!(form.pages.len(), 2, "no run of empty pages");
+    // And the picture running off its page is in the layout report.
+    assert!(form.warnings.iter().any(|w| w.contains("spills past") && w.contains("actual")), "{:?}", form.warnings);
+}
+
+#[test]
+fn an_image_aspect_with_surrounding_spaces_is_still_read() {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(png_with_header(20, 10, None));
+    let items = positioned(&format!(
+        r#"<draw name="pic" x="0pt" y="0pt" w="100pt" h="100pt"><value><image contentType="image/png" aspect=" none ">{data}</image></value></draw>"#
+    ));
+    let r = first_image_rect(&items);
+    assert!((r.w - 100.0).abs() < 0.02 && (r.h - 100.0).abs() < 0.02, "stretched like aspect=\"none\": {r:?}");
+}

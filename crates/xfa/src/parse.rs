@@ -711,7 +711,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                     return Value::Empty;
                 }
                 let href = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()).map(str::to_string);
-                let aspect = match c.attribute("aspect") {
+                let aspect = match c.attribute("aspect").map(str::trim) {
                     Some("none") => Aspect::None,
                     Some("actual") => Aspect::Actual,
                     Some("width") => Aspect::Width,
