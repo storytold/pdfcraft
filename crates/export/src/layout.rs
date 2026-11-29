@@ -552,15 +552,20 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         let bs = || row.iter().filter_map(|(_, i)| blocks.get(*i));
         [bs().map(|b| b.rect[1]).fold(f64::INFINITY, f64::min), bs().map(|b| b.rect[3]).fold(f64::NEG_INFINITY, f64::max)]
     };
+    // A run's top (its first row's top), bottom (its last row's bottom) and widest gap between
+    // neighbouring rows, in one pass over its rows.
+    let run_spacing = |run: &[Vec<(usize, usize)>]| -> Option<[f64; 3]> {
+        let mut spans = run.iter().map(|row| row_span(row));
+        let first = spans.next()?;
+        let (last, widest) = spans.fold((first, 0.0_f64), |(prev, widest), span| (span, widest.max(prev[0] - span[1])));
+        Some([first[1], last[0], widest])
+    };
     // Whether a band row `band` (above the run, or under it) is as close to the run as its rows
     // are to each other, up to half a line more: a paragraph a paragraph gap away is not a band
     // that belongs to the table (#7304).
-    let near_run = |run: &[Vec<(usize, usize)>], band: &[(usize, usize)], above: bool| -> bool {
-        let spans: Vec<[f64; 2]> = run.iter().map(|row| row_span(row)).collect();
-        let widest = spans.windows(2).map(|w| w[0][0] - w[1][1]).fold(0.0, f64::max);
-        let (Some(first), Some(last)) = (spans.first(), spans.last()) else { return false };
+    let near_run = |[top, bottom, widest]: [f64; 3], band: &[(usize, usize)], above: bool| -> bool {
         let b = row_span(band);
-        let gap = if above { b[0] - first[1] } else { last[0] - b[1] };
+        let gap = if above { b[0] - top } else { bottom - b[1] };
         let size = band.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.size).fold(0.0, f64::max);
         gap <= widest + 0.5 * size
     };
@@ -591,20 +596,17 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             i += 1;
         }
         let end = i; // run = rows[start..end]
+        let run = &rows[start..end];
         let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
-        if start > 0
-            && rows[start - 1].len() == 1
-            && spans_run(&run_edges(&rows[start..end]), rows[start - 1][0].1)
-            && near_run(&rows[start..end], &rows[start - 1], true)
-        {
+        let header = start > 0 && rows[start - 1].len() == 1 && spans_run(&run_edges(run), rows[start - 1][0].1);
+        let footer = end < rows.len() && rows[end].len() == 1 && spans_run(&run_edges(run), rows[end][0].1);
+        // The header and footer checks share one measurement of the run's spacing.
+        let spacing = if header || footer { run_spacing(run) } else { None };
+        if header && spacing.is_some_and(|s| near_run(s, &rows[start - 1], true)) {
             pieces.push(rows[start - 1].clone());
         }
-        pieces.extend(rows[start..end].iter().cloned());
-        if end < rows.len()
-            && rows[end].len() == 1
-            && spans_run(&run_edges(&rows[start..end]), rows[end][0].1)
-            && near_run(&rows[start..end], &rows[end], false)
-        {
+        pieces.extend(run.iter().cloned());
+        if footer && spacing.is_some_and(|s| near_run(s, &rows[end], false)) {
             pieces.push(rows[end].clone());
         }
         flush(&mut pieces, &mut out, &mut consumed, &mut budget);

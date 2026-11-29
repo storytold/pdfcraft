@@ -743,8 +743,6 @@ fn sentences_that_run_on_into_links_are_not_a_table() {
     assert_eq!(h.matches("https://example.org/event").count(), 3, "{h}");
 }
 
-/// A continuation can drift into a grid column covered by the preceding cell's span.
-/// It must remain available as paragraph text if that slot never becomes an output cell.
 /// #7304: a short paragraph that starts at a table's left edge, a paragraph gap above or under
 /// it, stays a paragraph; a band as close as the table's rows still joins it.
 #[test]
@@ -768,6 +766,8 @@ fn a_paragraph_a_paragraph_gap_from_a_table_is_not_its_row() {
     assert!(h.contains("<td colspan=\"2\">Electricity</td>") && h.contains("<td colspan=\"2\">Totals</td>"), "{h}");
 }
 
+/// A continuation can drift into a grid column covered by the preceding cell's span.
+/// It must remain available as paragraph text if that slot never becomes an output cell.
 #[test]
 fn table_spans_do_not_consume_text_they_do_not_emit() {
     let mut blocks = vec![
