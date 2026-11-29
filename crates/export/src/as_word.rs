@@ -1271,7 +1271,7 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
     // the reading order.
     let blocks = reading_order(page, page.blocks.iter().map(|bl| (bl.rect, bl.size, bl)).collect());
     for (i, bl) in blocks.into_iter().enumerate() {
-        anchor.push_object(text_float(b, page.height, bl, i, body), &CharProps::default());
+        anchor.push_object(text_float(b, page, bl, i, body), &CharProps::default());
     }
     drawing(b, page, &mut anchor);
     for (n, im) in page.images.iter().enumerate() {
@@ -1282,10 +1282,29 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
     b.body.push(Block::Para(anchor));
 }
 
-/// Block `bl` as a text box at its place on a page `page_height` tall, turned as the PDF turns
-/// it: watermark-sized text (twice the `body` size) behind the page's text, other text in front,
-/// in `order` within its layer.
-fn text_float(b: &mut Builder, page_height: f64, bl: &crate::layout::Block, order: usize, body: f64) -> InlineObject {
+/// Whether `bl` is a watermark on `page`, whose body text is `body` points: watermark-sized
+/// (twice the body size), set over the page's other text, and not on a box the page fills. A
+/// title set large on a coloured band is painted over the band, so it is ordinary text and
+/// stays in front of it; behind the text it would vanish under the band.
+fn watermark(page: &Page, bl: &crate::layout::Block, body: f64) -> bool {
+    if bl.size < 2.0 * body {
+        return false;
+    }
+    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let shared = |a: [f64; 4], b: [f64; 4]| area([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
+    let own = area(bl.rect);
+    // The boxes `drawing` draws: white ones are not drawn, so they cover nothing.
+    let drawn = page.fills.iter().filter(|f| f.rect.iter().all(|v| v.is_finite()) && !f.color.iter().all(|c| *c >= 0.99));
+    // Bound the scans on hostile pages: past the budget, a box or block is not looked at.
+    let on_fill = own.is_finite() && own > 0.0 && drawn.take(MAX_DRAWINGS).any(|f| shared(bl.rect, f.rect) * 2.0 >= own);
+    let over_text = page.blocks.iter().take(10_000).any(|o| !std::ptr::eq(o, bl) && overlaps(bl.rect, o.rect));
+    !on_fill && over_text
+}
+
+/// Block `bl` of `page` as a text box at its place, turned as the PDF turns it: a [`watermark`]
+/// behind the page's text, other text in front, in `order` within its layer.
+fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: usize, body: f64) -> InlineObject {
+    let page_height = page.height;
     let rotation = layout_number(-bl.rotation).rem_euclid(360.0);
     let (sin, cos) = rotation.to_radians().sin_cos();
     let (bw, bh) = (layout_number(bl.rect[2] - bl.rect[0]).max(1.0), layout_number(bl.rect[3] - bl.rect[1]).max(1.0));
@@ -1312,7 +1331,7 @@ fn text_float(b: &mut Builder, page_height: f64, bl: &crate::layout::Block, orde
     }
     // Each layer keeps to its range, however many blocks a hostile page has.
     let order = u32::try_from(order).unwrap_or(u32::MAX).min(Z_PICTURE - Z_WATERMARK - 1);
-    let watermark = bl.size >= 2.0 * body;
+    let watermark = watermark(page, bl, body);
     let float = Float {
         wrap: if watermark { Wrap::BehindText } else { Wrap::InFrontOfText },
         h_rel: Anchor::Page,
@@ -1700,7 +1719,7 @@ fn island_floats<'a>(b: &mut Builder<'a>, page: &Page, source: &'a Page, islands
         anchor.push_object(frame, &CharProps::default());
     }
     for (i, bl) in page.blocks.iter().enumerate().filter(|(i, _)| islands.blocks.get(*i).copied().unwrap_or(false)) {
-        anchor.push_object(text_float(b, page.height, bl, i, body), &CharProps::default());
+        anchor.push_object(text_float(b, page, bl, i, body), &CharProps::default());
     }
     b.body.push(Block::Para(anchor));
 }

@@ -285,6 +285,48 @@ fn word_overlap_does_not_consume_invoice_body_space() {
     assert!(draft.z < picture.z && picture.z < meter.z, "{} < {} < {}", draft.z, picture.z, meter.z);
 }
 
+/// A title set large on a coloured band is painted over the band: in Word it stays in front of
+/// the band's box, or the band hides it. A large turned word set over the body text, on no box,
+/// is a watermark and still goes behind the text. A large heading clear of the text is not one
+/// either, so a picture behind the text does not cover it.
+#[test]
+fn word_keeps_a_title_on_its_band_and_a_watermark_behind_the_text() {
+    let mut p = table_page();
+    // A picture over the notes keeps the page positioned.
+    p.images = page().images;
+    let navy = [0.05, 0.1, 0.3];
+    p.fills.push(Fill { rect: [0.0, 700.0, 612.0, 780.0], color: navy });
+    let on_band = |t: &str, rect: [f64; 4], size: f64| Block { size, color: [1.0; 3], ..block(t, rect[0], rect[1], rect[2], rect[3]) };
+    // The title's box reaches into the line under it, on the same band.
+    p.blocks.push(on_band("Site Review", [72.0, 720.0, 540.0, 770.0], 40.0));
+    p.blocks.push(on_band("Prepared for the board", [72.0, 706.0, 300.0, 722.0], 11.0));
+    p.blocks.push(Block { size: 60.0, color: [0.85; 3], rotation: 45.0, ..block("CONFIDENTIAL", 300.0, 500.0, 560.0, 680.0) });
+    // On the picture, in the gap between the notes and the table.
+    p.blocks.push(Block { size: 30.0, ..block("Findings", 80.0, 480.0, 260.0, 520.0) });
+    let doc = craft_docx::read(&docx(&[p], "Review")).unwrap();
+    use craft_wordmodel::para::Wrap;
+    let objects = body_objects(&doc);
+    let shape = |text: &str| objects.iter().copied().find(|o| shape_text(&doc, o) == text).and_then(float_of);
+    let band = objects
+        .iter()
+        .copied()
+        .find(|o| matches!(o, craft_wordmodel::InlineObject::Shape { fill: Some(craft_wordmodel::fill::Fill::Solid { color, .. }), .. } if *color == craft_wordmodel::Rgb(13, 26, 77)))
+        .and_then(float_of)
+        .expect("the band is drawn");
+    let title = shape("Site Review").expect("the title is a text box");
+    let meter = shape("Meter").expect("Meter is a text box");
+    let mark = shape("CONFIDENTIAL").expect("the watermark is a text box");
+    let heading = shape("Findings").expect("the heading is a text box");
+    let picture = objects.iter().copied().find(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. })).and_then(float_of).expect("the picture");
+    let in_front = |a: &craft_wordmodel::para::Float, b: &craft_wordmodel::para::Float| {
+        (a.wrap == b.wrap && a.z > b.z) || (a.wrap == Wrap::InFrontOfText && b.wrap == Wrap::BehindText)
+    };
+    assert!(in_front(title, band), "the title stays over its band: {title:?} {band:?}");
+    assert!(in_front(meter, mark), "the watermark stays behind the text: {mark:?} {meter:?}");
+    assert!(in_front(heading, picture), "the heading stays over the picture: {heading:?} {picture:?}");
+    assert_eq!(mark.wrap, Wrap::BehindText);
+}
+
 #[test]
 fn word_rotated_pages_keep_separate_page_sizes_and_unique_shapes() {
     let mut p = table_page();
