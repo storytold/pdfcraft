@@ -1723,6 +1723,33 @@ fn a_run_on_a_justified_line_runs_on_across_a_stretched_space() {
     assert!(!texts.iter().any(|t| t.contains("as {i5")), "{texts:?}");
 }
 
+/// A justified line's stretched space after an abbreviation set as a run of its own ("e.g." in
+/// italics) is a word space like any other, at any text size: an abbreviation is no list item's
+/// label, which stands a tab before its text.
+#[test]
+fn a_stretched_space_after_an_abbreviation_is_a_word_space() {
+    for size in [8.0, 10.0, 14.0] {
+        let h = 1.2 * size;
+        // Four words of the lead spaced 0.6 em apart, then the runs 0.7 and 0.8 em apart:
+        // past a loose line's word space, within this line's stretched one.
+        let mut x = 72.0;
+        let row: Vec<[f64; 4]> = [2.0, 1.0, 3.0, 2.0]
+            .iter()
+            .map(|w| {
+                let b = [x, 700.0, x + w * size, 700.0 + h];
+                x += (w + 0.6) * size;
+                b
+            })
+            .collect();
+        let end = row.last().map_or(72.0, |w| w[2]);
+        let lead = Block { size, row_words: vec![row], ..block("some of the tools,", 72.0, 700.0, end, 700.0 + h) };
+        let abbr = Block { size, italic: true, ..block("e.g.", end + 0.7 * size, 700.0, end + 2.7 * size, 700.0 + h) };
+        let rest = Block { size, ..block("rulers and pens", end + 3.5 * size, 700.0, end + 11.0 * size, 700.0 + h) };
+        let texts = word_texts(vec![lead, abbr, rest]);
+        assert!(texts.iter().any(|t| t == "some of the tools, e.g. rulers and pens"), "{size}: {texts:?}");
+    }
+}
+
 /// On a page of columns, a line in the right column runs on into the line below it in that column,
 /// not into a paragraph of the left column whose first line starts between the two.
 #[test]

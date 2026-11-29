@@ -212,15 +212,20 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Whether `text` is a list item's number or letter set on its own: one to three digits, or one
-/// letter, and a full stop or a closing parenthesis ("1.", "a.", "12)").
-fn is_item_label(text: &str) -> bool {
+/// Whether `text` is a list item's number or letter set on its own: one to three digits, one
+/// letter, or a roman numeral of up to four letters in one case, and a full stop or a closing
+/// parenthesis ("1.", "a.", "12)", "iv.", "XII)"). These are the labels a list's numbering
+/// formats write (ECMA-376 §17.18.59, `decimal`, `lowerLetter`, `lowerRoman` and their capital
+/// forms); an abbreviation ("etc.", "e.g.", "No.") is no label.
+pub(crate) fn is_item_label(text: &str) -> bool {
     let t = text.trim();
     let Some(mark) = t.chars().last() else { return false };
     let Some(head) = t.strip_suffix(mark) else { return false };
     let digits = head.chars().all(|c| c.is_ascii_digit()) && (1..=3).contains(&head.len());
     let letter = head.chars().count() == 1 && head.chars().all(char::is_alphabetic);
-    matches!(mark, '.' | ')') && (digits || letter)
+    let roman = (1..=4).contains(&head.len())
+        && (head.chars().all(|c| matches!(c, 'i' | 'v' | 'x' | 'l' | 'c')) || head.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C')));
+    matches!(mark, '.' | ')') && (digits || letter || roman)
 }
 
 /// The numbered and lettered list items of a page whose text wraps back under its label, as
@@ -310,7 +315,7 @@ pub(crate) fn list_item(text: &str) -> bool {
 /// Whether a line's text ends a sentence (closing quotes and brackets aside). Text set without
 /// paragraph spacing gives no other sign that a paragraph ends there, so such a line is left
 /// apart from the next rather than joined to it wrongly.
-fn ends_sentence(text: &str) -> bool {
+pub(crate) fn ends_sentence(text: &str) -> bool {
     text.trim_end()
         .trim_end_matches(['"', '\'', '”', '’', '“', '»', ')', ']', '」', '』'])
         .ends_with(['.', '!', '?', ':', ';', '…', '。', '！', '？'])

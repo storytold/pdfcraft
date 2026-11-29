@@ -332,8 +332,10 @@ const JUSTIFIED_GAP: f64 = 1.0;
 /// rounding and a glyph's side bearing.
 const SPACE_SLACK: f64 = 1.3;
 
-/// [`SPACE_SLACK`] after a run that ends a sentence: typesetters set a sentence's space wider than
-/// a word space, and a justified line stretches it more.
+/// [`SPACE_SLACK`] after a run that ends a sentence or a clause (`flow::ends_sentence`):
+/// typesetters set the space after a full stop, a colon or a semicolon wider than a word space
+/// (TeX's space factors stretch it 1.5 to 3 times as much after `;`, `:` and `.`), and a
+/// justified line stretches it more.
 const SENTENCE_SLACK: f64 = 2.0;
 
 /// At least this many word spaces on a line say how wide it sets them.
@@ -445,13 +447,6 @@ fn on_column_edge(rows: &Rows, from: &[Option<usize>], start: [f64; 4]) -> bool 
     })
 }
 
-/// Whether `text` is a list item's number or letter alone: a word of up to four characters that
-/// opens with a letter or a digit and ends in `.` or `)` ("2.", "b)", "iv.").
-fn list_marker(text: &str) -> bool {
-    let t = text.trim();
-    t.chars().count() <= 4 && t.ends_with(['.', ')']) && t.chars().next().is_some_and(char::is_alphanumeric) && !t.contains(char::is_whitespace)
-}
-
 /// Joins the runs a justified line set apart ([`continued_from`]'s second pass). Justifying a line
 /// stretches each of its word spaces alike, so a run in another font (a code word, a formula, small
 /// capitals) can stand more than [`INLINE_GAP`] after the run before it. A block no run continues
@@ -487,11 +482,11 @@ fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
         };
         // A list item's number ("2.", "b)") stands a tab before its text; whether they read as one
         // item is the lists' business, not the line's spacing.
-        if blocks.get(ai).is_some_and(|a| list_marker(&a.text)) {
+        if blocks.get(ai).is_some_and(|a| super::flow::is_item_label(&a.text)) {
             continue;
         }
         let Some(space) = line_space(blocks, &rows, bi, b.size) else { continue };
-        let ends_sentence = blocks.get(ai).is_some_and(|a| a.text.trim_end().ends_with(['.', '?', '!']));
+        let ends_sentence = blocks.get(ai).is_some_and(|a| super::flow::ends_sentence(&a.text));
         let slack = if ends_sentence { SENTENCE_SLACK } else { SPACE_SLACK };
         if gap <= slack * space
             && !on_column_edge(&rows, &first, start)
