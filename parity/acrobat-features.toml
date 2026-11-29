@@ -1736,8 +1736,8 @@ milestone = "M4"
 status = "shipped"
 commands = []
 tools = []
-evidence = ["crates/ui-egui/tests/it/ui.rs::every_catalog_tool_is_listed_after_view_more", "crates/engine/src/commands.rs::every_ready_catalogue_item_is_a_registered_command"]
-notes = ""
+evidence = ["crates/ui-egui/tests/it/ui.rs::every_catalog_tool_is_listed_after_view_more", "crates/ui-egui/tests/it/ui.rs::short_tools_dock_wheel_reaches_view_more_and_the_last_tool", "crates/ui-egui/tests/it/ui.rs::short_tools_dock_reveals_the_row_focused_by_the_keyboard", "crates/engine/src/commands.rs::every_ready_catalogue_item_is_a_registered_command"]
+notes = "The All tools dock scrolls its tool rows and View more or View less together when they overflow. Keyboard navigation reveals the focused row (#8653)."
 
 [[feature]]
 id = "view.command-palette"

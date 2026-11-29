@@ -206,6 +206,151 @@ fn home_removes_one_recent_file_or_clears_them_all() {
     assert!(h.query_by_label("Clear Recent Files").is_none(), "and goes away with nothing left to clear");
 }
 
+fn tools_dock(height: f32) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "tools.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    h.set_size(egui::vec2(1400.0, height));
+    h.run_steps(4);
+    h
+}
+
+fn tool_row<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by(move |node| {
+        node.role() == egui::accesskit::Role::ListItem
+            && node.label().is_some_and(|name| name == label || name.strip_prefix(label).is_some_and(|tail| tail.starts_with(',')))
+    })
+}
+
+fn tools_dock_rect(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+    let header = h.get_by_label("Close All tools").rect();
+    let first = tool_row(h, "Export a PDF").rect();
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape) if shape.rect.contains_rect(first) && shape.rect.contains_rect(header) => Some(shape.rect),
+            _ => None,
+        })
+        .min_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the Tools dock surface around its header and first row")
+}
+
+/// The framework paints scrollbar parts, so find the narrow, rounded vertical bar on the end of the dock.
+fn tools_scrollbar(h: &Harness<'static, PdfCraftApp>, dock: egui::Rect) -> Option<egui::Rect> {
+    let header = h.get_by_label("Close All tools").rect();
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape)
+                if shape.corner_radius.ne > 0
+                    && shape.rect.height() > shape.rect.width() * 5.0
+                    && shape.rect.width() > 1.0
+                    && shape.rect.left() >= header.right()
+                    && shape.rect.top() >= header.bottom()
+                    && dock.contains_rect(shape.rect) =>
+            {
+                Some(shape.rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+}
+
+fn wheel_down_tools(h: &mut Harness<'static, PdfCraftApp>, over: egui::Pos2, distance: f32) {
+    support::input::one_frame(
+        h,
+        [
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -distance),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ],
+    );
+    h.run_steps(3);
+}
+
+#[test]
+fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let header = h.get_by_label("Close All tools").rect();
+    let row = tool_row(&h, "Export a PDF").rect();
+    let over = row.center();
+    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
+    let collapsed_row = tool_row(&h, "Use a certificate").rect();
+    let collapsed_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the collapsed list's overflow");
+    assert!(collapsed_row.right() <= collapsed_bar.left(), "the collapsed row clears the scrollbar");
+
+    h.get_by_label("View more").click();
+    h.run_steps(4);
+    assert!(h.state().all_tools_expanded);
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    let last_tool = pdfcraft_engine::catalog::TOOL_GROUPS.last().unwrap().label;
+    let last = tool_row(&h, last_tool).rect();
+    assert!(dock.contains_rect(last) && dock.contains_rect(h.get_by_label("View less").rect()), "the wheel reaches the end of the expanded list");
+    let expanded_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the expanded list's overflow");
+    assert!(last.right() <= expanded_bar.left(), "the last row clears the scrollbar");
+    assert_eq!(h.get_by_label("Close All tools").rect(), header, "the dock header stays fixed");
+
+    h.get_by_label("View less").click();
+    h.run_steps(4);
+    assert!(!h.state().all_tools_expanded);
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "collapsing clamps the scroll position to the shorter list");
+}
+
+#[test]
+fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
+    let target = "Redact a PDF";
+    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    tool_row(&h, first).focus();
+    h.run_steps(2);
+    assert!(tool_row(&h, first).is_focused());
+    let list_focus = h.ctx.memory(|m| m.focused()).expect("the list owns egui keyboard focus");
+    for group in pdfcraft_engine::catalog::TOOL_GROUPS.iter().skip(1) {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        if group.label == target {
+            break;
+        }
+    }
+    // Craft gives keyboard focus to the list and delegates its accessible focus to the current row.
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(list_focus));
+    assert!(tool_row(&h, target).is_focused(), "the keys move focus to the target row");
+    assert!(dock.contains_rect(tool_row(&h, target).rect()), "keyboard focus brings the row into view");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("redact"));
+}
+
+#[test]
+fn tall_tools_dock_keeps_even_margins_without_a_scrollbar() {
+    let mut h = tools_dock(1200.0);
+    let dock = tools_dock_rect(&h);
+    let first_row = tool_row(&h, "Export a PDF").rect();
+    let left = first_row.left() - dock.left();
+    let right = dock.right() - first_row.right();
+    assert!((left - right).abs() <= 1.0, "a fitting list has even side margins");
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()));
+    assert!(tools_scrollbar(&h, dock).is_none(), "a fitting collapsed list has no scrollbar");
+    h.get_by_label("View more").click();
+    h.run_steps(4);
+    assert!(h.state().all_tools_expanded);
+    assert!(dock.contains_rect(h.get_by_label("View less").rect()));
+    assert!(tools_scrollbar(&h, dock).is_none(), "a fitting expanded list has no scrollbar");
+    assert_eq!(tool_row(&h, "Export a PDF").rect(), first_row, "expanding a fitting list leaves its first row in place");
+}
+
 #[test]
 fn every_catalog_tool_is_listed_after_view_more() {
     let mut h = harness(|_| {});
