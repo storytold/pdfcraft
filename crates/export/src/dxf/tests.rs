@@ -365,6 +365,14 @@ fn a_scale_that_makes_the_page_infinite_is_refused() {
     assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: f64::MAX, ..R2000 }), Err(DxfError::BadOptions));
 }
 
+/// A point that is finite on the page but not once scaled is refused, not written as infinity.
+#[test]
+fn a_drawing_that_scales_past_finite_is_refused() {
+    let d = page("1.0e300 0 m 0 0 l S", "", &[]);
+    assert_eq!(dxf(&d, 0, &DxfOptions { scale: 1e10, ..R2000 }), Err(DxfError::BadOptions));
+    assert!(dxf(&d, 0, &R2000).is_ok());
+}
+
 #[test]
 fn a_form_drawing_itself_under_two_names_is_entered_once() {
     let f = form("0 0 m 1 0 l S /F Do /G Do", "/Resources << /XObject << /F 5 0 R /G 5 0 R >> >>");

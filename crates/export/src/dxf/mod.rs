@@ -23,7 +23,8 @@ pub const MAX_DXF_SEGMENTS: usize = 1_000_000;
 
 /// Most points one export writes: polyline vertices (chords included), centres and control
 /// points, with one more for each entity. Each becomes a few hundred bytes of model, tags and
-/// text while the file is built, a few hundred MB at the cap.
+/// text while the file is built; with the tag strings and the final text alive together the
+/// peak at the cap is about 1 GB.
 pub const MAX_DXF_POINTS: usize = 1_000_000;
 
 /// What one export may read and write.
@@ -112,7 +113,7 @@ pub enum DxfError {
     /// The document has no page at that index.
     NoPage,
     /// The scale is not a finite number above zero, the tolerance is not finite, or the page
-    /// at that scale is too large for a finite size.
+    /// or the drawing on it is too large at that scale for finite coordinates.
     BadOptions,
 }
 
@@ -120,7 +121,9 @@ impl std::fmt::Display for DxfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             DxfError::NoPage => "the page does not exist",
-            DxfError::BadOptions => "the DXF scale must be a finite number above zero that keeps the page size finite, and the tolerance finite",
+            DxfError::BadOptions => {
+                "the DXF scale must be a finite number above zero that keeps the page and its drawing finite, and the tolerance finite"
+            }
         })
     }
 }
@@ -154,12 +157,12 @@ pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLi
         Some(c) => walk::walk(doc, c, resources, view, limits.segments),
         None => walk::Walked::default(),
     };
-    Ok(write(&walked, [w, h], opts, limits.points))
+    write(&walked, [w, h], opts, limits.points)
 }
 
 /// The walked paths as a DXF file, the page `size` in PDF points, writing at most
-/// `max_points` points.
-fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: usize) -> (Vec<u8>, DxfOutcome) {
+/// `max_points` points. A drawing whose scaled points are not all finite is refused.
+fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: usize) -> Result<(Vec<u8>, DxfOutcome), DxfError> {
     let outcome = DxfOutcome {
         skipped_text: walked.text_objects,
         skipped_images: walked.images,
@@ -168,6 +171,10 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
         ..DxfOutcome::default()
     };
     let s = opts.units.per_point() * opts.scale;
+    let drawn = extents(&walked.subpaths, s);
+    if drawn.is_none() && !walked.subpaths.is_empty() {
+        return Err(DxfError::BadOptions);
+    }
     let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance.abs(), splines: opts.version.r2000() };
     let mut out = fit::Out::new(outcome, max_points);
     for sp in &walked.subpaths {
@@ -181,13 +188,13 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
         format: opts.version,
         insunits: opts.units.insunits(),
         metric: opts.units == DxfUnits::Millimetres,
-        extents: extents(&walked.subpaths, s).unwrap_or(limits),
+        extents: drawn.unwrap_or(limits),
         limits,
         entities: out.kinds.into_iter().map(entity).collect(),
         ..Drawing::default()
     };
     let (tags, _) = drawing.tags();
-    (craft_dxf::write_ascii(&tags).into_bytes(), out.outcome)
+    Ok((craft_dxf::write_ascii(&tags).into_bytes(), out.outcome))
 }
 
 fn entity(kind: EntityKind) -> Entity {
