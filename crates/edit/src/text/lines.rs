@@ -10,6 +10,12 @@ impl TextLine {
         self.origin.baseline
     }
 
+    /// The text rise (`Ts`, §9.3.7) the line starts drawn with, in user space: positive is raised
+    /// (a superscript), negative lowered (a subscript), zero on the baseline.
+    pub fn rise(&self) -> f64 {
+        self.origin.state.rise * self.origin.k
+    }
+
     /// Paint position of the line's first operator: `(content-stream index, operator index in
     /// the page's joined stream)`. A line joins runs painted at different times, so anything
     /// painted after this position may lie on top of part of it.
