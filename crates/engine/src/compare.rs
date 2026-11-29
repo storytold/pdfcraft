@@ -17,6 +17,13 @@ use crate::{DocId, Edit, EditError, Markup, NewAnnotation, NoteIcon, Session, Sh
 /// (the Word and PowerPoint writers keep at most 512 MiB of them as well).
 pub const MAX_EXPORT_IMAGE_BYTES: usize = 512 << 20;
 
+/// The resolution a page with nothing but drawing is pictured at in an Office export.
+const DRAWN_PAGE_DPI: f64 = 150.0;
+
+/// At most this many drawn-only pages of one export are pictured; the rest are reported as
+/// incomplete.
+const MAX_DRAWN_PAGES: usize = 100;
+
 /// Acrobat's compare colours: replaced blue, inserted green, deleted red.
 pub fn colour(kind: Kind) -> crate::Rgb {
     match kind {
@@ -379,6 +386,43 @@ impl crate::Document {
         (pages, truncated)
     }
 
+    /// Pages with no text and no pictures that still draw something (lettering set as outlines, a
+    /// drawing) keep it as a lossless picture of the whole page, at [`DRAWN_PAGE_DPI`]: their text
+    /// can't be read, and the export would otherwise leave them blank. Returns the pages it could
+    /// not picture (past [`MAX_DRAWN_PAGES`], or a render that failed).
+    fn picture_drawn_pages(&self, pages: &mut [pdfcraft_export::Page]) -> Vec<usize> {
+        let mut exporter: Option<crate::export::Exporter> = None;
+        let (mut pictured, mut missed) = (0usize, Vec::new());
+        for (i, page) in pages.iter_mut().enumerate() {
+            if !page.blocks.is_empty() || !page.images.is_empty() {
+                continue;
+            }
+            if pictured >= MAX_DRAWN_PAGES {
+                missed.push(i);
+                continue;
+            }
+            let ex = exporter.get_or_insert_with(|| crate::export::Exporter::new(self));
+            match ex.png_unless_blank(i, DRAWN_PAGE_DPI) {
+                Ok(Some(png)) => {
+                    let (w, h) = (page.width, page.height);
+                    page.images.push(pdfcraft_export::Image {
+                        ext: "png",
+                        bytes: Arc::from(png),
+                        rect: [0.0, 0.0, w, h],
+                        size: [w, h],
+                        rotation: 0.0,
+                    });
+                    // The picture holds the drawing: its lines and boxes are not drawn again.
+                    (page.rules, page.rule_colors, page.rule_widths, page.fills) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                    pictured += 1;
+                }
+                Ok(None) => {}
+                Err(_) => missed.push(i),
+            }
+        }
+        missed
+    }
+
     /// The document as a Word, PowerPoint, HTML or RTF file.
     pub fn export_office(&self, format: OfficeFormat) -> Vec<u8> {
         self.export_office_checked(format).bytes
@@ -388,7 +432,12 @@ impl crate::Document {
     /// ([`OfficeExport::truncated_pages`]).
     pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
         // Markdown leaves pictures out.
-        let (pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        let (mut pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        if !matches!(format, OfficeFormat::Markdown) {
+            truncated_pages.extend(self.picture_drawn_pages(&mut pages));
+            truncated_pages.sort_unstable();
+            truncated_pages.dedup();
+        }
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         // Word and HTML name the document's language (`/Lang`), so spelling is checked in it.
         let language = self.initial_view().language;

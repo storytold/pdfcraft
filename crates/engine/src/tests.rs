@@ -16284,3 +16284,26 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+/// A page with no text and no pictures that still draws (lettering set as outlines) keeps its
+/// drawing in an Office export as a picture of the page; a blank page gets none.
+#[test]
+fn exporting_office_keeps_a_page_drawn_without_text() {
+    let pdf = |content: &'static [u8]| {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>")
+            .stream("", content)
+            .build()
+    };
+    let mut s = Session::new();
+    // A letter's outline, filled: a curve, no font.
+    let drawn = s.open("drawn.pdf", None, Arc::new(pdf(b"0 0 0 rg 50 50 m 50 150 l 100 200 150 200 150 150 c 150 50 l h f")), None).unwrap();
+    let blank = s.open("blank.pdf", None, Arc::new(pdf(b"")), None).unwrap();
+    let media = |docx: &[u8]| docx.windows(16).filter(|w| *w == b"word/media/image").count();
+    let docx = s.get(drawn).unwrap().export_office(compare::OfficeFormat::Docx);
+    assert!(media(&docx) > 0, "the drawing is pictured");
+    let docx = s.get(blank).unwrap().export_office(compare::OfficeFormat::Docx);
+    assert_eq!(media(&docx), 0, "a blank page stays blank");
+}

@@ -146,6 +146,18 @@ impl Exporter {
         encode_png(r.width, r.height, &r.rgba)
     }
 
+    /// [`Exporter::png`], or `None` when the page draws nothing but blank paper (every pixel white
+    /// or transparent).
+    pub(crate) fn png_unless_blank(&mut self, page: usize, dpi: f64) -> Result<Option<Vec<u8>>, String> {
+        self.check(page)?;
+        let r = self.renderer.render(RenderRequest { page, scale: (dpi.clamp(18.0, 1200.0) / 72.0) as f32, ..Default::default() });
+        if let Some(e) = r.error {
+            return Err(format!("page {}: {e}", page + 1));
+        }
+        let blank = r.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0 || px[..3].iter().all(|c| *c >= 250));
+        if blank { Ok(None) } else { encode_png(r.width, r.height, &r.rgba).map(Some) }
+    }
+
     /// Page `page` as an image file of `format`, which says the resolution it was drawn at.
     pub fn image(&mut self, page: usize, dpi: f64, format: ImageFormat) -> Result<Vec<u8>, String> {
         self.check(page)?;
