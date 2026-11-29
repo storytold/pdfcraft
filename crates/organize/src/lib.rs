@@ -353,21 +353,27 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
             dead.push((root, b"OpenAction"));
         }
     }
+    // Outline items whose destination this call removes. Only these seed the pruning, so a
+    // bookmark that never had a destination survives every deletion.
+    let stripped: std::collections::HashSet<ObjRef> = dead.iter().map(|(h, _)| *h).filter(|h| outline_items.contains(h)).collect();
     for (h, key) in dead {
         doc.update_dict(h, |d| {
             d.remove(key);
         })?;
     }
-    // Every destinationless item, not only those that just lost theirs: a heading kept by an
-    // earlier deletion goes too once its last child does.
-    let candidates: Vec<ObjRef> =
-        outline_items.iter().copied().filter(|h| doc.get(*h).as_dict().is_some_and(|d| !d.contains(b"Dest") && !d.contains(b"A"))).collect();
-    // An item is an orphan once every child of it is one too, so removal cascades up any depth.
+    let destinationless = |h: ObjRef| doc.get(h).as_dict().is_some_and(|d| !d.contains(b"Dest") && !d.contains(b"A"));
+    // An item goes once it has no destination and every child of it goes, and it either lost its
+    // destination here or has children: so removal cascades up any depth, and a heading kept by an
+    // earlier deletion goes once this call removes its last children.
     let mut orphans: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
     loop {
         let before = orphans.len();
-        for &h in &candidates {
-            if !orphans.contains(&h) && outline::children(doc, h).iter().all(|k| orphans.contains(k)) {
+        for &h in &outline_items {
+            if orphans.contains(&h) || !destinationless(h) {
+                continue;
+            }
+            let kids = outline::children(doc, h);
+            if (stripped.contains(&h) || !kids.is_empty()) && kids.iter().all(|k| orphans.contains(k)) {
                 orphans.insert(h);
             }
         }

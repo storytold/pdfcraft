@@ -929,6 +929,52 @@ fn deleting_the_last_child_page_later_removes_the_kept_heading() {
     }
 }
 
+/// Takes the destination off the bookmark titled `title`, as a placeholder bookmark has none.
+fn strip_destination(doc: &mut Document, title: &str) {
+    let item = crate::outline::items(doc)
+        .into_iter()
+        .find(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Title")).and_then(Object::as_string).is_some_and(|t| t.bytes == title.as_bytes()))
+        .unwrap();
+    doc.update_dict(item, |d| {
+        d.remove(b"Dest");
+    })
+    .unwrap();
+}
+
+/// A placeholder bookmark (no destination), and a heading with no destination whose only
+/// child is a placeholder, next to a bookmark to page 2.
+fn doc_with_placeholders() -> Document {
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Placeholder", 0).unwrap();
+    add_bookmark(&mut doc, &[], 2, "Group", 0).unwrap();
+    add_bookmark(&mut doc, &[2], 0, "Inner", 0).unwrap();
+    add_bookmark(&mut doc, &[], 3, "Second", 1).unwrap();
+    for t in ["Placeholder", "Group", "Inner"] {
+        strip_destination(&mut doc, t);
+    }
+    doc
+}
+
+#[test]
+fn deleting_a_page_keeps_bookmarks_that_never_had_a_destination() {
+    let mut doc = doc_with_placeholders();
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep", "Placeholder", "Group[Inner]"]);
+    }
+}
+
+#[test]
+fn replacing_a_page_keeps_bookmarks_that_never_had_a_destination() {
+    let mut doc = doc_with_placeholders();
+    let src = doc_a();
+    replace_pages(&mut doc, &[1], &src, &[0]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep", "Placeholder", "Group[Inner]", "Second"]);
+    }
+}
+
 #[test]
 fn deleting_a_page_drops_the_named_destinations_to_it() {
     // Four names (two in the /Names tree, two in the legacy /Dests dictionary) go to P1 or P3;
