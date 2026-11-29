@@ -2609,17 +2609,17 @@ fn two_column_page() -> Page {
 }
 
 /// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
-/// column's text before a column break and the right's after it, and the title above them in a
-/// section of one column.
+/// column's text before the right's with no forced break between them, and the title above them
+/// in a section of one column.
 #[test]
 fn a_two_column_page_is_two_word_columns() {
     let xml = part(&docx(&[two_column_page()], "Paper"), "word/document.xml");
     // 72..297 and 315..540: 225 pt columns (4500 twips) 18 pt (360) apart.
     assert_eq!(xml.matches("w:num=\"2\"").count(), 1, "{xml}");
     assert!(xml.contains("<w:col w:w=\"4500\" w:space=\"360\"/><w:col w:w=\"4500\""), "{xml}");
-    let brk = xml.find("w:type=\"column\"").expect("a column break");
     let (last_left, first_right) = (xml.find("Left paragraph 13").unwrap_or(usize::MAX), xml.find("Right paragraph 0").unwrap_or(0));
-    assert!(last_left < brk && brk < first_right, "left, break, right");
+    assert!(last_left < first_right, "left, then right");
+    assert!(!xml.contains("w:type=\"column\""), "the text runs on from one column to the next");
     // The title's section ends before the columns, in one column; the columns' starts below it.
     let title = xml.find("A Study of Two Columns").unwrap_or(usize::MAX);
     let first_sect = xml.find("<w:sectPr").unwrap_or(0);

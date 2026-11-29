@@ -744,18 +744,12 @@ impl<'a> Builder<'a> {
         self.flush_pictures(sec);
     }
 
-    /// Ends the left column: what follows starts the next one.
-    fn column_break(&mut self) {
-        let mut p = Paragraph::new();
-        p.props = exact_1pt();
-        p.push_text(&craft_wordmodel::para::COLUMN_BREAK.to_string(), &CharProps::default());
-        self.body.push(Block::Para(p));
-    }
-
     /// Flows the two columns of `split` (and what spans the page above and below them) in `sec`:
-    /// the band above in one column, then a section of two columns as wide as the PDF's with a
-    /// column break between them, then the band below in one column again. Returns the section the
-    /// page ends with.
+    /// the band above in one column, then a section of two columns as wide as the PDF's, the left
+    /// column's text then the right's, then the band below in one column again. Returns the section
+    /// the page ends with. No column break: Word sets text a little taller or shorter than the
+    /// PDF, and a forced break then leaves a gap or pushes the right column to the next page, where
+    /// letting the text run on keeps it together, as an edit would.
     fn flow_columns(&mut self, split: &'a columns::Split, sec: SectionProps) -> SectionProps {
         let has = |p: &Page| !p.blocks.is_empty() || !p.images.is_empty();
         let mut start = sec.start;
@@ -773,7 +767,6 @@ impl<'a> Builder<'a> {
         let left_sec = SectionProps { margin_right: sec.page_w - l_end as f32, ..sec.clone() };
         let right_sec = SectionProps { margin_left: r_start as f32, ..sec.clone() };
         self.flow_page(&split.left, &left_sec);
-        self.column_break();
         self.flow_page(&split.right, &right_sec);
         if !has(&split.bottom) {
             return cols;
