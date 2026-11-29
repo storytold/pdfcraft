@@ -129,7 +129,9 @@ impl Layouter<'_> {
             // would show it, and a list shows the label of the item its saved value names. Other
             // kinds keep the template's value: an image field's data is the picture drawn above,
             // and a password's data must not be drawn in the clear.
-            let data_value = matches!(f.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+            // A nameless field takes no part in data binding (XFA 3.3 p. 194): its text is the
+            // template's.
+            let data_value = (f.common.name.is_some() && matches!(f.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList))
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
