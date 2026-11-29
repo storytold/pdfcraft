@@ -8238,3 +8238,81 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
         lines[5]
     );
 }
+
+#[test]
+fn a_single_path_write_preserves_a_sibling_bindings_legacy_spelling() {
+    for sibling in ["Stra_e", "Strañe"] {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form"><field name="Straße"><ui><textEdit/></ui></field><area name="group"><field name="{sibling}"><ui><textEdit/></ui></field></area></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Stra_e>keep</Stra_e></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        for picture in [false, true] {
+            let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+            let path = som_to_path("form[0].Straße[0]");
+            if picture {
+                write_data_image(&mut doc, &path, "image/gif", TINY_GIF, None).unwrap();
+            } else {
+                write_data_value(&mut doc, &path, "edited").unwrap();
+            }
+            let packet = read_packets(&doc).unwrap().unwrap().xdp;
+            assert!(packet.contains("<Stra_e>keep</Stra_e>") && packet.contains("<Straße"), "{packet}");
+        }
+    }
+}
+
+#[test]
+fn legacy_writes_without_a_readable_template_keep_unowned_nodes() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template/><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Stra_e>keep</Stra_e></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    for picture in [false, true] {
+        let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+        let path = som_to_path("form[0].Straße[0]");
+        if picture {
+            write_data_image(&mut doc, &path, "image/gif", TINY_GIF, None).unwrap();
+        } else {
+            write_data_value(&mut doc, &path, "edited").unwrap();
+        }
+        let packet = read_packets(&doc).unwrap().unwrap().xdp;
+        assert!(packet.contains("<Stra_e>keep</Stra_e>") && packet.contains("<Straße"), "{packet}");
+    }
+}
+
+#[test]
+fn dynamic_repeated_legacy_rows_only_extend_a_current_group_from_its_tail() {
+    let fresh = "<Grüppe><item>current</item></Grüppe>";
+    let old = "<Gr_ppe><item>old</item></Gr_ppe>";
+    for (rows, expected) in [(format!("{fresh}{old}"), 2), (format!("{old}{fresh}{old}"), 1), (format!("{old}{old}"), 2)] {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form"><subform name="Grüppe"><occur min="1" max="-1"/><field name="item"><ui><textEdit/></ui></field></subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{rows}</form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let tpl = parse(&xdp).unwrap().0;
+        let data = crate::data::template_data(&xdp, &tpl).unwrap();
+        assert_eq!(data.count(&som_to_path("form[0]"), "Grüppe"), expected);
+    }
+}
+
+#[test]
+fn removing_a_legacy_spelled_row_preserves_the_other_row_after_reopen() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+    <subform name="form" layout="tb"><subform name="Grüppe"><occur min="1" max="-1"/><field name="item"><ui><textEdit/></ui></field></subform></subform>
+    </template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+    <Gr_ppe><item>first</item></Gr_ppe><Gr_ppe><item>second</item></Gr_ppe>
+    </form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let tpl = parse(xdp).unwrap().0;
+    let rows = |doc: &Document| {
+        let packet = read_packets(doc).unwrap().unwrap();
+        let data = crate::data::template_data(&packet.xdp, &tpl).unwrap();
+        let count = data.count(&som_to_path("form[0]"), "Grüppe");
+        (0..count).map(|i| data.text_at(&som_to_path(&format!("form[0].Grüppe[{i}].item[0]"))).unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&doc), ["first", "second"]);
+    assert!(!remove_data_instance(&mut doc, &som_to_path("form[0].Gréppe[0]")).unwrap().written);
+    assert!(!remove_data_instance(&mut doc, &som_to_path("form[0].Grüppe[2]")).unwrap().written);
+    remove_data_instance(&mut doc, &som_to_path("form[0].Grüppe[0]")).unwrap();
+    let reopened = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert_eq!(rows(&reopened), ["second"]);
+
+    // An explicitly bound ASCII group owns both saved rows.
+    let ambiguous = xdp.replace("</subform></subform>", r#"</subform><subform name="Gr_ppe"/></subform>"#);
+    let mut doc = Document::open(Arc::new(shell(&ambiguous))).unwrap();
+    assert!(!remove_data_instance(&mut doc, &som_to_path("form[0].Grüppe[0]")).unwrap().written);
+}

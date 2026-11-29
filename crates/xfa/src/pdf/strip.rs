@@ -238,8 +238,8 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
 /// Values in the datasets that no field of the laid-out form holds (leaf text nodes whose
 /// data path no field binds to). `None` when the template can't be read.
 fn unbound_data(doc: &Document) -> Option<usize> {
-    let data = crate::script::data_of(doc)?;
     let tpl = crate::script::template_of(doc).ok()?;
+    let data = crate::script::data_of_with(doc, &tpl)?;
     let bound: std::collections::HashSet<crate::data::DataPath> =
         crate::script::fields_by_som(doc).keys().map(|som| crate::data::data_path(&tpl, som)).collect();
     fn walk(

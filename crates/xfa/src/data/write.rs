@@ -206,6 +206,12 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     let acro_ref = acro_obj.as_ref();
     let Some(mut acro) = doc.resolve(&acro_obj).as_dict().cloned() else { return Ok(report) };
     let Some(xfa) = acro.get(b"XFA").cloned() else { return Ok(report) };
+    let needs_owners = ops.iter().any(|op| match op {
+        Op::Values(wants) => wants.iter().any(|w| w.path.iter().any(|(name, _)| !name.is_ascii())),
+        Op::Remove(path) => path.iter().any(|(name, _)| !name.is_ascii()),
+        _ => false,
+    });
+    let owners = needs_owners.then(|| with_template(doc, None, |tpl| tpl.map(super::names::Names::from_template))).flatten();
     let warnings = &mut report.warnings;
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
@@ -217,7 +223,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, ops, owners.as_ref(), warnings) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -233,7 +239,8 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings).unwrap_or(fresh);
+                    let text =
+                        merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), owners.as_ref(), warnings).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -248,7 +255,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, ops, owners.as_ref(), warnings) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }

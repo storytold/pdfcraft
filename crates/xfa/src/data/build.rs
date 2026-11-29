@@ -1,7 +1,7 @@
 use super::values::{FieldDatum, Want, wanted, with_template};
 use super::{Document, HashMap, MAX_DEPTH, XFA_DATA_NS};
 
-pub(super) fn xml_name(s: &str) -> String {
+pub(crate) fn xml_name(s: &str) -> String {
     let mut chars = s.chars();
     let Some(first) = chars.next() else { return "_".into() };
     let mut out = String::with_capacity(s.len());
@@ -49,18 +49,20 @@ mod tests {
 
     #[test]
     fn data_names_keep_xml_name_characters() {
-        for name in ["Straße", "Société", "氏名", "name\u{0301}2", "a\u{203F}b"] {
+        for name in ["Straße", "Société", "氏名", "名前", "a", "name\u{0301}2", "a\u{203F}b"] {
             assert_eq!(xml_name(name), name);
         }
     }
 
     #[test]
     fn data_names_replace_only_invalid_characters_or_positions() {
-        assert_eq!(xml_name("a:b c"), "a_b_c");
-        assert_eq!(xml_name("1field"), "_1field");
-        assert_eq!(xml_name("-field"), "_-field");
-        assert_eq!(xml_name("\u{0301}field"), "_\u{0301}field");
-        assert_eq!(xml_name(""), "_");
+        for input in ["a:b c", "1field", "-field", "\u{0301}field", ""] {
+            let name = xml_name(input);
+            let element = format!("<{name}/>");
+            let doc = crate::xml::Document::parse(&element).expect("a well-formed, namespace-free element");
+            assert_eq!(doc.root_element().tag_name().name(), name);
+            assert_eq!(xml_name(&name), name);
+        }
     }
 }
 

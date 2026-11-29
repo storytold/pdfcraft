@@ -237,7 +237,8 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         })
         .collect();
     let names: Vec<_> = bindings.iter().map(|(_, _, path, raw_names)| (path, raw_names.as_slice())).collect();
-    let repaired = super::merge::recover_names(&p.xdp, super::merge::Within::Xdp, &names);
+    let owners = tpl.filter(|_| names.iter().any(|(path, _)| path.iter().any(|(n, _)| !n.is_ascii()))).map(super::names::Names::from_template);
+    let repaired = super::merge::recover_names(&p.xdp, super::merge::Within::Xdp, &names, owners.as_ref());
     let Some(data) = parse_datasets(repaired.as_deref().unwrap_or(&p.xdp)) else { return Vec::new() };
     let mut out = Vec::new();
     for (f, som, path, _) in bindings {

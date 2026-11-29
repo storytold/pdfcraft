@@ -1,5 +1,6 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
+use super::names::Names;
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
@@ -7,7 +8,7 @@ use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 /// What a rewrite of the datasets packet does.
 #[derive(Clone, Copy)]
 pub(super) enum Op<'a> {
-    Legacy(&'a [(&'a DataPath, &'a [String])]),
+    Legacy(&'a [(&'a DataPath, &'a [String])], Option<&'a Names>),
     /// Put these values in (adding nodes as needed).
     Values(&'a [Want]),
     /// Take the node at this path out.
@@ -143,7 +144,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     let mut edits = Vec::new();
     let mut data = None;
     match datasets {
-        None if matches!(op, Op::Legacy(_) | Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
+        None if matches!(op, Op::Legacy(..) | Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
         None if within == Within::Xdp => {
             let root = parsed.root_element();
             let children = fresh_children(warnings);
@@ -161,7 +162,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
         }
         Some(ds) => match ds.children().find(|n| is(n, "data")) {
             Some(d) => data = Some(d),
-            None if matches!(op, Op::Legacy(_) | Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
+            None if matches!(op, Op::Legacy(..) | Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
             None => {
                 let prefix = qname(src, &ds.range()).and_then(|q| q.split_once(':')).map(|(p, _)| format!("{p}:")).unwrap_or_default();
                 let children = fresh_children(warnings);
@@ -178,7 +179,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
-            Op::Legacy(paths) => rename_legacy(src, data, paths, &mut edits),
+            Op::Legacy(paths, owners) => rename_legacy(src, data, paths, owners, &mut edits),
             Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
@@ -313,11 +314,11 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 
 /// Recover names written by the ASCII-only writer. Both reads and updates use this pass;
 /// reads use the repaired XML in memory, while updates merge values into the repaired packet.
-pub(super) fn recover_names(text: &str, within: Within, paths: &[(&DataPath, &[String])]) -> Option<String> {
+pub(super) fn recover_names(text: &str, within: Within, paths: &[(&DataPath, &[String])], owners: Option<&Names>) -> Option<String> {
     if paths.iter().all(|(p, _)| p.iter().all(|(name, _)| name.is_ascii())) {
         return None;
     }
-    match merge(text, within, Op::Legacy(paths), &mut Vec::new()) {
+    match merge(text, within, Op::Legacy(paths, owners), &mut Vec::new()) {
         Merged::Changed(xml) => Some(xml),
         _ => None,
     }
@@ -344,13 +345,14 @@ pub(super) fn legacy_name(name: &str, raw: Option<&String>) -> Option<String> {
     Some(old)
 }
 
-fn rename_legacy(src: &str, root: crate::xml::Node, paths: &[(&DataPath, &[String])], edits: &mut Vec<Edit>) {
+fn rename_legacy(src: &str, root: crate::xml::Node, paths: &[(&DataPath, &[String])], owners: Option<&Names>, edits: &mut Vec<Edit>) {
     type Children = HashMap<String, Vec<crate::xml::NodeId>>;
     let mut index: HashMap<crate::xml::NodeId, Children> = HashMap::new();
     let mut claims = HashMap::new();
     let tree = root.document();
     for &(path, raw_names) in paths {
         let mut parent = root.id();
+        let mut scope = owners;
         for (depth, (name, idx)) in path.iter().enumerate() {
             let children = index.entry(parent).or_insert_with(|| {
                 let mut by = Children::new();
@@ -367,6 +369,7 @@ fn rename_legacy(src: &str, root: crate::xml::Node, paths: &[(&DataPath, &[Strin
             }
             let mut child = current.and_then(|group| group.get(*idx));
             if let Some(old) = legacy_name(name, raw_names.get(depth))
+                && scope.is_none_or(|s| s.allows(&old, name))
                 && let Some(group) = children.get(&old)
             {
                 let (owner, rename_count) = claims.entry((parent, old)).or_insert((name, 0));
@@ -391,13 +394,15 @@ fn rename_legacy(src: &str, root: crate::xml::Node, paths: &[(&DataPath, &[Strin
             }
             let Some(child) = child else { break };
             parent = *child;
+            scope = scope.and_then(|s| s.child(name));
         }
     }
     for ((parent, old), (new, count)) in claims {
         if count == 0 {
             continue;
         }
-        for id in index[&parent][&old].iter().take(count) {
+        let Some(ids) = index.get(&parent).and_then(|children| children.get(&old)) else { continue };
+        for id in ids.iter().take(count) {
             let Some(node) = tree.get_node(*id) else { continue };
             let range = node.range();
             let Some(qualified) = qname(src, &range) else { continue };
@@ -550,18 +555,30 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>) -> Option<String> {
+pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], owners: Option<&Names>, warnings: &mut Vec<String>) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
         if let Op::Values(wants) = op
             && wants.iter().any(|w| w.path.iter().any(|(n, _)| !n.is_ascii()))
         {
-            let paths: Vec<_> = wants.iter().map(|w| (&w.path, w.raw_names.as_slice())).collect();
-            if let Some(xml) = recover_names(current.as_deref().unwrap_or(text), within, &paths) {
+            // A path-only update lacks the original field binding. Without a
+            // readable template there is no way to rule out a competing owner.
+            let paths: Vec<_> =
+                wants.iter().filter(|w| owners.is_some() || !w.raw_names.is_empty()).map(|w| (&w.path, w.raw_names.as_slice())).collect();
+            if let Some(xml) = recover_names(current.as_deref().unwrap_or(text), within, &paths, owners) {
                 current = Some(xml);
             }
         }
-        match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
+        let src = current.as_deref().unwrap_or(text);
+        // Remove from the same recovered rows the template shows. If the index is
+        // absent, leave the original packet alone, including its legacy spelling.
+        let recovered = match op {
+            Op::Remove(path) if owners.is_some_and(|root| path.iter().try_fold(root, |scope, (name, _)| scope.child(name)).is_some()) => {
+                recover_names(src, within, &[(path, &[])], owners)
+            }
+            _ => None,
+        };
+        match merge(recovered.as_deref().unwrap_or(src), within, *op, warnings) {
             Merged::Changed(t) => current = Some(t),
             Merged::Unchanged => {}
             // Later steps still apply to what merged so far; the reason is in the warnings.
