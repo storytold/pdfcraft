@@ -139,9 +139,22 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
 }
 
 /// A time typed in `pattern` as the canonical `HH:MM:SS`, or `None` when it doesn't match. The
-/// hour letters say whether it is a 12-hour (`h`, with `tt`) or a 24-hour (`H`) hour.
+/// hour letters say whether it is a 12-hour (`h`, with `tt`) or a 24-hour (`H`) hour. A pattern
+/// with more than one hour, minute, second or AM/PM isn't read: a time has one of each, and the
+/// pattern can come from a file (`AFTime_KeystrokeEx`), where repeats would make reading it slow.
 pub(crate) fn pattern_to_canonical(text: &str, pattern: &str) -> Option<String> {
-    let (h, m, s) = read_tokens(&time_tokens(pattern), text.trim(), Read::default())?;
+    let tokens = time_tokens(pattern);
+    let kind = |t: &String| match t.chars().next() {
+        Some('H' | 'h') => Some('H'),
+        Some(c @ ('M' | 's' | 't')) => Some(c),
+        _ => None,
+    };
+    for k in ['H', 'M', 's', 't'] {
+        if tokens.iter().filter(|t| kind(t) == Some(k)).count() > 1 {
+            return None;
+        }
+    }
+    let (h, m, s) = read_tokens(&tokens, text.trim(), Read::default())?;
     Some(format!("{h:02}:{m:02}:{s:02}"))
 }
 
@@ -156,56 +169,61 @@ struct Read {
 }
 
 /// `rest` read against `tokens` as hours, minutes and seconds. A one-letter number (`H`, `M`, …)
-/// takes two digits or one, whichever lets the rest match, so `905` reads in `HMM` as 9:05.
-fn read_tokens(tokens: &[String], rest: &str, mut r: Read) -> Option<(u32, u32, u32)> {
-    let Some((t, tokens)) = tokens.split_first() else {
-        if !rest.is_empty() {
-            return None;
-        }
-        let mut h = r.hour?;
-        if r.twelve {
-            if !(1..=12).contains(&h) {
+/// takes two digits or one, whichever lets the rest match, so `905` reads in `HMM` as 9:05. Only
+/// a number tries more than one way, so with one of each the search is at most eight ways deep
+/// and three calls down, however long the literal text between them.
+fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read) -> Option<(u32, u32, u32)> {
+    loop {
+        let Some((t, more)) = tokens.split_first() else {
+            if !rest.is_empty() {
                 return None;
             }
-            h = h % 12 + if r.pm { 12 } else { 0 };
-        }
-        return (h < 24 && r.minute < 60 && r.second < 60).then_some((h, r.minute, r.second));
-    };
-    match t.as_str() {
-        "HH" | "H" | "hh" | "h" | "MM" | "M" | "ss" | "s" => {
-            let digits = rest.chars().take_while(char::is_ascii_digit).count();
-            let widths: &[usize] = if t.len() == 2 { &[2] } else { &[2, 1] };
-            widths.iter().filter(|&&w| w <= digits).find_map(|&w| {
-                let v: u32 = rest[..w].parse().ok()?;
-                let mut r = r;
-                match t.as_bytes()[0] {
-                    b'H' => r.hour = Some(v),
-                    b'h' => (r.hour, r.twelve) = (Some(v), true),
-                    b'M' => r.minute = v,
-                    _ => r.second = v,
+            let mut h = r.hour?;
+            if r.twelve {
+                if !(1..=12).contains(&h) {
+                    return None;
                 }
-                read_tokens(tokens, &rest[w..], r)
-            })
+                h = h % 12 + if r.pm { 12 } else { 0 };
+            }
+            return (h < 24 && r.minute < 60 && r.second < 60).then_some((h, r.minute, r.second));
+        };
+        tokens = more;
+        match t.as_str() {
+            "HH" | "H" | "hh" | "h" | "MM" | "M" | "ss" | "s" => {
+                let digits = rest.chars().take_while(char::is_ascii_digit).count();
+                let widths: &[usize] = if t.len() == 2 { &[2] } else { &[2, 1] };
+                return widths.iter().filter(|&&w| w <= digits).find_map(|&w| {
+                    let v: u32 = rest[..w].parse().ok()?;
+                    let mut r = r;
+                    match t.as_bytes()[0] {
+                        b'H' => r.hour = Some(v),
+                        b'h' => (r.hour, r.twelve) = (Some(v), true),
+                        b'M' => r.minute = v,
+                        _ => r.second = v,
+                    }
+                    read_tokens(tokens, &rest[w..], r)
+                });
+            }
+            "tt" | "t" => {
+                let upper = rest.to_ascii_uppercase();
+                let (pm, len) = if upper.starts_with("AM") {
+                    (false, 2)
+                } else if upper.starts_with("PM") {
+                    (true, 2)
+                } else if upper.starts_with('A') {
+                    (false, 1)
+                } else if upper.starts_with('P') {
+                    (true, 1)
+                } else {
+                    return None;
+                };
+                r.pm = pm;
+                rest = &rest[len..];
+            }
+            // A space in the pattern matches any run of spaces, or none before AM/PM.
+            " " => rest = rest.trim_start(),
+            lit => rest = rest.strip_prefix(lit)?,
         }
-        "tt" | "t" => {
-            let upper = rest.to_ascii_uppercase();
-            let (pm, len) = if upper.starts_with("AM") {
-                (false, 2)
-            } else if upper.starts_with("PM") {
-                (true, 2)
-            } else if upper.starts_with('A') {
-                (false, 1)
-            } else if upper.starts_with('P') {
-                (true, 1)
-            } else {
-                return None;
-            };
-            r.pm = pm;
-            read_tokens(tokens, &rest[len..], r)
-        }
-        // A space in the pattern matches any run of spaces, or none before AM/PM.
-        " " => read_tokens(tokens, rest.trim_start(), r),
-        lit => read_tokens(tokens, rest.strip_prefix(lit)?, r),
     }
 }
 
@@ -272,6 +290,29 @@ mod tests {
         for (text, pattern) in [("13:30 PM", "h:MM tt"), ("2:30", "h:MM tt"), ("24:00", "HH:MM"), ("2:30 PM extra", "h:MM tt")] {
             assert_eq!(pattern_to_canonical(text, pattern), None, "{text} in {pattern}");
         }
+    }
+
+    #[test]
+    fn a_pattern_from_a_file_is_read_in_bounded_time_and_depth() {
+        // Run where a hang or a stack overflow fails the test rather than stalling it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Repeated one-letter numbers once meant trying two widths each: some 2^31 ways here,
+            // none of which reads the `x`.
+            let repeated = pattern_to_canonical(&format!("{}x", "9".repeat(48)), &"HM".repeat(16));
+            // A long run of literal text once meant a call per character.
+            let colons = ":".repeat(200_000);
+            let long = pattern_to_canonical(&format!("9{colons}05"), &format!("H{colons}MM"));
+            let _ = tx.send((repeated, long));
+        });
+        let (repeated, long) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("reads in bounded time");
+        assert_eq!(repeated, None, "a pattern with more than one hour isn't read");
+        assert_eq!(long.as_deref(), Some("09:05:00"));
+        for p in ["HH:MM:HH", "h:MM tt tt", "HH:MM:ss:s"] {
+            assert_eq!(pattern_to_canonical("09:05:00", p), None, "{p}");
+        }
+        // Literal letters aren't numbers: one `S` or `m` beside the seconds and minutes is fine.
+        assert_eq!(pattern_to_canonical("09m05S30", "HHmMMSss").as_deref(), Some("09:05:30"));
     }
 
     #[test]
