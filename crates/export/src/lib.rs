@@ -25,6 +25,7 @@ mod breaks;
 mod clip;
 mod columns;
 mod flow;
+mod lattice;
 mod layout;
 
 #[cfg(test)]

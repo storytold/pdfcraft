@@ -2659,3 +2659,56 @@ fn only_running_text_in_two_columns_is_word_columns() {
         let _ = docx(&[page], "Hostile");
     }
 }
+
+/// A ruled form header as Word draws it: a centred title row across the table, three rows of two
+/// centred cells, and a centred row across the table under them, every cell boxed.
+fn ruled_form_header() -> Page {
+    let y = |top: f64| 792.0 - top;
+    let cell = |t: &str, x0: f64, x1: f64, top: f64| Block { bold: true, ..block(t, x0, y(top + 11.0), x1, y(top)) };
+    let blocks = vec![
+        cell("IN THE UNITED STATES PATENT AND TRADEMARK OFFICE", 129.8, 482.2, 75.6),
+        cell("Inventor:", 164.8, 219.5, 89.7),
+        cell("Confirmation No.", 368.9, 465.5, 89.7),
+        cell("Appln. No.", 153.1, 211.8, 104.0),
+        cell("Art Unit:", 386.9, 443.5, 104.0),
+        cell("Filed:", 171.1, 204.1, 118.3),
+        cell("Examiner:", 386.9, 447.5, 118.3),
+        cell("Title:", 288.0, 319.0, 132.6),
+    ];
+    let h = |top: f64| [72.0, y(top), 540.0, y(top)];
+    let v = |x: f64, t0: f64, t1: f64| [x, y(t1), x, y(t0)];
+    // A double rule under the title row, and the title's underline just over it.
+    let rules = vec![
+        h(74.0),
+        [129.8, y(85.8), 482.2, y(85.8)],
+        h(87.0),
+        h(88.5),
+        h(102.5),
+        h(117.0),
+        h(131.0),
+        h(145.5),
+        v(72.0, 74.0, 145.5),
+        v(540.0, 74.0, 145.5),
+        v(306.0, 88.5, 131.0),
+    ];
+    Page { width: 612.0, height: 792.0, blocks, rules, ..Page::default() }
+}
+
+/// The ruled form header stays one table: five rows, the title row and the last row across both
+/// columns, the three in between of two cells; a double rule is one line, and each label stays
+/// centred in its cell.
+#[test]
+fn a_ruled_header_with_rows_across_is_one_table() {
+    let xml = part(&docx(&[ruled_form_header()], "Form"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<w:tr>").count() + xml.matches("<w:tr ").count(), 5, "{xml}");
+    assert_eq!(xml.matches("<w:gridSpan w:val=\"2\"/>").count(), 2, "{xml}");
+    // Every label is centred in its cell, as on the page.
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"/>").count(), 8, "{xml}");
+    // Hostile grids: non-finite rules, and far more rules than a page draws.
+    let mut bad = ruled_form_header();
+    bad.rules.push([f64::NAN, 0.0, f64::INFINITY, 0.0]);
+    let _ = docx(&[bad], "Form");
+    let many = Page { rules: (0..6000).map(|k| [72.0, f64::from(k) * 0.1, 540.0, f64::from(k) * 0.1]).collect(), ..ruled_form_header() };
+    let _ = docx(&[many], "Form");
+}

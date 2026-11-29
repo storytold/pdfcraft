@@ -178,6 +178,12 @@ fn shaded_table_painted(
                 let w: f32 = widths.iter().skip(column).take(span).sum();
                 let mut p = Paragraph::new();
                 push_text(&mut p, &c.text, with_font(chr(c.size, c.bold, c.italic, c.color), &c.font));
+                // A one-line cell keeps its alignment in the cell, as a one-line paragraph does in
+                // its column.
+                let one_line = c.rect != [0.0; 4] && c.rect[3] - c.rect[1] <= 1.6 * c.size;
+                if let (true, Some(&x0), Some(&x1)) = (one_line, edges.get(column), edges.get(column.saturating_add(span))) {
+                    p.props.align = geometry::cell_align(c.rect, (x0, x1));
+                }
                 let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
                 cells.push(craft_wordmodel::Cell {
                     // A cell spanning rows starts a vertical merge the slots below it continue.

@@ -500,6 +500,28 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     if blocks.iter().any(|b| b.cell.is_some()) {
         return tagged_tables(blocks, rules);
     }
+    // Tables whose grid is drawn come from the grid; the layout finds the others in what is left.
+    let (mut grid, taken) = super::lattice::tables(blocks, rules);
+    if taken.iter().any(|t| *t) {
+        let rest: Vec<usize> = (0..blocks.len()).filter(|i| !taken.get(*i).copied().unwrap_or(false)).collect();
+        let others: Vec<Block> = rest.iter().filter_map(|&i| blocks.get(i).cloned()).collect();
+        let (more, used) = layout_tables(&others, rules);
+        let mut consumed = taken;
+        for (k, &i) in rest.iter().enumerate() {
+            if used.get(k).copied().unwrap_or(false)
+                && let Some(c) = consumed.get_mut(i)
+            {
+                *c = true;
+            }
+        }
+        grid.extend(more);
+        return (grid, consumed);
+    }
+    layout_tables(blocks, rules)
+}
+
+/// [`tables`] found from the text's layout alone.
+fn layout_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     let mut budget = RULE_BUDGET;
     let mut consumed = vec![false; blocks.len()];
     // A list's bullets are not cells: beside their items' text they read as a two-column table.

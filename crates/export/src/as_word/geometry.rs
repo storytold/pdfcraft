@@ -132,6 +132,33 @@ pub(crate) fn align(rect: [f64; 4], column: (f64, f64)) -> Option<Align> {
     }
 }
 
+/// How far from its cell's edges, as a share of the cell's width, text must keep on both sides to
+/// be centred in it: a left-aligned cell's text starts at the cell's padding.
+const CELL_CLEAR: f64 = 0.1;
+
+/// How far (share of the cell's width) a one-line cell's centre may be from the cell's: a PDF
+/// writer measures the spaces after a label as part of its box.
+const CELL_CENTRE: f64 = 0.06;
+
+/// The alignment of a one-line cell's text with box `rect` in the cell `[left, right]`: centred
+/// when it keeps well clear of both edges ([`CELL_CLEAR`]) around the cell's centre
+/// ([`CELL_CENTRE`]), right-aligned when it ends at the right edge and starts well inside, as
+/// [`align`] says. `None` for left.
+pub(crate) fn cell_align(rect: [f64; 4], cell: (f64, f64)) -> Option<Align> {
+    let (left, right) = cell;
+    let width = right - left;
+    if !(rect.iter().all(|v| v.is_finite()) && width.is_finite() && width > 0.0) {
+        return None;
+    }
+    let clear = (rect[0] - left).min(right - rect[2]) > CELL_CLEAR * width;
+    let centre_gap = ((rect[0] + rect[2]) / 2.0 - (left + right) / 2.0).abs();
+    if clear && centre_gap <= (CELL_CENTRE * width).max(CENTRE_SLACK) {
+        Some(Align::Center)
+    } else {
+        align(rect, cell).filter(|a| *a == Align::Right)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
