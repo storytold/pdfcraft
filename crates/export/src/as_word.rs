@@ -1187,6 +1187,22 @@ impl<'a> Builder<'a> {
         self.flow_top = None;
     }
 
+    /// Draws the rules of `split`'s page that cross its gutter ([`gutter_rules`]) where the PDF
+    /// has them, behind the text, on the first paragraph the columns flowed (from `at` in the body
+    /// on): anchored to the page, they take no room from the text.
+    fn draw_gutter_rules(&mut self, split: &columns::Split, at: usize) {
+        let lines = gutter_rules(split);
+        if lines.rules.is_empty() {
+            return;
+        }
+        let mut body = std::mem::take(&mut self.body);
+        let first = body.get_mut(at..).unwrap_or_default().iter_mut().find_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+        if let Some(anchor) = first {
+            drawing(self, &lines, anchor);
+        }
+        self.body = body;
+    }
+
     /// Flows the two columns of `split` (and what spans the page above and below them) in `sec`:
     /// the band above in one column, then a section of two columns as wide as the PDF's, the left
     /// column's text then the right's, then the band below in one column again. Returns the section
@@ -1209,8 +1225,10 @@ impl<'a> Builder<'a> {
         // Each column flows as a page with that column's margins.
         let left_sec = SectionProps { margin_right: sec.page_w - l_end as f32, ..sec.clone() };
         let right_sec = SectionProps { margin_left: r_start as f32, ..sec.clone() };
+        let at = self.body.len();
         self.flow_page(&split.left, &left_sec);
         self.flow_page(&split.right, &right_sec);
+        self.draw_gutter_rules(split, at);
         if !has(&split.bottom) {
             return cols;
         }
@@ -2179,6 +2197,42 @@ fn joined_lines(page: &Page) -> Vec<Line> {
         out.push(l);
     }
     out
+}
+
+/// The page of `split` with only its horizontal rules that cross the gutter between its columns
+/// (a rule under the page's heading, over both columns), on the page, between the bands above and below the
+/// columns and out of reach of their paragraphs, which take such a rule as a border. Neither
+/// column's paragraph takes one (`Builder::rule_border`): as a border it would push that column's
+/// text down.
+fn gutter_rules(split: &columns::Split) -> Page {
+    let page = &split.left;
+    // How far from a band's text a rule is that text's border: its reach, at the band's largest size.
+    let reach = |band: &Page| 1.5 * band.blocks.iter().map(|b| b.size).filter(|s| s.is_finite()).fold(1.0, f64::max) + 1.0;
+    let bottom_of_top =
+        split.top.blocks.iter().map(|b| b.rect[1]).chain(split.top.images.iter().map(|i| i.rect[1])).filter(|y| y.is_finite()).reduce(f64::min);
+    let top_of_bottom =
+        split.bottom.blocks.iter().map(|b| b.rect[3]).chain(split.bottom.images.iter().map(|i| i.rect[3])).filter(|y| y.is_finite()).reduce(f64::max);
+    let [l_end, r_start] = split.gutter;
+    let crosses = |r: &[f64; 4]| {
+        r.iter().all(|v| v.is_finite())
+            && (0.0..=3.0).contains(&(r[3] - r[1]))
+            && r[1] >= 0.0
+            && r[3] <= page.height
+            && r[0] < l_end
+            && r[2] > r_start
+            && bottom_of_top.is_none_or(|y| r[3] < y - reach(&split.top))
+            && top_of_bottom.is_none_or(|y| r[1] > y + reach(&split.bottom))
+    };
+    let keep: Vec<usize> = (0..page.rules.len()).filter(|k| page.rules.get(*k).is_some_and(crosses)).collect();
+    Page {
+        blocks: Vec::new(),
+        images: Vec::new(),
+        fills: Vec::new(),
+        rules: keep.iter().filter_map(|k| page.rules.get(*k).copied()).collect(),
+        rule_colors: keep.iter().map(|k| page.rule_colors.get(*k).copied().flatten()).collect(),
+        rule_widths: keep.iter().map(|k| page.rule_widths.get(*k).copied().unwrap_or(f64::NAN)).collect(),
+        ..page.clone()
+    }
 }
 
 /// Draws `page`'s filled boxes and lines on the anchor paragraph of a positioned page: each at

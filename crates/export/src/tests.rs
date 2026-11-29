@@ -2923,9 +2923,11 @@ fn a_two_column_page_is_two_word_columns() {
 }
 
 /// A rule drawn across both columns above them is no border of a column's first paragraph, which
-/// it would push down; a rule under a paragraph inside its column still is.
+/// it would push down; a rule under a paragraph inside its column still is. The rule across is
+/// drawn where the page has it, a line behind the text.
 #[test]
 fn a_rule_across_both_columns_is_no_column_paragraph_border() {
+    use craft_wordmodel::para::{Anchor, ShapeKind, Wrap};
     let mut p = two_column_page();
     p.blocks.remove(0);
     p.rules = vec![[72.0, 712.0, 540.0, 712.5], [72.0, 677.0, 297.0, 677.5]];
@@ -2936,6 +2938,18 @@ fn a_rule_across_both_columns_is_no_column_paragraph_border() {
         .collect();
     assert_eq!(bordered.len(), 1, "{bordered:?}");
     assert!(bordered.iter().all(|(text, top)| text.starts_with("Left paragraph 0") && !top), "{bordered:?}");
+    let across: Vec<_> = body_objects(&doc)
+        .into_iter()
+        .filter_map(|o| match o {
+            craft_wordmodel::InlineObject::Shape { kind: ShapeKind::Line, w, float, .. } => Some((*w, float.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(across.len(), 1, "{across:?}");
+    let (w, float) = &across[0];
+    // 468 pt wide, 80 pt from the top (792 - 712.5, plus half its height), placed on the page.
+    assert!((f64::from(*w) - 468.0).abs() < 1.0 && (f64::from(float.x) - 72.0).abs() < 1.0 && (f64::from(float.y) - 79.75).abs() < 1.0, "{across:?}");
+    assert!(float.wrap == Wrap::BehindText && float.h_rel == Anchor::Page && float.v_rel == Anchor::Page, "{float:?}");
 }
 
 /// A page whose upper part holds full-width listings and captions sets the text below them in two
