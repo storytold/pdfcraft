@@ -1301,6 +1301,12 @@ fn watermark(page: &Page, bl: &crate::layout::Block, body: f64) -> bool {
     !on_fill && over_text
 }
 
+/// A block no taller than this many times its text size is one line.
+const ONE_LINE: f64 = 1.7;
+/// The share of its width a one-line text box gets as room past its line's end, besides its
+/// text size ([`text_float`]).
+const BOX_SLACK: f64 = 0.25;
+
 /// Block `bl` of `page` as a text box at its place, turned as the PDF turns it: a [`watermark`]
 /// behind the page's text, other text in front, in `order` within its layer.
 fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: usize, body: f64) -> InlineObject {
@@ -1320,8 +1326,20 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, order: us
     };
     let w = layout_number(w).max(1.0);
     let (x, y) = (layout_number(bl.rect[0] + (bw - w) / 2.0), layout_number(page_height - bl.rect[3] + (bh - h) / 2.0));
+    // A box exactly as wide as its line wraps the line's last word in Word: the PDF measures the
+    // line by its glyphs, a little short of their advances, and Word may set it in a wider
+    // substitute font. A line that is one line in the PDF gets room to stay one; the box grows
+    // past its end, or both ends of a turned one, so the line starts where the PDF's does.
+    let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || bh <= ONE_LINE * bl.size);
+    let slack = if one_line { layout_number(BOX_SLACK * w + bl.size.max(0.0)) } else { 0.0 };
+    let x = if bl.rotation.abs() > 0.1 { x - slack / 2.0 } else { x };
+    let w = w + slack;
     let mut p = Paragraph::new();
     p.props = ParaProps { space_before: Some(0.0), space_after: Some(0.0), ..ParaProps::default() };
+    // A turned line keeps its centre, where the box turns about.
+    if slack > 0.0 && bl.rotation.abs() > 0.1 {
+        p.props.align = Some(Align::Center);
+    }
     push_text(&mut p, &bl.text, with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font));
     let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
     if let Some(part) = b.doc.parts.get_mut(&story) {

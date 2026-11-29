@@ -1996,7 +1996,7 @@ fn word_text_boxes_have_a_fallback_for_word_2007() {
     assert!(xml.contains("<v:textbox"), "{xml}");
 }
 
-/// Rotated text is one text box turned with it, as wide as the text's run, not a column of
+/// Rotated text is one text box turned with it, at least as wide as the text's run, not a column of
 /// letters: the W-4 draft's "DRAFT — DO NOT FILE" down its margin.
 #[test]
 fn word_rotated_text_is_a_turned_line() {
@@ -2023,7 +2023,9 @@ fn word_rotated_text_is_a_turned_line() {
     let draft = objects.iter().copied().find(|o| shape_text(&doc, o) == "DRAFT — DO NOT FILE").expect("the margin text");
     let craft_wordmodel::InlineObject::Shape { w, h, float, .. } = draft else { panic!("not a shape") };
     assert!((float.rot - 270.0).abs() < 0.01, "{}", float.rot);
-    assert!((*w - 130.0).abs() < 0.5 && (*h - 11.0).abs() < 0.5, "unturned, it is a line: {w} x {h}");
+    assert!(*w >= 130.0 - 0.5 && (*h - 11.0).abs() < 0.5, "unturned, it is a line: {w} x {h}");
+    // Room past both ends keeps the box's centre, about which it turns, at the run's.
+    assert!((float.x + *w / 2.0 - 25.5).abs() < 0.5, "{} + {w} / 2", float.x);
 }
 
 /// A line break or a tab inside a block's text stays one in its Word paragraph, in a table cell
@@ -3160,4 +3162,48 @@ fn a_table_below_a_float_starts_below_it() {
     let picture = Image { rect: [80.0, 260.0, 290.0, 380.0], ..picture };
     let above = Page { width: 612.0, height: 792.0, blocks, images: vec![picture], rules: rules(660.0), ..Page::default() };
     assert!(!spaced(&above));
+}
+
+/// The width of a shape, and its placement.
+fn shape_box(o: &craft_wordmodel::InlineObject) -> Option<(f32, &craft_wordmodel::para::Float)> {
+    match o {
+        craft_wordmodel::InlineObject::Shape { w, float, .. } => Some((*w, float)),
+        _ => None,
+    }
+}
+
+/// The text boxes of a positioned page (a turned stamp across a form's text), by their text.
+fn positioned_boxes(blocks: Vec<Block>) -> Vec<(String, f32, craft_wordmodel::para::Float, craft_wordmodel::Paragraph)> {
+    let stamp = Block { rotation: 90.0, ..line("VOID", 200.0, 212.0, 400.0) };
+    let mut blocks = blocks;
+    blocks.push(stamp);
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let doc = craft_docx::read(&docx(&[p], "Form")).unwrap();
+    body_objects(&doc)
+        .into_iter()
+        .filter_map(|o| {
+            let craft_wordmodel::InlineObject::Shape { story: Some(id), .. } = o else { return None };
+            let para =
+                doc.parts.get(id)?.blocks.iter().find_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.clone()) } else { None })?;
+            let (w, float) = shape_box(o)?;
+            Some((shape_text(&doc, o), w, float.clone(), para))
+        })
+        .collect()
+}
+
+/// A line that is one line in the PDF stays one in Word: its text box is wider than the PDF's
+/// glyph box, which falls a little short of the advances Word measures, and grows past the
+/// line's end so the line still starts where it does in the PDF. A box of several lines keeps
+/// the PDF's width, so its text wraps as it does there.
+#[test]
+fn a_one_line_text_box_has_room_to_stay_one_line() {
+    let field = line("468 Example Avenue, Springfield, ST 00000", 190.0, 420.0, 700.0);
+    let para = block("A paragraph the page set over two lines in this box.", 72.0, 600.0, 180.0, 624.0);
+    let boxes = positioned_boxes(vec![field, para]);
+    let find = |t: &str| boxes.iter().find(|b| b.0.starts_with(t)).cloned().expect(t);
+    let (_, w, float, _) = find("468 Example");
+    assert!(f64::from(w) > 230.0 + 10.0, "room past the line's end: {w}");
+    assert_eq!(float.x, 190.0, "the line starts where it does in the PDF");
+    let (_, w, _, _) = find("A paragraph");
+    assert_eq!(w, 108.0, "a box of two lines keeps its width");
 }
