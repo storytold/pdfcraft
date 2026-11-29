@@ -83,6 +83,37 @@ pub(super) fn fit(mut props: CharProps, text: &str, measured: &str, pdf_width: f
     props
 }
 
+/// The most a paragraph is condensed, as a share of its text size per character.
+const MAX_CONDENSE_SHARE: f64 = 0.03;
+
+/// The character spacing (points, negative) that sets each of `rows`, a row's text with the width
+/// the PDF sets it in, no wider in Word's substitute font for `props` than in the PDF: a justified
+/// line the PDF set with its word spaces shrunk (as TeX does), or in a font a little narrower
+/// than the substitute, would not fit on its line in Word, and each such line would push a word
+/// onto a line more. At most [`MAX_CONDENSE_SHARE`] of the size; `None` when every row fits or
+/// no row's width in the substitute is known. A row the substitute sets far wider than the PDF
+/// is not that text at that width, and is left out.
+pub(super) fn condensed<'s>(props: &CharProps, rows: impl IntoIterator<Item = (&'s str, f64)>) -> Option<f64> {
+    let size = props.size.map_or(12.0, f64::from);
+    if !size.is_finite() || size <= 0.0 {
+        return None;
+    }
+    let mut need: f64 = 0.0;
+    for (text, pdf_width) in rows {
+        let text = text.trim();
+        let chars = text.chars().count();
+        if chars < 2 || !pdf_width.is_finite() || pdf_width <= 0.0 {
+            continue;
+        }
+        let Some(word_width) = width(props, text) else { continue };
+        if word_width > pdf_width && word_width <= pdf_width * MAX_WIDER {
+            need = need.max((word_width - pdf_width) / chars as f64);
+        }
+    }
+    let need = ((need / MIN_SPACING_STEP).ceil() * MIN_SPACING_STEP).min(MAX_CONDENSE_SHARE * size);
+    (need >= MIN_SPACING_STEP).then_some(-need)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -40,6 +40,8 @@ const MAX_LIST_START: u32 = 20;
 
 /// The room (points) a section keeps between its body and the top of its footer.
 const FOOTER_GAP: f64 = 4.0;
+/// At most this many of a paragraph's blocks are measured for [`condensed`].
+const MAX_CONDENSED_BLOCKS: usize = 2_000;
 /// The room (points) a section without a footer gives its body below the PDF's lowest line: less
 /// than a line, so a column holds the lines the PDF gives it and no more.
 const BOTTOM_SLACK: f64 = 2.0;
@@ -95,6 +97,32 @@ fn rgb(c: [f64; 3]) -> Rgb {
 
 /// `props` in the family of the PDF font `base_font` (`ABCDEF+OpenSans-Bold` → `Open Sans`), when
 /// one can be told from it (`w:rFonts`); otherwise the document default.
+/// The character spacing (points, negative) that keeps each line of the paragraph `runs` as wide
+/// in Word as on the page ([`fit::condensed`]), measured on its blocks' rows; `None` when they fit.
+fn condensed(runs: &[crate::layout::Run]) -> Option<f64> {
+    let mut seen: Vec<*const crate::layout::Block> = Vec::new();
+    let mut need: Option<f64> = None;
+    for r in runs {
+        let b = r.block;
+        let ptr: *const crate::layout::Block = b;
+        if seen.contains(&ptr) || seen.len() >= MAX_CONDENSED_BLOCKS || b.rotation.abs() > 0.1 {
+            continue;
+        }
+        seen.push(ptr);
+        let props = with_font(chr(b.size, b.bold, b.italic, b.color), &b.font);
+        let width = |r: &[f64; 4]| r[2] - r[0];
+        let one =
+            (b.rows.is_empty() && b.row_boxes.len() <= 1 && !b.text.contains('\n')).then(|| (b.text.as_str(), width(&crate::layout::first_row(b))));
+        let rows = (b.rows.len() == b.row_boxes.len()).then(|| b.rows.iter().zip(&b.row_boxes).map(|(row, r)| (row.text.as_str(), width(r))));
+        let block_need = fit::condensed(&props, one.into_iter().chain(rows.into_iter().flatten()));
+        need = match (need, block_need) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    need
+}
+
 fn with_font(mut props: CharProps, base_font: &str) -> CharProps {
     if let Some(family) = super::font_family(base_font).into_iter().next() {
         props.font = Some(word_family(&family).map_or(family, str::to_string));
@@ -976,11 +1004,13 @@ impl<'a> Builder<'a> {
                     let band = p.props.shading.and_then(|_| self.lone_band(bbox));
                     self.measured(&mut p, &runs, size, column(sec), band);
                 }
+                let condensed = if word { condensed(&runs) } else { None };
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
+                    let word_props = || CharProps { spacing: condensed.map(|s| s as f32), ..with_font(props.clone(), &r.block.font) };
                     match (word, self.page_number.as_deref()) {
-                        (true, Some(n)) => push_with_page_field(&mut p, &r.text, n, with_font(props, &r.block.font)),
-                        (true, None) => push_text(&mut p, &r.text, with_font(props, &r.block.font)),
+                        (true, Some(n)) => push_with_page_field(&mut p, &r.text, n, word_props()),
+                        (true, None) => push_text(&mut p, &r.text, word_props()),
                         (false, _) => push_text(&mut p, &r.text, props),
                     }
                 }

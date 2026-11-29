@@ -2792,6 +2792,38 @@ fn the_body_reaches_below_its_lowest_line() {
     assert!(bottoms.iter().all(|b| *b < 1200.0 && *b > 1100.0), "{bottoms:?}");
 }
 
+/// A justified paragraph whose lines the PDF set narrower than they set in Word's font (TeX
+/// shrinks a full line's word spaces) is condensed just enough that each line still fits; one
+/// whose lines fit is left as it is.
+#[test]
+fn a_line_set_tight_still_fits_in_word() {
+    let rows = ["Calling external functions from TraceMonkey is potentially dif-", "ficult because traces do not update the interpreter state."];
+    let natural: Vec<f64> = rows.iter().map(|t| pdfcraft_fonts::Std14::TimesRoman.text_width(t, 9.0)).collect();
+    let para = |shrink: f64| {
+        let wraps = [crate::Wrap {
+            before: [54.0, 700.0, 54.0 + natural[0] - shrink, 709.0],
+            next_word: [54.0, 690.0, 70.0, 699.0],
+            marked: Some(false),
+            gap: 1,
+        }];
+        let boxes = vec![[54.0, 700.0, 54.0 + natural[0] - shrink, 709.0], [54.0, 690.0, 54.0 + natural[1], 699.0]];
+        let b = Block {
+            size: 9.0,
+            font: "Times-Roman".into(),
+            rows: crate::rows(rows.iter().map(|t| t.to_string()), &wraps),
+            row_boxes: boxes,
+            ..block(&rows.join(" "), 54.0, 690.0, 54.0 + natural[0], 709.0)
+        };
+        let p = Page { width: 612.0, height: 792.0, blocks: vec![b], ..Page::default() };
+        part(&docx(&[p], "Tight"), "word/document.xml")
+    };
+    let tight = para(2.5);
+    let spacing: Vec<f64> = tight.split("<w:spacing w:val=\"").skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect();
+    // 2.5pt over 63 characters: at least 0.04pt (0.8 twentieths) a character, rounded up.
+    assert!(!spacing.is_empty() && spacing.iter().all(|s| *s < 0.0 && *s >= -2.0), "{spacing:?}: {tight}");
+    assert!(!para(0.0).contains("<w:spacing w:val=\""), "a paragraph that fits keeps its spacing");
+}
+
 /// A page's body may run down to just above its footer: Word setting a line a little lower than
 /// the PDF must not push it onto a page of its own.
 #[test]
