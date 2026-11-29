@@ -294,6 +294,80 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
     from
 }
 
+/// The blocks of each paragraph, from `from` (each block's block it continues, [`continued_from`]):
+/// a block that continues none starts a paragraph, and the blocks that continue it follow it in
+/// the order they continue one another, those continuing one block left to right. Blocks that are
+/// `skipped` take no part, and a block joins only one turned as it is.
+///
+/// A chain runs over several lines: a block can start mid-line after an italic word, run on over
+/// the rows below and end before another italic word, so the block it continues may start right
+/// of where it starts. A link that would close a loop (blocks set so that each ends where the next
+/// starts, round to the first) is cut. Paragraphs come in the order of their first blocks.
+fn chains(blocks: &[Block], from: &[Option<usize>], skipped: &dyn Fn(usize) -> bool) -> Vec<Vec<usize>> {
+    let n = blocks.len();
+    let mut pred: Vec<Option<usize>> = (0..n)
+        .map(|bi| {
+            let b = blocks.get(bi).filter(|_| !skipped(bi))?;
+            from.get(bi)
+                .copied()
+                .flatten()
+                .filter(|&ai| ai != bi && !skipped(ai))
+                .filter(|&ai| blocks.get(ai).is_some_and(|a| (a.rotation - b.rotation).abs() <= 0.1))
+        })
+        .collect();
+    // Walk up from each block; meeting a block of the same walk closes a loop, so the last link
+    // walked is cut. Every block is walked once.
+    let (mut done, mut on_walk) = (vec![false; n], vec![false; n]);
+    let mut walk = Vec::new();
+    for start in 0..n {
+        walk.clear();
+        let mut at = Some(start);
+        while let Some(i) = at {
+            if done.get(i).copied().unwrap_or(true) {
+                break;
+            }
+            if on_walk.get(i).copied().unwrap_or(false) {
+                if let Some(slot) = walk.last().and_then(|&last: &usize| pred.get_mut(last)) {
+                    *slot = None;
+                }
+                break;
+            }
+            if let Some(o) = on_walk.get_mut(i) {
+                *o = true;
+            }
+            walk.push(i);
+            at = pred.get(i).copied().flatten();
+        }
+        for &i in &walk {
+            if let Some(d) = done.get_mut(i) {
+                *d = true;
+            }
+        }
+    }
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (bi, p) in pred.iter().enumerate() {
+        if let Some(list) = p.and_then(|a| next.get_mut(a)) {
+            list.push(bi);
+        }
+    }
+    let x = |i: usize| blocks.get(i).map_or(f64::NAN, |b| first_row(b)[0]);
+    for list in &mut next {
+        list.sort_by(|&a, &b| x(a).total_cmp(&x(b)).then(a.cmp(&b)));
+    }
+    let mut out = Vec::new();
+    for root in (0..n).filter(|&i| !skipped(i) && pred.get(i).is_some_and(Option::is_none)) {
+        let (mut members, mut stack) = (Vec::new(), vec![root]);
+        while let Some(i) = stack.pop() {
+            members.push(i);
+            if let Some(list) = next.get(i) {
+                stack.extend(list.iter().rev());
+            }
+        }
+        out.push(members);
+    }
+    out
+}
+
 /// A gap between two runs wider than this (as a fraction of the font size) is a word space the
 /// text left out. It is the gap the reading-block grouping uses for the same purpose.
 const WORD_GAP: f64 = 0.12;
@@ -313,33 +387,7 @@ pub(crate) struct Run<'a> {
 /// nothing. Paragraphs come in the order of their first runs in `blocks`.
 pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<'a>>> {
     let skipped = |i: usize| skip.get(i).copied().unwrap_or(false);
-    let from = continued_from(blocks);
-    // Left to right. A block joins only one that starts strictly further left (in `total_cmp`'s
-    // order, NaN included), so that one is visited first and has its paragraph already, and the
-    // links cannot form a cycle.
-    // A block's place is where its first row starts.
-    let mut order: Vec<(f64, usize)> = blocks.iter().enumerate().filter(|(i, _)| !skipped(*i)).map(|(i, b)| (first_row(b)[0], i)).collect();
-    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    // Each block's paragraph, named by its first block, and each paragraph's blocks in order.
-    let mut head: Vec<usize> = (0..blocks.len()).collect();
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
-    for &(x0, bi) in &order {
-        let Some(b) = blocks.get(bi) else { continue };
-        let joined = from
-            .get(bi)
-            .copied()
-            .flatten()
-            .filter(|ai| !skipped(*ai))
-            .filter(|ai| blocks.get(*ai).is_some_and(|a| first_row(a)[0].total_cmp(&x0).is_lt() && (a.rotation - b.rotation).abs() <= 0.1))
-            .and_then(|ai| head.get(ai).copied());
-        let h = joined.unwrap_or(bi);
-        if let Some(slot) = head.get_mut(bi) {
-            *slot = h;
-        }
-        if let Some(m) = members.get_mut(h) {
-            m.push(bi);
-        }
-    }
+    let members = chains(blocks, &continued_from(blocks), &skipped);
     // A Tagged PDF's paragraph is one paragraph (ISO 32000-2 §14.7), wherever its parts stand:
     // reading splits it where its style changes (a bold lead-in, a letter a later edit set in
     // another font), and a part that starts mid-line and runs on over the next rows can't be

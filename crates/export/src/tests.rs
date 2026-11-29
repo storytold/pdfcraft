@@ -1624,6 +1624,36 @@ fn a_slanted_word_that_leans_into_the_next_stays_in_its_line() {
     assert_eq!(word_texts(over), ["A label", "over another"]);
 }
 
+/// A block that starts mid-line after a slanted word, runs on over the rows below and ends just
+/// before another slanted word still has that word and the text after it in its paragraph,
+/// though it starts right of them.
+#[test]
+fn a_slanted_word_after_a_wrapped_run_stays_in_its_paragraph() {
+    let rows = |r: &[[f64; 4]]| r.to_vec();
+    let blocks = vec![
+        line("Our prediction is based on", 72.0, 200.0, 700.0),
+        Block { italic: true, ..line("blacklisting", 203.0, 260.0, 700.0) },
+        Block {
+            row_boxes: rows(&[[263.0, 700.0, 540.0, 712.0], [72.0, 686.0, 540.0, 698.0], [72.0, 672.0, 150.0, 684.0]]),
+            ..block(
+                "traces that failed. The VM also sets a counter that it keeps for a few more times in our implementation. This",
+                72.0,
+                672.0,
+                540.0,
+                712.0,
+            )
+        },
+        Block { italic: true, ..line("backoff", 153.0, 190.0, 672.0) },
+        line("counter ends.", 193.0, 260.0, 672.0),
+    ];
+    let blocks: Vec<Block> = blocks.into_iter().map(|b| Block { size: 10.0, ..b }).collect();
+    assert_eq!(
+        word_texts(blocks),
+        ["Our prediction is based on blacklisting traces that failed. The VM also sets a counter that it keeps for a few more times in our \
+implementation. This backoff counter ends."]
+    );
+}
+
 /// A line runs on into the next only when it reaches the right edge of the text and the next
 /// starts just below at the same left edge, in the same size. A line that ends a sentence or ends
 /// short, and a next line that is a heading, a list item, indented or after paragraph space, keep
