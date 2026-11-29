@@ -230,6 +230,13 @@ fn view_rect(info: &pdfcraft_render::PageInfo, r: [f64; 4]) -> [f64; 4] {
     [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
 }
 
+/// Whether a box on the visible page (points, y up) shows any of itself on `info`'s page: it
+/// overlaps the page's displayed width and height.
+fn on_page(rect: [f64; 4], info: &pdfcraft_render::PageInfo) -> bool {
+    let (w, h) = (f64::from(info.width), f64::from(info.height));
+    rect[0] < w && rect[2] > 0.0 && rect[1] < h && rect[3] > 0.0
+}
+
 /// Displayed points per user-space unit on `info`'s page (`/UserUnit`), 1 when the page has no
 /// usable size.
 pub(crate) fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
@@ -352,6 +359,9 @@ impl crate::Document {
                             tag_level,
                         }
                     })
+                    // Text drawn wholly off the visible page (printer's proof marks outside the
+                    // crop box) is never shown, so it is not exported either.
+                    .filter(|b| on_page(b.rect, info))
                     .collect();
                 let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
                 let mut over_budget = false;

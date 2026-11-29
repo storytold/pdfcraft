@@ -8195,6 +8195,25 @@ fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     assert_eq!((pages[0].width, pages[0].height), (520.0, 360.0));
 }
 
+/// Text drawn wholly outside the crop box (a printer's proof marks above the page) is not
+/// exported: a viewer never shows it, and in Word it took a header that pushed the body down.
+#[test]
+fn office_export_leaves_out_text_outside_the_crop_box() {
+    use pdfcraft_cos::{Document as CosDocument, ObjRef, Object, SaveOptions, write_full};
+    let exported = |crop: [i64; 4]| {
+        let mut pdf = CosDocument::open(Arc::new(fixture(1))).unwrap();
+        let mut page = pdf.get(ObjRef::new(4, 0)).as_dict().unwrap().clone();
+        page.set("CropBox", Object::Array(crop.map(Object::Int).to_vec()));
+        pdf.set(ObjRef::new(4, 0), page);
+        let mut session = Session::new();
+        let id = session.open("proof.pdf", None, Arc::new(write_full(&pdf, &SaveOptions::default()).unwrap()), None).unwrap();
+        session.get(id).unwrap().export_pages()[0].blocks.iter().map(|b| b.text.clone()).collect::<Vec<_>>()
+    };
+    // "Page 1" is drawn at y 150: inside the upper crop, below the lower one.
+    assert_eq!(exported([0, 100, 200, 300]), ["Page 1"]);
+    assert!(exported([0, 0, 200, 140]).is_empty());
+}
+
 #[test]
 fn guard_turns_a_panic_into_an_error() {
     assert_eq!(guard(|| 7), Ok(7));
