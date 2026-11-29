@@ -122,3 +122,44 @@ fn a_kept_location_stays_to_copy_on_a_page_without_a_map() {
     assert!(h.query_by_label_contains("Kept location").is_some());
     assert!(h.query_by_label("Copy").is_some());
 }
+
+/// Press and release the primary button at `at`.
+fn click(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn a_distance_on_a_map_is_read_on_the_ground_and_not_saved() {
+    let mut h = harness();
+    let doc = h.state().views[0].id;
+    let generation = h.state().session.get(doc).unwrap().edit_generation();
+    run(&mut h, "measure.distance");
+    h.run_steps(3);
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    // Down the map from 34.9°N to 34.1°N along 117.5°W: 0.8° of latitude, about 89 km.
+    click(&mut h, page.min + egui::vec2(page.width() * 0.5, page.height() * 0.1));
+    let end = page.min + egui::vec2(page.width() * 0.5, page.height() * 0.9);
+    h.hover_at(end);
+    h.run_steps(3);
+    let live = h.state().views[0].session.measure.geodesic.clone().expect("a live reading on the map").expect("both points on the map");
+    assert!((85_000.0..92_000.0).contains(&live.metres), "{live:?}");
+    assert!(h.query_by_label_contains("On the ground:").is_some());
+
+    // The second click finishes the distance: the reading stays, and nothing is saved, which the
+    // panel says.
+    click(&mut h, end);
+    let kept = h.state().views[0].session.measure.geodesic.clone().expect("the reading stays").expect("on the map");
+    assert!((kept.metres - live.metres).abs() < 1.0, "{kept:?} vs {live:?}");
+    assert!(h.query_by_label_contains("can't be saved yet").is_some());
+    assert_eq!(h.state().session.get(doc).unwrap().edit_generation(), generation);
+}
