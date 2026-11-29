@@ -349,8 +349,11 @@ impl crate::Document {
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.
                 let background = pdfcraft_edit::page_background(cos, i).ok().flatten();
                 // The ruled lines tell a drawn table from text that merely lines up (#5149).
-                let (rules, rule_colors): (Vec<[f64; 4]>, Vec<Option<[f64; 3]>>) =
-                    pdfcraft_edit::painted_rules(cos, i).unwrap_or_default().into_iter().map(|(r, c)| (visible_rect(r), c)).unzip();
+                let painted = pdfcraft_edit::painted_rules(cos, i).unwrap_or_default();
+                let rules: Vec<[f64; 4]> = painted.iter().map(|r| visible_rect(r.rect)).collect();
+                let rule_colors: Vec<Option<[f64; 3]>> = painted.iter().map(|r| r.color).collect();
+                // Widths are in default user space; the display unit scales them like the text.
+                let rule_widths: Vec<f64> = painted.iter().map(|r| r.width * unit).collect();
                 // The bands and boxes the page paints, which Word shades its paragraphs and cells with.
                 let fills = pdfcraft_edit::page_fills(cos, i)
                     .unwrap_or_default()
@@ -365,6 +368,7 @@ impl crate::Document {
                     background,
                     rules,
                     rule_colors,
+                    rule_widths,
                     fills,
                 };
                 // Wraps and typed breaks, told from the room each row had in its column or cell.

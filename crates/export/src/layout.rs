@@ -98,6 +98,8 @@ pub struct Page {
     /// The colour each of `rules` is painted in (sRGB, 0..=1), by index; `None`, or missing, when
     /// it isn't known. Word draws a table's borders in its rules' colour.
     pub rule_colors: Vec<Option<[f64; 3]>>,
+    /// How thick each of `rules` is drawn (points), by index; missing when it isn't known.
+    pub rule_widths: Vec<f64>,
     /// The opaque filled rectangles the page paints (bands, boxes, cell backgrounds), in painting
     /// order. Writers shade the paragraphs and table cells that sit on one.
     pub fills: Vec<Fill>,

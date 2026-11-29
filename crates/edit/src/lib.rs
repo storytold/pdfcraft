@@ -44,7 +44,7 @@ pub use text::strip_subset_tag;
 mod background;
 pub use background::page_background;
 mod rules;
-pub use rules::{page_rules, painted_rules};
+pub use rules::{PaintedRule, page_rules, painted_rules};
 mod fills;
 pub use fills::{Fill, MAX_FILLS, page_fills};
 pub mod objects;

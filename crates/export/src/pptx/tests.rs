@@ -23,6 +23,7 @@ fn assert_slide_targets(bytes: &[u8], targets: &[&str]) {
 
 fn sample_page() -> Page {
     Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 720.0,
@@ -207,6 +208,7 @@ fn pptx_package_parts_are_complete_and_consistent() {
         space_around: [false; 2],
     };
     let table_page = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -331,8 +333,17 @@ fn hostile_sizes_do_not_overflow_the_slide_position() {
             rotation: 0.0,
         })
         .collect();
-    let p =
-        Page { rule_colors: Vec::new(), fills: Vec::new(), width: f64::MAX, height: f64::NAN, blocks, images, background: None, rules: Vec::new() };
+    let p = Page {
+        rule_widths: Vec::new(),
+        rule_colors: Vec::new(),
+        fills: Vec::new(),
+        width: f64::MAX,
+        height: f64::NAN,
+        blocks,
+        images,
+        background: None,
+        rules: Vec::new(),
+    };
     let bytes = pptx(&[p], "Hostile");
     let slide = part(&bytes, "ppt/slides/slide1.xml");
     assert!(slide.contains("Title") && slide.contains("<p:pic>"), "the slide is still written");
@@ -394,6 +405,7 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
         space_around: [false; 2],
     };
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 720.0,

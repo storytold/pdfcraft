@@ -151,6 +151,7 @@ mod tests {
     #[test]
     fn empty_or_control_only_runs_and_blocks_do_not_emit_empty_tags() {
         let page = Page {
+            rule_widths: Vec::new(),
             rule_colors: Vec::new(),
             fills: Vec::new(),
             width: 612.0,

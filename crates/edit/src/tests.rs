@@ -17644,16 +17644,19 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
 /// state by `Q`, black until set), a thin filled bar its fill colour, in any of the device spaces.
 #[test]
 fn painted_rules_keep_their_colours() {
-    let doc =
-        image_page_with("q 0 0 1 RG 10 10 m 100 10 l S Q 10 20 m 100 20 l S 1 0 0 rg 10 30 90 1 re f /DeviceCMYK CS 0 0 0 1 SC 10 40 m 100 40 l S");
+    let doc = image_page_with(
+        "q 0 0 1 RG 3 w 10 10 m 100 10 l S Q 10 20 m 100 20 l S 1 0 0 rg 10 30 90 1 re f /DeviceCMYK CS 0 0 0 1 SC q 2 0 0 2 0 0 cm 0.5 w 5 20 m 50 20 l S Q",
+    );
+    let rule = |rect: [f64; 4], color: Option<[f64; 3]>, width: f64| crate::PaintedRule { rect, color, width };
     assert_eq!(
         crate::painted_rules(&doc, 0).unwrap(),
         [
-            ([10.0, 10.0, 100.0, 10.0], Some([0.0, 0.0, 1.0])),
-            ([10.0, 20.0, 100.0, 20.0], Some([0.0; 3])),
-            ([10.0, 30.0, 100.0, 31.0], Some([1.0, 0.0, 0.0])),
-            ([10.0, 40.0, 100.0, 40.0], Some([0.0; 3])),
-        ]
+            rule([10.0, 10.0, 100.0, 10.0], Some([0.0, 0.0, 1.0]), 3.0),
+            rule([10.0, 20.0, 100.0, 20.0], Some([0.0; 3]), 1.0),
+            rule([10.0, 30.0, 100.0, 31.0], Some([1.0, 0.0, 0.0]), 1.0),
+            rule([10.0, 40.0, 100.0, 40.0], Some([0.0; 3]), 1.0),
+        ],
+        "a width restored by Q, the default width, a bar's thickness, a width scaled by the transform"
     );
 }
 
@@ -17673,5 +17676,6 @@ fn fills_and_rules_in_an_icc_space_keep_their_colours() {
     });
     let fills = page_fills(&doc, 0).unwrap();
     assert_eq!(fills.iter().map(|f| f.color).collect::<Vec<_>>(), vec![[0.553, 0.702, 0.886]]);
-    assert_eq!(crate::painted_rules(&doc, 0).unwrap(), [([84.0, 600.0, 400.0, 600.0], Some([0.2, 0.4, 0.6]))]);
+    let rules = crate::painted_rules(&doc, 0).unwrap();
+    assert_eq!(rules.iter().map(|r| (r.rect, r.color)).collect::<Vec<_>>(), [([84.0, 600.0, 400.0, 600.0], Some([0.2, 0.4, 0.6]))]);
 }

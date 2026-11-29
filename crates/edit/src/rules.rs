@@ -25,18 +25,31 @@ const THIN: f64 = 2.0;
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
-    Ok(painted_rules(doc, page)?.into_iter().map(|(rect, _)| rect).collect())
+    Ok(painted_rules(doc, page)?.into_iter().map(|r| r.rect).collect())
 }
 
-/// A ruled line's box and the colour it is painted in ([`painted_rules`]).
-pub type PaintedRule = ([f64; 4], Option<Rgb>);
+/// A ruled line ([`painted_rules`]): its box, the colour it is painted in, and how thick it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintedRule {
+    /// `[x0, y0, x1, y1]` in default user space; a stroke's box has zero thickness.
+    pub rect: [f64; 4],
+    /// sRGB components in 0..=1; `None` in a colour space with no plain colour (a pattern).
+    pub color: Option<Rgb>,
+    /// The line's thickness in points: a stroke's line width (`w`) on the page, a bar's own
+    /// thickness. 0 is the thinnest line the device can draw.
+    pub width: f64,
+}
+
+/// The longest line width read (points): wider is a filled area, not a line.
+const MAX_WIDTH: f64 = 72.0;
 
 /// A colour space and the colour set in it (`None`: not a plain colour).
 type Paint = (Space, Option<Rgb>);
 
 /// [`page_rules`], each with the colour it is painted in (a stroke's stroking colour, a bar's
-/// fill colour) as sRGB components in 0..=1: black until the content sets another, `None` in a
-/// colour space with no plain colour (a pattern, a separation, an ICC space).
+/// fill colour) as sRGB components in 0..=1, black until the content sets another and `None` in
+/// a colour space with no plain colour (a pattern), and its thickness: a stroke's line width
+/// (`w`, 1 until set, saved and restored with the colours) scaled by the transform in force.
 pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
@@ -55,7 +68,9 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
     // The stroking and filling colour spaces and colours, saved with the matrix.
     let black = Some([0.0; 3]);
     let (mut stroke, mut fill): (Paint, Paint) = ((Space::Gray, black), (Space::Gray, black));
-    let mut saved: Vec<(Matrix, Paint, Paint)> = Vec::new();
+    // The line width in user space units.
+    let mut line_width = 1.0f64;
+    let mut saved: Vec<(Matrix, Paint, Paint, f64)> = Vec::new();
     let mut lost_saves = 0usize;
     // The current path in page space: its straight segments, its rectangles, the current point
     // and where the current subpath started.
@@ -70,7 +85,7 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
         match op.op.as_slice() {
             b"q" => {
                 if saved.len() < MAX_SAVES {
-                    saved.push((ctm, stroke.clone(), fill.clone()));
+                    saved.push((ctm, stroke.clone(), fill.clone(), line_width));
                 } else {
                     lost_saves = lost_saves.saturating_add(1);
                 }
@@ -79,12 +94,17 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
                 if lost_saves > 0 {
                     lost_saves -= 1;
                 } else if let Some(state) = saved.pop() {
-                    (ctm, stroke, fill) = state;
+                    (ctm, stroke, fill, line_width) = state;
                 }
             }
             b"cm" => {
                 if let Some(m) = Matrix::from_operands(&op.operands) {
                     ctm = m.then(&ctm);
+                }
+            }
+            b"w" => {
+                if let Some([w]) = op.nums::<1>().filter(|[w]| w.is_finite() && *w >= 0.0) {
+                    line_width = w;
                 }
             }
             b"G" => stroke = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
@@ -137,11 +157,20 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
                     segments.push([a, b]);
                 }
                 let edges = rects.iter().flat_map(|q| [[q[0], q[1]], [q[1], q[2]], [q[2], q[3]], [q[3], q[0]]]);
-                out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned).map(|r| (r, stroke.1)));
+                // The width on the page: the transform's scale (its area factor's square root).
+                let (o, x, y) = (ctm.apply(0.0, 0.0), ctm.apply(1.0, 0.0), ctm.apply(0.0, 1.0));
+                let scale = ((x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0)).abs().sqrt();
+                let width = (line_width * scale).clamp(0.0, MAX_WIDTH);
+                let width = if width.is_finite() { width } else { 1.0 };
+                out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned).map(|rect| PaintedRule { rect, color: stroke.1, width }));
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"f" | b"F" | b"f*" => {
-                out.extend(rects.iter().filter_map(thin_bar).map(|r| (r, fill.1)));
+                out.extend(rects.iter().filter_map(thin_bar).map(|rect| PaintedRule {
+                    rect,
+                    color: fill.1,
+                    width: (rect[2] - rect[0]).min(rect[3] - rect[1]),
+                }));
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"n" => (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None),

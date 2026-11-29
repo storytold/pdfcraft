@@ -19,7 +19,17 @@ fn varied_page(n: usize) -> Page {
             space_around: [false; 2],
         })
         .collect();
-    Page { rule_colors: Vec::new(), fills: Vec::new(), width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() }
+    Page {
+        rule_widths: Vec::new(),
+        rule_colors: Vec::new(),
+        fills: Vec::new(),
+        width: 612.0,
+        height: 792.0,
+        blocks,
+        images: Vec::new(),
+        background: None,
+        rules: Vec::new(),
+    }
 }
 
 fn lookup_steps(f: impl FnOnce()) -> usize {
@@ -65,6 +75,7 @@ fn page() -> Page {
         space_around: [false; 2],
     };
     Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -590,6 +601,7 @@ fn table_page() -> Page {
         space_around: [false; 2],
     };
     Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -711,6 +723,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
 fn word_opens_tables_up_to_its_column_limit() {
     // Rows of short numbers on a regular grid, n columns wide.
     let grid = |n: usize| Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 1500.0,
@@ -771,6 +784,7 @@ fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
 fn a_link_inside_a_sentence_is_not_a_table_column() {
     let blue = |t: &str, x0: f64, y0: f64, x1: f64, y1: f64| Block { color: [0.02, 0.388, 0.757], ..block(t, x0, y0, x1, y1) };
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -814,6 +828,7 @@ fn sentences_that_run_on_into_links_are_not_a_table() {
         blocks.push(blue("https://example.org/event", 212.5, y, 360.0, y + 12.0));
     }
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -874,6 +889,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
         blocks.push(block(&format!("{},000", 30 - 5 * n), 300.0, y, 340.0, y + 12.0));
     }
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -910,6 +926,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
         space_around: [false; 2],
     };
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1008,6 +1025,7 @@ fn an_italic_word_stays_in_its_sentence() {
     let mut blocks = italic_sentence();
     blocks.push(block("The next line is a paragraph of its own.", 72.0, 684.0, 300.0, 696.0));
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1057,6 +1075,7 @@ fn a_sentence_keeps_its_reading_order() {
     let mut blocks = vec![block("Then the next line.", 72.0, 684.0, 200.0, 696.0)];
     blocks.extend(italic_sentence().into_iter().rev());
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1087,6 +1106,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
         Block { size: 8.0, ..block("2", 110.0, 665.0, 115.0, 673.0) },
     ];
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1108,6 +1128,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
 fn turned_text_is_not_a_run_of_the_line_beside_it() {
     let blocks = vec![block("Before", 72.0, 700.0, 110.0, 712.0), Block { rotation: 90.0, ..block("SIDE", 111.0, 690.0, 123.0, 720.0) }];
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1128,6 +1149,7 @@ fn a_block_on_the_next_line_starts_a_paragraph() {
         Block { italic: true, ..block("and the next starts there.", 190.5, 690.0, 320.0, 702.0) },
     ];
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1154,6 +1176,7 @@ fn table_cells_are_not_runs_of_a_paragraph() {
     }
     blocks.extend(italic_sentence().into_iter().map(|b| Block { rect: [b.rect[0], b.rect[1] - 200.0, b.rect[2], b.rect[3] - 200.0], ..b }));
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1183,6 +1206,7 @@ fn a_paragraph_is_a_heading_only_when_its_text_is() {
         block("the year closed with more members than it opened with, and fewer debts.", 128.0, 700.0, 540.0, 712.0),
     ];
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1234,6 +1258,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
         space_around: [false; 2],
     };
     let p = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -1299,6 +1324,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
         space_around: [false; 2],
     };
     let columns = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 595.0,
@@ -1344,6 +1370,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
         space_around: [false; 2],
     };
     let rotated = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 792.0,
@@ -2003,6 +2030,7 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
     assert_eq!(text(1), [("Name", 1), ("Address line 1\nAddress line 2", 1)]);
     assert_eq!(consumed, [true, true, true, true, false]);
     let page = Page {
+        rule_widths: Vec::new(),
         rule_colors: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
@@ -2497,4 +2525,44 @@ fn heading_tags_decide_the_headings() {
         Block { tag_level: None, ..body(640.0) },
     ];
     assert_eq!(styles(plain).first().map(String::as_str), Some("Heading1"));
+}
+
+/// A positioned page (a form) keeps its drawing: its filled cells as boxes and its rules as lines
+/// in their colours and thicknesses, behind the text, a box's edge stroked in pieces drawn as one
+/// line. White paper is no box, and a hostile number of rules stays capped.
+#[test]
+fn a_positioned_page_keeps_its_boxes_and_lines() {
+    // The turned stamp makes the page positioned.
+    let stamp = Block { rotation: 90.0, ..line("VOID", 20.0, 32.0, 400.0) };
+    let field = line("Name (as shown on your income tax return)", 72.0, 300.0, 700.0);
+    let h = |y: f64, x0: f64, x1: f64| [x0, y, x1, y];
+    let v = |x: f64, y0: f64, y1: f64| [x, y0, x, y1];
+    // A box from 72 to 540 across, 690 to 720 up, its top edge stroked in two pieces; and a field
+    // underline at 660.
+    let rules = vec![
+        h(720.0, 72.0, 300.0),
+        h(720.0, 300.0, 540.0),
+        h(690.0, 72.0, 540.0),
+        v(72.0, 690.0, 720.0),
+        v(540.0, 690.0, 720.0),
+        h(660.0, 72.0, 300.0),
+    ];
+    let red = Some([0.8, 0.0, 0.0]);
+    let rule_colors = vec![None, None, None, None, None, red];
+    let rule_widths = vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0];
+    let fills = vec![Fill { rect: [72.0, 600.0, 200.0, 620.0], color: [0.85, 0.9, 1.0] }, Fill { rect: [0.0, 0.0, 612.0, 300.0], color: [1.0; 3] }];
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![field, stamp], rules, rule_colors, rule_widths, fills, ..Page::default() };
+    let xml = part(&docx(std::slice::from_ref(&p), "Form"), "word/document.xml");
+    assert_eq!(xml.matches("prst=\"line\"").count(), 5, "four box edges and the underline: {xml}");
+    // The box is filled in its colour (D9E6FF), the paper is not drawn (two text boxes and one
+    // box), the underline is red and 2 pt.
+    assert!(xml.contains("D9E6FF"), "{xml}");
+    assert_eq!(xml.matches("prst=\"rect\"").count(), 3, "{xml}");
+    assert!(xml.contains("<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"CC0000\"/>"), "{xml}");
+    assert!(xml.matches("behindDoc=\"1\"").count() >= 6, "{xml}");
+    // Hostile: far more rules than a page draws.
+    let many =
+        Page { rules: (0..5000).map(|k| h(10.0 + f64::from(k) * 0.15, 72.0, 80.0)).collect(), rule_colors: Vec::new(), rule_widths: Vec::new(), ..p };
+    let xml = part(&docx(&[many], "Form"), "word/document.xml");
+    assert!(xml.matches("prst=\"line\"").count() <= 2000, "capped");
 }

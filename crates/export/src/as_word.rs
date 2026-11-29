@@ -904,6 +904,13 @@ fn layout_number(n: f64) -> f64 {
 /// The stacking order (`Float::z`, higher on top) of watermark-sized text, which is behind
 /// everything, of the page's pictures, over it, and of its other text, over both.
 const Z_WATERMARK: u32 = 1;
+/// The page's drawing (filled boxes, then lines) lies between watermarks and pictures.
+const Z_DRAWING: u32 = 1 << 19;
+/// At most this many boxes and lines are drawn on one page; past them the page is reported as
+/// incomplete.
+const MAX_DRAWINGS: usize = 2000;
+/// The thickness (points) a line drawn at the device's thinnest (`0 w`) gets.
+const HAIRLINE: f64 = 0.25;
 const Z_PICTURE: u32 = 1 << 20;
 const Z_TEXT: u32 = 1 << 21;
 
@@ -970,6 +977,7 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
         };
         anchor.push_object(shape, &CharProps::default());
     }
+    drawing(b, page, &mut anchor);
     for (n, im) in page.images.iter().enumerate() {
         let Some(media) = b.add_media(im) else { continue };
         let (w, h) = (layout_number(im.size[0]).max(1.0), layout_number(im.size[1]).max(1.0));
@@ -991,6 +999,114 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
         anchor.push_object(pic, &CharProps::default());
     }
     b.body.push(Block::Para(anchor));
+}
+
+/// A line of the page to draw: its box (y up), colour and thickness.
+type Line = ([f64; 4], Option<[f64; 3]>, f64);
+
+/// The page's rules as lines to draw, each run of touching pieces on one line, in one colour and
+/// thickness, joined into one: a box's edge stroked in pieces is one line. Non-finite boxes are
+/// left out.
+fn joined_lines(page: &Page) -> Vec<Line> {
+    let mut lines: Vec<Line> = page
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.iter().all(|v| v.is_finite()))
+        .map(|(k, r)| (*r, page.rule_colors.get(k).copied().flatten(), page.rule_widths.get(k).copied().filter(|w| w.is_finite()).unwrap_or(0.75)))
+        .collect();
+    let horizontal = |r: &[f64; 4]| r[2] - r[0] >= r[3] - r[1];
+    // Horizontal lines by height then left edge, vertical ones by position then bottom.
+    let key = |l: &Line| {
+        let r = l.0;
+        if horizontal(&r) { (0u8, (r[1] + r[3]) / 2.0, r[0]) } else { (1u8, (r[0] + r[2]) / 2.0, r[1]) }
+    };
+    lines.sort_by(|a, b| {
+        let (ka, kb) = (key(a), key(b));
+        ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.total_cmp(&kb.2))
+    });
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+    for l in lines {
+        if let Some(last) = out.last_mut() {
+            let (kl, kn) = (key(last), key(&l));
+            let same = kl.0 == kn.0 && (kl.1 - kn.1).abs() <= 0.1 && last.1 == l.1 && (last.2 - l.2).abs() <= 0.01;
+            let (end, start) = if kn.0 == 0 { (last.0[2], l.0[0]) } else { (last.0[3], l.0[1]) };
+            if same && start <= end + 0.5 {
+                let r = &mut last.0;
+                *r = [r[0].min(l.0[0]), r[1].min(l.0[1]), r[2].max(l.0[2]), r[3].max(l.0[3])];
+                continue;
+            }
+        }
+        out.push(l);
+    }
+    out
+}
+
+/// Draws `page`'s filled boxes and lines on the anchor paragraph of a positioned page: each at
+/// its place on the page, behind the text and pictures, boxes before lines, in painting order.
+/// White fills (paper) are left out. Past [`MAX_DRAWINGS`] the page is reported as incomplete.
+fn drawing(b: &mut Builder, page: &Page, anchor: &mut Paragraph) {
+    let fills = page.fills.iter().filter(|f| f.rect.iter().all(|v| v.is_finite()) && !f.color.iter().all(|c| *c >= 0.99));
+    let boxes = fills.map(|f| (f.rect, Some(f.color), None));
+    let lines = joined_lines(page).into_iter().map(|(r, c, w)| (r, c, Some(w)));
+    for (drawn, (rect, color, width)) in boxes.chain(lines).enumerate() {
+        if drawn >= MAX_DRAWINGS {
+            if b.omitted.last() != Some(&b.page) {
+                b.omitted.push(b.page);
+            }
+            break;
+        }
+        let (w, h) = (layout_number(rect[2] - rect[0]).max(0.0), layout_number(rect[3] - rect[1]).max(0.0));
+        let (x, y) = (layout_number(rect[0]), layout_number(page.height - rect[3]));
+        let float = Float {
+            wrap: Wrap::BehindText,
+            h_rel: Anchor::Page,
+            v_rel: Anchor::Page,
+            x: x as f32,
+            y: y as f32,
+            z: Z_DRAWING + u32::try_from(drawn).unwrap_or(0),
+            ..Float::default()
+        };
+        let shape = match width {
+            // A box: filled, no outline.
+            None => InlineObject::Shape {
+                kind: ShapeKind::Rectangle,
+                w: w as f32,
+                h: h as f32,
+                fill: color.map(|c| craft_wordmodel::fill::Fill::Solid { color: rgb(c), transparency: 0.0 }),
+                stroke: None,
+                stroke_width: 0.0,
+                float,
+                story: None,
+                freeform: None,
+                effects: Default::default(),
+                extra: Default::default(),
+            },
+            // A line along its box's middle, as thick as the PDF draws it.
+            Some(t) => {
+                let (horizontal, t) = (w >= h, layout_number(t.max(HAIRLINE)));
+                let float = if horizontal {
+                    Float { y: layout_number(f64::from(float.y) + h / 2.0) as f32, ..float }
+                } else {
+                    Float { x: layout_number(f64::from(float.x) + w / 2.0) as f32, ..float }
+                };
+                InlineObject::Shape {
+                    kind: ShapeKind::Line,
+                    w: if horizontal { w as f32 } else { 0.0 },
+                    h: if horizontal { 0.0 } else { h as f32 },
+                    fill: None,
+                    stroke: Some(rgb(color.unwrap_or([0.0; 3]))),
+                    stroke_width: t as f32,
+                    float,
+                    story: None,
+                    freeform: None,
+                    effects: Default::default(),
+                    extra: Default::default(),
+                }
+            }
+        };
+        anchor.push_object(shape, &CharProps::default());
+    }
 }
 
 /// The pages as a Word document: a page that can't flow ([`positioned`]) keeps its layout as
