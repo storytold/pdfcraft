@@ -4,7 +4,8 @@
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::Document;
 
-use crate::background::{Space, cmyk, colour};
+use crate::background::cmyk;
+use crate::colour::{Space, set_colour, set_space};
 use crate::{EditError, Rgb};
 
 /// How deep `q` may nest (deeper saves are not tracked).
@@ -39,6 +40,8 @@ type Paint = (Space, Option<Rgb>);
 pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
+    let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let cs_res = resources.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
     let streams = crate::text::content_streams(doc, &p.dict)?;
     // Unread content can change the graphics state used by every later stream.
     if streams.iter().any(|stream| stream.read != crate::text::Read::Whole) {
@@ -67,7 +70,7 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
         match op.op.as_slice() {
             b"q" => {
                 if saved.len() < MAX_SAVES {
-                    saved.push((ctm, stroke, fill));
+                    saved.push((ctm, stroke.clone(), fill.clone()));
                 } else {
                     lost_saves = lost_saves.saturating_add(1);
                 }
@@ -90,23 +93,12 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
             b"g" => fill = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
             b"rg" => fill = (Space::Rgb, op.nums::<3>()),
             b"k" => fill = (Space::Cmyk, op.nums::<4>().map(cmyk)),
-            b"CS" | b"cs" => {
-                let space = match op.name(0) {
-                    Some(b"DeviceGray" | b"G") => Space::Gray,
-                    Some(b"DeviceRGB" | b"RGB") => Space::Rgb,
-                    Some(b"DeviceCMYK" | b"CMYK") => Space::Cmyk,
-                    _ => Space::Other,
-                };
-                // A colour space starts at its initial colour: black for the device spaces.
-                let initial = (space != Space::Other).then_some([0.0; 3]);
-                if op.op.as_slice() == b"CS" {
-                    stroke = (space, initial);
-                } else {
-                    fill = (space, initial);
-                }
-            }
-            b"SC" | b"SCN" => stroke.1 = colour(stroke.0, op),
-            b"sc" | b"scn" => fill.1 = colour(fill.0, op),
+            // Named spaces (an ICC profile, Indexed, Separation, Lab) through the resources; a
+            // space starts at its initial colour.
+            b"CS" => stroke = set_space(doc, op, &cs_res),
+            b"cs" => fill = set_space(doc, op, &cs_res),
+            b"SC" | b"SCN" => stroke.1 = set_colour(&stroke.0, op),
+            b"sc" | b"scn" => fill.1 = set_colour(&fill.0, op),
             b"m" => {
                 let p = op.nums::<2>().map(|[x, y]| ctm.apply(x, y));
                 (at, start) = (p, p);

@@ -2348,7 +2348,8 @@ fn the_body_runs_down_to_the_footer() {
 #[test]
 fn a_tagged_table_keeps_its_row_and_column_spans() {
     let tag = |row: u32, cell: u32, row_span: u32, col_span: u32| Some(CellTag { table: 1, row, cell, row_span, col_span, ..CellTag::default() });
-    let at = |t: &str, x0: f64, x1: f64, y0: f64, y1: f64, cell| Block { cell, size: 10.0, ..block(t, x0, y0, x1, y1) };
+    let at =
+        |t: &str, x0: f64, x1: f64, y0: f64, y1: f64, cell| Block { cell, size: 10.0, font: "BCDEEE+Calibri".into(), ..block(t, x0, y0, x1, y1) };
     let stray = |t: &str, y0: f64| Block { element: Some(99), ..at(t, 72.0, 120.0, y0, y0 + 10.0, None) };
     let blocks = vec![
         stray("Disability", 685.0),
@@ -2400,6 +2401,9 @@ fn a_tagged_table_keeps_its_row_and_column_spans() {
     assert_eq!(xml.matches("<w:vMerge w:val=\"restart\"/>").count(), 3, "{xml}");
     assert_eq!(xml.matches("<w:vMerge/>").count(), 3, "{xml}");
     assert!(xml.contains("<w:gridSpan w:val=\"2\"/>"), "{xml}");
+    // The cells keep their font.
+    let blind = xml.split("Blind").next().and_then(|before| before.rsplit("<w:r>").next()).unwrap_or_default();
+    assert!(blind.contains("w:ascii=\"Calibri\""), "{blind}");
     // Hostile spans: as wide and tall as a number allows. The table keeps every cell's text.
     let huge = vec![
         at("Wide", 72.0, 120.0, 690.0, 700.0, tag(10, 101, u32::MAX, u32::MAX)),

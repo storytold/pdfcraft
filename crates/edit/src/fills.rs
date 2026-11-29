@@ -6,7 +6,8 @@
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::Document;
 
-use crate::background::{Space, cmyk, colour};
+use crate::background::cmyk;
+use crate::colour::{Space, set_colour, set_space};
 use crate::{EditError, Rgb};
 
 /// How deep `q` may nest (deeper saves are not tracked).
@@ -47,6 +48,7 @@ pub fn page_fills(doc: &Document, page: usize) -> Result<Vec<Fill>, EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let cs_res = resources.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
     let gstates = resources.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
     let streams = crate::text::content_streams(doc, &p.dict)?;
     // Unread content can change the graphics state used by every later stream.
@@ -92,16 +94,9 @@ pub fn page_fills(doc: &Document, page: usize) -> Result<Vec<Fill>, EditError> {
             b"g" => (st.space, st.fill) = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
             b"rg" => (st.space, st.fill) = (Space::Rgb, op.nums::<3>()),
             b"k" => (st.space, st.fill) = (Space::Cmyk, op.nums::<4>().map(cmyk)),
-            b"cs" => {
-                st.space = match op.name(0) {
-                    Some(b"DeviceGray" | b"G") => Space::Gray,
-                    Some(b"DeviceRGB" | b"RGB") => Space::Rgb,
-                    Some(b"DeviceCMYK" | b"CMYK") => Space::Cmyk,
-                    _ => Space::Other,
-                };
-                st.fill = None;
-            }
-            b"sc" | b"scn" => st.fill = colour(st.space, op),
+            // Named spaces (an ICC profile, Indexed, Separation, Lab) through the resources.
+            b"cs" => (st.space, st.fill) = set_space(doc, op, &cs_res),
+            b"sc" | b"scn" => st.fill = set_colour(&st.space, op),
             b"gs" => {
                 let mut held = None;
                 let gstate = match op.name(0).and_then(|n| gstates.get(n)) {

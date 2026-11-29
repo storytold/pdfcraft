@@ -171,7 +171,7 @@ fn shaded_table_painted(
                 let span = c.span.max(1);
                 let w: f32 = widths.iter().skip(column).take(span).sum();
                 let mut p = Paragraph::new();
-                push_text(&mut p, &c.text, chr(c.size, c.bold, c.italic, c.color));
+                push_text(&mut p, &c.text, with_font(chr(c.size, c.bold, c.italic, c.color), &c.font));
                 let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
                 cells.push(craft_wordmodel::Cell {
                     // A cell spanning rows starts a vertical merge the slots below it continue.

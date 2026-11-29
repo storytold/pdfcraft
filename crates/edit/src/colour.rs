@@ -178,6 +178,30 @@ fn lab(white: [f64; 3], l: f64, a: f64, b: f64) -> [f64; 3] {
     })
 }
 
+/// The colour space a `cs` or `CS` operator sets, through the `/ColorSpace` resources
+/// `cs_res`, and the colour it starts at (ISO 32000-2 §8.6.8): every component 0, which is
+/// black in the device spaces, or full tint in a Separation or DeviceN space. A pattern starts
+/// at no plain colour.
+pub(crate) fn set_space(doc: &Document, op: &pdfcraft_content::Op, cs_res: &Dict) -> (Space, Option<[f64; 3]>) {
+    let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
+    let initial = match &space {
+        Space::Pattern => None,
+        Space::Tint { .. } => Some(rgb(&space, &[1.0; 8])),
+        _ => Some(rgb(&space, &[])),
+    };
+    (space, initial)
+}
+
+/// The colour an `sc`/`scn` (or `SC`/`SCN`) operator sets in `space`: `None` for a pattern, or
+/// when the operands are not one number per component.
+pub(crate) fn set_colour(space: &Space, op: &pdfcraft_content::Op) -> Option<[f64; 3]> {
+    if *space == Space::Pattern || op.operands.iter().any(|o| matches!(o, Object::Name(_))) {
+        return None;
+    }
+    let values: Vec<f64> = op.operands.iter().filter_map(Object::as_f64).collect();
+    (values.len() == op.operands.len() && values.len() == space.components()).then(|| rgb(space, &values))
+}
+
 /// The sRGB of `values` in `space` (missing values read as 0; a pattern reads as black).
 pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
     let v = |i: usize| values.get(i).copied().unwrap_or(0.0);

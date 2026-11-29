@@ -17656,3 +17656,22 @@ fn painted_rules_keep_their_colours() {
         ]
     );
 }
+
+/// Fills and rules painted in a named colour space (an ICC profile, as Word writes its PDFs)
+/// keep their colours: a table's header shading and its coloured rules.
+#[test]
+fn fills_and_rules_in_an_icc_space_keep_their_colours() {
+    let doc = page_with(|doc| {
+        let profile: Dict = [(b"N".to_vec(), Object::Int(3))].into_iter().collect();
+        let icc = doc.add(Stream::flate(profile, b""));
+        let space = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Ref(icc)]);
+        let spaces: Dict = [(b"CS0".to_vec(), space)].into_iter().collect();
+        let resources: Dict = [(b"ColorSpace".to_vec(), Object::Dict(spaces))].into_iter().collect();
+        let content =
+            doc.add(Stream::flate(Dict::new(), b"/CS0 cs 0.553 0.702 0.886 scn 84 632 77 15 re f* /CS0 CS 0.2 0.4 0.6 SCN 84 600 m 400 600 l S"));
+        (Object::Ref(content), resources)
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.color).collect::<Vec<_>>(), vec![[0.553, 0.702, 0.886]]);
+    assert_eq!(crate::painted_rules(&doc, 0).unwrap(), [([84.0, 600.0, 400.0, 600.0], Some([0.2, 0.4, 0.6]))]);
+}

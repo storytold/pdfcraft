@@ -126,6 +126,8 @@ pub struct Cell {
     pub rows_below: usize,
     /// The slot is covered by a cell of a row above (its `rows_below`): no text of its own.
     pub merged: bool,
+    /// The PDF font of the cell's first text (`ABCDEF+Calibri-Bold`); empty for a padded cell.
+    pub font: String,
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
@@ -594,6 +596,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                     color: b.color,
                     span,
                     rect: b.rect,
+                    font: b.font.clone(),
                     ..Cell::default()
                 };
                 match slots.get_mut(slot) {
@@ -834,6 +837,7 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
                     color: first.color,
                     span,
                     rect: *rect,
+                    font: first.font.clone(),
                     ..Cell::default()
                 });
                 at += span;
@@ -989,7 +993,8 @@ fn spanned(
                 let paras: Vec<&Block> = ps.iter().filter_map(|&i| blocks.get(i)).collect();
                 let first = paras.first()?;
                 let (size, bold, italic, color) = (first.size, first.bold, first.italic, first.color);
-                row.push(Cell { text: cell_text(paras), size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false });
+                let font = first.font.clone();
+                row.push(Cell { text: cell_text(paras), size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false, font });
                 sources.extend(ps.iter().copied());
                 c += cs;
             } else if let Some(&(_, _, k, _, cs)) = placed.iter().find(|p| p.0 < r && r < p.0 + p.3 && p.1 == c) {
