@@ -90,8 +90,11 @@ fn with_font(mut props: CharProps, base_font: &str) -> CharProps {
 
 /// The families Word ships that set the same widths as a PDF's standard fonts and their clones
 /// (ISO 32000-2 §9.6.2.2 names the standard 14): by the start of the family's name in lower case
-/// without spaces. Computer Modern has no metric twin; the closest common face stands in.
+/// without spaces. Carlito and Caladea set the widths of Calibri and Cambria, which Word ships
+/// and where they are seldom installed. Computer Modern has no metric twin; the closest common face stands in.
 const WORD_FAMILIES: &[(&str, &str)] = &[
+    ("carlito", "Calibri"),
+    ("caladea", "Cambria"),
     ("timesnewroman", "Times New Roman"),
     ("times", "Times New Roman"),
     ("nimbusrom", "Times New Roman"),

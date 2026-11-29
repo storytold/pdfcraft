@@ -2833,6 +2833,8 @@ fn standard_fonts_are_set_in_their_word_families() {
     assert_eq!(family("Helvetica-Bold"), "Arial");
     assert_eq!(family("RRLDLB+CMTT9"), "Courier New");
     assert_eq!(family("ABCDEF+OpenSans-Bold"), "Open Sans");
+    assert_eq!(family("DAAAAA+Carlito-Bold"), "Calibri");
+    assert_eq!(family("Caladea-Regular"), "Cambria");
 }
 
 /// A hyphen ending a wrapped line before a lower-case letter is a soft hyphen: the word reads
