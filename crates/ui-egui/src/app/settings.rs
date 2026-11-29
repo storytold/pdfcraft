@@ -247,6 +247,33 @@ impl Settings for PdfCraftSettings {
 /// The settings store the app reads its preferences from and writes them to.
 pub type Store = craft::settings::SettingsStore<PdfCraftSettings>;
 
+#[cfg(not(target_arch = "wasm32"))]
+static NIGHTLY_PROFILE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Pin settings, recovery, dictionary and digital IDs to the validated Nightly profile root.
+/// Must be called once at startup before [`resolution`] or [`open`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_nightly_profile_root(root: PathBuf) -> Result<(), String> {
+    NIGHTLY_PROFILE_ROOT.set(root).map_err(|_| "the nightly profile root was already installed".into())
+}
+
+/// The validated Nightly profile root, when running in isolated `nightly-v1` mode.
+pub fn nightly_profile_root() -> Option<&'static std::path::Path> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        NIGHTLY_PROFILE_ROOT.get().map(PathBuf::as_path)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
+/// Whether this process runs in the isolated Nightly channel.
+pub fn is_nightly() -> bool {
+    nightly_profile_root().is_some()
+}
+
 /// How the data folder was chosen (portable marker, environment, platform folder). Resolved once:
 /// it is a fact of how the app was installed, and the settings store opens at the same folder.
 /// Native only: the web has no folder rules.
@@ -256,15 +283,22 @@ pub fn resolution() -> &'static craft::settings::Resolved {
     static RESOLVED: std::sync::OnceLock<craft::settings::Resolved> = std::sync::OnceLock::new();
     RESOLVED.get_or_init(|| {
         let portable = Portable { markers: PdfCraftSettings::PORTABLE_MARKERS, dir: PdfCraftSettings::PORTABLE_DIR };
-        paths::resolve_named(PdfCraftSettings::APP_ID, PdfCraftSettings::FOLDER_NAME, &portable, &craft::settings::Location::Auto, &Probe::default())
+        let location = match nightly_profile_root() {
+            Some(root) => craft::settings::Location::Dir(root.to_path_buf()),
+            None => craft::settings::Location::Auto,
+        };
+        paths::resolve_named(PdfCraftSettings::APP_ID, PdfCraftSettings::FOLDER_NAME, &portable, &location, &Probe::default())
     })
 }
 
 /// The data folder beside the executable, when a portable marker sits there and the folder can be
-/// written; `None` otherwise, and always on the web.
+/// written; `None` otherwise, and always on the web or in isolated Nightly mode.
 pub fn portable_dir() -> Option<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if is_nightly() {
+            return None;
+        }
         let resolved = resolution();
         if resolved.rule == craft::settings::Rule::Portable { resolved.dir.clone() } else { None }
     }
@@ -275,7 +309,8 @@ pub fn portable_dir() -> Option<PathBuf> {
 }
 
 /// Opens the settings store at the folder [`resolution`] chose (in memory when it chose none),
-/// importing the last release's `app.ron` on first run; on the web, over the browser's storage.
+/// importing the last release's `app.ron` on first run (never in isolated Nightly mode); on the web,
+/// over the browser's storage.
 pub fn open() -> Store {
     #[cfg(not(target_arch = "wasm32"))]
     let options = {
@@ -283,7 +318,7 @@ pub fn open() -> Store {
             Some(dir) => craft::settings::Location::Dir(dir.clone()),
             None => craft::settings::Location::Memory,
         };
-        craft::settings::OpenOptions::new(location).legacy(legacy_files())
+        if is_nightly() { craft::settings::OpenOptions::new(location) } else { craft::settings::OpenOptions::new(location).legacy(legacy_files()) }
     };
     #[cfg(target_arch = "wasm32")]
     let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(PdfCraftSettings::APP_ID)))
