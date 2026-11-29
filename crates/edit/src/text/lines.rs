@@ -478,7 +478,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
-            let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
+            let (near, gap) = pen.continues(&s, reach(lines.last(), bt, &s));
             piece == si
                 && lines.last().is_some_and(|l| {
                     l.scope == s.scope && l.element == s.element && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
@@ -583,6 +583,27 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     Ok(lines)
 }
 
+/// How far (in sizes) after the end of `line`, whose last run was in text object `bt`, run `s` may
+/// start and still continue it: within one text object, a wide justified space; across objects, a
+/// word gap stretched by justification. An object the CTM moves away from where the line's first
+/// one stands (a producer placing every glyph with its own `cm`) continues the line only across
+/// a word space: at a wider gap it is the next column's header ("Single" and "Married" in p1040's
+/// tax tables), set in the same way.
+fn reach(line: Option<&TextLine>, bt: usize, s: &Shown) -> f64 {
+    if bt == s.bt {
+        return 3.0;
+    }
+    if line.is_some_and(|l| moved(&l.origin.ctm, &s.state.ctm.0)) { MOVED_REACH } else { 1.5 }
+}
+
+/// [`reach`] for an object the CTM moves: about a word space, short of a column gap.
+pub(super) const MOVED_REACH: f64 = 0.6;
+
+/// Whether CTM `b` moves text away from where CTM `a` puts it.
+pub(super) fn moved(a: &[f64; 6], b: &[f64; 6]) -> bool {
+    a.iter().zip(b).skip(4).any(|(a, b)| (a - b).abs() >= 1e-6)
+}
+
 /// Joining independent text objects is safe only when they use the same text and graphics
 /// transforms and spacing. In particular, a nearby rotated label isn't part of this line.
 fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
@@ -622,7 +643,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                         && fill_color(&s.state.fill) == l.color
                         && same_paint(l, &s.state)
                 }))
-            && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
+            && pen.continues(&s, reach(lines.last(), bt, &s)).0
     });
     if joins && let Some(l) = lines.last_mut() {
         let gap = last.map_or(0.0, |pen| pen.continues(&s, 0.0).1);

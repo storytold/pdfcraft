@@ -11821,6 +11821,37 @@ fn a_word_set_one_glyph_per_matrix_reads_as_one_word() {
     assert_eq!(lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["Married one"]);
 }
 
+/// Two column headers set that way on one baseline ("Single" and "Married" over p1040's tax
+/// tables), a column gap apart, read as two lines and two blocks, each at its own place, though
+/// the gap is narrower than reading allows between the words of a justified line.
+#[test]
+fn headers_of_two_columns_set_one_glyph_per_matrix_stay_apart() {
+    // Helvetica advances at 10 pt; "Married" starts 1.28 em after "Single" ends.
+    let mut content = String::new();
+    let mut x = 72.0;
+    for (glyph, advance) in [("S", 6.67), ("i", 2.22), ("n", 5.56), ("g", 5.56), ("l", 2.22), ("e", 5.56), (" ", 12.8)] {
+        if glyph != " " {
+            content.push_str(&format!(
+                "q 1 0 0 1 {x:.2} 700 cm BT /F1 10 Tf 0 0 Td ({glyph}) Tj ET Q
+"
+            ));
+        }
+        x += advance;
+    }
+    let married = x;
+    for (glyph, advance) in [("M", 8.33), ("a", 5.56), ("r", 3.33), ("r", 3.33), ("i", 2.22), ("e", 5.56), ("d", 5.56)] {
+        content.push_str(&format!(
+            "q 1 0 0 1 {x:.2} 700 cm BT /F1 10 Tf 0 0 Td ({glyph}) Tj ET Q
+"
+        ));
+        x += advance;
+    }
+    let blocks = text::reading_blocks(&text_page(&content), 0).unwrap();
+    let words: Vec<(&str, f64)> = blocks.iter().map(|b| (b.text.trim(), b.rect[0])).collect();
+    assert_eq!(words.iter().map(|w| w.0).collect::<Vec<_>>(), ["Single", "Married"], "{words:?}");
+    assert!((words[1].1 - married).abs() < 0.5, "Married starts where the page sets it: {words:?}");
+}
+
 /// A producer wrote `0.0001 Tc` on one word of a line (Word through macOS Quartz). That spacing
 /// can't be seen, so the word stays on its line; spacing that can be seen still keeps runs apart.
 #[test]

@@ -294,6 +294,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                         && (prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.max(line.size) * 0.5))
                 && gap >= -prev.size.min(line.size) * 0.2
                 && gap < prev.size.max(line.size) * 1.5
+                // Runs the CTM sets apart (every glyph placed with its own `cm`) are one row only
+                // across a word space, as they are one line: wider, they are two columns' headers.
+                && (!super::super::lines::moved(&prev.origin.ctm, &line.origin.ctm)
+                    || gap < prev.size.max(line.size) * super::super::lines::MOVED_REACH)
                 // Separate same-style text objects that merely touch or overlap, with no space
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.
