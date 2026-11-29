@@ -3401,6 +3401,22 @@ fn a_title_beside_the_band_is_in_the_band() {
     assert!(three_columns_under(p, "Filing Basics"));
 }
 
+/// A title set large in the first column, beside the introduction over the other two, may stand
+/// taller than a band's short pieces: it is in the band, and the page is three columns.
+#[test]
+fn a_tall_title_beside_the_band_is_in_the_band() {
+    let mut band = vec![Block { size: 23.0, bold: true, ..block("Line Instructions\nfor Forms\nOne and Two", 42.0, 656.0, 182.0, 740.0) }];
+    for k in 0..6 {
+        band.push(line(
+            &format!("Introduction line {k} set across the second and third columns of the page."),
+            223.0,
+            570.0,
+            726.0 - 14.0 * f64::from(k),
+        ));
+    }
+    assert!(three_columns_under(under_a_band(band), "Line Instructions"));
+}
+
 /// A ruled form header as Word draws it: a centred title row across the table, three rows of two
 /// centred cells, and a centred row across the table under them, every cell boxed.
 fn ruled_form_header() -> Page {

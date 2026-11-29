@@ -37,8 +37,11 @@ const PER_COLUMN: f64 = 0.15;
 /// Column text fills its column: its blocks are, weighted by characters, at least this share of
 /// the column's width. Labels and values beside each other are not.
 const FILLS_COLUMN: f64 = 0.6;
-/// A piece of a band that stands in one column is at most this many ems tall.
+/// A piece of a band that stands in one column is at most this many ems tall, unless it is a
+/// title: set at least [`TITLE`] times the body size.
 const MAX_BAND_PIECE: f64 = 3.0;
+/// A title is set at least this many times the body size (a first-level heading).
+const TITLE: f64 = 1.6;
 /// Each column is at least this many ems wide.
 const MIN_COLUMN: f64 = 8.0;
 /// The most bins the width is measured in.
@@ -105,8 +108,8 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
             // Text across a gutter between the columns: not columns.
             None => return None,
             // A band holds what spans the page and short pieces beside each other (the authors
-            // under a title), not a column's paragraphs.
-            Some(_) if side(&b.rect).is_some() && b.rect[3] - b.rect[1] > MAX_BAND_PIECE * em => return None,
+            // under a title), or a title set large beside its text, not a column's paragraphs.
+            Some(_) if side(&b.rect).is_some() && b.rect[3] - b.rect[1] > MAX_BAND_PIECE * em && b.size < TITLE * em => return None,
             Some(_) => continue,
         };
         if let Some(c) = chars.get_mut(k) {
