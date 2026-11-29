@@ -2856,6 +2856,33 @@ fn a_two_column_page_is_two_word_columns() {
     assert!(xml.contains("<w:type w:val=\"continuous\"/>"), "{xml}");
 }
 
+/// A page whose upper part holds full-width listings and captions sets the text below them in two
+/// columns: the listings reach part of the way across, over the gutter, and the captions stand low
+/// on the page, but the columns are still two Word columns, the listings and captions above them.
+#[test]
+fn columns_below_full_width_figures_are_word_columns() {
+    let listing = |top: f64| -> Vec<Block> {
+        (0..10).map(|k| line(&format!("v{k} := ld state[{k}] // load a value from the record"), 72.0, 380.0, top - 14.0 * f64::from(k))).collect()
+    };
+    let caption = |n: u32, y: f64| line(&format!("Figure {n}. A listing of the program, compiled for the trace and set full width."), 72.0, 540.0, y);
+    let mut blocks = listing(700.0);
+    blocks.push(caption(1, 545.0));
+    blocks.extend(listing(520.0));
+    blocks.push(caption(2, 365.0));
+    for k in 0..12 {
+        let y = 330.0 - 14.0 * f64::from(k);
+        blocks.push(line(&format!("Left column line {k}, running text set across its column."), 72.0, 290.0, y));
+        blocks.push(line(&format!("Right column line {k}, running text set across its column."), 322.0, 540.0, y));
+    }
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "Paper"), "word/document.xml");
+    assert_eq!(xml.matches("w:num=\"2\"").count(), 1, "{xml}");
+    let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
+    let first_sect = at("<w:sectPr");
+    assert!(at("Figure 2.") < first_sect && first_sect < at("Left column line 0"), "{xml}");
+    assert!(at("Left column line 11") < at("Right column line 0"), "left, then right");
+}
+
 /// A page of one column, a two-column table with a cell per line, and a ruled table get no
 /// columns; hostile geometry gives none and no panic.
 #[test]

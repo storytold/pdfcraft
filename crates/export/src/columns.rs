@@ -24,8 +24,10 @@ pub(crate) struct Split {
 
 /// The gutter is looked for in this middle share of the text's width.
 const MIDDLE: [f64; 2] = [0.3, 0.7];
-/// At least this share of the page's characters sits in the columns.
-const IN_COLUMNS: f64 = 2.0 / 3.0;
+/// At least this share of the page's characters sits in the columns. A paper's page can give its
+/// upper half or more to full-width listings and captions and set only the text below them in
+/// columns; a few lines side by side under a page of one column are not columns.
+const IN_COLUMNS: f64 = 0.4;
 /// Each column holds at least this share of the column characters.
 const PER_COLUMN: f64 = 0.15;
 /// Column text fills its column: its blocks are, weighted by characters, at least this share of
@@ -67,13 +69,7 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
             None
         }
     };
-    // The bands: text across the gutter in the top half of the text, and all above the lowest
-    // of it, is the band above the columns; the same below.
-    let (high, low) = text.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(h, l), b| (h.max(b.rect[3]), l.min(b.rect[1])));
-    let middle = (high + low) / 2.0;
-    let across = || text.iter().filter(|b| side(&b.rect).is_none());
-    let top_cut = across().filter(|b| (b.rect[1] + b.rect[3]) / 2.0 >= middle).map(|b| b.rect[1]).reduce(f64::min);
-    let bottom_cut = across().filter(|b| (b.rect[1] + b.rect[3]) / 2.0 < middle).map(|b| b.rect[3]).reduce(f64::max);
+    let (top_cut, bottom_cut) = bands(&text, &side);
     let band = |r: &[f64; 4]| {
         if top_cut.is_some_and(|t| r[1] >= t - 0.5) {
             Some(Band::Top)
@@ -165,6 +161,64 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
     Some(Split { top: part(Part::Top), left: part(Part::Left), right: part(Part::Right), bottom: part(Part::Bottom), gutter: [l_edge, r_edge] })
 }
 
+/// The most pairs of a band split and a column block weighed in choosing the bands; past it the
+/// bands split at the middle of the text.
+const BAND_BUDGET: usize = 4_000_000;
+
+/// Where the bands above and below the columns end: the bottom of the band above (the lowest
+/// bottom edge of the text across the gutter that belongs to it) and the top of the band below,
+/// from the page's `text` and the side of the gutter each block is on (`None` across it).
+///
+/// The text across the gutter splits into the band above and the band below at one height. The
+/// split is the one that leaves the most column characters between the bands: a page whose
+/// full-width figures and captions fill its upper two thirds sets its columns below them, and a
+/// split at the middle of the text would put the captions low on the page, and the columns under
+/// them, in the band below. On a tie the middle of the text decides.
+fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<Side>) -> (Option<f64>, Option<f64>) {
+    let (high, low) = text.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(h, l), b| (h.max(b.rect[3]), l.min(b.rect[1])));
+    let middle = (high + low) / 2.0;
+    let centre = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
+    // Across the gutter, highest first; the column blocks with their characters.
+    let mut across: Vec<[f64; 4]> = text.iter().map(|b| b.rect).filter(|r| side(r).is_none()).collect();
+    across.sort_by(|a, b| centre(b).total_cmp(&centre(a)));
+    let column: Vec<([f64; 4], usize)> = text.iter().filter(|b| side(&b.rect).is_some()).map(|b| (b.rect, b.text.chars().count())).collect();
+    // With the first `t` across blocks above: the band above ends at the lowest bottom of those,
+    // the band below at the highest top of the rest.
+    let mut top_cuts = vec![None];
+    for r in &across {
+        let last = top_cuts.last().copied().flatten();
+        top_cuts.push(Some(last.map_or(r[1], |c: f64| c.min(r[1]))));
+    }
+    let mut bottom_cuts = vec![None; across.len() + 1];
+    for (t, r) in across.iter().enumerate().rev() {
+        let below = bottom_cuts.get(t + 1).copied().flatten();
+        if let Some(slot) = bottom_cuts.get_mut(t) {
+            *slot = Some(below.map_or(r[3], |c: f64| c.max(r[3])));
+        }
+    }
+    let cuts = |t: usize| (top_cuts.get(t).copied().flatten(), bottom_cuts.get(t).copied().flatten());
+    let at_middle = across.iter().take_while(|r| centre(r) >= middle).count();
+    if across.len().saturating_add(1).saturating_mul(column.len()) > BAND_BUDGET {
+        return cuts(at_middle);
+    }
+    let between = |t: usize| {
+        let (top, bottom) = cuts(t);
+        column
+            .iter()
+            .filter(|(r, _)| !top.is_some_and(|c| r[1] >= c - 0.5) && !bottom.is_some_and(|c| r[3] <= c + 0.5))
+            .map(|(_, n)| *n)
+            .fold(0usize, usize::saturating_add)
+    };
+    let mut best = (between(at_middle), at_middle);
+    for t in 0..=across.len() {
+        let n = between(t);
+        if n > best.0 {
+            best = (n, t);
+        }
+    }
+    cuts(best.1)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Left = 0,
@@ -185,6 +239,34 @@ enum Part {
     Bottom,
 }
 
+/// The blocks of `text` (from `left`, `width` wide) in which a gutter is looked for: those of the
+/// stretch of the page between two blocks that span the [`MIDDLE`] of the text (a title, a
+/// full-width caption) that holds the most characters. A block across the whole middle crosses
+/// every place a gutter may be, so it doesn't tell where one is; one that reaches only part of the
+/// way across, as a listing set full width above the columns does, would hide the gutter between
+/// columns set below it.
+fn slab<'a>(text: &[&'a Block], left: f64, width: f64) -> Vec<&'a Block> {
+    let (from, to) = (left + MIDDLE[0] * width, left + MIDDLE[1] * width);
+    let spans = |b: &Block| b.rect[0] <= from && b.rect[2] >= to;
+    let centre = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
+    let mut across: Vec<f64> = text.iter().filter(|b| spans(b)).map(|b| centre(b)).collect();
+    across.sort_by(|a, b| b.total_cmp(a));
+    // A block's stretch: how many spanning blocks lie above it.
+    let stretch = |b: &Block| across.partition_point(|c| *c > centre(b));
+    let mut chars: Vec<usize> = Vec::new();
+    for b in text.iter().filter(|b| !spans(b)) {
+        let k = stretch(b);
+        if chars.len() <= k {
+            chars.resize(k + 1, 0);
+        }
+        if let Some(c) = chars.get_mut(k) {
+            *c = c.saturating_add(b.text.chars().count());
+        }
+    }
+    let best = chars.iter().enumerate().max_by_key(|(k, c)| (**c, std::cmp::Reverse(*k))).map_or(0, |(k, _)| k);
+    text.iter().copied().filter(|b| !spans(b) && stretch(b) == best).collect()
+}
+
 /// The widest strip, at least `em` wide, in the [`MIDDLE`] of the text (from `left`, `width`
 /// wide) that the fewest characters cross, as `[start, end]`.
 fn gutter(text: &[&Block], left: f64, width: f64, em: f64) -> Option<[f64; 2]> {
@@ -195,7 +277,7 @@ fn gutter(text: &[&Block], left: f64, width: f64, em: f64) -> Option<[f64; 2]> {
     let end_bin = |x: f64| (((x - left) / step).ceil().max(0.0) as usize).min(bins);
     // Characters over each bin, by a difference array.
     let mut diff = vec![0i64; bins + 1];
-    for b in text {
+    for b in slab(text, left, width) {
         let n = i64::try_from(b.text.chars().count()).unwrap_or(i64::MAX / 4);
         let (a, z) = (bin(b.rect[0]), end_bin(b.rect[2]));
         if let Some(d) = diff.get_mut(a) {
