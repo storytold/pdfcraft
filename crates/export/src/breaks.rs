@@ -62,7 +62,7 @@ pub fn settle_breaks(page: &mut Page) {
                 if !wrapped {
                     out.push('\n');
                 } else if out.ends_with('-') {
-                    super::flow::soften_wrap_hyphen(&mut out, &row.text);
+                    super::flow::soften_wrap_hyphen(&mut out, &row.text, &b.font);
                 } else if out.ends_with(' ') || row.text.starts_with(' ') {
                     // A row that keeps its word space at either side of the wrap: the wrap is
                     // that one space, not it and another ("check or  money order").

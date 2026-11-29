@@ -293,14 +293,31 @@ fn unspaced(c: char) -> bool {
 /// followed by a lower-case letter becomes a soft hyphen (U+00AD), which shows only where the
 /// word breaks again. It is most often a word broken to fit the line ("in-terpreter"), and as a
 /// soft hyphen the word reads whole wherever it reflows; a hyphen before anything else stays, as
-/// it may belong to the word ("Trace-Monkey", "pages 10-12").
-pub(crate) fn soften_wrap_hyphen(out: &mut String, next: &str) {
+/// it may belong to the word ("Trace-Monkey", "pages 10-12"). In a monospace font (`font`, the
+/// PDF font `out` ends in) a hyphen stays: code is set without hyphenation, and a wrap after a
+/// hyphen there is the identifier's own ("bitops-bitwise-and").
+pub(crate) fn soften_wrap_hyphen(out: &mut String, next: &str, font: &str) {
+    if monospace(font) {
+        return;
+    }
     let mut tail = out.chars().rev();
     let (Some('-'), Some(before)) = (tail.next(), tail.next()) else { return };
     if before.is_alphabetic() && next.chars().next().is_some_and(char::is_lowercase) {
         out.pop();
         out.push('\u{00AD}');
     }
+}
+
+/// The families of monospace fonts, by the start of the family's name in lower case without
+/// spaces, and words a monospace family's name holds.
+const MONOSPACE_STARTS: [&str; 7] = ["courier", "nimbusmon", "liberationmono", "cousine", "cmtt", "lmmono", "lucidaconsole"];
+const MONOSPACE_WORDS: [&str; 3] = ["mono", "typewriter", "consol"];
+
+/// Whether the PDF font `base_font` is a monospace (typewriter) face, by its family's name.
+pub(crate) fn monospace(base_font: &str) -> bool {
+    let Some(family) = super::clip::font_family(base_font).into_iter().next() else { return false };
+    let key: String = family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    MONOSPACE_STARTS.iter().any(|s| key.starts_with(s)) || MONOSPACE_WORDS.iter().any(|w| key.contains(w) && !key.contains("monotype"))
 }
 
 /// `paras` (a page's paragraphs, in any order) top to bottom, with each paragraph that wraps onto
@@ -341,7 +358,7 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
                 };
                 let next = para.first().map(|r| r.text.as_str()).unwrap_or_default();
                 if let Some(end) = prev.last_mut() {
-                    soften_wrap_hyphen(&mut end.text, next);
+                    soften_wrap_hyphen(&mut end.text, next, &end.block.font);
                     if !end.text.ends_with(char::is_whitespace) && !end.text.ends_with(['-', '\u{00AD}']) && !unspaced_break(&end.text) {
                         end.text.push(' ');
                     }

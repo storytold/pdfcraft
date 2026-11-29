@@ -651,7 +651,7 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
                     && new_line(prev.block)
                     && prev.text.ends_with('-')
                 {
-                    super::flow::soften_wrap_hyphen(&mut prev.text, &b.text);
+                    super::flow::soften_wrap_hyphen(&mut prev.text, &b.text, &prev.block.font);
                 }
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)

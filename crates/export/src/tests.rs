@@ -3323,16 +3323,21 @@ fn standard_fonts_are_set_in_their_word_families() {
 /// whole wherever it reflows. One before a capital or a digit stays a hyphen.
 #[test]
 fn a_hyphen_at_a_wrap_is_soft_only_inside_a_word() {
-    let soften = |out: &str, next: &str| {
+    let soften_in = |out: &str, next: &str, font: &str| {
         let mut s = out.to_string();
-        crate::flow::soften_wrap_hyphen(&mut s, next);
+        crate::flow::soften_wrap_hyphen(&mut s, next, font);
         s
     };
+    let soften = |out: &str, next: &str| soften_in(out, next, "NimbusRomNo9L-Regu");
     assert_eq!(soften("in-", "terpreter"), "in\u{ad}");
     assert_eq!(soften("Trace-", "Monkey"), "Trace-");
     assert_eq!(soften("pages 10-", "12"), "pages 10-");
     assert_eq!(soften("a -", "b"), "a -");
     assert_eq!(soften("", "x"), "");
+    // An identifier set in a monospace font keeps its hyphen.
+    for font in ["RRLDLB+CMTT9", "Courier", "DejaVuSansMono", "Consolas"] {
+        assert_eq!(soften_in("bitops-bitwise-", "and", font), "bitops-bitwise-", "{font}");
+    }
 }
 
 /// A paragraph of three rows the page drew, `size` pt, its rows `pitch` apart from `top` down,
