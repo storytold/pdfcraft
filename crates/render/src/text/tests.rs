@@ -2268,6 +2268,36 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// A small glyph whose baseline sorts between the cells of a row (a footnote mark, a margin note in
+/// a smaller size, a quarter point below the first cell and a point and a quarter above the rest)
+/// must not split the row's baseline group: with each segment compared only to the one sorted
+/// just before it, the first cell and the glyph made one line and the other cells another, no
+/// line held three cells, and the table read column by column again (review on #8638).
+#[test]
+fn a_small_glyph_between_a_rows_cells_does_not_split_the_row() {
+    let mut v = Vec::new();
+    let rows = [["R1C1 Bolts", "R1C2 Stainless", "R1C3 250", "R1C4 12.50"], ["R2C1 Nuts", "R2C2 Hex nuts", "R2C3 400", "R2C4 8.00"]];
+    for (r, row) in rows.iter().enumerate() {
+        let y = 100.0 + 18.0 * r as f32;
+        // Cells four heights apart (further than glyphs glue, within a row's chain); the first
+        // cell's baseline a point and a half above the others'.
+        for (c, (text, x)) in row.iter().zip([26.0, 130.0, 260.0, 360.0]).enumerate() {
+            word(&mut v, text, x, if c == 0 { y } else { y + 1.5 }, 6.0);
+        }
+        // Half the height, beyond the row's chain, its baseline a quarter point below the first cell's.
+        let (y0, y1) = (y + 4.25, y + 9.25);
+        v.push(TextGlyph {
+            text: "*".into(),
+            rect: [520.0, y0, 523.0, y1],
+            quad: [[520.0, y0], [523.0, y0], [523.0, y1], [520.0, y1]],
+            direction: [1.0, 0.0],
+        });
+    }
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l.starts_with("R1C1 Bolts R1C2 Stainless R1C3 250 R1C4 12.50")), "{t}");
+    assert!(t.lines().any(|l| l.starts_with("R2C1 Nuts R2C2 Hex nuts R2C3 400 R2C4 8.00")), "{t}");
+}
+
 /// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in
 /// Helvetica 10 pt, 18 pt between rows and a 6 pt pad each side of the widest cell of a column.
 fn reportlab_table() -> String {

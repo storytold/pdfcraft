@@ -572,13 +572,21 @@ impl Lines {
         by_base.sort_by(|a, b| baseline(&segs[*a]).total_cmp(&baseline(&segs[*b])));
         let mut of_seg = vec![0usize; segs.len()];
         let mut members: Vec<Vec<usize>> = Vec::new();
+        let near = |a: usize, b: usize| {
+            let (a, b) = (&segs[a], &segs[b]);
+            baseline(b) - baseline(a) < 0.2 * a.h.min(b.h)
+        };
+        // A segment is on the line of the one sorted just before it, or of the line's first: a
+        // small glyph (a footnote mark, a margin note in a smaller size) whose baseline sorts
+        // between two cells of a row is within its own fifth of the first cell, and the second
+        // cell beyond that fifth, though within the first cell's (review on #8638).
+        let mut first = None;
         for (k, &si) in by_base.iter().enumerate() {
-            let continues = k.checked_sub(1).and_then(|p| by_base.get(p)).is_some_and(|&p| {
-                let (a, b) = (&segs[p], &segs[si]);
-                baseline(b) - baseline(a) < 0.2 * a.h.min(b.h)
-            });
+            let prev = k.checked_sub(1).and_then(|p| by_base.get(p)).copied();
+            let continues = prev.is_some_and(|p| near(p, si)) || first.is_some_and(|f| near(f, si));
             if !continues {
                 members.push(Vec::new());
+                first = Some(si);
             }
             if let Some(slot) = of_seg.get_mut(si) {
                 *slot = members.len().saturating_sub(1);
