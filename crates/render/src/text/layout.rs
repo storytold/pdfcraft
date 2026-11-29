@@ -390,7 +390,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // A cell of a table row stacked in a block with the cells above and below it, as the lines of a
     // paragraph, and the table read column by column (#8534); it leaves that block and stands alone,
     // so the row is read across in step 3 and its cells join one line in step 4.
-    let row_cell = row_cells(&segs, &lines.members, &prose_members(&segs, &blocks));
+    let (row_cell, bridged) = row_cells(&segs, &lines.members, &prose_members(&segs, &blocks));
     if row_cell.iter().any(|&c| c) {
         blocks = split_at_cells(&segs, blocks, &row_cell);
     }
@@ -418,37 +418,55 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         // - shares its first line: their first lines overlap by at least 30% of the taller one (a table or form row,
         //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
         //   only touches it, or a small superscript or footnote marker, is not a row).
-        let next_in_column = block_order.last().and_then(|&prev| {
-            let pb = blocks[prev].1;
-            // The gap is measured in the height of the block's last line, which borders it.
-            let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
-            let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
-            let c = remaining
+        // A cell of a table row (`row_cell`) goes on along its row before down its column: the nearest unread cell of
+        // its line to its right comes next. A smaller line under a description (a heat number, a part number) was
+        // read before the rest of the row, between the description and its length and price.
+        let line_of_cell = |b: usize| match blocks[b].0.as_slice() {
+            &[s] if row_cell.get(s).copied().unwrap_or(false) => lines.of_seg.get(s).copied(),
+            _ => None,
+        };
+        let next_in_row = block_order.last().and_then(|&prev| {
+            let l = line_of_cell(prev)?;
+            let x = blocks[prev].1[0];
+            remaining
                 .iter()
                 .copied()
-                .filter(|&c| {
-                    let cb = blocks[c].1;
-                    let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
-                    let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
-                    cb[1] >= pb[3] - tol && overlap > minw * 0.3
-                })
-                .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]))?;
-            let cb = blocks[c].1;
-            if cb[1] - pb[3] >= tol * 5.0 {
-                return None;
-            }
-            let cl = first_line(c);
-            let blocked = remaining.iter().any(|&r| {
-                if r == c {
-                    return false;
+                .filter(|&r| line_of_cell(r) == Some(l) && blocks[r].1[0] > x)
+                .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
+        });
+        let next_in_column = next_in_row.or_else(|| {
+            block_order.last().and_then(|&prev| {
+                let pb = blocks[prev].1;
+                // The gap is measured in the height of the block's last line, which borders it.
+                let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
+                let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
+                let c = remaining
+                    .iter()
+                    .copied()
+                    .filter(|&c| {
+                        let cb = blocks[c].1;
+                        let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
+                        let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
+                        cb[1] >= pb[3] - tol && overlap > minw * 0.3
+                    })
+                    .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]))?;
+                let cb = blocks[c].1;
+                if cb[1] - pb[3] >= tol * 5.0 {
+                    return None;
                 }
-                let rb = blocks[r].1;
-                let rl = first_line(r);
-                let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
-                let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
-                (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
-            });
-            (!blocked).then_some(c)
+                let cl = first_line(c);
+                let blocked = remaining.iter().any(|&r| {
+                    if r == c {
+                        return false;
+                    }
+                    let rb = blocks[r].1;
+                    let rl = first_line(r);
+                    let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
+                    let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
+                    (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
+                });
+                (!blocked).then_some(c)
+            })
         });
         let pick = next_in_column.unwrap_or_else(|| {
             let tb = blocks[top].1;
@@ -545,7 +563,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 reverse_rtl(&glyphs, &sc.anchor, &mut sc.logical, &mut spaces);
             }
             let idx: &[usize] = if has_rtl { &sc.logical } else { &sc.placed };
-            let joined = joins_line(&segs, last, si, k == 0, blocks[b].0.len() > 1, has_rtl);
+            let joined = joins_line(&segs, last, si, k == 0, blocks[b].0.len() > 1, has_rtl, &bridged);
             let start = order.len();
             order.extend_from_slice(idx);
             // `spaces[0]` stays false: the first glyph of a segment never takes a space, unless it joins a line.
@@ -773,37 +791,78 @@ fn fills_its_column(segs: &[Seg], members: &[usize]) -> bool {
 /// line stays in its paragraph and the short segments beside it (line numbers, margin notes) read
 /// after the column. The rows of a barcode drawn with a font join no chain and are never cells:
 /// they join no other text (see [`mark_barcode_rows`]).
-fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> Vec<bool> {
+///
+/// A column gap one row bridges, every row bridges: two neighbours on one baseline further apart
+/// than [`SAME_LINE_GAP`] still chain when they start, within half a height, at the left edges of
+/// two neighbouring cells of a row found in the first pass. Descriptions of different lengths end
+/// at different distances from the next column, and the row whose description was a few points
+/// shorter fell apart while the one above it read across. Two tables side by side stay apart: no
+/// row bridges the gap between them. Only two cells ([`CELL_WIDTH`]) side by side make a
+/// boundary: a full line of a column of prose that ends near a table beside it is no cell, and
+/// had it made one, every heading and short last line of the column, starting at its margin
+/// twenty heights from the table, joined the table's rows. Returns the row cells and, for each segment, whether it chains to the one before it across
+/// such a gap ([`joins_line`] puts it on that line).
+fn row_cells(segs: &[Seg], lines: &[Vec<usize>], prose: &[bool]) -> (Vec<bool>, Vec<bool>) {
     let cell = |c: usize| segs[c].bbox[2] - segs[c].bbox[0] < CELL_WIDTH * segs[c].h;
     let is_prose = |c: usize| prose.get(c).copied().unwrap_or(false);
+    // The left edges of two neighbouring cells of a row, by the first.
+    let mut bridges: Vec<[f32; 2]> = Vec::new();
     let mut row_cell = vec![false; segs.len()];
-    for line in lines {
-        let mut start = 0;
-        for k in 1..=line.len() {
-            let chained = line
-                .get(k)
-                .zip(k.checked_sub(1).and_then(|p| line.get(p)))
-                .is_some_and(|(&n, &p)| same_line(&segs[p], &segs[n]) && segs[p].barcode == segs[n].barcode);
-            if chained {
-                continue;
-            }
-            let chain = line.get(start..k).unwrap_or_default();
-            // A blank cell joined to a segment counts as a cell of the chain, as it did standing
-            // alone: a blank, an amount and a second amount are a row (review on #8638).
-            let blanks: usize = chain.iter().map(|&c| segs[c].blanks).sum();
-            let members = chain.len() + blanks;
-            let cells = chain.iter().filter(|&&c| cell(c)).count() + blanks;
-            if members >= ROW_CELLS && cells * 2 > members && chain.iter().all(|&c| !segs[c].barcode && !is_prose(c)) {
-                for &c in chain {
-                    if let Some(cell) = row_cell.get_mut(c) {
-                        *cell = true;
+    let mut bridged = vec![false; segs.len()];
+    for pass in 0..2 {
+        let mut known = std::mem::take(&mut bridges);
+        known.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let aligned = |p: &Seg, n: &Seg| {
+            let tol = 0.5 * p.h.min(n.h);
+            let from = known.partition_point(|b| b[0] <= p.bbox[0] - tol);
+            known.get(from..).unwrap_or_default().iter().take_while(|b| b[0] < p.bbox[0] + tol).any(|b| (n.bbox[0] - b[1]).abs() < tol)
+        };
+        for line in lines {
+            let mut start = 0;
+            let mut over_gap: Vec<usize> = Vec::new();
+            for k in 1..=line.len() {
+                let pair = line.get(k).zip(k.checked_sub(1).and_then(|p| line.get(p)));
+                let near = pair.is_some_and(|(&n, &p)| segs[p].barcode == segs[n].barcode && same_line(&segs[p], &segs[n]));
+                let across = !near
+                    && pass > 0
+                    && pair.is_some_and(|(&n, &p)| {
+                        let (p, n) = (&segs[p], &segs[n]);
+                        p.barcode == n.barcode && same_baseline(p, n) && n.reach[0] > p.reach[1] && aligned(p, n)
+                    });
+                if across && let Some((&n, _)) = pair {
+                    over_gap.push(n);
+                }
+                if near || across {
+                    continue;
+                }
+                let chain = line.get(start..k).unwrap_or_default();
+                // A blank cell joined to a segment counts as a cell of the chain, as it did standing
+                // alone: a blank, an amount and a second amount are a row (review on #8638).
+                let blanks: usize = chain.iter().map(|&c| segs[c].blanks).sum();
+                let members = chain.len() + blanks;
+                let cells = chain.iter().filter(|&&c| cell(c)).count() + blanks;
+                if members >= ROW_CELLS && cells * 2 > members && chain.iter().all(|&c| !segs[c].barcode && !is_prose(c)) {
+                    for &c in chain {
+                        if let Some(cell) = row_cell.get_mut(c) {
+                            *cell = true;
+                        }
+                    }
+                    bridges.extend(chain.windows(2).filter(|w| cell(w[0]) && cell(w[1])).map(|w| [segs[w[0]].bbox[0], segs[w[1]].bbox[0]]));
+                    for &n in &over_gap {
+                        if let Some(b) = bridged.get_mut(n) {
+                            *b = true;
+                        }
                     }
                 }
+                over_gap.clear();
+                start = k;
             }
-            start = k;
+        }
+        if pass == 0 && bridges.is_empty() {
+            break;
         }
     }
-    row_cell
+    (row_cell, bridged)
 }
 
 /// `blocks` with every segment that is a cell of a table row (`row_cell`) as a block of its own,
@@ -863,12 +922,21 @@ fn put_on_line(line_of: &mut Vec<u32>, space_before: &mut [bool], glyphs: std::o
 /// apart than [`same_line`] allows unless the left one fills its column. Right-to-left lines are
 /// left alone: their blocks still read left first. A row of a barcode drawn with a font joins no
 /// line of text, nor text a code row.
-fn joins_line(segs: &[Seg], last: Option<(usize, bool, bool)>, si: usize, first: bool, paragraph: bool, has_rtl: bool) -> Option<&Seg> {
+fn joins_line<'a>(
+    segs: &'a [Seg],
+    last: Option<(usize, bool, bool)>,
+    si: usize,
+    first: bool,
+    paragraph: bool,
+    has_rtl: bool,
+    bridged: &[bool],
+) -> Option<&'a Seg> {
     let (p, p_rtl, p_alone) = last?;
     if !first || p_rtl || has_rtl {
         return None;
     }
     let (p, s) = (segs.get(p)?, segs.get(si)?);
     let label = p_alone && p.bbox[2] - p.bbox[0] < SAME_LINE_GAP * p.h;
-    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode).then_some(p)
+    let across = bridged.get(si).copied().unwrap_or(false) && same_baseline(p, s) && s.reach[0] > p.reach[1];
+    ((same_line(p, s) || across) && (!paragraph || label) && p.barcode == s.barcode).then_some(p)
 }

@@ -2424,6 +2424,108 @@ fn a_blank_joined_to_a_cell_still_counts_in_its_row() {
 /// note's segment as one of its glyphs. The first row stays broken by the notes themselves, which
 /// stack as a column starting in it: a note off the baseline between a row's cells parts the row
 /// with no blank there at all, a limit of its own.
+/// A steel supplier's packing list, each item a row of cells drawn one by one: line number,
+/// quantity, description, length, units shipped, unit price and amount, with the bar's heat number
+/// under its description in a smaller size, and a column of blank lines in the left margin a
+/// quarter of a height off the item baselines. The first item's description ends 7.8 heights
+/// before its length and the second's 8.1, past [`SAME_LINE_GAP`]: the two rows start at the same
+/// left edges, so the gap the first row bridges, the second bridges too. And a row's cell is read
+/// on along its row before down its column, or the heat number under the description came before
+/// the length and the price. Each item reads as one line with its heat number after it. (Positions
+/// as drawn; heat and certificate numbers invented.)
+#[test]
+fn a_packing_lists_items_read_across_with_their_heat_numbers_under_them() {
+    // (text, baseline, size, left edge, advance)
+    let runs: &[(&str, f32, f32, f32, f32)] = &[
+        (" ", 285.0, 10.0, 18.0, 0.0000),
+        (" ", 273.0, 10.0, 18.0, 0.0000),
+        ("Line", 297.0, 7.9, 36.0, 3.5233),
+        ("Quantity", 297.0, 7.9, 78.53, 3.6471),
+        (" ", 297.0, 10.0, 18.0, 0.0000),
+        ("Description", 297.0, 7.9, 132.0, 3.5200),
+        ("Length/Size", 297.0, 7.9, 303.0, 3.7420),
+        ("Units Shipped", 297.0, 7.9, 372.0, 3.7417),
+        ("Unit Price", 297.0, 7.9, 439.72, 3.3244),
+        ("Amount", 297.0, 7.9, 548.73, 5.0180),
+        (" ", 309.0, 10.0, 18.0, 0.0000),
+        (" ", 321.0, 10.0, 18.0, 0.0000),
+        (" ", 333.0, 10.0, 18.0, 0.0000),
+        ("#1", 318.0, 7.9, 41.6, 4.4000),
+        ("4 PC", 318.0, 10.1, 85.91, 5.0433),
+        ("7/8 HEX CF C12L14", 318.0, 10.1, 132.0, 5.3919),
+        ("4 PC", 318.0, 10.1, 372.0, 5.0433),
+        ("$32.9700", 318.0, 10.1, 432.0, 5.2043),
+        ("$131.88", 318.0, 10.1, 539.6, 5.1367),
+        ("12 FT", 318.0, 10.1, 303.0, 5.0425),
+        ("PC", 318.0, 10.1, 477.0, 6.7200),
+        (" ", 345.0, 10.0, 18.0, 0.0000),
+        ("TT00000001 HEAT# 100001", 348.0, 8.0, 132.0, 4.1409),
+        (" ", 357.0, 10.0, 18.0, 0.0000),
+        (" ", 369.0, 10.0, 18.0, 0.0000),
+        (" ", 381.0, 10.0, 18.0, 0.0000),
+        ("#2", 366.0, 7.9, 41.6, 4.4000),
+        ("6 PC", 366.0, 10.1, 85.91, 5.0433),
+        ("1-1/2 RD CF C1018", 366.0, 10.1, 132.0, 5.2163),
+        ("6 PC", 366.0, 10.1, 372.0, 5.0433),
+        ("$75.9000", 366.0, 10.1, 432.0, 5.2043),
+        ("$455.40", 366.0, 10.1, 539.6, 5.1367),
+        ("12 FT", 366.0, 10.1, 303.0, 5.0425),
+        ("PC", 366.0, 10.1, 477.0, 6.7200),
+        (" ", 393.0, 10.0, 18.0, 0.0000),
+        ("TT00000002 HEAT# 100002", 396.0, 8.0, 132.0, 4.1409),
+    ];
+    let mut v = Vec::new();
+    for &(t, base, size, x0, step) in runs {
+        for (i, c) in t.chars().enumerate() {
+            let x = x0 + step * i as f32;
+            let w = if c == ' ' { size * 0.28 } else { size * 0.55 };
+            let rect = [x, base - 0.8 * size, x + w, base + 0.2 * size];
+            v.push(TextGlyph {
+                text: c.to_string(),
+                rect,
+                quad: [[x, rect[1]], [x + w, rect[1]], [x + w, rect[3]], [x, rect[3]]],
+                direction: [1.0, 0.0],
+            });
+        }
+    }
+    let t = layout(v).plain_text();
+    let lines: Vec<String> = t.lines().map(words).filter(|l| !l.is_empty()).collect();
+    let item = |first: &str| lines.iter().position(|l| l.starts_with(first));
+    let (Some(one), Some(two)) = (item("#1"), item("#2")) else { panic!("{t}") };
+    assert_eq!(lines[one], "#1 4 PC 7/8 HEX CF C12L14 12 FT 4 PC $32.9700 PC $131.88", "{t}");
+    assert_eq!(lines[one + 1], "TT00000001 HEAT# 100001", "{t}");
+    assert_eq!(lines[two], "#2 6 PC 1-1/2 RD CF C1018 12 FT 6 PC $75.9000 PC $455.40", "{t}");
+    assert_eq!(lines[two + 1], "TT00000002 HEAT# 100002", "{t}");
+}
+
+/// A drug label's column of prose beside a table of adverse reactions, on one baseline grid
+/// (review of #8638 on public PDFs): a full line of the prose ends three heights before the
+/// table's first column, so it chains into that row, but it is no cell and teaches no column
+/// boundary. Had it taught one, every line starting at the prose margin bridged to the table: the
+/// heading `DESCRIPTION` and the paragraph's short last line, twenty heights from the table, were
+/// read as the first cells of its rows.
+#[test]
+fn a_line_of_prose_beside_a_table_teaches_no_column_boundary() {
+    let mut v = Vec::new();
+    let prose = [
+        "DESCRIPTION",
+        "Each mL of the solution contains the active substance and",
+        "sodium acetate in water for injection; the pH is adjusted to",
+        "a value of 5.5.",
+    ];
+    let table = [("Nervous", "dizziness, headache"), ("Psychiatric", "insomnia"), ("Respiratory", "dyspnea"), ("Skin", "pruritus")];
+    for (r, (line, (organ, reaction))) in prose.iter().zip(table).enumerate() {
+        let y = 100.0 + 12.0 * r as f32;
+        word(&mut v, line, 16.0, y, 4.6);
+        word(&mut v, organ, 321.0, y, 5.5);
+        word(&mut v, reaction, 446.0, y, 5.5);
+    }
+    let t = layout(v).plain_text();
+    let lines: Vec<String> = t.lines().map(words).collect();
+    assert!(lines.iter().any(|l| l == "DESCRIPTION"), "{t}");
+    assert!(lines.iter().any(|l| l == "a value of 5.5."), "{t}");
+}
+
 #[test]
 fn a_blank_joins_no_segment_off_its_rows_baseline() {
     let mut v = Vec::new();
