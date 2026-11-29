@@ -3300,3 +3300,28 @@ fn a_text_box_keeps_the_pdfs_line_pitch() {
     assert!((pitch - 12.0).abs() < 0.01, "{pitch}");
     assert!(float.y < 792.0 - 700.0 - 1.0, "the box starts above the first row's top: {}", float.y);
 }
+
+/// A flowing paragraph alone on a band much taller than its line keeps the band's height: the
+/// band's room above and below the line is shading too, as borders in the band's colour that
+/// far from the line. A band holding two paragraphs leaves them as they are.
+#[test]
+fn a_paragraph_alone_on_a_tall_band_keeps_its_height() {
+    let navy = [0.08, 0.2, 0.3];
+    let body = |t: &str, y: f64| line(t, 72.0, 500.0, y);
+    let title = Block { size: 25.0, color: [1.0; 3], ..block("THANK YOU FOR YOUR TRUST", 120.0, 440.0, 492.0, 470.0) };
+    let blocks = vec![body("Opening paragraph above the band.", 600.0), title, body("Closing paragraph below the band.", 300.0)];
+    let fills = vec![Fill { rect: [48.0, 405.0, 564.0, 488.0], color: navy }];
+    let borders = |blocks: Vec<Block>, fills: Vec<Fill>, text: &str| {
+        let p = Page { width: 612.0, height: 792.0, blocks, fills, ..Page::default() };
+        let doc = craft_docx::read(&docx(&[p], "Band")).unwrap();
+        body_paragraphs(&doc).into_iter().find(|p| p.plain_text().starts_with(text)).and_then(|p| p.props.borders)
+    };
+    let band = borders(blocks.clone(), fills.clone(), "THANK YOU").expect("the band's room");
+    let (Some(top), Some(bottom)) = (band.top, band.bottom) else { panic!("{band:?}") };
+    assert_eq!((top.color, bottom.color), (Some(craft_wordmodel::Rgb(20, 51, 77)), Some(craft_wordmodel::Rgb(20, 51, 77))));
+    assert!(top.space > 0.0 && bottom.space > 20.0, "{top:?} {bottom:?}");
+    // A second paragraph on the band: neither reaches to its edges.
+    let mut two = blocks;
+    two.push(Block { color: [1.0; 3], ..line("A second line on the band.", 120.0, 400.0, 415.0) });
+    assert_eq!(borders(two, fills, "THANK YOU"), None);
+}

@@ -49,6 +49,12 @@ const DEFAULT_PITCH: f64 = 1.2;
 const FLOAT_SLACK: f64 = 2.0;
 /// The most space before a paragraph (points); more is a gap that a page or column break made.
 const MAX_SPACE: f64 = 72.0;
+/// A band reaching less than this (points) past its paragraph's lines needs no room of its own.
+const MIN_BAND_ROOM: f64 = 2.0;
+/// The thickness (points) of the borders that give a band its room.
+const BAND_LINE: f64 = 0.5;
+/// At most this many of a page's blocks are looked at to tell whether a band holds one paragraph.
+const MAX_BAND_TEXTS: usize = 2_000;
 /// An indent smaller than this (points) is the column's edge.
 const MIN_INDENT: f64 = 1.0;
 
@@ -464,6 +470,9 @@ struct Builder<'a> {
     /// The page being built's fills and size, which shade its paragraphs and cells (Word only;
     /// RTF leaves them empty).
     fills: Vec<Fill>,
+    /// The boxes of the page being built's text blocks, which say whether a band holds only the
+    /// paragraph on it (Word only).
+    texts: Vec<[f64; 4]>,
     /// The page being built's ruled lines, which frame its tables (Word only).
     rules: Vec<[f64; 4]>,
     rule_colors: Vec<Option<[f64; 3]>>,
@@ -517,6 +526,7 @@ impl<'a> Builder<'a> {
             page: 0,
             omitted: Vec::new(),
             fills: Vec::new(),
+            texts: Vec::new(),
             rules: Vec::new(),
             rule_colors: Vec::new(),
             tables: Vec::new(),
@@ -831,7 +841,8 @@ impl<'a> Builder<'a> {
                     if p.props.numbering.is_none() {
                         p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
                     }
-                    self.measured(&mut p, &runs, size, column(sec));
+                    let band = p.props.shading.and_then(|_| self.lone_band(bbox));
+                    self.measured(&mut p, &runs, size, column(sec), band);
                 }
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
@@ -906,7 +917,7 @@ impl<'a> Builder<'a> {
     /// Spaces paragraph `p` (of `runs`, set at most `size`) as the PDF does, in the column
     /// `[left, right]`: its lines exactly as far apart, as far below the paragraph before, indented
     /// as far, and justified when every line but the last reaches the column's right edge.
-    fn measured(&mut self, p: &mut Paragraph, runs: &[crate::layout::Run], size: f64, (left, right): (f64, f64)) {
+    fn measured(&mut self, p: &mut Paragraph, runs: &[crate::layout::Run], size: f64, (left, right): (f64, f64), band: Option<[f64; 4]>) {
         let Some(lines) = measure::lines(runs) else {
             self.prev_bottom = None;
             return;
@@ -918,6 +929,24 @@ impl<'a> Builder<'a> {
             p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
         }
         let pitch = pitch.unwrap_or(DEFAULT_PITCH * size);
+        // A band taller than its lines: its room above and below them is shaded too. Word shades
+        // a paragraph's lines and the distance from them to its borders, so a border in the
+        // band's colour, as far from the lines as the band reaches past them, makes the band as
+        // tall as the PDF's.
+        if let (Some(band), Some(colour)) = (band, p.props.shading) {
+            let above = band[3] - (lines.first_bottom + pitch);
+            let below = lines.last_bottom - band[1];
+            let mut borders = p.props.borders.unwrap_or_default();
+            for (side, room) in [(&mut borders.top, above), (&mut borders.bottom, below)] {
+                if side.is_none() && room.is_finite() && room > MIN_BAND_ROOM {
+                    let space = (room - BAND_LINE).clamp(0.0, 31.0) as f32;
+                    *side = Some(Border { style: BorderStyle::Single, width: BAND_LINE as f32, color: Some(colour), space });
+                }
+            }
+            if borders != Borders::default() {
+                p.props.borders = Some(borders);
+            }
+        }
         // A border adds its line and its distance from the text to the paragraph's height
         // (ECMA-376 §17.3.1.42 and §17.3.1.7). The rule it stands for lies in the gap measured
         // here, so a top border takes its room out of the space before, and a bottom border out
@@ -952,6 +981,14 @@ impl<'a> Builder<'a> {
             p.props.align = Some(Align::Justify);
         }
         self.prev_bottom = Some(lines.last_bottom - bottom);
+    }
+
+    /// The filled band paragraph box `bbox` lies on, when no other text of the page lies on it.
+    fn lone_band(&self, bbox: [f64; 4]) -> Option<[f64; 4]> {
+        let band = geometry::band(&self.fills, bbox, self.page_size)?;
+        let inside = |r: &[f64; 4]| r[0] >= bbox[0] - 0.5 && r[1] >= bbox[1] - 0.5 && r[2] <= bbox[2] + 0.5 && r[3] <= bbox[3] + 0.5;
+        let alone = self.texts.iter().all(|r| !overlaps(*r, band) || inside(r));
+        alone.then_some(band)
     }
 
     /// One line of a header or footer, its `stretches` left to right, as one paragraph: each
@@ -1005,6 +1042,7 @@ impl<'a> Builder<'a> {
     fn flow_page(&mut self, page: &'a Page, sec: &SectionProps) {
         (self.fills, self.rules, self.rule_colors, self.page_size) =
             (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
+        self.texts = page.blocks.iter().take(MAX_BAND_TEXTS).map(|b| b.rect).collect();
         let page_items = items(std::slice::from_ref(page));
         self.tables = page_items.iter().filter_map(|it| if let Item::Table(t) = it { Some(t.rect) } else { None }).collect();
         // The page's usual pitch for its size, the median over its paragraphs of several lines.
