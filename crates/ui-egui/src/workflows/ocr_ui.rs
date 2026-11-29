@@ -852,14 +852,6 @@ impl PdfCraftApp {
     /// Recognize text in the files on the host's job queue.
     #[cfg(not(target_arch = "wasm32"))]
     fn run_ocr_files(&mut self, ctx: &egui::Context, files: Vec<(String, Vec<u8>)>, settings: OcrSettings, dir: std::path::PathBuf) {
-        // The engines are built (and named if they cannot be) before anything starts.
-        let recognizers = match pdfcraft_engine::ocr::recognizers(&settings) {
-            Ok(r) => r,
-            Err(why) => {
-                self.notify_error(why);
-                return;
-            }
-        };
         let count = Arc::new(JobCount::default());
         count.set(0, files.len());
         let counting = count.clone();
@@ -874,9 +866,15 @@ impl PdfCraftApp {
             let write = |name: &str, r: &pdfcraft_engine::ocr::FileResult| {
                 host.files().write(&dir.join(name), &r.bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
             };
-            // A panic in the recognizer still ends the batch with a summary (#3919).
-            let msg = pdfcraft_engine::guard(|| run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write))
-                .unwrap_or_else(|panic| failed(&panic));
+            // The engines are built here, not on the UI thread: finding Tesseract and its language
+            // packs may wait for a process. An engine that cannot start ends the batch with its
+            // cause as the summary, before any file is read. A panic in the recognizer still ends
+            // the batch with a summary (#3919).
+            let msg = pdfcraft_engine::guard(|| match pdfcraft_engine::ocr::recognizers(&settings) {
+                Ok(recognizers) => run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write),
+                Err(why) => failed(&why),
+            })
+            .unwrap_or_else(|panic| failed(&panic));
             let (_, total) = counting.read();
             counting.set(total, total);
             msg
@@ -1614,6 +1612,37 @@ mod tests {
         assert!(toast.contains("already holds files of these names"), "{toast}");
         assert!(toast.contains("a.pdf"), "the colliding names are in the error: {toast}");
         assert_eq!(app.ocr_draft.output_folder.as_deref(), Some(dir.to_string_lossy().as_ref()), "the folder stays remembered for the next batch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The batch's engines are chosen on the worker, not on the thread that starts it: finding
+    /// Tesseract's language packs may wait for a process. An engine that cannot start ends the
+    /// batch with its cause as the summary, and nothing is written.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_batch_chooses_its_engine_on_the_worker_and_reports_a_refusal_in_its_summary() {
+        let jobs = Arc::new(ManualJobs::new());
+        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-engine-on-worker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fixture");
+        // Italian needs Tesseract, so the built-in engine is refused without any probe, on every
+        // machine. (The dialog never asks for this pair; the engine's own refusal stands in for
+        // any engine that cannot start.)
+        let settings = OcrSettings { language: "it".into(), engine: EngineChoice::Ocrs, ..Default::default() };
+        let pdf = pdfcraft_engine::Session::new().create_from_text("t", "scanned words here").expect("fixture");
+        // One context throughout, as the app has: the progress card is ended by its id in it.
+        let ctx = egui::Context::default();
+        let shown = |app: &mut PdfCraftApp| crate::notices::texts(app, &ctx).join("; ");
+        app.run_ocr_files(&ctx, vec![("scan.pdf".into(), pdf.to_vec())], settings, dir.clone());
+        assert!(app.ocr_batch.is_some(), "the batch started before its engines were chosen");
+        assert!(!shown(&mut app).contains("requires Tesseract"), "nothing was refused on the calling thread");
+        jobs.run_all();
+        app.poll_ocr(&ctx);
+        assert!(app.ocr_batch.is_none(), "the batch is over");
+        let toast = shown(&mut app);
+        assert!(toast.contains("requires Tesseract"), "the summary names the cause: {toast}");
+        assert_eq!(std::fs::read_dir(&dir).expect("fixture").count(), 0, "nothing was written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
