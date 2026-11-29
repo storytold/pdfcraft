@@ -251,6 +251,9 @@ pub struct OcrPage {
 }
 
 impl OcrPage {
+    /// The reason used when text already on the page makes recognition unnecessary.
+    pub const EXISTING_TEXT: &str = "the page already contains text";
+
     pub fn text(&self) -> String {
         self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
     }
@@ -825,7 +828,7 @@ impl OcrSteps {
             .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
             .unwrap_or_default();
         if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && has_own_text(r, page) {
-            return Err(skip("the page already contains text"));
+            return Err(skip(OcrPage::EXISTING_TEXT));
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.

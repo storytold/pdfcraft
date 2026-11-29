@@ -1057,7 +1057,9 @@ impl PdfCraftApp {
             return;
         }
         let read = found.iter().filter(|p| p.skipped.is_none()).count();
-        let skipped = found.len() - read;
+        let already_text = found.iter().filter(|p| p.skipped.as_deref() == Some(OcrPage::EXISTING_TEXT)).count();
+        let first_unread =
+            found.iter().find_map(|p| p.skipped.as_deref().filter(|reason| *reason != OcrPage::EXISTING_TEXT).map(|reason| (p.page + 1, reason)));
         // The guard refuses a result that no longer fits its document (the user edited, or
         // redacted, while the worker was out); its reason says so.
         match self.session.apply_ocr_checked(doc, &found, &guard) {
@@ -1078,12 +1080,18 @@ impl PdfCraftApp {
                 };
                 let pages_part = if read == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &read.to_string())]) };
                 let mut msg = crate::i18n::fmt(tl!("{words} on {pages}"), &[("words", &words_part), ("pages", &pages_part)]);
-                if skipped > 0 {
-                    msg.push_str(&if skipped == 1 {
+                if already_text > 0 {
+                    msg.push_str(&if already_text == 1 {
                         crate::i18n::fmt(tl!("; 1 page already had text"), &[])
                     } else {
-                        crate::i18n::fmt(tl!("; {n} pages already had text"), &[("n", &skipped.to_string())])
+                        crate::i18n::fmt(tl!("; {n} pages already had text"), &[("n", &already_text.to_string())])
                     });
+                }
+                if let Some((page, reason)) = first_unread {
+                    msg.push_str(&crate::i18n::fmt(
+                        tl!("; page {page} could not be read: {reason}"),
+                        &[("page", &page.to_string()), ("reason", reason)],
+                    ));
                 }
                 // The pages' own notes (the editable output's unrenderable-character warning,
                 // for one) are part of the result: said here, not dropped.
@@ -1627,6 +1635,18 @@ mod tests {
         assert_eq!(restored.settings().engine, EngineChoice::Tesseract);
     }
 
+    #[test]
+    fn a_failed_model_load_is_reported_separately_from_existing_text() {
+        let mut app = app_with(scan());
+        let run = run_of(&app, false, false);
+        let skipped = |page, reason: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(reason.into()), notes: Vec::new() };
+        let reason = "Failed loading language 'eng'";
+        let result = vec![skipped(0, reason), skipped(1, OcrPage::EXISTING_TEXT)];
+        app.land_ocr(&egui::Context::default(), run, Ok(result));
+        let toast = posted(&mut app);
+        assert!(toast.contains(reason) && toast.contains("1 page already had text"), "{toast}");
+    }
+
     /// The dialog's "Editable text" output is honored: a run that promised an editable document
     /// does not quietly write the invisible searchable layer — its result opens in the OCR
     /// Verify screen, whose Accept produces the editable document. The result is fabricated,
@@ -1639,8 +1659,11 @@ mod tests {
         app.ocr_draft.language = "it+en".into();
         let run = run_of(&app, false, true);
         app.ocr_draft.language = "en".into();
+        let stale_verify = Arc::new(JobCount::default());
+        app.ocr_verify.run = Some((1, stale_verify.clone()));
         app.land_ocr(&egui::Context::default(), run, Ok(vec![page]));
         assert_eq!(app.ocr_verify.dictionary_language, "it+en");
+        assert!(stale_verify.cancelled() && app.ocr_verify.run.is_none());
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);

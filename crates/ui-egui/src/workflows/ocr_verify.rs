@@ -302,6 +302,14 @@ impl OcrVerify {
     /// Begin a review of `found` for `doc`: ReviewReady even when nothing was found (the
     /// status then says so), with the guard remembered for Accept.
     pub fn load(&mut self, doc: DocId, guard: OcrGuard, found: Vec<OcrPage>) {
+        // This reading supersedes any work started by the previous review.
+        // With those tickets cleared, neither a late result nor a model download can replace it.
+        if let Some((_, count)) = self.run.take() {
+            count.cancel();
+        }
+        self.reread = None;
+        self.awaiting_models = None;
+        self.message.clear();
         self.doc = Some(doc);
         self.guard = Some(guard);
         self.pages = found;
