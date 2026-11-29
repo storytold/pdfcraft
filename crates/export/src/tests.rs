@@ -1800,6 +1800,20 @@ fn a_tagged_list_item_runs_on_after_its_link() {
     assert!(texts.iter().any(|t| t.starts_with("Note for ITIN applicant")), "{texts:?}");
 }
 
+/// A tagged paragraph that runs on from the foot of one column to the head of the next joins there
+/// as a wrap does: a word broken at the column's end reads whole, with no hyphen and no space.
+#[test]
+fn a_word_broken_across_columns_reads_whole() {
+    let tagged = |b: Block| Block { element: Some(3), ..b };
+    let blocks = vec![
+        line("A paragraph of the left column at its head.", 42.0, 200.0, 700.0),
+        tagged(line("in a designated combat zone or contingency opera-", 224.0, 388.0, 100.0)),
+        tagged(line("tion, you may be able to file later. See Pub. 3.", 406.0, 572.0, 700.0)),
+    ];
+    let texts: Vec<String> = crate::layout::paragraphs(&blocks, &[]).iter().map(|p| p.iter().map(|r| r.text.as_str()).collect()).collect();
+    assert!(texts.iter().any(|t| t.contains("contingency opera\u{ad}tion, you")), "{texts:?}");
+}
+
 /// An index entry that ends in its page numbers near the right edge is followed by the next entry,
 /// not by its own wrap: the next entry's first word would have fitted on its line. A line of prose
 /// that ends in a number still runs on into a capitalised word too long to have fitted after it.

@@ -634,8 +634,17 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
                 // Where the run before ends (its last row) and this one starts (its first).
                 let (start, ends) = (first_row(b), |a: &Block| last_row(a));
                 let new_line = |a: &Block| ends(a)[3].min(start[3]) - ends(a)[1].max(start[1]) <= 0.0;
+                // A part that ends its line (a column's last) in a hyphen, as a wrap within a
+                // column does: a word broken there reads whole, with no word space.
+                if let Some(prev) = runs.last_mut()
+                    && new_line(prev.block)
+                    && prev.text.ends_with('-')
+                {
+                    super::flow::soften_wrap_hyphen(&mut prev.text, &b.text);
+                }
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
+                    && !(new_line(prev.block) && prev.text.ends_with(['-', '\u{00AD}']))
                     && !b.text.starts_with(char::is_whitespace)
                     && (prev.block.space_around[1] || b.space_around[0] || start[0] - ends(prev.block)[2] > b.size * WORD_GAP || new_line(prev.block))
                 {
