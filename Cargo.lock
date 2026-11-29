@@ -6390,6 +6390,7 @@ dependencies = [
  "craft-zip",
  "flate2",
  "image",
+ "pdfcraft-fonts",
 ]
 
 [[package]]

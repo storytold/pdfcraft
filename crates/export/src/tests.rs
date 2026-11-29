@@ -3244,6 +3244,36 @@ fn a_text_box_keeps_the_rows_of_the_pdf() {
     assert!(para.props.indent_left.unwrap_or(0.0) < 1.0, "the other rows start at the box's edge");
 }
 
+/// A text box set in a font Word stands in for keeps each row as wide as the PDF sets it: rows
+/// of a condensed face, narrower in the PDF than in Arial, are condensed to fit, and each row
+/// is measured on its own.
+#[test]
+fn a_text_box_keeps_the_pdf_width_of_its_rows() {
+    let rows = [("Married filing jointly or", 300.0), ("qualifying surviving spouse", 300.0)];
+    let narrow = |t: &str| 0.85 * pdfcraft_fonts::Std14::Helvetica.text_width(t, 9.0);
+    let mut b = rowed(&rows, 0.0, 700.0);
+    b.font = "ABCDEF+HelveticaNeueLTStd-Cn".into();
+    b.row_boxes = rows.iter().zip(&b.row_boxes).map(|((t, x), r)| [*x, r[1], x + narrow(t), r[3]]).collect();
+    b.rect[2] = b.row_boxes.iter().map(|r| r[2]).fold(0.0, f64::max);
+    let boxes = positioned_boxes(vec![line("Single", 72.0, 100.0, 692.0), b]);
+    let (_, _, _, para) = boxes.iter().find(|b| b.0.starts_with("Married")).cloned().expect("the box");
+    let mut at = 0;
+    let mut set = Vec::new();
+    for r in &para.runs {
+        let text = para.text.get(at..at + r.len).unwrap_or_default();
+        at += r.len;
+        if text.trim().is_empty() {
+            continue;
+        }
+        let w = pdfcraft_fonts::Std14::Helvetica.text_width(text, f64::from(r.props.size.unwrap_or(9.0)));
+        set.push(w * f64::from(r.props.scale.unwrap_or(100.0)) / 100.0 + f64::from(r.props.spacing.unwrap_or(0.0)) * text.chars().count() as f64);
+    }
+    assert_eq!(set.len(), 2, "a run per row: {set:?}");
+    for ((t, _), w) in rows.iter().zip(&set) {
+        assert!((w - narrow(t)).abs() < 0.03 * narrow(t), "{t:?} set {w}, the PDF's {}", narrow(t));
+    }
+}
+
 /// A text box's paragraph takes its line's alignment: a title centred on its band is centred
 /// in its box, which keeps its centre at the title's; rows centred on one another are centred;
 /// a line set flush right on its band stays flush with the line's end. A line set flush left

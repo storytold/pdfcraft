@@ -4,6 +4,7 @@
 //! page flowing ([`flow_doc`]); Word writes it with craft-docx, pages that can't flow kept as
 //! positioned text boxes and pictures ([`word_doc`]).
 
+mod fit;
 mod geometry;
 mod measure;
 mod pictures;
@@ -1558,7 +1559,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         p.props.align = align;
     }
     let mut y = y;
-    let text = match rows {
+    let text: Vec<(String, Option<(&str, f64)>)> = match rows {
         Some(boxes) => {
             // The rows exactly as far apart as the PDF sets them, not at the pitch Word gives
             // the font it sets them in. Word puts an exact line's room beyond the font's height
@@ -1584,10 +1585,11 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
                     p.props.indent_first = Some(layout_number(first - left) as f32);
                 }
             }
-            let rows: Vec<&str> = bl.rows.iter().map(|r| r.text.trim_end()).collect();
-            rows.join("\n")
+            // Each row is its own run, which keeps the width the PDF sets it in.
+            bl.rows.iter().zip(&bl.row_boxes).map(|(r, b)| (r.text.trim_end().to_string(), Some((r.text.as_str(), b[2] - b[0])))).collect()
         }
-        None => bl.text.clone(),
+        // A line that is one line in the PDF keeps its width too.
+        None => vec![(bl.text.clone(), (one_line && bl.rotation.abs() <= 0.1).then(|| (bl.text.as_str(), bl.rect[2] - bl.rect[0])))],
     };
     for (k, run) in lead.iter().enumerate() {
         let next = lead.get(k + 1).copied().unwrap_or(bl);
@@ -1601,9 +1603,22 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         {
             text.push(' ');
         }
-        push_text(&mut p, &text, with_font(chr(run.size, run.bold, run.italic, run.color), &run.font));
+        let props = with_font(chr(run.size, run.bold, run.italic, run.color), &run.font);
+        let props = match known_first_row(run) {
+            Some(r) if run.rows.len() <= 1 => fit::fit(props, &run.text, &run.text, r[2] - r[0]),
+            _ => props,
+        };
+        push_text(&mut p, &text, props);
     }
-    push_text(&mut p, &text, with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font));
+    let props = with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font);
+    let last = text.len().saturating_sub(1);
+    for (k, (row, width)) in text.iter().enumerate() {
+        let props = width.map_or_else(|| props.clone(), |(measured, w)| fit::fit(props.clone(), row, measured, w));
+        push_text(&mut p, row, props);
+        if k < last {
+            push_text(&mut p, "\n", CharProps::default());
+        }
+    }
     let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
     if let Some(part) = b.doc.parts.get_mut(&story) {
         // No inset, and the box grows to fit its text.
