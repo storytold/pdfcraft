@@ -3325,3 +3325,34 @@ fn a_paragraph_alone_on_a_tall_band_keeps_its_height() {
     two.push(Block { color: [1.0; 3], ..line("A second line on the band.", 120.0, 400.0, 415.0) });
     assert_eq!(borders(two, fills, "THANK YOU"), None);
 }
+
+/// Centred lines typed one under another keep their breaks, even when two of them happen to be
+/// as wide as each other: that is not justified text, whose last line starts where its full
+/// lines do. Justified text still wraps at its own measure.
+#[test]
+fn centred_lines_of_equal_width_keep_their_breaks() {
+    // Column 72..540, centred on 306.
+    let rows = [
+        ("EXAMPLE BUILDERS INC.", 246.0, 366.0, 0.0),
+        ("https://example.com | example.org", 193.0, 418.0, 110.0),
+        ("office@example.com | (555) 010-0100", 193.0, 418.0, 100.0),
+        ("LICENCE #000000", 266.0, 346.0, 50.0),
+    ];
+    assert_eq!(
+        settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new())[0],
+        "EXAMPLE BUILDERS INC.
+https://example.com | example.org
+office@example.com | (555) 010-0100
+LICENCE #000000"
+    );
+    // Justified rows in a narrow column beside other text: they wrap at their own right edge.
+    let rows = [
+        ("The work covers demolition, preparation and", 72.0, 300.0, 0.0),
+        ("installation, each stage inspected before the", 72.0, 300.0, 60.0),
+        ("next.", 72.0, 95.0, 30.0),
+    ];
+    assert_eq!(
+        settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new())[0],
+        "The work covers demolition, preparation and installation, each stage inspected before the next."
+    );
+}

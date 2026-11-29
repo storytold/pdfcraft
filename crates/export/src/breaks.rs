@@ -144,9 +144,14 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
         right = right.min(f[2] - inset);
     }
     // Rows that all end at one edge (justified text) show the measure itself: the margin is
-    // there, not somewhere in the gutter before the next column.
-    let flush = b.rows.iter().filter_map(|r| r.wrap).filter(|w| w.before[2] >= b.rect[2] - 1.0).count();
-    if flush >= 2 {
+    // there, not somewhere in the gutter before the next column. Justified text's last row
+    // starts where they do; centred rows that happen to be as wide as each other have a last row
+    // that starts further in.
+    let wraps = || b.rows.iter().filter_map(|r| r.wrap);
+    let flush_left = wraps().filter(|w| w.before[2] >= b.rect[2] - 1.0).map(|w| w.before[0]).fold(f64::INFINITY, f64::min);
+    let flush = wraps().filter(|w| w.before[2] >= b.rect[2] - 1.0).count();
+    let last_left = b.rows.iter().rev().find_map(|r| r.wrap).map_or(f64::INFINITY, |w| w.next_word[0]);
+    if flush >= 2 && last_left <= flush_left + 1.0 {
         right = right.min(b.rect[2]);
     }
     let (before, after) = ((row[0] - left).max(0.0), (right - end).max(0.0));
