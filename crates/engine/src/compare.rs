@@ -227,7 +227,17 @@ pub(crate) fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
 /// Bold and italic as a font's name says them (`Arial-BoldItalicMT`).
 pub(crate) fn weight_and_slant(base_font: &str) -> (bool, bool) {
     let f = base_font.to_ascii_lowercase();
-    (f.contains("bold") || f.contains("black") || f.contains("heavy"), f.contains("italic") || f.contains("oblique"))
+    // The style is what follows the family: after a hyphen or a comma (`Arial,BoldItalic`).
+    let style = f.rsplit_once(['-', ',']).map_or("", |(_, s)| s);
+    // URW's abbreviations: `Medi` is the bold of Nimbus Roman, `Ital` its italic; `Demi` and
+    // `Semibold` are bold weights; `It`, `BdIt` and `Obl` the slanted ones.
+    let bold = f.contains("bold") || f.contains("black") || f.contains("heavy") || ["medi", "demi", "bd"].iter().any(|w| style.starts_with(w));
+    let italic = f.contains("italic")
+        || f.contains("oblique")
+        || style.contains("ital")
+        || (style.ends_with("it") && style.len() <= 6)
+        || style.starts_with("obl");
+    (bold, italic)
 }
 
 impl crate::Document {
@@ -277,13 +287,14 @@ impl crate::Document {
                 let cells = reading.cells;
                 let elements = reading.elements;
                 let levels = reading.levels;
+                let row_rects = reading.row_rects;
                 let blocks = reading
                     .blocks
                     .into_iter()
                     .enumerate()
-                    .map(|(k, b)| ((cells.get(k).copied().flatten(), elements.get(k).copied().flatten(), levels.get(k).copied().flatten()), b))
+                    .map(|(k, b)| ((cells.get(k).copied().flatten(), elements.get(k).copied().flatten(), levels.get(k).copied().flatten(), k), b))
                     .filter(|(_, b)| !b.text.trim().is_empty())
-                    .map(|((cell, element, tag_level), b)| {
+                    .map(|((cell, element, tag_level, k), b)| {
                         let (bold, italic) = weight_and_slant(&b.base_font);
                         // `text` is trimmed; the editor text keeps the source's own spaces.
                         let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
@@ -321,6 +332,7 @@ impl crate::Document {
                                 col_span: c.col_span,
                             }),
                             rows,
+                            row_boxes: row_rects.get(k).map(|r| r.iter().map(|&r| visible_rect(r)).collect()).unwrap_or_default(),
                             element,
                             tag_level,
                         }

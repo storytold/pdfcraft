@@ -5,6 +5,7 @@
 //! positioned text boxes and pictures ([`word_doc`]).
 
 mod geometry;
+mod measure;
 mod pictures;
 mod running;
 
@@ -36,6 +37,23 @@ const MAX_LIST_START: u32 = 20;
 
 /// The room (points) a section keeps between its body and the top of its footer.
 const FOOTER_GAP: f64 = 4.0;
+/// A line pitch is read as one between these shares of the text size; outside them it is two
+/// lines' worth of a paragraph whose rows were misread.
+const MIN_PITCH: f64 = 0.8;
+const MAX_PITCH: f64 = 3.0;
+/// A page with no paragraph of several lines spaces its lines this many times their size.
+const DEFAULT_PITCH: f64 = 1.2;
+/// The most space before a paragraph (points); more is a gap that a page or column break made.
+const MAX_SPACE: f64 = 72.0;
+/// An indent smaller than this (points) is the column's edge.
+const MIN_INDENT: f64 = 1.0;
+
+/// Whether an item is a paragraph, for spacing what follows it.
+#[derive(Clone, Copy)]
+enum ItemKind {
+    Para,
+    Other,
+}
 
 /// A run's formatting: its size, bold, italic and colour (none for black, the default).
 fn chr(size: f64, bold: bool, italic: bool, color: [f64; 3]) -> CharProps {
@@ -61,9 +79,47 @@ fn rgb(c: [f64; 3]) -> Rgb {
 /// one can be told from it (`w:rFonts`); otherwise the document default.
 fn with_font(mut props: CharProps, base_font: &str) -> CharProps {
     if let Some(family) = super::font_family(base_font).into_iter().next() {
-        props.font = Some(family);
+        props.font = Some(word_family(&family).map_or(family, str::to_string));
     }
     props
+}
+
+/// The families Word ships that set the same widths as a PDF's standard fonts and their clones
+/// (ISO 32000-2 §9.6.2.2 names the standard 14): by the start of the family's name in lower case
+/// without spaces. Computer Modern has no metric twin; the closest common face stands in.
+const WORD_FAMILIES: &[(&str, &str)] = &[
+    ("timesnewroman", "Times New Roman"),
+    ("times", "Times New Roman"),
+    ("nimbusrom", "Times New Roman"),
+    ("liberationserif", "Times New Roman"),
+    ("tinos", "Times New Roman"),
+    ("texgyretermes", "Times New Roman"),
+    ("helvetica", "Arial"),
+    ("nimbussan", "Arial"),
+    ("liberationsans", "Arial"),
+    ("arimo", "Arial"),
+    ("texgyreheros", "Arial"),
+    ("couriernew", "Courier New"),
+    ("courier", "Courier New"),
+    ("nimbusmon", "Courier New"),
+    ("liberationmono", "Courier New"),
+    ("cousine", "Courier New"),
+    ("cmtt", "Courier New"),
+    ("cmr", "Times New Roman"),
+    ("cmbx", "Times New Roman"),
+    ("cmti", "Times New Roman"),
+    ("cmsl", "Times New Roman"),
+    ("lmroman", "Times New Roman"),
+    ("cmss", "Arial"),
+    ("lmsans", "Arial"),
+    ("lmmono", "Courier New"),
+];
+
+/// The Word family that stands in for `family`, a PDF font's family ([`WORD_FAMILIES`]); `None`
+/// when the family is to be used as it is.
+fn word_family(family: &str) -> Option<&'static str> {
+    let key: String = family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    WORD_FAMILIES.iter().find(|(start, _)| key.starts_with(start)).map(|(_, word)| *word)
 }
 
 /// Appends `text` to `p` as a run (`Paragraph::push_text` drops U+FFFC, the model's object mark,
@@ -366,6 +422,12 @@ struct Builder<'a> {
     /// The numbered list running: how its labels are written, its Word list, and the number its
     /// next item has to have to go on in it.
     numbered: Option<(Numbering, u32, u32)>,
+    /// The bottom of the last line of the paragraph just written, while paragraphs follow one
+    /// another down a column: the next one's space before is measured from it.
+    prev_bottom: Option<f64>,
+    /// The page's line pitch as a share of the text size, from its paragraphs of several lines:
+    /// a paragraph of one line is spaced with it.
+    line_ratio: Option<f64>,
 }
 
 impl<'a> Builder<'a> {
@@ -397,6 +459,8 @@ impl<'a> Builder<'a> {
             page_number: None,
             bullets: Vec::new(),
             numbered: None,
+            prev_bottom: None,
+            line_ratio: None,
         }
     }
 
@@ -629,6 +693,7 @@ impl<'a> Builder<'a> {
             self.flush_pictures(sec);
         }
         let row = self.picture_row.take();
+        let it_kind = if matches!(it, Item::Para(..)) { ItemKind::Para } else { ItemKind::Other };
         match it {
             Item::Para(mut runs, lvl) => {
                 let mut p = Paragraph::new();
@@ -694,6 +759,7 @@ impl<'a> Builder<'a> {
                     if p.props.numbering.is_none() {
                         p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
                     }
+                    self.measured(&mut p, &runs, size, column(sec));
                 }
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
@@ -735,6 +801,44 @@ impl<'a> Builder<'a> {
             }
             Item::PageBreak => {}
         }
+        // Space is measured between paragraphs that follow one another; anything else starts over.
+        if !matches!(it_kind, ItemKind::Para) {
+            self.prev_bottom = None;
+        }
+    }
+
+    /// Spaces paragraph `p` (of `runs`, set at most `size`) as the PDF does, in the column
+    /// `[left, right]`: its lines exactly as far apart, as far below the paragraph before, indented
+    /// as far, and justified when every line but the last reaches the column's right edge.
+    fn measured(&mut self, p: &mut Paragraph, runs: &[crate::layout::Run], size: f64, (left, right): (f64, f64)) {
+        let Some(lines) = measure::lines(runs) else {
+            self.prev_bottom = None;
+            return;
+        };
+        let size = size.max(1.0);
+        let fits = |pitch: &f64| pitch.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(pitch);
+        let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.map(|r| r * size)).filter(fits);
+        if let Some(pitch) = pitch {
+            p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
+        }
+        let pitch = pitch.unwrap_or(DEFAULT_PITCH * size);
+        let before = self.prev_bottom.map_or(0.0, |prev| prev - lines.first_bottom - pitch);
+        p.props.space_before = Some(layout_number(before.clamp(0.0, MAX_SPACE)) as f32);
+        p.props.space_after = Some(0.0);
+        if p.props.numbering.is_none() && matches!(p.props.align, None | Some(Align::Left)) {
+            let indent = lines.left - left;
+            if indent > MIN_INDENT {
+                p.props.indent_left = Some(layout_number(indent) as f32);
+            }
+            let first = lines.first_left - lines.left;
+            if lines.count > 1 && first.abs() > MIN_INDENT {
+                p.props.indent_first = Some(layout_number(first) as f32);
+            }
+        }
+        if lines.justified(right) && matches!(p.props.align, None | Some(Align::Left)) {
+            p.props.align = Some(Align::Justify);
+        }
+        self.prev_bottom = Some(lines.last_bottom);
     }
 
     /// Flows `page`'s items in the text column of `sec`, its pictures last.
@@ -743,6 +847,19 @@ impl<'a> Builder<'a> {
             (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
         let page_items = items(std::slice::from_ref(page));
         self.tables = page_items.iter().filter_map(|it| if let Item::Table(t) = it { Some(t.rect) } else { None }).collect();
+        // The page's usual pitch for its size, the median over its paragraphs of several lines.
+        let mut ratios: Vec<f64> = page_items
+            .iter()
+            .filter_map(|it| if let Item::Para(runs, _) = it { Some(runs) } else { None })
+            .filter_map(|runs| {
+                let size = runs.iter().map(|r| r.block.size).fold(0.0, f64::max);
+                measure::lines(runs)?.pitch.map(|p| p / size)
+            })
+            .filter(|r| r.is_finite() && (MIN_PITCH..=MAX_PITCH).contains(r))
+            .collect();
+        ratios.sort_by(f64::total_cmp);
+        self.line_ratio = ratios.get(ratios.len() / 2).copied();
+        self.prev_bottom = None;
         self.used_rules = vec![false; page.rules.len()];
         for it in page_items {
             self.flow(it, sec);

@@ -30,6 +30,7 @@ fn sample_page() -> Page {
         height: 540.0,
         blocks: vec![
             Block {
+                row_boxes: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -45,6 +46,7 @@ fn sample_page() -> Page {
                 space_around: [false; 2],
             },
             Block {
+                row_boxes: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -60,6 +62,7 @@ fn sample_page() -> Page {
                 space_around: [false; 2],
             },
             Block {
+                row_boxes: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -193,6 +196,7 @@ fn assert_tags_balance(name: &str, xml: &str) {
 #[test]
 fn pptx_package_parts_are_complete_and_consistent() {
     let cell = |t: &str, x: f64, y: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -304,6 +308,7 @@ fn pptx_package_parts_are_complete_and_consistent() {
 #[test]
 fn hostile_sizes_do_not_overflow_the_slide_position() {
     let huge = |text: &str, size: f64, y: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -390,6 +395,7 @@ fn pptx_slide_dimensions_and_clamping() {
 #[test]
 fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
     let cell = |t: &str, x: f64, y: f64, w: f64, sz: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -413,6 +419,7 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
         blocks: vec![
             // Heading outside the table (short width, does not span table columns)
             Block {
+                row_boxes: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),

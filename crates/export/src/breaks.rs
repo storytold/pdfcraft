@@ -62,7 +62,7 @@ pub fn settle_breaks(page: &mut Page) {
                 if !wrapped {
                     out.push('\n');
                 } else if out.ends_with('-') {
-                    out.pop();
+                    super::flow::soften_wrap_hyphen(&mut out, &row.text);
                 } else if !out.ends_with(char::is_whitespace) {
                     out.push_str(&" ".repeat(w.gap.min(8)));
                 }

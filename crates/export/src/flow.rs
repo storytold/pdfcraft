@@ -13,7 +13,7 @@
 //! column and the items in the other. [`bullet_items`] pairs each bullet with its text, so the
 //! text runs on from its bullet and the bullets stay out of table detection.
 
-use super::layout::{Block, Run};
+use super::layout::{Block, Run, first_row, last_row};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
@@ -252,6 +252,20 @@ fn unspaced(c: char) -> bool {
     )
 }
 
+/// At a wrap after `out`, before the row `next`: a hyphen that ends `out` between letters and is
+/// followed by a lower-case letter becomes a soft hyphen (U+00AD), which shows only where the
+/// word breaks again. It is most often a word broken to fit the line ("in-terpreter"), and as a
+/// soft hyphen the word reads whole wherever it reflows; a hyphen before anything else stays, as
+/// it may belong to the word ("Trace-Monkey", "pages 10-12").
+pub(crate) fn soften_wrap_hyphen(out: &mut String, next: &str) {
+    let mut tail = out.chars().rev();
+    let (Some('-'), Some(before)) = (tail.next(), tail.next()) else { return };
+    if before.is_alphabetic() && next.chars().next().is_some_and(char::is_lowercase) {
+        out.pop();
+        out.push('\u{00AD}');
+    }
+}
+
 /// `paras` (a page's paragraphs, in any order) top to bottom, with each paragraph that wraps onto
 /// the next line joined to it. `level` is a paragraph's heading level (0 for body text).
 pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Run<'a>]) -> u8) -> Vec<Vec<Run<'a>>> {
@@ -283,12 +297,12 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
                 let unspaced_break = |end: &str| {
                     end.chars().next_back().is_some_and(unspaced) && para.first().and_then(|r| r.text.chars().next()).is_some_and(unspaced)
                 };
-                if let Some(end) = prev.last_mut()
-                    && !end.text.ends_with(char::is_whitespace)
-                    && !end.text.ends_with('-')
-                    && !unspaced_break(&end.text)
-                {
-                    end.text.push(' ');
+                let next = para.first().map(|r| r.text.as_str()).unwrap_or_default();
+                if let Some(end) = prev.last_mut() {
+                    soften_wrap_hyphen(&mut end.text, next);
+                    if !end.text.ends_with(char::is_whitespace) && !end.text.ends_with(['-', '\u{00AD}']) && !unspaced_break(&end.text) {
+                        end.text.push(' ');
+                    }
                 }
                 prev.extend(para);
             }
@@ -303,20 +317,24 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
 fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let (Some(last), Some(first)) = (prev.last(), next.first()) else { return false };
     let (a, b) = (last.block, first.block);
+    // The line `prev` ends on and the one `next` starts on: their last and first rows.
+    let (end, start) = (last_row(a), first_row(b));
     let size = a.size;
     let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
-    if !alike || a.rect[3] - a.rect[1] > ONE_LINE * size || list_item(&first.text) || ends_sentence(&last.text) {
+    if !alike || end[3] - end[1] > ONE_LINE * size || list_item(&first.text) || ends_sentence(&last.text) {
         return false;
     }
     // The last line: the runs at the end of `prev` that share the last run's line.
     let (line_left, line_right) = prev
         .iter()
         .rev()
-        .take_while(|r| on_one_line(r.block.rect, a.rect))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(x.block.rect[0]), r.max(x.block.rect[2])));
+        .take_while(|r| on_one_line(last_row(r.block), end))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(last_row(x.block)[0]), r.max(last_row(x.block)[2])));
     let full = line_right >= right - (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
-    let same_left = (b.rect[0] - line_left).abs() <= SAME_LEFT;
+    // The next line starts under the last one, or at the text's left edge: the last line may be
+    // a paragraph's indented first.
+    let same_left = (start[0] - line_left).abs() <= SAME_LEFT || ((start[0] - left).abs() <= SAME_LEFT && line_left >= start[0]);
     // Just below: no paragraph space between the two lines.
-    let gap = a.rect[1] - b.rect[3];
+    let gap = end[1] - start[3];
     full && same_left && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
 }

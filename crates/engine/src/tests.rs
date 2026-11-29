@@ -16307,3 +16307,22 @@ fn exporting_office_keeps_a_page_drawn_without_text() {
     let docx = s.get(blank).unwrap().export_office(compare::OfficeFormat::Docx);
     assert_eq!(media(&docx), 0, "a blank page stays blank");
 }
+
+/// A font's weight and slant come from its style name, URW's abbreviations included.
+#[test]
+fn weight_and_slant_read_style_abbreviations() {
+    let w = compare::weight_and_slant;
+    assert_eq!(w("KUYGUP+NimbusRomNo9L-Regu"), (false, false));
+    assert_eq!(w("TACTGM+NimbusRomNo9L-Medi"), (true, false));
+    assert_eq!(w("FCXRUF+NimbusRomNo9L-ReguItal"), (false, true));
+    assert_eq!(w("NimbusRomNo9L-MediItal"), (true, true));
+    assert_eq!(w("Arial,BoldItalic"), (true, true));
+    assert_eq!(w("MinionPro-It"), (false, true));
+    assert_eq!(w("Helvetica-Oblique"), (false, true));
+    assert_eq!(w("FrutigerLTStd-BdIt"), (true, true));
+    assert_eq!(w("TimesNewRomanPS-BoldMT"), (true, false));
+    // A family that merely contains the letters stays upright and regular.
+    assert_eq!(w("Digital-Regular"), (false, false));
+    assert_eq!(w("Mediator"), (false, false));
+    assert_eq!(w("Sans-Circuit"), (false, false));
+}

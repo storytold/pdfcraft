@@ -4,6 +4,7 @@ use super::*;
 fn varied_page(n: usize) -> Page {
     let blocks = (0..n)
         .map(|i| Block {
+            row_boxes: Vec::new(),
             tag_level: None,
             cell: None,
             rows: Vec::new(),
@@ -60,6 +61,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
 
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -248,6 +250,7 @@ fn word_keeps_a_page_with_a_clear_image_and_big_title_in_flow() {
 fn word_overlap_does_not_consume_invoice_body_space() {
     let mut p = table_page();
     p.blocks.push(Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -411,6 +414,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     let mut p = page();
     p.height = 2400.0;
     p.blocks.push(Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -486,6 +490,7 @@ fn rtf_paras(r: &str) -> Vec<Vec<RtfRun>> {
 fn rtf_escapes_and_sizes() {
     let mut p = page();
     p.blocks.push(Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -586,6 +591,7 @@ fn rtf_keeps_pages_without_text() {
 /// A 3-column table with a spanning header row and a hole in the last row.
 fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -618,6 +624,7 @@ fn table_page() -> Page {
             // A2's row is missing its third cell (an empty cell in the grid).
             cell("Totals", 72.0, 530.0, 240.0),
             Block {
+                row_boxes: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -697,6 +704,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             let (row, col) = (i / 2, i / 2 + i % 2);
             let (x, y) = (10.0 + col as f64 * 20.0, 10_000.0 - row as f64 * 14.0);
             Block {
+                row_boxes: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -733,6 +741,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                 (0..n).map(move |col| {
                     let (x, y) = (20.0 + col as f64 * 22.0, 700.0 - row as f64 * 14.0);
                     Block {
+                        row_boxes: Vec::new(),
                         tag_level: None,
                         cell: None,
                         rows: Vec::new(),
@@ -762,6 +771,7 @@ fn word_opens_tables_up_to_its_column_limit() {
 
 fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
     Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -911,6 +921,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
 #[test]
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1243,6 +1254,7 @@ fn markdown_has_headings_paragraphs_and_page_rules_in_order() {
 #[test]
 fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1309,6 +1321,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
 #[test]
 fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1355,6 +1368,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     // Text turned 90 degrees clockwise (rotation = -90°): lines run top to bottom (y = 540
     // down to 468) and follow each other right to left (x = 676, 654.4, 632.8, 611.2).
     let turned_line = |t: &str, x: f64, size: f64| Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1946,6 +1960,7 @@ fn word_text_boxes_have_a_fallback_for_word_2007() {
 fn word_rotated_text_is_a_turned_line() {
     let mut p = page();
     p.blocks.push(Block {
+        row_boxes: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -2315,7 +2330,8 @@ fn the_next_column_bounds_the_room_of_a_paragraph() {
     // The right column's lines sit between the left column's.
     let right = Block { size: 10.0, ..block("Tracing records the operations a hot loop performs and compiles them.", 310.0, 650.0, 540.0, 705.0) };
     let got = settled(vec![para, right], Vec::new(), Vec::new());
-    assert_eq!(got[0], "Compilers for dynamic languages need type information to emit fast code for the loops that matter most.");
+    // The word broken over the wrap keeps a soft hyphen, shown only where it breaks again.
+    assert_eq!(got[0], "Compilers for dynamic languages need type infor\u{ad}mation to emit fast code for the loops that matter most.");
 }
 
 /// Bullets typed at the start of lines inside one tagged paragraph are items of their own.
@@ -2347,7 +2363,7 @@ fn justified_rows_wrap_at_their_own_edge() {
     let got = settled(vec![rows_block(&rows, None), right], Vec::new(), Vec::new());
     assert_eq!(
         got[0],
-        "Dynamic languages such as JavaScript are more difficult to compile than statically typed ones. Since no concrete type information is available, traditional compilers need to emit generic code that can handle all possible type combinations."
+        "Dynamic languages such as JavaScript are more difficult to com\u{ad}pile than statically typed ones. Since no concrete type infor\u{ad}mation is available, traditional compilers need to emit generic code that can handle all possible type combinations."
     );
 }
 
@@ -2711,4 +2727,82 @@ fn a_ruled_header_with_rows_across_is_one_table() {
     let _ = docx(&[bad], "Form");
     let many = Page { rules: (0..6000).map(|k| [72.0, f64::from(k) * 0.1, 540.0, f64::from(k) * 0.1]).collect(), ..ruled_form_header() };
     let _ = docx(&[many], "Form");
+}
+
+/// A PDF's standard fonts and their clones are set in the Word family with the same widths.
+#[test]
+fn standard_fonts_are_set_in_their_word_families() {
+    let family = |base: &str| {
+        let p = Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: vec![Block { font: base.into(), ..block("Text", 72.0, 700.0, 200.0, 712.0) }],
+            ..Page::default()
+        };
+        let xml = part(&docx(&[p], "Fonts"), "word/document.xml");
+        xml.split("w:ascii=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string()
+    };
+    assert_eq!(family("KUYGUP+NimbusRomNo9L-Regu"), "Times New Roman");
+    assert_eq!(family("Times-Roman"), "Times New Roman");
+    assert_eq!(family("Helvetica-Bold"), "Arial");
+    assert_eq!(family("RRLDLB+CMTT9"), "Courier New");
+    assert_eq!(family("ABCDEF+OpenSans-Bold"), "Open Sans");
+}
+
+/// A hyphen ending a wrapped line before a lower-case letter is a soft hyphen: the word reads
+/// whole wherever it reflows. One before a capital or a digit stays a hyphen.
+#[test]
+fn a_hyphen_at_a_wrap_is_soft_only_inside_a_word() {
+    let soften = |out: &str, next: &str| {
+        let mut s = out.to_string();
+        crate::flow::soften_wrap_hyphen(&mut s, next);
+        s
+    };
+    assert_eq!(soften("in-", "terpreter"), "in\u{ad}");
+    assert_eq!(soften("Trace-", "Monkey"), "Trace-");
+    assert_eq!(soften("pages 10-", "12"), "pages 10-");
+    assert_eq!(soften("a -", "b"), "a -");
+    assert_eq!(soften("", "x"), "");
+}
+
+/// A paragraph of three rows the page drew, `size` pt, its rows `pitch` apart from `top` down,
+/// the first indented by `indent`, the last ending at `last_end`.
+fn paragraph_rows(text: &str, top: f64, pitch: f64, indent: f64, last_end: f64) -> Block {
+    let size = 10.0;
+    let row = |k: f64, x0: f64, x1: f64| [x0, top - k * pitch - size, x1, top - k * pitch];
+    let row_boxes = vec![row(0.0, 72.0 + indent, 540.0), row(1.0, 72.0, 540.0), row(2.0, 72.0, last_end)];
+    Block { size, row_boxes, ..block(text, 72.0, top - 2.0 * pitch - size, 540.0, top) }
+}
+
+/// Paragraphs keep the PDF's spacing in Word: their lines exactly as far apart, the gap between
+/// them as space before, the first line's indent, and justification when every line but the last
+/// reaches the column's edge.
+#[test]
+fn paragraphs_keep_their_measured_spacing() {
+    let first = paragraph_rows("The first paragraph runs over three justified rows of text here.", 700.0, 12.0, 18.0, 300.0);
+    // The second starts 18 pt below the first's last row: 6 pt more than a line.
+    let second = paragraph_rows("The second paragraph is set the same way below the first one.", 700.0 - 2.0 * 12.0 - 18.0, 12.0, 18.0, 300.0);
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![first, second], ..Page::default() };
+    let xml = part(&docx(&[p], "Spacing"), "word/document.xml");
+    assert_eq!(xml.matches("w:line=\"240\" w:lineRule=\"exact\"").count(), 2, "12 pt exactly: {xml}");
+    assert!(xml.contains("w:before=\"120\""), "6 pt before the second: {xml}");
+    assert_eq!(xml.matches("w:firstLine=\"360\"").count(), 2, "an 18 pt first-line indent: {xml}");
+    assert_eq!(xml.matches("<w:jc w:val=\"both\"/>").count(), 2, "justified: {xml}");
+}
+
+/// A paragraph the reader split where a word is set in italic, its rest starting mid-line after
+/// that word and running on over the next rows, is one paragraph, spaced as the page has it.
+#[test]
+fn a_paragraph_that_resumes_after_an_italic_word_stays_whole() {
+    let a = block("Hence, recording and compiling a trace", 54.0, 700.0, 194.0, 708.0);
+    let b = Block { italic: true, ..block("speculates", 197.0, 700.0, 235.0, 708.0) };
+    let c = Block {
+        row_boxes: vec![[238.0, 700.0, 293.0, 708.0], [54.0, 690.0, 293.0, 698.0], [54.0, 680.0, 150.0, 688.0]],
+        ..block("that the path and typing will be exactly as they were during recording.", 54.0, 680.0, 293.0, 708.0)
+    };
+    let texts = word_texts(vec![a, b, c]);
+    assert_eq!(
+        texts.iter().filter(|t| !t.is_empty()).collect::<Vec<_>>(),
+        ["Hence, recording and compiling a trace speculates that the path and typing will be exactly as they were during recording."]
+    );
 }

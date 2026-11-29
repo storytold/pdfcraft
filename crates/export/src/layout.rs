@@ -26,6 +26,8 @@ pub struct Block {
     /// The rows the page drew `text` in, when it drew several and they are known:
     /// [`crate::settle_breaks`] decides from them which breaks were wraps and rewrites `text`.
     pub rows: Vec<Row>,
+    /// The box of each row the page drew the text in, top down (y up); empty when not known.
+    pub row_boxes: Vec<[f64; 4]>,
     /// The paragraph a Tagged PDF puts this text in (its structure element), `None` for untagged
     /// text: blocks of one paragraph are its runs, in their order, wherever they stand.
     pub element: Option<u32>,
@@ -234,6 +236,18 @@ fn overhang(size: f64) -> f64 {
     if size.is_finite() { (OVERHANG * size).clamp(1.0, 6.0) } else { 1.0 }
 }
 
+/// The box of the first row `b` draws, and of its last: its own box when its rows are not known
+/// (a block of one row). A paragraph that starts mid-line after a word in another style starts
+/// there, though its box reaches back to the column's edge on the rows below.
+pub(crate) fn first_row(b: &Block) -> [f64; 4] {
+    b.row_boxes.first().copied().filter(|r| r.iter().all(|v| v.is_finite())).unwrap_or(b.rect)
+}
+
+/// See [`first_row`].
+pub(crate) fn last_row(b: &Block) -> [f64; 4] {
+    b.row_boxes.last().copied().filter(|r| r.iter().all(|v| v.is_finite())).unwrap_or(b.rect)
+}
+
 /// Per block, whether it continues another on the same line: it starts where that one ends (up to
 /// [`INLINE_GAP`] later, or up to [`overhang`] earlier, as a slanted italic leans into the word
 /// after it), so it is the same line of text running on (a link inside a sentence, a
@@ -246,7 +260,8 @@ fn continuations(blocks: &[Block]) -> Vec<bool> {
 /// continue, the one that ends nearest to where it starts. A list item's text continues its
 /// bullet, a tab stop before it (`flow::bullet_items`).
 fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
-    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.rect[2], i)).collect();
+    // A block continues another's last row with its first.
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (last_row(b)[2], i)).collect();
     by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut from: Vec<Option<usize>> = blocks
         .iter()
@@ -255,20 +270,20 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
             if b.rotation.abs() > 0.1 {
                 return None;
             }
-            let k = by_end.partition_point(|(end, _)| *end < b.rect[0] - INLINE_GAP * b.size);
+            let start = first_row(b);
+            let k = by_end.partition_point(|(end, _)| *end < start[0] - INLINE_GAP * b.size);
             by_end
                 .get(k..)
                 .unwrap_or_default()
                 .iter()
-                .take_while(|(end, _)| *end <= b.rect[0] + overhang(b.size))
+                .take_while(|(end, _)| *end <= start[0] + overhang(b.size))
                 .take(CONTINUATION_PROBE)
-                .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, a)))
-                .filter(|(_, a)| {
-                    a.rotation.abs() <= 0.1
-                        && a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]) > 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1])
+                .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, last_row(a), a)))
+                .filter(|(_, end, a)| {
+                    a.rotation.abs() <= 0.1 && end[3].min(start[3]) - end[1].max(start[1]) > 0.5 * (end[3] - end[1]).min(start[3] - start[1])
                 })
-                .min_by(|(_, a), (_, c)| (a.rect[2] - b.rect[0]).abs().total_cmp(&(c.rect[2] - b.rect[0]).abs()))
-                .map(|(ai, _)| ai)
+                .min_by(|(_, a, _), (_, c, _)| (a[2] - start[0]).abs().total_cmp(&(c[2] - start[0]).abs()))
+                .map(|(ai, _, _)| ai)
         })
         .collect();
     for (bullet, text) in super::flow::bullet_items(blocks) {
@@ -302,7 +317,8 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
     // Left to right. A block joins only one that starts strictly further left (in `total_cmp`'s
     // order, NaN included), so that one is visited first and has its paragraph already, and the
     // links cannot form a cycle.
-    let mut order: Vec<(f64, usize)> = blocks.iter().enumerate().filter(|(i, _)| !skipped(*i)).map(|(i, b)| (b.rect[0], i)).collect();
+    // A block's place is where its first row starts.
+    let mut order: Vec<(f64, usize)> = blocks.iter().enumerate().filter(|(i, _)| !skipped(*i)).map(|(i, b)| (first_row(b)[0], i)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Each block's paragraph, named by its first block, and each paragraph's blocks in order.
     let mut head: Vec<usize> = (0..blocks.len()).collect();
@@ -314,7 +330,7 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             .copied()
             .flatten()
             .filter(|ai| !skipped(*ai))
-            .filter(|ai| blocks.get(*ai).is_some_and(|a| a.rect[0].total_cmp(&x0).is_lt() && (a.rotation - b.rotation).abs() <= 0.1))
+            .filter(|ai| blocks.get(*ai).is_some_and(|a| first_row(a)[0].total_cmp(&x0).is_lt() && (a.rotation - b.rotation).abs() <= 0.1))
             .and_then(|ai| head.get(ai).copied());
         let h = joined.unwrap_or(bi);
         if let Some(slot) = head.get_mut(bi) {
@@ -354,11 +370,13 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             let mut runs: Vec<Run<'a>> = Vec::with_capacity(m.len());
             for b in m.into_iter().filter_map(|bi| blocks.get(bi)) {
                 // Parts of one paragraph on different lines meet at a wrap.
-                let new_line = |a: &Block| a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]) <= 0.0;
+                // Where the run before ends (its last row) and this one starts (its first).
+                let (start, ends) = (first_row(b), |a: &Block| last_row(a));
+                let new_line = |a: &Block| ends(a)[3].min(start[3]) - ends(a)[1].max(start[1]) <= 0.0;
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
                     && !b.text.starts_with(char::is_whitespace)
-                    && (prev.block.space_around[1] || b.space_around[0] || b.rect[0] - prev.block.rect[2] > b.size * WORD_GAP || new_line(prev.block))
+                    && (prev.block.space_around[1] || b.space_around[0] || start[0] - ends(prev.block)[2] > b.size * WORD_GAP || new_line(prev.block))
                 {
                     prev.text.push(' ');
                 }

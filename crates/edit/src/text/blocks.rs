@@ -440,6 +440,9 @@ pub struct ReadingBlocks {
     /// For each of `blocks`, the heading level its structure element's type gives it (1 to 6
     /// for `H1` to `H6`, 0 for a paragraph or any other type); `None` untagged.
     pub levels: Vec<Option<u8>>,
+    /// For each of `blocks`, the box of each of its rows (the lines on it together), top down, in
+    /// user space.
+    pub row_rects: Vec<Vec<[f64; 4]>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
@@ -453,7 +456,22 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     let elements: Vec<Option<u32>> = blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element)).collect();
     let cells = elements.iter().map(|e| e.and_then(|e| in_table.get(&e).copied())).collect();
     let levels = elements.iter().map(|e| e.and_then(|e| levels_of.get(&e).copied())).collect();
-    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels })
+    // Each row's box: the boxes of the lines on it, together.
+    let row_rects = blocks
+        .iter()
+        .map(|b| {
+            b.rows
+                .iter()
+                .filter_map(|row| {
+                    row.iter()
+                        .filter_map(|&i| lines.get(i))
+                        .map(|l| l.rect)
+                        .reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])
+                })
+                .collect()
+        })
+        .collect();
+    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels, row_rects })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.
