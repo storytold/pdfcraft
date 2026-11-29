@@ -167,13 +167,17 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
     scan
 }
 
-/// The view an existing item was drawn for: the matrix its stream starts with (`q … cm`, as
-/// `draw` writes it), or the one a later move kept (`/MoveOrigin`). `None` when neither reads as
-/// six finite numbers, or the stream can't be decoded.
+/// The view an existing item was drawn for: the one a later move kept (`/MoveOrigin`), else the
+/// one `write` recorded (`/DrawBasis`), else, for an item written before that was recorded, the
+/// matrix its stream starts with (`q … cm`, as `draw` writes it). Reading the stream inflates it,
+/// so only older items pay for that. `None` when none of them reads as six finite numbers, or the
+/// stream can't be decoded.
 fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
     let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
-    if let Some(o) = params.get(b"MoveOrigin") {
-        return doc.resolve(o).as_array().and_then(|a| Matrix::from_operands(a)).and_then(|m| finite(m.0));
+    for key in [&b"MoveOrigin"[..], b"DrawBasis"] {
+        if let Some(o) = params.get(key) {
+            return doc.resolve(o).as_array().and_then(|a| Matrix::from_operands(a)).and_then(|m| finite(m.0));
+        }
     }
     let Object::Stream(s) = &*doc.get(obj) else { return None };
     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
@@ -317,6 +321,8 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     if user_unit != 1.0 {
         added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
     }
+    // The view it is drawn for, so a later list reads it here instead of inflating the stream.
+    added.set(b"DrawBasis".to_vec(), Object::Array(view.map(Object::Real).to_vec()));
     sd.set(b"PCAdded".to_vec(), Object::Dict(added));
     let stream = Stream::flate(sd, &content);
     match obj {

@@ -88,3 +88,46 @@ fn a_tiny_crop_under_a_large_user_unit_moves_the_listed_box() {
     let after = listed(&reopen(&doc));
     assert!((before[0] - after[0] - 5.0).abs() < 0.01 && (before[2] - after[2] - 5.0).abs() < 0.01, "listed at {before:?}, then at {after:?}");
 }
+
+/// Adds a word to page 3 and turns the page. `old_item` drops the recorded `/DrawBasis` (as an
+/// item written before it was recorded); `opaque_stream` rewrites the stream so it no longer starts
+/// with its `q … cm` (so only the metadata tells the view). Returns where the item is listed.
+fn listed_after_turn(old_item: bool, opaque_stream: bool) -> [f64; 4] {
+    let mut doc = fixture();
+    let text = AddedText { rect: [50.0, 700.0, 250.0, 750.0], text: "POSITION".into(), size: 24.0, ..AddedText::default() };
+    add_content(&mut doc, 2, &Content::Text(text)).unwrap();
+    set_on_page(&mut doc, 2, b"Rotate", Object::Int(90));
+    let obj = list_added(&doc).into_iter().find(|a| a.page == 2).unwrap().obj;
+    let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    if old_item {
+        let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+        assert!(params.remove(b"DrawBasis").is_some(), "a new item records its view");
+        dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    }
+    let mut data = if opaque_stream { b"0 g\n".to_vec() } else { Vec::new() };
+    data.extend_from_slice(&s.decoded_within(1 << 20).unwrap());
+    doc.set(obj, Object::Stream(pdfcraft_cos::Stream::flate(dict, &data)));
+    list_added(&reopen(&doc)).into_iter().find(|a| a.page == 2).unwrap().content.rect()
+}
+
+/// Inside the 800 × 600 page the turned page shows.
+fn on_turned_page(r: [f64; 4]) -> bool {
+    r.iter().all(|v| (0.0..=800.0).contains(v)) && r[1] < 600.0 && r[3] <= 600.0
+}
+
+/// vangel76 on #7278: the view an item was drawn for is kept in its metadata, so listing items
+/// doesn't inflate every item's stream to read it. With the stream's own matrix unreadable, the
+/// item is still listed where the turned page shows it.
+#[test]
+fn the_view_an_item_was_drawn_for_is_read_from_its_metadata() {
+    let shown = listed_after_turn(false, true);
+    assert!(on_turned_page(shown), "{shown:?}");
+}
+
+/// An item written before the view was recorded falls back to the matrix its stream starts with.
+#[test]
+fn an_item_without_a_recorded_view_falls_back_to_its_stream() {
+    let shown = listed_after_turn(true, false);
+    assert!(on_turned_page(shown), "{shown:?}");
+}
