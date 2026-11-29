@@ -1650,6 +1650,50 @@ usage = "Embedded in pdfcraft.exe by apps/pdfcraft/build.rs (Explorer, taskbar, 
 sha256 = "709271d66e07710a3f785ea21b0c85c5228eaf8bebe5058bc0f71f9ef20749eb"
 
 [[asset]]
+path = "assets/app-icon/pdfcraft-nightly-1024.png"
+title = "PdfCraft Nightly app icon, 1024 px on Apple's icon grid"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "Runtime window/Dock icon for PdfCraft Nightly on macOS (apps/pdfcraft/src/main.rs)"
+sha256 = "7a9ef45c0a3239584f28517740587a8ab029c11bd1462ea708e5875c96e2fe53"
+
+[[asset]]
+path = "assets/app-icon/pdfcraft-nightly.icns"
+title = "PdfCraft Nightly app icon (macOS .icns)"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "macOS PdfCraft Nightly app bundle icon (packaging/macos/nightly.sh)"
+sha256 = "51392518f539474c67aa3aa6e119eb814ea9aa221e0841baf90f8ebb1c168e8d"
+
+[[asset]]
+path = "assets/app-icon/pdfcraft-nightly.ico"
+title = "PdfCraft Nightly app icon (Windows .ico, 16-256 px)"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "Embedded in Nightly pdfcraft.exe by apps/pdfcraft/build.rs"
+sha256 = "b984192f9417a11a5f7fbfdbaaaf1a1f2a33cb714e7fa2079aa4be01ac2f6c17"
+
+[[asset]]
+path = "assets/app-icon/pdfcraft-nightly.png"
+title = "PdfCraft Nightly app icon (256 px PNG)"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "Runtime window icon and Linux/AppImage/Flatpak icon for PdfCraft Nightly"
+sha256 = "d73ed05f534074cd0cc267fcfcac07b66919331d4331c060521721b77e00b800"
+
+[[asset]]
 path = "assets/app-icon/pdfcraft-document.svg"
 title = "PdfCraft PDF document icon (master vector)"
 author = "Lucide Icons and Contributors (document outline); PdfCraft contributors (PDF badge, lettering and composition)"
