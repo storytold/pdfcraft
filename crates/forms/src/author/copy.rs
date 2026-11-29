@@ -67,12 +67,12 @@ fn renumbered(name: &[u8], moved: &HashMap<usize, usize>) -> Option<Vec<u8>> {
     opt_position(name).and_then(|i| moved.get(&i)).map(|j| j.to_string().into_bytes())
 }
 
-/// Rename a copied widget's on states that are `/Opt` positions (in `/AP /N`, `/AP /D` and
-/// `/AS`) after the positions its field's copied `/Opt` gives them. Other names stay.
+/// Rename a copied widget's on states that are `/Opt` positions (in `/AP /N`, `/AP /D`, `/AP /R`
+/// and `/AS`) after the positions its field's copied `/Opt` gives them. Other names stay.
 fn renumber_states(doc: &Document, w: &mut Dict, moved: &HashMap<usize, usize>) {
     if let Some(mut ap) = w.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) {
         let mut changed = false;
-        for k in [&b"N"[..], b"D"] {
+        for k in [&b"N"[..], b"D", b"R"] {
             let Some(states) = ap.get(k).map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()) else { continue };
             if states.iter().any(|(n, _)| renumbered(n, moved).is_some()) {
                 let mut out = Dict::new();
@@ -179,12 +179,24 @@ fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dic
         field.remove(b"V");
         field.remove(b"Lock");
     }
+    if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
+        off_unless_copied(doc, picked, &mut field, b"DV");
+    }
     let moved = if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) { copy_opt(doc, f, picked, &mut field) } else { HashMap::new() };
     // Radio buttons copied without the selected one: none of the copies is selected.
     if f.kind == FieldKind::Radio && !f.value.iter().any(|v| picked.iter().any(|w| w.on_state.as_ref() == Some(v))) {
         field.set(b"V".to_vec(), Object::name("Off"));
     }
     (field, moved)
+}
+
+/// Sets the button field's `key` (`/DV`) to `Off` when it names an on state none of the copied
+/// widgets has, so resetting the copy never asks for a button it lacks.
+fn off_unless_copied(doc: &Document, picked: &[&Widget], field: &mut Dict, key: &[u8]) {
+    let Some(v) = field.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(<[u8]>::to_vec)) else { return };
+    if v != b"Off" && !picked.iter().any(|w| w.on_state.as_deref().map(str::as_bytes) == Some(v.as_slice())) {
+        field.set(key.to_vec(), Object::name("Off"));
+    }
 }
 
 /// A check box or radio group's /Opt holds one export value per widget: the copied ones'.

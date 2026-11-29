@@ -7916,6 +7916,52 @@ fn copying_an_unselected_numbered_radio_button_copies_it_off() {
     assert_eq!(c.name(b"AS"), Some(&b"Off"[..]));
 }
 
+/// A radio copy made without its default button (here `size`, `/DV /S`, copied with `L` only)
+/// gets `/DV /Off`, so Clear form still resets every field, the original back to `S`.
+#[test]
+fn a_radio_copy_without_its_default_button_still_resets() {
+    let mut doc = fixture();
+    let copy = copy_field(&mut doc, "size", &[1], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    assert_eq!(c.name(b"DV"), Some(&b"Off"[..]), "no copied button is /S");
+    set_value(&mut doc, &copy, &FieldValue::Radio(Some("L".into()))).unwrap();
+    reset(&mut doc, None).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "size").value, ["S"], "the original is reset to its default");
+    assert!(field(&all, &copy).value.iter().all(|v| v == "Off"), "the copy is reset to off: {:?}", field(&all, &copy).value);
+}
+
+/// A copy with the default button keeps it as its `/DV`.
+#[test]
+fn a_radio_copy_with_its_default_button_keeps_it() {
+    let mut doc = fixture();
+    let copy = copy_field(&mut doc, "size", &[0], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    assert_eq!(c.name(b"DV"), Some(&b"S"[..]));
+}
+
+/// A renumbered button's rollover look (`/AP /R`) is renamed with `/N` and `/D`.
+#[test]
+fn copying_a_numbered_radio_button_renames_its_rollover_look() {
+    let mut doc = numbered_radio();
+    doc.update_dict(ObjRef::new(8, 0), |d| {
+        let mut ap = d.get(b"AP").and_then(|a| a.as_dict().cloned()).unwrap_or_default();
+        let mut r = Dict::new();
+        r.set(b"2".to_vec(), Object::Ref(ObjRef::new(9, 0)));
+        r.set(b"Off".to_vec(), Object::Ref(ObjRef::new(9, 0)));
+        ap.set(b"R".to_vec(), Object::Dict(r));
+        d.set(b"AP".to_vec(), Object::Dict(ap));
+    })
+    .unwrap();
+    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let all = fields(&doc);
+    let w = doc.get(field(&all, &copy).widgets[0].obj).as_dict().cloned().unwrap();
+    let rollover = w.get(b"AP").and_then(|a| a.as_dict().and_then(|a| a.get(b"R").cloned())).unwrap();
+    let mut names: Vec<String> = rollover.as_dict().unwrap().iter().map(|(k, _)| name_text(k)).collect();
+    names.sort();
+    assert_eq!(names, ["0", "Off"]);
+}
+
 #[test]
 fn a_copied_signed_signature_field_is_drawn_blank() {
     let mut doc = fixture();
