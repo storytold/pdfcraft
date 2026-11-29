@@ -3501,6 +3501,38 @@ fn narrow_columns_of_figures_keep_each_figure_on_one_line() {
     }
 }
 
+/// Rows of figures set solid, 7 pt apart in 6.5 pt type, keep that pitch in Word: a single line
+/// of the font is taller, and a page of such rows ran onto the next page. A row followed by a
+/// wider gap keeps its height as before.
+#[test]
+fn rows_of_figures_set_solid_keep_their_pitch() {
+    let figure = |text: &str, x0: f64, top: f64| Cell {
+        rect: [x0, top - 9.2, x0 + 20.0, top],
+        text: text.into(),
+        size: 6.5,
+        span: 1,
+        font: "Helvetica".into(),
+        ..Cell::default()
+    };
+    let tops = [700.0, 693.0, 686.0, 679.0, 667.5];
+    let rows: Vec<Vec<Cell>> = tops.iter().map(|&top| vec![figure("5,600", 72.0, top), figure("430", 110.0, top)]).collect();
+    let t = Table { rect: [72.0, 658.3, 130.0, 700.0], cols: vec![72.0, 110.0], rows, ruled: None };
+    let w = crate::as_word::shaded_table(&t, &[], &[], (612.0, 792.0), None);
+    let spacing = |row: usize| {
+        w.rows[row].cells.iter().map(|c| match c.blocks[0].as_ref() {
+            craft_wordmodel::Block::Para(p) => p.props.line_spacing,
+            _ => None,
+        })
+    };
+    for row in 0..3 {
+        for s in spacing(row) {
+            assert!(matches!(s, Some(craft_wordmodel::props::LineSpacing::Exactly(pt)) if pt <= 7.01), "row {row}: {s:?}");
+        }
+    }
+    // The fourth row is followed by a gap wider than its text: it keeps its height, its lines single.
+    assert!(w.rows[3].props.height.is_some_and(|h| h >= 11.0), "{:?}", w.rows[3].props);
+}
+
 /// A table the PDF sets below a picture that text keeps above and below starts below it: a
 /// paragraph the picture pushes down comes before the table, since a table may run under it.
 /// A table with nothing floating above it gets no such paragraph.

@@ -270,11 +270,13 @@ fn shaded_table_painted(
         ..TableProps::default()
     };
     let heights = row_heights(t);
+    let tight = tight_rows(t);
     let rows = t
         .rows
         .iter()
         .zip(heights)
-        .map(|(row, height)| {
+        .zip(tight)
+        .map(|((row, height), tight)| {
             let mut cells = Vec::new();
             let mut column = 0usize;
             for c in row {
@@ -288,6 +290,10 @@ fn shaded_table_painted(
                 let one_line = c.rect != [0.0; 4] && c.rect[3] - c.rect[1] <= 1.6 * c.size;
                 if let (true, Some(&x0), Some(&x1)) = (one_line, edges.get(column), edges.get(column.saturating_add(span))) {
                     p.props.align = geometry::cell_align(c.rect, (x0, x1));
+                }
+                // A one-line cell of a row set tighter than single lines keeps the row's pitch.
+                if let Some(pitch) = tight.filter(|p| one_line && !c.text.contains('\n') && *p >= MIN_PITCH * c.size) {
+                    p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
                 }
                 let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
                 cells.push(craft_wordmodel::Cell {
@@ -375,17 +381,7 @@ fn column_text(t: &Table) -> Vec<ColumnText> {
 /// text, or rows out of order). A row is at least as tall as this, so its cells keep the room
 /// they have in the PDF.
 fn row_heights(t: &Table) -> Vec<Option<f64>> {
-    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] >= r[1];
-    // Each row's text from top to bottom, from its cells that start in it.
-    let text: Vec<Option<[f64; 2]>> = t
-        .rows
-        .iter()
-        .map(|row| {
-            row.iter().filter(|c| !c.merged && c.rows_below == 0 && c.rect != [0.0; 4] && finite(&c.rect)).fold(None, |acc: Option<[f64; 2]>, c| {
-                Some(acc.map_or([c.rect[3], c.rect[1]], |[top, bottom]| [top.max(c.rect[3]), bottom.min(c.rect[1])]))
-            })
-        })
-        .collect();
+    let text = row_text(t);
     let mut heights: Vec<Option<f64>> = text
         .iter()
         .enumerate()
@@ -401,6 +397,35 @@ fn row_heights(t: &Table) -> Vec<Option<f64>> {
         *last = Some(top - bottom + room).filter(|h| *h <= MAX_ROW);
     }
     heights
+}
+
+/// Each row's text of `t` from top to bottom, from its cells that start in it; `None` for a row
+/// with no such text.
+fn row_text(t: &Table) -> Vec<Option<[f64; 2]>> {
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] >= r[1];
+    t.rows
+        .iter()
+        .map(|row| {
+            row.iter().filter(|c| !c.merged && c.rows_below == 0 && c.rect != [0.0; 4] && finite(&c.rect)).fold(None, |acc: Option<[f64; 2]>, c| {
+                Some(acc.map_or([c.rect[3], c.rect[1]], |[top, bottom]| [top.max(c.rect[3]), bottom.min(c.rect[1])]))
+            })
+        })
+        .collect()
+}
+
+/// The pitch of each row of `t` set tighter than its text is tall: from the top of its text to
+/// the top of the next row's, when that is less than its text's height (rows of figures set
+/// solid, each line's box overlapping the next). `None` for any other row. Word sets such a row
+/// at least a single line of its font apart, taller than the PDF's.
+fn tight_rows(t: &Table) -> Vec<Option<f64>> {
+    let text = row_text(t);
+    (0..text.len())
+        .map(|k| {
+            let ([top, bottom], [next, _]) = (text.get(k)?.as_ref()?, text.get(k + 1)?.as_ref()?);
+            let pitch = top - next;
+            (pitch > 0.0 && pitch < top - bottom).then_some(pitch)
+        })
+        .collect()
 }
 
 /// The tallest row (points) read from a table's text: 22 inches, Word's largest page.
