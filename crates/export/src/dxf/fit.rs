@@ -1,0 +1,228 @@
+//! A page subpath as the fewest DXF entities that draw it: a closed run of four circular
+//! cubics is a CIRCLE, a circular cubic an ARC, another cubic a SPLINE (or, where the version
+//! has no SPLINE, chords), and each run of straight segments one LWPOLYLINE.
+
+use craft_dxf::model::{EntityKind, LwPolyline, LwVertex, Spline};
+
+use super::DxfOutcome;
+
+/// A point in display space, in PDF points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pt {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+}
+
+/// One piece of a subpath, from the end of the piece before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Seg {
+    Line(Pt),
+    Cubic(Pt, Pt, Pt),
+}
+
+/// A subpath: a start, its pieces, and whether it closes back to the start.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Subpath {
+    pub(crate) start: Pt,
+    pub(crate) segs: Vec<Seg>,
+    pub(crate) closed: bool,
+}
+
+/// How a subpath is turned into entities.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fit {
+    /// Scale from PDF points to drawing units.
+    pub(crate) scale: f64,
+    pub(crate) fit_arcs: bool,
+    /// Largest distance (PDF points) a curve may stray from the arc or chords that replace it.
+    pub(crate) tolerance: f64,
+    /// The version writes SPLINE; without it a cubic that is not an arc becomes chords.
+    pub(crate) splines: bool,
+}
+
+/// Most chords one cubic is flattened into.
+const MAX_CHORDS: u32 = 64;
+/// Samples (plus the start) along a cubic when testing it against a circle.
+const ARC_SAMPLES: u32 = 10;
+
+/// The entities of one subpath, appended to `out`, with the counts in `outcome`.
+pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Vec<EntityKind>, outcome: &mut DxfOutcome) {
+    if sp.segs.is_empty() {
+        return;
+    }
+    if fit.fit_arcs
+        && sp.closed
+        && let Some((c, r)) = circle_fit(sp, fit.tolerance)
+    {
+        out.push(EntityKind::Circle { center: scaled(c, fit.scale), radius: r * fit.scale });
+        outcome.circles += 1;
+        return;
+    }
+    let mut run = vec![sp.start];
+    let mut at = sp.start;
+    for seg in &sp.segs {
+        match *seg {
+            Seg::Line(to) => run.push(to),
+            Seg::Cubic(c1, c2, to) => curve([at, c1, c2, to], fit, &mut run, out, outcome),
+        }
+        at = end_of(*seg);
+    }
+    flush(&mut run, sp.closed, fit.scale, out, outcome);
+}
+
+fn end_of(seg: Seg) -> Pt {
+    match seg {
+        Seg::Line(to) | Seg::Cubic(_, _, to) => to,
+    }
+}
+
+/// One cubic: an ARC or SPLINE of its own (ending the straight run before it), or chords added
+/// to the run.
+fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Vec<EntityKind>, outcome: &mut DxfOutcome) {
+    let arc = if fit.fit_arcs { arc_fit(q, fit.tolerance) } else { None };
+    if let Some((c, r, a0, a1)) = arc {
+        flush(run, false, fit.scale, out, outcome);
+        out.push(EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 });
+        outcome.arcs += 1;
+    } else if fit.splines {
+        flush(run, false, fit.scale, out, outcome);
+        out.push(EntityKind::Spline(spline(q, fit.scale)));
+        outcome.splines += 1;
+    } else {
+        // `flush` left the run empty or `run` ends at q[0]: the chords continue it.
+        if run.is_empty() {
+            run.push(q[0]);
+        }
+        run.extend(flatten(q, fit.tolerance));
+        outcome.splines_flattened += 1;
+        return;
+    }
+    run.push(q[3]);
+}
+
+/// A straight run of at least two points as one LWPOLYLINE, closed by its flag (the first
+/// point is not repeated). The run is emptied either way.
+fn flush(run: &mut Vec<Pt>, closed: bool, s: f64, out: &mut Vec<EntityKind>, outcome: &mut DxfOutcome) {
+    if run.len() >= 2 {
+        let vertices = run.iter().map(|p| LwVertex { x: p.x * s, y: p.y * s, ..LwVertex::default() }).collect();
+        out.push(EntityKind::LwPolyline(LwPolyline { vertices, closed, plinegen: false, const_width: 0.0, elevation: 0.0 }));
+        outcome.polylines += 1;
+    }
+    run.clear();
+}
+
+/// A cubic Bézier as the degree-3 NURBS it is: its four control points on a clamped knot
+/// vector, so nothing is lost.
+fn spline(q: [Pt; 4], s: f64) -> Spline {
+    Spline {
+        degree: 3,
+        flags: 8,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        control: q.iter().map(|p| scaled(*p, s)).collect(),
+        weights: Vec::new(),
+        fit: Vec::new(),
+        start_tangent: None,
+        end_tangent: None,
+        fit_tolerance: 0.0,
+    }
+}
+
+/// The cubic's points at `t = 1/n … 1`, `n` from Wang's bound so the chords stay within `tol`.
+pub(crate) fn flatten(q: [Pt; 4], tol: f64) -> Vec<Pt> {
+    let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
+    let dd = |a: Pt, b: Pt, c: Pt| (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y);
+    let m = dd(q[0], q[1], q[2]).max(dd(q[1], q[2], q[3]));
+    let n = (0.75 * m / tol).sqrt().ceil();
+    let n = if n.is_finite() { n.clamp(1.0, f64::from(MAX_CHORDS)) } else { f64::from(MAX_CHORDS) };
+    // Clamped to 1..=MAX_CHORDS above, so the cast is exact.
+    let n = n as u32;
+    (1..=n).map(|i| cubic_at(q, f64::from(i) / f64::from(n))).collect()
+}
+
+/// The cubic read as a circular arc: `(centre, radius, start°, end°)`, counter-clockwise as
+/// DXF draws an ARC. `None` when any sample strays more than `tol` from the circle.
+pub(crate) fn arc_fit(q: [Pt; 4], tol: f64) -> Option<(Pt, f64, f64, f64)> {
+    let centre = normals_meet(q)?;
+    let r = dist(centre, q[0]);
+    if !r.is_finite() || r <= f64::EPSILON || (dist(centre, q[3]) - r).abs() > tol {
+        return None;
+    }
+    // The samples catch a curve that only touches the circle at its ends.
+    for i in 1..ARC_SAMPLES {
+        let p = cubic_at(q, f64::from(i) / f64::from(ARC_SAMPLES));
+        if (dist(centre, p) - r).abs() > tol {
+            return None;
+        }
+    }
+    let angle = |p: Pt| (p.y - centre.y).atan2(p.x - centre.x).to_degrees().rem_euclid(360.0);
+    let (a0, a1) = (angle(q[0]), angle(q[3]));
+    let mid = cubic_at(q, 0.5);
+    // A clockwise arc is the same arc drawn from its end: in the drawn order DXF would draw the
+    // rest of the circle instead.
+    let ccw = cross(sub(q[0], centre), sub(mid, centre)) > 0.0;
+    Some(if ccw { (centre, r, a0, a1) } else { (centre, r, a1, a0) })
+}
+
+/// A closed subpath of circular cubics that share one centre and radius and close on their
+/// start, as `(centre, radius)`.
+fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
+    let mut at = sp.start;
+    let mut circle: Option<(Pt, f64)> = None;
+    let mut sweep = 0.0;
+    for seg in &sp.segs {
+        let Seg::Cubic(c1, c2, to) = *seg else { return None };
+        let (c, r, a0, a1) = arc_fit([at, c1, c2, to], tol)?;
+        match circle {
+            None => circle = Some((c, r)),
+            // A rounded rectangle has four arcs too, about four centres.
+            Some((pc, pr)) if dist(pc, c) > tol || (pr - r).abs() > tol => return None,
+            Some(_) => {}
+        }
+        sweep += (a1 - a0).rem_euclid(360.0);
+        at = to;
+    }
+    // The arcs go once round, ending where they began.
+    let round = (sweep - 360.0).abs() <= 1.0;
+    circle.filter(|_| round && dist(at, sp.start) <= tol)
+}
+
+fn scaled(p: Pt, s: f64) -> [f64; 3] {
+    [p.x * s, p.y * s, 0.0]
+}
+
+fn sub(a: Pt, b: Pt) -> Pt {
+    Pt { x: a.x - b.x, y: a.y - b.y }
+}
+
+fn cross(a: Pt, b: Pt) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+fn dist(a: Pt, b: Pt) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+fn cubic_at(q: [Pt; 4], t: f64) -> Pt {
+    let u = 1.0 - t;
+    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    Pt { x: a * q[0].x + b * q[1].x + c * q[2].x + d * q[3].x, y: a * q[0].y + b * q[1].y + c * q[2].y + d * q[3].y }
+}
+
+/// Where the normals at the cubic's two ends meet: the centre of the circle with those
+/// tangents. The tangent at a control point that coincides with its end is the next one's.
+fn normals_meet(q: [Pt; 4]) -> Option<Pt> {
+    let d1 = if dist(q[1], q[0]) > f64::EPSILON { sub(q[1], q[0]) } else { sub(q[2], q[0]) };
+    let d2 = if dist(q[3], q[2]) > f64::EPSILON { sub(q[3], q[2]) } else { sub(q[3], q[1]) };
+    let det = cross(d1, d2);
+    let scale = (d1.x.hypot(d1.y) * d2.x.hypot(d2.y)).max(f64::MIN_POSITIVE);
+    // Parallel tangents: a straight curve, or a half circle or more, which one cubic can't
+    // draw to any useful tolerance.
+    let ratio = det.abs() / scale;
+    if ratio.is_nan() || ratio <= 1e-9 {
+        return None;
+    }
+    let k1 = d1.x * q[0].x + d1.y * q[0].y;
+    let k2 = d2.x * q[3].x + d2.y * q[3].y;
+    let p = Pt { x: (k1 * d2.y - d1.y * k2) / det, y: (d1.x * k2 - k1 * d2.x) / det };
+    (p.x.is_finite() && p.y.is_finite()).then_some(p)
+}
