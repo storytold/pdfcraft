@@ -2,7 +2,7 @@
   "schema": "craft-nightly-release-policy/v3",
   "repository": "storytold/pdfcraft",
   "repository_id": 1398086162,
-  "producer_workflow_id": null,
+  "producer_workflow_id": 434362399,
   "producer_workflow_path": ".github/workflows/nightly.yml",
   "producer_tooling_revision": "main",
   "producer_workflow_ref": "storytold/craft-common-actions/.github/workflows/nightly-unsigned.yml@main",
