@@ -498,22 +498,22 @@ impl Layouter<'_> {
     }
 }
 
-/// How far the text a field draws itself (a non-interactive field's, or one grown past a page)
-/// sits in from the widget's edges: the default margin a text widget with a border and an
-/// empty `<margin/>` has (XFA 3.3 p. 54), else its margin as written, with the 2 pt of padding
-/// an interactive widget's text has on each side.
+/// How far the text a field draws itself (a non-interactive field's, or an interactive one's
+/// grown past a page) sits in from the widget's edges. A non-interactive field's is its widget
+/// margin, the default one a text widget with a border and an empty `<margin/>` has (XFA 3.3
+/// p. 54) included. An interactive field's text is the AcroForm field's, which pads it 2 pt and
+/// the border's width itself, so its text keeps the margin as written and 2 pt on each side, and
+/// what it draws past a page lines up with it.
 pub(super) fn text_inset(f: &Field, size: f64) -> Margin {
-    let m = f.widget_margin(size);
-    if f.ui_margin_auto || f.access == Access::NonInteractive {
-        return m;
+    if f.access == Access::NonInteractive {
+        return f.widget_margin(size);
     }
+    let m = f.ui_margin;
     Margin { top: m.top + 2.0, right: m.right + 2.0, bottom: m.bottom + 2.0, left: m.left + 2.0 }
 }
 
-/// The height a text widget adds to its lines: 4 pt of padding and its margin as written, or,
-/// with a default margin, that margin, no less than the 4 pt (an interactive widget's text is
-/// padded 2 pt and the border's width on each side, which the default margin's twice the
-/// border's thickness and descent covers).
+/// The height a text widget adds to its lines: 4 pt of padding and its margin as written, or, for
+/// a non-interactive field with a default margin, that margin, no less than the 4 pt.
 fn text_room(f: &Field, size: f64) -> f64 {
-    if f.ui_margin_auto { f.widget_margin(size).vertical().max(4.0) } else { 4.0 + f.ui_margin.vertical() }
+    if f.ui_margin_auto && f.access == Access::NonInteractive { f.widget_margin(size).vertical().max(4.0) } else { 4.0 + f.ui_margin.vertical() }
 }

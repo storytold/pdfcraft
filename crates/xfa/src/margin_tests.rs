@@ -106,3 +106,54 @@ fn a_borders_own_margin_pulls_its_frame_in() {
     assert!(near(mx0 - x0, 8.0) && near(x1 - mx1, 6.0), "x {x0}..{x1} then {mx0}..{mx1}");
     assert!(near(my0 - y0, 5.0) && near(y1 - my1, 7.0), "y {y0}..{y1} then {my0}..{my1}");
 }
+
+#[test]
+fn an_interactive_field_keeps_its_acroform_padding_with_a_default_margin() {
+    // Growable interactive fields, one with the default margin and one with its insets given as
+    // zero: the AcroForm field pads its text itself, so both are the same size, and the text a
+    // field draws past a page sits 2 pt in, as it did, whatever the border.
+    let field = |name: &str, y: f64, margin: &str| {
+        format!(
+            r#"<field name="{name}" x="10pt" y="{y}pt" w="200pt" minH="10pt"><ui><textEdit multiLine="1"><border><edge thickness="2pt"/></border>{margin}</textEdit></ui><font size="10pt"/><value><text>one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen</text></value></field>"#
+        )
+    };
+    let xml = template(&[field("auto", 0.0, "<margin/>"), field("given", 200.0, r#"<margin topInset="0pt"/>"#)].concat());
+    let form = layout_xml(&xml).expect("lays out");
+    let rect = |name: &str| {
+        form.pages
+            .iter()
+            .flat_map(|p| p.items.iter())
+            .find_map(|it| if let Item::Widget(w) = it { (w.name == name).then_some(w.rect) } else { None })
+            .unwrap_or_else(|| panic!("no widget {name}"))
+    };
+    let (auto, given) = (rect("auto"), rect("given"));
+    assert!((auto.h - given.h).abs() < 0.01 && (auto.w - given.w).abs() < 0.01, "auto {auto:?}, given {given:?}");
+    assert!(fields(&xml)[0].ui_margin_auto);
+}
+
+#[test]
+fn an_interactive_fields_text_past_a_page_keeps_its_padding_with_a_default_margin() {
+    // Interactive fields too long for a page draw their text as lines: 2 pt in from the widget,
+    // as before, with the default margin or with insets given as zero.
+    let field = |name: &str, margin: &str| {
+        let lines: Vec<String> = (0..120).map(|i| format!("{name}{i}")).collect();
+        format!(
+            r#"<field name="{name}" w="200pt" minH="10pt"><ui><textEdit multiLine="1"><border><edge thickness="2pt"/></border>{margin}</textEdit></ui><font size="10pt"/><para vAlign="top"/><value><text>{}</text></value></field>"#,
+            lines.join("&#10;")
+        )
+    };
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="body" w="7.5in" layout="tb">{}{}</subform>
+</subform></template></xdp:xdp>"#,
+        field("auto", "<margin/>"),
+        field("given", r#"<margin topInset="0pt"/>"#)
+    );
+    let form = layout_xml(&xml).expect("lays out");
+    let items: Vec<Item> = form.pages.iter().flat_map(|p| p.items.iter().cloned()).collect();
+    let (auto, given) = (span(&items, "auto0"), span(&items, "given0"));
+    assert!((auto.0 - given.0).abs() < 0.01, "auto {auto:?}, given {given:?}");
+    assert!((auto.0 - (36.0 + 2.0)).abs() < 0.01, "2 pt in from the widget: {auto:?}");
+}
