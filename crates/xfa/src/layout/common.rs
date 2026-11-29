@@ -1,6 +1,7 @@
-use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
+use super::items::{Action, BorderShape, Dash, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
 use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::model::Cap;
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -167,17 +168,17 @@ pub(super) fn divide(item: Item, cut: f64) -> (Option<Item>, Option<Item>) {
                 (Some(Item::Fill { rect: above, color }), Some(Item::Fill { rect: below, color }))
             }
         }
-        Item::Line { from, to, width, color, dashed } => {
+        Item::Line { from, to, width, color, dash, cap } => {
             let (lo, hi) = if from.1 <= to.1 { (from, to) } else { (to, from) };
             if lo.1 >= cut {
-                (None, Some(Item::Line { from, to, width, color, dashed }))
+                (None, Some(Item::Line { from, to, width, color, dash, cap }))
             } else if hi.1 <= cut {
-                (Some(Item::Line { from, to, width, color, dashed }), None)
+                (Some(Item::Line { from, to, width, color, dash, cap }), None)
             } else {
                 // lo.1 < cut < hi.1, so the divisor is positive.
                 let t = (cut - lo.1) / (hi.1 - lo.1);
                 let mid = (lo.0 + (hi.0 - lo.0) * t, cut);
-                (Some(Item::Line { from: lo, to: mid, width, color, dashed }), Some(Item::Line { from: mid, to: hi, width, color, dashed }))
+                (Some(Item::Line { from: lo, to: mid, width, color, dash, cap }), Some(Item::Line { from: mid, to: hi, width, color, dash, cap }))
             }
         }
         Item::Rounded(r) => {
@@ -247,7 +248,7 @@ pub(super) fn widget_box(rect: Rect, border: &WidgetBorder) -> Vec<Item> {
             BorderShape::None => &[],
         };
         items.extend(corners.windows(2).filter_map(|edge| match *edge {
-            [from, to] => Some(Item::Line { from, to, width, color, dashed: false }),
+            [from, to] => Some(Item::Line { from, to, width, color, dash: Dash::Solid, cap: Cap::Butt }),
             _ => None,
         }));
     }

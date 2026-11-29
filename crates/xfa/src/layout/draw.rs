@@ -1,8 +1,9 @@
 use super::common::clean_name;
-use super::items::{Item, Rounded, Turned};
+use super::items::{Dash, Item, Rounded, Turned};
+use super::stroke;
 use super::{
-    Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
-    Subform, Value, XfaError, data_path, text,
+    Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Subform, Value,
+    XfaError, data_path, text,
 };
 
 impl Layouter<'_> {
@@ -241,8 +242,8 @@ impl Layouter<'_> {
         if radii.iter().any(|r| *r > 0.0) && (vis == [true; 4] && alike || vis == [false; 4]) {
             let e = b.edges[0];
             let edge = vis[0].then(|| {
-                let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
-                (e.thickness.clamp(0.1, 20.0), color, matches!(e.stroke, Stroke::Dashed | Stroke::Dotted))
+                let color = if e.stroke.is_3d() { [0.55, 0.55, 0.55] } else { e.color.0 };
+                (e.thickness.clamp(0.1, 20.0), color, Dash::of(e.stroke))
             });
             let shape = Rounded {
                 rect,
@@ -267,20 +268,15 @@ impl Layouter<'_> {
             }
             let e = b.edges[i];
             let t = e.thickness.clamp(0.1, 20.0);
-            let (dx, dy) = match i {
-                0 => (0.0, t / 2.0),
-                1 => (-t / 2.0, 0.0),
-                2 => (0.0, -t / 2.0),
-                _ => (t / 2.0, 0.0),
+            let inward = match i {
+                0 => (0.0, 1.0),
+                1 => (-1.0, 0.0),
+                2 => (0.0, -1.0),
+                _ => (1.0, 0.0),
             };
-            let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
-            self.push(Item::Line {
-                from: (seg.0.0 + dx, seg.0.1 + dy),
-                to: (seg.1.0 + dx, seg.1.1 + dy),
-                width: t,
-                color,
-                dashed: matches!(e.stroke, Stroke::Dashed | Stroke::Dotted),
-            })?;
+            for line in stroke::side(&e, t, seg.0, seg.1, inward, i == 0 || i == 3) {
+                self.push(line)?;
+            }
         }
         Ok(())
     }
@@ -372,7 +368,10 @@ impl Layouter<'_> {
                 } else {
                     ((inner.x, inner.y), (inner.right(), inner.bottom()))
                 };
-                self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed })
+                for line in stroke::line(edge, width, from, to) {
+                    self.push(line)?;
+                }
+                Ok(())
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
             Value::Empty => Ok(()),

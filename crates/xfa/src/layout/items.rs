@@ -1,4 +1,5 @@
 use super::{Arc, Face, HAlign, Rect, Span, Views};
+use crate::model::{Cap, Stroke};
 
 /// How far below its baseline an underline is drawn, in the text's size: an underline is the
 /// level line pushed just before its span, this far below it (the PDF writer tells it apart from
@@ -16,7 +17,8 @@ pub enum Item {
         to: (f64, f64),
         width: f64,
         color: [f64; 3],
-        dashed: bool,
+        dash: Dash,
+        cap: Cap,
     },
     /// A box with rounded (or inverted) corners: its fill, and its edge drawn inside it.
     Rounded(Box<Rounded>),
@@ -35,6 +37,46 @@ pub enum Item {
     },
     /// A draw turned about its anchor.
     Turned(Box<Turned>),
+}
+
+/// The dash of a line or an edge (XFA 3.3, "The edge element", `stroke`, p. 688).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    DashDot,
+    DashDotDot,
+}
+
+impl Dash {
+    /// The dash of an edge stroked `stroke`: a shaded stroke is drawn solid.
+    pub fn of(stroke: Stroke) -> Dash {
+        match stroke {
+            Stroke::Dashed => Dash::Dashed,
+            Stroke::Dotted => Dash::Dotted,
+            Stroke::DashDot => Dash::DashDot,
+            Stroke::DashDotDot => Dash::DashDotDot,
+            _ => Dash::Solid,
+        }
+    }
+
+    /// One period of the pattern as it shows, on and off in turn, in widths of the line: empty
+    /// when solid. A dot is as long as the line is wide, a dash three dots, and every gap one and
+    /// a half widths, so the marks read apart at any width and a dash never passes for a dot.
+    pub fn pattern(self) -> &'static [f64] {
+        const DASH: f64 = 3.0;
+        const DOT: f64 = 1.0;
+        const GAP: f64 = 1.5;
+        match self {
+            Dash::Solid => &[],
+            Dash::Dashed => &[DASH, GAP],
+            Dash::Dotted => &[DOT, GAP],
+            Dash::DashDot => &[DASH, GAP, DOT, GAP],
+            Dash::DashDotDot => &[DASH, GAP, DOT, GAP, DOT, GAP],
+        }
+    }
 }
 
 /// A draw turned about its anchor ([`Item::Turned`]). It stays one item, so a page break doesn't
@@ -61,8 +103,8 @@ pub struct Rounded {
     /// Corners whose curve goes into the box rather than around it, in the same order.
     pub inverted: [bool; 4],
     pub fill: Option<[f64; 3]>,
-    /// The edge: its width, colour and whether it is dashed.
-    pub edge: Option<(f64, [f64; 3], bool)>,
+    /// The edge: its width, colour and dash.
+    pub edge: Option<(f64, [f64; 3], Dash)>,
     /// A page break cut the box here: that side has no edge, and its corners are square.
     pub open_top: bool,
     pub open_bottom: bool,

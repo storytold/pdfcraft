@@ -1,4 +1,6 @@
 use super::{Dict, Document, Family, Object, PdfString, Rect, Rounded, Stream};
+use crate::layout::Dash;
+use crate::model::Cap;
 
 /// Width and height of a JPEG from its first frame header (SOF0–SOF15, not the DNL/JPG/DAC/DHT
 /// markers). `None` for anything else.
@@ -107,6 +109,34 @@ pub(super) fn all_faces() -> Vec<(&'static str, &'static str)> {
     out
 }
 
+/// The cap and dash operators, each followed by a space, for a stroke `w` wide: none for a
+/// solid line with butt ends. A dash's pattern is what shows, in widths of the line; a round
+/// or square cap reaches half the width past each end of a dash, so each dash is shortened and
+/// each gap widened by the width, which keeps the period and what shows (a dotted line becomes
+/// round or square dots).
+pub(crate) fn stroke_style(dash: Dash, cap: Cap, w: f64) -> String {
+    let mut s = String::from(match cap {
+        Cap::Butt => "",
+        Cap::Round => "1 J ",
+        Cap::Square => "2 J ",
+    });
+    let pattern = dash.pattern();
+    if !pattern.is_empty() {
+        let reach = cap != Cap::Butt;
+        let lengths: Vec<String> = pattern
+            .iter()
+            .enumerate()
+            .map(|(i, u)| match (reach, i % 2 == 0) {
+                (true, true) => n((u * w - w).max(0.0)),
+                (true, false) => n(u * w + w),
+                _ => n(u * w),
+            })
+            .collect();
+        s.push_str(&format!("[{}] 0 d ", lengths.join(" ")));
+    }
+    s
+}
+
 /// The content that draws rounded box `r` on a page `page_h` tall: its fill along its curves,
 /// then its edge inside it. A side a page break cut has no edge.
 pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
@@ -114,7 +144,7 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
     if let Some(color) = r.fill {
         c.push_str(&format!("{} rg {}f\n", rgb(color), outline(r.rect, r.radii, r.inverted, (false, false), page_h)));
     }
-    if let Some((w, color, dashed)) = r.edge {
+    if let Some((w, color, dash)) = r.edge {
         // The edge's centre line, half its width inside the box, so the edge stays in: a corner
         // curving around the box tightens by as much, and one curving into it widens.
         let inset = Rect::new(r.rect.x + w / 2.0, r.rect.y + w / 2.0, (r.rect.w - w).max(0.0), (r.rect.h - w).max(0.0));
@@ -125,7 +155,7 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
             (v, false) => (v - w / 2.0).clamp(0.0, most),
         });
         let path = outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h);
-        c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), if dashed { "[2 2] 0 d " } else { "" }));
+        c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), stroke_style(dash, Cap::Butt, w)));
     }
     c
 }
