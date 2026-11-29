@@ -759,7 +759,6 @@ pub(crate) fn with_ppd_media(job: &Job, papers: impl FnOnce(&str) -> Vec<PpdPape
 }
 
 /// Match `paper_pts` against detected driver `papers` within a 1.0 pt tolerance.
-#[cfg(windows)]
 fn resolve_paper_name(papers: &[Paper], paper_pts: (f64, f64)) -> Paper {
     let w_pts = (paper_pts.0 * 100.0).round() / 100.0;
     let h_pts = (paper_pts.1 * 100.0).round() / 100.0;
