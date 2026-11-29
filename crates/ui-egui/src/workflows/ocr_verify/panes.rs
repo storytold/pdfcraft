@@ -70,8 +70,14 @@ pub(super) fn pages(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
             } else {
                 String::new()
             };
-            let row = ListRow::new(format!("{} {}{} · {live}", tl!("Page"), pg.page + 1, marked));
-            if suspects > 0 { row.detail(crate::i18n::fmt(tl!("{n} word(s) to review"), &[("n", &suspects.to_string())])) } else { row }
+            let count = crate::i18n::trn(crate::i18n::current(), live as u64, "{n} word", "{n} words");
+            let row = ListRow::new(format!("{} {}{}", tl!("Page"), pg.page + 1, marked)).detail(count);
+            if suspects > 0 {
+                let review = crate::i18n::fmt(tl!("{n} word(s) to review"), &[("n", &suspects.to_string())]);
+                row.lines(review.clone()).description(review)
+            } else {
+                row
+            }
         });
     for event in out.events {
         if let CollectionEvent::Selection(change) = event {
