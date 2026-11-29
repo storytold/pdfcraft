@@ -1,11 +1,12 @@
-//! A script button with no convertible characters must not rewrite hidden source text.
+//! A script button with nothing to raise or lower (only a space selected) must not rewrite hidden
+//! source text.
 use crate::support::AppHarness as _;
 use egui_kittest::{Harness, kittest::Queryable};
 use pdfcraft_render::{PageRenderer, RenderRequest};
 use std::sync::Arc;
 
 fn hidden_text() -> Vec<u8> {
-    let body = "BT /F1 24 Tf 3 Tr 40 150 Td (QQQ) Tj ET";
+    let body = "BT /F1 24 Tf 3 Tr 40 150 Td (Q QQ) Tj ET";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -36,7 +37,7 @@ fn pixels(bytes: Arc<Vec<u8>>) -> Vec<u8> {
 }
 
 #[test]
-fn unsupported_script_buttons_leave_hidden_text_bytes_history_and_saved_pixels_unchanged() {
+fn script_buttons_with_nothing_to_raise_leave_hidden_text_bytes_history_and_saved_pixels_unchanged() {
     for button in ["Superscript", "Subscript"] {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
             crate::support::install_runtime(&cc.egui_ctx);
@@ -52,7 +53,7 @@ fn unsupported_script_buttons_leave_hidden_text_bytes_history_and_saved_pixels_u
         h.run_steps(3);
         let id = h.state().views[0].id;
         let block = h.state().session.get(id).unwrap().text_blocks(0).remove(0);
-        assert_eq!(block.text, "QQQ");
+        assert_eq!(block.text, "Q QQ");
         let page = h.state().views[0].page_screen_rect(0).unwrap();
         let x = (block.rect[0] + block.rect[2]) as f32 / 2.0;
         let y = (block.rect[1] + block.rect[3]) as f32 / 2.0;
@@ -63,7 +64,7 @@ fn unsupported_script_buttons_leave_hidden_text_bytes_history_and_saved_pixels_u
         h.run_steps(1);
         h.drop_at(at);
         h.run_steps(3);
-        // Select the second character the way a person does: Home, one step right, Shift+Right.
+        // Select the space the way a person does: Home, one step right, Shift+Right.
         h.key_press(egui::Key::Home);
         h.run_steps(1);
         h.key_press(egui::Key::ArrowRight);
@@ -77,10 +78,10 @@ fn unsupported_script_buttons_leave_hidden_text_bytes_history_and_saved_pixels_u
         let saved = h.state_mut().session.save_bytes(id).unwrap();
         assert_eq!(pixels(saved.clone()), pixels(before.clone()), "{button} must preserve hidden text after saving");
         let doc = h.state().session.get(id).unwrap();
-        assert_eq!(doc.bytes.as_ref(), before.as_ref(), "no conversion must leave source bytes untouched");
-        assert!(doc.can_undo().is_none(), "no conversion must not create an edit");
+        assert_eq!(doc.bytes.as_ref(), before.as_ref(), "nothing to change must leave source bytes untouched");
+        assert!(doc.can_undo().is_none(), "nothing to change must not create an edit");
         let mut reopened = crate::control::new_app();
         reopened.open_bytes(&egui::Context::default(), "reopened.pdf", None, saved.as_ref().clone()).unwrap();
-        assert_eq!(reopened.session.get(reopened.views[0].id).unwrap().text_blocks(0)[0].text, "QQQ");
+        assert_eq!(reopened.session.get(reopened.views[0].id).unwrap().text_blocks(0)[0].text, "Q QQ");
     }
 }
