@@ -559,6 +559,10 @@ fn attach_blank_segments(segs: &mut Vec<Seg>) {
     let mut b = 0;
     while b < segs.len() {
         let sb = &segs[b];
+        if sb.ink.is_finite() {
+            b += 1;
+            continue;
+        }
         let host = (0..segs.len())
             .filter(|&a| {
                 let sa = &segs[a];
@@ -572,7 +576,7 @@ fn attach_blank_segments(segs: &mut Vec<Seg>) {
                 let gap = |a: usize| (sb.bbox[0] - segs[a].bbox[2]).max(segs[a].bbox[0] - sb.bbox[2]);
                 gap(x).total_cmp(&gap(y))
             });
-        match host.filter(|_| !sb.ink.is_finite()) {
+        match host {
             Some(a) => {
                 let sb = segs.remove(b);
                 let a = if b < a { a - 1 } else { a };

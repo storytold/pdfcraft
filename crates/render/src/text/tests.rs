@@ -2298,8 +2298,6 @@ fn a_small_glyph_between_a_rows_cells_does_not_split_the_row() {
     assert!(t.lines().any(|l| l.starts_with("R2C1 Nuts R2C2 Hex nuts R2C3 400 R2C4 8.00")), "{t}");
 }
 
-/// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in
-/// Helvetica 10 pt, 18 pt between rows and a 6 pt pad each side of the widest cell of a column.
 /// A purchase order's blank padded cells (#8534 follow-up): under each unit cost the next line
 /// holds a run of spaces drawn as a segment of its own, with no ink. It stacked under the price
 /// as a line of that column and was read next after it, so the price stood alone and the rest of
@@ -2324,6 +2322,8 @@ fn a_blank_padded_cell_under_a_price_neither_breaks_its_row_nor_stands_alone() {
     assert!(t.lines().all(|l| !l.trim().is_empty()), "no line of spaces alone: {t}");
 }
 
+/// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in
+/// Helvetica 10 pt, 18 pt between rows and a 6 pt pad each side of the widest cell of a column.
 fn reportlab_table() -> String {
     let cells = [
         ["Item", "Description", "Qty", "Price"],
