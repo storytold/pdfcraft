@@ -123,6 +123,91 @@ pub(super) fn icon_paragraphs<'a>(items: &[Item<'a>]) -> Vec<(usize, usize, &'a 
     out
 }
 
+/// An icon set in a table's cell: the table's item, the row and the grid column of the cell, and
+/// whether it goes before the cell's text (it stands left of the text's middle).
+pub(super) struct CellIcon<'a> {
+    pub(super) table: usize,
+    pub(super) row: usize,
+    pub(super) column: usize,
+    pub(super) before: bool,
+    pub(super) image: &'a Image,
+}
+
+/// The icons among `items` that sit in a table's row, not beside a paragraph (`taken`, by item):
+/// a checkbox before an answer, an arrow after it, a stop sign beside it in a flow chart set as a
+/// table. Each goes with the cell of its row nearest it: inside the cell's text, or the cell whose
+/// text ends or starts closest to it, within the table's width. A row is the height its cells'
+/// text spans; an icon in no row's height stays a picture of its own.
+pub(super) fn icon_cells<'a>(items: &[Item<'a>], taken: &[usize]) -> Vec<(usize, CellIcon<'a>)> {
+    let mut out = Vec::new();
+    let tables: Vec<(usize, &crate::layout::Table)> =
+        items.iter().enumerate().take(MAX_BESIDE_BLOCKS).filter_map(|(k, it)| if let Item::Table(t) = it { Some((k, t)) } else { None }).collect();
+    if tables.is_empty() {
+        return out;
+    }
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[2] >= r[0] && r[3] >= r[1];
+    for (k, it) in items.iter().enumerate() {
+        let Item::Img(im) = it else { continue };
+        if out.len() >= MAX_ICONS {
+            break;
+        }
+        if taken.contains(&k) || !icon_sized(im.rect) || im.rotation.abs() > 0.1 {
+            continue;
+        }
+        let r = im.rect;
+
+        let (mid_x, mid_y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        // (distance, table item, row, column, before)
+        let mut best: Option<(f64, usize, usize, usize, bool)> = None;
+        for (ti, t) in &tables {
+            if !finite(&t.rect) || mid_x < t.rect[0] - MIN_FIGURE_SIDE || mid_x > t.rect[2] + MIN_FIGURE_SIDE {
+                continue;
+            }
+            for (ri, row) in t.rows.iter().enumerate().take(MAX_BESIDE_BLOCKS) {
+                let mut column = 0usize;
+                for c in row {
+                    let slot = column;
+                    column = column.saturating_add(c.span.max(1));
+                    let cr = c.rect;
+                    if c.text.trim().is_empty() || c.merged || !finite(&cr) || mid_y < cr[1] || mid_y > cr[3] {
+                        continue;
+                    }
+                    let distance = if mid_x < cr[0] {
+                        cr[0] - r[2]
+                    } else if mid_x > cr[2] {
+                        r[0] - cr[2]
+                    } else {
+                        0.0
+                    }
+                    .max(0.0);
+                    if best.is_none_or(|b| distance < b.0) {
+                        best = Some((distance, *ti, ri, slot, mid_x < (cr[0] + cr[2]) / 2.0));
+                    }
+                }
+            }
+        }
+        if let Some((_, table, row, column, before)) = best {
+            out.push((k, CellIcon { table, row, column, before, image: im }));
+        }
+    }
+    out
+}
+
+/// Icon `im` set in a line of text, as large as the PDF draws it.
+pub(super) fn inline_icon(media: String, im: &Image) -> InlineObject {
+    let (w, h) = (layout_number(im.rect[2] - im.rect[0]).max(1.0), layout_number(im.rect[3] - im.rect[1]).max(1.0));
+    InlineObject::Image {
+        media,
+        w: w as f32,
+        h: h as f32,
+        alt: String::new(),
+        float: Float::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    }
+}
+
 /// The top (y up) of a paragraph's first line: the highest top of the first rows of `runs`.
 pub(super) fn first_top(runs: &[crate::layout::Run]) -> Option<f64> {
     runs.iter().map(|r| first_row(r.block)[3]).filter(|y| y.is_finite()).reduce(f64::max)

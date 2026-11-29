@@ -4460,3 +4460,35 @@ fn a_drawn_icon_is_small_and_has_text_beside_it() {
     // An icon beside the note; nothing beside one; one as large as a figure; lines over one.
     assert_eq!(drawn_icons(&page, &regions), [true, false, false, false]);
 }
+
+/// Small pictures in a table's rows (a flow chart's checkbox before an answer and a stop sign
+/// after it) go in the cells beside them, before or after the text as the PDF sets them: as
+/// pictures of their own paragraphs between tables they made each question a few lines taller.
+#[test]
+fn icons_in_a_table_row_go_in_the_cells_beside_them() {
+    let icon = |rect: [f64; 4]| Image { ext: "png", bytes: b"\x89PNG\r\n\x1a\n".as_slice().into(), rect, size: [8.0, 8.0], rotation: 0.0 };
+    let mut page = table_page();
+    // A checkbox just left of "kWh", and a sign just right of "37414.00".
+    page.images = vec![icon([220.0, 592.0, 228.0, 600.0]), icon([496.0, 592.0, 504.0, 600.0])];
+    let zip = docx(&[page], "Chart");
+    let doc = craft_docx::read(&zip).unwrap();
+    let alone = body_paragraphs(&doc).iter().filter(|p| !p.objects.is_empty()).count();
+    assert_eq!(alone, 0, "no paragraph of the body holds a picture");
+    let tables = docx_tables(&zip);
+    let cells: Vec<&craft_wordmodel::Paragraph> = tables
+        .iter()
+        .flat_map(|t| &t.rows)
+        .flat_map(|r| &r.cells)
+        .filter_map(|c| match c.blocks.first().map(|b| &**b) {
+            Some(craft_wordmodel::Block::Para(p)) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let with = |text: &str| cells.iter().find(|p| p.plain_text().contains(text)).copied();
+    let kwh = with("kWh").expect("the kWh cell");
+    assert_eq!(kwh.objects.len(), 1, "{:?}", kwh.plain_text());
+    assert!(kwh.text.starts_with('\u{fffc}'), "the checkbox before the text: {:?}", kwh.text);
+    let reading = with("37414.00").expect("the reading cell");
+    assert_eq!(reading.objects.len(), 1, "{:?}", reading.plain_text());
+    assert!(reading.text.ends_with('\u{fffc}'), "the sign after the text: {:?}", reading.text);
+}

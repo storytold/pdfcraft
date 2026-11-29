@@ -657,6 +657,8 @@ struct Builder<'a> {
     flowed_bottom: Option<f64>,
     /// The icons the next paragraph flowed wraps around ([`icons::icon_paragraphs`], Word only).
     icons: Vec<&'a Image>,
+    /// The icons set in the cells of the next table flowed ([`icons::icon_cells`], Word only).
+    cell_icons: Vec<icons::CellIcon<'a>>,
 }
 
 impl<'a> Builder<'a> {
@@ -696,6 +698,7 @@ impl<'a> Builder<'a> {
             floats: Vec::new(),
             flowed_bottom: None,
             icons: Vec::new(),
+            cell_icons: Vec::new(),
         }
     }
 
@@ -929,6 +932,36 @@ impl<'a> Builder<'a> {
         Some(key)
     }
 
+    /// Sets `icon` in its cell of `t`, before or after the cell's text, or leaves it out when the
+    /// table has no such cell or the picture can't be added.
+    fn set_in_cell(&mut self, t: &mut craft_wordmodel::Table, icon: &icons::CellIcon<'a>) {
+        let Some(row) = t.rows.get_mut(icon.row) else { return };
+        let mut column = 0usize;
+        let Some(cell) = row.cells.iter_mut().find(|c| {
+            let here = column == icon.column;
+            column = column.saturating_add(c.props.span.max(1) as usize);
+            here
+        }) else {
+            return;
+        };
+        let Some(Block::Para(p)) = cell.blocks.first_mut().map(std::sync::Arc::make_mut) else { return };
+        let Some(media) = self.add_media(icon.image) else { return };
+        let obj = icons::inline_icon(media, icon.image);
+        // Lines set exactly lower than the icon would cut it and run it into the line above.
+        let tall = layout_number(icon.image.rect[3] - icon.image.rect[1]) as f32;
+        if let Some(LineSpacing::Exactly(v)) = p.props.line_spacing
+            && v < tall
+        {
+            p.props.line_spacing = Some(LineSpacing::AtLeast(v));
+        }
+        if icon.before {
+            // Offset 0 is always a boundary of the paragraph's text.
+            let _ = p.insert_object(0, obj, &CharProps::default());
+        } else {
+            p.push_object(obj, &CharProps::default());
+        }
+    }
+
     /// One flowing item: a paragraph, a table, or a picture scaled to fit between the margins of
     /// `sec`.
     fn flow(&mut self, it: Item<'a>, sec: &SectionProps) {
@@ -1053,11 +1086,14 @@ impl<'a> Builder<'a> {
             Item::Table(src) => {
                 self.clear_floats(src.rect[3]);
                 self.flowed_bottom = Some(src.rect[1]);
-                let t = if self.rtf.is_none() {
+                let mut t = if self.rtf.is_none() {
                     shaded_table_painted(&src, &self.fills, &self.rules, &self.rule_colors, self.page_size, Some(column(sec).0), self.line_ratio)
                 } else {
                     table(&src)
                 };
+                for icon in std::mem::take(&mut self.cell_icons) {
+                    self.set_in_cell(&mut t, &icon);
+                }
                 // A table under a row of pictures, a column under each, is their captions: the
                 // pictures become its first row, so each stays over its caption.
                 if let Some((at, ims)) = row
@@ -1282,14 +1318,27 @@ impl<'a> Builder<'a> {
         self.used_rules = vec![false; page.rules.len()];
         // Icons set in the text float beside the paragraph that wraps around them (Word only).
         let icons = if self.rtf.is_none() { icons::icon_paragraphs(&page_items) } else { Vec::new() };
+        // Icons in a table's rows (a flow chart's checkboxes, arrows and stop signs) go in the
+        // cells beside them (Word only).
+        let mut in_cells = if self.rtf.is_none() {
+            let taken: Vec<usize> = icons.iter().map(|(icon, _, _)| *icon).collect();
+            icons::icon_cells(&page_items, &taken)
+        } else {
+            Vec::new()
+        };
+        let celled: Vec<usize> = in_cells.iter().map(|(icon, _)| *icon).collect();
         for (k, it) in page_items.into_iter().enumerate() {
-            if icons.iter().any(|(icon, _, _)| *icon == k) {
+            if icons.iter().any(|(icon, _, _)| *icon == k) || celled.contains(&k) {
                 continue;
             }
             self.icons = icons.iter().filter(|(_, para, _)| *para == k).map(|(_, _, im)| *im).collect();
+            let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut in_cells).into_iter().partition(|(_, c)| c.table == k);
+            in_cells = rest;
+            self.cell_icons = mine.into_iter().map(|(_, c)| c).collect();
             self.flow(it, sec);
         }
         self.icons.clear();
+        self.cell_icons.clear();
         self.flush_pictures(sec);
         self.flow_top = None;
     }
