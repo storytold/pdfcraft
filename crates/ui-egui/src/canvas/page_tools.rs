@@ -170,6 +170,7 @@ pub(crate) struct PageTool<'a> {
     content_delete: bool,
     button_held: bool,
     delete_content: bool,
+    pub(crate) menu_open: bool,
 }
 
 /// What the page tool finished in a pass. The fields the page body reads are public; the rest are applied to the
@@ -428,6 +429,7 @@ pub(crate) fn page_tool<'a>(
         content_delete,
         button_held: cx.button_held,
         delete_content: false,
+        menu_open: false,
     }
 }
 
@@ -662,6 +664,9 @@ impl CanvasTool for PageTool<'_> {
     /// In full screen the presenter's keys and Enter are the presenter's, applied after the run; every other key is
     /// the tool's.
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        if self.menu_open {
+            return false;
+        }
         if self.presenting
             && match key {
                 ToolKey::Kept(chord) => presenter::PRESENT_KEYS.contains(chord),

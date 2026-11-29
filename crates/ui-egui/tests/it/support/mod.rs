@@ -241,12 +241,8 @@ pub fn open_menu(h: &mut Harness<'static, PdfCraftApp>, title: &str) {
         let menu_btn = h
             .query_by(|n| {
                 (n.role() == egui::accesskit::Role::Button || n.role() == egui::accesskit::Role::MenuItem)
-                    && (n.has_popup() == Some(egui::accesskit::HasPopup::Menu)
-                        || n.label().as_deref() == Some("Menu")
-                        || n.label().as_deref() == Some(tr_menu)
-                        || n.label().as_deref() == Some(menu_label))
+                    && (n.label().as_deref() == Some("Menu") || n.label().as_deref() == Some(tr_menu) || n.label().as_deref() == Some(menu_label))
             })
-            .or_else(|| h.query_by(|n| n.has_popup() == Some(egui::accesskit::HasPopup::Menu)))
             .or_else(|| h.query_by(|n| n.label().as_deref() == Some("Menu")));
         if let Some(menu) = menu_btn {
             menu.click();

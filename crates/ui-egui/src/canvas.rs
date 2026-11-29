@@ -1337,6 +1337,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         let mut fill = None;
         let mut area_mark = None;
         let mut tool = page_tool(cx.chosen, tool_cx, session, &mut bench, &mut fill, &mut area_mark, &pass.press);
+        tool.menu_open = crate::menus::is_open(ui.ctx());
         let reply = ToolHost::new().momentary(momentary).run(ui, pass, &mut tool);
         let mut finish = tool.finish();
         // The comment gestures the run finished: each committed one is an engine edit, one undo step per drag.

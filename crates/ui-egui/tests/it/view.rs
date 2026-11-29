@@ -2557,7 +2557,7 @@ fn delete_with_a_menu_open_and_escape_closing_a_thumbnail_menu_leave_the_pages_p
     crate::support::open_menu(&mut h, "View");
     h.hover_at(thumb);
     h.run_steps(1);
-    assert!(h.query_by_role(egui::accesskit::Role::Menu).is_some(), "the menu is open");
+    assert!(h.query_all_by_role(egui::accesskit::Role::Menu).next().is_some(), "the menu is open");
     h.key_press(Key::Delete);
     h.run_steps(3);
     let pages = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages.len();
@@ -2565,7 +2565,7 @@ fn delete_with_a_menu_open_and_escape_closing_a_thumbnail_menu_leave_the_pages_p
     assert_eq!(h.state().views[0].selected, selected, "Delete with a menu open dropped the page selection");
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_role(egui::accesskit::Role::Menu).is_none(), "Escape closed the menu");
+    assert!(h.query_all_by_role(egui::accesskit::Role::Menu).next().is_none(), "Escape closed the menu");
     // The thumbnail's own context menu, the panel keeping the keyboard: Escape closes the menu.
     h.hover_at(thumb);
     h.run_steps(1);

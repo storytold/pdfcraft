@@ -612,13 +612,7 @@ impl PdfCraftApp {
             let sub_button = egui::containers::menu::SubMenuButton::new(mnemonic_label(ui, &menu.title, mnemonic, true))
                 .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
             let (resp_btn, _) = sub_button.ui(ui, |ui| {
-                ui.set_min_width(220.0);
-                ui.set_max_width(280.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                let max_h = (ui.ctx().content_rect().height() - 40.0).max(200.0);
-                ui.set_max_height(max_h);
-                ui.spacing_mut().scroll.floating = false;
-                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                show_submenu_body(ui, submenu_id, |ui| {
                     render_nodes(ui, &menu.children, &gate, &mut chosen, &mut active_key);
                 });
             });
@@ -691,6 +685,13 @@ pub(crate) fn panel(command: &CommandRef) -> Option<RightPanel> {
     PANELS.iter().find(|(_, n, _)| *n == name).map(|(p, ..)| *p)
 }
 
+/// Whether the mode-bar Menu popup or a framework menu bar is currently open.
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("craft-menu-bar-open"))).is_some_and(|seen| seen + 2 >= pass)
+        || craft::ui::menu::bar::is_open(ctx)
+}
+
 /// Handle Alt-tap, F10, and Alt+letter mnemonics (e.g. Alt+F for File) for the mode bar Menu button.
 pub(crate) fn handle_menu_button_keys(app: &mut PdfCraftApp, ctx: &egui::Context, popup_id: egui::Id, btn: &egui::Response) {
     let focus_id = egui::Id::unique("mode_bar_menu_focused");
@@ -760,6 +761,13 @@ pub(crate) fn handle_menu_button_keys(app: &mut PdfCraftApp, ctx: &egui::Context
 
     let is_open = egui::Popup::is_id_open(ctx, popup_id);
 
+    if is_open {
+        ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace);
+        });
+    }
+
     if f10 || alt_tapped {
         if is_open {
             egui::Popup::close_all(ctx);
@@ -769,26 +777,46 @@ pub(crate) fn handle_menu_button_keys(app: &mut PdfCraftApp, ctx: &egui::Context
             menu_focused = !menu_focused;
             if menu_focused {
                 btn.request_focus();
+                craft::ui::runtime::focus::take_for_bar(ctx, btn.id, craft::ui::runtime::focus::FocusTarget::Id(btn.id));
             } else {
                 btn.surrender_focus();
+                craft::ui::runtime::focus::give_back_bar(ctx);
             }
         }
         ctx.request_repaint();
     }
 
     if menu_focused {
-        if ctx.input(|i| i.key_pressed(egui::Key::Tab)) || ctx.memory(|m| m.focused().is_some_and(|id| id != btn.id)) {
+        let mut down_intent = false;
+        let mut intents = craft::ui::runtime::keys::intents_of(ctx, Some(btn.id), false);
+        if intents
+            .take_move_where(|mv, mods| mv == craft::ui::runtime::keys::NavMove::Down && mods == craft::ui::runtime::keys::MoveMods::default())
+            .is_some()
+        {
+            craft::ui::runtime::keys::settle(ctx, Some(btn.id), &intents);
+            down_intent = true;
+        }
+        let shortcut_pressed = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl || modifiers.mac_cmd))
+        });
+        if shortcut_pressed || ctx.input(|i| i.key_pressed(egui::Key::Tab)) || ctx.memory(|m| m.focused().is_some_and(|id| id != btn.id)) {
             menu_focused = false;
             btn.surrender_focus();
+            craft::ui::runtime::focus::give_back_bar(ctx);
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             menu_focused = false;
             btn.surrender_focus();
+            craft::ui::runtime::focus::give_back_bar(ctx);
             ctx.request_repaint();
-        } else if ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-                || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-        }) {
+        } else if down_intent
+            || ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+            })
+        {
             menu_focused = false;
             egui::Popup::open_id(ctx, popup_id);
             ctx.request_repaint();
@@ -851,7 +879,36 @@ pub(crate) fn handle_menu_button_keys(app: &mut PdfCraftApp, ctx: &egui::Context
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("craft-menu-bar-open"), pass));
     }
     if menu_focused {
+        ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(btn.id, egui::EventFilter { vertical_arrows: true, ..Default::default() });
+        });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("craft-menu-bar-focus"), pass));
+    }
+}
+
+/// Render a submenu body at its full natural height when it fits in the viewport,
+/// falling back to a vertical scroll area only when its content exceeds `max_h`.
+fn show_submenu_body(ui: &mut egui::Ui, submenu_id: egui::Id, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.set_min_width(220.0);
+    ui.set_max_width(280.0);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    let max_h = (ui.ctx().content_rect().height() - 24.0).max(200.0);
+    let height_id = submenu_id.with("natural_height");
+    let last_height: Option<f32> = ui.ctx().data(|d| d.get_temp(height_id));
+    let needs_scroll = last_height.is_some_and(|h| h > max_h);
+    let natural_h = if needs_scroll {
+        ui.set_max_height(max_h);
+        ui.spacing_mut().scroll.floating = false;
+        let out = egui::ScrollArea::vertical().max_height(max_h).show(ui, add_contents);
+        out.content_size.y
+    } else {
+        let top = ui.cursor().top();
+        add_contents(ui);
+        (ui.min_rect().bottom() - top).max(0.0)
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(height_id, natural_h));
+    if !needs_scroll && natural_h > max_h {
+        ui.ctx().request_repaint();
     }
 }
 
@@ -976,13 +1033,7 @@ fn render_nodes(ui: &mut egui::Ui, nodes: &[Node], gate: &Gate, chosen: &mut Vec
                             && ui.ctx().pointer_hover_pos().is_some_and(|p| reach.contains(p) && !ui.clip_rect().contains(p));
                         if !hidden || open {
                             sub_button.sub_menu.show(ui, &response, |ui| {
-                                ui.set_min_width(220.0);
-                                ui.set_max_width(280.0);
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                let max_h = (ui.ctx().content_rect().height() - 40.0).max(200.0);
-                                ui.set_max_height(max_h);
-                                ui.spacing_mut().scroll.floating = false;
-                                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                                show_submenu_body(ui, submenu_id, |ui| {
                                     render_nodes(ui, children, gate, chosen, active_key);
                                 });
                             });
