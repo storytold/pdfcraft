@@ -11,14 +11,14 @@ struct PdfHost<'a> {
 
 impl PdfCraftApp {
     pub(crate) fn wingman_pane(&mut self, ui: &mut egui::Ui) {
-        if !self.show_wingman {
+        if !self.show_wingman || self.active_ids().is_none() || self.full_screen_document() || self.hidden_interface().window_ui {
             if self.wingman_open {
                 self.wingman.close();
                 self.wingman_open = false;
             }
             return;
         }
-        if !self.wingman_open || self.active_ids().is_none() {
+        if !self.wingman_open {
             return;
         }
         let mut wingman = std::mem::take(&mut self.wingman);
