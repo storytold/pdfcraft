@@ -17,7 +17,7 @@ struct PdfHost<'a> {
 
 impl PdfCraftApp {
     pub(crate) fn wingman_pane(&mut self, ui: &mut egui::Ui) {
-        if !self.show_wingman || self.active_ids().is_none() || self.full_screen_document() || self.hidden_interface().window_ui {
+        if !self.show_wingman || self.full_screen_document() || self.hidden_interface().window_ui {
             if self.wingman_open {
                 self.wingman.close();
                 self.wingman_open = false;
@@ -28,12 +28,27 @@ impl PdfCraftApp {
             return;
         }
         let mut wingman = std::mem::take(&mut self.wingman);
-        egui::Panel::right("wingman-pane").resizable(true).default_size(350.0).size_range(230.0..=720.0).show(ui, |ui| {
-            self.wingman_attachment_bar(ui);
-            let mut host = PdfHost { app: self, ctx: ui.ctx().clone() };
-            wingman.show(ui, &mut host);
-        });
+        let max = (ui.available_width() * 0.65).max(1.0);
+        let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8);
+        let closed = egui::Panel::right("wingman-pane")
+            .resizable(true)
+            .min_size(max.min(195.0))
+            .default_size(max.min(330.0))
+            .max_size(max)
+            .frame(frame)
+            .show(ui, |ui| {
+                self.wingman_attachment_bar(ui);
+                let mut host = PdfHost { app: self, ctx: ui.ctx().clone() };
+                wingman.show(ui, &mut host)
+            })
+            .inner;
         self.wingman = wingman;
+        if closed {
+            self.wingman_open = false;
+            if let Some(id) = self.wingman_launcher {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
     }
 }
 
@@ -108,6 +123,10 @@ const TOOLS: &[(Action, &str)] = &[
     (Action::new("form.fillText", "Forms", true, "name:string text:text"), "Fill a named text form field."),
     (Action::new("form.check", "Forms", true, "name:string checked:boolean"), "Set a named checkbox on or off."),
     (Action::new("pdf.overview", "Document", false, ""), "Read the PDF name, page count, active page, and editing permissions."),
+    (
+        Action::new("page.findText", "Document", false, "page:index query:string caseSensitive?:boolean wholeWords?:boolean"),
+        "Find text on one page using the native Find rules. Returns up to 32 matches with UTF-8 byte ranges and snippets; no OCR or edits.",
+    ),
     (
         Action::new("page.read", "Document", false, "page:index start?:index"),
         "Read selectable text from one PDF page (1-based page, 0-based line offset) and its crop box in PDF coordinates. If there is no text layer, use inspect_visual with this page number and transcribe the approved image.",
@@ -198,6 +217,9 @@ impl Host for PdfHost<'_> {
         )
     }
     fn tools(&self) -> Vec<Tool> {
+        if self.app.active_ids().is_none() {
+            return Vec::new();
+        }
         TOOLS.iter().map(|(a, description)| a.tool(description)).collect()
     }
     fn references(&self) -> &'static [&'static str] {
@@ -233,7 +255,7 @@ impl Host for PdfHost<'_> {
         let (a, _) = TOOLS.iter().find(|(a, _)| a.id.replace('.', "_") == name).ok_or("Unknown PDF tool")?;
         a.validate(args)?;
         let (view, id) = self.app.active_ids().ok_or("No PDF is active")?;
-        if self.app.has_unsaved_typing(view) && !matches!(a.id, "pdf.overview" | "page.read" | "page.comments" | "bookmark.list") {
+        if self.app.has_unsaved_typing(view) && !matches!(a.id, "pdf.overview" | "page.read" | "page.findText" | "page.comments" | "bookmark.list") {
             return Err("Finish or cancel the active PDF text edit first".into());
         }
         let doc = self.app.session.get(id).ok_or("The document closed")?;
@@ -487,7 +509,7 @@ impl Host for PdfHost<'_> {
             }
             "comment.delete" => Edit::DeleteAnnotation { page, index },
 
-            "page.read" => {
+            "page.read" | "page.findText" => {
                 doc.check_copying().map_err(|e| e.to_string())?;
                 let text = if let Some(cached) = self.app.views[view].session.texts.get(&page) {
                     cached.plain_text()
@@ -495,6 +517,28 @@ impl Host for PdfHost<'_> {
                     let source = doc.export_source();
                     pdfcraft_render::PageRenderer::new(source.bytes, source.config).filtered_text(page, Default::default())?.plain_text()
                 };
+                if a.id == "page.findText" {
+                    let query =
+                        args["query"].as_str().filter(|q| !q.trim().is_empty() && q.len() <= 1024).ok_or("Use 1–1024 bytes of search text")?;
+                    let mut hits = pdfcraft_render::text::find_in_text(
+                        &text,
+                        query,
+                        args["caseSensitive"].as_bool().unwrap_or(false),
+                        args["wholeWords"].as_bool().unwrap_or(false),
+                        33,
+                    );
+                    let more = hits.len() > 32;
+                    hits.truncate(32);
+                    let matches = hits
+                        .into_iter()
+                        .map(|r| {
+                            let from = text.ceil_char_boundary(r.start.saturating_sub(64));
+                            let to = text.floor_char_boundary(r.end.saturating_add(64).min(r.start.saturating_add(384)).min(text.len()));
+                            json!({"byteStart":r.start,"byteEnd":r.end,"snippet":text.get(from..to).unwrap_or_default()})
+                        })
+                        .collect::<Vec<_>>();
+                    return Ok(json!({"page":page+1,"matches":matches,"more":more}));
+                }
                 let rows = text.lines().skip(start).take(32).map(|s| s.chars().take(2048).collect::<String>()).collect::<Vec<_>>();
                 let total = text.lines().count();
                 return Ok(

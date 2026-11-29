@@ -44,6 +44,7 @@
 | --- | --- |
 | `pdf_attachment` | Read |
 | `pdf_overview` | Read |
+| `page_findText` | Read · `page:index query:string caseSensitive?:boolean wholeWords?:boolean` |
 | `page_read` | Read · `page:index start?:index` |
 
 ## Content
