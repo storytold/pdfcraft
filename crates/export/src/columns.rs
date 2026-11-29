@@ -42,6 +42,9 @@ const FILLS_COLUMN: f64 = 0.6;
 const MAX_BAND_PIECE: f64 = 3.0;
 /// A title is set at least this many times the body size (a first-level heading).
 const TITLE: f64 = 1.6;
+/// A gutter is at least this many ems wide: a booklet's columns can stand a little less than an
+/// em of its body text apart.
+const MIN_GUTTER: f64 = 0.8;
 /// Each column is at least this many ems wide.
 const MIN_COLUMN: f64 = 8.0;
 /// The most bins the width is measured in.
@@ -302,8 +305,8 @@ fn slab<'a>(text: &[&'a Block], left: f64, width: f64, n: usize) -> Vec<&'a Bloc
 }
 
 /// The gutters of `n` columns in `text` (from `left`, `width` wide), left to right, as
-/// `[start, end]`: in each gutter's [`window`], the widest strip, at least `em` wide, that the
-/// fewest characters cross. `None` when one has no such strip or two strips meet.
+/// `[start, end]`: in each gutter's [`window`], the widest strip, at least [`MIN_GUTTER`] `em`
+/// wide, that the fewest characters cross. `None` when one has no such strip or two strips meet.
 fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<Vec<[f64; 2]>> {
     let bins = (width.ceil() as usize).clamp(1, MAX_BINS);
     let step = width / bins as f64;
@@ -333,7 +336,7 @@ fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<
         let [lo, hi] = window(j, n);
         let strip = strip(&cover, bin(left + lo * width), bin(left + hi * width))?;
         let strip = [left + strip[0] as f64 * step, left + (strip[1] + 1) as f64 * step];
-        if strip[1] - strip[0] < em || out.last().is_some_and(|g| g[1] > strip[0]) {
+        if strip[1] - strip[0] < MIN_GUTTER * em || out.last().is_some_and(|g| g[1] > strip[0]) {
             return None;
         }
         out.push(strip);

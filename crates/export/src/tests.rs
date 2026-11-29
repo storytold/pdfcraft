@@ -3215,6 +3215,18 @@ fn a_two_column_page_is_two_word_columns() {
     assert!(xml.contains("<w:type w:val=\"continuous\"/>"), "{xml}");
 }
 
+/// Two columns of an instruction booklet stand a little less than an em of their text apart: a
+/// gutter of 10 pt between columns of 12 pt text still splits the page.
+#[test]
+fn columns_a_little_less_than_an_em_apart_are_columns() {
+    let mut p = two_column_page();
+    for b in p.blocks.iter_mut().filter(|b| b.rect[0] >= 315.0) {
+        b.rect[0] -= 8.0;
+    }
+    let split = crate::columns::columns(&p).map(|s| (s.columns.len(), s.gutters));
+    assert!(split.as_ref().is_some_and(|(n, g)| *n == 2 && g.len() == 1 && g[0][1] - g[0][0] < 12.0), "{split:?}");
+}
+
 /// A rule drawn across both columns above them is no border of a column's first paragraph, which
 /// it would push down; a rule under a paragraph inside its column still is. The rule across is
 /// drawn where the page has it, a line behind the text.
