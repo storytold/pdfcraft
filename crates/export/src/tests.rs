@@ -2476,6 +2476,15 @@ fn a_wrap_is_told_by_the_room_the_next_word_lacked() {
     assert_eq!(settled(vec![rows_block(&short, Some(false))], Vec::new(), Vec::new())[0], "Short line next");
 }
 
+/// A wrap whose next row keeps its word space at its start joins with that one space, not two;
+/// spaces inside a row stay as they are.
+#[test]
+fn a_wrap_before_a_spaced_row_is_one_space() {
+    let rows = [("A long heading cell that wraps: check or", 72.0, 500.0, 0.0), (" money order  (sic)", 72.0, 180.0, 60.0)];
+    let got = settled(vec![rows_block(&rows, Some(false))], Vec::new(), Vec::new());
+    assert_eq!(got[0], "A long heading cell that wraps: check or money order  (sic)");
+}
+
 /// A line that ended with room for the next word was ended on purpose: a field label above its
 /// value keeps its line break, even when it is the block's widest line.
 #[test]

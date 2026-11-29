@@ -63,6 +63,13 @@ pub fn settle_breaks(page: &mut Page) {
                     out.push('\n');
                 } else if out.ends_with('-') {
                     super::flow::soften_wrap_hyphen(&mut out, &row.text);
+                } else if out.ends_with(' ') || row.text.starts_with(' ') {
+                    // A row that keeps its word space at either side of the wrap: the wrap is
+                    // that one space, not it and another ("check or  money order").
+                    out.truncate(out.trim_end_matches(' ').len());
+                    out.push(' ');
+                    out.push_str(row.text.trim_start_matches(' '));
+                    continue;
                 } else if !out.ends_with(char::is_whitespace) {
                     out.push_str(&" ".repeat(w.gap.min(8)));
                 }
