@@ -61,6 +61,9 @@ pub struct CellTag {
     pub cell: u32,
     /// A `TH`.
     pub header: bool,
+    /// How many rows and columns the cell spans (`/RowSpan`, `/ColSpan`); 0 reads as 1.
+    pub row_span: u32,
+    pub col_span: u32,
 }
 
 /// An image of a page.
@@ -119,6 +122,10 @@ pub struct Cell {
     pub span: usize,
     /// The box of the cell's text [x0, y0, x1, y1] (y up); all zero for a cell padded to the grid.
     pub rect: [f64; 4],
+    /// How many rows below this one the cell also covers (a header that spans two rows).
+    pub rows_below: usize,
+    /// The slot is covered by a cell of a row above (its `rows_below`): no text of its own.
+    pub merged: bool,
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
@@ -579,7 +586,16 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                 let b = &blocks[bi];
                 let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
                 let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
-                let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span, rect: b.rect };
+                let cell = Cell {
+                    text: b.text.trim().to_string(),
+                    size: b.size,
+                    bold: b.bold,
+                    italic: b.italic,
+                    color: b.color,
+                    span,
+                    rect: b.rect,
+                    ..Cell::default()
+                };
                 match slots.get_mut(slot) {
                     Some(Some((c, sources))) => {
                         c.text.push(' ');
@@ -705,6 +721,7 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
         let Some(paras) = members.get(&table) else { continue };
         // Cells: (row, paragraphs, box), in first-seen order.
         let mut cells: Vec<(u32, Vec<usize>, [f64; 4])> = Vec::new();
+        let mut spans: Vec<[usize; 2]> = Vec::new();
         let mut cell_at: HashMap<u32, usize> = HashMap::new();
         for &i in paras {
             let Some(b) = blocks.get(i) else { continue };
@@ -717,12 +734,14 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
                 None => {
                     cell_at.insert(tag.cell, cells.len());
                     cells.push((tag.row, vec![i], b.rect));
+                    spans.push([tag.row_span.max(1) as usize, tag.col_span.max(1) as usize]);
                 }
             }
         }
         if cells.len() < 2 {
             continue;
         }
+        adopt_strays(blocks, &consumed, &mut cells, &mut spans);
         // Rows, top to bottom by their highest cell.
         let mut rows: Vec<(u32, Vec<usize>)> = Vec::new(); // (row, indexes into `cells`)
         let mut row_at: HashMap<u32, usize> = HashMap::new();
@@ -737,6 +756,19 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
         }
         let top = |ks: &[usize]| ks.iter().filter_map(|&k| cells.get(k)).map(|c| c.2[3]).fold(f64::MIN, f64::max);
         rows.sort_by(|a, b| top(&b.1).total_cmp(&top(&a.1)));
+        // Cells that say they span rows or columns are placed by their tags, slot by slot.
+        if spans.iter().any(|s| s[0] > 1 || s[1] > 1)
+            && let Some((t, row_blocks)) = spanned(blocks, &cells, &spans, &rows)
+        {
+            let frame = if rules.is_empty() { None } else { ruled(blocks, rules, &row_blocks, &t.cols, t.rect[2], &mut budget) };
+            for &i in row_blocks.iter().flatten() {
+                if let Some(c) = consumed.get_mut(i) {
+                    *c = true;
+                }
+            }
+            out.push(Table { ruled: frame, ..t });
+            continue;
+        }
         // The grid: the cells' left edges, clustered.
         let mut xs: Vec<f64> = cells.iter().map(|c| c.2[0]).collect();
         xs.sort_by(f64::total_cmp);
@@ -795,7 +827,16 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
                 let ps: Vec<&Block> = ps.iter().filter_map(|&i| blocks.get(i)).collect();
                 let Some(first) = ps.first() else { continue };
                 let text = cell_text(ps.clone());
-                row.push(Cell { text, size: first.size, bold: first.bold, italic: first.italic, color: first.color, span, rect: *rect });
+                row.push(Cell {
+                    text,
+                    size: first.size,
+                    bold: first.bold,
+                    italic: first.italic,
+                    color: first.color,
+                    span,
+                    rect: *rect,
+                    ..Cell::default()
+                });
                 at += span;
                 sources.extend(cells.get(k).map(|c| c.1.clone()).unwrap_or_default());
             }
@@ -817,6 +858,154 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
         out.push(Table { rect, cols: edges, rows: rows_out, ruled: frame });
     }
     (out, consumed)
+}
+
+/// At most this many blocks are checked for text a table's tags leave out.
+const MAX_STRAY_CHECKS: usize = 20_000;
+
+/// Text the page draws inside a tagged table's frame that its tags leave outside it (a header
+/// cell's words tagged as a paragraph before the table) becomes a cell of its own: in the
+/// topmost row it sits beside, spanning every row it sits beside. Runs of one structure element
+/// are one cell. Text over a tagged cell's own text is left alone.
+fn adopt_strays(blocks: &[Block], consumed: &[bool], cells: &mut Vec<(u32, Vec<usize>, [f64; 4])>, spans: &mut Vec<[usize; 2]>) {
+    if blocks.len() > MAX_STRAY_CHECKS {
+        return;
+    }
+    let union = |a: [f64; 4], b: [f64; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+    let Some(frame) = cells.iter().map(|c| c.2).reduce(union) else { return };
+    let crosses = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let mut strays: Vec<(Option<u32>, Vec<usize>, [f64; 4])> = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let r = b.rect;
+        let inside = r[0] >= frame[0] - 1.0 && r[2] <= frame[2] + 1.0 && r[1] >= frame[1] - 1.0 && r[3] <= frame[3] + 1.0;
+        if b.cell.is_some() || consumed.get(i) == Some(&true) || b.rotation.abs() > 0.5 || b.text.trim().is_empty() || !inside {
+            continue;
+        }
+        if cells.iter().any(|c| crosses(c.2, r)) {
+            continue;
+        }
+        match strays.iter_mut().find(|s| b.element.is_some() && s.0 == b.element) {
+            Some(s) => {
+                s.1.push(i);
+                s.2 = union(s.2, r);
+            }
+            None => strays.push((b.element, vec![i], r)),
+        }
+    }
+    if strays.is_empty() {
+        return;
+    }
+    // Each row's vertical extent, from its own cells.
+    let mut extents: Vec<(u32, [f64; 2])> = Vec::new();
+    for c in cells.iter() {
+        match extents.iter_mut().find(|e| e.0 == c.0) {
+            Some(e) => e.1 = [e.1[0].min(c.2[1]), e.1[1].max(c.2[3])],
+            None => extents.push((c.0, [c.2[1], c.2[3]])),
+        }
+    }
+    for (_, members, rect) in strays {
+        let beside: Vec<&(u32, [f64; 2])> = extents.iter().filter(|e| e.1[0] < rect[3] && rect[1] < e.1[1]).collect();
+        let Some(top) = beside.iter().max_by(|a, b| a.1[1].total_cmp(&b.1[1])) else { continue };
+        cells.push((top.0, members, rect));
+        spans.push([beside.len().max(1), 1]);
+    }
+}
+
+/// A tagged table whose cells declare row and column spans, laid out as the tags place them
+/// (ISO 32000-2 §14.8.5.7, as HTML lays out `rowspan` and `colspan`): each row's cells, left to
+/// right, take the next free slots, and a cell spanning rows covers the slots below it. Each grid
+/// column starts at the leftmost text of the cells that start in it. Also the source paragraphs
+/// of each row. `None` when the grid is too wide, a column has no cell starting in it, or the
+/// columns are out of order on the page.
+type Spanned = (Table, Vec<Vec<usize>>);
+fn spanned(blocks: &[Block], cells: &[(u32, Vec<usize>, [f64; 4])], spans: &[[usize; 2]], rows: &[(u32, Vec<usize>)]) -> Option<Spanned> {
+    let nrows = rows.len();
+    // (row, column, cell, rows, columns) of each placed cell.
+    let mut placed: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    let mut taken: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let mut ncols = 0usize;
+    let x0 = |k: usize| cells.get(k).map_or(f64::MAX, |c| c.2[0]);
+    // Each row's extent down the page, from its cells that span only it. A cell whose text
+    // reaches beside the rows below spans them, whatever its tags say: tags that leave a
+    // `RowSpan` out would otherwise shift every later cell of those rows a column left.
+    let extent: Vec<Option<[f64; 2]>> = rows
+        .iter()
+        .map(|(_, ks)| {
+            ks.iter()
+                .filter(|&&k| spans.get(k).is_some_and(|s| s[0] == 1))
+                .filter_map(|&k| cells.get(k))
+                .map(|c| [c.2[1], c.2[3]])
+                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
+        })
+        .collect();
+    let drawn_rows = |r: usize, k: usize| {
+        let Some(rect) = cells.get(k).map(|c| c.2) else { return 1 };
+        1 + extent.iter().skip(r + 1).take_while(|e| e.is_some_and(|e| rect[1] < e[1] - 1.0)).count()
+    };
+    for (r, (_, ks)) in rows.iter().enumerate() {
+        let mut ks = ks.clone();
+        ks.sort_by(|&a, &b| x0(a).total_cmp(&x0(b)));
+        let mut c = 0usize;
+        for k in ks {
+            while taken.contains(&(r, c)) {
+                c += 1;
+            }
+            let [rs, cs] = spans.get(k).copied().unwrap_or([1, 1]);
+            let (rs, cs) = (rs.max(drawn_rows(r, k)).clamp(1, nrows - r), cs.max(1));
+            let end = c.checked_add(cs).filter(|e| *e <= MAX_COLS)?;
+            for dr in 0..rs {
+                for dc in c..end {
+                    taken.insert((r + dr, dc));
+                }
+            }
+            placed.push((r, c, k, rs, cs));
+            c = end;
+            ncols = ncols.max(end);
+        }
+    }
+    let mut edges: Vec<f64> = Vec::with_capacity(ncols);
+    for col in 0..ncols {
+        let starting = || placed.iter().filter(move |p| p.1 == col);
+        let single = starting().filter(|p| p.4 == 1).map(|p| x0(p.2)).fold(f64::MAX, f64::min);
+        let edge = if single < f64::MAX { single } else { starting().map(|p| x0(p.2)).fold(f64::MAX, f64::min) };
+        if edge == f64::MAX || edges.last().is_some_and(|e| *e >= edge) {
+            return None;
+        }
+        edges.push(edge);
+    }
+    let mut out_rows = Vec::with_capacity(nrows);
+    let mut row_blocks = Vec::with_capacity(nrows);
+    for r in 0..nrows {
+        let (mut row, mut sources, mut c) = (Vec::new(), Vec::new(), 0usize);
+        while c < ncols {
+            if let Some(&(_, _, k, rs, cs)) = placed.iter().find(|p| p.0 == r && p.1 == c) {
+                let (_, ps, rect) = cells.get(k)?;
+                let paras: Vec<&Block> = ps.iter().filter_map(|&i| blocks.get(i)).collect();
+                let first = paras.first()?;
+                let (size, bold, italic, color) = (first.size, first.bold, first.italic, first.color);
+                row.push(Cell { text: cell_text(paras), size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false });
+                sources.extend(ps.iter().copied());
+                c += cs;
+            } else if let Some(&(_, _, k, _, cs)) = placed.iter().find(|p| p.0 < r && r < p.0 + p.3 && p.1 == c) {
+                let rect = cells.get(k).map_or([0.0; 4], |c| c.2);
+                row.push(Cell { size: 11.0, span: cs, rect, merged: true, ..Cell::default() });
+                c += cs;
+            } else {
+                row.push(Cell { size: 11.0, span: 1, ..Cell::default() });
+                c += 1;
+            }
+        }
+        out_rows.push(row);
+        row_blocks.push(sources);
+    }
+    let right = cells.iter().map(|c| c.2[2]).fold(f64::MIN, f64::max) + COL_TOL;
+    let rect = [
+        edges.first().copied().unwrap_or(0.0),
+        cells.iter().map(|c| c.2[1]).fold(f64::MAX, f64::min),
+        right,
+        cells.iter().map(|c| c.2[3]).fold(f64::MIN, f64::max),
+    ];
+    Some((Table { rect, cols: edges, rows: out_rows, ruled: None }, row_blocks))
 }
 
 /// A cell's paragraphs as its text: lines top to bottom, a line apart; runs that share a line

@@ -142,7 +142,16 @@ fn word_does_not_invent_borders_for_aligned_invoice_fields() {
 
 #[test]
 fn word_table_cell_widths_follow_the_columns_they_span() {
-    let cell = |text: &str, span| Cell { rect: [0.0; 4], text: text.into(), size: 11.0, bold: false, italic: false, color: [0.0; 3], span };
+    let cell = |text: &str, span| Cell {
+        rect: [0.0; 4],
+        text: text.into(),
+        size: 11.0,
+        bold: false,
+        italic: false,
+        color: [0.0; 3],
+        span,
+        ..Cell::default()
+    };
     let table = Table {
         rect: [0.0, 0.0, 300.0, 100.0],
         cols: vec![0.0, 50.0, 150.0],
@@ -1962,7 +1971,7 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
 /// one cell, and a cell as wide as the table spans both columns.
 #[test]
 fn a_tagged_table_is_a_table_whatever_its_layout() {
-    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
     let blocks = vec![
         Block { cell: tag(10, 100), ..block("Prepared for", 72.0, 700.0, 400.0, 712.0) },
         Block { cell: tag(11, 101), ..block("Name", 72.0, 680.0, 120.0, 692.0) },
@@ -1996,7 +2005,7 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
 /// one line; rows on lines of their own stay apart.
 #[test]
 fn tagged_rows_on_one_line_are_one_row() {
-    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
     let mut blocks = Vec::new();
     let mut cell = 100;
     for (n, y) in [700.0, 686.0].into_iter().enumerate() {
@@ -2023,7 +2032,7 @@ fn tagged_rows_on_one_line_are_one_row() {
 /// paragraph flow.
 #[test]
 fn a_one_cell_tagged_table_stays_a_paragraph() {
-    let tag = Some(CellTag { table: 1, row: 2, cell: 3, header: false });
+    let tag = Some(CellTag { table: 1, row: 2, cell: 3, header: false, ..CellTag::default() });
     let blocks = vec![Block { cell: tag, ..block("Note", 72.0, 700.0, 300.0, 712.0) }, block("Body", 72.0, 680.0, 300.0, 692.0)];
     let (found, consumed) = tables(&blocks, &[]);
     assert!(found.is_empty());
@@ -2035,7 +2044,7 @@ fn a_one_cell_tagged_table_stays_a_paragraph() {
 /// as one word on its line, ahead of the lines below it.
 #[test]
 fn runs_sharing_a_line_in_a_tagged_cell_join_in_place() {
-    let tag = |cell: u32| Some(CellTag { table: 1, row: 2, cell, header: false });
+    let tag = |cell: u32| Some(CellTag { table: 1, row: 2, cell, header: false, ..CellTag::default() });
     let blocks = vec![
         Block { cell: tag(10), ..block("Mariuzan Gon", 72.0, 680.0, 140.0, 692.0) },
         Block { cell: tag(10), ..block("alves\nProject Manager", 72.0, 666.0, 220.0, 692.0) },
@@ -2175,7 +2184,7 @@ fn parts_of_one_tagged_paragraph_are_one_paragraph() {
 /// stops a cell's padding short of the table's edges. Its columns are fixed at those widths.
 #[test]
 fn a_word_table_is_as_wide_as_its_drawn_frame() {
-    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: row == 10 });
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: row == 10, ..CellTag::default() });
     let blocks = vec![
         Block { cell: tag(10, 100), ..block("Milestone", 80.0, 700.0, 130.0, 712.0) },
         Block { cell: tag(10, 101), ..block("Amount", 320.0, 700.0, 360.0, 712.0) },
@@ -2198,7 +2207,7 @@ fn a_word_table_is_as_wide_as_its_drawn_frame() {
 #[test]
 fn a_rule_by_a_paragraph_is_its_border() {
     let gold = Some([199.0 / 255.0, 166.0 / 255.0, 76.0 / 255.0]);
-    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
     let blocks = vec![
         line("THANK YOU", 72.0, 200.0, 700.0),
         line("We look forward to working with you.", 72.0, 300.0, 600.0),
@@ -2225,7 +2234,7 @@ fn a_rule_by_a_paragraph_is_its_border() {
 #[test]
 fn pictures_side_by_side_stay_side_by_side_over_their_captions() {
     let qr = |x0: f64| Image { rect: [x0, 500.0, x0 + 72.0, 572.0], size: [72.0, 72.0], ..page().images[0].clone() };
-    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false });
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
     let blocks = vec![
         Block { cell: tag(10, 100), ..line("Scan to pay", 100.0, 180.0, 480.0) },
         Block { cell: tag(10, 101), ..line("Scan for reviews", 360.0, 460.0, 480.0) },
@@ -2330,4 +2339,50 @@ fn the_body_runs_down_to_the_footer() {
     assert_eq!(bottoms.len(), 3, "{xml}");
     // The footer's top is 36pt up; the body may come within 4pt of it.
     assert!(bottoms.iter().all(|b| *b == "800"), "{bottoms:?}");
+}
+
+/// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
+/// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
+/// spanning two columns over its sub-headers, and a header whose words the tags put in a
+/// paragraph outside the table, all in their columns, the tall headers merged down.
+#[test]
+fn a_tagged_table_keeps_its_row_and_column_spans() {
+    let tag = |row: u32, cell: u32, row_span: u32, col_span: u32| Some(CellTag { table: 1, row, cell, row_span, col_span, ..CellTag::default() });
+    let at = |t: &str, x0: f64, x1: f64, y0: f64, y1: f64, cell| Block { cell, size: 10.0, ..block(t, x0, y0, x1, y1) };
+    let stray = |t: &str, y0: f64| Block { element: Some(99), ..at(t, 72.0, 120.0, y0, y0 + 10.0, None) };
+    let blocks = vec![
+        stray("Disability", 685.0),
+        stray("Category", 673.0),
+        at("Participants", 140.0, 200.0, 675.0, 685.0, tag(10, 101, 2, 1)),
+        at("Ballots Incomplete", 220.0, 280.0, 668.0, 700.0, tag(10, 102, 1, 1)),
+        at("Results", 345.0, 380.0, 690.0, 700.0, tag(10, 103, 1, 2)),
+        at("Accuracy", 300.0, 345.0, 670.0, 680.0, tag(11, 111, 1, 1)),
+        at("Time", 380.0, 420.0, 670.0, 680.0, tag(11, 112, 1, 1)),
+        at("Blind", 72.0, 100.0, 640.0, 650.0, tag(12, 121, 1, 1)),
+        at("5", 150.0, 156.0, 640.0, 650.0, tag(12, 122, 1, 1)),
+        at("4", 230.0, 236.0, 640.0, 650.0, tag(12, 123, 1, 1)),
+        at("34.5%", 300.0, 330.0, 640.0, 650.0, tag(12, 124, 1, 1)),
+        at("1199 sec", 380.0, 420.0, 640.0, 650.0, tag(12, 125, 1, 1)),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "Spans"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    // Each cell's text, a line break read as a space.
+    let text = |cell: &str| cell.split("<w:t xml:space=\"preserve\">").skip(1).filter_map(|t| t.split("</w:t>").next()).collect::<Vec<_>>().join(" ");
+    let rows: Vec<Vec<String>> = xml.split("<w:tr>").skip(1).map(|r| r.split("<w:tc>").skip(1).map(text).collect()).collect();
+    assert_eq!(rows.first().map(|r| r.join("|")).unwrap_or_default(), "Disability Category|Participants|Ballots Incomplete|Results", "{rows:?}");
+    assert_eq!(rows.get(1).map(|r| r.join("|")).unwrap_or_default(), "|||Accuracy|Time", "{rows:?}");
+    assert_eq!(rows.get(2).map(|r| r.join("|")).unwrap_or_default(), "Blind|5|4|34.5%|1199 sec", "{rows:?}");
+    assert_eq!(xml.matches("<w:vMerge w:val=\"restart\"/>").count(), 3, "{xml}");
+    assert_eq!(xml.matches("<w:vMerge/>").count(), 3, "{xml}");
+    assert!(xml.contains("<w:gridSpan w:val=\"2\"/>"), "{xml}");
+    // Hostile spans: as wide and tall as a number allows. The table keeps every cell's text.
+    let huge = vec![
+        at("Wide", 72.0, 120.0, 690.0, 700.0, tag(10, 101, u32::MAX, u32::MAX)),
+        at("Next", 140.0, 200.0, 690.0, 700.0, tag(10, 102, 1, 1)),
+        at("Below", 72.0, 120.0, 670.0, 680.0, tag(11, 111, 1, 1)),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks: huge, ..Page::default() };
+    let xml = part(&docx(&[p], "Spans"), "word/document.xml");
+    assert!(["Wide", "Next", "Below"].iter().all(|t| xml.contains(t)), "{xml}");
 }

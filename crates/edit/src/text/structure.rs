@@ -104,6 +104,27 @@ pub struct TableCell {
     pub cell: u32,
     /// The cell is a `TH`.
     pub header: bool,
+    /// How many rows and columns the cell spans (its `/RowSpan` and `/ColSpan` table attributes,
+    /// ISO 32000-2 §14.8.5.7), each at least 1 and at most [`MAX_SPAN`].
+    pub row_span: u32,
+    pub col_span: u32,
+}
+
+/// The most rows or columns one cell is read to span.
+pub const MAX_SPAN: u32 = 256;
+
+/// The `key` table attribute (`/RowSpan`, `/ColSpan`) of structure element `dict`: its `/A` is an
+/// attribute dictionary or an array of them (with revision numbers between), and the table
+/// attributes are the ones owned by `/Table`. 1 when absent or not a positive number.
+fn table_span(doc: &Document, dict: &Dict, key: &[u8]) -> u32 {
+    let Some(a) = dict.get(b"A").map(|a| doc.resolve(a)) else { return 1 };
+    let owned = |d: &Dict| d.get(b"O").and_then(Object::as_name).is_some_and(|o| o == b"Table");
+    let value = |d: &Dict| d.get(key).and_then(|v| doc.resolve(v).as_int());
+    let found = match a.as_array() {
+        Some(items) => items.iter().take(64).filter_map(|i| doc.dict(i)).filter(|d| owned(d)).find_map(|d| value(&d)),
+        None => doc.dict(&a).filter(|d| owned(d)).and_then(|d| value(&d)),
+    };
+    found.filter(|n| *n >= 1).map_or(1, |n| u32::try_from(n).unwrap_or(MAX_SPAN).min(MAX_SPAN))
 }
 
 /// For each block-level element on the page that is in a table cell, that cell.
@@ -145,15 +166,20 @@ fn page_structure(doc: &Document, page: &Dict) -> (HashMap<i64, u32>, HashMap<u3
 /// chain does not reach a row and a table within the step budget.
 fn cell_of(doc: &Document, roles: &Dict, block: ObjRef) -> Option<TableCell> {
     let mut at = Some(block);
-    let (mut cell, mut row): (Option<(u32, bool)>, Option<u32>) = (None, None);
+    // The cell found so far, its row and table filled in on the way up.
+    let (mut cell, mut row): (Option<TableCell>, Option<u32>) = (None, None);
     for _ in 0..MAX_PARENT_STEPS {
         let r = at?;
         let dict = doc.dict(&Object::Ref(r))?;
         let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
         match (kind.as_slice(), cell, row) {
-            (b"TD" | b"TH", None, _) => cell = Some((r.num, kind.as_slice() == b"TH")),
+            (b"TD" | b"TH", None, _) => {
+                let header = kind.as_slice() == b"TH";
+                let (row_span, col_span) = (table_span(doc, &dict, b"RowSpan"), table_span(doc, &dict, b"ColSpan"));
+                cell = Some(TableCell { table: 0, row: 0, cell: r.num, header, row_span, col_span });
+            }
             (b"TR", Some(_), None) => row = Some(r.num),
-            (b"Table", Some((cell, header)), Some(row)) => return Some(TableCell { table: r.num, row, cell, header }),
+            (b"Table", Some(cell), Some(row)) => return Some(TableCell { table: r.num, row, ..cell }),
             // A row or table out of order: the tags don't describe a table here.
             (b"TR" | b"Table", _, _) => return None,
             _ => {}
@@ -337,10 +363,20 @@ mod tests {
         doc.set(root, Object::Dict(dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Dict(tree))])));
         let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
         doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        // The header spans two rows (one attribute dictionary); the cell three columns (an array
+        // of attribute dictionaries, a revision number and another owner's attributes between).
+        let with_attrs = |doc: &mut Document, at: ObjRef, s: &str, a: Object| {
+            doc.set(at, Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(row)), ("A", a)])));
+        };
+        with_attrs(&mut doc, head, "TH", Object::Dict(dict(vec![("O", name("Table")), ("RowSpan", Object::Int(2))])));
+        let layout = Object::Dict(dict(vec![("O", name("Layout")), ("ColSpan", Object::Int(9))]));
+        let table_attrs = Object::Dict(dict(vec![("O", name("Table")), ("ColSpan", Object::Int(3))]));
+        with_attrs(&mut doc, cell, "TD", Object::Array(vec![layout, Object::Int(0), table_attrs]));
         let page = dict(vec![("StructParents", Object::Int(0))]);
         let cells = page_cells(&doc, &page);
-        assert_eq!(cells.get(&head.num), Some(&TableCell { table: table.num, row: row.num, cell: head.num, header: true }));
-        assert_eq!(cells.get(&inner.num), Some(&TableCell { table: table.num, row: row.num, cell: cell.num, header: false }));
+        let at = |cell: ObjRef, header, row_span, col_span| TableCell { table: table.num, row: row.num, cell: cell.num, header, row_span, col_span };
+        assert_eq!(cells.get(&head.num), Some(&at(head, true, 2, 1)));
+        assert_eq!(cells.get(&inner.num), Some(&at(cell, false, 1, 3)));
         assert_eq!(cells.get(&outside.num), None);
         assert_eq!(cells.get(&stray.num), None, "a row in no table");
         assert_eq!(page_elements(&doc, &page).len(), 4);

@@ -15,7 +15,7 @@ use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
 use craft_wordmodel::props::NumRef;
-use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps};
+use craft_wordmodel::props::{Align, Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps, VMerge};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
 use running::Band;
 
@@ -174,7 +174,20 @@ fn shaded_table_painted(
                 push_text(&mut p, &c.text, chr(c.size, c.bold, c.italic, c.color));
                 let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
                 cells.push(craft_wordmodel::Cell {
-                    props: CellProps { width: Some(w), span: span as u32, shading, ..CellProps::default() },
+                    // A cell spanning rows starts a vertical merge the slots below it continue.
+                    props: CellProps {
+                        width: Some(w),
+                        span: span as u32,
+                        shading,
+                        vmerge: if c.merged {
+                            VMerge::Continue
+                        } else if c.rows_below > 0 {
+                            VMerge::Restart
+                        } else {
+                            VMerge::None
+                        },
+                        ..CellProps::default()
+                    },
                     blocks: vec![craft_wordmodel::para_block(p)],
                     ..Default::default()
                 });

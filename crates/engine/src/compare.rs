@@ -304,7 +304,14 @@ impl crate::Document {
                             color: b.color,
                             rotation: b.rotation - f64::from(info.rotation),
                             font: b.base_font,
-                            cell: cell.map(|c| pdfcraft_export::CellTag { table: c.table, row: c.row, cell: c.cell, header: c.header }),
+                            cell: cell.map(|c| pdfcraft_export::CellTag {
+                                table: c.table,
+                                row: c.row,
+                                cell: c.cell,
+                                header: c.header,
+                                row_span: c.row_span,
+                                col_span: c.col_span,
+                            }),
                             rows,
                             element,
                         }
