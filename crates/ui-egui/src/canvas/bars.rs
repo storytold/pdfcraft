@@ -323,7 +323,7 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             &[("n", &n.to_string()), ("page", &page), ("what", &what)],
         )
     };
-    if bar(Tone::Warn, "triangle-alert", text).dismiss().show(ui).dismissed {
+    if bar(Tone::Warn, IconId::new("triangle-alert"), text).dismiss().show(ui).dismissed {
         view.warn_notice_dismissed.extend(warned.iter().map(|(page, _)| *page));
     }
 }
