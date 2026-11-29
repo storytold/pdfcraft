@@ -157,11 +157,33 @@ impl Document {
         if !self.marks().contains(&kind) {
             return Ok(None);
         }
+        self.unmarked_by(|cos| {
+            let n = pdfcraft_model::pages(cos).len();
+            pdfcraft_edit::remove_marks(cos, &(0..n).collect::<Vec<_>>(), kind)
+        })
+    }
+
+    /// The document without the one header and footer recorded with `old`, and with every other
+    /// mark: what Update of that header and footer replaces it on (#5785), so its preview shows
+    /// the headers and footers OK keeps. `None` when nothing records `old`. Read-only, like
+    /// [`Self::without_marks`].
+    pub fn without_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
+        if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
+            return Ok(None);
+        }
+        // A header and footer gone since the dialog read it removes nothing here: the thumbnail is the page.
+        self.unmarked_by(|cos| pdfcraft_edit::remove_header_footer(cos, old).or(Ok(0)))
+    }
+
+    /// A copy of the document with `remove` applied, for the preview: `None` when it removed nothing.
+    fn unmarked_by(
+        &self,
+        remove: impl FnOnce(&mut pdfcraft_cos::Document) -> Result<usize, pdfcraft_edit::EditError>,
+    ) -> Result<Option<UnmarkedPages>, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            let n = pdfcraft_model::pages(&cos).len();
-            if pdfcraft_edit::remove_marks(&mut cos, &(0..n).collect::<Vec<_>>(), kind).map_err(|e| e.to_string())? == 0 {
+            if remove(&mut cos).map_err(|e| e.to_string())? == 0 {
                 return Ok(None);
             }
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);

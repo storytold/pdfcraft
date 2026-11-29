@@ -211,9 +211,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             remove_marks(doc, pages, MarkKind::HeaderFooter)?;
         }
         Replacing::Only(old) => {
-            let on = header_footers(doc).into_iter().find(|m| m.settings == *old).map(|m| m.pages);
-            let on = on.ok_or_else(|| EditError::Invalid("that header and footer is no longer in the document".into()))?;
-            remove_matching(doc, &on, MarkKind::HeaderFooter, |doc, o| recorded_settings(doc, o).as_ref() == Some(old))?;
+            remove_header_footer(doc, old)?;
         }
     }
     let settings = hf.to_object();
@@ -446,6 +444,16 @@ fn add_background_in_place(doc: &mut Document, pages: &[usize], bg: &Background,
 /// it isn't are [`backdrops_left_off`].
 pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Result<usize, EditError> {
     remove_matching(doc, pages, kind, |_, _| true)
+}
+
+/// Remove the header and footer recorded with `old` from every page it is on, and no other
+/// header and footer: what [`update_header_footer`] takes away before it adds the new one, so
+/// Update's preview can show the pages as OK will leave them. Returns how many mark streams
+/// went; an error when no header and footer records `old` any more.
+pub fn remove_header_footer(doc: &mut Document, old: &HeaderFooter) -> Result<usize, EditError> {
+    let on = header_footers(doc).into_iter().find(|m| m.settings == *old).map(|m| m.pages);
+    let on = on.ok_or_else(|| EditError::Invalid("that header and footer is no longer in the document".into()))?;
+    remove_matching(doc, &on, MarkKind::HeaderFooter, |doc, o| recorded_settings(doc, o).as_ref() == Some(old))
 }
 
 /// [`remove_marks`], only for the mark streams `matches` accepts.
