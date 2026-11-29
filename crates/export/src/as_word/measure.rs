@@ -28,6 +28,8 @@ pub(super) struct Lines {
     pub(super) left: f64,
     /// Where the lines but the last end, the furthest right; `None` for one line.
     pub(super) wrapped_right: Option<[f64; 2]>,
+    /// Where the line that ends furthest right ends.
+    pub(super) right: f64,
 }
 
 impl Lines {
@@ -97,5 +99,6 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
     let wrapped = merged.get(..merged.len() - 1).unwrap_or_default();
     let wrapped_right = (!wrapped.is_empty())
         .then(|| [wrapped.iter().map(|l| l[2]).fold(f64::INFINITY, f64::min), wrapped.iter().map(|l| l[2]).fold(f64::NEG_INFINITY, f64::max)]);
-    Some(Lines { count: merged.len(), pitch, first_bottom: first[1], last_bottom: last[1], first_left: first[0], left, wrapped_right })
+    let right = merged.iter().map(|l| l[2]).fold(f64::NEG_INFINITY, f64::max);
+    Some(Lines { count: merged.len(), pitch, first_bottom: first[1], last_bottom: last[1], first_left: first[0], left, wrapped_right, right })
 }

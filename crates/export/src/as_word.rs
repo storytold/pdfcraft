@@ -58,6 +58,8 @@ const BAND_LINE: f64 = 0.5;
 const MAX_BAND_TEXTS: usize = 2_000;
 /// An indent smaller than this (points) is the column's edge.
 const MIN_INDENT: f64 = 1.0;
+/// The room (a share of the text size) centred lines get past their widest on either side.
+const CENTRED_SLACK: f64 = 0.5;
 
 /// Whether an item is a paragraph, for spacing what follows it.
 #[derive(Clone, Copy)]
@@ -980,6 +982,19 @@ impl<'a> Builder<'a> {
             let first = lines.first_left - lines.left;
             if lines.count > 1 && first.abs() > MIN_INDENT {
                 p.props.indent_first = Some(layout_number(first) as f32);
+            }
+        }
+        // Centred lines wrap at the measure the PDF sets them in, not across the whole column:
+        // indents from either edge to the widest line, with half an em to spare each side for a
+        // line Word sets a little wider.
+        if p.props.numbering.is_none() && p.props.align == Some(Align::Center) && lines.count > 1 {
+            let slack = CENTRED_SLACK * size;
+            let (from_left, from_right) = (lines.first_left.min(lines.left) - left - slack, right - lines.right - slack);
+            if from_left.is_finite() && from_left > MIN_INDENT {
+                p.props.indent_left = Some(layout_number(from_left) as f32);
+            }
+            if from_right.is_finite() && from_right > MIN_INDENT {
+                p.props.indent_right = Some(layout_number(from_right) as f32);
             }
         }
         if lines.justified(right) && matches!(p.props.align, None | Some(Align::Left)) {

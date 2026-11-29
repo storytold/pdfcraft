@@ -3365,6 +3365,29 @@ fn a_paragraph_alone_on_a_tall_band_keeps_its_height() {
     assert_eq!(borders(two, fills, "THANK YOU"), None);
 }
 
+/// A centred paragraph of several lines wraps at the measure the PDF sets it in, narrower than
+/// the column: it is indented from both edges to its widest line, with a little room to spare.
+#[test]
+fn a_centred_paragraph_wraps_at_its_own_measure() {
+    use craft_wordmodel::props::Align;
+    let rows = [
+        ("Our thanks for the chance to work with you on this project, with our", 96.0, 516.0, 20.0),
+        ("whole team. We look forward to bringing the remodel to life", 110.0, 502.0, 30.0),
+        ("with care, clear communication and good craft.", 150.0, 462.0, 25.0),
+    ];
+    let wide = 516.0 - 96.0;
+    let centred = rows_block(&rows, Some(false));
+    let blocks = vec![line("A body line that sets the column's right edge for the page.", 72.0, 540.0, 100.0), centred];
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let doc = craft_docx::read(&docx(&[p], "Centred")).unwrap();
+    let para = body_paragraphs(&doc).into_iter().find(|p| p.plain_text().starts_with("Our thanks")).cloned().expect("the paragraph");
+    assert_eq!(para.props.align, Some(Align::Center));
+    let (l, r) = (f64::from(para.props.indent_left.unwrap_or(0.0)), f64::from(para.props.indent_right.unwrap_or(0.0)));
+    let measure = 540.0 - 72.0 - l - r;
+    assert!(l > 0.0 && r > 0.0, "indented from both edges: {l} {r}");
+    assert!(measure >= wide && measure < wide + 20.0, "about as wide as its widest line: {measure}");
+}
+
 /// Centred lines typed one under another keep their breaks, even when two of them happen to be
 /// as wide as each other: that is not justified text, whose last line starts where its full
 /// lines do. Justified text still wraps at its own measure.
