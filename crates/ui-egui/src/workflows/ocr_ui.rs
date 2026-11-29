@@ -238,6 +238,12 @@ pub(crate) fn keep_asking_while_probing(ctx: &egui::Context) {
     }
 }
 
+/// The engine Edit's automatic reading will use, not always the built-in one: a language only
+/// Tesseract reads needs Tesseract, whatever Automatic would otherwise pick.
+fn auto_ocr_engine(settings: &OcrSettings) -> EngineChoice {
+    if requires_tesseract(&settings.language) { EngineChoice::Tesseract } else { settings.engine }
+}
+
 /// Every engine the dialog offers, in its order.
 const ENGINES: [EngineChoice; 3] = [EngineChoice::Auto, EngineChoice::Ocrs, EngineChoice::Tesseract];
 
@@ -581,12 +587,19 @@ impl PdfCraftApp {
     /// is one undoable step, "Recognize text", and is not run again for that page after Undo.
     /// Without an engine the page waits for one (see [`Self::await_ocr_models`]).
     pub(crate) fn auto_ocr_scanned_page(&mut self, ctx: &egui::Context) {
+        // Pages set aside for want of an engine are read once it can run: Tesseract's probe
+        // finishing or finding a new language pack, or the web models arriving. The check is
+        // cached and never waits on a process, so it may run every frame.
+        if self.views.iter().any(|v| !v.auto_ocr_awaiting_models.is_empty()) {
+            if pdfcraft_engine::ocr::engine_unavailable_reason(auto_ocr_engine(&self.ocr_draft.settings())).is_none() {
+                self.ocr_models_loaded();
+            } else {
+                keep_asking_while_probing(ctx);
+            }
+        }
         let Some(scan) = self.scan_to_read() else { return };
-        // the engine this run will use, not always the built-in one: a language only Tesseract
-        // reads needs Tesseract, whatever Automatic would otherwise pick
         let mut settings = self.ocr_draft.settings();
-        let engine = if requires_tesseract(&settings.language) { EngineChoice::Tesseract } else { settings.engine };
-        if pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_some() {
+        if pdfcraft_engine::ocr::engine_unavailable_reason(auto_ocr_engine(&settings)).is_some() {
             self.await_ocr_models(&scan);
             return;
         }
@@ -612,9 +625,8 @@ impl PdfCraftApp {
         }
     }
 
-    /// The OCR models have just loaded: the scans Edit set aside for want of them may be read.
-    /// Only the web build loads them while running.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    /// An engine can now run (the web models loaded, or Tesseract was found): the scans Edit set
+    /// aside for want of one may be read.
     pub(crate) fn ocr_models_loaded(&mut self) {
         for view in &mut self.views {
             view.auto_ocr_awaiting_models.clear();
@@ -1366,6 +1378,33 @@ mod tests {
         app.ocr_models_loaded();
         assert_eq!(found(&mut app), Some(0), "read once they are in");
         assert!(app.views[0].auto_ocr_skipped.is_empty(), "never taken for no scan");
+    }
+
+    /// A scan set aside for want of an engine leaves the waiting list once that engine can run
+    /// (Tesseract's probe finishing, say), on the desktop as on the web, though the document has
+    /// not changed; while the engine cannot run it stays aside. Which engines this machine has
+    /// decides the branch, so the rule holds either way.
+    #[test]
+    fn a_scan_set_aside_for_want_of_an_engine_is_taken_up_once_one_can_run() {
+        for language in ["en", "it"] {
+            let mut app = app_with(scan());
+            app.ocr_draft.language = language.into();
+            let scan = app.scan_to_read().unwrap();
+            app.await_ocr_models(&scan);
+            // Read mode keeps the page from being read here: only the waiting list is judged.
+            app.mode = Mode::Read;
+            // The answer may change once the background Tesseract probe lands: start it (the first
+            // ask does) and wait for it.
+            let engine = auto_ocr_engine(&app.ocr_draft.settings());
+            let _ = pdfcraft_engine::ocr::engine_unavailable_reason(engine);
+            let settle = std::time::Instant::now();
+            while pdfcraft_engine::ocr::engine_probe_running() && settle.elapsed() < std::time::Duration::from_secs(60) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let can_run = pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none();
+            app.auto_ocr_scanned_page(&egui::Context::default());
+            assert_eq!(app.views[0].auto_ocr_awaiting_models.is_empty(), can_run, "{language}: set aside exactly while no engine can run");
+        }
     }
     /// A finished run Edit started is applied only once Read mode and dialogs are gone, and waits
     /// in the queue until then; one the user asked for is applied at once. The result is made up,
