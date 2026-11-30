@@ -2490,6 +2490,20 @@ mod session {
         assert_eq!(s.run(script("1 + 1", false, "form1[0].page1[0].total[0]", "calculate")).result.as_deref(), Some("2"));
     }
 
+    /// The bound on script object code holds for the engine a session's scripts share, not for each script: scripts that each
+    /// stay under it but together pass it get the objects past it refused, while those already built still serve them.
+    #[test]
+    fn the_script_object_bound_holds_across_a_sessions_scripts() {
+        let mut s = XfaSession::new(XfaDoc { page_count: 1, ..Default::default() });
+        let big = |n: &str| object(n, None, &format!("var v = 1; // {}", "x".repeat(2 << 20)));
+        let all = [big("O1"), big("O2"), big("O3"), big("O4"), object("Small", None, "var v = 1;")];
+        assert_eq!(with_objects(&mut s, "O1.v + O2.v + O3.v", &all).as_deref(), Ok("3"));
+        let e = with_objects(&mut s, "O4.v", &all).unwrap_err();
+        assert!(e.contains("pass 8 MiB"), "{e}");
+        // the refused object counted nothing: a small one still fits, and those built are still there
+        assert_eq!(with_objects(&mut s, "Small.v + O1.v + O3.v", &all).as_deref(), Ok("3"));
+    }
+
     /// The #5079 reproduction on the XFA-open path: an initialize script of `/'/` followed by
     /// 64,000 `(` overflowed the `pdfcraft-xfa-session` thread's stack and aborted the app. The
     /// nesting guard reads past the regex's quote, so the script is refused and the session stays
