@@ -2207,7 +2207,7 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
 fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
     use craft::ui::testing::windows::set_os;
     use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
         let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
         let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
@@ -2224,9 +2224,14 @@ fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
     h.hover_at(empty);
     h.run_steps(1);
     for _ in 0..2 {
-        support::input::one_frame(&mut h, [button(true), button(false)]);
+        support::input::one_frame(&mut h, [button(true)]);
+        support::input::one_frame(&mut h, [button(false)]);
     }
-    assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Maximized(true)));
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(
+        commands.contains(&egui::ViewportCommand::Maximized(true)),
+        "title gap at {empty:?}, strip {strip:?}, Open {open:?}, emitted {commands:?}"
+    );
     h.run_steps(4);
     support::input::one_frame(&mut h, [button(true)]);
     support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
