@@ -795,7 +795,9 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
         descriptor.required_limits = surface_texture_limits(descriptor.required_limits, &adapter.limits());
         descriptor
     });
-    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+    let power_chosen = std::env::var_os("WGPU_POWER_PREF").is_some();
+    let explicit_renderer = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref()) == RendererChoice::Wgpu;
+    if !power_chosen {
         setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
         let displays = display_gpus();
         let compositor = compositor_gpu::compositor_gpu();
@@ -803,7 +805,6 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
         // no display names its GPU, as over Remote Desktop; `pick_adapter` then ranks by kind,
         // most frugal first, as wgpu's own low-power choice does.
         if !displays.is_empty() || compositor.is_some() || cfg!(target_os = "windows") {
-            let explicit_renderer = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref()) == RendererChoice::Wgpu;
             let backend_chosen = explicit_renderer || std::env::var_os("WGPU_BACKEND").is_some();
             setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters, surface| {
                 let usable: Vec<&eframe::wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
@@ -837,7 +838,11 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
         }
     }
     if cfg!(target_os = "windows") && std::env::var_os("WGPU_BACKEND").is_none() {
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL;
+        // An explicit power preference delegates adapter ranking to wgpu. In Auto mode
+        // that bypasses our selector, so exclude its problematic GL surface path here.
+        // With no DX12 adapter, the regular startup retry runs native OpenGL.
+        setup.instance_descriptor.backends =
+            if power_chosen && !explicit_renderer { eframe::wgpu::Backends::DX12 } else { eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL };
     }
     if cfg!(target_os = "windows") {
         setup.instance_descriptor.backend_options.dx12.presentation_system = dx12_presentation(eframe::wgpu::Dx12SwapchainKind::from_env());
