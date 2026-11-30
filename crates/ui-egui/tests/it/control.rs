@@ -1069,10 +1069,10 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     let (mut h, c) = harness();
     ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "ja" }));
     // The menu bar's Edit menu holds Preferences on Windows and Linux. On macOS the in-window bar
-    // takes the Mac layout (`Target::current()`), which moves it to the app menu as Settings….
+    // takes the shell layout (`Target::of_shell`), which moves it to the app menu as Settings….
     // Titles and rows carry their mnemonic ("編集(E)", "環境設定(P)…"), so match by the start of
     // the label.
-    let (menu, preferences) = if cfg!(target_os = "macos") {
+    let (menu, preferences) = if h.ctx.os() == egui::os::OperatingSystem::Mac {
         let ja = pdfcraft_ui_egui::i18n::Lang::from_code("ja").unwrap();
         ("PdfCraft", pdfcraft_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
     } else {
@@ -1148,6 +1148,8 @@ fn japanese_dialogs_errors_and_custom_action_names() {
         ("sign", "署名用のデジタル ID を設定"),
     ] {
         ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": dialog}));
+        // Hosted dialogs publish their access tree on a subsequent frame.
+        settle(&mut h);
         let found = ok(&mut h, &c, "ui.inspect", json!({"query": label}));
         assert!(found["count"].as_u64().unwrap() > 0, "{dialog}: {found}");
     }
