@@ -1045,6 +1045,18 @@ mod xfa_model {
                    Text1.value === '', typeof Text1.value, typeof Text1.value.length].join()";
         let o = run_xfa(src, &ev, &XfaDoc::default(), &f, Limits::default());
         assert_eq!(o.result.as_deref(), Some("Hello,Hello,Hello!,true,false,false,object,undefined"), "{o:?}");
+        // an empty draw's value is still a node with no length, while an empty list stand-in has length 0
+        if let Some(t) = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "Text1")) {
+            t.value.clear();
+        }
+        let o = run_xfa(
+            "[String(Text1.value), typeof Text1.value.length, xfa.datasets.nodes.length].join()",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some(",undefined,0"), "{o:?}");
     }
 
     /// A calculate script finds its siblings by name and yields its last expression, and a
