@@ -1943,9 +1943,10 @@ fn static_field_names_written_as_the_spec_writes_them_bind_to_the_same_data() {
     assert!(d.children.iter().all(|c| c.name == "form1"), "{xdp}");
 }
 
-/// A leading `form` step is the Form DOM when the root subform follows it, so the template field
-/// (and its pictures) is found from a spec-style name; a root subform itself named `form` keeps
-/// its first step when it holds a subform named `form`, as Designer names its objects.
+/// A leading `form` (or `xfa.form`) is the Form DOM when the root subform follows it, so the
+/// template field (and its pictures) is found from a spec-style name; a root subform itself
+/// named `form` (or `xfa`) keeps those steps when it holds what the next one names, as Designer
+/// names its objects.
 #[test]
 fn a_leading_form_step_names_the_form_dom_unless_it_is_the_root_subform() {
     let xml = |body: &str| {
@@ -1968,6 +1969,11 @@ fn a_leading_form_step_names_the_form_dom_unless_it_is_the_root_subform() {
     .unwrap();
     assert_eq!(picture(&nested, "form[0].form[0].x[0]").as_deref(), Some("inner"));
     assert_eq!(picture(&nested, "form[0].x[0]").as_deref(), Some("outer"));
+    // Likewise `xfa.form`: a root subform named `xfa` holding a subform `form` keeps both steps.
+    let (xfa_root, _) =
+        parse(&xml(r#"<subform name="xfa"><subform name="form"><field name="x"><bind><picture>kept</picture></bind></field></subform></subform>"#))
+            .unwrap();
+    assert_eq!(picture(&xfa_root, "xfa[0].form[0].x[0]").as_deref(), Some("kept"));
 }
 
 #[test]

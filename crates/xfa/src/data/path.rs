@@ -52,11 +52,12 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
-/// Unnamed containers (`#subform`) have no data node, and neither has the Form DOM a SOM may
-/// start from (`$form.`, `xfa.form.`). A step without an index is `[0]`, and `\.` is a period
-/// inside a name (XFA 3.3 pp. 72-74, field names of a static form).
+/// Unnamed containers (`#subform`) and `$` steps (`$form.`) have no data node. A step without an
+/// index is `[0]`, and `\.` is a period inside a name (XFA 3.3 pp. 72-74, field names of a static
+/// form). A leading `form.` or `xfa.form.` is kept: without the template it can't be told from
+/// subforms of those names; [`data_path`] leaves it out when it names the Form DOM.
 pub fn som_to_path(som: &str) -> DataPath {
-    let mut path: DataPath = som_steps(som)
+    som_steps(som)
         .iter()
         .filter_map(|seg| {
             let seg = seg.trim();
@@ -69,11 +70,7 @@ pub fn som_to_path(som: &str) -> DataPath {
             };
             Some((name.to_string(), idx.min(100_000)))
         })
-        .collect();
-    if matches!(path.as_slice(), [(xfa, _), (form, _), _, ..] if xfa == "xfa" && form == "form") {
-        path.drain(..2);
-    }
-    path
+        .collect()
 }
 
 /// The steps of a SOM expression: split at each period but one escaped as `\.`, which belongs
@@ -96,21 +93,26 @@ fn som_steps(som: &str) -> Vec<String> {
     steps
 }
 
-/// [`som_to_path`] of a SOM in `tpl`'s form, without a leading `form` step that names the Form
-/// DOM rather than a subform: one the root subform's name follows (`form.PurchaseOrder.…`, XFA
-/// 3.3 p. 73). A root subform named `form` that holds an object named `form` keeps the step, as
-/// `form[0].form[0]` is then the root and that object, the way Designer names them.
+/// [`som_to_path`] of a SOM in `tpl`'s form, without leading `form` or `xfa.form` steps that
+/// name the Form DOM rather than subforms: ones the root subform's name follows
+/// (`form.PurchaseOrder.…`, XFA 3.3 p. 73). A root subform named `form` (or `xfa`) that holds
+/// an object named by the next step keeps the steps, as `form[0].form[0]` (or
+/// `xfa[0].form[0]`) is then the root and that object, the way Designer names them.
 fn form_path(tpl: &Template, som: &str) -> DataPath {
     let mut path = som_to_path(som);
     let root = tpl.root.common.name.as_deref();
-    let names_form_dom = match path.as_slice() {
-        [(first, _), (second, _), ..] => {
-            first == "form" && root == Some(second.as_str()) && !(second == "form" && named(&tpl.root.children, "form", 0).is_some())
-        }
-        _ => false,
+    let name = |i: usize| path.get(i).map(|(n, _)| n.as_str());
+    let prefix = match (name(0), name(1)) {
+        (Some("xfa"), Some("form")) => 2,
+        (Some("form"), _) => 1,
+        _ => 0,
     };
+    let names_form_dom = prefix > 0
+        && root.is_some()
+        && name(prefix) == root
+        && !(name(0) == root && name(1).is_some_and(|n| named(&tpl.root.children, n, 0).is_some()));
     if names_form_dom {
-        path.remove(0);
+        path.drain(..prefix);
     }
     path
 }
