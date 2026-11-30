@@ -41,6 +41,11 @@ pub(super) enum Dest {
 }
 
 impl Layouter<'_> {
+    /// The paragraph defaults the template's outermost containers inherit.
+    pub(super) fn root_para(&self) -> Para {
+        Para { percent_basis: self.options.percent_basis, adjacent_margins: self.options.adjacent_margins, ..Para::default() }
+    }
+
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
         let m = msg.into();
         if self.warned.insert(m.clone()) && self.warnings.len() < 100 {
@@ -256,7 +261,7 @@ impl Layouter<'_> {
         // box) has a path of its own per page rather than every page sharing `[0]`.
         let instance = self.uses.get(idx).map_or(0, |u| u.saturating_sub(1));
         let ctx =
-            Ctx { font: Font::default(), para: Para::default(), som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default() };
+            Ctx { font: Font::default(), para: self.root_para(), som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default() };
         let page_rect = Rect::new(0.0, 0.0, area.width, area.height);
         // What scripts set on this page's master content (a button hidden on this page only) goes
         // on a copy of it for this page; other pages keep the template's.

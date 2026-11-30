@@ -313,7 +313,7 @@ fn layout_inner(
     // One copy of the root for the whole layout: measurements are cached by node address.
     let root_node = Node::Subform(Box::new(tpl.root.clone()));
     let mut l = Layouter::new(tpl, data, areas, &root_node, overrides, options);
-    let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
+    let ctx = Ctx { font: Font::default(), para: l.root_para(), som: String::new() };
     l.new_page()?;
     if tpl.root.common.presence.occupies() {
         l.flow_subform(&root_node, None, &ctx, 0, 0)?;

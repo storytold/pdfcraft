@@ -1,6 +1,8 @@
 //! Choices the XFA specification leaves open, each with the reading the layout takes by default
 //! ([`LayoutOptions`]).
 
+use crate::model::{AdjacentMargins, PercentBasis};
+
 /// Choices for readings of XFA 3.3 that the specification leaves open. The defaults are the
 /// readings the layout takes when none is given ([`crate::layout`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -14,6 +16,10 @@ pub struct LayoutOptions {
     pub break_leaders: BreakLeaders,
     /// Whether moving a subform on whole, before any of it is placed, splits its container.
     pub moved_whole: MovedWhole,
+    /// What a rich-text margin or first-line indent in `%` is a percentage of.
+    pub percent_basis: PercentBasis,
+    /// How one rich-text paragraph's bottom margin and the next one's top margin combine.
+    pub adjacent_margins: AdjacentMargins,
 }
 
 impl LayoutOptions {
@@ -42,6 +48,20 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_moved_whole(mut self, v: MovedWhole) -> Self {
         self.moved_whole = v;
+        self
+    }
+
+    /// Set [`Self::percent_basis`].
+    #[must_use]
+    pub const fn with_percent_basis(mut self, v: PercentBasis) -> Self {
+        self.percent_basis = v;
+        self
+    }
+
+    /// Set [`Self::adjacent_margins`].
+    #[must_use]
+    pub const fn with_adjacent_margins(mut self, v: AdjacentMargins) -> Self {
+        self.adjacent_margins = v;
         self
     }
 }

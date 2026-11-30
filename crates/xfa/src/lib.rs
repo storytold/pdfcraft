@@ -202,6 +202,9 @@ mod leader_tests;
 mod repeat_tests;
 
 #[cfg(test)]
+mod rich_para_tests;
+
+#[cfg(test)]
 mod table_repeat_tests;
 
 #[cfg(test)]

@@ -7,8 +7,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Percents, Placement, Presence, Prop, Props, Rect, RichText, Run, Script,
+    Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -46,6 +46,105 @@ pub fn measure(s: &str) -> Option<f64> {
         _ => return None,
     };
     Some((v * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// The font size, in points, a rich-text `em` (or a `line-height` in `%`) is taken against when
+/// the text sets none of its own (the XFA `font` default).
+const DEFAULT_FONT_SIZE: f64 = 10.0;
+
+/// `n` times `k` points, held to [`measure`]'s limit; `None` unless `n` is a finite number.
+fn scaled(n: &str, k: f64) -> Option<f64> {
+    n.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| (n * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// A CSS length in points: `em` against `size`, other units as [`measure`] reads them; a bare
+/// number is a length only when it is 0. A `%` is [`css_length_or_percent`]'s.
+fn css_length(v: &str, size: f64) -> Option<f64> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix("em") {
+        return scaled(n, size);
+    }
+    if v.parse::<f64>().is_ok() {
+        return measure(v).filter(|n| *n == 0.0);
+    }
+    measure(v)
+}
+
+/// A CSS margin or indent: a length in points ([`css_length`]), or a percentage, which layout
+/// takes of a [`crate::model::PercentBasis`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CssLength {
+    Points(f64),
+    Percent(f64),
+}
+
+impl CssLength {
+    /// The length in points and the percentage, at most one of them `Some`.
+    fn split(v: Option<CssLength>) -> (Option<f64>, Option<f64>) {
+        match v {
+            Some(CssLength::Points(p)) => (Some(p), None),
+            Some(CssLength::Percent(p)) => (None, Some(p)),
+            None => (None, None),
+        }
+    }
+}
+
+/// [`css_length`], or a percentage such as `50%`.
+fn css_length_or_percent(v: &str, size: f64) -> Option<CssLength> {
+    match v.trim().strip_suffix('%') {
+        Some(n) => scaled(n, 1.0).map(CssLength::Percent),
+        None => css_length(v, size).map(CssLength::Points),
+    }
+}
+
+/// A CSS `line-height` in points: a bare number is a multiple of `size`, a `%` a percentage of
+/// it, anything else a length (see [`css_length`]). `None` unless it is above 0.
+fn css_line_height(v: &str, size: f64) -> Option<f64> {
+    let v = v.trim();
+    let points = match v.parse::<f64>() {
+        Ok(_) => scaled(v, size),
+        Err(_) => match v.strip_suffix('%') {
+            Some(n) => scaled(n, size / 100.0),
+            None => css_length(v, size),
+        },
+    };
+    points.filter(|p| *p > 0.0)
+}
+
+/// The value of the last `key` declaration in `css` that `read` can read.
+fn last_readable<T>(css: &str, key: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+    css.split(';').filter_map(|d| d.split_once(':')).filter(|(k, _)| k.trim() == key).filter_map(|(_, v)| read(v.trim())).last()
+}
+
+/// The margins a CSS `style` sets, as left, right, top and bottom: the `margin` shorthand (one
+/// to four lengths, in the order top, right, bottom, left) and its `margin-left`, `-right`,
+/// `-top` and `-bottom` parts, the later declaration winning, each a length or a `%`. `None` where none is set.
+fn css_margins(css: &str, size: f64) -> [Option<CssLength>; 4] {
+    let mut m = [None; 4];
+    for decl in css.split(';') {
+        let Some((k, v)) = decl.split_once(':') else { continue };
+        match k.trim() {
+            "margin-left" => m[0] = css_length_or_percent(v, size).or(m[0]),
+            "margin-right" => m[1] = css_length_or_percent(v, size).or(m[1]),
+            "margin-top" => m[2] = css_length_or_percent(v, size).or(m[2]),
+            "margin-bottom" => m[3] = css_length_or_percent(v, size).or(m[3]),
+            "margin" => {
+                let all: Option<Vec<CssLength>> = v.split_whitespace().map(|t| css_length_or_percent(t, size)).collect();
+                let sides = match all.as_deref() {
+                    Some(&[a]) => Some((a, a, a, a)),
+                    Some(&[a, b]) => Some((a, b, a, b)),
+                    Some(&[a, b, c]) => Some((a, b, c, b)),
+                    Some(&[a, b, c, d]) => Some((a, b, c, d)),
+                    _ => None,
+                };
+                if let Some((top, right, bottom, left)) = sides {
+                    m = [Some(left), Some(right), Some(top), Some(bottom)];
+                }
+            }
+            _ => {}
+        }
+    }
+    m
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -208,6 +307,7 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        percents: Percents::default(),
     }
 }
 
@@ -529,135 +629,158 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
+/// The run and paragraph properties in effect at a point of rich text.
+#[derive(Clone, Default)]
+struct Style {
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    size: Option<f64>,
+    h_scale: Option<f64>,
+    /// The `href` of the `<a>` the text is in.
+    link: Option<std::sync::Arc<str>>,
+    /// The paragraph properties in effect: those that carry on (alignment, first-line
+    /// indent, line height) and the margins of the `p` the text is in.
+    para: ParaSpec,
+}
+/// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
+/// `xfa-font-horizontal-scale`, `text-align`, `text-indent` and `line-height` (an `em`, and a
+/// line height in `%`, against the font size these leave). Anything else is ignored.
+fn styled(base: &Style, css: Option<&str>) -> Style {
+    let mut s = base.clone();
+    let css = css.unwrap_or("");
+    for decl in css.split(';') {
+        let Some((k, v)) = decl.split_once(':') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
+            "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
+            "text-decoration" => s.underline = Some(v.contains("underline")),
+            "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
+            "xfa-font-horizontal-scale" => s.h_scale = scale(v),
+            "text-align" => s.para.h_align = HAlign::parse(Some(v)).or(s.para.h_align),
+            _ => {}
+        }
+    }
+    // The last readable one wins, against the font size the style leaves.
+    let size = s.size.unwrap_or(DEFAULT_FONT_SIZE);
+    if let Some(v) = last_readable(css, "text-indent", |v| css_length_or_percent(v, size)) {
+        (s.para.text_indent, s.para.percents.text_indent) = CssLength::split(Some(v));
+    }
+    if let Some(v) = last_readable(css, "line-height", |v| css_line_height(v, size)) {
+        s.para.line_height = Some(v);
+    }
+    s
+}
+/// `style` in a `p` with `css`: its own margins, and the container's for those it leaves out.
+fn p_style(style: &Style, css: Option<&str>) -> Style {
+    let mut st = styled(style, css);
+    let [left, right, top, bottom] = css_margins(css.unwrap_or(""), st.size.unwrap_or(DEFAULT_FONT_SIZE));
+    let (left, left_pct) = CssLength::split(left);
+    let (right, right_pct) = CssLength::split(right);
+    let (top, top_pct) = CssLength::split(top);
+    let (bottom, bottom_pct) = CssLength::split(bottom);
+    let percents = Percents {
+        margin_left: left_pct,
+        margin_right: right_pct,
+        space_above: top_pct,
+        space_below: bottom_pct,
+        text_indent: st.para.percents.text_indent,
+    };
+    st.para = ParaSpec { margin_left: left, margin_right: right, space_above: top, space_below: bottom, percents, ..st.para };
+    st
+}
+/// A run of `text` in `style`, or of the field `embed` names.
+fn run(style: &Style, text: String, embed: Option<String>) -> Run {
+    Run {
+        text,
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        size: style.size,
+        h_scale: style.h_scale,
+        embed,
+        link: style.link.clone(),
+    }
+}
+/// A paragraph that goes on in `style`'s paragraph properties.
+fn paragraph(style: &Style, line_break: bool) -> Paragraph {
+    Paragraph { runs: Vec::new(), para: style.para.clone(), line_break }
+}
+// Paragraph boundaries from `p` are implicit (dropped when empty); `br` makes an explicit
+// line break that stays even when the line is blank.
+/// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
+/// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
+/// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
+fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for c in n.children() {
+        if c.is_text() {
+            if let Some(t) = c.text()
+                && !t.is_empty()
+            {
+                push_run(out, explicit, run(style, t.to_string(), None));
+            }
+            continue;
+        }
+        if !c.is_element() {
+            continue;
+        }
+        match c.tag_name().name() {
+            "p" => {
+                let st = p_style(style, c.attribute("style"));
+                out.paragraphs.push(paragraph(&st, false));
+                explicit.push(false);
+                walk(c, &st, out, explicit, depth + 1);
+                // The next text starts a new paragraph.
+                out.paragraphs.push(paragraph(style, false));
+                explicit.push(false);
+            }
+            "br" => {
+                out.paragraphs.push(paragraph(style, true));
+                explicit.push(true);
+            }
+            "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
+                let mut st = styled(style, c.attribute("style"));
+                match c.tag_name().name() {
+                    "b" => st.bold = Some(true),
+                    "i" => st.italic = Some(true),
+                    "u" => st.underline = Some(true),
+                    // A link's text keeps where it points; an `<a>` without one (a named
+                    // anchor) leaves the text as it was.
+                    "a" => {
+                        if let Some(href) = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()) {
+                            st.link = Some(std::sync::Arc::from(href));
+                        }
+                    }
+                    _ => {}
+                }
+                let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
+                if let Some(e) = embed {
+                    push_run(out, explicit, run(&st, String::new(), Some(e)));
+                }
+                walk(c, &st, out, explicit, depth + 1);
+            }
+            _ => walk(c, style, out, explicit, depth + 1),
+        }
+    }
+}
+/// Add `run` to the last paragraph, starting one if there is none.
+fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, run: Run) {
+    if out.paragraphs.is_empty() {
+        out.paragraphs.push(Paragraph::default());
+        explicit.push(false);
+    }
+    if let Some(p) = out.paragraphs.last_mut() {
+        p.runs.push(run);
+    }
+}
+
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
 fn parse_rich(body: XmlNode) -> RichText {
-    #[derive(Clone, Default)]
-    struct Style {
-        bold: Option<bool>,
-        italic: Option<bool>,
-        underline: Option<bool>,
-        size: Option<f64>,
-        h_scale: Option<f64>,
-        /// The `href` of the `<a>` the text is in.
-        link: Option<std::sync::Arc<str>>,
-    }
-    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size and
-    /// `xfa-font-horizontal-scale`. Anything else is ignored.
-    fn styled(base: &Style, css: Option<&str>) -> Style {
-        let mut s = base.clone();
-        for decl in css.unwrap_or("").split(';') {
-            let Some((k, v)) = decl.split_once(':') else { continue };
-            let v = v.trim();
-            match k.trim() {
-                "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
-                "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
-                "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
-                "xfa-font-horizontal-scale" => s.h_scale = scale(v),
-                _ => {}
-            }
-        }
-        s
-    }
-    // Paragraph boundaries from `p` are implicit (dropped when empty); `br` makes an explicit
-    // line break that stays even when the line is blank.
-    /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
-    /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
-    /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
-        }
-        for c in n.children() {
-            if c.is_text() {
-                if let Some(t) = c.text()
-                    && !t.is_empty()
-                {
-                    push_run(
-                        out,
-                        explicit,
-                        Run {
-                            text: t.to_string(),
-                            bold: style.bold,
-                            italic: style.italic,
-                            underline: style.underline,
-                            size: style.size,
-                            h_scale: style.h_scale,
-                            embed: None,
-                            link: style.link.clone(),
-                        },
-                    );
-                }
-                continue;
-            }
-            if !c.is_element() {
-                continue;
-            }
-            match c.tag_name().name() {
-                "p" => {
-                    let align = c.attribute("style").and_then(|s| {
-                        s.split(';')
-                            .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
-                    });
-                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
-                    explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
-                    // The next text starts a new paragraph.
-                    out.paragraphs.push(Paragraph::default());
-                    explicit.push(false);
-                }
-                "br" => {
-                    out.paragraphs.push(Paragraph::default());
-                    explicit.push(true);
-                }
-                "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
-                    let mut st = styled(style, c.attribute("style"));
-                    match c.tag_name().name() {
-                        "b" => st.bold = Some(true),
-                        "i" => st.italic = Some(true),
-                        "u" => st.underline = Some(true),
-                        // A link's text keeps where it points; an `<a>` without one (a named
-                        // anchor) leaves the text as it was.
-                        "a" => {
-                            if let Some(href) = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()) {
-                                st.link = Some(std::sync::Arc::from(href));
-                            }
-                        }
-                        _ => {}
-                    }
-                    let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
-                        push_run(
-                            out,
-                            explicit,
-                            Run {
-                                text: String::new(),
-                                bold: st.bold,
-                                italic: st.italic,
-                                underline: st.underline,
-                                size: st.size,
-                                h_scale: st.h_scale,
-                                embed: Some(e),
-                                link: st.link.clone(),
-                            },
-                        );
-                    }
-                    walk(c, &st, out, explicit, depth + 1);
-                }
-                _ => walk(c, style, out, explicit, depth + 1),
-            }
-        }
-    }
-    fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, run: Run) {
-        if out.paragraphs.is_empty() {
-            out.paragraphs.push(Paragraph::default());
-            explicit.push(false);
-        }
-        if let Some(p) = out.paragraphs.last_mut() {
-            p.runs.push(run);
-        }
-    }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
     walk(body, &Style::default(), &mut out, &mut explicit, 0);

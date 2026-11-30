@@ -296,6 +296,70 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    /// The margins and indent written in `%`; one set here wins over the length beside it.
+    pub percents: Percents,
+}
+
+/// What a rich-text margin or first-line indent written in `%` is a percentage of. The XFA
+/// text says a space's width (XFA 3.3 pp. 36-37); CSS, which XFA rich text otherwise follows,
+/// says the width of the box the paragraph is set in (CSS 2.1 sections 8.3 and 16.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PercentBasis {
+    /// The width of the box the text is set in, as CSS reads it: the default.
+    #[default]
+    BoxWidth,
+    /// The width of a space in the paragraph's font, as the XFA text reads it.
+    SpaceWidth,
+}
+
+/// What becomes of a rich-text paragraph's `margin-bottom` and the next one's `margin-top`. CSS,
+/// which XFA rich text follows, collapses them into the larger (CSS 2.1 section 8.3.1); the XFA
+/// `para` element's own space above and below adds (XFA 3.3 p. 743), and the rich-text pages
+/// (pp. 1190-1196) don't say which holds for margins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AdjacentMargins {
+    /// The larger of the two, as CSS reads it: the default. A negative margin takes from it.
+    #[default]
+    Collapse,
+    /// Both, one after the other, as the `para` element's space is.
+    Add,
+}
+
+impl AdjacentMargins {
+    /// The space between a margin `below` one paragraph and one `above` the next.
+    pub fn between(self, below: f64, above: f64) -> f64 {
+        match self {
+            AdjacentMargins::Add => below + above,
+            AdjacentMargins::Collapse => below.max(above).max(0.0) + below.min(above).min(0.0),
+        }
+    }
+}
+
+/// Paragraph margins and first-line indent given in `%` (100 is the whole [`PercentBasis`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Percents {
+    pub margin_left: Option<f64>,
+    pub margin_right: Option<f64>,
+    pub space_above: Option<f64>,
+    pub space_below: Option<f64>,
+    pub text_indent: Option<f64>,
+}
+
+impl Percents {
+    /// `spec`'s percentages over these, where `spec` gives no length in points instead.
+    fn apply(&self, spec: &ParaSpec) -> Percents {
+        let pick = |pt: Option<f64>, pct: Option<f64>, inherited: Option<f64>| if pt.is_some() { pct } else { pct.or(inherited) };
+        let p = &spec.percents;
+        Percents {
+            margin_left: pick(spec.margin_left, p.margin_left, self.margin_left),
+            margin_right: pick(spec.margin_right, p.margin_right, self.margin_right),
+            space_above: pick(spec.space_above, p.space_above, self.space_above),
+            space_below: pick(spec.space_below, p.space_below, self.space_below),
+            text_indent: pick(spec.text_indent, p.text_indent, self.text_indent),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,9 +373,38 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    /// Margins and indent in `%`, which win over the lengths above once resolved.
+    pub percents: Percents,
+    /// What [`Self::percents`] are of; set once for the whole layout.
+    pub percent_basis: PercentBasis,
+    /// How adjacent rich-text margins combine; set once for the whole layout.
+    pub adjacent_margins: AdjacentMargins,
 }
 
 impl Para {
+    /// This paragraph with its `%` values made points: of `box_width`, or of `space` (a space's
+    /// width in its font), as [`Self::percent_basis`] says.
+    pub fn resolved(&self, box_width: f64, space: f64) -> Para {
+        let basis = match self.percent_basis {
+            PercentBasis::BoxWidth => box_width,
+            PercentBasis::SpaceWidth => space,
+        };
+        let of = |pct: Option<f64>, pt: f64| match pct.map(|n| n / 100.0 * basis) {
+            Some(v) if v.is_finite() => v.clamp(-100_000.0, 100_000.0),
+            _ => pt,
+        };
+        let p = self.percents;
+        Para {
+            margin_left: of(p.margin_left, self.margin_left),
+            margin_right: of(p.margin_right, self.margin_right),
+            space_above: of(p.space_above, self.space_above),
+            space_below: of(p.space_below, self.space_below),
+            text_indent: of(p.text_indent, self.text_indent),
+            percents: Percents::default(),
+            ..self.clone()
+        }
+    }
+
     pub fn apply(&self, spec: &ParaSpec) -> Para {
         Para {
             h_align: spec.h_align.unwrap_or(self.h_align),
@@ -322,6 +415,9 @@ impl Para {
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            percents: self.percents.apply(spec),
+            percent_basis: self.percent_basis,
+            adjacent_margins: self.adjacent_margins,
         }
     }
 }
@@ -814,7 +910,12 @@ impl RichText {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paragraph {
     pub runs: Vec<Run>,
-    pub h_align: Option<HAlign>,
+    /// What the XHTML paragraph's `style` sets: alignment, margins, first-line indent, line
+    /// height and the space above and below. `None` takes the container's `para`.
+    pub para: ParaSpec,
+    /// Started by a `br` inside an XHTML paragraph: its lines go on from the paragraph before,
+    /// with no first-line indent and no space between them.
+    pub line_break: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
