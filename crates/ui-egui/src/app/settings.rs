@@ -148,6 +148,8 @@ impl Comment {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Signature {
+    /// Both saved slots use screen-space pad coordinates. Absent in 0.23.0 configurations.
+    pub pad_coordinates: Option<bool>,
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
@@ -161,6 +163,22 @@ pub struct Signature {
 }
 
 impl Signature {
+    pub(crate) fn restored_slots(&self) -> Option<craft::review::ui::signature::SignatureSettings> {
+        let slots = self.signatures.clone()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pad_coordinates != Some(true)
+            && !is_nightly()
+            && [&slots.signature, &slots.initials].into_iter().any(|s| matches!(s, Some(craft::review::SavedSignature::Drawn(_))))
+            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files())
+            && let Some(source) = previous.signature.signatures
+        {
+            let mut repaired = slots;
+            crate::fill_sign::recover_imported_strokes(&mut repaired, &source);
+            return Some(repaired);
+        }
+        Some(slots)
+    }
+
     /// The table's name in `config.toml`.
     pub const KEY: &'static str = "signature";
 }
@@ -686,6 +704,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let signatures = has_slots.then(|| crate::fill_sign::legacy_signatures(&Value::Object(root.clone())));
         let sign_graphic = r.value("sign_graphic").and_then(legacy_sign_graphic);
         Signature {
+            pad_coordinates: Some(true),
             signatures,
             sign_graphic,
             digital_ids: r.list("digital_ids"),

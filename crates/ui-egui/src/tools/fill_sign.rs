@@ -291,7 +291,11 @@ fn legacy_saved(v: &serde_json::Value) -> Option<SavedSignature> {
 
 /// The old pad measured upward from its bottom edge and used its width for both axes.
 fn legacy_drawn(value: &serde_json::Value) -> Option<SavedSignature> {
-    let mut strokes: Vec<Vec<[f32; 2]>> = serde_json::from_value(value.clone()).ok()?;
+    let strokes = serde_json::from_value(value.clone()).ok()?;
+    converted_legacy_strokes(strokes)
+}
+
+fn converted_legacy_strokes(mut strokes: Vec<Vec<[f32; 2]>>) -> Option<SavedSignature> {
     for point in strokes.iter_mut().flatten() {
         point[1] = 1.0 - point[1] / PAD_HEIGHT_OVER_WIDTH;
         if !point.iter().all(|v| v.is_finite()) {
@@ -299,6 +303,38 @@ fn legacy_drawn(value: &serde_json::Value) -> Option<SavedSignature> {
         }
     }
     Some(SavedSignature::Drawn(strokes))
+}
+
+/// Version 0.23.0 copied old pen coordinates unchanged. Repair only slots that still
+/// match the original after conversion; a new drawing can coexist with old initials.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recover_imported_strokes(current: &mut SignatureSettings, source: &SignatureSettings) {
+    for (slot, old) in [(&mut current.signature, &source.signature), (&mut current.initials, &source.initials)] {
+        if let (Some(SavedSignature::Drawn(points)), Some(SavedSignature::Drawn(_))) = (&*slot, old)
+            && converted_legacy_strokes(points.clone()).as_ref() == old.as_ref()
+        {
+            *slot = old.clone();
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn repair_only_matches_unchanged_0230_legacy_ink() {
+    let old = vec![vec![[0.2, 0.05], [0.7, 0.2]]];
+    let replacement = SavedSignature::Drawn(vec![vec![[0.1, 0.3], [0.9, 0.8]]]);
+    let mut source = SignatureSettings::default();
+    source.signature = converted_legacy_strokes(old.clone());
+    source.initials = source.signature.clone();
+    let mut current = SignatureSettings::default();
+    current.signature = Some(replacement.clone());
+    current.initials = Some(SavedSignature::Drawn(old));
+    recover_imported_strokes(&mut current, &source);
+    assert_eq!(current.signature, Some(replacement));
+    assert_eq!(current.initials, source.initials);
+    let repaired = current.clone();
+    recover_imported_strokes(&mut current, &source);
+    assert_eq!(current, repaired);
 }
 
 /// An image stored as a bare base64 PNG string (the older settings form), within the 4 MiB cap.
