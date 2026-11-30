@@ -2722,6 +2722,52 @@ fn an_item_between_two_rows_of_a_table_stands_between_its_parts() {
     }
 }
 
+/// A picture behind a table (a page's background, a watermark across the page, a box drawn
+/// under the whole table) is not between its rows, though its middle falls in the gap between
+/// two of them: the table stays whole.
+#[test]
+fn a_picture_behind_a_table_leaves_it_whole() {
+    use crate::layout::{Item, items};
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    for size in [9.0, 12.0] {
+        let pitch = 6.0 * size;
+        let row = |k: u32| {
+            let top = 700.0 - pitch * f64::from(k);
+            [
+                Block { size, cell: tag(k, 10 * k), ..block(&format!("Condition {k}"), 72.0, top - size, 200.0, top) },
+                Block { size, cell: tag(k, 10 * k + 1), ..block(&format!("What it means {k}"), 250.0, top - size, 400.0, top) },
+            ]
+        };
+        let blocks: Vec<Block> = (0..4).flat_map(row).collect();
+        let image = |rect: [f64; 4]| Image {
+            ext: "png",
+            bytes: b"\x89PNG\r\n\x1a\n".as_slice().into(),
+            rect,
+            size: [rect[2] - rect[0], rect[3] - rect[1]],
+            rotation: 0.0,
+        };
+        // Each picture's middle is in the gap between the second and third rows.
+        let gap = 700.0 - pitch * 1.5 - size / 2.0;
+        let behind = [
+            // A watermark across the page, wider than the table.
+            image([0.0, gap - 150.0, 612.0, gap + 150.0]),
+            // A box drawn under the whole table.
+            image([70.0, 700.0 - 3.0 * pitch - size - 2.0, 402.0, 702.0]),
+        ];
+        for im in behind {
+            let page = Page { width: 612.0, height: 792.0, blocks: blocks.clone(), images: vec![im], ..Page::default() };
+            let tables: Vec<usize> = items(std::slice::from_ref(&page))
+                .iter()
+                .filter_map(|it| match it {
+                    Item::Table(t) => Some(t.rows.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(tables, [4], "{size}: {:?}", page.images.first().map(|im| im.rect));
+        }
+    }
+}
+
 /// Two tables one under the other stay two tables, kept apart by a paragraph with no text,
 /// which takes the least room Word sets a line in rather than a line of body text the page does
 /// not have between them.

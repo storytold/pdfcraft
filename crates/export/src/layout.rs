@@ -2194,11 +2194,14 @@ fn row_extent(row: &[Cell]) -> Option<[f64; 2]> {
 }
 
 /// `t` split between two of its rows wherever one of `strays` (the boxes of the page's other
-/// items, sorted by their middles) stands in the gap between them: its middle lower than the
-/// one row's text and higher than the next's, across the table's width. A cell that covers rows
-/// below its own (`rows_below`) keeps them together. Each part keeps the columns and rules. At
-/// most [`STRAY_BUDGET`] boxes are looked at; past it the rest of the table stays whole.
-fn split_at_strays(t: Table, strays: &[[f64; 4]]) -> Vec<Table> {
+/// items, sorted by their middles, each marked when it is a picture) stands in the gap between
+/// them: its middle lower than the one row's text and higher than the next's, across the table's
+/// width. A picture parts the table only when it lies within the table's width and doesn't cover
+/// the table's whole box (each to [`COL_TOL`]): a page's background or a watermark drawn behind
+/// the table is under its rows, not between them. A cell that covers rows below its own
+/// (`rows_below`) keeps them together. Each part keeps the columns and rules. At most
+/// [`STRAY_BUDGET`] boxes are looked at; past it the rest of the table stays whole.
+fn split_at_strays(t: Table, strays: &[([f64; 4], bool)]) -> Vec<Table> {
     let extents: Vec<Option<[f64; 2]>> = t.rows.iter().map(|r| row_extent(r)).collect();
     // The rows that a cell above still covers: no cut just above them.
     let mut covered = vec![false; t.rows.len()];
@@ -2209,6 +2212,16 @@ fn split_at_strays(t: Table, strays: &[[f64; 4]]) -> Vec<Table> {
         }
     }
     let middle = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
+    let tr = t.rect;
+    let parts_table = |&(r, picture): &([f64; 4], bool)| {
+        if picture {
+            let within = r[0] >= tr[0] - COL_TOL && r[2] <= tr[2] + COL_TOL;
+            let covers = r[0] <= tr[0] + COL_TOL && r[1] <= tr[1] + COL_TOL && r[2] >= tr[2] - COL_TOL && r[3] >= tr[3] - COL_TOL;
+            within && !covers
+        } else {
+            r[0] < tr[2] && r[2] > tr[0]
+        }
+    };
     let mut budget = STRAY_BUDGET;
     let mut cuts = Vec::new();
     for k in 1..t.rows.len() {
@@ -2217,13 +2230,8 @@ fn split_at_strays(t: Table, strays: &[[f64; 4]]) -> Vec<Table> {
         if covered.get(k).copied().unwrap_or(true) || low >= high {
             continue;
         }
-        let from = strays.partition_point(|r| middle(r) <= low);
-        let stands = strays
-            .iter()
-            .skip(from)
-            .take_while(|r| middle(r) < high)
-            .take_while(|_| super::flow::step(&mut budget))
-            .any(|r| r[0] < t.rect[2] && r[2] > t.rect[0]);
+        let from = strays.partition_point(|(r, _)| middle(r) <= low);
+        let stands = strays.iter().skip(from).take_while(|(r, _)| middle(r) < high).take_while(|_| super::flow::step(&mut budget)).any(parts_table);
         if stands {
             cuts.push(k);
         }
@@ -2275,9 +2283,13 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         // What the page sets between two rows of a table without being one of its cells (a
         // note, a connector of a flow chart, a picture) is read where it stands: the table ends
         // above it and goes on below it.
-        let mut strays: Vec<[f64; 4]> =
-            parts.iter().map(|(r, _, _)| *r).chain(p.images.iter().map(|im| im.rect)).filter(|r| r.iter().all(|v| v.is_finite())).collect();
-        strays.sort_by(|a, b| (a[1] + a[3]).total_cmp(&(b[1] + b[3])));
+        let mut strays: Vec<([f64; 4], bool)> = parts
+            .iter()
+            .map(|(r, _, _)| (*r, false))
+            .chain(p.images.iter().map(|im| (im.rect, true)))
+            .filter(|(r, _)| r.iter().all(|v| v.is_finite()))
+            .collect();
+        strays.sort_by(|(a, _), (b, _)| (a[1] + a[3]).total_cmp(&(b[1] + b[3])));
         let tables: Vec<Table> = tables.into_iter().flat_map(|t| split_at_strays(t, &strays)).collect();
         parts.extend(tables.into_iter().map(|t| (t.rect, body, Item::Table(t))));
         parts.extend(p.images.iter().map(|im| (im.rect, (im.rect[3] - im.rect[1]).max(body), Item::Img(im))));
