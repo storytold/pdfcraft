@@ -65,7 +65,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         Shape::RedactOutside { keep, outer } => {
             let quads = crate::types::outside_quads(*keep, *outer);
             if quads.is_empty() || !finite(keep) || !quads.iter().all(|q| finite(q)) {
-                return Err(bad("area outside the kept box (none)"));
+                return Err(bad("kept box (it must be finite and leave some of the page outside it)"));
             }
             bounds(quads.iter().flat_map(|q| q.as_chunks::<2>().0.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>()))
                 .ok_or_else(|| bad("area outside the kept box"))?

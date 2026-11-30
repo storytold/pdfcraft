@@ -161,8 +161,20 @@ pub(crate) struct Output {
     pub error: Option<RedactError>,
 }
 
+/// Whether `b` lies clear of the kept box `keep`, or has no computable place (see
+/// [`Scope::outside`]).
+pub(crate) fn beyond(keep: [f64; 4], b: [f64; 4]) -> bool {
+    let unplaced = b.iter().any(|v| !v.is_finite()) || b[0] > b[2] || b[1] > b[3];
+    unplaced || b[2] < keep[0] || b[0] > keep[2] || b[3] < keep[1] || b[1] > keep[3]
+}
+
 pub(crate) struct Scope<'a> {
     pub rects: &'a [[f64; 4]],
+    /// For each mark on the page that removes everything outside a kept box: the box, and the
+    /// index in `rects` of one of the areas outside it. Content clear of the box, or whose place
+    /// can't be computed (a non-finite coordinate), is counted under that area: the areas'
+    /// arithmetic loses a box far out (`1e150 + 8 == 1e150`), and no box holds a NaN.
+    pub outside: Vec<(usize, [f64; 4])>,
     pub mode: Mode,
     pub report: &'a mut Report,
     /// What the images it clears may spend, shared by all the pages of a run.
@@ -218,6 +230,7 @@ impl<'a> Scope<'a> {
     pub fn new(rects: &'a [[f64; 4]], mode: Mode, report: &'a mut Report, budget: DecodeBudget, images: &'a mut ImageBudget) -> Self {
         Scope {
             rects,
+            outside: Vec::new(),
             mode,
             report,
             images,
@@ -246,6 +259,12 @@ impl<'a> Scope<'a> {
     /// that read the forms drawing through the page's resources ([`prune`]) to go on spending.
     pub(crate) fn into_budget(self) -> DecodeBudget {
         self.budget
+    }
+
+    /// This scope with `outside` set (see [`Scope::outside`]).
+    pub fn with_outside(mut self, outside: Vec<(usize, [f64; 4])>) -> Self {
+        self.outside = outside;
+        self
     }
 
     /// Keep at most `room` bytes of removed text: what earlier pages left of the document's
@@ -297,11 +316,18 @@ impl<'a> Scope<'a> {
     }
 
     fn hits(&self, b: [f64; 4]) -> bool {
-        self.rects.iter().any(|r| overlaps(*r, b, 0.0))
+        self.rects.iter().any(|r| overlaps(*r, b, 0.0)) || self.beyond_kept(b).is_some()
     }
 
     fn covered(&self, b: [f64; 4]) -> bool {
-        self.rects.iter().any(|r| contains(*r, b, 0.01))
+        self.rects.iter().any(|r| contains(*r, b, 0.01)) || self.beyond_kept(b).is_some()
+    }
+
+    /// The index of an area outside a kept box that `b` falls in by [`Scope::outside`]: `b` is
+    /// clear of the box, or has no computable place (`Matrix::bbox` drops NaN corners, so a box
+    /// of NaN corners comes out inverted). Content that crosses the box's edge is left to `rects`.
+    fn beyond_kept(&self, b: [f64; 4]) -> Option<usize> {
+        self.outside.iter().find(|(_, k)| beyond(*k, b)).map(|&(i, _)| i)
     }
 
     /// Which regions a glyph box counts as under? Any real overlap does (more than a fifth of
@@ -310,6 +336,10 @@ impl<'a> Scope<'a> {
     /// count when their origin is inside. Empty = under no region (a glyph kept). A glyph may
     /// lie under several regions at once (overlapping marks); each is reported.
     fn glyph_rects(&self, b: [f64; 4], origin: (f64, f64)) -> Vec<usize> {
+        let (ox, oy) = origin;
+        if let Some(i) = self.beyond_kept(b).or_else(|| self.beyond_kept([ox, oy, ox, oy]).filter(|_| !ox.is_finite() || !oy.is_finite())) {
+            return vec![i];
+        }
         let (gw, gh) = (b[2] - b[0], b[3] - b[1]);
         if gw < 0.01 || gh < 0.01 {
             return self
@@ -900,6 +930,11 @@ impl Walk {
     /// A shading fills the current clip: the regions are clipped out. Removing hidden content has
     /// no regions, so the shading and its name stay as they are.
     fn shading(gs: &Gs, scope: &Scope<'_>, clipped: &mut HashSet<usize>, op: Op, piece: &mut Piece) -> Option<Op> {
+        if !scope.outside.is_empty() && !gs.ctm.0.iter().all(|v| v.is_finite()) {
+            // A shading whose space has no computable place can't be shown inside the kept box.
+            piece.changed = true;
+            return None;
+        }
         let Some(c) = clip_out(scope.rects, &gs.ctm, [-1e6, -1e6, 1e6, 1e6]).filter(|c| !c.is_empty()) else { return Some(op) };
         piece.changed = true;
         clipped.insert(op.span.start);

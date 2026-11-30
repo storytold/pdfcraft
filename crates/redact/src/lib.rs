@@ -602,7 +602,8 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
 }
 
 /// How far the area outside a mark's kept box reaches when content is removed: without end, in
-/// effect, so content drawn past the mark's strips can't survive the apply.
+/// effect, so content drawn past the mark's strips can't survive the apply. Content clear of the
+/// box, or with no finite place, is counted outside it too ([`interp::Scope::outside`]).
 const UNBOUNDED: f64 = 1e100;
 
 /// The areas content is removed from for `m`: its rects, and for a mark with a kept box,
@@ -614,6 +615,21 @@ fn apply_rects(m: &Mark) -> impl Iterator<Item = [f64; 4]> + '_ {
         [[-u, -u, u, ky0], [-u, ky1, u, u], [-u, ky0, kx0, ky1], [kx1, ky0, u, ky1]]
     });
     m.rects.iter().copied().chain(open.into_iter().flatten())
+}
+
+/// For each of `marks` with a kept box: the box, and the index of the first area outside it in
+/// the areas [`apply_rects`] gives for `marks` in order ([`interp::Scope::outside`]).
+fn outside_areas(marks: &[&Mark]) -> Vec<(usize, [f64; 4])> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for m in marks {
+        at += m.rects.len();
+        if let Some(keep) = m.keep {
+            out.push((at, keep));
+            at += 4;
+        }
+    }
+    out
 }
 
 /// [`apply`] without the copy: an error can leave `doc` part redacted.
@@ -688,7 +704,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     for &(pi, page_marks) in &groups {
         let page = pdfcraft_model::pages(doc).swap_remove(pi);
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| apply_rects(m)).collect();
-        redact_page_content(doc, &mut applying, pi, &page, &rects).map_err(|e| e.on_page(pi + 1))?;
+        redact_page_content(doc, &mut applying, pi, &page, &rects, outside_areas(page_marks)).map_err(|e| e.on_page(pi + 1))?;
         remove_page_annotations(doc, &mut applying, pi, &page, &rects, page_marks)?;
     }
     if applying.images.refused() > 0 {
@@ -857,7 +873,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let mut residue = 0;
     for &(pi, page_marks) in &groups {
         let page = pdfcraft_model::pages(doc).swap_remove(pi);
-        let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
+        let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| apply_rects(m)).collect();
         let mut budget = pdfcraft_cos::DecodeBudget::page();
         let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
         // The overlay stream draws text of its own: the overlay label is allowed.
@@ -867,7 +883,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         let mut scratch = Report::default();
         // Verifying doesn't decode images: what clearing left is read as the page draws it.
         let mut images = pdfcraft_cos::ImageBudget::with_work(0);
-        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images);
+        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images).with_outside(outside_areas(page_marks));
         residue += process(doc, &mut scope, &original, &resources, pdfcraft_content::Matrix::IDENTITY).residue;
     }
     if residue > 0 {
@@ -946,6 +962,7 @@ fn redact_page_content(
     pi: usize,
     page: &pdfcraft_model::Page,
     rects: &[[f64; 4]],
+    outside: Vec<(usize, [f64; 4])>,
 ) -> Result<(), RedactError> {
     let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, .. } = applying;
     // 1. Content.
@@ -954,7 +971,7 @@ fn redact_page_content(
     let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     // What the walk leaves of the page's allowance, the cleanups below spend.
     let (out, mut budget) = {
-        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room);
+        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_outside(outside).with_removed_room(*removed_room);
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
         removed_text.append(&mut scope.removed_text);
@@ -1127,7 +1144,9 @@ fn remove_page_annotations(
         // Unknown geometry is not evidence that the annotation misses every mark. Refuse rather
         // than keep potentially sensitive annotation text or appearances after a successful apply.
         let bounds = rect_of(doc, d.get(b"Rect")).ok_or(RedactError::UnreadableAnnotation { page: pi + 1, annotation: i + 1 })?;
-        if rects.iter().any(|x| pdfcraft_content::overlaps(*x, bounds, 0.0)) {
+        if rects.iter().any(|x| pdfcraft_content::overlaps(*x, bounds, 0.0))
+            || page_marks.iter().filter_map(|m| m.keep).any(|k| interp::beyond(k, bounds))
+        {
             match r {
                 Some(r) => removed.push(r),
                 None => inline_gone[i] = true,

@@ -499,10 +499,10 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
     let rects = [[5.0, 99.0, 200.0, 102.0]];
     let kept = |a: &Applying| a.removed_text.iter().map(String::len).sum::<usize>();
     let first = pdfcraft_model::pages(&doc).swap_remove(0);
-    redact_page_content(&mut doc, &mut applying, 0, &first, &rects).unwrap();
+    redact_page_content(&mut doc, &mut applying, 0, &first, &rects, Vec::new()).unwrap();
     assert_eq!((kept(&applying), applying.removed_cut), (9_216_000, false), "one page fits");
     let second = pdfcraft_model::pages(&doc).swap_remove(1);
-    redact_page_content(&mut doc, &mut applying, 1, &second, &rects).unwrap();
+    redact_page_content(&mut doc, &mut applying, 1, &second, &rects, Vec::new()).unwrap();
     assert!(applying.removed_cut, "the second page passes the document's limit");
     assert!(kept(&applying) <= interp::MAX_REMOVED_BYTES, "kept {} bytes", kept(&applying));
 }
@@ -7401,4 +7401,104 @@ fn an_outside_mark_takes_content_past_its_strips_and_keeps_its_box() {
     apply(&mut doc, None).unwrap();
     let c = content(&doc, 0);
     assert!(c.contains("LEFT") && !c.contains("KEPT") && !c.contains("FAR"), "{c}");
+}
+
+/// Adds a mark over everything outside the box `[90 90 210 130]`.
+fn mark_outside_box(doc: &mut Document) {
+    let shape = Shape::RedactOutside { keep: [90.0, 90.0, 210.0, 130.0], outer: [0.0, 0.0, 300.0, 300.0] };
+    let style = Style::default_for(&shape);
+    add_annotation(doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default()).unwrap();
+}
+
+/// A mark over everything outside a box takes text at any distance, and text whose place can't
+/// be computed (an infinite scale times a zero gives NaN), and keeps the text in its box.
+#[test]
+fn an_outside_mark_takes_text_at_any_distance_or_with_no_place() {
+    let page = b"BT /F1 10 Tf 100 100 Td (KEPT) Tj ET q 1 0 0 1 1.0e150 0 cm BT /F1 10 Tf 0 0 Td (FARAWAY) Tj ET Q q 1.0e999 0 0 1.0e999 0 0 cm BT /F1 10 Tf 0 0 Td (NOWHERE) Tj ET Q";
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("KEPT") && !c.contains("FARAWAY") && !c.contains("NOWHERE"), "{c}");
+}
+
+/// The same holds for paths: one drawn far out and one with no computable place go.
+#[test]
+fn an_outside_mark_takes_paths_at_any_distance_or_with_no_place() {
+    let page = b"100 100 7 7 re f q 1 0 0 1 1.0e150 0 cm 0 0 8 8 re f Q q 1.0e999 0 0 1.0e999 0 0 cm 0 0 9 9 re f Q";
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("7 7 re") && !c.contains("8 8 re") && !c.contains("9 9 re"), "{c}");
+}
+
+/// And for images: one placed far out and one with no computable place are removed.
+#[test]
+fn an_outside_mark_takes_images_at_any_distance_or_with_no_place() {
+    let img = stream("/Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [255, 255, 255, 255]);
+    let page = b"q 10 0 0 10 100 100 cm /ImKeep Do Q q 10 0 0 10 1.0e150 0 cm /ImFar Do Q q 1.0e999 0 0 1.0e999 0 0 cm /ImNone Do Q";
+    let mut doc = one_page(page, "/XObject << /ImKeep 7 0 R /ImFar 8 0 R /ImNone 9 0 R >>", vec![img.clone(), img.clone(), img]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    let r = apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("/ImKeep Do") && !c.contains("/ImFar Do") && !c.contains("/ImNone Do"), "{c} {r:?}");
+}
+
+/// The verifier counts the same way: text with no computable place is residue under a mark
+/// that removes everything outside a box, and is not under an ordinary mark.
+#[test]
+fn the_verifier_counts_text_with_no_place_outside_a_kept_box() {
+    let mut doc = one_page(b"q 1.0e999 0 0 1.0e999 0 0 cm BT /F1 10 Tf 0 0 Td (NOWHERE) Tj ET Q", "", vec![]);
+    let rects = [[0.0, 0.0, 300.0, 90.0]];
+    assert_eq!(under(&mut doc, 0, &rects), 0);
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let mut budget = pdfcraft_cos::DecodeBudget::page();
+    let (_, data) = page_streams_within(&doc, &p.dict, 0, &mut budget).unwrap();
+    let res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+    let mut rep = Report::default();
+    let mut images = pdfcraft_cos::ImageBudget::with_work(0);
+    let mut scope = Scope::new(&rects, Mode::Verify, &mut rep, budget, &mut images).with_outside(vec![(0, [90.0, 90.0, 210.0, 130.0])]);
+    assert!(process(&mut doc, &mut scope, &data, &res, pdfcraft_content::Matrix::IDENTITY).residue > 0);
+}
+
+/// A shading painted in a space with no computable place goes under such a mark; one painted in
+/// the page's own space is clipped to the kept box instead.
+#[test]
+fn an_outside_mark_takes_a_shading_with_no_place() {
+    let shading =
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 300 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
+    let page = b"/ShKeep sh q 1.0e999 0 0 1.0e999 0 0 cm /ShNone sh Q";
+    let mut doc = one_page(page, "/Shading << /ShKeep 7 0 R /ShNone 7 0 R >>", vec![shading.as_bytes().to_vec()]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("/ShKeep sh") && !c.contains("/ShNone sh"), "{c}");
+}
+
+/// A comment placed far out goes under such a mark, and one in the kept box stays.
+#[test]
+fn an_outside_mark_takes_a_comment_at_any_distance() {
+    let x = format!("1{}", "0".repeat(150));
+    let far = format!("<< /Type /Annot /Subtype /Text /Contents (FARNOTE) /Rect [{x} 0 {x} 10] /P 3 0 R >>");
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [7 0 R 8 0 R] >>"
+            .to_vec(),
+        stream("", b"BT ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Type /Annot /Subtype /Text /Contents (KEPTNOTE) /Rect [100 100 110 110] /P 3 0 R >>".to_vec(),
+        far.into_bytes(),
+    ]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    apply(&mut doc, None).unwrap();
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(bytes.windows(8).any(|w| w == b"KEPTNOTE") && !bytes.windows(7).any(|w| w == b"FARNOTE"));
 }
