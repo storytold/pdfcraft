@@ -76,7 +76,8 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
 }
 
 /// The size and rise of a raised, lowered or restored range `rise` when the size around it was
-/// picked as `chosen`; the range's own without one.
+/// picked as `chosen`; the range's own without one. The ratios are `ScriptRatios::default()`, the
+/// ones the panel's runs use (`LineEditor::runs`).
 fn rise_at(chosen: Option<f64>, rise: &pdfcraft_engine::RangeStyle) -> (Option<f64>, Option<f64>) {
     use pdfcraft_engine::text_script::{Script, ScriptRatios};
     let ratios = ScriptRatios::default();
@@ -472,6 +473,9 @@ impl LineEditor {
         }
         // A raised or lowered selection takes the selection's other formatting with it: ranges
         // may not overlap. A size picked too is the size the runs are raised or lowered from.
+        // `style.ranges` starts empty, so it holds at most the selection's range pushed above,
+        // and `pop` takes exactly that. The raised ranges skip spaces, so formatting picked in
+        // the same pass reaches only the raised runs, not the spaces between them.
         if !self.rise.is_empty() {
             let picked = style.ranges.pop();
             let chosen = picked.as_ref().and_then(|p| p.size).or(style.size);
@@ -1633,6 +1637,22 @@ mod tests {
             let (size, rise) = (r.size.unwrap_or_default(), r.rise.unwrap_or_default());
             assert!((size - 12.0).abs() < 1e-9 && (rise - 6.8).abs() < 1e-9, "{ranges:?}");
         }
+    }
+
+    /// A pending Superscript is a change to apply, and once applied it is no longer pending: the
+    /// next apply has nothing to raise again.
+    #[test]
+    fn a_pending_script_is_a_change_until_it_is_applied() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(!ed.changes_with(&ed.text.clone()));
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        assert!(ed.changes_with(&ed.text.clone()), "a pending script is a change");
+        ed.applied();
+        assert!(!ed.changes_with(&ed.text.clone()), "applied, nothing is pending");
+        assert!(ed.style().ranges.is_empty(), "{:?}", ed.style().ranges);
     }
 
     #[test]
