@@ -57,7 +57,10 @@ impl ClipboardBackend for WaylandClipboard {
         // Keep a rich offer where the compositor grants data-control. The ordinary
         // text/image alternative always travels through the focused window if denied.
         let rich = flavors.iter().any(|f| f.mime != TEXT && f.mime != RGBA8);
-        if rich && !self.sandboxed && let Ok(index) = self.direct.write(flavors) {
+        if rich
+            && !self.sandboxed
+            && let Ok(index) = self.direct.write(flavors)
+        {
             self.direct_write = true;
             return Ok(index);
         }
@@ -94,7 +97,6 @@ impl ClipboardBackend for WaylandClipboard {
         if self.direct_write { self.direct.owns() } else { None }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

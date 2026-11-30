@@ -515,6 +515,16 @@ mod review_tests {
         assert_eq!(app.last_copied_image.as_ref().unwrap().2, vec![0, 255, 0, 255]);
     }
 
+    #[test]
+    fn delivered_text_does_not_paste_an_unrelated_native_image() {
+        let (mut app, _) = app_with_clipboard();
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 255, 0, 255] };
+        app.clipboard.offer_paste(vec![Flavor::rgba8(&image)]);
+        let pasted = craft::ui::runtime::commands::ClipContent { text: Some("from the focused seat".into()), ..Default::default() };
+        app.paste_from_clipboard_at(&egui::Context::default(), 0, Some(&pasted), None);
+        assert!(app.session.get(app.views[0].id).unwrap().page_images(0).is_empty());
+    }
+
     /// The clipboard holds one paste at a time: an image offered with text pastes, with the
     /// pasted pixels kept as the app's cache, whichever event came first.
     #[test]
