@@ -27,6 +27,8 @@ set_props(&mut doc, "email", &FieldProps {
     ..Default::default()
 })?;
 delete_field(&mut doc, "email")?;
+// One independent copy of the widget on the same page, named "email#1":
+let names = copy_field_on_page(&mut doc, "email", 0, 0, 1, [12.0, -12.0])?;
 
 // A table of text fields (view space, y down), laid out and named before any of it is added:
 // refused whole for a cell under MIN_FIELD_SIDE or a name with a period, repeated or taken.

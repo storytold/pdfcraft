@@ -5248,6 +5248,24 @@ evidence = ["crates/forms/src/tests.rs::duplicating_a_field_across_pages_shares_
 notes = "right-click a field ▸ Duplicate: all pages or a range; one field, shared value"
 
 [[feature]]
+id = "form.copy-field-on-page"
+title = "Create an independent copy of a field on the same page"
+area = "F"
+tier = "P2"
+milestone = "M6"
+status = "shipped"
+commands = ["form.prepare"]
+tools = ["form_copy_field"]
+evidence = [
+  "crates/forms/src/tests.rs::copying_a_field_on_the_same_page_names_copies_and_keeps_values_independent",
+  "crates/forms/src/tests.rs::a_copied_check_box_and_radio_are_independent",
+  "crates/engine/src/tests.rs::copying_a_field_on_the_same_page_is_one_undo_step_and_persists",
+  "crates/automation/tests/it/automation.rs::copying_a_field_on_the_same_page_through_tools",
+  "crates/ui-egui/tests/it/prepare.rs::copying_a_field_on_this_page_from_its_menu",
+]
+notes = "Right-click a field in Prepare ▸ Create Copy on This Page: one independent copy per click, named Test#1, Test#2, … after the source, with its own value, appearance and action dictionaries. Text, date, check box, radio, combo, list, button, image and signature fields are covered; signature data and password values are never copied. Calculated copies join /CO without rewriting the source script. The across-pages Duplicate… operation keeps one field and a shared value."
+
+[[feature]]
 id = "form.multiple-copies"
 title = "Create multiple copies of a field in a grid"
 area = "F"
@@ -5262,7 +5280,7 @@ evidence = [
   "crates/automation/tests/it/automation.rs::adding_a_field_table_through_tools",
   "crates/ui-egui/tests/it/prepare.rs::a_text_field_table_is_drawn_set_up_and_added_in_one_step",
 ]
-notes = "Prepare a form ▸ Text field table: drag an area, then set rows, columns, spacing, column widths (draggable dividers) and a name pattern per column in a movable window, with the table previewed on the page. Added as one undoable edit, or refused whole with the reason (a cell under 4 pt, a name with a period, a repeated or existing name); form_add_field_table does the same headlessly. Missing: copying an existing field of any type, with its properties, into a grid from its context menu, which is what this entry describes; the table only creates new text fields."
+notes = "Prepare a form ▸ Text field table: drag an area, then set rows, columns, spacing, column widths (draggable dividers) and a name pattern per column in a movable window, with the table previewed on the page. Added as one undoable edit, or refused whole with the reason (a cell under 4 pt, a name with a period, a repeated or existing name); form_add_field_table does the same headlessly. Missing: copying an existing field of any type, with its properties, into a grid from its context menu, which is what this entry describes; the table only creates new text fields. Single independent copies are now available as form.copy-field-on-page; the grid of copies with properties remains missing."
 
 [[feature]]
 id = "form.rename-lock-fields"
