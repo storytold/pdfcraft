@@ -121,7 +121,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut clipboard = backend(&ctx, true);
         let image = ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
-        clipboard.write_image(&image).unwrap();
+        let _ = clipboard.write_image(&image).unwrap();
         assert!(ctx.output(|out| out.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyImage(v) if v.size == [2, 1]))));
         let backend = clipboard.backend_mut();
         backend.offer(vec![Flavor::rgba8(&image)]);
