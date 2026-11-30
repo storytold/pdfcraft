@@ -2925,10 +2925,18 @@ fn fill_sign_refuses_the_math_diameter_sign_with_advice() {
     click(&mut h, 50.0, 280.0);
     h.event(egui::Event::Text("⌀6.01".into()));
     h.run_steps(1);
+    let id = h.state().views[0].id;
+    let unchanged = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(id).unwrap();
+        (doc.edit_generation(), doc.dirty, doc.can_undo().map(str::to_owned))
+    };
+    let before = unchanged(&h);
     commit_typed_text(&mut h);
     h.run_steps(4);
     let notice = crate::support::shown_notice(&h).expect("the refusal is shown");
     assert!(notice.contains("U+2300") && notice.contains("Ø"), "{notice}");
+    assert!(!notice.contains('\u{2300}'), "the notice names the code point, not the sign it can't draw: {notice:?}");
+    assert_eq!(unchanged(&h), before, "a refusal is not an edit: no generation, dirty flag or undo step");
     assert!(items(&h).is_empty(), "the refused text adds no annotation");
     assert!(matches!(h.state().quick_tool, QuickTool::Fill(FillTool::Text)), "the tool stays for the next box");
     // The supported character is added as typed.

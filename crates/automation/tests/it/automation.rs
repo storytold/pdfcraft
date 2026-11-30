@@ -5392,6 +5392,13 @@ fn comment_and_fill_sign_diameter_signs_through_tools() {
     let listed = ok(&mut a, "comment_list", json!({ "doc": doc }));
     let kept = listed["comments"].as_array().unwrap().iter().filter(|c| c["contents"] == "Ø6.01").count();
     assert_eq!(kept, 2, "both tools store Ø as typed: {listed}");
+    // The tool harness reaches the engine session, so a refusal can be checked against the edit
+    // state and not only the comment count.
+    let state = |a: &Automation| {
+        let d = a.session().get(pdfcraft_engine::DocId(doc)).expect("the document is open");
+        (d.edit_generation(), d.dirty, d.can_undo().map(str::to_owned))
+    };
+    let before_refusal = state(&a);
     for (tool, args) in [
         ("comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [20, 80, 180, 120], "contents": "⌀6.01" })),
         ("fill_sign_add", json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 60], "text": "⌀6.01" })),
@@ -5401,6 +5408,7 @@ fn comment_and_fill_sign_diameter_signs_through_tools() {
             other => panic!("{tool} must refuse U+2300, got {other:?}"),
         }
         assert_eq!(count(&mut a), base + 2, "{tool}: a refusal adds nothing");
+        assert_eq!(state(&a), before_refusal, "{tool}: a refusal is not an edit: no generation, dirty flag or undo step");
     }
     for _ in 0..2 {
         ok(&mut a, "edit_undo", json!({ "doc": doc }));
