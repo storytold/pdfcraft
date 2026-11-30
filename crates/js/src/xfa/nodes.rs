@@ -33,7 +33,9 @@ pub(super) fn node_object(ctx: &mut Context, idx: usize) -> JsResult<JsValue> {
 /// `this.fillColor = …`): what a script sets there changes nothing here. It is an object to `typeof`, as the node it
 /// stands for would be, and the node methods read on it (`resolveNode`, `createNode`, …) are functions giving another one.
 pub(super) fn sink(ctx: &mut Context) -> JsResult<JsValue> {
-    sink_reading(ctx, "")
+    let target = ObjectInitializer::new(ctx).build();
+    let proxy = JsProxy::builder(target).get(sink_get).set(sink_set).build(ctx)?;
+    Ok(proxy.into())
 }
 
 /// A stand-in that reads as `content` (`String(Text1.value)`), for a draw's `<value>`.
@@ -88,16 +90,26 @@ fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             let content = sink_content(&arg(args, 0), ctx)?;
             Ok(function(ctx, NativeFunction::from_copy_closure_with_captures(sink_text, s(&content))).into())
         }
-        // a node has no length; a stand-in for a list (`xfa.datasets.nodes`) is empty
-        "length" if sink_content(&arg(args, 0), ctx)?.is_empty() => Ok(JsValue::from(0)),
-        "length" => Ok(JsValue::undefined()),
+        // a draw's value is a node, which has no length, even when empty; any other stand-in may be a list
+        // (`xfa.datasets.nodes`), and is an empty one
+        "length" if reads_as_text(&arg(args, 0), ctx)? => Ok(JsValue::undefined()),
+        "length" => Ok(JsValue::from(0)),
         _ => sink(ctx),
     }
+}
+
+/// Whether the stand-in on `target` is a draw's value (made by `sink_reading`).
+fn reads_as_text(target: &JsValue, ctx: &mut Context) -> JsResult<bool> {
+    let Some(o) = target.as_object() else { return Ok(false) };
+    o.has_own_property(JsString::from(SINK_TEXT), ctx)
 }
 
 /// What the stand-in on `target` reads as.
 fn sink_content(target: &JsValue, ctx: &mut Context) -> JsResult<String> {
     let Some(o) = target.as_object() else { return Ok(String::new()) };
+    if !o.has_own_property(JsString::from(SINK_TEXT), ctx)? {
+        return Ok(String::new());
+    }
     let v = o.get(JsString::from(SINK_TEXT), ctx)?;
     text(&v, ctx)
 }
