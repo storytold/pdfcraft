@@ -192,19 +192,49 @@ pub fn toggle(text: &str, range: Option<&Range<usize>>, script: Script) -> Optio
     Some((out, span.start..end))
 }
 
-/// The size of a raised or lowered run, as a share of the size of the text around it.
-pub const RUN_SIZE: f64 = 0.6;
+/// How big a raised or lowered run is and how far it moves, as shares of the size of the text
+/// around it. ISO 32000-2 §9.3.7 defines text rise but gives no size or distance for a
+/// superscript or subscript, so these are settings. The default is 0.6 of the size, raised 0.34
+/// of it or lowered 0.18 of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ScriptRatios {
+    /// The run's size, as a share of the size around it: in (0, 1].
+    pub size: f64,
+    /// How far a superscript is raised: in [0, 1].
+    pub superscript_rise: f64,
+    /// How far a subscript is lowered (a positive share, drawn down): in [0, 1].
+    pub subscript_drop: f64,
+}
 
-impl Script {
-    /// How far a run in this script sits from the baseline, as a share of the size of the text
-    /// around it: positive is up.
-    pub fn rise_ratio(self) -> f64 {
-        match self {
-            Script::Super => 0.34,
-            Script::Sub => -0.18,
-        }
+impl Default for ScriptRatios {
+    fn default() -> Self {
+        ScriptRatios { size: 0.6, superscript_rise: 0.34, subscript_drop: 0.18 }
+    }
+}
+
+impl ScriptRatios {
+    /// The ratios, or `None` when one is not finite or is out of its range.
+    pub fn new(size: f64, superscript_rise: f64, subscript_drop: f64) -> Option<Self> {
+        let share = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
+        (share(size) && size > 0.0 && share(superscript_rise) && share(subscript_drop)).then_some(ScriptRatios {
+            size,
+            superscript_rise,
+            subscript_drop,
+        })
     }
 
+    /// How far a run in `script` sits from the baseline, as a share of the size around it:
+    /// positive is up.
+    pub fn rise(&self, script: Script) -> f64 {
+        match script {
+            Script::Super => self.superscript_rise,
+            Script::Sub => -self.subscript_drop,
+        }
+    }
+}
+
+impl Script {
     /// The script a run drawn with text rise `rise` (points) reads as.
     pub fn of_rise(rise: f64) -> Option<Script> {
         if rise > 1e-6 {
@@ -225,12 +255,19 @@ pub struct Runs<'a> {
     pub text: &'a str,
     pub spans: &'a [(Range<usize>, usize)],
     pub lines: &'a [TextLine],
+    /// The size and distance of a raised or lowered run.
+    pub ratios: ScriptRatios,
 }
 
 impl<'a> Runs<'a> {
     /// A paragraph's editor text as the page draws it.
     pub fn of(block: &'a TextBlock, lines: &'a [TextLine]) -> Self {
-        Runs { text: &block.editor_text, spans: &block.spans, lines }
+        Runs { text: &block.editor_text, spans: &block.spans, lines, ratios: ScriptRatios::default() }
+    }
+
+    /// These runs, raised and lowered by `ratios`.
+    pub fn with_ratios(self, ratios: ScriptRatios) -> Self {
+        Runs { ratios, ..self }
     }
 
     /// The parts of the text in `range` (UTF-8 bytes; all of it when `None`) other than spaces, and
@@ -246,7 +283,7 @@ impl<'a> Runs<'a> {
 
     /// The size of the text around the run `line` drawing the text at byte `at`: its own size when
     /// it sits on the baseline, else that of the nearest run before it on the baseline (after it,
-    /// when none is before), else its size undone by [`RUN_SIZE`].
+    /// when none is before), else its size undone by the size ratio.
     fn around(self, at: usize, line: &TextLine) -> f64 {
         if Script::of_rise(line.rise()).is_none() {
             return line.size;
@@ -259,7 +296,7 @@ impl<'a> Runs<'a> {
         let candidates: Vec<(usize, f64)> = self.spans.iter().filter_map(plain).collect();
         let before = candidates.iter().rev().find(|(start, _)| *start < at);
         let after = candidates.iter().find(|(start, _)| *start >= at);
-        before.or(after).map_or(line.size / RUN_SIZE, |(_, size)| *size)
+        before.or(after).map_or(line.size / self.ratios.size, |(_, size)| *size)
     }
 
     /// The script every run of the text in `range` (UTF-8 bytes; all of it when `None`) is drawn
@@ -282,7 +319,7 @@ impl<'a> Runs<'a> {
             .filter(|(_, line)| line.size.is_finite() && line.size > 0.0)
             .map(|(part, line)| {
                 let base = self.around(part.start, line);
-                let (size, rise) = if off { (base, 0.0) } else { (base * RUN_SIZE, base * script.rise_ratio()) };
+                let (size, rise) = if off { (base, 0.0) } else { (base * self.ratios.size, base * self.ratios.rise(script)) };
                 RangeStyle {
                     range: part,
                     family: None,
@@ -444,6 +481,29 @@ mod tests {
             assert_eq!(ranges[0].range, two);
             assert!((ranges[0].size.unwrap() - 6.0).abs() < 1e-9 && (ranges[0].rise.unwrap() - rise).abs() < 1e-9, "{script:?}: {ranges:?}");
         }
+    }
+
+    #[test]
+    fn other_ratios_set_the_size_and_distance() {
+        let (block, lines) = paragraph("BT /F1 10 Tf 72 700 Td (x2) Tj ET");
+        let two = bytes_of(&block.editor_text, "2");
+        let ratios = ScriptRatios::new(0.5, 0.4, 0.25).unwrap();
+        let runs = Runs::of(&block, &lines).with_ratios(ratios);
+        for (script, rise) in [(Script::Super, 4.0), (Script::Sub, -2.5)] {
+            let ranges = runs.rise_ranges(Some(&two), script);
+            assert_eq!(ranges.len(), 1, "{ranges:?}");
+            assert!((ranges[0].size.unwrap() - 5.0).abs() < 1e-9 && (ranges[0].rise.unwrap() - rise).abs() < 1e-9, "{script:?}: {ranges:?}");
+        }
+        let alone = |content: &str| {
+            let (block, lines) = paragraph(content);
+            let range = bytes_of(&block.editor_text, "2");
+            Runs::of(&block, &lines).with_ratios(ratios).rise_ranges(Some(&range), Script::Super)[0].size.unwrap()
+        };
+        assert!((alone("BT /F1 6 Tf 4 Ts 72 700 Td (2) Tj ET") - 12.0).abs() < 1e-9, "its own size undone by 0.5");
+        for bad in [(0.0, 0.3, 0.2), (1.5, 0.3, 0.2), (0.6, -0.1, 0.2), (0.6, 0.3, f64::NAN), (f64::INFINITY, 0.3, 0.2)] {
+            assert_eq!(ScriptRatios::new(bad.0, bad.1, bad.2), None, "{bad:?}");
+        }
+        assert_eq!(ScriptRatios::new(0.6, 0.34, 0.18), Some(ScriptRatios::default()));
     }
 
     /// A raised run goes back at the size of the nearest run on the baseline before it, else the

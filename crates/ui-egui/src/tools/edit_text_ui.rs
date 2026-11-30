@@ -78,9 +78,10 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
 /// The size and rise of a raised, lowered or restored range `rise` when the size around it was
 /// picked as `chosen`; the range's own without one.
 fn rise_at(chosen: Option<f64>, rise: &pdfcraft_engine::RangeStyle) -> (Option<f64>, Option<f64>) {
-    use pdfcraft_engine::text_script::{RUN_SIZE, Script};
+    use pdfcraft_engine::text_script::{Script, ScriptRatios};
+    let ratios = ScriptRatios::default();
     match (chosen, rise.rise.and_then(Script::of_rise)) {
-        (Some(base), Some(script)) => (Some(base * RUN_SIZE), Some(base * script.rise_ratio())),
+        (Some(base), Some(script)) => (Some(base * ratios.size), Some(base * ratios.rise(script))),
         (Some(base), None) => (Some(base), rise.rise),
         (None, _) => (rise.size, rise.rise),
     }
@@ -486,7 +487,7 @@ impl LineEditor {
     /// The paragraph's text and the runs it keeps from the page, while it is open.
     fn runs<'a>(&'a self, spans: &'a [(Range<usize>, usize)]) -> Option<pdfcraft_engine::text_script::Runs<'a>> {
         let (_, lines) = self.source.as_ref()?;
-        Some(pdfcraft_engine::text_script::Runs { text: &self.text, spans, lines })
+        Some(pdfcraft_engine::text_script::Runs { text: &self.text, spans, lines, ratios: Default::default() })
     }
 
     /// The script the selection (all of the text without one) is raised or lowered in by text rise.

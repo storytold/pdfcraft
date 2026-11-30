@@ -957,7 +957,7 @@ impl Automation {
     /// of its editor text, written as `text_edit` writes the paragraph: a raised or lowered run
     /// (`mode` "rise", the default) or the Unicode forms of its characters ("characters").
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Runs, Script, toggle};
+        use pdfcraft_engine::text_script::{Runs, Script, ScriptRatios, toggle};
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
@@ -969,6 +969,13 @@ impl Automation {
             "characters" => true,
             other => return Err(ToolError::InvalidArgs(format!("unknown mode {other:?} (rise, characters)"))),
         };
+        let defaults = ScriptRatios::default();
+        let ratios = ScriptRatios::new(
+            a.opt_num("size_ratio")?.unwrap_or(defaults.size),
+            a.opt_num("superscript_rise")?.unwrap_or(defaults.superscript_rise),
+            a.opt_num("subscript_drop")?.unwrap_or(defaults.subscript_drop),
+        )
+        .ok_or_else(|| ToolError::InvalidArgs("size_ratio must be in (0, 1], superscript_rise and subscript_drop in [0, 1]".into()))?;
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
         let (block, lines) = {
@@ -1004,6 +1011,7 @@ impl Automation {
             json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
         } else {
             let ranges: Vec<Value> = Runs::of(&block, &lines)
+                .with_ratios(ratios)
                 .rise_ranges(range.as_ref(), script)
                 .into_iter()
                 .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))

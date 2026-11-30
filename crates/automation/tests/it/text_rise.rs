@@ -167,3 +167,30 @@ fn superscript_on_hidden_text_raises_it_and_draws_it() {
     assert!(!hidden(&a), "the rewritten paragraph is drawn");
     assert_eq!(text(&mut a, doc), "Q QQ");
 }
+
+#[test]
+fn the_size_and_distance_are_settings() {
+    let dir = workdir("ratios");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 10 Tf 72 700 Td (x2 and H2O) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let mut up = script(doc, "superscript", [1, 2]);
+    up["size_ratio"] = json!(0.5);
+    up["superscript_rise"] = json!(0.4);
+    ok(&mut a, "text_script", up);
+    let mut down = script(doc, "subscript", [8, 9]);
+    down["size_ratio"] = json!(0.5);
+    down["subscript_drop"] = json!(0.25);
+    ok(&mut a, "text_script", down);
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
+    let twos: Vec<(f64, f64)> = lines.iter().filter(|l| l.text.trim() == "2").map(|l| (l.rise(), l.size)).collect();
+    let [(raised, raised_size), (lowered, lowered_size)] = twos.as_slice() else { panic!("two script runs, got {twos:?}") };
+    assert!((raised - 4.0).abs() < 1e-3 && (raised_size - 5.0).abs() < 1e-3, "{twos:?}");
+    assert!((lowered + 2.5).abs() < 1e-3 && (lowered_size - 5.0).abs() < 1e-3, "{twos:?}");
+    for (key, bad) in [("size_ratio", 0.0), ("size_ratio", 1.5), ("superscript_rise", -0.1), ("subscript_drop", 2.0)] {
+        let mut args = script(doc, "superscript", [4, 7]);
+        args[key] = json!(bad);
+        assert!(a.call("text_script", &args).is_err(), "{key} {bad}");
+    }
+    assert_eq!(text(&mut a, doc), "x2 and H2O");
+}
