@@ -709,9 +709,6 @@ impl Emitter<'_> {
         r
     }
 
-    /// Write one laid-out page under `pages_ref`: its fills, lines, text and pictures in a
-    /// content stream, the fonts and images it uses as resources, and its widgets and the links
-    /// in its text as annotations. Returns the page object.
     /// The page's Thai text, drawn shaped as Type 3 glyphs from the Thai face beside the standard
     /// font that draws the rest, as PdfCraft's own text is: each text step's pieces, the fonts
     /// that show them (one set for the page) and those fonts as page resources. A glyph that
@@ -738,6 +735,9 @@ impl Emitter<'_> {
         }
     }
 
+    /// Write one laid-out page under `pages_ref`: its fills, lines, text and pictures in a
+    /// content stream, the fonts and images it uses as resources, and its widgets and the links
+    /// in its text as annotations. Returns the page object.
     fn page(&mut self, page: &Page, pages_ref: ObjRef) -> Result<ObjRef, XfaError> {
         let page_ref = self.doc.add(Object::Dict(Dict::new()));
         let mut content: Vec<u8> = Vec::new();
@@ -1027,7 +1027,6 @@ fn bare(item: &Item) -> &Item {
     }
 }
 
-/// What a page's content is written from: its items, with a turned draw opened out.
 /// The first character of span `s` that is drawn as `?`: one the standard fonts can't draw, in
 /// the text left to them when its Thai is drawn shaped (`pieces`).
 fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
@@ -1067,6 +1066,7 @@ fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<P
     content.extend_from_slice(format!(" Tj{close}\n").as_bytes());
 }
 
+/// What a page's content is written from: its items, with a turned draw opened out.
 enum Step<'a> {
     Item(&'a Item),
     Turn(&'a Turned),
