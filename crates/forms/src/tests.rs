@@ -88,6 +88,12 @@ fn ap(doc: &Document, w: &Widget) -> String {
     String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
 }
 
+/// The object of widget `w`'s normal (`/N`) appearance stream: a copy that kept the source's
+/// appearance keeps this too, where a redrawn one has an object of its own.
+fn ap_object(doc: &Document, w: &Widget) -> ObjRef {
+    doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").expect("normal appearance stream")
+}
+
 /// A push button's caption is drawn in the font, size and color its `/DA` asks for; with an
 /// automatic size (0) it is sized to fit the button, in the form's default font and color.
 #[test]
@@ -7766,4 +7772,50 @@ fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
     let got: Vec<(Option<&str>, &str)> = close.iter().map(|s| (s.field.as_deref(), s.script.trim())).collect();
     assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
+}
+
+#[test]
+fn copying_a_field_on_the_same_page_names_copies_and_keeps_values_independent() {
+    let mut doc = fixture();
+    let name = add_field(&mut doc, 0, [50.0, 300.0, 250.0, 320.0], &NewField::Text { multiline: false }, Some("Test")).unwrap();
+    let names = copy_field_on_page(&mut doc, &name, 0, 0, 2, [12.0, -12.0]).unwrap();
+    assert_eq!(names, ["Test#1", "Test#2"]);
+
+    let all = fields(&doc);
+    assert_eq!(field(&all, "Test").widgets.len(), 1, "the source stays one widget");
+    assert_eq!(field(&all, "Test#1").widgets[0].page, Some(0));
+    assert_eq!(field(&all, "Test#1").widgets[0].rect, [62.0, 288.0, 262.0, 308.0]);
+    assert_eq!(field(&all, "Test#2").widgets[0].rect, [74.0, 276.0, 274.0, 296.0]);
+
+    set_value(&mut doc, "Test", &FieldValue::Text("source".into())).unwrap();
+    set_value(&mut doc, "Test#1", &FieldValue::Text("copy one".into())).unwrap();
+    set_value(&mut doc, "Test#2", &FieldValue::Text("copy two".into())).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "Test").value, vec!["source".to_string()]);
+    assert_eq!(field(&all, "Test#1").value, vec!["copy one".to_string()]);
+    assert_eq!(field(&all, "Test#2").value, vec!["copy two".to_string()]);
+}
+
+#[test]
+fn a_copy_of_a_numbered_field_continues_the_series() {
+    let mut doc = fixture();
+    for name in ["Group.Test", "Group.Test#1", "Group.Test#2"] {
+        add_field(&mut doc, 0, [50.0, 250.0, 150.0, 270.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+    }
+    let names = copy_field_on_page(&mut doc, "Group.Test#2", 0, 0, 1, [0.0, -12.0]).unwrap();
+    assert_eq!(names, ["Group.Test#3"]);
+}
+
+#[test]
+fn a_copy_does_not_change_the_source_or_its_appearance() {
+    let mut doc = fixture();
+    let name = add_field(&mut doc, 0, [50.0, 300.0, 250.0, 320.0], &NewField::Text { multiline: false }, Some("Test")).unwrap();
+    let before = field(&fields(&doc), "Test").clone();
+    let appearance = ap(&doc, &before.widgets[0]);
+    let appearance_object = ap_object(&doc, &before.widgets[0]);
+    let copy = copy_field_on_page(&mut doc, &name, 0, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    assert_eq!(field(&fields(&doc), "Test").obj, before.obj);
+    assert_eq!(field(&fields(&doc), "Test").widgets[0].rect, before.widgets[0].rect);
+    assert_eq!(ap(&doc, &field(&fields(&doc), "Test").widgets[0]), appearance);
+    assert_ne!(ap_object(&doc, &field(&fields(&doc), &copy).widgets[0]), appearance_object, "the copy is redrawn");
 }

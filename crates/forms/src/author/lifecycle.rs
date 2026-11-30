@@ -1,5 +1,5 @@
 use super::look::redraw_field;
-use super::tree::{add_to_page, attach, clash, detach, ensure_form, free_name, name_parts, top_names};
+use super::tree::{add_to_page, attach, clash, detach, ensure_form, free_copy_name, free_name, inherited, name_parts, own_inherited, top_names};
 use super::{
     Dict, Document, Field, FieldKind, FormError, MIN_FIELD_SIDE, NewField, ObjRef, Object, PdfString, Widget, appearance, fields, flags, invalid,
     page_refs, rgb,
@@ -394,6 +394,182 @@ pub fn duplicate_field(doc: &mut Document, name: &str, pages: &[usize]) -> Resul
     })?;
     redraw_field(doc, name)?;
     Ok(added.len())
+}
+
+/// The most copies one call makes.
+const MAX_COPIES: usize = 100;
+
+/// Keys a copy takes from its source as its own: each is resolved, and a dictionary or stream is
+/// stored fresh and direct, so editing the copy cannot reach an object the source shares.
+const COPY_OWN_KEYS: [&[u8]; 11] = [b"MK", b"BS", b"Border", b"H", b"F", b"C", b"CA", b"OC", b"Lang", b"DA", b"A"];
+
+/// Keys a copy never takes: the source's place in the field tree, its annotation name, and its
+/// appearance, which the copy draws again.
+const COPY_DROP_KEYS: [&[u8]; 13] = [b"T", b"Parent", b"Kids", b"StructParent", b"NM", b"Popup", b"IRT", b"RT", b"RC", b"Subj", b"M", b"AP", b"RV"];
+
+/// `value` resolved, with a dictionary or stream held as a new object of its own so the copy and
+/// its source never share one (a choice value or a rich text value can be either).
+fn copy_value(doc: &mut Document, value: &Object) -> Object {
+    match &*doc.resolve(value) {
+        Object::Dict(d) => Object::Ref(doc.add(Object::Dict(d.clone()))),
+        Object::Stream(s) => Object::Ref(doc.add(Object::Stream(s.clone()))),
+        other => other.clone(),
+    }
+}
+
+/// `base`'s `/AA`, resolved, when it has one.
+fn actions_of(doc: &Document, base: &Dict) -> Option<Dict> {
+    base.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned())
+}
+
+/// The copy's `/AA`: the field's and its widget's additional actions, each action dictionary
+/// resolved and inlined, so the copy's scripts are its own.
+fn copy_actions(doc: &mut Document, sources: &[Dict]) -> Dict {
+    let mut out = Dict::new();
+    for aa in sources {
+        for (trigger, action) in aa.iter() {
+            let own = match &*doc.resolve(action) {
+                Object::Stream(s) => Object::Stream(s.clone()),
+                Object::Dict(d) => Object::Dict(d.clone()),
+                other => other.clone(),
+            };
+            out.set(trigger.clone(), own);
+        }
+    }
+    out
+}
+
+/// Copy a field on its page as independent fields (Acrobat: right-click a field ▸ Create multiple
+/// copies): each copy has its own name, value and appearance, placed `offset` times its 1-based
+/// copy number from widget `widget` of `name` on `page` (0-based). Returns the copies' names in
+/// order. `#` is part of a field name, so a copy is `Test#1` beside `Test` and `Test#2`, and a
+/// copy of `Test#2` continues the series.
+pub fn copy_field_on_page(
+    doc: &mut Document,
+    name: &str,
+    widget: usize,
+    page: usize,
+    count: usize,
+    offset: [f64; 2],
+) -> Result<Vec<String>, FormError> {
+    if !(1..=MAX_COPIES).contains(&count) {
+        return invalid(format!("copies must number from 1 to {MAX_COPIES}"));
+    }
+    if !offset.iter().all(|v| v.is_finite()) {
+        return invalid("the copies' offset must be finite");
+    }
+    let refs = page_refs(doc);
+    let page_ref = *refs.get(page).ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page + 1)))?;
+    let source = fields(doc).into_iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
+    let from = source.widgets.get(widget).cloned().ok_or_else(|| FormError::Invalid(format!("{name} has no widget {}", widget.saturating_add(1))))?;
+    // Every copy's place, checked before anything is written.
+    let rects: Vec<[f64; 4]> = (1..=count)
+        .map(|n| {
+            let (dx, dy) = (offset[0] * n as f64, offset[1] * n as f64);
+            [from.rect[0] + dx, from.rect[1] + dy, from.rect[2] + dx, from.rect[3] + dy]
+        })
+        .collect();
+    if rects.iter().flatten().any(|v| !v.is_finite()) || rects.iter().any(|r| r[2] - r[0] < MIN_FIELD_SIDE || r[3] - r[1] < MIN_FIELD_SIDE) {
+        return invalid("the field is too small");
+    }
+    let af = ensure_form(doc)?;
+    // The field's own dictionary, with the chosen widget's over it: the copy is one merged
+    // field/widget object like a field made by `add_field`.
+    let source_dict = doc.get(source.obj).as_dict().cloned().unwrap_or_default();
+    let widget_dict = (from.obj != source.obj).then(|| doc.get(from.obj).as_dict().cloned()).flatten();
+    // The copy is one merged field/widget object, so it needs both sets of additional actions.
+    let mut aa: Vec<Dict> = actions_of(doc, &source_dict).into_iter().collect();
+    if let Some(w) = &widget_dict {
+        aa.extend(actions_of(doc, w));
+    }
+    let base = {
+        let mut d = source_dict;
+        if let Some(w) = &widget_dict {
+            for (k, v) in w.iter() {
+                d.set(k.clone(), v.clone());
+            }
+        }
+        d
+    };
+    let inherit = inherited(doc, source.obj);
+    let kind = source.kind;
+    let password = kind == FieldKind::Text && source.has(flags::PASSWORD);
+    let state = if source.widget_on(widget) { from.on_state.clone().unwrap_or_else(|| "Off".into()) } else { "Off".into() };
+    let mut names = Vec::with_capacity(count);
+    for rect in rects {
+        let existing = fields(doc);
+        let held = top_names(doc);
+        let new_name = free_copy_name(&existing, &held, name);
+        let parts = name_parts(&new_name)?;
+        let mut d = base.clone();
+        for k in COPY_DROP_KEYS {
+            d.remove(k);
+        }
+        d.set(b"P".to_vec(), Object::Ref(page_ref));
+        d.set(b"Rect".to_vec(), Object::Array(rect.iter().map(|v| Object::Real(*v)).collect()));
+        let new_ref = doc.add(Object::Dict(d));
+        // What the field would inherit from its parents the copy holds itself, so `check_place`
+        // sees the values it will actually carry.
+        own_inherited(doc, new_ref, &inherit)?;
+        let mut d = doc.get(new_ref).as_dict().cloned().unwrap_or_default();
+        match kind {
+            FieldKind::Signature => {
+                for k in [&b"V"[..], b"DV", b"Lock", b"SV"] {
+                    d.remove(k);
+                }
+            }
+            FieldKind::Text if password => {
+                d.remove(b"V");
+            }
+            FieldKind::CheckBox | FieldKind::Radio => {
+                let state = Object::Name(state.clone().into_bytes());
+                d.set(b"V".to_vec(), state.clone());
+                d.set(b"AS".to_vec(), state);
+            }
+            _ => {
+                for k in [&b"V"[..], b"DV"] {
+                    if let Some(v) = d.get(k) {
+                        let own = copy_value(doc, v);
+                        d.set(k.to_vec(), own);
+                    }
+                }
+            }
+        }
+        // Choice values, positions and the list's top row, by value.
+        for k in [&b"Opt"[..], b"I", b"TI"] {
+            if let Some(v) = d.get(k) {
+                let resolved = doc.resolve(v);
+                d.set(k.to_vec(), resolved.as_ref().clone());
+            }
+        }
+        // A copy's look is its own: no later edit of it may change the source's shared dictionaries.
+        for k in COPY_OWN_KEYS {
+            if let Some(v) = d.get(k) {
+                let own = match &*doc.resolve(v) {
+                    Object::Stream(s) => Object::Stream(s.clone()),
+                    Object::Dict(dict) => Object::Dict(dict.clone()),
+                    other => other.clone(),
+                };
+                d.set(k.to_vec(), own);
+            }
+        }
+        let actions = copy_actions(doc, &aa);
+        let calculates = crate::calc_order::is_calculated(&source) && actions.contains(b"C");
+        if actions.is_empty() {
+            d.remove(b"AA");
+        } else {
+            d.set(b"AA".to_vec(), Object::Dict(actions));
+        }
+        doc.set(new_ref, Object::Dict(d));
+        attach(doc, af, new_ref, &parts)?;
+        add_to_page(doc, page_ref, new_ref)?;
+        if calculates {
+            crate::calc_order::keep_listed(doc, new_ref, true)?;
+        }
+        redraw_field(doc, &new_name)?;
+        names.push(new_name);
+    }
+    Ok(names)
 }
 
 /// Split field `f`, which is also its only widget `model`, into a field and one widget kid that
