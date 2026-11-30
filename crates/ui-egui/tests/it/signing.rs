@@ -537,6 +537,17 @@ fn a_signature_badge_says_its_verdict_with_any_tool() {
     assert_eq!(hover(&mut h, stamp, p + egui::vec2(1.0, 0.0)), (egui::CursorIcon::Crosshair, true), "so does a stamp, beside its crosshair");
 }
 
+fn open_xfa_signing_form(h: &mut Harness<'static, PdfCraftApp>) {
+    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "events.pdf", None, bytes).unwrap();
+    // Only the visible tab consumes its render results. The hidden contract may still have
+    // a pending page, so waiting for every document here can never finish.
+    crate::support::wait_until(h, "the XFA page in the active tab", |app| {
+        app.active == Some(1) && app.views.get(1).is_some_and(|view| view.page_screen_rect(0).is_some() && !view.render_pending())
+    });
+}
+
 /// Signing a dynamic form's signature box in the app runs its XFA preSign script as signing begins,
 /// so its notice and the value it sets show before the signer confirms, and that value is in the
 /// signed file; its postSign script runs once signed, its change left to save.
@@ -545,11 +556,7 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
     let dir = dir().join("xfa-events");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = harness(dir.clone());
-    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
-    let ctx_h = h.ctx.clone();
-    h.state_mut().open_bytes(&ctx_h, "events.pdf", None, bytes).unwrap();
-    h.state_mut().active = Some(1);
-    crate::support::settle(&mut h);
+    open_xfa_signing_form(&mut h);
     let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
         let s = h.state();
         s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
@@ -604,11 +611,7 @@ fn cancelling_signing_takes_back_the_presign_scripts_changes() {
     let dir = dir().join("xfa-events-cancel");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = harness(dir.clone());
-    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
-    let ctx_h = h.ctx.clone();
-    h.state_mut().open_bytes(&ctx_h, "events.pdf", None, bytes).unwrap();
-    h.state_mut().active = Some(1);
-    crate::support::settle(&mut h);
+    open_xfa_signing_form(&mut h);
     let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
         let s = h.state();
         s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
