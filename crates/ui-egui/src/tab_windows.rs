@@ -231,6 +231,12 @@ mod native {
                 });
                 let focused = matches!(request.target, super::WindowOpenTarget::Document(_));
                 let owner = owner.unwrap_or(source);
+                if owner != source
+                    && let super::WindowOpenTarget::Pending { group, .. } = &mut request.target
+                {
+                    // Group identifiers are local to the window that requested the open.
+                    *group = None;
+                }
                 if owner == 0 {
                     self.root.accept_window_open(ctx, request);
                     if focused {
@@ -734,32 +740,43 @@ mod native {
             let mut root = PdfCraftApp::for_unit_tests_on(services);
             let bytes = root.session.create_blank(300.0, 400.0, 3).unwrap();
             root.open_bytes(&ctx, "first.pdf", None, bytes.as_ref().clone()).unwrap();
+            root.open_bytes(&ctx, "root.pdf", None, bytes.as_ref().clone()).unwrap();
             let mut host = NativeWindows::new(root);
             let key = host.root.views[0].view_key();
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
+            let count = host.root.session.docs().len();
+            let unrelated = host.root.create_tab_group("Original group".into(), crate::tab_group::TabGroupColor::Blue);
+            host.root.add_tab_to_group(0, unrelated);
+            let destination = host.root.create_tab_group("Destination group".into(), crate::tab_group::TabGroupColor::Blue);
+            let child_group = host.windows[0].app.create_tab_group("Child group".into(), crate::tab_group::TabGroupColor::Blue);
+            host.windows[0].app.add_tab_to_group(0, child_group);
+            assert_eq!(child_group, unrelated, "the windows have colliding local group identifiers");
             let path = std::env::temp_dir().join(format!("pdfcraft-pending-windows-{}.pdf", std::process::id())).to_string_lossy().into_owned();
             std::fs::write(&path, bytes.as_slice()).unwrap();
-            assert_eq!(host.root.open_path(&path), crate::OpenOutcome::Pending);
+            assert_eq!(host.root.open_path_in_group(&path, Some((destination, crate::panes::Place::Main))), crate::OpenOutcome::Pending);
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 assert_eq!(child.open_path_then(&ctx, &format!("{path}#page=2"), Some("view.rotate.cw")), crate::OpenOutcome::Pending);
+                assert_eq!(child.open_path_in_group(&path, Some((child_group, crate::panes::Place::Main))), crate::OpenOutcome::Pending);
                 assert!(child.pending_opens.is_empty());
             }));
             host.route_opens(&ctx);
             assert_eq!(host.root.pending_opens.len(), 1);
             assert_eq!(host.root.pending_opens[0].then, Some("view.rotate.cw"));
+            assert_eq!(host.root.pending_opens[0].target_group, Some((destination, crate::panes::Place::Main)));
             assert!(host.windows[0].app.pending_opens.is_empty());
             jobs.run_all();
             host.root.poll_pending_opens(&ctx);
             assert!(host.root.pending_opens.is_empty());
             assert_eq!(host.root.session.docs().iter().filter(|doc| doc.path.as_deref() == Some(path.as_str())).count(), 1);
             assert!(host.root.views.last().unwrap().current() > 0, "the second request's destination was retained");
+            assert_eq!(host.root.views.last().unwrap().group, Some(destination), "the other window's group was not applied");
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 assert_eq!(child.open_path(&path), crate::OpenOutcome::Focused);
                 assert!(child.pending_opens.is_empty());
             }));
             host.route_opens(&ctx);
-            assert_eq!(host.root.session.docs().len(), 2);
+            assert_eq!(host.root.session.docs().len(), count + 1);
             std::fs::remove_file(path).unwrap();
         }
 
