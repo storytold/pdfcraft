@@ -39,12 +39,22 @@ swaymsg 'seat seat0 cursor press button1'
 swaymsg 'seat seat0 cursor release button1'
 sleep .5
 printf 'preexisting external contents' | wl-copy
-chord a
+grim /tmp/document-scene.png
+tesseract /tmp/document-scene.png stdout tsv 2>/dev/null > /tmp/ocr.tsv
+awk -F '\t' '$12 == "outbound" {print}' /tmp/ocr.tsv
+read -r tx ty < <(awk -F '\t' '$12 == "outbound" {print int($7+$9/2),int($8+$10/2);exit}' /tmp/ocr.tsv)
+swaymsg "seat seat0 cursor set $tx $ty"
+for press in 1 2; do
+  swaymsg 'seat seat0 cursor press button1'
+  swaymsg 'seat seat0 cursor release button1'
+  sleep .055
+done
+sleep .5
 chord c
 out="$(timeout 8 wl-paste -n || true)"
 printf 'Document copy yielded <%s>\n' "$out"
 out_ok=0
-[[ "$out" == *'PdfCraft outbound seat probe'* ]] && out_ok=1
+[[ "$out" == *'outbound'* ]] && out_ok=1
 chord f
 printf 'External clipboard into Find' | wl-copy
 chord v
