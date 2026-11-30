@@ -107,7 +107,7 @@ pub(super) fn draw_laid_shaped(
 /// Wrap each paragraph using advances from the face that will actually draw it.
 fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>) -> Result<Vec<(String, usize)>, EditError> {
     let width = (t.rect[2] - t.rect[0]).abs().max(t.size);
-    let space = measure(" ")?;
+    let space = if t.text.contains(' ') { measure(" ")? } else { 0.0 };
     let mut out = Vec::new();
     for (paragraph, text) in t.text.split('\n').enumerate() {
         let mut words = text.split(' ');
@@ -156,7 +156,7 @@ fn draw_selected_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, font: &
     let paragraphs: Vec<_> = lines.iter().map(|(_, paragraph)| *paragraph).collect();
     let mut cid = 0;
     for (i, ((line, _), run)) in lines.iter().zip(&runs).enumerate() {
-        let rtl = unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl;
+        let rtl = unicode_bidi::get_base_direction(line.as_str()) == unicode_bidi::Direction::Rtl;
         let (x, word_spacing) = placed(t, rect, &paragraphs, i, width(run), line.matches(' ').count(), rtl);
         let y = rect[3] - (i as f64 * 1.2 + 0.95) * t.size;
         let logical: String = line.encode_utf16().map(|unit| format!("{unit:04X}")).collect();
@@ -225,8 +225,10 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 fonts.set(resource.as_bytes().to_vec(), font_obj);
                 res.set(b"Font".to_vec(), Object::Dict(fonts));
                 let all = wrap_measured(t, |s| {
-                    let encoded =
-                        metrics.encode(s).ok_or_else(|| EditError::Invalid(format!("the selected font /{resource} cannot encode {s:?}")))?;
+                    let encoded = metrics.encode(s).ok_or_else(|| {
+                        let missing = s.chars().find(|c| metrics.encode(&c.to_string()).is_none()).unwrap_or('?');
+                        EditError::Invalid(format!("the selected font /{resource} cannot show U+{:04X}", u32::from(missing)))
+                    })?;
                     Ok(metrics.codes(&encoded).iter().map(|(code, _)| metrics.width(*code) * t.size).sum::<f64>()
                         + t.char_spacing * s.chars().count() as f64)
                 })?;
