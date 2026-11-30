@@ -2,7 +2,7 @@
 //! `craft_wordmodel::Document` ([`super::as_word`]); pages that can't flow keep their layout as
 //! positioned text boxes and pictures.
 
-use super::as_word::{Meta, word_doc};
+use super::as_word::{FontNote, FontProgram, Meta, Plan, word_doc};
 use super::layout::{Image, Page};
 pub(crate) fn image_mime(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
@@ -58,8 +58,26 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
 /// it): the default language of its text, so Word checks the spelling in that language rather
 /// than in its own. A language that is not a well formed tag is left out.
 pub fn docx_with_language(pages: &[Page], title: &str, language: Option<&str>) -> Vec<u8> {
+    docx_with_fonts(pages, title, language, &[]).0
+}
+
+/// [`docx_with_language`], embedding the PDF's own fonts where Word lacks them (`programs`, by
+/// `/BaseFont`): the text keeps the widths the PDF sets it in. With each font Word lacks, what was
+/// done with it: embedded, or set in a substitute and why ([`FontNote`]).
+pub fn docx_with_fonts(pages: &[Page], title: &str, language: Option<&str>, programs: &[FontProgram]) -> (Vec<u8>, Vec<FontNote>) {
     craft_docx::set_application_name(APPLICATION);
+    let plan = Plan::new(pages, programs);
+    let families = plan.families();
+    let renamed;
+    let pages = if families.is_empty() {
+        pages
+    } else {
+        renamed = plan.rename(pages);
+        &renamed
+    };
+    let mut doc = word_doc(pages, &Meta { title, language, font: FONT, embedded: &families });
+    plan.apply(&mut doc);
     // Writing a document built here fails only on a hostile size the mapping already bounds; an
     // empty result is what the export returned for a package it couldn't finish.
-    craft_docx::write(&word_doc(pages, &Meta { title, language, font: FONT })).unwrap_or_default()
+    (craft_docx::write(&doc).unwrap_or_default(), plan.notes)
 }

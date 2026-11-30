@@ -4,6 +4,9 @@
 //! page flowing ([`flow_doc`]); Word writes it with craft-docx, pages that can't flow kept as
 //! positioned text boxes and pictures ([`word_doc`]).
 
+mod embed;
+pub(crate) use embed::Plan;
+pub use embed::{FontNote, FontProgram};
 mod fit;
 mod form;
 mod geometry;
@@ -99,7 +102,8 @@ fn rgb(c: [f64; 3]) -> Rgb {
 /// one can be told from it (`w:rFonts`); otherwise the document default.
 /// The character spacing and glyph scale that keep each line of the paragraph `runs` as wide in
 /// Word as on the page ([`fit::condensed`]), measured on its blocks' rows; `None` when they fit.
-fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
+/// A block in one of the `embedded` fonts is set in the PDF's own widths.
+fn condensed(runs: &[crate::layout::Run], embedded: &[String]) -> Option<fit::Condense> {
     let mut seen: Vec<*const crate::layout::Block> = Vec::new();
     let mut need: Option<fit::Condense> = None;
     // A run Word sets as space alone (a leader its tab stop draws) has no glyphs to keep.
@@ -116,7 +120,8 @@ fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
             .then(|| (b.text.as_str(), width(&crate::layout::first_row(b)), one_row_natural(b)));
         let rows = (b.rows.len() == b.row_boxes.len())
             .then(|| b.rows.iter().zip(&b.row_boxes).enumerate().map(|(k, (row, r))| (row.text.as_str(), width(r), row_natural(b, k))));
-        let block_need = fit::condensed(&props, one.into_iter().chain(rows.into_iter().flatten()));
+        let own = props.font.as_ref().is_some_and(|f| embedded.contains(f));
+        let block_need = fit::condensed_in(&props, one.into_iter().chain(rows.into_iter().flatten()), own);
         need = match (need, block_need) {
             (Some(a), Some(b)) => Some(a.tighter(b)),
             (a, b) => a.or(b),
@@ -219,10 +224,17 @@ fn one_row_natural(b: &crate::layout::Block) -> Option<fit::Natural> {
 }
 
 fn with_font(mut props: CharProps, base_font: &str) -> CharProps {
-    if let Some(family) = super::font_family(base_font).into_iter().next() {
-        props.font = Some(word_family(&family).map_or(family, str::to_string));
+    if let Some(family) = word_font(base_font) {
+        props.font = Some(family);
     }
     props
+}
+
+/// The font Word sets text in that the PDF sets in `base_font`: its family
+/// ([`crate::font_family`]), or the family Word has with its widths ([`WORD_FAMILIES`]).
+fn word_font(base_font: &str) -> Option<String> {
+    let family = super::font_family(base_font).into_iter().next()?;
+    Some(word_family(&family).map_or(family, str::to_string))
 }
 
 /// The families Word ships that set the same widths as a PDF's standard fonts and their clones
@@ -864,6 +876,8 @@ pub(crate) struct Meta<'a> {
     pub language: Option<&'a str>,
     /// The body text's font.
     pub font: &'a str,
+    /// The fonts the document embeds ([`Plan::families`]): Word sets them in the PDF's widths.
+    pub embedded: &'a [String],
 }
 
 /// The document being built: the model, its body, and the pictures it has embedded so far (for
@@ -929,6 +943,8 @@ struct Builder<'a> {
     icons: Vec<&'a Image>,
     /// The icons set in the cells of the next table flowed ([`icons::icon_cells`], Word only).
     cell_icons: Vec<icons::CellIcon<'a>>,
+    /// The fonts the document embeds ([`Meta::embedded`]).
+    embedded: Vec<String>,
 }
 
 impl<'a> Builder<'a> {
@@ -970,6 +986,7 @@ impl<'a> Builder<'a> {
             flowed_bottom: None,
             icons: Vec::new(),
             cell_icons: Vec::new(),
+            embedded: meta.embedded.to_vec(),
         }
     }
 
@@ -1344,7 +1361,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                let condensed = if word { condensed(&runs) } else { None };
+                let condensed = if word { condensed(&runs, &self.embedded) } else { None };
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
                     let word_props = || CharProps {

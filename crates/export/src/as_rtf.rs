@@ -25,6 +25,6 @@ pub fn rtf_with_title(pages: &[Page], title: &str) -> String {
 /// [`rtf_with_title`], and the pages (0-based) that lost a picture: one past the RTF's limits on
 /// its pictures, or one it couldn't prepare. Those pages keep their other content.
 pub fn rtf_with_title_checked(pages: &[Page], title: &str) -> (String, Vec<usize>) {
-    let (doc, omitted) = flow_doc(pages, &Meta { title, language: None, font: FONT });
+    let (doc, omitted) = flow_doc(pages, &Meta { title, language: None, font: FONT, embedded: &[] });
     (craft_rtf::doc::export_with_generator(&doc, GENERATOR), omitted)
 }

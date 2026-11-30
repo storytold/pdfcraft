@@ -33,12 +33,13 @@ mod typo;
 #[cfg(test)]
 use as_docx::MAX_MEDIA;
 pub(crate) use as_docx::hex;
-pub use as_docx::{docx, docx_with_language};
+pub use as_docx::{docx, docx_with_fonts, docx_with_language};
 pub use as_html::{html, html_simple, html_simple_with_language, html_with_language};
 pub use as_markdown::markdown;
 #[cfg(test)]
 use as_markdown::{emphasis, paragraph};
 pub use as_rtf::{rtf, rtf_with_title, rtf_with_title_checked};
+pub use as_word::{FontNote, FontProgram};
 pub use as_word::{drawn_figure_at, drawn_icons, drawn_path_figures};
 pub use breaks::{rows, settle_breaks};
 pub use clip::{ClipBuilder, ClipSpan, ClipStyle, ClipText, MAX_CLIP_HTML_BYTES, MAX_CLIP_SPANS, MAX_CLIP_TEXT_BYTES, clip_html, font_family};

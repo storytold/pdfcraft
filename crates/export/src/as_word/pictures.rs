@@ -197,7 +197,7 @@ mod tests {
             background: None,
             rules: Vec::new(),
         };
-        let (doc, _) = super::super::flow_doc(&[page], &super::super::Meta { title: "", language: None, font: "Helvetica" });
+        let (doc, _) = super::super::flow_doc(&[page], &super::super::Meta { title: "", language: None, font: "Helvetica", embedded: &[] });
         let bytes = doc.media.values().next().expect("picture retained");
         let pixels = image::load_from_memory(bytes).expect("PNG").into_rgba8();
         assert_eq!(pixels.dimensions(), (1, 2));
@@ -235,7 +235,7 @@ mod tests {
         };
         let (doc, omitted) = super::super::flow_doc_with_budget(
             &[page],
-            &super::super::Meta { title: "", language: None, font: "Helvetica" },
+            &super::super::Meta { title: "", language: None, font: "Helvetica", embedded: &[] },
             Budget { encoded: MAX_ENCODED - 2 * cost, raster: 0, ..Default::default() },
         );
         assert_eq!(omitted, [0]);
