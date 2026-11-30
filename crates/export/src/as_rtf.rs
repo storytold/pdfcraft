@@ -1,28 +1,12 @@
-use super::as_docx::rgb8;
-use super::as_html::allowed;
-use super::layout::{Block, Item, Page, count_lookup_steps, items};
-use std::collections::HashMap;
+//! Rich Text Format through craft-rtf's full writer (storytold/craft-libs#793): the pages are
+//! mapped onto a `craft_wordmodel::Document` ([`super::as_word`]), every page flowing.
 
-fn rtf_text(s: &str) -> String {
-    let mut o = String::new();
-    for c in s.chars().filter(|c| allowed(*c)) {
-        match c {
-            '\\' | '{' | '}' => {
-                o.push('\\');
-                o.push(c);
-            }
-            c if (c as u32) < 128 => o.push(c),
-            c => {
-                // \uN with a ? fallback; UTF-16 units as signed 16-bit numbers.
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    o.push_str(&format!("\\u{}?", *u as i16));
-                }
-            }
-        }
-    }
-    o
-}
+use super::as_word::{Meta, flow_doc};
+use super::layout::Page;
+
+/// The body text's font, as PdfCraft's RTF has always named it (a reader without Helvetica draws
+/// it in its sans-serif, which the font table's `\fswiss` asks for).
+const FONT: &str = "Helvetica";
 
 fn rtf_hex(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len() * 2);

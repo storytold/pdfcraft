@@ -3,11 +3,14 @@
 mod audit;
 mod automation_roots;
 mod batch;
+mod batch_exit;
 mod check;
+mod cpu_override;
 mod edit;
 mod export;
 mod extract;
 mod help;
+mod info_repairs;
 mod info_standards;
 mod mcp_compact;
 mod options;
