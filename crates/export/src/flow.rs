@@ -241,14 +241,14 @@ pub(crate) fn is_item_label(text: &str) -> bool {
     matches!(mark, '.' | ')') && (digits || letter || roman)
 }
 
-/// The numbered and lettered list items of a page whose text wraps back under its label, as
-/// (label, text): the label ("1.", "a.") is a block of one row, and the item's text starts after
-/// it on its line, within [`BULLET_GAP`] times its size. The text is a block of several rows whose
-/// box reaches left past the label (its later rows start at the column's edge), so its box starts
-/// left of its own first line and it reads as no run on from its label; a table's cell never
-/// wraps back under the cell before it. An item of one row is in the same list when its label
-/// and its text stand where such an item's do (the list's tab stops). At most
-/// [`BULLET_BUDGET`] blocks are looked at.
+/// The numbered and lettered list items of a page whose text wraps onto further rows, as (label,
+/// text): the label ("1.", "a.") is a block of one row, and the item's text starts after it on its
+/// line, within [`BULLET_GAP`] times its size. The text is a block of several rows that either
+/// wraps back under its label (its later rows start at the column's edge, so its box starts left of
+/// its own first line and it reads as no run on from its label) or hangs at its first row's start
+/// ([`hangs`]: a hanging indent, the label in the room it leaves, as a worksheet sets its lines).
+/// An item of one row is in the same list when its label and its text stand where such an item's
+/// do (the list's tab stops). At most [`BULLET_BUDGET`] blocks are looked at.
 pub(crate) fn wrapped_label_items(blocks: &[Block]) -> Vec<(usize, usize)> {
     let mut budget = BULLET_BUDGET;
     let labels: Vec<usize> = blocks
@@ -281,22 +281,52 @@ pub(crate) fn wrapped_label_items(blocks: &[Block]) -> Vec<(usize, usize)> {
     let mut rest = Vec::new();
     for ai in labels {
         let Some(a) = blocks.get(ai) else { continue };
-        match text_of(a, ai, &|b: &Block| b.row_boxes.len() > 1 && b.rect[0] < a.rect[0] - 1.0) {
+        match text_of(a, ai, &|b: &Block| b.row_boxes.len() > 1 && (b.rect[0] < a.rect[0] - 1.0 || hangs(b))) {
             Some(text) => out.push((ai, text)),
             None => rest.push(ai),
         }
     }
-    // Where the items that wrap back put their labels and their texts.
-    let stops: Vec<(f64, f64)> =
-        out.iter().filter_map(|&(ai, ti)| Some((blocks.get(ai)?.rect[0], first_row(blocks.get(ti)?)[0]))).take(MAX_LIST_STOPS).collect();
-    for ai in rest {
-        let Some(a) = blocks.get(ai) else { continue };
-        let Some(&(_, tab)) = stops.iter().find(|(x, _)| (x - a.rect[0]).abs() <= 1.0) else { continue };
-        if let Some(text) = text_of(a, ai, &|b: &Block| b.row_boxes.len() <= 1 && (b.rect[0] - tab).abs() <= 1.0) {
+    // Where the items of several rows put their labels (by their left and right edges: a list sets
+    // its numbers flush left or flush right at the label's tab, ECMA-376 §17.9.7 `lvlJc`) and their
+    // texts. An item of one row found here sets its own label's edges, so "10." set flush right
+    // under "9." is found from a "9." whose item has one row too.
+    let edges = |ai: usize, ti: usize| Some((label_edges(blocks.get(ai)?), first_row(blocks.get(ti)?)[0]));
+    let mut stops: Vec<([f64; 2], f64)> = out.iter().filter_map(|&(ai, ti)| edges(ai, ti)).take(MAX_LIST_STOPS).collect();
+    while !rest.is_empty() && stops.len() < MAX_LIST_STOPS {
+        let before = rest.len();
+        rest.retain(|&ai| {
+            let Some(a) = blocks.get(ai) else { return false };
+            let [left, right] = label_edges(a);
+            let mut tabs = stops.iter().filter(|(e, _)| (e[0] - left).abs() <= 1.0 || (e[1] - right).abs() <= 1.0).map(|(_, tab)| *tab);
+            let Some(text) = tabs.find_map(|tab| text_of(a, ai, &|b: &Block| b.row_boxes.len() <= 1 && (b.rect[0] - tab).abs() <= 1.0)) else {
+                return true;
+            };
             out.push((ai, text));
+            stops.extend(edges(ai, text));
+            false
+        });
+        if rest.len() == before {
+            break;
         }
     }
     out
+}
+
+/// Whether the rows of `b`, a block of several, all start where its first does: a hanging indent,
+/// as a list item's text hangs at its tab stop after its label.
+fn hangs(b: &Block) -> bool {
+    let start = first_row(b)[0];
+    b.row_boxes.len() > 1 && b.row_boxes.iter().all(|r| (r[0] - start).abs() <= SAME_LEFT)
+}
+
+/// Where a list item's label `a` starts and ends on the page: its box, less the share of its width
+/// the spaces after its text take.
+fn label_edges(a: &Block) -> [f64; 2] {
+    let chars = a.text.chars().count();
+    let kept = a.text.trim_end().chars().count();
+    let width = (a.rect[2] - a.rect[0]).max(0.0);
+    let right = if chars > 0 { a.rect[0] + width * kept as f64 / chars as f64 } else { a.rect[2] };
+    [a.rect[0], right]
 }
 
 /// At most this many tab stops of a page's lists are kept for [`wrapped_label_items`].

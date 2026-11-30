@@ -6059,3 +6059,21 @@ fn worksheet(size: f64, spaces: usize, shift: f64) -> Vec<Block> {
     }
     blocks
 }
+
+/// A worksheet's lines: each number label a tab before its text, which hangs there over its
+/// further rows, and items of one row at the same tab stops, "10." set flush right under "7.".
+/// Each label leads its line's text as a list item, at any size.
+#[test]
+fn a_label_leads_its_hanging_text() {
+    for size in [8.3, 10.0, 12.0] {
+        let blocks = worksheet(size, 4, 0.0);
+        let texts = word_texts(blocks.clone());
+        for (label, ..) in WORKSHEET {
+            assert!(!texts.iter().any(|t| t.trim() == label), "{size}: {label} is a paragraph of its own: {texts:?}");
+        }
+        let items = word_list_items(blocks);
+        for (_, text, _) in WORKSHEET {
+            assert!(items.iter().any(|t| t.contains(text)), "{size}: {text} is no list item: {items:?}");
+        }
+    }
+}
