@@ -20,8 +20,6 @@ pub(crate) struct Manager {
     work: Option<Receiver<Outcome>>,
     selected: String,
     second: String,
-    search: String,
-    second_search: String,
     confirm: Option<String>,
     message: String,
 }
@@ -114,14 +112,37 @@ fn set_enabled(d: &mut OcrDraft, id: &str, on: bool) {
     }
 }
 
-fn picker(ui: &mut egui::Ui, key: &str, id: &mut String, search: &mut String) {
-    craft_ui::ComboBox::from_id_salt(key).width(220.).selected_text(packs::label(id)).show_ui(ui, |ui| {
-        ui.add(egui::TextEdit::singleline(search).hint_text(tl!("Find a language")));
-        let query = search.trim().to_lowercase();
-        for p in packs::catalog().iter().filter(|p| p.name.to_lowercase().contains(&query) || p.id.to_lowercase().contains(&query)) {
-            if ui.selectable_value(id, p.id.into(), p.name).clicked() {
-                search.clear();
-            }
+fn picker(ui: &mut egui::Ui, key: &str, id: &mut String) {
+    let filter_id = ui.make_persistent_id((key, "filter"));
+    let previous = ui.data(|data| data.get_temp::<String>(filter_id));
+    let opening = previous.is_none();
+    let mut filter = previous.unwrap_or_default();
+    let popup = craft_ui::ComboBox::from_id_salt(key)
+        .width(220.)
+        .selected_text(packs::label(id))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui_with_header(
+            ui,
+            |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut filter).hint_text(tl!("Find a language")));
+                if opening {
+                    field.request_focus();
+                }
+                filter.trim().to_lowercase()
+            },
+            |ui, query| {
+                for p in packs::catalog().iter().filter(|p| p.name.to_lowercase().contains(&query) || p.id.to_lowercase().contains(&query)) {
+                    if ui.selectable_value(id, p.id.into(), p.name).clicked() {
+                        ui.close();
+                    }
+                }
+            },
+        );
+    ui.data_mut(|data| {
+        if popup.inner.is_some() {
+            data.insert_temp(filter_id, filter);
+        } else {
+            data.remove::<String>(filter_id);
         }
     });
 }
@@ -140,7 +161,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 ui.label(tl!("Language"));
-                picker(ui, "managed-language", &mut m.selected, &mut m.search);
+                picker(ui, "managed-language", &mut m.selected);
             });
             if let Some(dir) = m.dir.clone() {
                 let id = m.selected.clone();
@@ -199,7 +220,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
                 ui.label(tl!("Language pairs"));
                 ui.horizontal(|ui| {
                     ui.label(tl!("Second language"));
-                    picker(ui, "pair-second", &mut m.second, &mut m.second_search);
+                    picker(ui, "pair-second", &mut m.second);
                 });
                 let pair = format!("{}+{}", m.selected, m.second);
                 ui.label(format!("{} + {}. Adding a pair downloads any missing packs.", pack.name, packs::label(&m.second)));
