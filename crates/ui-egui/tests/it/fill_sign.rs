@@ -1698,7 +1698,10 @@ fn drawn_and_typed_signatures_stay_upright_on_rotated_pages() {
     let at = |x: u32, y: u32| upright[(y * 300 + x) as usize];
     let b = upright_boxes[0];
     assert!((28..=32).contains(&(b[3] - b[1])), "60% of the pad height at 150pt width: {b:?}");
-    assert!(at(b[0] + 1, b[1] + 2) && !at(b[2] - 2, b[1] + 2) && at(b[2] - 2, b[3] - 1), "the drawn L is upright: {b:?}");
+    // Sample short runs well away from the joins. The antialiased edge can fall on
+    // either of two neighboring pixels when the centered height is fractional.
+    let ink_near = |x: u32, y: u32| (y.saturating_sub(2)..=y + 2).any(|py| (x.saturating_sub(2)..=x + 2).any(|px| at(px, py)));
+    assert!(ink_near(b[0], b[1] + 5) && !ink_near(b[2] - 5, b[1] + 5) && ink_near(b[2] - 5, b[3]), "the drawn L is upright: {b:?}");
     for rotation in [90, 180, 270] {
         let (dark, width, boxes) = ink_mask(rotation);
         for (got, want) in boxes.iter().zip(&upright_boxes) {
