@@ -7549,8 +7549,12 @@ fn a_kept_box_past_the_outside_areas_refuses_the_apply() {
 /// that mark, and the proof passes once it is applied.
 #[test]
 fn the_proof_records_what_an_outside_mark_takes_outside_its_box() {
-    let page = b"BT /F1 10 Tf 100 100 Td (KEPT) Tj ET BT /F1 10 Tf 2000000 100 Td (FARTEXT) Tj ET";
-    let mut doc = one_page(page, "", vec![]);
+    // FARTHEST sits past the 1e100 outside areas: seventeen 1e9 x-scales put it at 1e153.
+    let far = "1000000000 0 0 1 0 0 cm ".repeat(17);
+    let page = format!(
+        "BT /F1 10 Tf 100 100 Td (KEPT) Tj ET BT /F1 10 Tf 2000000 100 Td (FARTEXT) Tj ET q {far}BT /F1 10 Tf 1 100 Td (FARTHEST) Tj ET Q"
+    );
+    let mut doc = one_page(page.as_bytes(), "", vec![]);
     mark_outside_box(&mut doc);
     let mut doc = reopen(&doc);
     let mut snap = Snapshot::capture(&doc, None).unwrap();
@@ -7559,6 +7563,7 @@ fn the_proof_records_what_an_outside_mark_takes_outside_its_box() {
     let proof = snap.prove(&doc, None, &ProofOptions { include_plaintext: true });
     let taken: Vec<&String> = proof.entries.iter().flat_map(|e| e.removed_text.iter().flatten()).collect();
     assert!(taken.iter().any(|t| t.contains("FARTEXT")), "{taken:?}");
+    assert!(taken.iter().any(|t| t.contains("FARTHEST")), "{taken:?}");
     assert!(!taken.iter().any(|t| t.contains("KEPT")), "{taken:?}");
     assert!(proof.failures.is_empty(), "{:?}", proof.failures);
 }
