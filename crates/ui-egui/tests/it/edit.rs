@@ -196,7 +196,7 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     font_node.click();
     h.run_steps(2);
     // The document row precedes installed faces. Its preview cell also carries the label.
-    h.query_all_by_role_and_label(Role::ListBoxOption, &face).next().expect("document font row should appear in Format text").click_accesskit();
+    h.query_all_by_role_and_label(Role::TreeItem, &face).next().expect("document font row should appear in Format text").click_accesskit();
     h.run_steps(4);
 
     let added = h.state().session.get(id).unwrap().added().to_vec();
