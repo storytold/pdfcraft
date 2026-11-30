@@ -332,7 +332,7 @@ impl Layouter<'_> {
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
             // Each instance breaks on its own.
-            self.break_before(sf)?;
+            self.break_before(sf, depth == 0)?;
             // Overflow steers pages created while this instance (and its descendants) is open.
             // Putting the previous selection back afterwards keeps a later sibling's untargeted
             // break off this master. A descendant's explicit break bumps `preferred_epoch` and

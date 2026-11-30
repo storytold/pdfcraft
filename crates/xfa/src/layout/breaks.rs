@@ -6,12 +6,15 @@ use super::{Layouter, Subform, XfaError};
 use crate::model::BreakMode;
 
 impl Layouter<'_> {
-    /// Move on as the `breakBefore` of an instance of `sf` says, before it is laid out.
-    pub(super) fn break_before(&mut self, sf: &Subform) -> Result<(), XfaError> {
+    /// Move on as the `breakBefore` of an instance of `sf` says, before it is laid out. The root
+    /// subform (`root`) always starts a new page and content area, so its `startNew` has no
+    /// effect (p. 362).
+    pub(super) fn break_before(&mut self, sf: &Subform, root: bool) -> Result<(), XfaError> {
         if !sf.break_before_page {
             return Ok(());
         }
-        self.apply_break(sf.break_before_target.as_deref(), sf.break_before_mode, false)
+        let mode = BreakMode { start_new: sf.break_before_mode.start_new && !root, ..sf.break_before_mode };
+        self.apply_break(sf.break_before_target.as_deref(), mode, false)
     }
 
     /// Move on as the `breakAfter` of an instance of `sf` says, once it is laid out.
