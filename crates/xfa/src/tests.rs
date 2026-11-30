@@ -1506,9 +1506,13 @@ fn pdf417_requires_display_pictures_to_format_the_value_before_encoding() {
     assert!(unsupported.pages[0].items.iter().all(|item| !matches!(item, Item::Barcode(_))));
     assert!(texts(&unsupported.pages[0]).iter().any(|text| text == "2025550142"));
     assert!(unsupported.warnings.iter().any(|w| w.contains("PDF417 barcode value could not be formatted")));
-    for picture in ["date{YYYYMMDD}", "date{YYYY-MM-DD}"] {
+    for (picture, expected) in [("date{YYYYMMDD}", "20261020"), ("date{YYYY-MM-DD}", "2026-10-20")] {
         let form = pdf417_fixture("2026-10-20", &format!("<format><picture>{picture}</picture></format>"), "");
-        assert!(form.pages[0].items.iter().any(|item| matches!(item, Item::Barcode(_))), "{picture}");
+        let reference = pdf417_fixture(expected, "", "");
+        let barcode = form.pages[0].items.iter().find(|item| matches!(item, Item::Barcode(_)));
+        let expected_barcode =
+            reference.pages[0].items.iter().find(|item| matches!(item, Item::Barcode(_))).expect("the reference barcode was drawn");
+        assert!(barcode == Some(expected_barcode), "{picture} should encode {expected}");
     }
 }
 
