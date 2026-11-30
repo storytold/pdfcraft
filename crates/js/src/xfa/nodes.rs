@@ -275,8 +275,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     }
     Ok(match key.as_str() {
         IDX => JsValue::from(idx as f64),
-        // on a draw, `value` is its <value> element (`Rectangle3.value.rectangle.fill…`), not text
-        "value" if kind == XfaKind::Draw => sink(ctx)?,
+        // on a draw, `value` is its <value> element (`Rectangle3.value.rectangle.fill…`), reading as the draw's text
+        "value" if kind == XfaKind::Draw => sink_reading(ctx, &value)?,
         "rawValue" | "value" => host(ctx)?.borrow().nodes.get(idx).map_or(JsValue::null(), value_js),
         "formattedValue" => s(&host(ctx)?.borrow().nodes.get(idx).and_then(|n| n.formatted.as_deref().map(str::to_string)).unwrap_or(value)),
         "name" => s(&name),
