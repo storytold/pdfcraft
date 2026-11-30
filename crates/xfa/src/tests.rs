@@ -1654,7 +1654,13 @@ fn pdf417_requires_display_pictures_to_format_the_value_before_encoding() {
     assert!(pdf417_symbol(&unsupported).is_none());
     assert!(texts(&unsupported.pages[0]).iter().any(|text| text == "2025550142"));
     assert!(unsupported.warnings.iter().any(|w| w.contains("PDF417 barcode value could not be formatted")));
-    for (picture, expected) in [("date{YYYYMMDD}", "20261020"), ("date{YYYY-MM-DD}", "2026-10-20")] {
+    for (picture, expected) in [
+        ("date{YYYYMMDD}", "20261020"),
+        ("date{YYYY-MM-DD}", "2026-10-20"),
+        ("date{ YYYYMMDD}", " 20261020"),
+        ("date{YYYYMMDD }", "20261020 "),
+        ("date{  YYYYMMDD }", "  20261020 "),
+    ] {
         let form = pdf417_fixture("2026-10-20", &format!("<format><picture>{picture}</picture></format>"), "");
         let reference = pdf417_fixture(expected, "", "");
         let expected_barcode = pdf417_symbol(&reference).expect("the reference barcode was drawn");

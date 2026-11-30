@@ -1,6 +1,6 @@
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::data::{data_date_letters, data_to_iso, date_letters_from_body, fields_with_ids};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -329,7 +329,7 @@ pub(super) fn format_barcode_display_date(picture: &str, raw: &str) -> Option<St
     if inner.contains(['E', 'J', '{', '}']) {
         return None;
     }
-    format_numeric_date(&date_letters(inner)?, raw)
+    format_numeric_date(&date_letters_from_body(inner)?, raw)
 }
 
 fn format_numeric_date(pattern: &str, raw: &str) -> Option<String> {

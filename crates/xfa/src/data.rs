@@ -28,7 +28,7 @@ use build::MAX_INDEX;
 pub use build::build_data;
 #[cfg(test)]
 pub(crate) use dates::iso_to_data;
-pub(crate) use dates::{data_date_letters, data_to_iso, date_letters, date_tokens};
+pub(crate) use dates::{data_date_letters, data_to_iso, date_letters, date_letters_from_body, date_tokens};
 pub use dates::{iso_to_pattern, pattern_to_iso};
 #[cfg(test)]
 pub(crate) use import::MAX_IMPORT_BYTES;
