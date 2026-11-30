@@ -242,19 +242,34 @@ fn a_bevel_is_written_as_filled_polygons() {
     }
 }
 
-/// A rounded box with a shaded edge strokes its curves twice, in the inner bevel's two greys,
-/// each clipped to its side of the diagonal: the upper left darker for lowered.
-#[test]
-fn a_rounded_shaded_box_is_stroked_in_two_greys() {
-    let ops = page_ops(&form(&square_of(r#"<edge stroke="lowered" thickness="2pt"/><corner radius="10pt"/>"#)));
+/// The greys of each clipped stroke of a rounded 2pt box whose edges are all `stroke`, in the
+/// order written: the outer step's upper and lower halves, then the inner bevel's.
+fn rounded_greys(stroke: &str) -> Vec<f64> {
+    let ops = page_ops(&form(&square_of(&format!(r#"<edge stroke="{stroke}" thickness="2pt"/><corner radius="10pt"/>"#))));
     let clipped: Vec<&str> = ops.lines().filter(|l| l.contains(" W n ")).collect();
-    let [upper, lower] = clipped.as_slice() else { panic!("two clipped strokes: {ops}") };
-    let grey = |l: &str| -> f64 {
-        let before = l.split(" RG ").next().unwrap_or_default();
-        before.rsplit(' ').take(3).filter_map(|v| v.parse::<f64>().ok()).sum()
-    };
-    assert!(upper.ends_with(" S Q") && lower.ends_with(" S Q"), "{ops}");
-    assert!(grey(upper) < grey(lower) && grey(upper) > 0.0, "{upper}\n{lower}");
+    assert!(clipped.iter().all(|l| l.ends_with(" S Q") && l.contains(" 1 w ")), "{stroke}: half-width strokes: {ops}");
+    clipped.iter().map(|l| l.split(" RG ").next().unwrap_or_default().rsplit(' ').take(3).filter_map(|v| v.parse::<f64>().ok()).sum()).collect()
+}
+
+/// A rounded box with a shaded edge is shaded as a square one: its curves stroked in the outer
+/// step's greys over the outer half of the edge and in the inner bevel's over the inner half,
+/// each clipped to its side of the diagonal. Lowered and raised have a black outer step and an
+/// inner bevel darker or lighter at the upper left; etched is a groove and embossed a ridge, so
+/// raised and etched differ, as they do on a square box.
+#[test]
+fn a_rounded_shaded_box_is_shaded_as_a_square_one() {
+    for (stroke, outer_upper_darker, inner_upper_darker) in
+        [("lowered", None, true), ("raised", None, false), ("etched", Some(true), false), ("embossed", Some(false), true)]
+    {
+        let g = rounded_greys(stroke);
+        let [o_up, o_low, i_up, i_low] = g.as_slice() else { panic!("{stroke}: four clipped strokes: {g:?}") };
+        match outer_upper_darker {
+            None => assert!(*o_up < 1e-9 && *o_low < 1e-9, "{stroke}: a black outer step: {g:?}"),
+            Some(darker) => assert_eq!(o_up < o_low, darker, "{stroke}: {g:?}"),
+        }
+        assert_eq!(i_up < i_low, inner_upper_darker, "{stroke}: {g:?}");
+    }
+    assert_ne!(rounded_greys("raised"), rounded_greys("etched"));
 }
 
 /// A rounded box whose edges differ only in their caps is drawn rounded: a cap is a line's.

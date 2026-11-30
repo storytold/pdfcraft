@@ -145,31 +145,44 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
         c.push_str(&format!("{} rg {}f\n", rgb(color), outline(r.rect, r.radii, r.inverted, (false, false), page_h)));
     }
     if let Some((w, color, dash)) = r.edge {
-        // The edge's centre line, half its width inside the box, so the edge stays in: a corner
-        // curving around the box tightens by as much, and one curving into it widens.
-        let inset = Rect::new(r.rect.x + w / 2.0, r.rect.y + w / 2.0, (r.rect.w - w).max(0.0), (r.rect.h - w).max(0.0));
-        let most = inset.w.min(inset.h) / 2.0;
-        let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
-            (v, _) if v <= 0.0 => 0.0,
-            (v, true) => (v + w / 2.0).min(most),
-            (v, false) => (v - w / 2.0).clamp(0.0, most),
-        });
-        let path = outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h);
-        let style = stroke_style(dash, Cap::Butt, w);
         match r.tones {
-            None => c.push_str(&format!("q {} RG {} w {style}{path}S Q\n", rgb(color), n(w))),
-            // Each tone clipped to its side of the whole box's top-right to bottom-left diagonal,
-            // the clip widened by the edge's width so it covers the stroke.
-            Some(Tones { upper, lower, frame: f }) => {
+            None => {
+                let path = edge_path(r, w / 2.0, page_h);
+                c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), stroke_style(dash, Cap::Butt, w)));
+            }
+            // As a square box's bevel: the outer half of the edge in the outer step's greys, the
+            // inner half in the inner bevel's. Each tone is clipped to its side of the whole box's
+            // top-right to bottom-left diagonal, the clip widened by the edge's width so it covers
+            // the stroke.
+            Some(Tones { upper, lower, outer, frame: f }) => {
+                let h = w / 2.0;
                 let (x0, y0, x1, y1) = (f.x - w, f.y - w, f.right() + w, f.bottom() + w);
-                for (tri, tone) in [([(x0, y0), (x1, y0), (x0, y1)], upper), ([(x1, y0), (x1, y1), (x0, y1)], lower)] {
-                    let clip = path_of(&tri, page_h);
-                    c.push_str(&format!("q {clip}W n {} RG {} w {style}{path}S Q\n", rgb(tone), n(w)));
+                let style = stroke_style(dash, Cap::Butt, h);
+                for ((up, low), centre) in [(outer, h / 2.0), ((upper, lower), 1.5 * h)] {
+                    let path = edge_path(r, centre, page_h);
+                    for (tri, tone) in [([(x0, y0), (x1, y0), (x0, y1)], up), ([(x1, y0), (x1, y1), (x0, y1)], low)] {
+                        let clip = path_of(&tri, page_h);
+                        c.push_str(&format!("q {clip}W n {} RG {} w {style}{path}S Q\n", rgb(tone), n(h)));
+                    }
                 }
             }
         }
     }
     c
+}
+
+/// The path of a line `d` inside rounded box `r`, on a page `page_h` tall: a corner curving
+/// around the box tightens by as much, and one curving into it widens. A side a page break cut
+/// is left out.
+fn edge_path(r: &Rounded, d: f64, page_h: f64) -> String {
+    let inset = Rect::new(r.rect.x + d, r.rect.y + d, (r.rect.w - 2.0 * d).max(0.0), (r.rect.h - 2.0 * d).max(0.0));
+    let most = inset.w.min(inset.h) / 2.0;
+    let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
+        (v, _) if v <= 0.0 => 0.0,
+        (v, true) => (v + d).min(most),
+        (v, false) => (v - d).clamp(0.0, most),
+    });
+    outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h)
 }
 
 /// Polygon `points` (top-left based, on a page `page_h` tall) filled in `color`.

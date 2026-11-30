@@ -31,12 +31,24 @@ pub(super) fn line(e: &Edge, t: f64, from: (f64, f64), to: (f64, f64)) -> Item {
 }
 
 /// The upper-left and lower-right greys of a 3-D stroke's inner bevel, or `None` for a stroke that
-/// isn't 3-D. A rounded box's 3-D edge is stroked in these two, split on its diagonal.
+/// isn't 3-D. A rounded box's 3-D edge strokes its inner half in these two, split on its diagonal.
 pub(super) fn inner_pair(kind: Stroke) -> Option<([f64; 3], [f64; 3])> {
     match kind {
         Stroke::Lowered => Some((GREY, LIGHT)),
         Stroke::Raised | Stroke::Etched => Some((WHITE, GREY)),
         Stroke::Embossed => Some((BLACK, GREY)),
+        _ => None,
+    }
+}
+
+/// The upper-left and lower-right greys of a 3-D stroke's outer step, as [`bevel`] draws it on a
+/// square box: black for lowered and raised, the outer bevel for etched and embossed. `None` for a
+/// stroke that isn't 3-D.
+pub(super) fn outer_pair(kind: Stroke) -> Option<([f64; 3], [f64; 3])> {
+    match kind {
+        Stroke::Lowered | Stroke::Raised => Some((BLACK, BLACK)),
+        Stroke::Etched => Some((GREY, WHITE)),
+        Stroke::Embossed => Some((GREY, BLACK)),
         _ => None,
     }
 }
@@ -151,7 +163,7 @@ mod tests {
             inverted: [false; 4],
             fill: None,
             edge: Some((2.0, BLACK, Dash::Solid)),
-            tones: Some(Tones { upper: BLACK, lower: WHITE, frame: rect }),
+            tones: Some(Tones { upper: BLACK, lower: WHITE, outer: (BLACK, BLACK), frame: rect }),
             open_top: false,
             open_bottom: false,
         };

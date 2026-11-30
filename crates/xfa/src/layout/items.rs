@@ -98,13 +98,15 @@ pub struct Turned {
     pub items: Vec<Item>,
 }
 
-/// A rounded 3-D edge's two greys: `upper` above the top-right to bottom-left diagonal of
-/// `frame`, `lower` below it. `frame` is the whole box, so the parts of a box a page break cuts
-/// keep its diagonal.
+/// A rounded 3-D edge's greys, as a square box's bevel has them: the outer half of the edge in
+/// `outer`, the inner half in `upper` and `lower`. Each pair's first grey lies above the top-right
+/// to bottom-left diagonal of `frame`, its second below it. `frame` is the whole box, so the parts
+/// of a box a page break cuts keep its diagonal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tones {
     pub upper: [f64; 3],
     pub lower: [f64; 3],
+    pub outer: ([f64; 3], [f64; 3]),
     pub frame: Rect,
 }
 

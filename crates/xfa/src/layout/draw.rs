@@ -251,7 +251,12 @@ impl Layouter<'_> {
                 inverted: b.corners.map(|c| c.inverted),
                 fill: b.fill().map(|f| f.0),
                 edge,
-                tones: tones.filter(|_| vis[0]).map(|(upper, lower)| Tones { upper, lower, frame: rect }),
+                tones: tones.zip(stroke::outer_pair(e.stroke)).filter(|_| vis[0]).map(|((upper, lower), outer)| Tones {
+                    upper,
+                    lower,
+                    outer,
+                    frame: rect,
+                }),
                 open_top: false,
                 open_bottom: false,
             };
