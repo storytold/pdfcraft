@@ -138,15 +138,57 @@ fn drop_rereads(lines: &mut [(Vec<Word>, Vec<RectF>)]) {
     owned.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
     for (i, (words, boxes)) in lines.iter_mut().enumerate() {
         words.retain(|w| {
-            let covered: f32 = owned.iter().take_while(|(r, _)| r[0] < w.rect[2]).filter(|(_, j)| *j != i).map(|(r, _)| overlap(r, &w.rect)).sum();
-            own(boxes, w) || covered < 0.5 * (w.rect[2] - w.rect[0]) * (w.rect[3] - w.rect[1])
+            if own(boxes, w) {
+                return true;
+            }
+            // Where two other lines' words cover the same part of this one, it counts once.
+            let parts: Vec<[f32; 4]> =
+                owned.iter().take_while(|(r, _)| r[0] < w.rect[2]).filter(|(_, j)| *j != i).filter_map(|(r, _)| clip_to(r, &w.rect)).collect();
+            union_area(&parts) < 0.5 * (w.rect[2] - w.rect[0]) * (w.rect[3] - w.rect[1])
         });
     }
 }
 
 /// The area boxes `a` and `b` ([left, top, right, bottom]) share.
 fn overlap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    (a[2].min(b[2]) - a[0].max(b[0])).max(0.0) * (a[3].min(b[3]) - a[1].max(b[1])).max(0.0)
+    clip_to(a, b).map_or(0.0, |c| (c[2] - c[0]) * (c[3] - c[1]))
+}
+
+/// The part of box `a` inside box `b` ([left, top, right, bottom]), if any.
+fn clip_to(a: &[f32; 4], b: &[f32; 4]) -> Option<[f32; 4]> {
+    let c = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    (c[0] < c[2] && c[1] < c[3]).then_some(c)
+}
+
+/// The area the union of `boxes` ([left, top, right, bottom]) covers: slab by slab between the
+/// boxes' left and right edges, the merged extent of the boxes spanning each slab.
+fn union_area(boxes: &[[f32; 4]]) -> f32 {
+    let mut xs: Vec<f32> = boxes.iter().flat_map(|b| [b[0], b[2]]).collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup();
+    let mut area = 0.0;
+    for slab in xs.windows(2) {
+        let (x0, x1) = (slab[0], slab[1]);
+        let mut spans: Vec<(f32, f32)> = boxes.iter().filter(|b| b[0] <= x0 && x1 <= b[2]).map(|b| (b[1], b[3])).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut covered = 0.0;
+        let mut open: Option<(f32, f32)> = None;
+        for (t, b) in spans {
+            open = match open {
+                Some((ot, ob)) if t <= ob => Some((ot, ob.max(b))),
+                Some((ot, ob)) => {
+                    covered += ob - ot;
+                    Some((t, b))
+                }
+                None => Some((t, b)),
+            };
+        }
+        if let Some((ot, ob)) = open {
+            covered += ob - ot;
+        }
+        area += covered * (x1 - x0);
+    }
+    area
 }
 
 /// `rect` ([left, top, right, bottom]) clipped to `to`; unchanged if that leaves nothing: a word
@@ -282,7 +324,9 @@ impl Ocr {
 /// A word across a cut is whole in the tile that reaches past the cut and cut off in the other,
 /// and the piece's centre can lie in the other tile's core: both were kept, and the word was read
 /// twice, whole and as its end (`Abstandsregelungen` and `tandsregelungen`, #8748). A word half of
-/// whose box a larger word from another tile covers is that larger word's piece.
+/// whose box a larger word from another tile covers is that larger word's piece. The words are
+/// judged largest first, against the words already kept, so a piece goes only for a word that
+/// stays.
 fn drop_cut_fragments(words: Vec<(RotatedRect, usize)>) -> Vec<RotatedRect> {
     let boxes: Vec<[f32; 4]> = words
         .iter()
@@ -292,20 +336,15 @@ fn drop_cut_fragments(words: Vec<(RotatedRect, usize)>) -> Vec<RotatedRect> {
         })
         .collect();
     let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
-    // By left edge, to look only at boxes that can overlap.
     let mut order: Vec<usize> = (0..words.len()).collect();
-    order.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
-    let mut keep = vec![true; words.len()];
-    for (k, &i) in order.iter().enumerate() {
-        for &j in order.get(k + 1..).unwrap_or_default().iter().take_while(|&&j| boxes[j][0] < boxes[i][2]) {
-            if words[i].1 == words[j].1 {
-                continue;
-            }
-            let shared = overlap(&boxes[i], &boxes[j]);
-            let (small, large) = if area(&boxes[i]) < area(&boxes[j]) { (i, j) } else { (j, i) };
-            if shared >= 0.5 * area(&boxes[small]) && keep[large] {
-                keep[small] = false;
-            }
+    order.sort_by(|&a, &b| area(&boxes[b]).total_cmp(&area(&boxes[a])));
+    let mut keep = vec![false; words.len()];
+    let mut kept: Vec<usize> = Vec::new();
+    for i in order {
+        let piece = kept.iter().any(|&j| words[j].1 != words[i].1 && overlap(&boxes[j], &boxes[i]) >= 0.5 * area(&boxes[i]));
+        if !piece {
+            keep[i] = true;
+            kept.push(i);
         }
     }
     words.into_iter().zip(keep).filter(|(_, k)| *k).map(|((r, _), _)| r).collect()
@@ -412,6 +451,12 @@ mod tests {
         // Words of two tiles that only touch at their ends stay.
         assert_eq!(lefts(drop_cut_fragments(vec![(word(1060.0, 1460.0), 0), (word(1440.0, 1700.0), 1)])), vec![1060, 1440]);
         assert!(drop_cut_fragments(Vec::new()).is_empty());
+        // A piece goes only for a word that stays (review on #8754): B covers half of A, C half of
+        // B, but C only a fifth of A. B goes for C; A stays, as nothing kept covers half of it.
+        let rect = |l: f32, t: f32, r: f32, b: f32| RotatedRect::from_rect(RectF::from_tlbr(t, l, b, r));
+        let chain =
+            drop_cut_fragments(vec![(rect(0.0, 0.0, 100.0, 100.0), 0), (rect(30.0, 20.0, 230.0, 140.0), 1), (rect(80.0, 0.0, 480.0, 100.0), 0)]);
+        assert_eq!(lefts(chain), vec![0, 80]);
     }
 
     /// A line ocrs extended over another line's words read them again; that second reading goes
@@ -454,6 +499,28 @@ mod tests {
         drop_rereads(&mut alone);
         assert_eq!(texts(&alone), vec![vec!["-2.710", "MATERA", "1018", "QTY:", "4"]]);
         drop_rereads(&mut []);
+        // Two other lines covering the same 30 % of a gap word cover 30 %, not 60 %: the word stays
+        // (review on #8754).
+        let mut twice = vec![
+            (
+                vec![word("-2.710", 1040.0, 1280.0), word("WIDE", 1300.0, 2300.0), word("QTY:", 2521.0, 2649.0)],
+                vec![found(1040.0, 1280.0), found(2519.0, 2700.0)],
+            ),
+            (vec![word("A", 1300.0, 1600.0)], vec![found(1300.0, 1600.0)]),
+            (vec![word("B", 1300.0, 1600.0)], vec![found(1300.0, 1600.0)]),
+        ];
+        drop_rereads(&mut twice);
+        assert_eq!(texts(&twice), vec![vec!["-2.710", "WIDE", "QTY:"], vec!["A"], vec!["B"]]);
+    }
+
+    /// The union of boxes counts each covered point once.
+    #[test]
+    fn a_union_of_boxes_counts_an_overlap_once() {
+        assert_eq!(union_area(&[]), 0.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0]]), 100.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 10.0, 10.0]]), 100.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 15.0, 15.0]]), 175.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 30.0, 10.0]]), 200.0);
     }
 
     #[test]
