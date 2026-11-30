@@ -75,14 +75,14 @@ sleep .8
 grim /tmp/document-scene.png
 tesseract /tmp/document-scene.png stdout --psm 11 tsv 2>/dev/null > /tmp/ocr.tsv
 awk -F '\t' '$12 != "" {print $7,$8,$12}' /tmp/ocr.tsv | tail -80
-read -r tx ty < <(awk -F '\t' '$12 == "outbound" {print int($7+$9/2),int($8+$10/2);exit}' /tmp/ocr.tsv)
+read -r tx ty < <(awk -F '\t' '$12 == "seat" {print int($7+$9/2),int($8+$10/2);exit}' /tmp/ocr.tsv)
 /tmp/clipboard-key "$tx" "$ty" 2
 sleep .5
 chord c
 out="$(timeout 8 wl-paste -n || true)"
 printf 'Document copy yielded <%s>\n' "$out"
 out_ok=0
-[[ "$out" == *'outbound'* ]] && out_ok=1
+[[ "$out" == *'seat'* ]] && out_ok=1
 chord f
 printf 'External clipboard into Find' | wl-copy
 chord v
