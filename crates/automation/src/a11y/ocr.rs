@@ -19,6 +19,9 @@ impl Automation {
                 )));
             }
             settings.language = l.into();
+            if pdfcraft_engine::ocr::needs_tesseract(l) {
+                settings.engine = EngineChoice::Tesseract;
+            }
         }
         if let Some(e) = a.opt_str("engine")? {
             settings.engine = match e.trim().to_ascii_lowercase().as_str() {

@@ -15,7 +15,7 @@ use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 
@@ -23,6 +23,15 @@ use crate::{DocId, Edit, EditError, Session};
 
 pub mod dictionary;
 pub(crate) mod layer;
+
+#[cfg(target_arch = "wasm32")]
+pub use pdfcraft_ocr::LANGUAGES;
+#[cfg(not(target_arch = "wasm32"))]
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("zh-Hant", "Traditional Chinese"), ("zh-Hant+en", "Traditional Chinese + English")];
+
+pub fn needs_tesseract(language: &str) -> bool {
+    matches!(language, "zh-Hant" | "zh-Hant+en")
+}
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
 pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -> Result<usize, String> {
@@ -541,6 +550,22 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
+    if needs_tesseract(&settings.language) {
+        if settings.engine == EngineChoice::Ocrs {
+            return Err("Traditional Chinese recognition requires Tesseract.".into());
+        }
+        let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let installed = primary.languages();
+            for code in pdfcraft_ocr::tesseract::language_code(&settings.language).split('+') {
+                if !installed.iter().any(|(found, _)| found == code) {
+                    return Err(format!("Install the {code}.traineddata language pack in Tesseract's tessdata folder and restart PdfCraft."));
+                }
+            }
+        }
+        return Ok(Recognizers { primary, secondary: None });
+    }
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());

@@ -1459,8 +1459,11 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
                 ui.selectable_value(&mut d.language, (*code).to_string(), *name);
             }
         });
-        engine_combo(ui, &mut d.engine, &mut d.strategy);
-        strategy_combo(ui, &mut d.strategy);
+        let fixed = d.select_language_engine();
+        ui.add_enabled_ui(!fixed, |ui| {
+            engine_combo(ui, &mut d.engine, &mut d.strategy);
+            strategy_combo(ui, &mut d.strategy);
+        });
         output_combo(ui, &mut d.output_mode);
         for (flag, label, why) in [
             (&mut d.auto_rotate, tl!("Auto-rotate"), tl!("Turns pages scanned sideways or upside down upright before reading")),

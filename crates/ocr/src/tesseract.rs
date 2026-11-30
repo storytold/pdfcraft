@@ -38,6 +38,8 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("pt", "por"),
     ("ru", "rus"),
     ("zh", "chi_sim"),
+    ("zh-hant", "chi_tra"),
+    ("zh-hant+en", "chi_tra+eng"),
     ("ja", "jpn"),
     ("ko", "kor"),
     ("ar", "ara"),
@@ -191,6 +193,33 @@ fn tsv_row(row: &str) -> Option<TsvRow<'_>> {
 /// not an error — the words before the cap are still placed).
 pub fn parse_tsv(tsv: &str) -> Vec<Line> {
     parse_tsv_bounded(tsv).0
+}
+
+/// Tesseract can return one word box per Han character. PDF readers infer
+/// spaces between separately positioned words, breaking phrase searches.
+fn join_adjacent_han(lines: &mut [Line]) {
+    let han = |c: char| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{2fa1f}');
+    for line in lines {
+        line.words.dedup_by(|next, prev| {
+            let [x, y, right, bottom] = next.rect;
+            let [left, top, end, base] = prev.rect;
+            let height = (base - top).min(bottom - y);
+            if !prev.text.ends_with(han)
+                || !next.text.starts_with(han)
+                || height <= 0.0
+                || x < left
+                || right <= end
+                || x - end > height * 0.5
+                || base.min(bottom) - top.max(y) < height * 0.5
+            {
+                return false;
+            }
+            prev.text.push_str(&next.text);
+            prev.rect = [left, top.min(y), right, base.max(bottom)];
+            prev.confidence = prev.confidence.zip(next.confidence).map(|(a, b)| a.min(b));
+            true
+        });
+    }
 }
 
 /// The parser utility keeps its bounded-prefix API; recognition also checks completeness.
@@ -486,9 +515,12 @@ impl Recognizer for TesseractCli {
         }
         // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
         let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
-        let (lines, truncated) = parse_tsv_bounded(&tsv);
+        let (mut lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
+        }
+        if matches!(lang, "chi_tra" | "chi_tra+eng") {
+            join_adjacent_han(&mut lines);
         }
         Ok(lines)
     }
@@ -677,11 +709,25 @@ mod tests {
     }
 
     #[test]
+    fn chinese_phrase_keeps_english_and_other_table_cells_separate() {
+        let mut lines = [Line {
+            words: [("CPU", 0.), ("處", 20.), ("理", 31.), ("器", 42.), ("日期", 100.)]
+                .map(|(s, x)| Word::new(s, [x, 0., x + 10., 10.], "tesseract"))
+                .to_vec(),
+        }];
+        join_adjacent_han(&mut lines);
+        assert_eq!(lines[0].words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["CPU", "處理器", "日期"]);
+        assert_eq!(lines[0].words[1].rect, [20., 0., 52., 10.]);
+    }
+
+    #[test]
     fn language_table_maps_and_falls_back() {
         assert_eq!(language_code("en"), "eng");
         assert_eq!(language_code(" EN "), "eng", "trimmed, case-insensitive");
         assert_eq!(language_code("de"), "deu");
         assert_eq!(language_code("ZH"), "chi_sim");
+        assert_eq!(language_code("zh-Hant"), "chi_tra");
+        assert_eq!(language_code("zh-Hant+en"), "chi_tra+eng");
         assert_eq!(language_code("ja"), "jpn");
         assert_eq!(language_code("ko"), "kor");
         assert_eq!(language_code("nl"), "nld");

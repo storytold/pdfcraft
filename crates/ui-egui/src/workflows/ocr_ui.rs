@@ -80,6 +80,15 @@ impl Default for OcrDraft {
 }
 
 impl OcrDraft {
+    pub(super) fn select_language_engine(&mut self) -> bool {
+        if pdfcraft_engine::ocr::needs_tesseract(&self.language) {
+            self.engine = EngineChoice::Tesseract;
+            self.strategy = MergeStrategy::PrimaryOnly;
+            true
+        } else {
+            false
+        }
+    }
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
         OcrSettings {
@@ -291,17 +300,20 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                     });
                     ui.end_row();
                     ui.label(tl!("Engine"));
+                    let fixed = d.select_language_engine();
                     let engine_name = match d.engine {
                         EngineChoice::Auto => tl!("Automatic"),
                         EngineChoice::Ocrs => tl!("Built-in"),
                         EngineChoice::Tesseract => tl!("Tesseract"),
                     };
-                    craft_ui::ComboBox::from_id_salt("ocr-engine").selected_text(engine_name).width(220.0).show_ui(ui, |ui| {
-                        let choices: [(EngineChoice, &str); 3] =
-                            [(EngineChoice::Auto, "Automatic"), (EngineChoice::Ocrs, "Built-in"), (EngineChoice::Tesseract, "Tesseract")];
-                        for (choice, name) in choices {
-                            ui.selectable_value(&mut d.engine, choice, tl!(name));
-                        }
+                    ui.add_enabled_ui(!fixed, |ui| {
+                        craft_ui::ComboBox::from_id_salt("ocr-engine").selected_text(engine_name).width(220.0).show_ui(ui, |ui| {
+                            let choices: [(EngineChoice, &str); 3] =
+                                [(EngineChoice::Auto, "Automatic"), (EngineChoice::Ocrs, "Built-in"), (EngineChoice::Tesseract, "Tesseract")];
+                            for (choice, name) in choices {
+                                ui.selectable_value(&mut d.engine, choice, tl!(name));
+                            }
+                        })
                     });
                     ui.end_row();
                     ui.label(tl!("Combine engines"));
@@ -310,15 +322,17 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                         MergeStrategy::ConfidenceWeighted => tl!("Confidence weighted"),
                         MergeStrategy::RoverVote => tl!("ROVER vote"),
                     };
-                    craft_ui::ComboBox::from_id_salt("ocr-strategy").selected_text(strategy_name).width(220.0).show_ui(ui, |ui| {
-                        let choices: [(MergeStrategy, &str); 3] = [
-                            (MergeStrategy::PrimaryOnly, "Primary only"),
-                            (MergeStrategy::ConfidenceWeighted, "Confidence weighted"),
-                            (MergeStrategy::RoverVote, "ROVER vote"),
-                        ];
-                        for (choice, name) in choices {
-                            ui.selectable_value(&mut d.strategy, choice, tl!(name));
-                        }
+                    ui.add_enabled_ui(!fixed, |ui| {
+                        craft_ui::ComboBox::from_id_salt("ocr-strategy").selected_text(strategy_name).width(220.0).show_ui(ui, |ui| {
+                            let choices: [(MergeStrategy, &str); 3] = [
+                                (MergeStrategy::PrimaryOnly, "Primary only"),
+                                (MergeStrategy::ConfidenceWeighted, "Confidence weighted"),
+                                (MergeStrategy::RoverVote, "ROVER vote"),
+                            ];
+                            for (choice, name) in choices {
+                                ui.selectable_value(&mut d.strategy, choice, tl!(name));
+                            }
+                        })
                     });
                     ui.end_row();
                     ui.label(tl!("Output"));
