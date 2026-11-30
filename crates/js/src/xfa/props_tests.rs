@@ -505,6 +505,24 @@ fn choice_form() -> XfaNode {
     XfaNode { name: "form1".into(), som: "form1[0]".into(), kind: Some(XfaKind::Subform), children: vec![list, plain, text], ..Default::default() }
 }
 
+/// The list methods change only the run's copy of a list: a run that changes one says so on its console, naming the
+/// field; one that only reads, or whose change fails, says nothing.
+#[test]
+fn a_list_change_is_noted_on_the_console() {
+    let root = choice_form();
+    let noted = |o: &XfaOutcome| o.console.iter().any(|l| l.contains("for this run only"));
+    for script in ["this.setItems('a,b')", "this.addItem('Peru')", "this.deleteItem(0)", "this.clearItems()"] {
+        let o = go_on(&root, script, "country");
+        assert!(o.console.iter().any(|l| l.contains("for this run only") && l.contains("form1[0].country[0]")), "{script}: {o:?}");
+    }
+    let o = go_on(&root, "this.clearItems(); xfa.resolveNode('size').clearItems()", "country");
+    assert!(o.console.iter().any(|l| l.contains("country[0] and 1 more")), "{o:?}");
+    for script in ["this.boundItem('France'); this.length", "this.deleteItem(5)", "this.setItems('a,b,c', 3)"] {
+        let o = go_on(&root, script, "country");
+        assert!(!noted(&o), "{script}: {o:?}");
+    }
+}
+
 /// Writing `selectedIndex` selects that entry: the value becomes what it saves, -1 clears it, and an index no entry has
 /// changes nothing.
 #[test]
