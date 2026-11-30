@@ -88,11 +88,11 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
     boxes.sort_by(|a, b| b[3].total_cmp(&a[3]));
     let mut merged: Vec<[f64; 4]> = Vec::with_capacity(boxes.len());
     for b in boxes {
-        if let Some(l) = merged.last_mut() {
-            if same_line(*l, b) {
-                *l = [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])];
-                continue;
-            }
+        if let Some(l) = merged.last_mut()
+            && same_line(*l, b)
+        {
+            *l = [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])];
+            continue;
         }
         merged.push(b);
     }
