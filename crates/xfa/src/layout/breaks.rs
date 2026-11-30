@@ -76,7 +76,7 @@ impl Layouter<'_> {
             return Ok(());
         };
         let here = self.cur.as_ref().map(|c| (c.area, c.content));
-        if here == Some((idx, i)) && !start_new {
+        if here == Some((idx, i)) && !(start_new && self.flow_started()) {
             self.select_break_area(idx);
             return Ok(());
         }
