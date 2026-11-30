@@ -226,8 +226,7 @@ fn a_run_measured_through_nested_empty_sets_stops_quickly() {
     std::thread::spawn(move || {
         let _ = tx.send(layout_xml(&xml).is_ok());
     });
-    // A billion visits take minutes; the bounded walk takes well under a second.
-    // A hang guard, so the one timing this crate's tests assert: it fails only on a hang.
+    // A hang guard, the one timing this crate's tests assert: it fails only on a hang.
     if let Err(e) = rx.recv_timeout(std::time::Duration::from_secs(30)) {
         panic!("the layout didn't finish: {e:?}");
     }
@@ -259,4 +258,28 @@ fn a_table_row_run_that_moves_on_is_drawn_where_the_next_area_starts() {
     let form = form_in(areas, &table);
     let ((_, r1), (_, r2)) = (at(&form, "t[0].r1[0].c[0]"), at(&form, "t[0].r2[0].c[0]"));
     assert!((r1.x - 300.0).abs() < 0.01 && (r2.x - 300.0).abs() < 0.01, "{r1:?} {r2:?}");
+}
+
+#[test]
+fn walks_repeated_through_many_empty_sets_spend_the_layout_budget() {
+    // 300 fields, each followed by 16 x 16 x 16 empty set instances: every field's walk visits
+    // 4,368 of them, and so does laying the sets out. Counted together that passes the budget.
+    let occur = r#"<occur min="16" max="16" initial="16"/>"#;
+    let set = format!(r#"<subformSet>{occur}<subformSet>{occur}<subformSet>{occur}</subformSet></subformSet></subformSet>"#);
+    let body: String = (0..300).map(|i| format!("{}{set}", field(&format!("a{i}"), 1, ""))).collect();
+    let xml = form_xml(r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#, &[field("p", 1, ""), body].concat());
+    assert!(matches!(layout_xml(&xml), Err(XfaError::TooLarge(_))));
+}
+
+#[test]
+fn a_run_that_moves_on_in_a_fixed_width_subform_keeps_the_subform_position() {
+    // A fixed-width frame keeps its position in a new content area; a run that moves on in it
+    // is laid there too, inside its left inset, not at the new area's x.
+    let areas = r#"<contentArea x="36pt" y="36pt" w="540pt" h="340pt"/><contentArea x="300pt" y="400pt" w="276pt" h="340pt"/>"#;
+    let inner = [field("a1", 200, ""), field("a2", 100, r#"<keep next="contentArea"/>"#), field("a3", 100, "")].concat();
+    let body = format!(r#"<subform name="s" layout="tb" w="250pt"><margin leftInset="10pt"/>{inner}</subform>"#);
+    let form = form_in(areas, &body);
+    let ((_, r2), (_, r3)) = (at(&form, "s[0].a2[0]"), at(&form, "s[0].a3[0]"));
+    assert!((r2.x - 46.0).abs() < 0.01 && (r3.x - 46.0).abs() < 0.01, "{r2:?} {r3:?}");
+    assert!((r2.y - 400.0).abs() < 0.01, "{r2:?}");
 }

@@ -5,7 +5,7 @@
 //! looked through: its members are siblings of its own siblings.
 
 use super::common::is_row;
-use super::{Ctx, Hold, Keep, Layouter, MAX_DEPTH, Node, SomIndices, XfaError};
+use super::{Ctx, Hold, Keep, Layouter, MAX_DEPTH, MAX_MEASURES, Node, SomIndices, XfaError};
 
 /// Most objects one run of tied objects is measured across: a longer run is laid as it comes.
 const MAX_RUN: usize = 4096;
@@ -141,7 +141,9 @@ impl Layouter<'_> {
             let first = if ci == from { inst } else { 0 };
             for i in first..self.instances(child, &s.ctx.som) {
                 w.visits = w.visits.saturating_add(1);
-                if w.visits > MAX_VISITS {
+                // Every visit spends the layout's budget too, so walks repeated per instance end.
+                self.measures.set(self.measures.get().saturating_add(1));
+                if w.visits > MAX_VISITS || self.measures.get() > MAX_MEASURES {
                     w.run.over = true;
                     return false;
                 }
@@ -239,6 +241,7 @@ impl Layouter<'_> {
         {
             w.run.join(t);
         }
+        self.check_measures()?;
         let run = w.run;
         if run.count < 2 || run.over {
             return Ok(false);
