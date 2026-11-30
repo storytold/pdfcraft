@@ -82,6 +82,11 @@ pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// The first live child of node `parent` named `name`, without collecting the others as [`instances`] does.
+fn first_instance(h: &XHost, parent: usize, name: &str) -> Option<usize> {
+    h.nodes.get(parent)?.children.iter().copied().find(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && &*n.name == name))
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
@@ -404,7 +409,7 @@ fn manager_by_som(ctx: &mut Context, from: usize, expr: &str) -> JsResult<JsValu
             }
         };
         // only subforms have instance managers
-        let managed = |p: usize| instances(&h, p, name).first().is_some_and(|&i| h.nodes.get(i).is_some_and(|n| n.kind == XfaKind::Subform));
+        let managed = |p: usize| first_instance(&h, p, name).is_some_and(|i| h.nodes.get(i).is_some_and(|n| n.kind == XfaKind::Subform));
         candidates.into_iter().find(|&p| managed(p))
     };
     match at {
