@@ -1381,6 +1381,37 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     assert!(rows.iter().all(|r| r.matches(" | ").count() == 2), "every row has the header's three cells: {md}");
 }
 
+/// Labels set on lines of their own at the left, each over the indented text it heads, under a
+/// heading centred over that text, are read line by line where they stand: the heading, then
+/// each label before its text, not the labels together as a column read before the text beside
+/// them, nor the last label after its text.
+#[test]
+fn labels_over_indented_text_are_read_where_they_stand() {
+    for size in [9.0, 11.0, 13.0] {
+        let pitch = 1.1 * size;
+        let at = |t: &str, x0: f64, x1: f64, top: f64, lines: f64| Block { size, ..block(t, x0, top - lines * pitch, x1, top) };
+        let mut blocks = vec![
+            at("Closing words of the amending act.", 42.0, 220.0, 700.0, 1.0),
+            Block { bold: true, ..at("Former Wording", 190.0, 270.0, 700.0 - 2.0 * pitch, 1.0) },
+        ];
+        let mut expected = vec!["Closing words".to_string(), "Former Wording".to_string()];
+        let mut top = 700.0 - 3.5 * pitch;
+        for (k, lines) in [2.0, 3.0, 2.0].into_iter().enumerate() {
+            let label = format!("Section {}", 170 + k);
+            let text = format!("Text of section {} as it read before the amendment, set indented.", 170 + k);
+            blocks.push(Block { bold: true, ..at(&label, 42.0, 42.0 + 3.6 * size, top, 1.0) });
+            blocks.push(at(&text, 85.0, 380.0, top - pitch, lines));
+            expected.push(label);
+            expected.push(text.chars().take(20).collect());
+            top -= (lines + 1.5) * pitch;
+        }
+        let texts = word_texts(blocks).join("\n");
+        let positions: Vec<usize> =
+            expected.iter().map(|s| texts.find(s.as_str()).unwrap_or_else(|| panic!("{size}: {s} missing: {texts}"))).collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{size}: out of order {positions:?}\n{texts}");
+    }
+}
+
 /// #3657: two-column text finishes the left column before starting the right column across
 /// Word, HTML, RTF, Markdown and PowerPoint, and text turned 90° exports in reading order rather
 /// than last line first.

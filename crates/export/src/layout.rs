@@ -1923,8 +1923,10 @@ fn in_reading_frame(rect: [f64; 4], rotation: f64) -> [f64; 4] {
 ///   to last line rather than left-to-right across vertical lines;
 /// - a column continues across a paragraph gap (up to 3.5 line heights below the previous item)
 ///   before jumping to the top of the next column on its right, unless an unread item sits above
-///   the continuation in its own horizontal span, sits to its left, or continues the previous
-///   item on the same line.
+///   the continuation in its own horizontal span, sits to its left, continues the previous item
+///   on the same line, or lies between the two and is the next to read in its own span: lines
+///   are read in order, so a label set on a line of its own beside indented text, or a heading
+///   centred over it, is read where it stands and not after the column it sits beside.
 pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> Vec<T> {
     let rot = page_rotation(page);
     let mut parts: Vec<([f64; 4], f64, T)> = parts.into_iter().map(|(r, h, item)| (in_reading_frame(r, rot), h.clamp(1.0, 200.0), item)).collect();
@@ -1932,6 +1934,9 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
         return parts.into_iter().map(|x| x.2).collect();
     }
     const MAX_COLUMN_ORDER: usize = 2000;
+    // At most this many items between two of a column are looked at, each against the page's
+    // unread items, so a hostile page of many stacked items stays bounded.
+    const MAX_SKIPPED: usize = 16;
     if parts.len() > MAX_COLUMN_ORDER {
         parts.sort_by(|a, b| b.0[3].total_cmp(&a.0[3]).then(a.0[0].total_cmp(&b.0[0])));
         return parts.into_iter().map(|x| x.2).collect();
@@ -1965,7 +1970,22 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
                 let rb = parts[r].0;
                 (rb[3] > cb[3] + tol && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb)
             });
-            (!blocked).then_some(c)
+            let above_in_span = |r: usize| {
+                let rb = parts[r].0;
+                remaining.iter().any(|&o| {
+                    let ob = parts[o].0;
+                    o != r && ob[3] > rb[3] + tol && ob[2].min(rb[2]) > ob[0].max(rb[0])
+                })
+            };
+            // The unread items between the two, below the previous item and above the
+            // continuation; one that nothing unread sits above in its own span is the next line.
+            let skipped = remaining
+                .iter()
+                .copied()
+                .filter(|&r| r != c && parts[r].0[3] <= pb[1] + tol && parts[r].0[1] >= cb[3] - tol)
+                .take(MAX_SKIPPED)
+                .any(|r| !above_in_span(r));
+            (!blocked && !skipped).then_some(c)
         });
         let pick = next_in_column.unwrap_or_else(|| {
             let tb = parts[top].0;
