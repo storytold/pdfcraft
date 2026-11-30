@@ -88,7 +88,7 @@ fn write_static_comb_fields(
         if max_len == 0 {
             continue;
         }
-        let flags = (field.flags | pdfcraft_forms::flags::COMB) & !pdfcraft_forms::flags::MULTILINE;
+        let flags = (field.flags | pdfcraft_forms::flags::COMB) & !(pdfcraft_forms::flags::MULTILINE | pdfcraft_forms::flags::RICH_TEXT);
         let settings_changed = flags != field.flags || field.max_len != Some(max_len);
         let mut field_changed = settings_changed;
         if settings_changed {

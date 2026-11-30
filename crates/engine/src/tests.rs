@@ -8825,7 +8825,7 @@ fn static_xfa_comb_fields_update_existing_widgets() {
     assert_eq!(field.value, vec!["Ada"]);
     assert!(!field.has(pdfcraft_forms::flags::MULTILINE));
     assert!(field.has(pdfcraft_forms::flags::DO_NOT_SCROLL));
-    assert!(field.has(pdfcraft_forms::flags::RICH_TEXT));
+    assert!(!field.has(pdfcraft_forms::flags::RICH_TEXT));
     let appearance = normal_appearance(&cos, field.widgets[0].obj.num);
     assert_comb_dividers(&appearance, &field.widgets[0].rect, field.max_len.unwrap(), [0.0, 0.0, 1.0], 2.25);
     assert!(doc.info.warnings.iter().any(|w| w.contains("Comb settings") && w.contains(&field.name)));
