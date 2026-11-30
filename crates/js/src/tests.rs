@@ -1014,8 +1014,6 @@ mod xfa_model {
         assert_eq!(result.result.as_deref(), Some("border|true"));
     }
 
-    /// A calculate script finds its siblings by name and yields its last expression, and a
-    /// value it sets comes back as an effect.
     /// `#class` selects a node's children of that class, named or not, an index counting them (XFA 3.3 p. 96):
     /// `xfa.form.resolveNode("#subform")` is the root subform whatever its name.
     #[test]
@@ -1026,6 +1024,8 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("form1,table,4,null"), "{o:?}");
     }
 
+    /// A calculate script finds its siblings by name and yields its last expression, and a
+    /// value it sets comes back as an effect.
     #[test]
     fn calculate_scripts_see_siblings_by_name_and_yield_their_last_expression() {
         let o = go("qty.rawValue * price.rawValue", "form1[0].page1[0].total[0]", "calculate");
