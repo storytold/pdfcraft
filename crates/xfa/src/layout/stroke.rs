@@ -1,65 +1,140 @@
-//! The lines that draw a border's square sides and a `line` draw: dashed, capped, or shaded in
-//! two tones (XFA 3.3, "The edge element", `stroke` and `cap`, pp. 687–689).
+//! The lines that draw a border's sides and a `line` draw, dashed and capped, and the grey bevel
+//! of a shaded (3-D) edge (XFA 3.3, "The edge element", `stroke` and `cap`, pp. 687–689).
+//!
+//! The spec gives a 3-D stroke's look only as an intent. The bevel's greys and band layout follow
+//! PDFium's rendering: an outer step (a black ring, or a full-width bevel for etched and
+//! embossed) and an inner half-width bevel, its upper-left and lower-right halves split on the
+//! box's diagonals. The edge's own colour is not used.
 
+use super::Rect;
 use super::items::{Dash, Item};
 use crate::model::{Cap, Edge, Stroke};
 
-/// A shaded edge's dark and light tones: its colour taken halfway to black, and three quarters
-/// of the way to white.
-pub(super) fn tones(c: [f64; 3]) -> ([f64; 3], [f64; 3]) {
-    (c.map(|v| v * 0.5), c.map(|v| v + (1.0 - v) * 0.75))
+const BLACK: [f64; 3] = [0.0; 3];
+const WHITE: [f64; 3] = [1.0; 3];
+const GREY: [f64; 3] = [128.0 / 255.0; 3];
+const LIGHT: [f64; 3] = [192.0 / 255.0; 3];
+
+/// The line of one square side of a border, `t` wide, whose outer edge runs `from` to `to`;
+/// `inward` is the unit vector into the box. A cap doesn't apply to a closed border, so the side
+/// ends square at the box. A 3-D side here (one on a border whose first edge isn't 3-D) is drawn
+/// solid in its colour.
+pub(super) fn side(e: &Edge, t: f64, from: (f64, f64), to: (f64, f64), inward: (f64, f64)) -> Item {
+    let at = |p: (f64, f64)| (p.0 + inward.0 * t / 2.0, p.1 + inward.1 * t / 2.0);
+    Item::Line { from: at(from), to: at(to), width: t, color: e.color.0, dash: Dash::of(e.stroke), cap: Cap::Butt }
 }
 
-/// The lines of one square side of a border, `t` wide, whose outer edge runs `from` to `to`;
-/// `inward` is the unit vector into the box and `upper` says the side is the top or the left.
-///
-/// A lowered side is dark at the top and left and light at the bottom and right, a raised one
-/// the other way round. An etched side is two half-width bands, the outer one shaded as lowered
-/// and the inner one as raised; an embossed side is the reverse. A cap doesn't apply to a closed
-/// border, so the sides end square at the box.
-pub(super) fn side(e: &Edge, t: f64, from: (f64, f64), to: (f64, f64), inward: (f64, f64), upper: bool) -> Vec<Item> {
-    let (dark, light) = tones(e.color.0);
-    let (near, far) = if upper { (dark, light) } else { (light, dark) };
-    let at = |d: f64| ((from.0 + inward.0 * d, from.1 + inward.1 * d), (to.0 + inward.0 * d, to.1 + inward.1 * d));
-    let line =
-        |(a, b): ((f64, f64), (f64, f64)), width: f64, color: [f64; 3], dash: Dash| Item::Line { from: a, to: b, width, color, dash, cap: Cap::Butt };
-    match e.stroke {
-        Stroke::Lowered => vec![line(at(t / 2.0), t, near, Dash::Solid)],
-        Stroke::Raised => vec![line(at(t / 2.0), t, far, Dash::Solid)],
-        Stroke::Etched => vec![line(at(t / 4.0), t / 2.0, near, Dash::Solid), line(at(t * 0.75), t / 2.0, far, Dash::Solid)],
-        Stroke::Embossed => vec![line(at(t / 4.0), t / 2.0, far, Dash::Solid), line(at(t * 0.75), t / 2.0, near, Dash::Solid)],
-        s => vec![line(at(t / 2.0), t, e.color.0, Dash::of(s))],
+/// The line of a `line` draw from `from` to `to` with edge `e`, `t` wide, finished with the
+/// edge's cap. A 3-D line is drawn solid in its colour: the bevel is a box's.
+pub(super) fn line(e: &Edge, t: f64, from: (f64, f64), to: (f64, f64)) -> Item {
+    Item::Line { from, to, width: t, color: e.color.0, dash: Dash::of(e.stroke), cap: e.cap }
+}
+
+/// The upper-left and lower-right greys of a 3-D stroke's inner bevel, or `None` for a stroke that
+/// isn't 3-D. A rounded box's 3-D edge is stroked in these two, split on its diagonal.
+pub(super) fn inner_pair(kind: Stroke) -> Option<([f64; 3], [f64; 3])> {
+    match kind {
+        Stroke::Lowered => Some((GREY, LIGHT)),
+        Stroke::Raised | Stroke::Etched => Some((WHITE, GREY)),
+        Stroke::Embossed => Some((BLACK, GREY)),
+        _ => None,
     }
 }
 
-/// The lines of a `line` draw from `from` to `to` with edge `e`, `t` wide, finished with the
-/// edge's cap. A shaded line is two half-width bands side by side: lowered and etched are dark
-/// above (or to the left) and light below, raised and embossed the reverse.
-pub(super) fn line(e: &Edge, t: f64, from: (f64, f64), to: (f64, f64)) -> Vec<Item> {
-    let one = |color: [f64; 3], dash: Dash| Item::Line { from, to, width: t, color, dash, cap: e.cap };
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let len = dx.hypot(dy);
-    if !e.stroke.is_3d() {
-        return vec![one(e.color.0, Dash::of(e.stroke))];
-    }
-    let (dark, light) = tones(e.color.0);
-    let (above, below) = if matches!(e.stroke, Stroke::Lowered | Stroke::Etched) { (dark, light) } else { (light, dark) };
-    if !len.is_finite() || len <= 1e-9 {
-        return vec![one(above, Dash::Solid)];
-    }
-    // The unit normal pointing down (or right, for a vertical line): from the upper band to the
-    // lower one.
-    let (mut nx, mut ny) = (-dy / len, dx / len);
-    if ny < -1e-12 || (ny.abs() <= 1e-12 && nx < 0.0) {
-        (nx, ny) = (-nx, -ny);
-    }
-    let band = |d: f64, color: [f64; 3]| Item::Line {
-        from: (from.0 + nx * d, from.1 + ny * d),
-        to: (to.0 + nx * d, to.1 + ny * d),
-        width: t / 2.0,
-        color,
-        dash: Dash::Solid,
-        cap: e.cap,
+/// The 3-D edge `kind`, `t` wide, inside `r`: an outer step (a black ring half `t` wide for
+/// lowered and raised, a full-width bevel for etched and embossed) and a half-width bevel inside
+/// it. Nothing for a stroke that isn't 3-D.
+pub(super) fn bevel(r: Rect, kind: Stroke, t: f64) -> Vec<Item> {
+    let Some((tl, br)) = inner_pair(kind) else { return Vec::new() };
+    let h = t / 2.0;
+    let mut out = match kind {
+        Stroke::Etched => bands(r, t, GREY, WHITE),
+        Stroke::Embossed => bands(r, t, GREY, BLACK),
+        _ => ring(r, h),
     };
-    vec![band(-t / 4.0, above), band(t / 4.0, below)]
+    out.extend(bands(deflate(r, h), h, tl, br));
+    out
+}
+
+/// A black band `w` wide just inside `r`, as four fills.
+fn ring(r: Rect, w: f64) -> Vec<Item> {
+    if !(r.w > 0.0 && r.h > 0.0 && w > 0.0) {
+        return Vec::new();
+    }
+    let w = w.min(r.w / 2.0).min(r.h / 2.0);
+    let side_h = r.h - 2.0 * w;
+    let mut rects = vec![Rect::new(r.x, r.y, r.w, w), Rect::new(r.x, r.bottom() - w, r.w, w)];
+    if side_h > 0.0 {
+        rects.push(Rect::new(r.x, r.y + w, w, side_h));
+        rects.push(Rect::new(r.right() - w, r.y + w, w, side_h));
+    }
+    rects.into_iter().map(|rect| Item::Fill { rect, color: BLACK }).collect()
+}
+
+/// Bands `w` wide inside `r`: `tl` over the top and left, `br` over the bottom and right, split on
+/// the top-right and bottom-left diagonals.
+fn bands(r: Rect, w: f64, tl: [f64; 3], br: [f64; 3]) -> Vec<Item> {
+    if !(r.w > 0.0 && r.h > 0.0 && w > 0.0) {
+        return Vec::new();
+    }
+    let w = w.min(r.w / 2.0).min(r.h / 2.0);
+    let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+    let upper = vec![(x0, y0), (x1, y0), (x1 - w, y0 + w), (x0 + w, y0 + w), (x0 + w, y1 - w), (x0, y1)];
+    let lower = vec![(x1, y0), (x1, y1), (x0, y1), (x0 + w, y1 - w), (x1 - w, y1 - w), (x1 - w, y0 + w)];
+    vec![Item::Polygon { points: upper, color: tl }, Item::Polygon { points: lower, color: br }]
+}
+
+fn deflate(r: Rect, d: f64) -> Rect {
+    Rect::new(r.x + d, r.y + d, r.w - 2.0 * d, r.h - 2.0 * d)
+}
+
+/// The part of polygon `points` above `cut` (`above`) or below it, by Sutherland–Hodgman against
+/// the level line. Empty when no part of it is on that side.
+pub(super) fn clip_polygon(points: &[(f64, f64)], cut: f64, above: bool) -> Vec<(f64, f64)> {
+    let inside = |p: (f64, f64)| if above { p.1 <= cut } else { p.1 >= cut };
+    let mut out = Vec::with_capacity(points.len().saturating_add(2));
+    let Some(&last) = points.last() else { return out };
+    let mut prev = last;
+    for &p in points {
+        if inside(p) != inside(prev) {
+            // The two lie either side of the cut, so their heights differ.
+            let t = (cut - prev.1) / (p.1 - prev.1);
+            out.push((prev.0 + (p.0 - prev.0) * t, cut));
+        }
+        if inside(p) {
+            out.push(p);
+        }
+        prev = p;
+    }
+    if out.len() < 3 { Vec::new() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::common::divide;
+    use super::*;
+
+    /// Twice the signed area of polygon `p`.
+    fn area(p: &[(f64, f64)]) -> f64 {
+        let n = p.len();
+        (0..n).map(|i| p[i].0 * p[(i + 1) % n].1 - p[(i + 1) % n].0 * p[i].1).sum::<f64>().abs() / 2.0
+    }
+
+    /// A polygon a page break crosses is cut at the break: each part on its side of it, the two
+    /// together the whole.
+    #[test]
+    fn a_polygon_crossing_a_cut_is_cut_in_two() {
+        let whole = bands(Rect::new(0.0, 0.0, 10.0, 10.0), 2.0, BLACK, WHITE);
+        for item in whole {
+            let Item::Polygon { points, .. } = &item else { panic!("{item:?}") };
+            let total = area(points);
+            let (Some(Item::Polygon { points: a, .. }), Some(Item::Polygon { points: b, .. })) = divide(item.clone(), 4.0) else {
+                panic!("cut in two")
+            };
+            assert!(a.iter().all(|p| p.1 <= 4.0) && b.iter().all(|p| p.1 >= 4.0), "{a:?} {b:?}");
+            assert!((area(&a) + area(&b) - total).abs() < 1e-9 && area(&a) > 0.0 && area(&b) > 0.0);
+        }
+        let above = Item::Polygon { points: vec![(0.0, 0.0), (5.0, 0.0), (0.0, 3.0)], color: BLACK };
+        assert!(matches!(divide(above, 4.0), (Some(_), None)));
+    }
 }

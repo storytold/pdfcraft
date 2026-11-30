@@ -231,7 +231,8 @@ impl Layouter<'_> {
     }
 
     /// Draw border `b` around `rect`: its fill, then each shown edge as a line inside the box, or
-    /// the whole box as one rounded shape when its corners are rounded.
+    /// the whole box as one rounded shape when its corners are rounded. A box whose first edge is
+    /// 3-D is bevelled all round by that edge (when it is shown), whatever the others say.
     pub(super) fn draw_border(&mut self, b: &Border, rect: Rect) -> Result<(), XfaError> {
         let vis = b.visible_edges();
         // Rounded corners: the box is one shape, filled and edged along its curves, when its
@@ -241,16 +242,15 @@ impl Layouter<'_> {
         let alike = b.edges.iter().all(|e| *e == b.edges[0]);
         if radii.iter().any(|r| *r > 0.0) && (vis == [true; 4] && alike || vis == [false; 4]) {
             let e = b.edges[0];
-            let edge = vis[0].then(|| {
-                let color = if e.stroke.is_3d() { [0.55, 0.55, 0.55] } else { e.color.0 };
-                (e.thickness.clamp(0.1, 20.0), color, Dash::of(e.stroke))
-            });
+            let tones = stroke::inner_pair(e.stroke);
+            let edge = vis[0].then(|| (e.thickness.clamp(0.1, 20.0), tones.map_or(e.color.0, |t| t.0), Dash::of(e.stroke)));
             let shape = Rounded {
                 rect,
                 radii,
                 inverted: b.corners.map(|c| c.inverted),
                 fill: b.fill().map(|f| f.0),
                 edge,
+                tones: tones.filter(|_| vis[0]),
                 open_top: false,
                 open_bottom: false,
             };
@@ -258,6 +258,15 @@ impl Layouter<'_> {
         }
         if let Some(fill) = b.fill() {
             self.push(Item::Fill { rect, color: fill.0 })?;
+        }
+        let first = b.edges[0];
+        if first.stroke.is_3d() {
+            if vis[0] {
+                for item in stroke::bevel(rect, first.stroke, first.thickness.clamp(0.1, 20.0)) {
+                    self.push(item)?;
+                }
+            }
+            return Ok(());
         }
         let (x0, y0, x1, y1) = (rect.x, rect.y, rect.right(), rect.bottom());
         // Top, right, bottom, left; lines sit inside the box.
@@ -274,9 +283,7 @@ impl Layouter<'_> {
                 2 => (0.0, -1.0),
                 _ => (1.0, 0.0),
             };
-            for line in stroke::side(&e, t, seg.0, seg.1, inward, i == 0 || i == 3) {
-                self.push(line)?;
-            }
+            self.push(stroke::side(&e, t, seg.0, seg.1, inward))?;
         }
         Ok(())
     }
@@ -368,10 +375,7 @@ impl Layouter<'_> {
                 } else {
                     ((inner.x, inner.y), (inner.right(), inner.bottom()))
                 };
-                for line in stroke::line(edge, width, from, to) {
-                    self.push(line)?;
-                }
-                Ok(())
+                self.push(stroke::line(edge, width, from, to))
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
             Value::Empty => Ok(()),

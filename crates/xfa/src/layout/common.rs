@@ -1,4 +1,5 @@
 use super::items::{Action, BorderShape, Dash, Item, Rounded, Widget, WidgetBorder};
+use super::stroke;
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
 use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
 use crate::model::Cap;
@@ -139,7 +140,7 @@ pub(super) fn solid_extent(item: &Item) -> Option<(f64, f64)> {
         Item::Image { rect, .. } => Some((rect.y, rect.bottom())),
         Item::Widget(w) => Some((w.rect.y, w.rect.bottom())),
         Item::Turned(t) => Some(t.extent),
-        Item::Fill { .. } | Item::Line { .. } | Item::Rounded(_) => None,
+        Item::Fill { .. } | Item::Line { .. } | Item::Polygon { .. } | Item::Rounded(_) => None,
         Item::Only { item, .. } => solid_extent(item),
     }
 }
@@ -180,6 +181,13 @@ pub(super) fn divide(item: Item, cut: f64) -> (Option<Item>, Option<Item>) {
                 let mid = (lo.0 + (hi.0 - lo.0) * t, cut);
                 (Some(Item::Line { from: lo, to: mid, width, color, dash, cap }), Some(Item::Line { from: mid, to: hi, width, color, dash, cap }))
             }
+        }
+        Item::Polygon { points, color } => {
+            let part = |above: bool| {
+                let points = stroke::clip_polygon(&points, cut, above);
+                (!points.is_empty()).then_some(Item::Polygon { points, color })
+            };
+            (part(true), part(false))
         }
         Item::Rounded(r) => {
             if r.rect.bottom() <= cut + 0.01 {
@@ -272,6 +280,11 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
         Item::Line { from, to, .. } => {
             *from = (from.0 + dx, from.1 + dy);
             *to = (to.0 + dx, to.1 + dy);
+        }
+        Item::Polygon { points, .. } => {
+            for p in points.iter_mut() {
+                *p = (p.0 + dx, p.1 + dy);
+            }
         }
         Item::Text(s) => {
             s.x += dx;

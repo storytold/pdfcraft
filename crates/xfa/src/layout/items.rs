@@ -20,6 +20,11 @@ pub enum Item {
         dash: Dash,
         cap: Cap,
     },
+    /// A filled polygon, its points in page coordinates from the top left.
+    Polygon {
+        points: Vec<(f64, f64)>,
+        color: [f64; 3],
+    },
     /// A box with rounded (or inverted) corners: its fill, and its edge drawn inside it.
     Rounded(Box<Rounded>),
     Text(Span),
@@ -105,6 +110,9 @@ pub struct Rounded {
     pub fill: Option<[f64; 3]>,
     /// The edge: its width, colour and dash.
     pub edge: Option<(f64, [f64; 3], Dash)>,
+    /// A 3-D edge's two greys: the edge is stroked in the first above the box's top-right to
+    /// bottom-left diagonal and in the second below it, in place of its colour.
+    pub tones: Option<([f64; 3], [f64; 3])>,
     /// A page break cut the box here: that side has no edge, and its corners are square.
     pub open_top: bool,
     pub open_bottom: bool,

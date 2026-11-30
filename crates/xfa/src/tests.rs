@@ -3355,6 +3355,7 @@ fn rounded_boxes_are_written_as_curved_paths() {
         inverted,
         fill: Some([0.9, 0.9, 0.9]),
         edge: edge.then_some((2.0, [1.0, 0.0, 0.0], crate::layout::Dash::Solid)),
+        tones: None,
         open_top: open.0,
         open_bottom: open.1,
     };

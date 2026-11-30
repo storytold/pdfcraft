@@ -8,7 +8,7 @@ use pdfcraft_cos::{Document, Object};
 use super::*;
 use crate::fixtures::shell;
 use crate::layout::{Dash, Item};
-use crate::model::Cap;
+use crate::model::{Cap, Rect};
 use crate::pdf::stroke_style;
 
 /// A one-page form holding `draws`.
@@ -141,87 +141,120 @@ fn the_written_line_carries_its_cap_and_dash() {
     assert!(ops.contains(&format!(" 1 w {}", stroke_style(Dash::DashDot, Cap::Butt, 1.0))), "{ops}");
 }
 
-/// The sides of square `xdp` in the order top, right, bottom, left: each side's lines as
-/// (offset into the box, width, colour).
-fn sides(xdp: &str) -> Vec<Vec<(f64, f64, [f64; 3])>> {
-    let drawn = lines(xdp);
-    // The box is at (36, 36) and 100pt on a side.
-    let into = |l: &Drawn| -> [Option<f64>; 4] {
-        let ((x0, y0), (_, y1)) = (l.0, l.1);
-        let level = (y0 - y1).abs() < 1e-9;
-        [
-            (level && y0 < 86.0).then_some(y0 - 36.0),
-            (!level && x0 > 86.0).then_some(136.0 - x0),
-            (level && y0 > 86.0).then_some(136.0 - y0),
-            (!level && x0 < 86.0).then_some(x0 - 36.0),
-        ]
-    };
-    (0..4).map(|side| drawn.iter().filter_map(|l| into(l)[side].map(|d| (d, l.2, l.3))).collect()).collect()
+/// A filled polygon laid out on a page: its points and colour.
+type Polygon = (Vec<(f64, f64)>, [f64; 3]);
+
+/// A bevel laid out on a page: its fills (the black ring) and its polygons, each with its colour.
+struct Bevel {
+    fills: Vec<(Rect, [f64; 3])>,
+    polygons: Vec<Polygon>,
+    lines: usize,
 }
 
-/// The tone of a shade of a black edge: dark when black, light when lighter.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Tone {
-    Dark,
-    Light,
-}
-
-use Tone::{Dark as DARK, Light as LIGHT};
-
-fn tone(c: [f64; 3]) -> Tone {
-    if c.iter().all(|v| *v < 1e-9) { DARK } else { LIGHT }
-}
-
-/// The sides of a 2pt black square with shaded edge `stroke`, each line's colour as its tone.
-fn shaded_sides(stroke: &str) -> Vec<Vec<(f64, f64, Tone)>> {
-    sides(&form(&square(&format!(r#"stroke="{stroke}" thickness="2pt""#))))
-        .into_iter()
-        .map(|side| side.into_iter().map(|(d, w, c)| (d, w, tone(c))).collect())
-        .collect()
-}
-
-/// A lowered square is dark at the top and left and light at the bottom and right; a raised one
-/// is the reverse. Each side is one line its edge's width, inside the box.
-#[test]
-fn a_lowered_or_raised_square_is_shaded_by_side() {
-    let one = |c: Tone| vec![(1.0, 2.0, c)];
-    assert_eq!(shaded_sides("lowered"), [one(DARK), one(LIGHT), one(LIGHT), one(DARK)]);
-    assert_eq!(shaded_sides("raised"), [one(LIGHT), one(DARK), one(DARK), one(LIGHT)]);
-}
-
-/// An etched square's sides are two half-width bands: the outer one shaded as lowered, the inner
-/// one as raised. An embossed square is the reverse.
-#[test]
-fn an_etched_or_embossed_square_has_two_bands_a_side() {
-    let two = |outer: Tone, inner: Tone| vec![(0.5, 1.0, outer), (1.5, 1.0, inner)];
-    assert_eq!(shaded_sides("etched"), [two(DARK, LIGHT), two(LIGHT, DARK), two(LIGHT, DARK), two(DARK, LIGHT)]);
-    assert_eq!(shaded_sides("embossed"), [two(LIGHT, DARK), two(DARK, LIGHT), two(DARK, LIGHT), two(LIGHT, DARK)]);
-}
-
-/// The two tones come from the edge's own colour: one darker and one lighter, each keeping the
-/// order of its channels.
-#[test]
-fn a_shaded_edge_takes_its_tones_from_its_colour() {
-    let xdp = form(&square_of(r#"<edge stroke="lowered" thickness="2pt"><color value="200,0,100"/></edge>"#));
-    let got = sides(&xdp);
-    let c = [200.0 / 255.0, 0.0, 100.0 / 255.0];
-    let (top, bottom) = (got[0][0].2, got[2][0].2);
-    assert!(top[0] < c[0] && top[2] < c[2] && top[0] > top[2] && top[2] >= top[1], "{top:?}");
-    assert!(bottom.iter().zip(c).all(|(b, v)| *b > v && *b < 1.0) && bottom[0] > bottom[2] && bottom[2] > bottom[1], "{bottom:?}");
-}
-
-/// A shaded line is two half-width bands, one above the other: lowered and etched are dark
-/// above, raised and embossed light above. The bands keep the edge's cap.
-#[test]
-fn a_shaded_line_is_two_bands() {
-    for (stroke, above, below) in [("lowered", DARK, LIGHT), ("etched", DARK, LIGHT), ("raised", LIGHT, DARK), ("embossed", LIGHT, DARK)] {
-        let drawn = lines(&form(&line(&format!(r#"stroke="{stroke}" thickness="2pt" cap="butt""#))));
-        assert_eq!(drawn.len(), 2, "{stroke}: {drawn:?}");
-        let (hi, lo) = if drawn[0].0.1 < drawn[1].0.1 { (&drawn[0], &drawn[1]) } else { (&drawn[1], &drawn[0]) };
-        assert!((lo.0.1 - hi.0.1 - 1.0).abs() < 1e-9, "{stroke}: half the width apart: {drawn:?}");
-        assert_eq!((hi.2, tone(hi.3), lo.2, tone(lo.3)), (1.0, above, 1.0, below), "{stroke}");
-        assert!(drawn.iter().all(|l| l.4 == Dash::Solid && l.5 == Cap::Butt), "{stroke}: {drawn:?}");
+/// The bevel of the first page of `xdp`.
+fn bevel_of(xdp: &str) -> Bevel {
+    let form = layout_xml(xdp).unwrap();
+    let mut b = Bevel { fills: Vec::new(), polygons: Vec::new(), lines: 0 };
+    for item in &form.pages[0].items {
+        match item {
+            Item::Fill { rect, color } => b.fills.push((*rect, *color)),
+            Item::Polygon { points, color } => b.polygons.push((points.clone(), *color)),
+            Item::Line { .. } => b.lines += 1,
+            _ => {}
+        }
     }
+    b
+}
+
+/// The bevel of a 2pt square (at (36, 36), 100pt on a side) whose edges are all `stroke`.
+fn shaded(stroke: &str) -> Bevel {
+    bevel_of(&form(&square(&format!(r#"stroke="{stroke}" thickness="2pt""#))))
+}
+
+fn luma(c: [f64; 3]) -> f64 {
+    c.iter().sum()
+}
+
+/// Every point of `points` lies within `inset` of the 100pt box at (36, 36).
+fn within(points: &[(f64, f64)], inset: f64) -> bool {
+    points.iter().all(|p| p.0 >= 36.0 + inset - 1e-9 && p.0 <= 136.0 - inset + 1e-9 && p.1 >= 36.0 + inset - 1e-9 && p.1 <= 136.0 - inset + 1e-9)
+}
+
+/// A lowered or raised square is a black ring half the edge wide just inside the box, and a
+/// half-width bevel inside that: the upper-left half darker than the lower-right for lowered,
+/// lighter for raised.
+#[test]
+fn a_lowered_or_raised_square_is_a_black_ring_and_an_inner_bevel() {
+    for (stroke, upper_darker) in [("lowered", true), ("raised", false)] {
+        let b = shaded(stroke);
+        assert_eq!(b.lines, 0, "{stroke}");
+        assert!(b.fills.iter().all(|(_, c)| luma(*c) < 1e-9), "{stroke}: the ring is black");
+        let area: f64 = b.fills.iter().map(|(r, _)| r.w * r.h).sum();
+        assert!((area - (100.0 * 100.0 - 98.0 * 98.0)).abs() < 1e-6, "{stroke}: a 1pt ring, no overlap: {area}");
+        assert!(b.fills.iter().all(|(r, _)| within(&[(r.x, r.y), (r.right(), r.bottom())], 0.0)), "{stroke}");
+        let [(upper, tl), (lower, br)] = b.polygons.as_slice() else { panic!("{stroke}: two halves") };
+        assert!(within(upper, 1.0) && within(lower, 1.0), "{stroke}: inside the ring");
+        assert!(upper.contains(&(37.0, 37.0)) && lower.contains(&(135.0, 135.0)), "{stroke}: {upper:?} {lower:?}");
+        assert_eq!(luma(*tl) < luma(*br), upper_darker, "{stroke}: {tl:?} {br:?}");
+    }
+}
+
+/// An etched or embossed square is two bevels, a full-width one at the box and a half-width one
+/// inside it, shaded against each other: etched is a groove (the outer bevel darker at the upper
+/// left, the inner lighter), embossed a ridge (the other way round).
+#[test]
+fn an_etched_or_embossed_square_is_two_bevels() {
+    for (stroke, groove) in [("etched", true), ("embossed", false)] {
+        let b = shaded(stroke);
+        assert_eq!((b.lines, b.fills.len()), (0, 0), "{stroke}");
+        let [(o_up, o_tl), (o_low, o_br), (i_up, i_tl), (i_low, i_br)] = b.polygons.as_slice() else { panic!("{stroke}: four halves") };
+        assert!(o_up.contains(&(36.0, 36.0)) && o_low.contains(&(136.0, 136.0)) && o_up.contains(&(38.0, 38.0)), "{stroke}: 2pt at the box");
+        assert!(within(i_up, 1.0) && within(i_low, 1.0) && i_up.contains(&(37.0, 37.0)), "{stroke}: inside, from half the width in");
+        let (outer_upper_darker, inner_upper_darker) = (luma(*o_tl) < luma(*o_br), luma(*i_tl) < luma(*i_br));
+        assert_eq!(outer_upper_darker, groove, "{stroke}: {o_tl:?} {o_br:?}");
+        assert_eq!(inner_upper_darker, !groove, "{stroke}: {i_tl:?} {i_br:?}");
+    }
+}
+
+/// The box takes its bevel from its first edge: a shaded first edge bevels the whole box, other
+/// edges whatever they are, and hidden draws nothing; a shaded edge after a plain first one is
+/// drawn as a solid line.
+#[test]
+fn a_box_is_bevelled_by_its_first_edge() {
+    let b = bevel_of(&form(&square_of(r#"<edge stroke="lowered" thickness="2pt"/><edge stroke="dashed"/>"#)));
+    assert_eq!((b.lines, b.polygons.len()), (0, 2));
+    let b = bevel_of(&form(&square_of(r#"<edge stroke="lowered" thickness="2pt" presence="hidden"/><edge/>"#)));
+    assert_eq!((b.lines, b.polygons.len(), b.fills.len()), (0, 0, 0));
+    let drawn = lines(&form(&square_of(r#"<edge/><edge stroke="raised" thickness="2pt"/>"#)));
+    assert_eq!(drawn.len(), 4);
+    assert!(drawn.iter().all(|l| l.4 == Dash::Solid && luma(l.3) < 1e-9), "{drawn:?}");
+}
+
+/// A bevel's halves are written as filled paths through their points.
+#[test]
+fn a_bevel_is_written_as_filled_polygons() {
+    let xdp = form(&square(r#"stroke="lowered" thickness="2pt""#));
+    let ops = page_ops(&xdp);
+    let b = bevel_of(&xdp);
+    for (points, color) in &b.polygons {
+        let written = crate::pdf::polygon(points, *color, 792.0);
+        assert!(written.ends_with(" h f\n") && ops.contains(&written), "{written}\n{ops}");
+    }
+}
+
+/// A rounded box with a shaded edge strokes its curves twice, in the inner bevel's two greys,
+/// each clipped to its side of the diagonal: the upper left darker for lowered.
+#[test]
+fn a_rounded_shaded_box_is_stroked_in_two_greys() {
+    let ops = page_ops(&form(&square_of(r#"<edge stroke="lowered" thickness="2pt"/><corner radius="10pt"/>"#)));
+    let clipped: Vec<&str> = ops.lines().filter(|l| l.contains(" W n ")).collect();
+    let [upper, lower] = clipped.as_slice() else { panic!("two clipped strokes: {ops}") };
+    let grey = |l: &str| -> f64 {
+        let before = l.split(" RG ").next().unwrap_or_default();
+        before.rsplit(' ').take(3).filter_map(|v| v.parse::<f64>().ok()).sum()
+    };
+    assert!(upper.ends_with(" S Q") && lower.ends_with(" S Q"), "{ops}");
+    assert!(grey(upper) < grey(lower) && grey(upper) > 0.0, "{upper}\n{lower}");
 }
 
 /// A dashed or dotted square keeps its pattern on each side, the sides ending square at the

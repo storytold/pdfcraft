@@ -155,9 +155,39 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
             (v, false) => (v - w / 2.0).clamp(0.0, most),
         });
         let path = outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h);
-        c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), stroke_style(dash, Cap::Butt, w)));
+        let style = stroke_style(dash, Cap::Butt, w);
+        match r.tones {
+            None => c.push_str(&format!("q {} RG {} w {style}{path}S Q\n", rgb(color), n(w))),
+            // Each tone clipped to its side of the top-right to bottom-left diagonal, the clip
+            // widened by the edge's width so it covers the stroke.
+            Some((upper, lower)) => {
+                let (x0, y0, x1, y1) = (r.rect.x - w, r.rect.y - w, r.rect.right() + w, r.rect.bottom() + w);
+                for (tri, tone) in [([(x0, y0), (x1, y0), (x0, y1)], upper), ([(x1, y0), (x1, y1), (x0, y1)], lower)] {
+                    let clip = path_of(&tri, page_h);
+                    c.push_str(&format!("q {clip}W n {} RG {} w {style}{path}S Q\n", rgb(tone), n(w)));
+                }
+            }
+        }
     }
     c
+}
+
+/// Polygon `points` (top-left based, on a page `page_h` tall) filled in `color`.
+pub(crate) fn polygon(points: &[(f64, f64)], color: [f64; 3], page_h: f64) -> String {
+    if points.len() < 3 {
+        return String::new();
+    }
+    format!("{} rg {}f\n", rgb(color), path_of(points, page_h))
+}
+
+/// The closed path through `points`, ending with a space for the paint operator.
+fn path_of(points: &[(f64, f64)], page_h: f64) -> String {
+    let mut s = String::new();
+    for (i, p) in points.iter().enumerate() {
+        s.push_str(&format!("{} {} {} ", n(p.0), n(page_h - p.1), if i == 0 { "m" } else { "l" }));
+    }
+    s.push_str("h ");
+    s
 }
 
 /// The path around `rect` (top-left based, on a page `page_h` tall) with the corners `radii`
