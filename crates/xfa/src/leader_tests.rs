@@ -157,6 +157,20 @@ fn break_leaders_and_trailers_go_either_side_of_the_move() {
     assert_eq!(names(&lay(&proto, &new, swapped)), [vec!["fa", "BL"], vec!["BT", "fb"]]);
 }
 
+/// A break's leader and trailer come from the break element it moves by, not from an earlier one
+/// of the same kind that doesn't move.
+#[test]
+fn a_break_takes_its_leader_from_the_element_it_moves_by() {
+    let proto = format!("{}{}{}{}", part("XL", 20, None), part("XT", 30, None), part("BL", 20, None), part("BT", 30, None));
+    let field = |n: &str| format!(r#"<field name="{n}" w="10pt" h="20pt"/>"#);
+    let body = format!(
+        r##"<subform name="a" layout="tb">{}</subform><subform name="b" layout="tb"><breakBefore targetType="auto" leader="#XL" trailer="#XT"/><breakBefore targetType="pageArea" leader="#BL" trailer="#BT"/>{}</subform>"##,
+        field("fa"),
+        field("fb")
+    );
+    assert_eq!(names(&lay_default(&proto, &body)), [vec!["fa", "BT"], vec!["BL", "fb"]]);
+}
+
 /// The legacy `<break>` element's `overflowLeader`, `overflowTrailer`, `bookendLeader` and
 /// `bookendTrailer` are read as `overflow` and `bookend` are (XFA 3.3 p. 632).
 #[test]
