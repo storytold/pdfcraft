@@ -2918,8 +2918,9 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
 fn fill_sign_refuses_the_math_diameter_sign_with_advice() {
     let _gpu = gpu();
     let mut h = harness();
-    // The interface fonts have no U+2300 glyph; production draws tofu and lets the on-demand
-    // fallback load a face, so allow tofu here instead of skipping the refusal.
+    // The interface fonts have no U+2300 glyph. The policy is set explicitly (Tofu), rather than
+    // relying on the framework default, so a typed ⌀ in the type box draws a box; the refusal
+    // does not depend on the glyph.
     h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     assert!(h.execute("sign.fill.text"));
     click(&mut h, 50.0, 280.0);

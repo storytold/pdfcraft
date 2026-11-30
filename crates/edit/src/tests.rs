@@ -8094,6 +8094,7 @@ fn added_text_writes_the_diameter_sign_and_refuses_the_math_sign() {
     let text = AddedText { text: "⌀6.01".into(), ..text };
     let err = add_content(&mut doc, 0, &Content::Text(text)).unwrap_err().to_string();
     assert!(err.contains("U+2300") && err.contains("Ø"), "{err}");
+    assert!(!err.contains('\u{2300}'), "the refusal names the code point, not the sign it can't draw: {err:?}");
     assert_eq!(page_content_bytes(&doc, 0), before, "a refused edit changes nothing");
 }
 

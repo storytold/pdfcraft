@@ -411,8 +411,9 @@ fn text_the_standard_fonts_cant_draw_stays_in_the_editor() {
 fn the_diameter_sign_is_added_and_the_math_sign_is_refused_with_advice() {
     let _gpu = gpu();
     let mut h = harness();
-    // The embedded interface fonts have no U+2300 glyph; production draws tofu and lets the
-    // on-demand fallback load a face, so allow tofu here instead of skipping the refusal.
+    // The embedded interface fonts have no U+2300 glyph. The policy is set explicitly (Tofu),
+    // rather than relying on the framework default, so a typed ⌀ in the draft draws a box;
+    // the refusal does not depend on the glyph.
     h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     assert!(h.execute("edit.text"));
     h.run_steps(2);
@@ -434,6 +435,7 @@ fn the_diameter_sign_is_added_and_the_math_sign_is_refused_with_advice() {
     let warning = h.get_by_label_contains("U+2300");
     let shown = warning.accesskit_node().label().unwrap_or_default();
     assert!(shown.contains("Ø"), "the warning suggests Ø: {shown:?}");
+    assert!(!shown.contains('\u{2300}'), "the warning names the code point, not the sign it can't draw: {shown:?}");
     h.get_by_label("Done adding text").click();
     h.run_steps(3);
     assert_eq!(texts(&h), ["Ø6.01"], "the refused text was not written to the page");
