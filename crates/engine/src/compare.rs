@@ -216,6 +216,77 @@ pub struct OfficeExport {
     /// couldn't bake in; their other content is kept. A picture no format can encode (a JPX image,
     /// say) is left out of every format without being listed.
     pub truncated_pages: Vec<usize>,
+    /// Word only: each font Word lacks that the text is set in, and whether the document embeds
+    /// the PDF's program for it or why it is set in a substitute ([`pdfcraft_export::FontNote`]).
+    pub fonts: Vec<pdfcraft_export::FontNote>,
+}
+
+/// Most bytes of font programs one Word export decodes to embed them.
+const MAX_EXPORT_FONT_BYTES: usize = 64 << 20;
+/// Most font dictionaries one Word export looks at for the programs of its text's fonts.
+const MAX_EXPORT_FONT_DICTS: usize = 4096;
+/// Most programs taken for one `/BaseFont`.
+const MAX_PROGRAMS_PER_FONT: usize = 8;
+
+/// The programs of the fonts `pages`' text is set in (by `/BaseFont`), as the editor reads them
+/// ([`pdfcraft_fonts::pdf::embedded_sfnt_within`]): from each page's fonts and those of the forms
+/// it draws, forms read once each and at most [`MAX_FORM_DEPTH`] deep, within
+/// [`MAX_EXPORT_FONT_DICTS`] dictionaries and [`MAX_EXPORT_FONT_BYTES`] decoded.
+fn font_programs(cos: &pdfcraft_cos::Document, pages: &[pdfcraft_export::Page]) -> Vec<pdfcraft_export::FontProgram> {
+    use pdfcraft_cos::Object;
+    let wanted: std::collections::BTreeSet<&str> = pages.iter().flat_map(|p| &p.blocks).map(|b| b.font.as_str()).filter(|f| !f.is_empty()).collect();
+    let mut out = Vec::new();
+    if wanted.is_empty() {
+        return out;
+    }
+    let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_EXPORT_FONT_BYTES, 0);
+    let mut seen: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut todo: Vec<(pdfcraft_cos::Dict, usize)> =
+        pdfcraft_model::pages(cos).into_iter().filter_map(|p| p.dict.get(b"Resources").and_then(|r| cos.dict(r))).map(|r| (r, 0)).collect();
+    todo.reverse();
+    let mut looked = 0usize;
+    while let Some((resources, depth)) = todo.pop() {
+        let fonts = resources.get(b"Font").and_then(|f| cos.dict(f)).unwrap_or_default();
+        for (_, font) in fonts.iter() {
+            looked += 1;
+            if looked > MAX_EXPORT_FONT_DICTS {
+                return out;
+            }
+            let Some(font) = cos.dict(font) else { continue };
+            let base = pdfcraft_fonts::pdf::base_font_name(cos, &font);
+            // One name may stand for several programs (a simple and a composite font of one subset).
+            if !wanted.contains(base.as_str())
+                || out.iter().filter(|p: &&pdfcraft_export::FontProgram| p.base_font == base).count() >= MAX_PROGRAMS_PER_FONT
+            {
+                continue;
+            }
+            if let Some(program) = pdfcraft_fonts::pdf::embedded_sfnt_within(cos, &font, &mut budget)
+                && !out.iter().any(|p| p.base_font == base && p.program == program)
+            {
+                out.push(pdfcraft_export::FontProgram { base_font: base, program });
+            }
+        }
+        if depth >= MAX_FORM_DEPTH {
+            continue;
+        }
+        let forms = resources.get(b"XObject").and_then(|x| cos.dict(x)).unwrap_or_default();
+        for (_, form) in forms.iter() {
+            if let Object::Ref(r) = form
+                && !seen.insert(*r)
+            {
+                continue;
+            }
+            let form = cos.resolve(form);
+            let Object::Stream(stream) = form.as_ref() else { continue };
+            if stream.dict.name(b"Subtype") != Some(b"Form".as_slice()) {
+                continue;
+            }
+            if let Some(r) = stream.dict.get(b"Resources").and_then(|r| cos.dict(r)) {
+                todo.push((r, depth + 1));
+            }
+        }
+    }
+    out
 }
 
 /// An image object prepared for Office export: its file extension and encoded bytes, or why it is
@@ -617,8 +688,14 @@ impl crate::Document {
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         // Word and HTML name the document's language (`/Lang`), so spelling is checked in it.
         let language = self.initial_view().language;
+        let mut fonts = Vec::new();
         let bytes = match format {
-            OfficeFormat::Docx => pdfcraft_export::docx_with_language(&pages, &title, language.as_deref()),
+            OfficeFormat::Docx => {
+                let programs = self.editor.as_ref().map(|e| font_programs(&e.cos, &pages)).unwrap_or_default();
+                let (bytes, notes) = pdfcraft_export::docx_with_fonts(&pages, &title, language.as_deref(), &programs);
+                fonts = notes;
+                bytes
+            }
             OfficeFormat::Pptx => pdfcraft_export::pptx(&pages, &title),
             OfficeFormat::Html => pdfcraft_export::html_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::HtmlSimple => pdfcraft_export::html_simple_with_language(&pages, &title, language.as_deref()).into_bytes(),
@@ -631,7 +708,7 @@ impl crate::Document {
             }
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages }
+        OfficeExport { bytes, truncated_pages, fonts }
     }
 }
 

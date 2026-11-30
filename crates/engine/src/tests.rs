@@ -8091,6 +8091,58 @@ fn office_exports_take_the_documents_language() {
     assert!(String::from_utf8(d.export_office(compare::OfficeFormat::HtmlSimple)).unwrap().contains("<html>\n"));
 }
 
+/// A Word export embeds the program of a font Word lacks when its licence lets it, found in the
+/// fonts of the forms a page draws too, and lists the font it can't embed with the reason.
+#[test]
+fn a_word_export_embeds_the_programs_its_licences_permit() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    let mut restricted = inter.to_vec();
+    // OS/2 fsType = Restricted License (OpenType, "OS/2" table).
+    let tables = usize::from(u16::from_be_bytes([restricted[4], restricted[5]]));
+    let os2 = (0..tables).map(|i| 12 + 16 * i).find(|&at| &restricted[at..at + 4] == b"OS/2").unwrap();
+    let os2 = u32::from_be_bytes(restricted[os2 + 8..os2 + 12].try_into().unwrap()) as usize;
+    restricted[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
+    let font = |base: &str, descriptor: usize| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar 32 /LastChar 126 /Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>"
+        )
+    };
+    let descriptor = |base: &str, program: usize| {
+        format!(
+            "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 {program} 0 R >>"
+        )
+    };
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F2 6 0 R >> /XObject << /X1 5 0 R >> >> >>",
+        )
+        .stream("", b"q /X1 Do Q BT /F2 12 Tf 20 120 Td (Kept apart) Tj ET")
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 7 0 R >> >>",
+            b"BT /F1 12 Tf 20 200 Td (Hello world) Tj ET",
+        )
+        .obj(font("ABCDEF+Restricted-Regular", 9))
+        .obj(font("ABCDEF+Inter-Regular", 8))
+        .obj(descriptor("ABCDEF+Inter-Regular", 10))
+        .obj(descriptor("ABCDEF+Restricted-Regular", 11))
+        .stream(&format!("/Length1 {}", inter.len()), inter)
+        .stream(&format!("/Length1 {}", restricted.len()), &restricted)
+        .build();
+    let mut s = Session::new();
+    let id = s.open("fonts.pdf", None, Arc::new(pdf), None).unwrap();
+    let export = s.get(id).unwrap().export_office_checked(compare::OfficeFormat::Docx);
+    let note = |f: &str| export.fonts.iter().find(|n| n.font == f).unwrap_or_else(|| panic!("{f}: {:?}", export.fonts));
+    assert_eq!(note("ABCDEF+Inter-Regular").embedded.as_deref(), Some("Inter"), "{}", note("ABCDEF+Inter-Regular").reason);
+    let refused = note("ABCDEF+Restricted-Regular");
+    assert_eq!(refused.embedded, None);
+    assert!(refused.reason.contains("restricts embedding"), "{}", refused.reason);
+    // Zip entry names are stored as they are: the package holds the one font part.
+    let named = |n: &[u8]| export.bytes.windows(n.len()).filter(|w| *w == n).count();
+    assert!(named(b"word/fonts/font1.odttf") > 0 && named(b"word/fonts/font2.odttf") == 0);
+}
+
 #[test]
 fn exporting_office_files_keeps_images() {
     let mut s = Session::new();
