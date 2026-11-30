@@ -155,6 +155,71 @@ pub struct Cell {
     pub merged: bool,
     /// The PDF font of the cell's first text (`ABCDEF+Calibri-Bold`); empty for a padded cell.
     pub font: String,
+    /// The cell's text as the runs the page sets it in, when they differ in font or style (a bold
+    /// label before a sentence in the body face): their texts join to `text`. Empty when one
+    /// style, the fields above, sets the whole cell.
+    pub runs: Vec<CellRun>,
+}
+
+/// A stretch of a cell's text in one font and style ([`Cell::runs`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellRun {
+    pub text: String,
+    pub size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    /// Text fill colour as sRGB components in 0..=1.
+    pub color: [f64; 3],
+    /// The PDF font (`ABCDEF+Calibri-Bold`).
+    pub font: String,
+}
+
+impl CellRun {
+    /// An empty run in the font and style of `b`.
+    fn styled(b: &Block) -> Self {
+        CellRun { text: String::new(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, font: b.font.clone() }
+    }
+
+    /// Whether `other` is set in the same font and style.
+    fn same_style(&self, other: &CellRun) -> bool {
+        self.size == other.size && self.bold == other.bold && self.italic == other.italic && self.color == other.color && self.font == other.font
+    }
+}
+
+/// Appends `text` in the style of `style` to `runs`, as part of the last run when that one is set
+/// alike.
+fn push_run(runs: &mut Vec<CellRun>, text: &str, style: &CellRun) {
+    match runs.last_mut() {
+        Some(last) if last.same_style(style) => last.text.push_str(text),
+        _ if text.is_empty() => {}
+        _ => runs.push(CellRun { text: text.to_string(), ..style.clone() }),
+    }
+}
+
+/// `runs` as a cell keeps them ([`Cell::runs`]): none when one style sets them all.
+fn cell_runs(runs: Vec<CellRun>) -> Vec<CellRun> {
+    if runs.len() > 1 { runs } else { Vec::new() }
+}
+
+/// Appends block `b`'s text to `cell` after `sep`, keeping its style in the cell's runs.
+pub(crate) fn join_cell(cell: &mut Cell, sep: &str, b: &Block) {
+    let mut runs = std::mem::take(&mut cell.runs);
+    if runs.is_empty() {
+        runs.push(CellRun {
+            text: cell.text.clone(),
+            size: cell.size,
+            bold: cell.bold,
+            italic: cell.italic,
+            color: cell.color,
+            font: cell.font.clone(),
+        });
+    }
+    let style = CellRun::styled(b);
+    push_run(&mut runs, sep, &style);
+    push_run(&mut runs, b.text.trim(), &style);
+    cell.text.push_str(sep);
+    cell.text.push_str(b.text.trim());
+    cell.runs = cell_runs(runs);
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
@@ -975,8 +1040,7 @@ fn layout_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
                 };
                 match slots.get_mut(slot) {
                     Some(Some((c, sources))) => {
-                        c.text.push(' ');
-                        c.text.push_str(&cell.text);
+                        join_cell(c, " ", b);
                         sources.push(bi);
                     }
                     Some(empty @ None) => *empty = Some((cell, vec![bi])),
@@ -1202,9 +1266,10 @@ fn tagged_tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>
                 }
                 let ps: Vec<&Block> = ps.iter().filter_map(|&i| blocks.get(i)).collect();
                 let Some(first) = ps.first() else { continue };
-                let text = cell_text(ps.clone());
+                let (text, runs) = cell_content(ps.clone());
                 row.push(Cell {
                     text,
+                    runs,
                     size: first.size,
                     bold: first.bold,
                     italic: first.italic,
@@ -1601,9 +1666,11 @@ fn header_cells(blocks: &[Block], boxes: &[HeaderBox], xs: &[f64], ys: &[f64], n
             };
             let ps: Vec<&Block> = members.iter().filter_map(|&i| blocks.get(i)).collect();
             let rect = ps.iter().map(|b| b.rect).reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]).unwrap_or([0.0; 4]);
+            let (text, runs) = cell_content(ps.clone());
             row.push(match ps.first() {
                 Some(first) if *r0 == r => Cell {
-                    text: cell_text(ps.clone()),
+                    text,
+                    runs,
                     size: first.size,
                     bold: first.bold,
                     italic: first.italic,
@@ -1703,7 +1770,8 @@ fn spanned(
                 let first = paras.first()?;
                 let (size, bold, italic, color) = (first.size, first.bold, first.italic, first.color);
                 let font = first.font.clone();
-                row.push(Cell { text: cell_text(paras), size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false, font });
+                let (text, runs) = cell_content(paras);
+                row.push(Cell { text, size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false, font, runs });
                 sources.extend(ps.iter().copied());
                 c += cs;
             } else if let Some(&(_, _, k, _, cs)) = placed.iter().find(|p| p.0 < r && r < p.0 + p.3 && p.1 == c) {
@@ -1841,8 +1909,9 @@ fn framed(
 /// (a letter in a fallback font, a link) left to right, a space between them only where the
 /// source had one. A run is placed by its first row and the next one follows its last: a link in
 /// the middle of a paragraph splits it into a part that ends on the link's line and a part that
-/// starts there, though its box reaches back to the cell's edge on the rows below.
-fn cell_text(mut ps: Vec<&Block>) -> String {
+/// starts there, though its box reaches back to the cell's edge on the rows below. With the text,
+/// the runs it is set in ([`Cell::runs`]).
+fn cell_content(mut ps: Vec<&Block>) -> (String, Vec<CellRun>) {
     let mid = |r: [f64; 4]| (r[1] + r[3]) / 2.0;
     let same_line = |a: [f64; 4], b: [f64; 4]| (a[1] <= mid(b) && mid(b) <= a[3]) || (b[1] <= mid(a) && mid(a) <= b[3]);
     ps.sort_by(|a, b| mid(first_row(b)).total_cmp(&mid(first_row(a))));
@@ -1854,6 +1923,7 @@ fn cell_text(mut ps: Vec<&Block>) -> String {
         }
     }
     let mut out = String::new();
+    let mut runs: Vec<CellRun> = Vec::new();
     let mut prev: Option<&Block> = None;
     for mut line in lines {
         // A run whose rows are not known and that goes on to later lines starts its box at the
@@ -1864,21 +1934,27 @@ fn cell_text(mut ps: Vec<&Block>) -> String {
         line.sort_by(|a, b| tall(a).cmp(&tall(b)).then(first_row(a)[0].total_cmp(&first_row(b)[0])));
         let mut first = true;
         for b in line {
+            let style = CellRun::styled(b);
             if let Some(p) = prev {
                 // A new line, unless the run before ends on the line this one starts on.
                 let on_its_line = !p.row_boxes.is_empty() && same_line(last_row(p), first_row(b));
-                if first && !on_its_line {
-                    out.push('\n');
+                let sep = if first && !on_its_line {
+                    "\n"
                 } else if p.space_around[1] || b.space_around[0] {
-                    out.push(' ');
-                }
+                    " "
+                } else {
+                    ""
+                };
+                out.push_str(sep);
+                push_run(&mut runs, sep, &style);
             }
             out.push_str(b.text.trim());
+            push_run(&mut runs, b.text.trim(), &style);
             prev = Some(b);
             first = false;
         }
     }
-    out
+    (out, cell_runs(runs))
 }
 
 /// The dominant text rotation on `page` (in degrees, counterclockwise), weighted by character

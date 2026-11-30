@@ -426,7 +426,9 @@ fn shaded_table_painted(
                 let size = if empty { row_size.unwrap_or(c.size) } else { c.size };
                 let mut p = Paragraph::new();
                 p.props = cell_spacing(size, line_ratio);
-                push_text(&mut p, &c.text, with_font(chr(c.size, c.bold, c.italic, c.color), &c.font));
+                for (text, props) in cell_runs(c) {
+                    push_text(&mut p, text, props);
+                }
                 // A one-line cell keeps its alignment in the cell, as a one-line paragraph does in
                 // its column.
                 let one_line = c.rect != [0.0; 4] && one_line(c.rect[3] - c.rect[1], c.size);
@@ -630,7 +632,12 @@ fn column_text(t: &Table) -> Vec<ColumnText> {
                 col.right = col.right.max(c.rect[2]);
                 let one_line = one_line(c.rect[3] - c.rect[1], c.size) && !c.text.contains('\n');
                 let width = if one_line {
-                    fit::width(&with_font(chr(c.size, c.bold, c.italic, c.color), &c.font), c.text.trim())
+                    let runs = cell_runs(c);
+                    let last = runs.len().saturating_sub(1);
+                    runs.iter().enumerate().try_fold(0.0, |sum, (k, (text, props))| {
+                        let text = if k == 0 { text.trim_start() } else { text };
+                        Some(sum + fit::width(props, if k == last { text.trim_end() } else { text })?)
+                    })
                 } else {
                     Some(c.rect[2] - c.rect[0]).filter(|w| *w > 0.0)
                 };
@@ -642,6 +649,16 @@ fn column_text(t: &Table) -> Vec<ColumnText> {
         }
     }
     out
+}
+
+/// The text of cell `c` in the runs it is set in, each with its character properties: the
+/// cell's own runs when they spell its text ([`Cell::runs`]), else its text in its one style.
+fn cell_runs(c: &Cell) -> Vec<(&str, CharProps)> {
+    let style = |size, bold, italic, color, font: &str| with_font(chr(size, bold, italic, color), font);
+    if !c.runs.is_empty() && c.runs.iter().map(|r| r.text.as_str()).collect::<String>() == c.text {
+        return c.runs.iter().map(|r| (r.text.as_str(), style(r.size, r.bold, r.italic, r.color, &r.font))).collect();
+    }
+    vec![(c.text.as_str(), style(c.size, c.bold, c.italic, c.color, &c.font))]
 }
 
 /// The height of each row of `t` on the page, as far as its text tells: from the top of a row's

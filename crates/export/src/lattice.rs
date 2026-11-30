@@ -5,7 +5,7 @@
 //! Here the rows are the bands between horizontal rules, the cells of a row the spans between the
 //! vertical rules crossing that band, and each block goes to the cell it sits in.
 
-use super::layout::{Block, Cell, MAX_COLS, Table};
+use super::layout::{Block, Cell, MAX_COLS, Table, join_cell};
 use super::typo::RULE_THICK;
 
 /// Points within which two rule positions are one.
@@ -156,15 +156,14 @@ fn grid(blocks: &[Block], run: &[(HLine, HLine, Vec<f64>)], consumed: &mut [bool
                 bq.rect[3].total_cmp(&bp.rect[3]).then(bp.rect[0].total_cmp(&bq.rect[0]))
             });
             let first = members.first().and_then(|&i| blocks.get(i));
-            let text = members.iter().filter_map(|&i| blocks.get(i)).map(|bl| bl.text.trim()).collect::<Vec<_>>().join(" ");
-            if !text.is_empty() {
+            if first.is_some() {
                 filled += 1;
             }
             let rect = members.iter().filter_map(|&i| blocks.get(i)).fold(None, |acc: Option<[f64; 4]>, bl| {
                 Some(acc.map_or(bl.rect, |r| [r[0].min(bl.rect[0]), r[1].min(bl.rect[1]), r[2].max(bl.rect[2]), r[3].max(bl.rect[3])]))
             });
-            row.push(Cell {
-                text,
+            let mut cell = Cell {
+                text: first.map(|f| f.text.trim().to_string()).unwrap_or_default(),
                 size: first.map_or(11.0, |f| f.size),
                 bold: first.is_some_and(|f| f.bold),
                 italic: first.is_some_and(|f| f.italic),
@@ -173,7 +172,11 @@ fn grid(blocks: &[Block], run: &[(HLine, HLine, Vec<f64>)], consumed: &mut [bool
                 rect: rect.unwrap_or([0.0; 4]),
                 font: first.map(|f| f.font.clone()).unwrap_or_default(),
                 ..Cell::default()
-            });
+            };
+            for bl in members.iter().skip(1).filter_map(|&i| blocks.get(i)) {
+                join_cell(&mut cell, " ", bl);
+            }
+            row.push(cell);
             taken.extend(members);
         }
         rows.push(row);

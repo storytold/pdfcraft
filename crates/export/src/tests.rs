@@ -5259,3 +5259,55 @@ fn an_entry_turns_over_onto_its_indented_line() {
         assert!(!texts.iter().any(|t| t.contains("Federal") && t.contains("Superior")), "{size}: {texts:?}");
     }
 }
+
+/// A cell that sets a bold label in a sans face before a sentence in the body face ("No." then
+/// "Go to Step 2.") keeps both faces in Word: each run of the cell is its own run there, so the
+/// sentence is neither bold nor as wide as the label's face would set it.
+#[test]
+fn a_cell_keeps_the_faces_of_its_runs() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    for (size, label, rest) in [(10.0, "No.", "Go to Step 2."), (8.0, "Yes.", "Continue"), (12.0, "Note:", "See the instructions.")] {
+        let row = |k: u32, x0: f64, text: &str, font: &str, bold: bool| {
+            let y = 700.0 - 2.0 * size * f64::from(k);
+            let w = 0.5 * size * text.chars().count() as f64;
+            Block {
+                cell: tag(k, k * 10 + u32::from(x0 > 200.0)),
+                size,
+                bold,
+                font: font.into(),
+                space_around: [true; 2],
+                ..block(text, x0, y, x0 + w, y + size)
+            }
+        };
+        let mut blocks = Vec::new();
+        for k in 0..3 {
+            blocks.push(row(k, 72.0, &format!("Question {k}"), "Times-Roman", false));
+            let at = 240.0;
+            let lead = row(k, at, label, "Helvetica-Bold", true);
+            let after = lead.rect[2] + 0.3 * size;
+            blocks.push(lead);
+            blocks.push(row(k, after, rest, "Times-Roman", false));
+        }
+        let (found, _) = tables(&blocks, &[]);
+        let cell = found.first().and_then(|t| t.rows.first()).and_then(|r| r.get(1)).cloned().unwrap_or_default();
+        assert!(cell.runs.len() > 1 && cell.runs.iter().map(|r| r.text.as_str()).collect::<String>() == cell.text, "{size}: {cell:?}");
+        let page = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+        let xml = part(&docx(&[page], "Chart"), "word/document.xml");
+        let table = xml.split_once("<w:tbl>").and_then(|(_, t)| t.split_once("</w:tbl>")).map_or("", |(t, _)| t);
+        // Each run's text, whether it is bold, and its font.
+        let runs: Vec<(String, bool, String)> = table
+            .split("<w:r>")
+            .skip(1)
+            .filter_map(|r| {
+                let text = r.split_once("<w:t xml:space=\"preserve\">")?.1.split_once("</w:t>")?.0;
+                let font = r.split_once("w:ascii=\"").and_then(|(_, f)| f.split_once('"')).map_or("", |(f, _)| f);
+                Some((text.to_string(), r.contains("<w:b/>"), font.to_string()))
+            })
+            .collect();
+        let find = |t: &str| runs.iter().find(|r| r.0.trim() == t).cloned();
+        let (lead, after) = (find(label), find(rest));
+        assert!(lead.as_ref().is_some_and(|r| r.1), "{size}: {runs:?}");
+        assert!(after.as_ref().is_some_and(|r| !r.1), "{size}: {runs:?}");
+        assert_ne!(lead.map(|r| r.2), after.map(|r| r.2), "{size}: {runs:?}");
+    }
+}
