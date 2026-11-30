@@ -2504,6 +2504,19 @@ mod session {
         assert_eq!(with_objects(&mut s, "Small.v + O1.v + O3.v", &all).as_deref(), Ok("3"));
     }
 
+    /// A script object declaring a name spelled with escapes that resolves to a reserved word (`v\u0061r`) is refused with a
+    /// reason naming the object and the word, before any getter is written for it.
+    #[test]
+    fn a_script_object_declaring_an_escaped_reserved_word_is_refused_clearly() {
+        let mut s = XfaSession::new(XfaDoc { page_count: 1, ..Default::default() });
+        let odd = [object("Odd", None, "var v\\u0061r = 1; function ok() { return 1; }")];
+        let e = with_objects(&mut s, "Odd.ok()", &odd).unwrap_err();
+        assert!(e.contains("script object Odd did not load") && e.contains("reserved word"), "{e}");
+        // a name spelled with escapes that is an ordinary name still loads
+        let fine = [object("Fine", None, "var \\u0061b = 2;")];
+        assert_eq!(with_objects(&mut s, "Fine.ab", &fine).as_deref(), Ok("2"));
+    }
+
     /// The #5079 reproduction on the XFA-open path: an initialize script of `/'/` followed by
     /// 64,000 `(` overflowed the `pdfcraft-xfa-session` thread's stack and aborted the app. The
     /// nesting guard reads past the regex's quote, so the script is refused and the session stays
