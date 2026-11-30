@@ -540,7 +540,7 @@ fn changes_from(
                     .then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
-                caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
+                caption: (a.caption_written && (a.caption != b.caption || b.caption_mixed)).then(|| a.caption.clone()).flatten(),
                 // Button options come from widget states. Page changes can add or remove
                 // widgets without having called setItems on a choice field.
                 options: (matches!(a.kind, pdfcraft_js::FieldType::ComboBox | pdfcraft_js::FieldType::ListBox) && a.options != b.options)
@@ -1940,6 +1940,34 @@ mod review_tests {
 #[cfg(test)]
 mod caption_tests {
     use super::*;
+
+    #[test]
+    fn page_deletion_does_not_reapply_the_deleted_widgets_caption() {
+        let mut original = pdfcraft_js::FieldState::new("go", pdfcraft_js::FieldType::Button, vec![]);
+        original.caption = Some("Deleted".into());
+        original.caption_mixed = true;
+        let mut surviving = original.clone();
+        surviving.caption = Some("Surviving".into());
+        surviving.caption_mixed = false;
+
+        let compare = |after: &pdfcraft_js::FieldState| {
+            changes_from(
+                std::slice::from_ref(&surviving),
+                std::slice::from_ref(after),
+                &Default::default(),
+                Some(std::slice::from_ref(&original)),
+                true,
+            )
+        };
+        let mut after = original.clone();
+        after.required = true;
+        let changed = compare(&after);
+        assert_eq!(changed[0].required, Some(true));
+        assert!(changed[0].caption.is_none());
+
+        after.caption_written = true;
+        assert_eq!(compare(&after)[0].caption, original.caption);
+    }
 
     #[test]
     /// A setter matching widget zero still updates other widgets whose normal captions differ.
