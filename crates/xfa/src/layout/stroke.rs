@@ -169,9 +169,9 @@ mod tests {
         };
         let (Some(upper), Some(_)) = divide(Item::Rounded(Box::new(whole)), 50.0) else { panic!("cut in two") };
         let Item::Rounded(part) = moved(upper, 10.0, 20.0) else { panic!("a rounded part") };
-        // The clip triangles span the whole box moved by (10, 20), widened by the edge's 2pt:
-        // x 8 to 112 and, on a 792pt page, y 774 down to 670.
+        // The clips lie on the whole box's diagonal, moved by (10, 20) and run 2pt past each
+        // corner: from x 112 to 8 and, on a 792pt page, y 774 down to 670.
         let ops = crate::pdf::rounded(&part, 792.0);
-        assert!(ops.contains("8 774 m 112 774 l 8 670 l h"), "{ops}");
+        assert!(ops.contains("112 774 m 8 670 l -94 772 l 10 876 l h"), "{ops}");
     }
 }

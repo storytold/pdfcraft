@@ -3370,10 +3370,11 @@ fn rounded_boxes_are_written_as_curved_paths() {
     // Inverted: the curve bends towards the box's inside.
     let inv = content(shape([true; 4], false, (false, false)));
     assert!(inv.contains("36 738 m 45.941 738 54 746.059 54 756 c "), "{inv}");
-    // Cut at the bottom: the edge runs from the bottom left round the top and back down, open.
+    // Cut at the bottom: the edge runs from the cut at the bottom left round the top and back
+    // down to the cut, open.
     let cut = content(Rounded { radii: [18.0, 18.0, 0.0, 0.0], ..shape([false; 4], true, (false, true)) });
     let edge = cut.lines().find(|l| l.contains(" RG ")).unwrap_or_default();
-    assert!(edge.starts_with("q 1 0 0 RG 2 w 37 685 m 37 738 l ") && edge.ends_with(" 179 685 l S Q") && !edge.contains(" h "), "{edge}");
+    assert!(edge.starts_with("q 1 0 0 RG 2 w 37 684 m 37 738 l ") && edge.ends_with(" 179 684 l S Q") && !edge.contains(" h "), "{edge}");
 }
 
 /// A flowed subform without a fixed height gets its border and fill round all it takes, margins

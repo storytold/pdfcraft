@@ -152,16 +152,15 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
             }
             // As a square box's bevel: the outer half of the edge in the outer step's greys, the
             // inner half in the inner bevel's. Each tone is clipped to its side of the whole box's
-            // top-right to bottom-left diagonal, the clip widened by the edge's width so it covers
-            // the stroke.
-            Some(Tones { upper, lower, outer, frame: f }) => {
+            // top-right to bottom-left diagonal.
+            Some(Tones { upper, lower, outer, frame }) => {
                 let h = w / 2.0;
-                let (x0, y0, x1, y1) = (f.x - w, f.y - w, f.right() + w, f.bottom() + w);
                 let style = stroke_style(dash, Cap::Butt, h);
+                let [above, below] = tone_clips(frame, w);
                 for ((up, low), centre) in [(outer, h / 2.0), ((upper, lower), 1.5 * h)] {
                     let path = edge_path(r, centre, page_h);
-                    for (tri, tone) in [([(x0, y0), (x1, y0), (x0, y1)], up), ([(x1, y0), (x1, y1), (x0, y1)], low)] {
-                        let clip = path_of(&tri, page_h);
+                    for (side, tone) in [(&above, up), (&below, low)] {
+                        let clip = path_of(side, page_h);
                         c.push_str(&format!("q {clip}W n {} RG {} w {style}{path}S Q\n", rgb(tone), n(h)));
                     }
                 }
@@ -171,11 +170,30 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
     c
 }
 
+/// The parts of the plane above and below the diagonal of `frame` from its top-right to its
+/// bottom-left corner, each as far as a stroke `w` wide around the frame reaches: two
+/// parallelograms on the diagonal itself, so a box that isn't square splits its tones where its
+/// own corners are.
+fn tone_clips(frame: Rect, w: f64) -> [[(f64, f64); 4]; 2] {
+    let (fw, fh) = if frame.w + frame.h > 0.0 { (frame.w, frame.h) } else { (w, w) };
+    // Along the diagonal (to the top-right), past both corners by at least the stroke's reach.
+    let s = if fw + fh > 0.0 { 2.0 * w / (fw + fh) } else { 0.0 };
+    let (vx, vy) = (fw * s, -fh * s);
+    let a = (frame.right() + vx, frame.y + vy);
+    let b = (frame.x - vx, frame.bottom() - vy);
+    // Away from the diagonal, towards the top-left, past the farthest corner and the stroke.
+    let t = 1.0 + s;
+    let (nx, ny) = (-fh * t, -fw * t);
+    [[a, b, (b.0 + nx, b.1 + ny), (a.0 + nx, a.1 + ny)], [a, b, (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)]]
+}
+
 /// The path of a line `d` inside rounded box `r`, on a page `page_h` tall: a corner curving
 /// around the box tightens by as much, and one curving into it widens. A side a page break cut
-/// is left out.
+/// is left out, and the line runs to the cut there.
 fn edge_path(r: &Rounded, d: f64, page_h: f64) -> String {
-    let inset = Rect::new(r.rect.x + d, r.rect.y + d, (r.rect.w - 2.0 * d).max(0.0), (r.rect.h - 2.0 * d).max(0.0));
+    let top = if r.open_top { 0.0 } else { d };
+    let bottom = if r.open_bottom { 0.0 } else { d };
+    let inset = Rect::new(r.rect.x + d, r.rect.y + top, (r.rect.w - 2.0 * d).max(0.0), (r.rect.h - top - bottom).max(0.0));
     let most = inset.w.min(inset.h) / 2.0;
     let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
         (v, _) if v <= 0.0 => 0.0,
@@ -301,5 +319,65 @@ mod js_string_tests {
         assert_eq!(js_string("yyyy-mm-dd"), "\"yyyy-mm-dd\"");
         assert_eq!(js_string("x\");app.alert(1);//"), "\"x\\\");app.alert(1);//\"");
         assert_eq!(js_string("a\\\nb\u{2028}"), "\"a\\\\\\u000ab\\u2028\"");
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::{Rect, Rounded, rounded, tone_clips};
+    use crate::layout::{Dash, Tones};
+
+    /// Whether `p` is inside convex polygon `poly` (either winding).
+    fn inside(poly: &[(f64, f64); 4], p: (f64, f64)) -> bool {
+        let sides: Vec<f64> = (0..4)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % 4]);
+                (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+            })
+            .collect();
+        sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+    }
+
+    /// A box wider than tall splits its tones on its own diagonal, and the two parts cover
+    /// everything its edge reaches.
+    #[test]
+    fn a_wide_box_splits_its_tones_on_its_own_diagonal() {
+        let [above, below] = tone_clips(Rect::new(0.0, 0.0, 200.0, 100.0), 20.0);
+        // The diagonal from (200, 0) to (0, 100) is at y 10 where x is 180.
+        assert!(inside(&above, (180.0, 5.0)) && !inside(&below, (180.0, 5.0)), "{above:?} {below:?}");
+        assert!(inside(&below, (180.0, 15.0)) && !inside(&above, (180.0, 15.0)));
+        for corner in [(-20.0, -20.0), (220.0, -20.0)] {
+            assert!(inside(&above, corner), "{corner:?} {above:?}");
+        }
+        for corner in [(220.0, 120.0), (-20.0, 120.0)] {
+            assert!(inside(&below, corner), "{corner:?} {below:?}");
+        }
+    }
+
+    /// A rounded edge cut by a page break runs to the cut in every pass, so its end is square.
+    #[test]
+    fn a_cut_rounded_edge_runs_to_the_cut() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let mut part = Rounded {
+            rect,
+            radii: [10.0, 10.0, 0.0, 0.0],
+            inverted: [false; 4],
+            fill: None,
+            edge: Some((2.0, [0.0; 3], Dash::Solid)),
+            tones: Some(Tones { upper: [0.0; 3], lower: [1.0; 3], outer: ([0.0; 3], [0.0; 3]), frame: Rect::new(0.0, 0.0, 100.0, 100.0) }),
+            open_top: false,
+            open_bottom: true,
+        };
+        // On a 792pt page the cut at y 50 is at 742; the passes are 0.5pt and 1.5pt in.
+        let ops = rounded(&part, 792.0);
+        assert!(ops.contains("0.5 742 m") && ops.contains("1.5 742 m"), "{ops}");
+        part.tones = None;
+        let ops = rounded(&part, 792.0);
+        assert!(ops.contains("1 742 m"), "{ops}");
+        part.open_bottom = false;
+        part.open_top = true;
+        part.rect = Rect::new(0.0, 50.0, 100.0, 50.0);
+        let ops = rounded(&part, 792.0);
+        assert!(ops.contains("99 742 m"), "{ops}");
     }
 }
