@@ -27,8 +27,7 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
 
 /// Presses OK of the open Recognize Text dialog.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Recognize text").click();
     h.run_steps(3);
 }
 
@@ -51,6 +50,7 @@ fn scan() -> Vec<u8> {
 #[test]
 fn manage_languages_keeps_search_open_and_returns_to_the_pending_recognition() {
     use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = app_on(Arc::new(ScriptedFiles::new()));
@@ -62,7 +62,7 @@ fn manage_languages_keeps_search_open_and_returns_to_the_pending_recognition() {
     assert!(h.execute("ocr.recognize"));
     h.run_steps(2);
     set_field(&mut h, "skip_text_pages", serde_json::json!(false));
-    h.get_by_label("Manage Languages…").click();
+    h.get_by_role_and_label(Role::Button, "Manage Languages…").click();
     h.run_steps(3);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while h.get_by_role_and_label(Role::ComboBox, "Language").accesskit_node().is_disabled() {

@@ -410,7 +410,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
                 return None;
             };
             let name = pdfcraft_engine::ocr::language_label(code);
-            Some((code.clone(), tl!(name.as_str()).into()))
+            Some((code.clone(), tl!(name.as_str()).to_owned().into()))
         })
         .collect();
     let engine_names = |choice: EngineChoice| match choice {
@@ -459,7 +459,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         Param::section(tl!("Settings")),
         Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
         #[cfg(not(target_arch = "wasm32"))]
-        Param::custom("language_manager", "", |ui, _, cx| {
+        Param::custom("language_manager", tl!("Manage Languages…"), |ui, _, cx| {
             let out = Button::new(tl!("Manage Languages…")).show(ui);
             if clicked(&out) {
                 cx.request_action("ocr.manage_languages");

@@ -114,7 +114,7 @@ fn set_enabled(d: &mut OcrDraft, id: &str, on: bool) {
     }
 }
 
-fn picker(ui: &mut egui::Ui, label: &str, id: &mut String) {
+fn picker(ui: &mut egui::Ui, label: &'static str, id: &mut String) {
     let entries: Vec<_> = packs::catalog().iter().map(|p| Entry::new(p.id.to_owned(), p.name)).collect();
     Select::new(tl!(label), Bind::bound(id), &entries).searchable().show(ui);
 }
