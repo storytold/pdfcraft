@@ -132,10 +132,24 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                 // `#subform`, `#field[1]`: the node's own children of that class, named or not (XFA 3.3 p. 96)
                 _ if !descend && name.strip_prefix('#').is_some_and(is_node_class) => {
                     let class = name.trim_start_matches('#');
-                    match index.as_deref() {
-                        Some("*") => next.extend(class_children(h, c, class)),
-                        Some(i) => next.extend(i.parse::<usize>().ok().and_then(|i| class_children(h, c, class).nth(i))),
-                        None => next.extend(class_children(h, c, class).next()),
+                    // Like a name, a relative class a node has no child of is looked for among
+                    // its siblings and in each enclosing container, nearest first.
+                    let mut at = Some(c);
+                    let mut guard = 0;
+                    while let Some(p) = at
+                        && depth == 1
+                        && class_children(h, p, class).next().is_none()
+                        && guard < MAX_DEPTH
+                    {
+                        at = h.nodes.get(p).and_then(|n| n.parent);
+                        guard += 1;
+                    }
+                    if let Some(p) = at {
+                        match index.as_deref() {
+                            Some("*") => next.extend(class_children(h, p, class)),
+                            Some(i) => next.extend(i.parse::<usize>().ok().and_then(|i| class_children(h, p, class).nth(i))),
+                            None => next.extend(class_children(h, p, class).next()),
+                        }
                     }
                 }
                 _ => {

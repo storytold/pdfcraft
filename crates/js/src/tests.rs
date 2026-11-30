@@ -943,6 +943,16 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("form1,table,4,null"), "{o:?}");
     }
 
+    /// A relative `#class` step a field has no child of finds its siblings of that class, as a
+    /// relative name does: from `total`, `#subform` is its sibling `details`.
+    #[test]
+    fn relative_class_steps_look_among_siblings() {
+        let src = "this.resolveNode('#subform').name + ',' + this.resolveNode('#subform[0].note').name + ',' \
+                   + this.resolveNode('#subform[1].row[1].amount').rawValue + ',' + this.resolveNodes('#subform[*]').length";
+        let o = go(src, "form1[0].page1[0].total[0]", "calculate");
+        assert_eq!(o.result.as_deref(), Some("details,note,5,2"), "{o:?}");
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]
