@@ -1196,15 +1196,29 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// `before` (set again, not clicked).
     fn clicked(&mut self, name: &str, som: &str, before: Option<&Vec<String>>) -> Option<String> {
         use pdfcraft_forms::FieldKind as K;
+        let static_form = self.static_form;
         let f = self.fields().get(name)?;
         if before.is_some_and(|b| *b == f.value) {
             return None;
         }
         match f.kind {
             K::CheckBox => Some(som.to_string()),
-            K::Radio => {
+            K::Radio if !static_form => {
                 let on = f.value.first()?;
                 f.buttons.iter().find(|(state, _)| state == on).map(|(_, button)| button.clone())
+            }
+            K::Radio => {
+                // A static form's widgets carry no SOM path: the button now on is the group's field child at its
+                // widget's position.
+                f.value.first()?;
+                let at = pdfcraft_forms::fields(self.doc)
+                    .into_iter()
+                    .find(|f| f.name == name)?
+                    .widgets
+                    .iter()
+                    .position(|w| w.state.is_some() && w.state == w.on_state)?;
+                let group = find_node(&self.live().root, som, 0).filter(|n| n.kind == Some(NodeKind::ExclGroup))?;
+                group.children.iter().filter(|c| c.kind == Some(NodeKind::Field)).nth(at).map(|c| c.som.clone())
             }
             _ => None,
         }
@@ -1318,6 +1332,17 @@ impl Runner<'_, '_> {
             std::process::abort();
         }
     }
+}
+
+/// The node at SOM path `som` under `n`, searched at most 64 levels deep.
+fn find_node<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a FormNode> {
+    if depth > 64 {
+        return None;
+    }
+    if n.som == som {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_node(c, som, depth + 1))
 }
 
 /// Every field's (SOM, value, presence, access), in document order.
