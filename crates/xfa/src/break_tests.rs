@@ -74,8 +74,8 @@ fn a_content_area_break_moves_to_the_next_column() {
     );
     let form = layout_xml(&form(&body, "")).unwrap();
     assert_eq!(form.pages.len(), 1, "{:?}", names(&form));
-    let (a, b, c) = (left_of(&form, 0, "fa"), left_of(&form, 0, "fb"), left_of(&form, 0, "fc"));
-    assert!(a < b && b < c, "each break starts the next column: {a:?} {b:?} {c:?}");
+    let [a, b, c] = ["fa", "fb", "fc"].map(|n| left_of(&form, 0, n).unwrap_or_else(|| panic!("{n} is on the page: {:?}", names(&form))));
+    assert!(a < b && b < c, "each break starts the next column: {a} {b} {c}");
 }
 
 /// A `contentArea` break with a target goes to that content area, by name or `#id`: later on the
@@ -143,8 +143,145 @@ fn a_legacy_break_after_moves_on_after_its_subform() {
     };
     let columns = layout_xml(&form(&body("contentArea"), "")).unwrap();
     assert_eq!(columns.pages.len(), 1, "{:?}", names(&columns));
-    let (a, b) = (left_of(&columns, 0, "fa"), left_of(&columns, 0, "fb"));
-    assert!(a < b, "fb starts the next column: {a:?} {b:?}");
+    let [a, b] = ["fa", "fb"].map(|n| left_of(&columns, 0, n).unwrap_or_else(|| panic!("{n} is on the page: {:?}", names(&columns))));
+    assert!(a < b, "fb starts the next column: {a} {b}");
     let pages = layout_xml(&form(&body("pageArea"), "")).unwrap();
     assert_eq!(names(&pages), vec![vec!["fa".to_string()], vec!["fb".to_string()]]);
+}
+
+/// A form whose page areas are `Body` (one content area, at most `body_max` pages when given) and
+/// `Other`, with content areas `o1` and `o2` side by side, each 3in wide from 1in down.
+fn two_masters(body: &str, body_max: &str) -> String {
+    format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet>
+  <pageArea name="Body">{body_max}<contentArea name="main" x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+  <pageArea name="Other"><contentArea name="o1" x="0.5in" y="1in" w="3in" h="9in"/><contentArea name="o2" x="4.5in" y="1in" w="3in" h="9in"/><medium short="8.5in" long="11in"/></pageArea>
+ </pageSet>
+ {body}
+</subform></template>
+</xdp:xdp>"#
+    )
+}
+
+/// The top edge of widget `name` on page `page`.
+fn top_of(form: &Form, page: usize, name: &str) -> Option<f64> {
+    form.pages.get(page)?.items.iter().find_map(|i| match i {
+        Item::Widget(w) if w.name == name => Some(w.rect.y),
+        _ => None,
+    })
+}
+
+/// `startNew="1"` on a break to a named content area of another page area keeps the empty page
+/// a `breakAfter` left, as a page-area break does, and starts one more; without it the empty
+/// page is the new one.
+#[test]
+fn start_new_to_a_named_content_area_keeps_an_empty_page() {
+    let body = |start_new: &str| {
+        two_masters(
+            &format!(
+                r#"<subform name="a" layout="tb"><breakAfter targetType="pageArea"/>{}</subform><subform name="b" layout="tb"><breakBefore targetType="contentArea" target="o1" {start_new}/>{}</subform>"#,
+                field("fa"),
+                field("fb")
+            ),
+            "",
+        )
+    };
+    let plain = layout_xml(&body("")).unwrap();
+    assert_eq!(names(&plain), vec![vec!["fa".to_string()], vec!["fb".to_string()]]);
+    let fresh = layout_xml(&body(r#"startNew="1""#)).unwrap();
+    assert_eq!(names(&fresh), vec![vec!["fa".to_string()], vec![], vec!["fb".to_string()]]);
+}
+
+/// The first subform breaking to the second content area of another page area replaces the empty
+/// first page, and the bordered subform round it opens there: its top margin is kept, and its
+/// border is drawn on that page.
+#[test]
+fn a_first_break_to_another_page_areas_later_content_area_reopens_the_frames_there() {
+    let xml = two_masters(
+        &format!(
+            r#"<subform name="w" layout="tb"><margin topInset="0.5in"/><border><fill><color value="200,0,0"/></fill></border><subform name="b" layout="tb"><breakBefore targetType="contentArea" target="o2"/>{}</subform></subform>"#,
+            field("fb")
+        ),
+        "",
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(names(&form), vec![vec!["fb".to_string()]]);
+    let x = left_of(&form, 0, "fb").unwrap_or_else(|| panic!("fb is on the page"));
+    assert!((x - 4.5 * 72.0).abs() < 0.01, "fb is in o2: {x}");
+    let y = top_of(&form, 0, "fb").unwrap_or_else(|| panic!("fb is on the page"));
+    assert!((y - 1.5 * 72.0).abs() < 0.01, "fb sits below the top margin of w: {y}");
+    let filled = form.pages.first().is_some_and(|p| p.items.iter().any(|i| matches!(i, Item::Fill { .. })));
+    assert!(filled, "w's border is drawn: {:?}", form.warnings);
+}
+
+/// A named content-area target is an explicit choice: the pages its subform overflows onto are of
+/// that page area, not of the page area an enclosing subform's `overflow` names.
+#[test]
+fn a_named_content_area_break_is_kept_for_overflow_pages() {
+    let fields: String = (0..120).map(|i| field(&format!("f{i}"))).collect();
+    let xml = two_masters(
+        &format!(
+            r#"<subform name="w" layout="tb"><overflow target="Body"/><subform name="b" layout="tb"><breakBefore targetType="contentArea" target="o1"/>{fields}</subform></subform>"#
+        ),
+        "",
+    );
+    let form = layout_xml(&xml).unwrap();
+    let areas: Vec<_> = form.pages.iter().map(|p| p.area.clone().unwrap_or_default()).collect();
+    assert!(areas.len() > 1, "the fields overflow: {areas:?}");
+    assert!(areas.iter().all(|a| a == "Other"), "{areas:?}");
+}
+
+/// A break that needs a new page of a page area whose `occur max` is used up does not make one:
+/// it moves to the next page instead, and says so.
+#[test]
+fn a_content_area_break_does_not_exceed_its_page_areas_max() {
+    let xml = two_masters(
+        &format!(
+            r#"<subform name="a" layout="tb">{}</subform><subform name="b" layout="tb"><breakBefore targetType="contentArea" target="main" startNew="1"/>{}</subform>"#,
+            field("fa"),
+            field("fb")
+        ),
+        r#"<occur max="1"/>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let areas: Vec<_> = form.pages.iter().map(|p| p.area.clone().unwrap_or_default()).collect();
+    assert_eq!(areas, ["Body", "Other"], "{:?}", names(&form));
+    assert!(form.warnings.iter().any(|w| w.contains("no page left")), "{:?}", form.warnings);
+}
+
+/// `#right` names the content area whose `id` is `right`, not an earlier one named `right`.
+#[test]
+fn an_id_target_matches_only_an_id() {
+    let xml = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet>
+  <pageArea name="Body"><contentArea name="left" x="0.5in" y="0.5in" w="2in" h="10in"/><contentArea name="right" x="3in" y="0.5in" w="2in" h="10in"/><contentArea id="right" x="5.5in" y="0.5in" w="2in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+ </pageSet>
+ <subform name="b" layout="tb"><breakBefore targetType="contentArea" target="#right"/>{}</subform>
+</subform></template>
+</xdp:xdp>"##,
+        field("fb")
+    );
+    let form = layout_xml(&xml).unwrap();
+    let x = left_of(&form, 0, "fb").unwrap_or_else(|| panic!("fb is on the first page: {:?}", names(&form)));
+    assert!((x - 5.5 * 72.0).abs() < 0.01, "fb is in the area with id right: {x}");
+}
+
+/// A break's target and mode come from the same element: a first `breakBefore` to a page area
+/// with no target, then one to the content area `#right`, is a page-area break with no target.
+#[test]
+fn a_break_target_is_read_from_the_element_its_mode_is() {
+    let body = format!(
+        r##"<subform name="a" layout="tb">{}</subform><subform name="b" layout="tb"><breakBefore targetType="pageArea"/><breakBefore targetType="contentArea" target="#right"/>{}</subform>"##,
+        field("fa"),
+        field("fb")
+    );
+    let form = layout_xml(&form(&body, "")).unwrap();
+    assert_eq!(names(&form), vec![vec!["fa".to_string()], vec!["fb".to_string()]]);
+    let x = left_of(&form, 1, "fb").unwrap_or_else(|| panic!("fb is on the second page"));
+    assert!((x - 0.5 * 72.0).abs() < 0.01, "fb starts the new page's first column: {x}");
+    assert!(form.warnings.is_empty(), "{:?}", form.warnings);
 }

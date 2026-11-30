@@ -6,23 +6,29 @@ use super::{
     PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
 
-/// What a break `target` names: an `#id` or a name, or a SOM path whose last segment is one.
+/// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
 #[derive(Clone, Copy)]
 pub(super) struct TargetKeys<'a> {
     raw: &'a str,
     leaf: &'a str,
+    /// The last part is an `#id` (`#PA1`, `pageSet.#PA1`): only an `id` matches. In
+    /// `#pageSet.Page3[0]` the `#` starts a SOM path and the last part is a name.
+    by_id: bool,
 }
 
 impl<'a> TargetKeys<'a> {
     pub(super) fn of(target: &'a str) -> Option<Self> {
         let raw = target.trim().trim_start_matches('#');
-        let leaf = raw.rsplit('.').next().unwrap_or(raw).split('[').next().unwrap_or(raw).trim().trim_start_matches('#');
-        (!leaf.is_empty()).then_some(TargetKeys { raw, leaf })
+        let last = target.trim().rsplit('.').next().unwrap_or(raw).trim();
+        let by_id = last.starts_with('#');
+        let leaf = last.split('[').next().unwrap_or(last).trim().trim_start_matches('#');
+        (!leaf.is_empty()).then_some(TargetKeys { raw, leaf, by_id })
     }
 
-    /// Whether an object with this `name` and `id` is the one named.
+    /// Whether an object with this `name` and `id` is the one named. A plain name also matches
+    /// an `id`, as a name-only lookup would miss an object that has only an id.
     pub(super) fn names(&self, name: Option<&str>, id: Option<&str>) -> bool {
-        [self.leaf, self.raw].iter().any(|k| name == Some(k) || id == Some(k))
+        [self.leaf, self.raw].iter().any(|k| id == Some(k) || (!self.by_id && name == Some(k)))
     }
 }
 
@@ -183,8 +189,9 @@ impl Layouter<'_> {
     }
 
     /// Replace the current page when nothing from the flow has been placed on it yet and a
-    /// subform's `breakBefore` targets a different `pageArea` `idx`.
-    pub(super) fn switch_empty_page(&mut self, idx: usize) -> Result<(), XfaError> {
+    /// subform's `breakBefore` targets a different `pageArea` `idx`, entering its content area
+    /// `content` before the open subforms take their top margins there.
+    pub(super) fn switch_empty_page(&mut self, idx: usize, content: usize) -> Result<(), XfaError> {
         if let Some(c) = &self.cur
             && let Some(u) = self.uses.get_mut(c.area)
         {
@@ -205,6 +212,9 @@ impl Layouter<'_> {
             }
         }
         self.new_page_of(idx)?;
+        if content > 0 {
+            self.enter_content(content);
+        }
         let (rect, y, _) = self.cursor();
         let mut room = (rect.bottom() - y).max(0.0);
         for i in 0..self.frames.len() {
