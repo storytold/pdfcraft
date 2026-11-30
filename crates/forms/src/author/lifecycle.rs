@@ -523,7 +523,7 @@ pub fn copy_field_on_page(
                 d.remove(b"V");
             }
             FieldKind::CheckBox | FieldKind::Radio => {
-                let state = Object::Name(state.clone().into_bytes());
+                let state = Object::Name(crate::name_bytes(&state));
                 d.set(b"V".to_vec(), state.clone());
                 d.set(b"AS".to_vec(), state);
             }

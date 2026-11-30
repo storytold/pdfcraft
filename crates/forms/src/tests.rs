@@ -7886,3 +7886,36 @@ fn a_copy_of_one_button_keeps_its_export_value() {
     let all = fields(&doc);
     assert_eq!(field(&all, &copy).export_of(0), Some("left"));
 }
+
+#[test]
+fn a_copied_check_box_keeps_an_escaped_on_state_name() {
+    // A Japanese form's on state 「はい」 in Shift-JIS: the copy's /AP /N, /AS and /V must all hold
+    // those bytes, not the escaped text `#82#CD#82#A2` that names it in the field model.
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /AS /Off /Rect [50 700 56 706] /P 3 0 R /AP << /N << /Off 6 0 R /#82#CD#82#A2 7 0 R >> >> >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ];
+    let sjis_hai: &[u8] = b"\x82\xcd\x82\xa2";
+    let mut doc = document(&objs);
+    set_value(&mut doc, "agree", &FieldValue::Check(true)).unwrap();
+    let copy = copy_field_on_page(&mut doc, "agree", 0, 0, 1, [0.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert_eq!(copied.widgets.len(), 1);
+    assert_eq!(copied.widgets[0].on_state.as_deref(), Some("#82#CD#82#A2"));
+    assert_eq!(doc.get(copied.widgets[0].obj).as_dict().unwrap().name(b"AS"), Some(sjis_hai), "the copy's /AS holds the state's bytes");
+    assert_eq!(doc.get(copied.obj).as_dict().unwrap().name(b"V"), Some(sjis_hai), "the copy's /V holds the state's bytes");
+    assert!(copied.widget_on(0), "the copy's /AS names its /AP /N state");
+    let states = ap_states(&doc, &copied.widgets[0]);
+    assert!(states.iter().any(|s| s == "#82#CD#82#A2"), "the copy's /AP /N names the source's on state: {states:?}");
+    set_value(&mut doc, &copy, &FieldValue::Check(false)).unwrap();
+    set_value(&mut doc, &copy, &FieldValue::Check(true)).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, &copy).export_of(0), Some("#82#CD#82#A2"));
+    assert_eq!(doc.get(field(&all, &copy).widgets[0].obj).as_dict().unwrap().name(b"AS"), Some(sjis_hai));
+}
