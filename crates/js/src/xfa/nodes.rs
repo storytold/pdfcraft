@@ -132,17 +132,10 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                 // `#subform`, `#field[1]`: the node's own children of that class, named or not (XFA 3.3 p. 96)
                 _ if !descend && name.strip_prefix('#').is_some_and(is_node_class) => {
                     let class = name.trim_start_matches('#');
-                    let found: Vec<usize> = h
-                        .nodes
-                        .get(c)
-                        .map(|n| {
-                            n.children.iter().copied().filter(|&k| h.nodes.get(k).is_some_and(|k| !k.gone && k.kind.class_name() == class)).collect()
-                        })
-                        .unwrap_or_default();
                     match index.as_deref() {
-                        Some("*") => next.extend(found),
-                        Some(i) => next.extend(i.parse::<usize>().ok().and_then(|i| found.get(i))),
-                        None => next.extend(found.first()),
+                        Some("*") => next.extend(class_children(h, c, class)),
+                        Some(i) => next.extend(i.parse::<usize>().ok().and_then(|i| class_children(h, c, class).nth(i))),
+                        None => next.extend(class_children(h, c, class).next()),
                     }
                 }
                 _ => {
@@ -186,6 +179,15 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         }
     }
     cur
+}
+
+/// The live children of node `parent` of class `class`, in order.
+fn class_children<'a>(h: &'a XHost, parent: usize, class: &'a str) -> impl Iterator<Item = usize> + 'a {
+    h.nodes
+        .get(parent)
+        .into_iter()
+        .flat_map(|n| n.children.iter().copied())
+        .filter(move |&k| h.nodes.get(k).is_some_and(|k| !k.gone && k.kind.class_name() == class))
 }
 
 /// Whether `class` names a class of the live form's nodes, which `#class` selects by.
