@@ -35,8 +35,14 @@ fn fit_restore_bounds(hwnd: &HWND) -> winsafe::SysResult<()> {
     let r = placement.rcNormalPosition;
     let screen = RECT { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy };
     if let Some(bounds) = fitted(screen, monitor.rcWork) {
-        // Preserve an intentional window spanning adjacent monitors when both ends are usable.
-        let corners = [POINT { x: screen.left, y: screen.top }, POINT { x: screen.right - 1, y: screen.bottom - 1 }];
+        // On vertically staggered monitors, opposite corners can be visible while
+        // the top-right caption controls are in the gap between screens.
+        let corners = [
+            POINT { x: screen.left, y: screen.top },
+            POINT { x: screen.right - 1, y: screen.top },
+            POINT { x: screen.left, y: screen.bottom - 1 },
+            POINT { x: screen.right - 1, y: screen.bottom - 1 },
+        ];
         if corners.iter().all(|p| {
             HMONITOR::MonitorFromPoint(*p, co::MONITOR::DEFAULTTONULL)
                 .GetMonitorInfo()
