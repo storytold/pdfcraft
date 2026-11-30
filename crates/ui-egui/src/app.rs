@@ -725,8 +725,8 @@ impl eframe::App for PdfCraftApp {
                 self.updater.restart_to_update();
                 self.update_restart_pending = self.updater.take_close(true);
             }
-            // eframe saves before `on_exit`; this makes the update handoff explicit and covers a
-            // helper that starts from `Drop`.
+            // eframe saves before `on_exit`; this makes the update handoff explicit for the exit
+            // eframe reports. A Drop-only exit starts the helper without this save.
             if self.update_restart_pending || self.updater.is_installing() {
                 self.save_settings();
             }

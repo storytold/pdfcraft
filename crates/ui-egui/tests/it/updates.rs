@@ -320,6 +320,8 @@ fn a_normal_save_leaves_no_update_session() {
     craft::quit::on_menu_event(&h.ctx, craft::quit::QUIT_MENU_ID);
     assert!(crate::support::step_until(&mut h, |h| close_requested(h)), "the clean normal quit closes the window");
     eframe::App::save(h.state_mut(), &mut NoStorage);
+    // The exit hook's ready probe must find nothing here, so it writes no handoff either.
+    eframe::App::on_exit(h.state_mut(), None);
 
     let text = std::fs::read_to_string(root.join("config.toml")).unwrap();
     assert!(!text.contains("update_session"), "no update waits, so the store has no handoff:\n{text}");
