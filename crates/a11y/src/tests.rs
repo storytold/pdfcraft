@@ -284,19 +284,22 @@ fn autotag_review_is_empty_for_size_headings_paragraphs_and_ruled_lines() {
     assert_eq!(items, []);
 }
 
-/// An image is listed once where it is drawn, through rotation and restored states; painted
+/// An image is listed once where it is drawn, through quarter and eighth turns and restored states; painted
 /// paths beside it are not.
 #[test]
 fn autotag_review_lists_images_marked_as_artifacts_where_they_are_drawn() {
     let mut doc = review_pdf(&format!(
-        "0 0 100 100 re f q 20 0 0 20 80 80 cm /Im1 Do Q q 0 20 -20 0 150 150 cm /Im1 Do Q \
+        "0 0 100 100 re f q 20 0 0 20 80 80 cm /Im1 Do Q q 0 20 -20 0 150 150 cm /Im1 Do Q q 10 10 -10 10 100 100 cm /Im1 Do Q \
          q 2 0 0 2 0 0 cm q 10 0 0 10 5 5 cm /Im1 Do Q /Im1 Do Q {REVIEW_BODY}"
     ));
     let (_, items) = autotag_text_with_review(&mut doc).unwrap();
-    assert_eq!(review_kinds(&items), ["image_artifact"; 4]);
+    assert_eq!(review_kinds(&items), ["image_artifact"; 5]);
     assert!(items.iter().all(|i| i.page == 0 && i.object.is_none()));
     let bounds: Vec<[f64; 4]> = items.iter().map(|i| i.bbox.unwrap()).collect();
-    assert_eq!(bounds, [[80.0, 80.0, 100.0, 100.0], [130.0, 150.0, 150.0, 170.0], [10.0, 10.0, 30.0, 30.0], [0.0, 0.0, 2.0, 2.0]]);
+    assert_eq!(
+        bounds,
+        [[80.0, 80.0, 100.0, 100.0], [130.0, 150.0, 150.0, 170.0], [90.0, 100.0, 110.0, 120.0], [10.0, 10.0, 30.0, 30.0], [0.0, 0.0, 2.0, 2.0]]
+    );
 }
 
 #[test]
