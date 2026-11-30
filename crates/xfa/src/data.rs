@@ -324,15 +324,16 @@ impl DataNode {
         self.apply_in(op, opts, tpl.match_template);
     }
 
-    /// `own_node`: an empty value at a missing node adds it, as the packet writer does in
-    /// `matchTemplate` mode.
+    /// `own_node`: as the packet writer does in `matchTemplate` mode, a value is never written
+    /// to an attribute, no attribute is promoted, and an empty value at a missing node adds it.
     fn apply_in(&mut self, op: &DataOp, opts: DataWriteOptions, own_node: bool) {
         // One budget for the op's whole path, as `Build::at` bounds a write.
         let mut budget = build::MAX_NEW_NAME_BYTES;
         let grouped = opts.grouped_attributes == GroupedAttributes::Promote;
         match op {
             DataOp::Value { path, text } => {
-                if let Some(v) = self.attribute_at_mut(path) {
+                // In `matchTemplate` mode a value is never an attribute, as in the packet.
+                if !own_node && let Some(v) = self.attribute_at_mut(path) {
                     v.clone_from(text);
                     return;
                 }
@@ -340,10 +341,13 @@ impl DataNode {
                 if text.is_empty() && !own_node && self.get(path).is_none() {
                     return;
                 }
-                if grouped {
-                    self.promote_grouped(path, &mut budget);
+                // The packet writer promotes no attribute in `matchTemplate` mode.
+                if !own_node {
+                    if grouped {
+                        self.promote_grouped(path, &mut budget);
+                    }
+                    self.promote_hidden(path, &mut budget);
                 }
-                self.promote_hidden(path, &mut budget);
                 if let Some(n) = self.ensure(path, &mut budget) {
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
@@ -365,10 +369,12 @@ impl DataNode {
                 if let Some(&last) = count.checked_sub(1).as_ref() {
                     let mut path = parent.clone();
                     path.push((name.clone(), last.min(MAX_INDEX.saturating_sub(1))));
-                    if grouped {
-                        self.promote_grouped(&path, &mut budget);
+                    if !own_node {
+                        if grouped {
+                            self.promote_grouped(&path, &mut budget);
+                        }
+                        self.promote_hidden(&path, &mut budget);
                     }
-                    self.promote_hidden(&path, &mut budget);
                     let _ = self.ensure(&path, &mut budget);
                 }
             }

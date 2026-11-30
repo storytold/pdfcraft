@@ -327,6 +327,35 @@ fn in_match_template_mode_an_empty_value_at_a_missing_node_adds_it_live_as_in_th
 }
 
 #[test]
+fn in_match_template_mode_a_value_goes_to_an_element_not_a_kept_attribute_live_as_in_the_packet() {
+    // A tree parsed without the template keeps `street`'s `apt="2"`; matchTemplate mode binds
+    // no attribute (p. 185), so the write makes an `apt` element and promotes nothing.
+    fn strip(n: &mut crate::data::DataNode) {
+        n.attributes.clear();
+        n.children.iter_mut().for_each(strip);
+    }
+    for (som, want) in [("registration[0].apt[0]", 1), ("registration[0].apt[1]", 2)] {
+        let path = som_to_path(som);
+        let ops = [DataOp::Value { path: path.clone(), text: "3".into() }];
+        let xdp = registration(r#"mergeMode="matchTemplate""#);
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        let tpl = crate::script::template_of(&doc).unwrap();
+        let mut live = parse_datasets(&registration("")).unwrap();
+        live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
+        let w = write_data_ops_with(&mut doc, &tpl, &ops, None).unwrap();
+        assert!(w.written, "{som}: {w:?}");
+        let packet = parse_datasets(&saved(&doc)).unwrap();
+        assert_eq!(live.get(&path).map(|n| n.text.as_str()), Some("3"), "{som}");
+        let street = som_to_path("registration[0].street[0]");
+        assert!(live.get(&street).is_some_and(|n| n.attributes.iter().any(|(k, v)| k == "apt" && v == "2")), "{som}");
+        let apts = live.get(&som_to_path("registration[0]")).map_or(0, |r| r.children.iter().filter(|c| c.name == "apt").count());
+        assert_eq!(apts, want, "{som}");
+        strip(&mut live);
+        assert_eq!(live, packet, "{som}: {}", saved(&doc));
+    }
+}
+
+#[test]
 fn an_empty_value_at_an_existing_node_or_attribute_clears_it_live_as_in_the_packet() {
     // `city` is an element; `apt` is the attribute of the `street` data value.
     for name in ["city", "apt"] {
