@@ -72,8 +72,12 @@ pub fn reference(certificate: &Certificate) -> String {
 
 /// Find an identity by its reference or subject common name. Its `chain` holds the issuers
 /// Windows finds for the certificate, so a signature embeds them as it does for a file's.
+///
+/// The picker's Friendly Name is a listing concern: signing only needs the certificate, so this
+/// path does not read the second `schannel` view of the store that names each listed
+/// certificate (the listing already has the label the user picked).
 pub fn find(reference_or_name: &str) -> Result<DigitalId, SignError> {
-    let (context, mut id) = entries()?
+    let (context, mut id) = entries(false)?
         .ids
         .into_iter()
         .find(|(_, id)| {
@@ -95,14 +99,14 @@ fn issuers(context: &CertContext, certificate: &Certificate) -> Vec<Certificate>
 /// List usable RSA, P-256 and P-384 CNG identities in Current User > Personal
 /// (the `ids` of [`list`]).
 pub fn identities() -> Result<Vec<DigitalId>, SignError> {
-    Ok(entries()?.ids.into_iter().map(|(_, id)| id).collect())
+    Ok(entries(true)?.ids.into_iter().map(|(_, id)| id).collect())
 }
 
 /// List Current User > Personal: the RSA, P-256 and P-384 identities whose private key CNG can
 /// open, and every other certificate with the reason it can't sign. A key that needs a prompt
 /// to open counts as usable; the prompt appears at signing.
 pub fn list() -> Result<Listing, SignError> {
-    let Entries { ids, unusable } = entries()?;
+    let Entries { ids, unusable } = entries(true)?;
     Ok(Listing { ids: ids.into_iter().map(|(_, id)| id).collect(), unusable })
 }
 
@@ -112,12 +116,15 @@ struct Entries {
     unusable: Vec<Unusable>,
 }
 
-fn entries() -> Result<Entries, SignError> {
+/// Enumerates Current User > Personal. `with_friendly_names` adds the store's Friendly Name for
+/// each listed certificate, which costs a second view of the store (see [`friendly_names`]);
+/// the signing path (`find`) passes `false` because it needs neither the label nor that view.
+fn entries(with_friendly_names: bool) -> Result<Entries, SignError> {
     let store = CertStore::open(CertStoreType::CurrentUser, "My")
         .map_err(|e| SignError::Crypto(format!("the Windows Current User Personal store couldn't be opened: {}", describe(&e))))?;
     let contexts =
         store.find_all().map_err(|e| SignError::Crypto(format!("the Windows certificate store couldn't be searched: {}", describe(&e))))?;
-    let friendly_names = friendly_names();
+    let friendly_names = if with_friendly_names { friendly_names() } else { HashMap::new() };
     let mut ids = Vec::new();
     let mut unusable = Vec::new();
     for context in contexts {
