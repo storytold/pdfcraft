@@ -52,9 +52,12 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
-/// Unnamed containers (`#subform`) have no data node.
+/// Unnamed containers (`#subform`) have no data node, and neither has the Form DOM a SOM may
+/// start from (`$form.`, `xfa.form.`). A step without an index is `[0]`, and `\.` is a period
+/// inside a name (XFA 3.3 pp. 72-74, field names of a static form).
 pub fn som_to_path(som: &str) -> DataPath {
-    som.split('.')
+    let mut path: DataPath = som_steps(som)
+        .iter()
         .filter_map(|seg| {
             let seg = seg.trim();
             if seg.is_empty() || seg.starts_with('#') || seg.starts_with('$') {
@@ -66,7 +69,50 @@ pub fn som_to_path(som: &str) -> DataPath {
             };
             Some((name.to_string(), idx.min(100_000)))
         })
-        .collect()
+        .collect();
+    if matches!(path.as_slice(), [(xfa, _), (form, _), _, ..] if xfa == "xfa" && form == "form") {
+        path.drain(..2);
+    }
+    path
+}
+
+/// The steps of a SOM expression: split at each period but one escaped as `\.`, which belongs
+/// to the name it is in.
+fn som_steps(som: &str) -> Vec<String> {
+    let mut steps = Vec::new();
+    let mut step = String::new();
+    let mut chars = som.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'.') => {
+                chars.next();
+                step.push('.');
+            }
+            '.' => steps.push(std::mem::take(&mut step)),
+            _ => step.push(c),
+        }
+    }
+    steps.push(step);
+    steps
+}
+
+/// [`som_to_path`] of a SOM in `tpl`'s form, without a leading `form` step that names the Form
+/// DOM rather than a subform: one the root subform's name follows (`form.PurchaseOrder.…`, XFA
+/// 3.3 p. 73). A root subform named `form` that holds an object named `form` keeps the step, as
+/// `form[0].form[0]` is then the root and that object, the way Designer names them.
+fn form_path(tpl: &Template, som: &str) -> DataPath {
+    let mut path = som_to_path(som);
+    let root = tpl.root.common.name.as_deref();
+    let names_form_dom = match path.as_slice() {
+        [(first, _), (second, _), ..] => {
+            first == "form" && root == Some(second.as_str()) && !(second == "form" && named(&tpl.root.children, "form", 0).is_some())
+        }
+        _ => false,
+    };
+    if names_form_dom {
+        path.remove(0);
+    }
+    path
 }
 
 /// The data path the object at `som` binds to: [`som_to_path`] without the areas on the way.
@@ -79,7 +125,7 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     // The template children the next segment is looked up in; `None` until the root matched,
     // and again once a segment is not a container the template has.
     let mut level: Option<&[Node]> = None;
-    let segments = som_to_path(som);
+    let segments = form_path(tpl, som);
     let page_area_index = page_area_index(tpl, &segments);
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
@@ -204,7 +250,7 @@ pub(crate) fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Fie
 /// instance of, found as [`template_field`] finds a field. `None` for the root and for a button
 /// of an exclusion group.
 pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a Node> {
-    let path = som_to_path(som);
+    let path = form_path(tpl, som);
     let ((root, _), rest) = path.split_first()?;
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
         return None;
