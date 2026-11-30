@@ -1,7 +1,7 @@
 name: PdfCraft Flatpak clipboard GUI
 on:
   push:
-    branches: [qa/flatpak-clipboard-control]
+    branches: [qa/flatpak-clipboard-baseline]
 permissions:
   contents: read
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - name: Install the compositor and download the released bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v0.22.0
+          RELEASE_TAG: v0.23.0
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y grim tesseract-ocr flatpak sway wtype libwayland-dev libwayland-bin libxkbcommon-dev wl-clipboard python3-reportlab
