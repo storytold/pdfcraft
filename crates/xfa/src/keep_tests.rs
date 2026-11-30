@@ -19,14 +19,22 @@ fn kept_form(body: &str, two_areas: bool) -> Form {
     } else {
         r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#
     };
-    let xml = format!(
+    form_in(areas, body)
+}
+
+/// The template laying `body` out top to bottom on pages of the content areas `areas`.
+fn form_xml(areas: &str, body: &str) -> String {
+    format!(
         r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
  <pageSet><pageArea name="p"><occur max="-1"/>{areas}<medium short="612pt" long="792pt"/></pageArea></pageSet>
 {body}
 </subform></template></xdp:xdp>"#
-    );
-    match layout_xml(&xml) {
+    )
+}
+
+fn form_in(areas: &str, body: &str) -> Form {
+    match layout_xml(&form_xml(areas, body)) {
         Ok(form) => form,
         Err(e) => panic!("layout failed: {e:?}"),
     }
@@ -172,4 +180,52 @@ fn a_tiled_subform_kept_intact_moves_whole() {
     let form = kept_form(&[field("p", 600, ""), s(r#"<keep intact="contentArea"/>"#)].concat(), false);
     assert_eq!(page(&form, "s[0].t0[0]"), page(&form, "s[0].t3[0]"));
     assert!(page(&form, "p[0]") < page(&form, "s[0].t0[0]"));
+}
+
+#[test]
+fn a_run_moves_on_only_when_it_fits_after_the_repeated_header() {
+    let row = |name: &str, h: u32, keep: &str| format!(r#"<subform name="{name}" layout="row">{keep}{}</subform>"#, field("c", h, ""));
+    let table = format!(
+        r#"<subform name="t" layout="table" columnWidths="200pt"><overflow leader="hd"/>{}{}{}</subform>"#,
+        row("hd", 150, ""),
+        row("r1", 300, r#"<keep next="contentArea"/>"#),
+        row("r2", 300, "")
+    );
+    let form = kept_form(&table, false);
+    // The header and the run (750pt) don't fit one 720pt area together: laid as they come.
+    assert_eq!(page(&form, "t[0].hd[0].c[0]"), page(&form, "t[0].r1[0].c[0]"));
+    assert_eq!(form.pages.len(), 2);
+}
+
+#[test]
+fn a_run_that_moves_on_is_laid_where_the_next_area_starts() {
+    let areas = r#"<contentArea x="36pt" y="36pt" w="540pt" h="340pt"/><contentArea x="300pt" y="400pt" w="276pt" h="340pt"/>"#;
+    let form = form_in(areas, &[field("a1", 200, ""), field("a2", 100, r#"<keep next="contentArea"/>"#), field("a3", 100, "")].concat());
+    let ((_, r2), (_, r3)) = (at(&form, "a2[0]"), at(&form, "a3[0]"));
+    assert!((r2.x - 300.0).abs() < 0.01 && (r3.x - 300.0).abs() < 0.01, "{r2:?} {r3:?}");
+    assert!((r2.y - 400.0).abs() < 0.01, "{r2:?}");
+}
+
+#[test]
+fn a_tie_stops_at_a_page_break_of_a_set() {
+    let set = format!(
+        r#"<subformSet name="set" relation="ordered"><breakBefore targetType="pageArea"/><subform name="s" layout="tb">{}</subform></subformSet>"#,
+        field("a3", 200, "")
+    );
+    let form = kept_form(&[field("a1", 400, ""), field("a2", 250, r#"<keep next="contentArea"/>"#), set].concat(), false);
+    assert_eq!(page(&form, "a1[0]"), page(&form, "a2[0]"));
+}
+
+#[test]
+fn a_run_measured_through_nested_empty_sets_stops_quickly() {
+    let occur = r#"<occur min="1000" max="1000" initial="1000"/>"#;
+    let set =
+        format!(r#"<subformSet name="s1">{occur}<subformSet name="s2">{occur}<subformSet name="s3">{occur}</subformSet></subformSet></subformSet>"#);
+    let xml = form_xml(r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#, &[field("p", 100, ""), field("a1", 100, ""), set].concat());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(layout_xml(&xml).is_ok());
+    });
+    // A billion visits take minutes; the bounded walk takes well under a second.
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok(), "the layout didn't finish");
 }

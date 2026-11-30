@@ -478,6 +478,7 @@ impl Layouter<'_> {
                 for inst in 0..instances {
                     let h = self.row_height(row, &cols, inner_w, ctx, depth + 1, csib.saturating_add(inst));
                     let led = lead.filter(|(li, _)| *li != ci);
+                    scope.head = led.map_or(0.0, |_| lead_h);
                     let kept = self.keep_run(&scope, ci, inst, inner_w)?;
                     if (self.make_room(h, led.map_or(0.0, |_| lead_h))? || kept)
                         && let Some((li, l)) = led
@@ -508,14 +509,20 @@ impl Layouter<'_> {
     /// content; the data rows past them are reported.
     /// The node is child `ci` of `s`; an instance heading a run of objects tied to each other
     /// moves on with the run when the run doesn't fit here ([`Self::keep_run`]).
-    fn flow_instances(&mut self, s: &Scope<'_, '_>, ci: usize, x: f64, inner_w: f64) -> Result<(), XfaError> {
+    fn flow_instances(&mut self, s: &Scope<'_, '_>, ci: usize, mut x: f64, mut inner_w: f64) -> Result<(), XfaError> {
         let Some(node) = s.children.get(ci) else { return Ok(()) };
         let (ctx, depth) = (s.ctx, s.depth);
         for instance in 0..self.laid_out_instances(node, &ctx.som) {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
-            self.keep_run(s, ci, instance, inner_w)?;
+            // A run that moved on is laid in the content area it moved to, as wide as its
+            // container is there.
+            if self.keep_run(s, ci, instance, inner_w)?
+                && let Some(f) = self.frames.last()
+            {
+                (x, inner_w) = f.inner_width();
+            }
             let sib = s.sib(ci, instance);
             let size = self.size_at(node, inner_w, ctx, depth, sib);
             self.flow_block(node, x, size, ctx, depth, sib)?;

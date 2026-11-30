@@ -9,6 +9,9 @@ use super::{Ctx, Hold, Keep, Layouter, MAX_DEPTH, Node, SomIndices, XfaError};
 
 /// Most objects one run of tied objects is measured across: a longer run is laid as it comes.
 const MAX_RUN: usize = 4096;
+/// Most containers and instances a walk along one run visits: nested sets that lay nothing out
+/// add nothing to the run, so [`MAX_RUN`] alone wouldn't stop the walk through them.
+const MAX_VISITS: usize = 4 * MAX_RUN;
 
 /// A run of objects tied to each other, measured as they would be laid one under another.
 #[derive(Clone, Copy, Debug, Default)]
@@ -43,12 +46,15 @@ pub(super) struct Scope<'n, 'c> {
     pub lead: Hold,
     /// The run after the container the last child is tied to (a set only).
     pub tail: Option<Run>,
+    /// What is laid at the top of each content area the run moves to, before it (a table's
+    /// overflow leader): a run moves on only when it fits there after this.
+    pub head: f64,
 }
 
 impl<'n, 'c> Scope<'n, 'c> {
     pub fn new(children: &'n [Node], ctx: &'c Ctx, depth: usize) -> Self {
         let s = SomIndices::of(children);
-        Scope { children, sibs: (0..children.len()).map(|i| s.at(i)).collect(), ctx, depth, cols: None, lead: Hold::None, tail: None }
+        Scope { children, sibs: (0..children.len()).map(|i| s.at(i)).collect(), ctx, depth, cols: None, lead: Hold::None, tail: None, head: 0.0 }
     }
 
     pub fn sib(&self, ci: usize, inst: usize) -> usize {
@@ -104,6 +110,14 @@ struct Walk<'n> {
     prev: Option<&'n Node>,
     run: Run,
     cap: f64,
+    /// Containers and instances visited ([`MAX_VISITS`]).
+    visits: usize,
+}
+
+impl Walk<'_> {
+    fn new(prev: Option<&Node>, cap: f64) -> Walk<'_> {
+        Walk { prev, run: Run::default(), cap, visits: 0 }
+    }
 }
 
 impl Layouter<'_> {
@@ -126,11 +140,24 @@ impl Layouter<'_> {
             }
             let first = if ci == from { inst } else { 0 };
             for i in first..self.instances(child, &s.ctx.som) {
+                w.visits = w.visits.saturating_add(1);
+                if w.visits > MAX_VISITS {
+                    w.run.over = true;
+                    return false;
+                }
                 let more = match child {
                     Node::Subform(set) if set.set && !is_row(child) && s.depth < MAX_DEPTH => {
+                        // A page break the set asks for ends the run at its side (pp. 312–313).
+                        if w.prev.is_some() && edge(child, false, 0).1 {
+                            return false;
+                        }
                         let ctx = s.ctx.with_som(&set.common, s.sib(ci, i));
                         let inner = Scope::new(&set.children, &ctx, s.depth + 1);
-                        self.walk(w, &inner, 0, 0, (width - set.common.margin.horizontal()).max(1.0))
+                        let more = self.walk(w, &inner, 0, 0, (width - set.common.margin.horizontal()).max(1.0));
+                        if more && edge(child, true, 0).1 {
+                            w.prev = Some(child);
+                        }
+                        more
                     }
                     _ => self.step(w, s, child, s.sib(ci, i), width),
                 };
@@ -170,7 +197,7 @@ impl Layouter<'_> {
     /// and on into [`Scope::tail`].
     fn run_after(&self, s: &Scope<'_, '_>, ci: usize, width: f64) -> Option<Run> {
         let child = s.children.get(ci)?;
-        let mut w = Walk { prev: Some(child), run: Run::default(), cap: self.run_cap() };
+        let mut w = Walk::new(Some(child), self.run_cap());
         if self.walk(&mut w, s, ci.saturating_add(1), 0, width)
             && let Some(t) = s.tail
         {
@@ -206,7 +233,7 @@ impl Layouter<'_> {
         if !placed || s.tied_before(ci, inst) != Hold::None {
             return Ok(false);
         }
-        let mut w = Walk { prev: None, run: Run::default(), cap: self.run_cap() };
+        let mut w = Walk::new(None, self.run_cap());
         if self.walk(&mut w, s, ci, inst, width)
             && let Some(t) = s.tail
         {
@@ -216,16 +243,17 @@ impl Layouter<'_> {
         if run.count < 2 || run.over {
             return Ok(false);
         }
+        let need = run.h + s.head.max(0.0);
         if run.area {
-            if y + run.h > rect.bottom() + 0.01 && run.h <= rect.h + 0.01 {
-                self.break_frames(run.h, false)?;
+            if y + run.h > rect.bottom() + 0.01 && need <= rect.h + 0.01 {
+                self.break_frames(need, false)?;
                 return Ok(true);
             }
             return Ok(false);
         }
         let (left, fresh) = self.page_room();
-        if run.h > left + 0.01 && run.h <= fresh + 0.01 {
-            self.break_frames(run.h.min(rect.h), true)?;
+        if run.h > left + 0.01 && need <= fresh + 0.01 {
+            self.break_frames(need.min(rect.h), true)?;
             return Ok(true);
         }
         Ok(false)
