@@ -113,8 +113,8 @@ fn a_break_to_the_current_page_area_needs_start_new_to_move() {
     assert_eq!(moved.pages.len(), 2, "startNew asks for a new Body page: {:?}", names(&moved));
 }
 
-/// `startNew="1"` starts a new page even when the current one is still empty, once the layout has
-/// placed something: a `breakAfter` then a `startNew` break leave a blank page between (p. 362).
+/// `startNew="1"` starts a new page even when the current one is still empty: a `breakAfter` then
+/// a `startNew` break leave a blank page between (p. 362).
 #[test]
 fn start_new_moves_on_from_an_empty_page() {
     let body = |start_new: &str| {
@@ -251,20 +251,29 @@ fn a_content_area_break_does_not_exceed_its_page_areas_max() {
     assert!(form.warnings.iter().any(|w| w.contains("no page left")), "{:?}", form.warnings);
 }
 
-/// A first subform whose `startNew` break names the content area the flow begins in stays there:
-/// nothing is placed yet, so there is nothing to start anew from (p. 362). It takes neither a
-/// second `Body` page nor, with `Body` used up, a page of `Other`.
+/// A first subform whose `startNew` break names the content area the flow begins in gets a new
+/// instance of it, so the first `Body` page stays blank (p. 362).
 #[test]
-fn a_first_start_new_break_to_the_current_content_area_stays_there() {
-    for max in ["", r#"<occur max="1"/>"#] {
-        let xml = two_masters(
-            &format!(r#"<subform name="b" layout="tb"><breakBefore targetType="contentArea" target="main" startNew="1"/>{}</subform>"#, field("fb")),
-            max,
-        );
-        let form = layout_xml(&xml).unwrap();
-        let areas: Vec<_> = form.pages.iter().map(|p| p.area.clone().unwrap_or_default()).collect();
-        assert_eq!(areas, ["Body"], "{max}: {:?}", names(&form));
-        assert_eq!(names(&form), vec![vec!["fb".to_string()]], "{max}");
+fn a_first_start_new_break_to_the_current_content_area_leaves_it_blank() {
+    let xml = two_masters(
+        &format!(r#"<subform name="b" layout="tb"><breakBefore targetType="contentArea" target="main" startNew="1"/>{}</subform>"#, field("fb")),
+        "",
+    );
+    let first = layout_xml(&xml).unwrap();
+    let areas: Vec<_> = first.pages.iter().map(|p| p.area.clone().unwrap_or_default()).collect();
+    assert_eq!(names(&first), [vec![], vec!["fb".to_string()]], "{areas:?}");
+    assert_eq!(areas, ["Body", "Body"]);
+}
+
+/// The root subform always starts a new page and content area, so its own `startNew` adds no
+/// blank one, to a page area or to the content area it begins in (p. 362).
+#[test]
+fn a_root_start_new_adds_no_page() {
+    let root = r#"<subform name="form" layout="tb">"#;
+    for brk in [r#"targetType="pageArea""#, r#"targetType="contentArea" target="left""#] {
+        let xml = form(&field("fa"), "").replace(root, &format!(r#"{root}<breakBefore {brk} startNew="1"/>"#));
+        let laid = layout_xml(&xml).unwrap();
+        assert_eq!(names(&laid), [vec!["fa".to_string()]], "{brk}");
     }
 }
 
