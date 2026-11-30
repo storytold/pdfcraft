@@ -30,15 +30,45 @@ pub(super) fn node_object(ctx: &mut Context, idx: usize) -> JsResult<JsValue> {
 }
 
 /// An object that takes any property read or write without complaint (`this.border.fill…`,
-/// `this.fillColor = …`): what a script sets there changes nothing here.
+/// `this.fillColor = …`): what a script sets there changes nothing here. It is an object to `typeof`, as the node it
+/// stands for would be, and the node methods read on it (`resolveNode`, `createNode`, …) are functions giving another one.
 pub(super) fn sink(ctx: &mut Context) -> JsResult<JsValue> {
-    // a function underneath, so a call on it (`this.ui.resolveNode("#text")`) works too and gives another one
-    let target: JsObject = function(ctx, NativeFunction::from_fn_ptr(noop)).into();
-    let proxy = JsProxy::builder(target).get(sink_get).set(sink_set).apply(sink_apply).build(ctx)?;
+    sink_reading(ctx, "")
+}
+
+/// A stand-in that reads as `content` (`String(Text1.value)`), for a draw's `<value>`.
+pub(super) fn sink_reading(ctx: &mut Context, content: &str) -> JsResult<JsValue> {
+    let target = ObjectInitializer::new(ctx).property(JsString::from(SINK_TEXT), s(content), Attribute::READONLY).build();
+    let proxy = JsProxy::builder(target).get(sink_get).set(sink_set).build(ctx)?;
     Ok(proxy.into())
 }
 
-/// A call on a stand-in, or a method giving one (`xfa.datasets.createNode(…)`): another stand-in.
+const SINK_TEXT: &str = "__xfaText";
+
+/// The node, list and model methods (XFA 3.3) a script may call on a stand-in.
+const SINK_METHODS: &[&str] = &[
+    "resolveNode",
+    "resolveNodes",
+    "createNode",
+    "loadXML",
+    "saveXML",
+    "saveFilteredXML",
+    "applyXSL",
+    "assignNode",
+    "clone",
+    "getAttribute",
+    "setAttribute",
+    "getElement",
+    "setElement",
+    "isPropertySpecified",
+    "append",
+    "insert",
+    "remove",
+    "item",
+    "namedItem",
+];
+
+/// A method giving a stand-in (`xfa.datasets.createNode(…)`, `ui.resolveNode("#text")`).
 pub(super) fn sink_apply(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     sink(ctx)
 }
@@ -48,12 +78,32 @@ fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     if key.as_symbol().is_some() {
         return Ok(JsValue::undefined());
     }
-    match text(&key, ctx)?.as_str() {
+    let key = text(&key, ctx)?;
+    if SINK_METHODS.contains(&key.as_str()) {
+        return Ok(function(ctx, NativeFunction::from_fn_ptr(sink_apply)).into());
+    }
+    match key.as_str() {
         "value" => Ok(s("")),
-        "length" => Ok(JsValue::from(0)),
-        "toString" | "valueOf" => Ok(function(ctx, NativeFunction::from_fn_ptr(empty_text)).into()),
+        "toString" | "valueOf" => {
+            let content = sink_content(&arg(args, 0), ctx)?;
+            Ok(function(ctx, NativeFunction::from_copy_closure_with_captures(sink_text, s(&content))).into())
+        }
+        // a node has no length; a stand-in for a list (`xfa.datasets.nodes`) is empty
+        "length" if sink_content(&arg(args, 0), ctx)?.is_empty() => Ok(JsValue::from(0)),
+        "length" => Ok(JsValue::undefined()),
         _ => sink(ctx),
     }
+}
+
+/// What the stand-in on `target` reads as.
+fn sink_content(target: &JsValue, ctx: &mut Context) -> JsResult<String> {
+    let Some(o) = target.as_object() else { return Ok(String::new()) };
+    let v = o.get(JsString::from(SINK_TEXT), ctx)?;
+    text(&v, ctx)
+}
+
+fn sink_text(_: &JsValue, _: &[JsValue], content: &JsValue, _: &mut Context) -> JsResult<JsValue> {
+    Ok(content.clone())
 }
 
 fn sink_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -383,10 +433,6 @@ const SINK_MEMBERS: &[&str] = &[
 fn node_method(ctx: &mut Context, idx: usize, f: fn(&JsValue, &[JsValue], &JsObject, &mut Context) -> JsResult<JsValue>) -> JsValue {
     let r = props::node_ref(ctx, idx);
     function(ctx, NativeFunction::from_copy_closure_with_captures(f, r)).into()
-}
-
-fn empty_text(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(s(""))
 }
 
 fn false_value(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
