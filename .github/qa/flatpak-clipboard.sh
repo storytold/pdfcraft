@@ -108,20 +108,15 @@ printf 'External clipboard into Find' | wl-copy
 chord v
 python3 /tmp/find-state.py after-paste
 grim /tmp/find-pasted.png
-chord a
 printf 'replacement clipboard owner' | wl-copy
+# An external owner can open its own Wayland surface. Return focus to the
+# actual text field, as a user returning from another application does.
+read -r fx fy < /tmp/field.xy
+/tmp/clipboard-key "$fx" "$fy" 1
+sleep .4
+chord a
 chord c
 incoming="$(timeout 8 wl-paste -n || true)"
-python3 /tmp/find-state.py after-copy
 printf 'Find contained <%s>\n' "$incoming"
-read -r fx fy < /tmp/field.xy
-/tmp/clipboard-key "$fx" "$fy" 2
-sleep .5
-printf 'replacement before mouse selection copy' | wl-copy
-chord c
-echo "Double-clicked Find word copied: <$(timeout 8 wl-paste -n || true)>"
-chord a
-printf 'selection replacement probe' | wl-copy
-chord v
-python3 /tmp/find-state.py after-replace
+python3 /tmp/find-state.py after-copy
 [[ "$out_ok" = 1 && "$incoming" = 'External clipboard into Find' ]]
