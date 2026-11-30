@@ -115,9 +115,19 @@ pub(super) fn clamp_opt(v: f64, min: Option<f64>, max: Option<f64>) -> f64 {
     v.max(0.0)
 }
 
-/// Does `node` flow (may be split across pages) rather than being placed as one block?
-pub(super) fn splittable(node: &Node) -> bool {
-    matches!(node, Node::Subform(s) if matches!(s.layout, Layout::Tb | Layout::Table) && s.common.h.is_none())
+/// Does `node` flow through [`Layouter::flow_subform`] (either because it may be split across
+/// pages or because it carries a page break or page-area target of its own)?
+pub(super) fn flows_as_subform(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Subform(s)
+            if (matches!(s.layout, Layout::Tb | Layout::Table) && s.common.h.is_none())
+                || s.break_before_page
+                || s.break_after_page
+                || s.break_before_target.is_some()
+                || s.break_after_target.is_some()
+                || s.overflow_target.is_some()
+    )
 }
 
 /// Top and bottom of an item a page break must not cut (text, a picture, a field); `None`
@@ -301,11 +311,17 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
 /// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
 /// date: the raw value stands then.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
-    format_display_date(picture, raw).filter(|shown| shown != raw)
+    let first = picture.split('|').next()?.trim();
+    let rest = first.strip_prefix("date")?;
+    if !rest.starts_with(['{', '(']) {
+        return None;
+    }
+    format_numeric_date(&date_pattern(Some(first)), raw).filter(|shown| shown != raw)
 }
 
-/// Format a supported numeric date picture, including one that leaves the value unchanged.
-pub(super) fn format_display_date(picture: &str, raw: &str) -> Option<String> {
+/// Barcodes need a fully supported picture before encoding. A supported picture may leave the
+/// value unchanged.
+pub(super) fn format_barcode_display_date(picture: &str, raw: &str) -> Option<String> {
     let first = picture.split('|').next()?.trim();
     let rest = first.strip_prefix("date")?;
     let rest = if let Some(locale) = rest.strip_prefix('(') { locale.split_once(')')?.1 } else { rest };
@@ -313,11 +329,14 @@ pub(super) fn format_display_date(picture: &str, raw: &str) -> Option<String> {
     if inner.contains(['E', 'J', '{', '}']) {
         return None;
     }
-    let pattern = date_letters(inner)?;
+    format_numeric_date(&date_letters(inner)?, raw)
+}
+
+fn format_numeric_date(pattern: &str, raw: &str) -> Option<String> {
     // A picture with parts this can't show yet (month or weekday names, `MMM` or `EEE`) would
     // leave them as letters: the raw value stands then.
     let shows = |t: &String| !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d");
-    if !crate::data::date_tokens(&pattern).iter().all(shows) {
+    if !crate::data::date_tokens(pattern).iter().all(shows) {
         return None;
     }
     // Only the ISO date's own shape (`2026-10-20`): `2026-1-2` is not one, and stands.
@@ -326,7 +345,7 @@ pub(super) fn format_display_date(picture: &str, raw: &str) -> Option<String> {
     if !iso {
         return None;
     }
-    Some(iso_to_pattern(raw, &pattern))
+    Some(iso_to_pattern(raw, pattern))
 }
 
 /// The native PDF action a button's click script amounts to (a reset, print, save or link),
