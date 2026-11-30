@@ -225,9 +225,9 @@ fn move_toolbar(app: &mut PdfCraftApp, rect: egui::Rect) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::move_floating(PanelId::Toolbar, rect), false, permissions));
 }
 
-/// Size an untouched dock to the tool list or the active tool's controls. Respect a width the user dragged to.
+/// Size an untouched dock to its localized tool list. Switching tools keeps the same page geometry.
 fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
-    let width = if app.left == LeftPanel::AllTools { super::tools::all_tools_width(ui, app.all_tools_expanded) } else { TOOLS_WIDTH };
+    let width = super::tools::all_tools_width(ui, app.all_tools_expanded);
     let previous = app.default_tools_width;
     if (width - previous).abs() < 1.0 {
         return;
@@ -1209,9 +1209,9 @@ mod tests {
         assert!(toolbar_x(&closed) < TOOLS_WIDTH * 0.5, "left closed: the toolbar at {}", toolbar_x(&closed));
         closed.state_mut().set_left_open(true);
         closed.run_steps(4);
-        assert!(toolbar_x(&closed) > TOOLS_WIDTH, "left open again: the toolbar at {}", toolbar_x(&closed));
+        assert!(toolbar_x(&closed) > closed.state().default_tools_width, "left open again: the toolbar at {}", toolbar_x(&closed));
         let open = harness(|_| {});
-        assert!(toolbar_x(&open) > TOOLS_WIDTH, "the default arrangement keeps the toolbar beside the Tools pane");
+        assert!(toolbar_x(&open) > open.state().default_tools_width, "the default arrangement keeps the toolbar beside the Tools pane");
     }
 
     fn tools_x(h: &Harness<'static, PdfCraftApp>) -> f32 {
