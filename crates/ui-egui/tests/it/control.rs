@@ -1156,6 +1156,14 @@ fn japanese_dialogs_errors_and_custom_action_names() {
         settle(&mut h);
         let found = ok(&mut h, &c, "ui.inspect", json!({"query": label}));
         assert!(found["count"].as_u64().unwrap() > 0, "{dialog}: {found}");
+        if dialog == "js-console" {
+            // The console is an inline window outside the hosted dialog stack. Close it
+            // through its translated button before inspecting the next hosted dialog.
+            ok(&mut h, &c, "ui.click", json!({"label": "閉じる"}));
+            settle(&mut h);
+            let closed = ok(&mut h, &c, "ui.inspect", json!({"query": label}));
+            assert_eq!(closed["count"], 0, "the console must close before the next dialog: {closed}");
+        }
     }
     ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "none"}));
     let ctx_h = h.ctx.clone();
