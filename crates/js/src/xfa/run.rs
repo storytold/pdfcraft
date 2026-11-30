@@ -136,23 +136,29 @@ pub(crate) fn run_here(
     limits: Limits,
     started: &dyn Fn(),
 ) -> XfaOutcome {
-    run_here_with(script, Vec::new(), event, doc, root, reuse, 0, limits, started)
+    run_here_with(script, Reach { objects: Vec::new(), reuse, session: 0 }, event, doc, root, limits, started)
+}
+
+/// What a script reaches beyond its own source: the script objects it can call, whether it may start from the form copy the
+/// last script was given (`reuse`), and the session whose engine it may share.
+pub(crate) struct Reach {
+    pub(crate) objects: Vec<super::objects::ScriptObjectCode>,
+    pub(crate) reuse: bool,
+    pub(crate) session: u64,
 }
 
 /// [`run_here`] with the script objects the script can reach, each compiled when the script first uses it. They are part of
 /// the form, so they are not held to the size a script may have, only to their own bounds and nesting.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_here_with(
     script: &str,
-    objects: Vec<super::objects::ScriptObjectCode>,
+    reach: Reach,
     event: &XfaEvent,
     doc: &XfaDoc,
     root: Arc<XfaNode>,
-    reuse: bool,
-    session: u64,
     limits: Limits,
     started: &dyn Fn(),
 ) -> XfaOutcome {
+    let Reach { objects, reuse, session } = reach;
     warm_up();
     // A script that names a script object it reaches runs on the engine the session keeps while the form keeps its structure:
     // the objects an earlier script built are there, with their state (as Acrobat builds them once for the form), and none is
