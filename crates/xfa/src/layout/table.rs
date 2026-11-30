@@ -117,6 +117,8 @@ fn rows(sf: &Subform) -> impl Iterator<Item = (usize, &Node, &Subform)> {
 impl Layouter<'_> {
     /// Every instance of table `sf`'s rows, in order, each with its own context: as many as are
     /// drawn, so a value in any of them can widen its column. `ctx` is the table's own.
+    /// Each row has at most [`MAX_INSTANCES`](crate::layout::MAX_INSTANCES) instances,
+    /// and every cell measured over them spends the measurement budget in [`Self::size_at`].
     fn row_instances<'s>(&self, sf: &'s Subform, ctx: &Ctx) -> Vec<(&'s Subform, Ctx)> {
         let sibs = SomIndices::of(&sf.children);
         let mut out = Vec::new();
