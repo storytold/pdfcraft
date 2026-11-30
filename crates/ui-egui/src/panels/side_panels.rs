@@ -227,13 +227,17 @@ fn move_toolbar(app: &mut PdfCraftApp, rect: egui::Rect) {
 
 /// Size an untouched dock to the tool list or the active tool's controls. Respect a width the user dragged to.
 fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
-    let width = if app.left == LeftPanel::AllTools { super::tools::all_tools_width(ui) } else { TOOLS_WIDTH };
+    let width = if app.left == LeftPanel::AllTools { super::tools::all_tools_width(ui, app.all_tools_expanded) } else { TOOLS_WIDTH };
     let previous = app.default_tools_width;
     if (width - previous).abs() < 1.0 {
         return;
     }
     let Some(edge) = edge_of(&app.dock, PanelId::Tools) else { return };
     let column_width = dock_columns(&app.dock, edge).iter().find(|col| col.panels().any(|p| *p == PanelId::Tools)).and_then(|col| col.width);
+    if column_width.is_some_and(|current| (current - width).abs() < 1.0) {
+        app.default_tools_width = width;
+        return;
+    }
     if column_width.is_some_and(|current| (current - previous).abs() >= 1.0) {
         return;
     }
