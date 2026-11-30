@@ -98,6 +98,16 @@ pub struct Turned {
     pub items: Vec<Item>,
 }
 
+/// A rounded 3-D edge's two greys: `upper` above the top-right to bottom-left diagonal of
+/// `frame`, `lower` below it. `frame` is the whole box, so the parts of a box a page break cuts
+/// keep its diagonal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tones {
+    pub upper: [f64; 3],
+    pub lower: [f64; 3],
+    pub frame: Rect,
+}
+
 /// A box with rounded corners ([`Item::Rounded`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rounded {
@@ -110,9 +120,8 @@ pub struct Rounded {
     pub fill: Option<[f64; 3]>,
     /// The edge: its width, colour and dash.
     pub edge: Option<(f64, [f64; 3], Dash)>,
-    /// A 3-D edge's two greys: the edge is stroked in the first above the box's top-right to
-    /// bottom-left diagonal and in the second below it, in place of its colour.
-    pub tones: Option<([f64; 3], [f64; 3])>,
+    /// A 3-D edge's two greys, stroked in place of its colour.
+    pub tones: Option<Tones>,
     /// A page break cut the box here: that side has no edge, and its corners are square.
     pub open_top: bool,
     pub open_bottom: bool,

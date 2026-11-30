@@ -1,10 +1,11 @@
 use super::common::clean_name;
-use super::items::{Dash, Item, Rounded, Turned};
+use super::items::{Dash, Item, Rounded, Tones, Turned};
 use super::stroke;
 use super::{
     Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Subform, Value,
     XfaError, data_path, text,
 };
+use crate::model::Edge;
 
 impl Layouter<'_> {
     // ───────────────────────────────────────────────────────────────────────── drawing
@@ -237,9 +238,9 @@ impl Layouter<'_> {
         let vis = b.visible_edges();
         // Rounded corners: the box is one shape, filled and edged along its curves, when its
         // edges are all alike (all shown and the same, or all hidden). Edges that differ keep
-        // square corners.
+        // square corners. A cap is a line's, so it doesn't count.
         let radii = b.radii(rect.w, rect.h);
-        let alike = b.edges.iter().all(|e| *e == b.edges[0]);
+        let alike = b.edges.iter().all(|e| Edge { cap: b.edges[0].cap, ..*e } == b.edges[0]);
         if radii.iter().any(|r| *r > 0.0) && (vis == [true; 4] && alike || vis == [false; 4]) {
             let e = b.edges[0];
             let tones = stroke::inner_pair(e.stroke);
@@ -250,7 +251,7 @@ impl Layouter<'_> {
                 inverted: b.corners.map(|c| c.inverted),
                 fill: b.fill().map(|f| f.0),
                 edge,
-                tones: tones.filter(|_| vis[0]),
+                tones: tones.filter(|_| vis[0]).map(|(upper, lower)| Tones { upper, lower, frame: rect }),
                 open_top: false,
                 open_bottom: false,
             };

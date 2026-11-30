@@ -276,6 +276,10 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
         Item::Rounded(r) => {
             r.rect.x += dx;
             r.rect.y += dy;
+            if let Some(t) = &mut r.tones {
+                t.frame.x += dx;
+                t.frame.y += dy;
+            }
         }
         Item::Line { from, to, .. } => {
             *from = (from.0 + dx, from.1 + dy);

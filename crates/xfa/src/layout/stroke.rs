@@ -137,4 +137,29 @@ mod tests {
         let above = Item::Polygon { points: vec![(0.0, 0.0), (5.0, 0.0), (0.0, 3.0)], color: BLACK };
         assert!(matches!(divide(above, 4.0), (Some(_), None)));
     }
+
+    /// The part of a shaded rounded box above a page break, moved onto its page, splits its greys
+    /// on the whole box's diagonal, not its own.
+    #[test]
+    fn the_parts_of_a_cut_rounded_box_keep_its_diagonal() {
+        use super::super::common::moved;
+        use super::super::items::{Rounded, Tones};
+        let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let whole = Rounded {
+            rect,
+            radii: [20.0; 4],
+            inverted: [false; 4],
+            fill: None,
+            edge: Some((2.0, BLACK, Dash::Solid)),
+            tones: Some(Tones { upper: BLACK, lower: WHITE, frame: rect }),
+            open_top: false,
+            open_bottom: false,
+        };
+        let (Some(upper), Some(_)) = divide(Item::Rounded(Box::new(whole)), 50.0) else { panic!("cut in two") };
+        let Item::Rounded(part) = moved(upper, 10.0, 20.0) else { panic!("a rounded part") };
+        // The clip triangles span the whole box moved by (10, 20), widened by the edge's 2pt:
+        // x 8 to 112 and, on a 792pt page, y 774 down to 670.
+        let ops = crate::pdf::rounded(&part, 792.0);
+        assert!(ops.contains("8 774 m 112 774 l 8 670 l h"), "{ops}");
+    }
 }

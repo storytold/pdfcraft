@@ -257,6 +257,14 @@ fn a_rounded_shaded_box_is_stroked_in_two_greys() {
     assert!(grey(upper) < grey(lower) && grey(upper) > 0.0, "{upper}\n{lower}");
 }
 
+/// A rounded box whose edges differ only in their caps is drawn rounded: a cap is a line's.
+#[test]
+fn a_rounded_box_whose_edges_differ_only_in_cap_stays_rounded() {
+    let xdp = form(&square_of(r#"<edge cap="round"/><edge cap="butt"/><edge/><edge/><corner radius="10pt"/>"#));
+    let laid = layout_xml(&xdp).unwrap();
+    assert!(laid.pages[0].items.iter().any(|i| matches!(i, Item::Rounded(_))), "{:?}", laid.pages[0].items);
+}
+
 /// A dashed or dotted square keeps its pattern on each side, the sides ending square at the
 /// box.
 #[test]

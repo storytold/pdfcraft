@@ -1,5 +1,5 @@
 use super::{Dict, Document, Family, Object, PdfString, Rect, Rounded, Stream};
-use crate::layout::Dash;
+use crate::layout::{Dash, Tones};
 use crate::model::Cap;
 
 /// Width and height of a JPEG from its first frame header (SOF0–SOF15, not the DNL/JPG/DAC/DHT
@@ -158,10 +158,10 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
         let style = stroke_style(dash, Cap::Butt, w);
         match r.tones {
             None => c.push_str(&format!("q {} RG {} w {style}{path}S Q\n", rgb(color), n(w))),
-            // Each tone clipped to its side of the top-right to bottom-left diagonal, the clip
-            // widened by the edge's width so it covers the stroke.
-            Some((upper, lower)) => {
-                let (x0, y0, x1, y1) = (r.rect.x - w, r.rect.y - w, r.rect.right() + w, r.rect.bottom() + w);
+            // Each tone clipped to its side of the whole box's top-right to bottom-left diagonal,
+            // the clip widened by the edge's width so it covers the stroke.
+            Some(Tones { upper, lower, frame: f }) => {
+                let (x0, y0, x1, y1) = (f.x - w, f.y - w, f.right() + w, f.bottom() + w);
                 for (tri, tone) in [([(x0, y0), (x1, y0), (x0, y1)], upper), ([(x1, y0), (x1, y1), (x0, y1)], lower)] {
                     let clip = path_of(&tri, page_h);
                     c.push_str(&format!("q {clip}W n {} RG {} w {style}{path}S Q\n", rgb(tone), n(w)));
