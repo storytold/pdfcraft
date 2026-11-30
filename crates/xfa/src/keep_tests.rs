@@ -365,14 +365,16 @@ fn a_run_tied_to_a_page_is_fitted_to_the_page_area_it_moves_to() {
 
 #[test]
 fn looking_for_page_breaks_inside_subforms_kept_intact_spends_the_layout_budget() {
-    // 1,000 instances of a subform kept intact, each over 2,000 child subforms with no
-    // instances: laying them out costs little, but each instance looks at every child for a
-    // page break, and counted that passes the budget.
-    let empty: String = (0..2000).map(|i| format!(r#"<subform name="e{i}"><occur min="0" initial="0"/></subform>"#)).collect();
-    let s = format!(
-        r#"<subform name="s" layout="tb"><occur min="1000" max="1000" initial="1000"/><keep intact="contentArea"/>{}{empty}</subform>"#,
-        field("f", 1, "")
-    );
-    let xml = form_xml(r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#, &s);
+    // 50 subforms kept intact, each inside the one before, each over a child with no instances
+    // holding 1,500 flowing subforms, and a page break at the bottom: every level is laid once,
+    // but each looks through all the levels below it for that break, and counted that passes
+    // the budget.
+    let inner: String = (0..1500).map(|_| r#"<subform layout="tb"/>"#).collect();
+    let z = format!(r#"<subform name="z" layout="tb"><occur min="0" initial="0"/>{inner}</subform>"#);
+    let mut body = format!(r#"<subform name="b" layout="tb"><breakBefore targetType="pageArea"/>{}</subform>"#, field("f", 1, ""));
+    for _ in 0..50 {
+        body = format!(r#"<subform name="l" layout="tb"><keep intact="contentArea"/>{z}{body}</subform>"#);
+    }
+    let xml = form_xml(r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#, &body);
     assert!(matches!(layout_xml(&xml), Err(XfaError::TooLarge(_))));
 }
