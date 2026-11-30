@@ -231,8 +231,8 @@ fn update_can_change_an_earlier_header_and_footer() {
     h.steps(4);
     assert_eq!(
         header_texts(&h),
-        [("Over all".to_string(), vec![0, 1, 2]), ("Changed".to_string(), vec![0, 1]), ("Later".to_string(), vec![2])],
-        "the others are as they were"
+        [("Changed".to_string(), vec![0, 1]), ("Over all".to_string(), vec![0, 1, 2]), ("Later".to_string(), vec![2])],
+        "the others are as they were, and the changed one is still under the one added after it"
     );
 }
 
@@ -274,14 +274,27 @@ fn update_previews_the_other_header_and_footer_on_the_page() {
     assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.4"), Some("BLUE FOOTER"), "the newest on the page");
     let page = wait_for_preview(&mut h, "the page without the blue footer", |i| count(i, blue) == 0).image;
     assert!(count(&page, red) > 40, "the red header OK keeps is in the preview");
+    assert!(preview_over(&h).is_none(), "nothing is drawn over the newest");
     assert!(h.query_by_label("Replaces this header and footer, and no other.").is_some(), "the note says so");
 
     let at = h.state().marks_draft.header_footers.iter().position(|m| m.settings.text[1] == "RED HEADER").unwrap();
     set_field(&mut h, MarkKind::HeaderFooter, "hf.which", json!(format!("recorded.{at}")));
     h.steps(2);
     assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("RED HEADER"));
-    let page = wait_for_preview(&mut h, "the page without the red header", |i| count(i, red) == 0).image;
-    assert!(count(&page, blue) > 40, "now the blue footer stays in the preview");
+    // OK puts the new header where the red one is, under the blue footer added after it: the preview draws the
+    // draft on the page without either, and the blue footer over the draft.
+    let under = wait_for_preview(&mut h, "the page without the red header", |i| count(i, red) == 0 && count(i, blue) == 0);
+    let over = (0..200)
+        .find_map(|_| {
+            h.steps(1);
+            preview_over(&h)
+        })
+        .expect("the blue footer is painted over the draft");
+    assert!(count(&over.image, blue) > 40 && count(&over.image, red) == 0, "now the blue footer stays in the preview, over the new header");
+    assert!(over.at > under.at, "painted after the page and the draft");
+    near(over.rect.left(), under.rect.left(), "at the page's place, across");
+    near(over.rect.top(), under.rect.top(), "at the page's place, down");
+    near(over.rect.width(), under.rect.width(), "at the page's size");
     h.get_by_label("Cancel").click();
     h.steps(2);
     assert_eq!(header_texts(&h).len(), 2, "previewing changed nothing");
@@ -559,13 +572,25 @@ fn frame_shapes(h: &Rig) -> Vec<&egui::Shape> {
 }
 
 /// The picture of the preview pane: the largest uploaded texture painted beside the pager (the small page picture
-/// stands at its left, as in production).
+/// stands at its left, as in production), the first painted where Update draws one over the marks too.
 fn preview_picture(h: &Rig) -> Option<Picture> {
-    let caption = h.query_by(is_pager)?;
-    let row = caption.parent()?;
-    let pager_rect = caption.rect().union(row.query_by_label("Previous")?.rect()).union(row.query_by_label("Next")?.rect());
+    preview_layers(h).into_iter().next()
+}
+
+/// The picture Update paints over the marks in the preview: what OK keeps drawn over the header and footer it
+/// replaces, at the page picture's place.
+fn preview_over(h: &Rig) -> Option<Picture> {
+    preview_layers(h).into_iter().nth(1)
+}
+
+/// The largest uploaded textures painted beside the pager, in paint order.
+fn preview_layers(h: &Rig) -> Vec<Picture> {
+    let Some(caption) = h.query_by(is_pager) else { return Vec::new() };
+    let Some(row) = caption.parent() else { return Vec::new() };
+    let (Some(previous), Some(next)) = (row.query_by_label("Previous"), row.query_by_label("Next")) else { return Vec::new() };
+    let pager_rect = caption.rect().union(previous.rect()).union(next.rect());
     let uploads = h.uploads.0.lock().unwrap();
-    frame_shapes(h)
+    let pictures: Vec<Picture> = frame_shapes(h)
         .into_iter()
         .enumerate()
         .filter_map(|(at, s)| {
@@ -601,7 +626,9 @@ fn preview_picture(h: &Rig) -> Option<Picture> {
                 image: uploads.get(&m.texture_id).cloned()?,
             })
         })
-        .max_by(|a, b| (a.rect.area()).total_cmp(&b.rect.area()))
+        .collect();
+    let largest = pictures.iter().map(|p| p.rect.area()).fold(0.0, f32::max);
+    pictures.into_iter().filter(|p| p.rect.area() >= largest * 0.99).collect()
 }
 
 /// [`preview_picture`], waiting until `ready` accepts its image: the jobs are released each frame.

@@ -313,6 +313,20 @@ pub(crate) fn place(doc: &mut Document, page: &pdfcraft_model::Page, kind: MarkK
     Ok(mark)
 }
 
+/// Put a mark's content on a page in the place of the stream at `at` in its `/Contents`: an
+/// earlier mark of the same kind, which drew there in the state the content before it leaves, so
+/// the new one needs no wrapper and keeps the old one's place among the page's other marks.
+pub(crate) fn place_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usize, kind: MarkKind, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    let mut list = contents(doc, page)?;
+    let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(kind.tag()), &content)));
+    let slot = list.get_mut(at).ok_or_else(|| EditError::Invalid("the mark to replace is no longer on the page".into()))?;
+    *slot = Object::Ref(mark_ref);
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    #[cfg(test)]
+    fail_after_mark_placement(kind)?;
+    Ok(mark_ref)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Force an error after N completed placements of one kind, on this test thread only.
@@ -488,11 +502,16 @@ pub(crate) fn place_inside_wrapper(
     content: Vec<u8>,
 ) -> Result<Option<ObjRef>, EditError> {
     let mut list = contents(doc, page)?;
-    let Some(open) = list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap")) else { return Ok(None) };
+    let Some(open) = first_wrapper(doc, &list) else { return Ok(None) };
     let stream = doc.add(Object::Stream(Stream::flate(tagged(tag), &content)));
     list.insert(open + 1, Object::Ref(stream));
     doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
     Ok(Some(stream))
+}
+
+/// The first `Wrap`-tagged stream in `list`, which [`place_inside_wrapper`] puts content after.
+pub(crate) fn first_wrapper(doc: &Document, list: &[Object]) -> Option<usize> {
+    list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap"))
 }
 
 /// Draw `content` on top of a page (0-based) as permanent page content, with standard Helvetica

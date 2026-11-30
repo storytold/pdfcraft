@@ -5,8 +5,8 @@ use super::marks::{
     matrix_number, n, picture, read, rgb, shrink_matrix,
 };
 use super::place::{
-    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, free_font_name, isolation, page_fonts,
-    page_list, place, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
+    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, isolation,
+    page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
 };
 use super::{Document, EditError, ObjRef, Object, added, backdrop, helvetica_width};
 
@@ -31,7 +31,8 @@ pub fn add_header_footer(doc: &mut Document, pages: &[usize], hf: &HeaderFooter,
 
 /// Replace one header and footer: `old` (settings from [`header_footers`]) goes from every page
 /// it is on and `hf` is added to `pages`. Any other header or footer stays, on those pages too
-/// (#5785). The whole call is atomic.
+/// (#5785). On a page `old` was on, `hf` takes its place among the page's marks, so one added
+/// after `old` still draws over it; on the others it goes on top. The whole call is atomic.
 pub fn update_header_footer(doc: &mut Document, old: &HeaderFooter, pages: &[usize], hf: &HeaderFooter, cx: &Context) -> Result<(), EditError> {
     apply_mark_transaction(doc, |staged| add_header_footer_in_place(staged, pages, hf, Replacing::Only(old), cx))
 }
@@ -160,6 +161,18 @@ pub fn newest_header_footer(doc: &Document, page: usize) -> Option<Option<Header
     Some(recorded_settings(doc, newest))
 }
 
+/// Where in a page's content list `list` the header and footer recorded with `old` draws: the
+/// last stream that records `old`, not counting shrinks, which go first inside the wrapper
+/// ([`place_inside_wrapper`]) and draw nothing. `None` when it is not on the page.
+fn mark_slot(doc: &Document, list: &[Object], old: &HeaderFooter) -> Option<usize> {
+    let shrinks = first_wrapper(doc, list).map_or(0..0, |open| {
+        let start = open.saturating_add(1);
+        let run = list.iter().skip(start).take_while(|o| stream_tag(doc, o).as_deref() == Some(MarkKind::HeaderFooter.tag())).count();
+        start..start.saturating_add(run)
+    });
+    list.iter().enumerate().rev().find(|(i, o)| !shrinks.contains(i) && recorded_settings(doc, o).as_ref() == Some(old)).map(|(i, _)| i)
+}
+
 /// Pages (0-based) with a header and footer that records no settings: Update can only replace
 /// those page-wide, as it did before settings were recorded.
 pub fn unrecorded_header_footer_pages(doc: &Document) -> Vec<usize> {
@@ -225,7 +238,8 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             remove_marks(doc, pages, MarkKind::HeaderFooter)?;
         }
         Replacing::Only(old) => {
-            remove_header_footer(doc, old)?;
+            // Where the new one goes, `old` stays for now, to mark its place.
+            remove_recorded(doc, old, pages)?;
         }
     }
     let settings = hf.to_object();
@@ -299,7 +313,14 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         }
         thai.add_to(doc, &page_list(doc)[i])?;
         let page = &page_list(doc)[i];
-        let mark = place(doc, page, MarkKind::HeaderFooter, content, false)?;
+        let slot = match replacing {
+            Replacing::Only(old) => mark_slot(doc, &content_list(doc, page), old),
+            Replacing::Nothing | Replacing::OnThosePages => None,
+        };
+        let mark = match slot {
+            Some(at) => place_at(doc, page, at, MarkKind::HeaderFooter, content)?,
+            None => place(doc, page, MarkKind::HeaderFooter, content, false)?,
+        };
         doc.update_dict(mark, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
         if let Some(Some(m)) = shrinks.get(k) {
             let cm = format!("{} cm\n", m.map(matrix_number).join(" "));
@@ -457,15 +478,21 @@ fn add_background_in_place(doc: &mut Document, pages: &[usize], bg: &Background,
 /// turns a backdrop [`add_background`] replaced back on where that is still safe; the pages where
 /// it isn't are [`backdrops_left_off`].
 pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Result<usize, EditError> {
-    remove_matching(doc, pages, kind, |_, _| true)
+    remove_matching(doc, pages, kind, |_, _| true, |_, _, _| None)
 }
 
 /// Remove the header and footer recorded with `old` from every page it is on, and no other
-/// header and footer: what [`update_header_footer`] takes away before it adds the new one, so
-/// Update's preview can show the pages as OK will leave them. Returns how many mark streams
-/// went; an error when no header and footer records `old` any more, or when the document records
-/// more header and footer text than one scan reads, so not every page it is on can be known.
+/// header and footer: what [`update_header_footer`] takes away before it adds the new one in its
+/// place. Returns how many mark streams went; an error when no header and footer records `old`
+/// any more, or when the document records more header and footer text than one scan reads, so
+/// not every page it is on can be known.
 pub fn remove_header_footer(doc: &mut Document, old: &HeaderFooter) -> Result<usize, EditError> {
+    remove_recorded(doc, old, &[])
+}
+
+/// [`remove_header_footer`], except that on `kept_on` (pages, 0-based) the stream `old` draws
+/// with ([`mark_slot`]) stays, for the header and footer replacing it to take its place.
+fn remove_recorded(doc: &mut Document, old: &HeaderFooter, kept_on: &[usize]) -> Result<usize, EditError> {
     let scan = Scan::of(doc);
     if scan.unread {
         return Err(EditError::Invalid(
@@ -474,11 +501,55 @@ pub fn remove_header_footer(doc: &mut Document, old: &HeaderFooter) -> Result<us
     }
     let on = scan.found.into_iter().find(|m| m.settings == *old).map(|m| m.pages);
     let on = on.ok_or_else(|| EditError::Invalid("that header and footer is no longer in the document".into()))?;
-    remove_matching(doc, &on, MarkKind::HeaderFooter, |doc, o| recorded_settings(doc, o).as_ref() == Some(old))
+    let kept = |doc: &Document, page: usize, list: &[Object]| if kept_on.contains(&page) { mark_slot(doc, list, old) } else { None };
+    remove_matching(doc, &on, MarkKind::HeaderFooter, |doc, o| recorded_settings(doc, o).as_ref() == Some(old), kept)
 }
 
-/// [`remove_marks`], only for the mark streams `matches` accepts.
-fn remove_matching(doc: &mut Document, pages: &[usize], kind: MarkKind, matches: impl Fn(&Document, &Object) -> bool) -> Result<usize, EditError> {
+/// The pages under the header and footer recorded with `old`, for Update's preview: `old` goes
+/// from every page it is on, with everything drawn after it there, which
+/// [`over_header_footer`] keeps. Returns how many mark streams of `old` went; an error as
+/// [`remove_header_footer`] gives one.
+pub fn under_header_footer(doc: &mut Document, old: &HeaderFooter) -> Result<usize, EditError> {
+    for page in page_list(doc) {
+        let list = content_list(doc, &page);
+        if let Some(slot) = mark_slot(doc, &list, old)
+            && slot.saturating_add(1) < list.len()
+        {
+            let mut list = contents(doc, &page)?;
+            list.truncate(slot.saturating_add(1));
+            doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+        }
+    }
+    remove_header_footer(doc, old)
+}
+
+/// What Update of the header and footer recorded with `old` leaves drawn over the one replacing
+/// it, for its preview: each page keeps only what is drawn after `old` (nothing, where `old` is
+/// not, as the new one goes on top there) and no annotations, which [`under_header_footer`]'s
+/// pages already show. Returns how many pages have anything left.
+pub fn over_header_footer(doc: &mut Document, old: &HeaderFooter) -> Result<usize, EditError> {
+    let mut left = 0;
+    for page in page_list(doc) {
+        let list = content_list(doc, &page);
+        let over: Vec<Object> = mark_slot(doc, &list, old).map(|slot| list.into_iter().skip(slot.saturating_add(1)).collect()).unwrap_or_default();
+        left += usize::from(!over.is_empty());
+        doc.update_dict(page.obj, |d| {
+            d.set(b"Contents".to_vec(), Object::Array(over));
+            d.remove(b"Annots");
+        })?;
+    }
+    Ok(left)
+}
+
+/// [`remove_marks`], only for the mark streams `matches` accepts, and on each page not the one
+/// at the place in its content list `kept` names, if any.
+fn remove_matching(
+    doc: &mut Document,
+    pages: &[usize],
+    kind: MarkKind,
+    matches: impl Fn(&Document, &Object) -> bool,
+    kept: impl Fn(&Document, usize, &[Object]) -> Option<usize>,
+) -> Result<usize, EditError> {
     let all = page_list(doc);
     check(pages, all.len())?;
     let mut removed = 0;
@@ -489,7 +560,13 @@ fn remove_matching(doc: &mut Document, pages: &[usize], kind: MarkKind, matches:
         }
         let list = contents(doc, page)?;
         let before = list.len();
-        let mut kept: Vec<Object> = list.into_iter().filter(|o| stream_tag(doc, o).as_deref() != Some(kind.tag()) || !matches(doc, o)).collect();
+        let stays = kept(doc, i, &list);
+        let mut kept: Vec<Object> = list
+            .into_iter()
+            .enumerate()
+            .filter(|(k, o)| Some(*k) == stays || stream_tag(doc, o).as_deref() != Some(kind.tag()) || !matches(doc, o))
+            .map(|(_, o)| o)
+            .collect();
         removed += before - kept.len();
         // Strip only wrapper pairs whose close ends the list (after stripping the pairs after
         // it): nothing comes after them to need the state they restore. Pairs come from the

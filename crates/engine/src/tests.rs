@@ -4559,8 +4559,16 @@ fn update_of_one_header_previews_the_page_with_the_others() {
     let mut without_red = doc.without_header_footer(&red).unwrap().expect("the red header is on the pages");
     let page = without_red.render_page(0, 1.0).unwrap();
     assert_eq!(reds(&page), 0, "the header Update replaces is gone");
-    assert!(blues(&page) > 20, "the other header and footer on the page stays, as OK keeps it");
+    assert_eq!(blues(&page), 0, "the footer added after it is drawn over the new one, so not under it");
     assert_eq!(reds(&without_red.render_page(1, 1.0).unwrap()), 0, "from every page it is on");
+    // The footer OK keeps over the new header, alone.
+    let mut over_red = doc.over_header_footer(&red).unwrap().expect("the blue footer is over the red header");
+    let page = over_red.render_page(0, 1.0).unwrap();
+    let opaque = |p: &pdfcraft_render::RenderedPage| p.rgba.as_chunks::<4>().0.iter().filter(|[.., a]| *a > 0).count();
+    assert!(blues(&page) > 20 && reds(&page) == 0, "the other header and footer on the page stays, as OK keeps it");
+    assert!(opaque(&page) < page.rgba.len() / 8, "on a transparent page: the draft under it shows");
+    assert_eq!(opaque(&over_red.render_page(1, 1.0).unwrap()), 0, "nothing is over it where it is alone");
+    assert!(doc.over_header_footer(&footer).unwrap().is_none(), "nothing is over the newest");
 
     let page = doc.without_header_footer(&footer).unwrap().expect("the blue footer is on page 1").render_page(0, 1.0).unwrap();
     assert!(reds(&page) > 20 && blues(&page) == 0, "and the other way round");

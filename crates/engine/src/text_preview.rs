@@ -157,27 +157,40 @@ impl Document {
         if !self.marks().contains(&kind) {
             return Ok(None);
         }
-        self.unmarked_by(|cos| {
+        self.unmarked_by(false, |cos| {
             let n = pdfcraft_model::pages(cos).len();
             pdfcraft_edit::remove_marks(cos, &(0..n).collect::<Vec<_>>(), kind)
         })
     }
 
-    /// The document without the one header and footer recorded with `old`, and with every other
-    /// mark: what Update of that header and footer replaces it on (#5785), so its preview shows
-    /// the headers and footers OK keeps. `None` when nothing records `old`. Read-only, like
-    /// [`Self::without_marks`].
+    /// The pages under the one header and footer recorded with `old`: without it and without what
+    /// is drawn after it on its pages, with every other mark under it. Update of that header and
+    /// footer puts the new one in its place (#5785), so its preview draws the draft on these and
+    /// [`Self::over_header_footer`] over the draft. `None` when nothing records `old`. Read-only,
+    /// like [`Self::without_marks`].
     pub fn without_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
         if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
             return Ok(None);
         }
         // A header and footer gone since the dialog read it removes nothing here: the thumbnail is the page.
-        self.unmarked_by(|cos| pdfcraft_edit::remove_header_footer(cos, old).or(Ok(0)))
+        self.unmarked_by(false, |cos| pdfcraft_edit::under_header_footer(cos, old).or(Ok(0)))
     }
 
-    /// A copy of the document with `remove` applied, for the preview: `None` when it removed nothing.
+    /// What is drawn after the header and footer recorded with `old` on its pages, alone on
+    /// transparent pages: what Update keeps over the one replacing it. `None` when nothing is.
+    /// Read-only, like [`Self::without_marks`].
+    pub fn over_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
+        if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
+            return Ok(None);
+        }
+        self.unmarked_by(true, |cos| pdfcraft_edit::over_header_footer(cos, old))
+    }
+
+    /// A copy of the document with `remove` applied, for the preview, on `transparent` pages:
+    /// `None` when it removed nothing.
     fn unmarked_by(
         &self,
+        transparent: bool,
         remove: impl FnOnce(&mut pdfcraft_cos::Document) -> Result<usize, pdfcraft_edit::EditError>,
     ) -> Result<Option<UnmarkedPages>, String> {
         guard(|| {
@@ -189,7 +202,7 @@ impl Document {
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(Some(UnmarkedPages {
                 bytes,
-                config: self.config.clone(),
+                config: RenderConfig { transparent, ..self.config.clone() },
                 parsed: None,
                 #[cfg(test)]
                 builds: 0,

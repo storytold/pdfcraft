@@ -84,8 +84,8 @@ mod marks;
 mod place;
 
 pub use apply::{
-    add_background, add_header_footer, add_watermark, header_footers, marks_present, newest_header_footer, remove_header_footer, remove_marks,
-    unrecorded_header_footer_pages, update_header_footer,
+    add_background, add_header_footer, add_watermark, header_footers, marks_present, newest_header_footer, over_header_footer, remove_header_footer,
+    remove_marks, under_header_footer, unrecorded_header_footer_pages, update_header_footer,
 };
 #[cfg(test)]
 use marks::bates_start;

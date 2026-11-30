@@ -334,6 +334,48 @@ fn update_changes_one_header_and_footer_and_leaves_the_others() {
     assert!(streams(doc, 0).iter().any(|x| x.contains("(New)")), "a refused update changes nothing");
 }
 
+/// FredApps on #6352: an updated header and footer stays under the ones added after it, where
+/// they overlap, as before the update, and its shrink is never taken for its place.
+#[test]
+fn update_keeps_the_header_and_footer_in_its_place_among_the_others() {
+    let mut doc = fixture();
+    let (header, footer) = (HeaderFooter { shrink: true, ..with_text("Under") }, with_text("Over"));
+    add_header_footer(&mut doc, &[0], &header, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0, 1], &footer, false, &cx()).unwrap();
+    let at = |doc: &Document, page: usize, text: &str| streams(doc, page).iter().position(|x| x.contains(text));
+    update_header_footer(&mut doc, &header, &[0, 1], &with_text("New"), &cx()).unwrap();
+    let s = streams(&doc, 0);
+    assert!(at(&doc, 0, "(New)") < at(&doc, 0, "(Over)"), "still under the footer added after it: {s:?}");
+    assert!(!s.iter().any(|x| x.contains("(Under)") || x.trim_end().ends_with(" cm")), "the old one and its shrink are gone: {s:?}");
+    assert!(at(&doc, 1, "(New)") > at(&doc, 1, "(Over)"), "on a page it was not on, it goes on top");
+}
+
+/// Update's preview draws its draft between the two: the page under the header and footer it
+/// replaces, and what is drawn over it.
+#[test]
+fn update_preview_layers_split_the_page_at_the_header_and_footer() {
+    let mut doc = fixture();
+    let (old, later) = (with_text("Old"), with_text("Later"));
+    add_header_footer(&mut doc, &[0], &old, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0, 1], &later, false, &cx()).unwrap();
+    let original = streams(&fixture(), 0);
+
+    let mut under = doc.clone();
+    assert!(under_header_footer(&mut under, &old).unwrap() > 0);
+    let s = streams(&under, 0);
+    assert!(!s.iter().any(|x| x.contains("(Old)") || x.contains("(Later)")), "{s:?}");
+    assert!(original.iter().all(|o| s.contains(o)), "the page's own content stays: {s:?}");
+    assert!(streams(&under, 1).iter().any(|x| x.contains("(Later)")), "a page without it is left as it is");
+
+    let mut over = doc.clone();
+    assert_eq!(over_header_footer(&mut over, &old).unwrap(), 1);
+    let s = streams(&over, 0);
+    assert!(s.iter().any(|x| x.contains("(Later)")) && !s.iter().any(|x| x.contains("(Old)")), "{s:?}");
+    assert!(!original.iter().any(|o| s.contains(o)), "nothing under it: {s:?}");
+    assert!(streams(&over, 1).is_empty(), "where it is not, the new one goes on top");
+    assert_eq!(over_header_footer(&mut doc.clone(), &later).unwrap(), 0, "nothing is over the newest");
+}
+
 #[test]
 fn updating_a_shrinking_header_takes_its_shrink_away_too() {
     let mut doc = fixture();

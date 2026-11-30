@@ -921,9 +921,14 @@ fn title(kind: MarkKind, replace: bool) -> String {
     }
 }
 
-/// What a render job is for: the document version, the kind of mark taken away, the page and the
-/// scale (×1000) it is drawn at.
-type RenderKey = (DocId, u64, Removed, usize, u32);
+/// What a render job is for: the document version, the kind of mark taken away, whether it is the
+/// picture over the draft ([`Layers`]), the page and the scale (×1000) it is drawn at.
+type RenderKey = (DocId, u64, Removed, bool, usize, u32);
+
+/// An Update preview's pages, made once per document version and choice of header and footer:
+/// those under the draft and, for one header and footer alone, what OK keeps drawn over it, on
+/// transparent pages. `None` where there is nothing to take away or draw over, or it can't be made.
+type Layers = ((DocId, u64, Removed), Option<SharedUnmarked>, Option<SharedUnmarked>);
 
 /// What an Update preview takes away: every mark of the dialog's kind (`None`), or the one
 /// header and footer at that place in [`MarksDraft::header_footers`] (#5785). Choosing another
@@ -937,9 +942,8 @@ pub struct MarksPreview {
     kind: MarkKind,
     backdrops: JobQueue<BackdropKey, Result<Vec<Option<Backdrop>>, String>>,
     renders: JobQueue<RenderKey, Result<egui::ColorImage, String>>,
-    /// The document without what Update replaces, made once per document version and choice of
-    /// header and footer: `None` inside when there is nothing to take away or it can't be made.
-    unmarked: Option<((DocId, u64, Removed), Option<SharedUnmarked>)>,
+    /// The document without what Update replaces, and what it keeps over the draft.
+    unmarked: Option<Layers>,
     pictures: HashMap<RenderKey, egui::TextureHandle>,
     failed: HashSet<RenderKey>,
 }
@@ -994,9 +998,11 @@ impl MarksPreview {
 
     /// The picture of `page` without what Update replaces: the marks of this dialog's kind, or
     /// only the header and footer `alone` names (its place in the list and its settings), so the
-    /// others OK keeps on the page stay in the picture. `None` when the thumbnail already is that
-    /// (no such marks, the pages can't be prepared, or `page` failed to render). `near` are the
-    /// pages a step goes to, rendered ahead.
+    /// others OK keeps on the page stay in the picture. With `alone`, OK puts the new one in the
+    /// old one's place, so the picture stops there and the texture beside it, when ready, is what
+    /// is drawn after it, for the preview to paint over the draft. `None` when the thumbnail
+    /// already is that (no such marks, the pages can't be prepared, or `page` failed to render).
+    /// `near` are the pages a step goes to, rendered ahead.
     fn unmarked_picture(
         &mut self,
         ctx: &egui::Context,
@@ -1004,20 +1010,22 @@ impl MarksPreview {
         alone: Option<(usize, &HeaderFooter)>,
         page: usize,
         near: &[usize],
-    ) -> Option<PreviewState> {
+    ) -> Option<(PreviewState, Option<egui::TextureId>)> {
         let removed: Removed = (dialog_key(self.kind), alone.map(|(i, _)| i));
         let key = (doc.id, doc.edit_generation(), removed);
         if self.unmarked.as_ref().map(|u| u.0) != Some(key) {
             self.pictures.clear();
             self.failed.clear();
             self.renders.reprioritize(|_, _| None);
-            let pages = match alone {
-                Some((_, settings)) => doc.without_header_footer(settings),
-                None => doc.without_marks(self.kind),
+            let (under, over) = match alone {
+                Some((_, settings)) => (doc.without_header_footer(settings), doc.over_header_footer(settings)),
+                None => (doc.without_marks(self.kind), Ok(None)),
             };
-            self.unmarked = Some((key, pages.ok().flatten().map(|p| Arc::new(Mutex::new(p)))));
+            let shared = |pages: Result<Option<_>, String>| pages.ok().flatten().map(|p| Arc::new(Mutex::new(p)));
+            self.unmarked = Some((key, shared(under), shared(over)));
         }
-        let pages = self.unmarked.as_ref()?.1.clone()?;
+        let (_, under, over) = self.unmarked.clone()?;
+        let layers: Vec<(bool, SharedUnmarked)> = std::iter::once((false, under?)).chain(over.map(|o| (true, o))).collect();
         while let Some(done) = self.renders.try_recv() {
             match done.result {
                 Ok(image) => {
@@ -1029,21 +1037,26 @@ impl MarksPreview {
             }
         }
         // At the preview's size in pixels.
-        let want = |p: usize| {
+        let want = |over: bool, p: usize| {
             let size = doc.info.pages.get(p)?;
             let scale = PREVIEW_SIDE * ctx.pixels_per_point() / size.width.max(size.height).max(1.0);
-            Some(((doc.id, doc.edit_generation(), removed, p, (scale * 1000.0) as u32), scale))
+            Some(((doc.id, doc.edit_generation(), removed, over, p, (scale * 1000.0) as u32), scale))
         };
-        let (shown, _) = want(page)?;
-        let ahead: Vec<(RenderKey, f32)> = near.iter().filter_map(|&p| want(p)).collect();
-        let wanted: Vec<RenderKey> = std::iter::once(shown).chain(ahead.iter().map(|(k, _)| *k)).collect();
-        for (key, scale) in std::iter::once(want(page)?).chain(ahead) {
+        let (shown, _) = want(false, page)?;
+        let jobs: Vec<(RenderKey, f32, &SharedUnmarked)> = layers
+            .iter()
+            .flat_map(|(over, pages)| {
+                std::iter::once(page).chain(near.iter().copied()).filter_map(move |p| want(*over, p).map(|(k, s)| (k, s, pages)))
+            })
+            .collect();
+        let wanted: Vec<RenderKey> = jobs.iter().map(|(k, ..)| *k).collect();
+        for (key, scale, pages) in jobs {
             if self.pictures.contains_key(&key) || self.failed.contains(&key) || self.renders.contains(&key) {
                 continue;
             }
-            let priority = if key == shown { Priority::VISIBLE } else { Priority::NEAR };
-            let pages = Arc::clone(&pages);
-            let page = key.3;
+            let priority = if key.4 == page { Priority::VISIBLE } else { Priority::NEAR };
+            let pages = Arc::clone(pages);
+            let page = key.4;
             self.renders.submit(key, priority, move |cancel| {
                 if cancel.is_cancelled() {
                     return Err("cancelled".to_string());
@@ -1060,10 +1073,12 @@ impl MarksPreview {
         if self.failed.contains(&shown) {
             return None;
         }
-        Some(match self.pictures.get(&shown) {
+        let picture = match self.pictures.get(&shown) {
             Some(handle) => PreviewState::Ready(egui::load::SizedTexture::from_handle(handle)),
             None => PreviewState::Pending(None),
-        })
+        };
+        let over = want(true, page).and_then(|(k, _)| self.pictures.get(&k)).map(egui::TextureHandle::id);
+        Some((picture, over))
     }
 }
 
@@ -1086,8 +1101,9 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
     }
 }
 
-/// The marks laid out on the preview's page: what the preview closure drew over the picture.
-fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64)) -> SharedOverlay {
+/// The marks laid out on the preview's page: what the preview closure drew over the picture, and
+/// `over` over them, the picture of what OK keeps drawn over an updated header and footer.
+fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>) -> SharedOverlay {
     let hf = d.hf.clone();
     let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
     let file_name = d.file.as_ref().map(|f| f.0.clone());
@@ -1120,6 +1136,9 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64)) -> SharedOverlay {
                     let size = (hf.font_size as f32 * s).max(5.0);
                     let font = if hf.font == FontFamily::Courier { egui::FontId::monospace(size) } else { egui::FontId::proportional(size) };
                     p.text(pos2(x, y), align, shown, font, rgb32(hf.color));
+                }
+                if let Some(texture) = over {
+                    cx.with_draw(|draw| draw.texture(r, texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
                 }
             }
             MarkKind::Watermark if use_file => {
@@ -1344,15 +1363,15 @@ impl PdfCraftApp {
 
         let backdrops = (kind == MarkKind::Background).then(|| preview.check_backdrops(d, doc, &pages));
         let near: Vec<usize> = back.into_iter().chain(next).collect();
-        let picture = match preview.unmarked_picture_for(ctx, doc, d.replace, d.removed_alone(kind), target, &near) {
-            Some(state) => state,
-            None => thumbnail_picture(ctx, &source, target, &near),
+        let (picture, over) = match preview.unmarked_picture_for(ctx, doc, d.replace, d.removed_alone(kind), target, &near) {
+            Some(layers) => layers,
+            None => (thumbnail_picture(ctx, &source, target, &near), None),
         };
         let tint =
             (kind == MarkKind::Background && !d.use_file).then(|| DataColor::new(background_tint(d, d.backdrops.found(doc, target).flatten())));
 
         let pager = PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page };
-        let overlay = size.map(|size| overlay(kind, d, size));
+        let overlay = size.map(|size| overlay(kind, d, size, over));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             for (key, value) in refill.iter().flat_map(DialogFields::iter) {
                 dialog.set_field(key, value.clone());
@@ -1415,7 +1434,7 @@ impl MarksPreview {
         alone: Option<(usize, &HeaderFooter)>,
         page: usize,
         near: &[usize],
-    ) -> Option<PreviewState> {
+    ) -> Option<(PreviewState, Option<egui::TextureId>)> {
         if replace { self.unmarked_picture(ctx, doc, alone, page, near) } else { None }
     }
 }
