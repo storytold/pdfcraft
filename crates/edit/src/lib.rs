@@ -42,12 +42,12 @@ pub mod backdrop;
 pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops};
 pub use text::strip_subset_tag;
 mod background;
-pub use background::page_background;
+pub use background::{page_background, page_background_of};
 mod rules;
-pub use rules::{PaintedRule, page_rules, painted_rules};
+pub use rules::{PaintedRule, page_rules, painted_rules, painted_rules_of};
 mod fills;
 mod hide_text;
-pub use fills::{Fill, MAX_FILLS, MAX_PATHS, PathMark, page_fills, page_fills_and_paths, page_paths};
+pub use fills::{Fill, MAX_FILLS, MAX_PATHS, PathMark, page_fills, page_fills_and_paths, page_fills_and_paths_of, page_paths};
 pub use hide_text::{MAX_HIDDEN_FORMS, hide_text};
 pub mod objects;
 pub use objects::{
@@ -58,7 +58,10 @@ mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};
 pub mod images;
 mod ungroup;
-pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
+pub use images::{
+    ArrangeOrder, ImageChange, PageImage, change_image, page_images, page_images_of, reading_images, reading_images_of, rect_to_rect,
+    turn_about_centre, turn_by_degrees,
+};
 pub mod bidi;
 pub mod indic;
 mod linebreak;

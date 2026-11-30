@@ -364,6 +364,9 @@ impl crate::Document {
         let mut image_bytes = image_budget;
         // What the pages read of the document's structure tree, read once for all of them.
         let mut structure = pdfcraft_edit::StructureCache::new(cos);
+        // The page tree walked once: looking each page up by its index would walk it again for
+        // every page, and for each thing read of it.
+        let leaves = pdfcraft_model::pages(cos);
         let pages = self
             .info
             .pages
@@ -374,7 +377,8 @@ impl crate::Document {
                 // CropBox offsets and precede /Rotate and /UserUnit.
                 let visible_rect = |r: [f64; 4]| view_rect(info, r);
                 let unit = display_unit(info);
-                let reading = pdfcraft_edit::reading_blocks_within(&mut structure, i).unwrap_or_default();
+                let leaf = leaves.get(i);
+                let reading = leaf.and_then(|p| pdfcraft_edit::reading_blocks_within(&mut structure, p).ok()).unwrap_or_default();
                 let forms_unread = reading.truncated;
                 let cells = reading.cells;
                 let elements = reading.elements;
@@ -448,7 +452,7 @@ impl crate::Document {
                     // crop box) is never shown, so it is not exported either.
                     .filter(|b| on_page(b.rect, info))
                     .collect();
-                let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
+                let placed = if images { leaf.and_then(|p| pdfcraft_edit::reading_images_of(cos, p).ok()).unwrap_or_default() } else { Vec::new() };
                 let mut over_budget = false;
                 let images = placed
                     .iter()
@@ -476,16 +480,16 @@ impl crate::Document {
                     truncated.push(i);
                 }
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.
-                let background = pdfcraft_edit::page_background(cos, i).ok().flatten();
+                let background = leaf.and_then(|p| pdfcraft_edit::page_background_of(cos, p).ok()).flatten();
                 // The ruled lines tell a drawn table from text that merely lines up (#5149).
-                let painted = pdfcraft_edit::painted_rules(cos, i).unwrap_or_default();
+                let painted = leaf.and_then(|p| pdfcraft_edit::painted_rules_of(cos, p).ok()).unwrap_or_default();
                 let rules: Vec<[f64; 4]> = painted.iter().map(|r| visible_rect(r.rect)).collect();
                 let rule_colors: Vec<Option<[f64; 3]>> = painted.iter().map(|r| r.color).collect();
                 // Widths are in default user space; the display unit scales them like the text.
                 let rule_widths: Vec<f64> = painted.iter().map(|r| r.width * unit).collect();
                 // The bands and boxes the page paints, which Word shades its paragraphs and cells with.
                 // The page's other paths (curves, slanted lines) tell where it draws a figure.
-                let (fills, paths) = pdfcraft_edit::page_fills_and_paths(cos, i).unwrap_or_default();
+                let (fills, paths) = leaf.and_then(|p| pdfcraft_edit::page_fills_and_paths_of(cos, p).ok()).unwrap_or_default();
                 let fills = fills.into_iter().map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color }).collect();
                 let paths = paths.into_iter().map(|p| pdfcraft_export::PathMark { rect: visible_rect(p.rect), color: p.color }).collect();
                 let mut page = pdfcraft_export::Page {
@@ -558,6 +562,8 @@ impl crate::Document {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
         let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
         let mut count = 0usize;
+        // The page tree walked once, not once for every page.
+        let leaves = pdfcraft_model::pages(cos);
         for (i, page) in pages.iter().enumerate() {
             if count >= MAX_DRAWN_FIGURES {
                 break;
@@ -566,9 +572,9 @@ impl crate::Document {
             if page.blocks.is_empty() {
                 continue;
             }
-            let forms: Vec<[f64; 4]> = match pdfcraft_edit::page_images(cos, i) {
-                Ok(placed) => placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)).collect(),
-                Err(_) => Vec::new(),
+            let forms: Vec<[f64; 4]> = match leaves.get(i).map(|p| pdfcraft_edit::page_images_of(cos, p)) {
+                Some(Ok(placed)) => placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)).collect(),
+                _ => Vec::new(),
             };
             let mut regions: Vec<[f64; 4]> = Vec::new();
             let groups = forms.into_iter().filter(|r| pdfcraft_export::drawn_figure_at(page, *r));
@@ -618,6 +624,8 @@ impl crate::Document {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
         let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
         let mut count = 0usize;
+        // The page tree walked once, not once for every page.
+        let leaves = pdfcraft_model::pages(cos);
         for (i, page) in pages.iter().enumerate() {
             if count >= MAX_DRAWN_ICONS {
                 break;
@@ -626,7 +634,7 @@ impl crate::Document {
             if page.blocks.is_empty() {
                 continue;
             }
-            let Ok(placed) = pdfcraft_edit::page_images(cos, i) else { continue };
+            let Some(Ok(placed)) = leaves.get(i).map(|p| pdfcraft_edit::page_images_of(cos, p)) else { continue };
             let forms: Vec<[f64; 4]> = placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)).collect();
             let mut regions: Vec<[f64; 4]> = Vec::new();
             for (r, icon) in forms.iter().zip(pdfcraft_export::drawn_icons(page, &forms)) {

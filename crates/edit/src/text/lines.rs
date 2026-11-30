@@ -851,7 +851,7 @@ pub(crate) fn form_call(
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
 /// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread. The page's
 /// structure is read through `structure`, which a run of pages shares.
-pub(super) fn reading_lines(structure: &mut super::structure::StructureCache, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+pub(super) fn reading_lines(structure: &mut super::structure::StructureCache, p: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, bool), EditError> {
     let doc = structure.document();
     struct Walk<'a> {
         doc: &'a Document,
@@ -936,7 +936,6 @@ pub(super) fn reading_lines(structure: &mut super::structure::StructureCache, pa
         }
         Ok(())
     }
-    let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;

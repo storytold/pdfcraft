@@ -8247,6 +8247,23 @@ fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     assert_eq!((pages[0].width, pages[0].height), (520.0, 360.0));
 }
 
+/// Exporting a long document to Word reads its page tree once, not once for each thing it reads
+/// of each page: looking every page up by its index took time in the square of the page count
+/// (a 437-page document spent most of its export walking its page tree). Generous: walking the
+/// tree for each of this many pages takes over ten times as long.
+#[test]
+fn word_export_of_many_pages_walks_the_page_tree_once() {
+    const PAGES: usize = 2000;
+    let mut session = Session::new();
+    let id = session.open("long.pdf", None, Arc::new(fixture(PAGES)), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let started = std::time::Instant::now();
+    let docx = doc.export_office(compare::OfficeFormat::Docx);
+    let took = started.elapsed();
+    assert!(!docx.is_empty());
+    assert!(took < std::time::Duration::from_secs(5), "{PAGES} pages took {took:?}");
+}
+
 /// Text drawn wholly outside the crop box (a printer's proof marks above the page) is not
 /// exported: a viewer never shows it, and in Word it took a header that pushed the body down.
 #[test]

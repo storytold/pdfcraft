@@ -52,7 +52,15 @@ type Paint = (Space, Option<Rgb>);
 /// (`w`, 1 until set, saved and restored with the colours) scaled by the transform in force.
 pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, EditError> {
     let pages = pdfcraft_model::pages(doc);
-    let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
+    painted_rules_of(doc, pages.get(page).ok_or(EditError::NoSuchPage(page))?)
+}
+
+/// [`painted_rules`] of page `p` of `doc`.
+///
+/// Reading every page of a document one after another hands each page in from one walk of the
+/// page tree ([`pdfcraft_model::pages`]): looking a page up by its index walks the tree up to it,
+/// which over a long document's pages takes time in the square of their count.
+pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PaintedRule>, EditError> {
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let cs_res = resources.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
     let streams = crate::text::content_streams(doc, &p.dict)?;

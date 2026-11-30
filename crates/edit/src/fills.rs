@@ -89,7 +89,15 @@ pub fn page_paths(doc: &Document, page: usize) -> Result<Vec<PathMark>, EditErro
 /// [`page_fills`] and [`page_paths`] in one reading of the page.
 pub fn page_fills_and_paths(doc: &Document, page: usize) -> Result<(Vec<Fill>, Vec<PathMark>), EditError> {
     let pages = pdfcraft_model::pages(doc);
-    let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
+    page_fills_and_paths_of(doc, pages.get(page).ok_or(EditError::NoSuchPage(page))?)
+}
+
+/// [`page_fills_and_paths`] of page `p` of `doc`.
+///
+/// Reading every page of a document one after another hands each page in from one walk of the
+/// page tree ([`pdfcraft_model::pages`]): looking a page up by its index walks the tree up to it,
+/// which over a long document's pages takes time in the square of their count.
+pub fn page_fills_and_paths_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<(Vec<Fill>, Vec<PathMark>), EditError> {
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = crate::text::content_streams_within(doc, &p.dict, &mut decode)?;

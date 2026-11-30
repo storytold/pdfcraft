@@ -46,7 +46,15 @@ struct State {
 /// first, or nothing. Forms and later content are not looked at.
 pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditError> {
     let pages = pdfcraft_model::pages(doc);
-    let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
+    page_background_of(doc, pages.get(page).ok_or(EditError::NoSuchPage(page))?)
+}
+
+/// [`page_background`] of page `p` of `doc`.
+///
+/// Reading every page of a document one after another hands each page in from one walk of the
+/// page tree ([`pdfcraft_model::pages`]): looking a page up by its index walks the tree up to it,
+/// which over a long document's pages takes time in the square of their count.
+pub fn page_background_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Option<Rgb>, EditError> {
     let crop = p.crop(doc);
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let gstates = resources.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
