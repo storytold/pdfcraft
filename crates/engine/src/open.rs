@@ -414,6 +414,7 @@ impl Session {
             xfa_static: false,
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
+            xfa_index: Default::default(),
             fonts_stale: false,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
