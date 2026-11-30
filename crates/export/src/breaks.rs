@@ -40,6 +40,8 @@ pub fn settle_breaks(page: &mut Page) {
         .filter(|b| upright(b))
         .fold(None, |acc: Option<[f64; 2]>, b| Some(acc.map_or([b.rect[0], b.rect[2]], |[l, r]| [l.min(b.rect[0]), r.max(b.rect[2])])));
     let Some(column) = column else { return };
+    // The page's gutters, when it is set in columns: each column's text ends at one.
+    let gutters = super::columns::columns(page).map(|s| s.gutters).unwrap_or_default();
     let mut budget = BUDGET;
     let mut texts: Vec<Option<String>> = vec![None; page.blocks.len()];
     for (i, b) in page.blocks.iter().enumerate() {
@@ -54,7 +56,7 @@ pub fn settle_breaks(page: &mut Page) {
                 // a wrap does, and as a wrap the paragraph rewraps at any other width. (Edit Text
                 // used to mark wraps of ragged lines as typed.)
                 let wrapped = w.marked == Some(false)
-                    || match room(page, i, b, &w, column, &mut budget) {
+                    || match room(page, i, b, &w, column, &gutters, &mut budget) {
                         Some(room) => w.next_word[2] - w.next_word[0] + SPACE * b.size > room,
                         // Out of budget: the text it came with.
                         None => {
@@ -94,7 +96,7 @@ pub fn settle_breaks(page: &mut Page) {
 
 /// The room the row before `w` had left: from its end to the right edge of its container, and,
 /// for a centred row, the room on its left as well. `None` when `budget` ran out.
-fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &mut usize) -> Option<f64> {
+fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], gutters: &[[f64; 2]], budget: &mut usize) -> Option<f64> {
     let row = w.before;
     let size = b.size.max(1.0);
     let on_row = |r: [f64; 4]| same_line(r, row);
@@ -104,10 +106,19 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
     // Text beside the whole block (the next column, the next cell) bounds every row of it,
     // whether or not a row of that text shares this row's line.
     let span = b.rect;
-    // Beside means on the block's lines: overlapping it by more than half the neighbour's height,
-    // as text on a line does ([`same_line`]). The line above or below overlaps a block's box by
-    // the bit of its ascenders and descenders that the pitch leaves, and is no neighbour.
-    let beside = |r: [f64; 4]| same_line(r, span);
+    // Beside means on some of the block's lines: overlapping its box by more than half a line
+    // (half its size). The line above or below overlaps a block's box only by the bit of its
+    // ascenders and descenders that the pitch leaves, and is no neighbour.
+    let beside = |r: [f64; 4]| r[3].min(span[3]) - r[1].max(span[1]) > 0.5 * size;
+    // On a page set in columns, a row ends at its column's edge, whatever stands beside it in the
+    // next column (text, a figure, nothing).
+    for g in gutters {
+        if g[0] >= span[2] - 0.5 {
+            right = right.min(g[0]);
+        } else if g[1] <= span[0] + 0.5 {
+            left = left.max(g[1]);
+        }
+    }
     let mut neighbours: Vec<[f64; 4]> = Vec::new();
     for (j, o) in page.blocks.iter().enumerate() {
         *budget = budget.checked_sub(1)?;

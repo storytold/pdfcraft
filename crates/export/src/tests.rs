@@ -2791,6 +2791,28 @@ fn settled(mut blocks: Vec<Block>, rules: Vec<[f64; 4]>, fills: Vec<Fill>) -> Ve
     p.blocks.into_iter().map(|b| b.text).collect()
 }
 
+/// On a page set in columns, a row ends at its column's edge: beside a figure, or a gap in the next
+/// column, a row that wrapped where its next word reached the gutter is a wrap, though the page
+/// has room past the gutter.
+#[test]
+fn a_row_ends_at_its_columns_gutter() {
+    for size in [9.0, 12.0] {
+        let mut p = two_column_page();
+        // The right column has a figure, no text, beside the block.
+        p.blocks.retain(|b| !(b.rect[0] >= 315.0 && b.rect[3] > 380.0 && b.rect[1] < 500.0));
+        p.blocks.retain(|b| !(b.rect[0] < 300.0 && b.rect[3] > 380.0 && b.rect[1] < 500.0));
+        let h = 1.2 * size;
+        let at = |k: f64, x0: f64, x1: f64| [x0, 480.0 - h * (k + 1.0), x1, 480.0 - h * k];
+        let wraps = [crate::Wrap { before: at(0.0, 72.0, 293.0), next_word: at(1.0, 72.0, 72.0 + 5.0 * size), marked: None, gap: 1 }];
+        let texts = vec!["A row of the left column that runs to the gutter".to_string(), "beside the figure.".to_string()];
+        let block = Block { size, rows: crate::rows(texts.clone(), &wraps), ..block(&texts.join("\n"), 72.0, 480.0 - 2.0 * h, 293.0, 480.0) };
+        p.blocks.push(block);
+        crate::settle_breaks(&mut p);
+        let got = p.blocks.last().map(|b| b.text.clone()).unwrap_or_default();
+        assert_eq!(got, "A row of the left column that runs to the gutter beside the figure.", "{size}");
+    }
+}
+
 /// Rows that all start at one indent are set flush left, however evenly a row's room falls on its
 /// two sides: its room is on its right, and a word wider than that wrapped, at any indent.
 #[test]
