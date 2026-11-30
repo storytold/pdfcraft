@@ -402,12 +402,22 @@ fn last_step(expr: &str) -> (Option<&str>, &str, bool) {
     }
 }
 
+/// The subform name in the last step of `_row` or `_row[0]`: a manager is one object, so `[0]` (the omitted index) is the
+/// only index that reaches it; any other index, `[*]` included, reaches nothing.
+fn manager_name(step: &str) -> Option<&str> {
+    let name = match step.split_once('[') {
+        Some((name, index)) => (index.strip_suffix(']')?.trim() == "0").then_some(name.trim_end())?,
+        None => step,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 /// `resolveNode("table._row")`: the instance manager of the subform the last step names after `_` (the SOM instance manager shortcut), when the
 /// rest of the expression reaches a node holding instances of it (with no rest, the nearest container that does); `null`
 /// otherwise.
 fn manager_by_som(ctx: &mut Context, from: usize, expr: &str) -> JsResult<JsValue> {
     let (parent, last, descend) = last_step(expr.trim());
-    let Some(name) = last.strip_prefix('_').filter(|n| !n.is_empty()) else { return Ok(JsValue::null()) };
+    let Some(name) = last.strip_prefix('_').and_then(manager_name) else { return Ok(JsValue::null()) };
     let at = {
         let h = host(ctx)?.borrow();
         // The first node the rest of the expression reaches that holds instances of `name` (`row[*]._item`); with no

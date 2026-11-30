@@ -954,6 +954,14 @@ mod xfa_model {
             "calculate",
         );
         assert_eq!(o.result.as_deref(), Some("2,2,null"), "{o:?}");
+        // a manager is one object: `[0]` (the omitted index) reaches it, any other index nothing
+        let o = go(
+            "xfa.resolveNode('form1.page1.table._row[0]').count + ',' + xfa.resolveNode('form1.page1.table._row[ 0 ]').count + ',' \
+             + xfa.resolveNode('form1.page1.table._row[1]') + ',' + xfa.resolveNode('form1.page1.table._row[*]')",
+            "form1[0].page1[0].total[0]",
+            "calculate",
+        );
+        assert_eq!(o.result.as_deref(), Some("2,2,null,null"), "{o:?}");
         // `row[*]._item`: the first row that holds an `item`, here the second
         let mut f = form();
         let table = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "table"));
