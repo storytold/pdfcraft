@@ -2,13 +2,12 @@
 
 use std::borrow::Cow;
 
-use craft::behavior::{ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::layout::GridFit;
-use craft::ui::layout_components::Grid;
+use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::layout_components::Row;
 use craft::ui::menu::HelpEntry;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
@@ -47,12 +46,10 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    const WITH_MENU: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
-    const MODES_ONLY: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
-    let columns = if menus { WITH_MENU } else { MODES_ONLY };
-    Grid::new(columns).fill_width().fit(GridFit::Fixed).show(ui, |ui, _| {
+    Row::new().show(ui, |ui, _| {
         if menus {
-            app.menu_bar_ui(ui);
+            // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
+            Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
         let compact_search = ui.available_width() < 140.0 + 116.0;
