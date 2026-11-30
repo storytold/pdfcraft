@@ -355,7 +355,11 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         None if app.quick_tool == crate::QuickTool::AddText => {
             crate::content_ui::hint(ui);
-            let armed = app.text_style.clone();
+            let mut armed = app.text_style.clone();
+            let owner = app.active_ids().map(|(i, id)| (id, app.views[i].current()));
+            if owner != app.text_font_page {
+                armed.font_resource = None;
+            }
             let (view, sources) = match app.active_ids().and_then(|(i, _)| app.views.get(i).map(|v| (i, v.current()))) {
                 Some((i, page)) => (i, page_fonts(app, i, page, false)),
                 None => (0, Vec::new()),
@@ -382,6 +386,7 @@ impl PdfCraftApp {
         // `text` and `rect` stay what the page has; the rest is the new style.
         d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
         d.focus = true;
+        self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
         self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
