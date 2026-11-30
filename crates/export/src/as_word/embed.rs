@@ -168,7 +168,10 @@ impl Plan {
             let skip = |notes: &mut Vec<FontNote>, reason: String| notes.push(FontNote { font: base.to_string(), embedded: None, reason });
             let candidates: Vec<&FontProgram> = programs.iter().filter(|p| p.base_font == base).collect();
             if candidates.is_empty() {
-                skip(&mut plan.notes, "the PDF doesn't embed its program".into());
+                skip(
+                    &mut plan.notes,
+                    "the PDF holds no TrueType program for it: none at all, or Type 1 or CFF outlines, which Word doesn't embed".into(),
+                );
                 continue;
             }
             let Some(family) = family(base).filter(|f| !super::fit::word_ships(f)) else {

@@ -156,7 +156,10 @@ fn every_font_word_lacks_and_does_not_get_is_listed() {
     let programs = [font("ABCDEF+Short-Regular", program("Shor", 0, 0x0040)), font("ABCDEF+Arial-BoldMT", program("Arial text", 0, 0x0020))];
     let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
     let reason = |f: &str| notes.iter().find(|n| n.font == f).map(|n| n.reason.as_str());
-    assert_eq!(reason("ABCDEF+Missing-Regular"), Some("the PDF doesn't embed its program"));
+    assert_eq!(
+        reason("ABCDEF+Missing-Regular"),
+        Some("the PDF holds no TrueType program for it: none at all, or Type 1 or CFF outlines, which Word doesn't embed")
+    );
     assert_eq!(reason("ABCDEF+Short-Regular"), Some("its program lacks glyphs for 7 of the characters of its text"));
     assert_eq!(reason("ABCDEF+Arial-BoldMT"), None, "Word has Arial: nothing to embed or say");
     assert_eq!(zip, docx_with_language(&pages, "Plan", None));
