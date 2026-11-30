@@ -5,6 +5,7 @@ use pdfcraft_engine::{
     Edit, HIDDEN, Hidden, NewAnnotation, REDACT_MAX_WORDS, REDACT_VALIDATORS, REDACTION_CODE_SETS, RedactPattern, RedactRegex, RedactValidator,
     RedactionCodeSet, Shape, Style, find_pattern, outside_quads, rect_quad, redact_word_list, redacted_file_name,
 };
+use pdfcraft_render::PageInfo;
 use serde_json::{Value, json};
 
 use crate::comments::{DEFAULT_AUTHOR, parse_color};
@@ -13,6 +14,22 @@ use crate::{Args, Automation, Result, ToolError, failed};
 /// How far, in user units, the strips of an `outside` mark reach from the origin: far past any
 /// page, so content drawn off the page or hidden by its crop box is outside the kept box too.
 const OUTSIDE_REACH: f64 = 32_767.0;
+
+/// The quads of one mark covering everything on `info`'s page outside the view-space box `keep`:
+/// the kept box in user space, with strips around it reaching past the page in every direction.
+fn outside_marks(info: &PageInfo, keep: [f32; 4]) -> Result<Vec<[f64; 8]>> {
+    let keep = info.view_rect_to_user(keep).map(f64::from);
+    if keep.iter().any(|v| !v.is_finite()) {
+        return Err(ToolError::InvalidArgs("rect must be 4 finite numbers".into()));
+    }
+    let c = info.crop.map(f64::from);
+    let outer = [c[0].min(-OUTSIDE_REACH), c[1].min(-OUTSIDE_REACH), c[2].max(OUTSIDE_REACH), c[3].max(OUTSIDE_REACH)];
+    let quads = outside_quads(keep, outer);
+    if quads.is_empty() {
+        return Err(failed("the kept rect covers everything, so nothing is outside it to mark"));
+    }
+    Ok(quads)
+}
 
 impl Automation {
     pub(crate) fn redact_mark(&mut self, a: &Args) -> Result<Value> {
@@ -89,21 +106,14 @@ impl Automation {
         if a.get("rect").is_some() {
             let page = self.page(a)?;
             let info = &self.doc(a)?.info.pages[page];
-            let r: Vec<f64> = a.get("rect").and_then(Value::as_array).map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            let r = <[f64; 4]>::try_from(r).map_err(|_| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
-            let q = info.view_rect_to_quad([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
+            // Every entry must be a number: a stray non-number must not shift the box.
+            let r: Option<Vec<f64>> = a.get("rect").and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect());
+            let r = r.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
+            let view = [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32];
             if outside {
-                // The kept box in user space; the strips around it reach past the page in every direction.
-                let keep = info.view_rect_to_user([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]).map(f64::from);
-                let c = info.crop.map(f64::from);
-                let outer = [c[0].min(-OUTSIDE_REACH), c[1].min(-OUTSIDE_REACH), c[2].max(OUTSIDE_REACH), c[3].max(OUTSIDE_REACH)];
-                let quads = outside_quads(keep, outer);
-                if quads.is_empty() {
-                    return Err(failed("the kept rect covers everything, so nothing is outside it to mark"));
-                }
-                marks.push((page, quads));
+                marks.push((page, outside_marks(info, view)?));
             } else {
-                marks.push((page, vec![q]));
+                marks.push((page, vec![info.view_rect_to_quad(view)]));
             }
         } else if a.opt_bool("whole_pages")?.unwrap_or(false) {
             let info = &self.doc(a)?.info;

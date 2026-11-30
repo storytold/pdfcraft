@@ -6098,6 +6098,19 @@ fn redacting_outside_a_box_takes_the_rest_of_the_page_through_tools() {
         Err(ToolError::InvalidArgs(_))
     ));
     assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": keep, "outside": true, "code_set": "foia", "codes": ["(b)(6)"] })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    // Past f32 range: the box can't be placed, and nothing is marked.
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [-1e300, 0, 1e300, 10], "outside": true })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [50, 70, "x", 150, 120], "outside": true })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert!(matches!(
         a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [-1e6, -1e6, 1e6, 1e6], "outside": true })),
         Err(ToolError::Failed(_))
     ));
@@ -6123,6 +6136,35 @@ fn redacting_outside_a_box_takes_the_rest_of_the_page_through_tools() {
     assert!(drawn.contains("KEEPME"), "{drawn}");
     for gone in ["LEFTOUT", "CROPPED", "OFFPAGE"] {
         assert!(!drawn.contains(gone), "{gone} survived outside the kept box: {drawn}");
+    }
+}
+
+#[test]
+fn redacting_outside_a_box_on_a_turned_page_keeps_the_box_as_shown_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // A 300x200 page turned a quarter: shown 200 wide and 300 tall, a view point (x, y) is user (y, x).
+    let content = "BT /F1 12 Tf 60 100 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET \
+                   BT /F1 12 Tf 160 100 Td (RIGHTOUT) Tj ET";
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Rotate 90 /Contents 5 0 R \
+         /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    // View [80 50 130 150] is user [50 80 150 130], around KEEPME only.
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [80, 50, 130, 150], "outside": true }));
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(text.contains("KEEPME"), "{text}");
+    for gone in ["LEFTOUT", "RIGHTOUT"] {
+        assert!(!text.contains(gone), "{gone} survived outside the kept box: {text}");
     }
 }
 
