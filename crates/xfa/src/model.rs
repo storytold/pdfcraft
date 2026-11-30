@@ -926,9 +926,14 @@ pub struct PageSequence {
     /// The `pageSet`'s `occur max`: how many times its sequence runs (`None`: unbounded, as
     /// without an `<occur>`).
     pub occur_max: Option<usize>,
+    /// Whether the `pageSet` has an `<occur>` without a `max`, read as [`Self::occur_max`] by
+    /// default ([`crate::PageOccurMax`]).
+    pub occur_max_omitted: bool,
+    /// The page areas and nested page sets, in document order.
     pub entries: Vec<PageEntry>,
 }
 
+/// One entry of a page set, in document order: a page area or a nested page set.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PageEntry {
@@ -953,6 +958,9 @@ pub struct PageArea {
     pub items: Vec<Node>,
     /// How many pages may use this master in each run of its page set (`None`: unbounded).
     pub occur_max: Option<usize>,
+    /// Whether the `pageArea` has an `<occur>` without a `max`, read as [`Self::occur_max`] by
+    /// default ([`crate::PageOccurMax`]).
+    pub occur_max_omitted: bool,
     /// How many pages must use this master in each run of its page set: a layout that ends
     /// before giving it them adds them. Zero without an `<occur>`.
     pub occur_min: usize,

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::PageOccurMax;
 use crate::model::{PageArea, PageEntry, PageSequence, PageSet, Rect};
 
 /// Most steps one move through the page sets takes; a real form takes a few.
@@ -17,8 +18,9 @@ pub(super) struct Pagination {
     pub(super) warnings: Vec<&'static str>,
 }
 
-/// The pagination of `page_set`, one letter-sized page area without one.
-pub(super) fn pagination(page_set: Option<&PageSet>) -> Pagination {
+/// The pagination of `page_set`, one letter-sized page area without one, reading an `<occur>`
+/// without a `max` as `omitted` says.
+pub(super) fn pagination(page_set: Option<&PageSet>, omitted: PageOccurMax) -> Pagination {
     let (mut areas, mut sequence) = match page_set {
         Some(ps) if !ps.areas.is_empty() => (ps.areas.clone(), ps.sequence.clone()),
         _ => (
@@ -31,11 +33,18 @@ pub(super) fn pagination(page_set: Option<&PageSet>) -> Pagination {
                 content_names: Vec::new(),
                 items: Vec::new(),
                 occur_max: None,
+                occur_max_omitted: false,
                 occur_min: 0,
             }],
             PageSequence::default(),
         ),
     };
+    if omitted == PageOccurMax::Unbounded {
+        for a in areas.iter_mut().filter(|a| a.occur_max_omitted) {
+            a.occur_max = None;
+        }
+        unbound_omitted(&mut sequence, 0);
+    }
     // A page set with no content area anywhere flows over its whole pages.
     if areas.iter().all(|a| a.content.is_empty()) {
         for a in &mut areas {
@@ -54,6 +63,21 @@ pub(super) fn pagination(page_set: Option<&PageSet>) -> Pagination {
     let limits = areas.iter().map(|a| if a.content.is_empty() { Some(a.occur_max.unwrap_or(1)) } else { a.occur_max }).collect();
     let pager = Pager::new(&sequence, areas.len());
     Pagination { areas, limits, pager, warnings }
+}
+
+/// Make `seq` and every page set in it whose `<occur>` has no `max` unbounded.
+fn unbound_omitted(seq: &mut PageSequence, depth: usize) {
+    if depth > super::MAX_DEPTH {
+        return;
+    }
+    if seq.occur_max_omitted {
+        seq.occur_max = None;
+    }
+    for e in &mut seq.entries {
+        if let PageEntry::Set(s) = e {
+            unbound_omitted(s, depth + 1);
+        }
+    }
 }
 
 /// Give each page set below `seq` that holds only page areas with no content area, and has no
@@ -112,8 +136,11 @@ impl Pager {
     /// A pager over `root`, the sequence of a page set with `areas` page areas; an empty one
     /// takes each area in turn, without limit.
     pub(super) fn new(root: &PageSequence, areas: usize) -> Self {
-        let root =
-            if root.entries.is_empty() { PageSequence { occur_max: None, entries: (0..areas).map(PageEntry::Area).collect() } } else { root.clone() };
+        let root = if root.entries.is_empty() {
+            PageSequence { occur_max: None, occur_max_omitted: false, entries: (0..areas).map(PageEntry::Area).collect() }
+        } else {
+            root.clone()
+        };
         let mut paths = vec![Vec::new(); areas];
         collect_paths(&root, &mut Vec::new(), &mut paths, 0);
         Pager {
@@ -264,7 +291,7 @@ mod tests {
     fn first_page_after(zeros: usize) -> Option<usize> {
         let mut entries: Vec<PageEntry> = (0..zeros).map(|_| PageEntry::Area(0)).collect();
         entries.push(PageEntry::Area(1));
-        let root = PageSequence { occur_max: Some(1), entries };
+        let root = PageSequence { occur_max: Some(1), occur_max_omitted: false, entries };
         Pager::new(&root, 2).advance(&[Some(0), None])
     }
 

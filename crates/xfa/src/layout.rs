@@ -38,7 +38,9 @@ pub use common::formatted_value;
 use common::{clamp_opt, collect_names, collect_values};
 pub(crate) use items::UNDERLINE_DROP;
 pub use items::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetBorder, WidgetKind};
-pub use options::{BreakLeaders, ChoiceInitial, ChoiceInstances, LayoutOptions, LeaderWithoutOccur, MovedWhole, NestedOverflow, PageMinimums};
+pub use options::{
+    BreakLeaders, ChoiceInitial, ChoiceInstances, LayoutOptions, LeaderWithoutOccur, MovedWhole, NestedOverflow, PageMinimums, PageOccurMax,
+};
 
 /// Most pages a form may lay out to.
 pub const MAX_PAGES: usize = 500;
@@ -329,7 +331,7 @@ fn layout_inner(
     // The members of each `unordered` set in the order the data gives.
     let ordered = crate::sets::order_unordered(tpl, data);
     let tpl = ordered.as_ref().unwrap_or(tpl);
-    let pagination = pager::pagination(tpl.root.page_set.as_ref());
+    let pagination = pager::pagination(tpl.root.page_set.as_ref(), options.page_occur_max);
     // One copy of the root for the whole layout: measurements are cached by node address.
     let root_node = Node::Subform(Box::new(tpl.root.clone()));
     let mut l = Layouter::new(tpl, data, pagination, &root_node, overrides, options);

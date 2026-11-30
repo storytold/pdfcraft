@@ -391,3 +391,27 @@ fn an_unordered_set_gives_each_member_its_own_data_and_som() {
         ]
     );
 }
+
+/// The page areas of four sections, each starting a page, laid out with `omitted`.
+fn omitted_max_areas(ps: &str, omitted: PageOccurMax) -> Form {
+    let (tpl, _) = crate::parse(&xdp(ps, &sections(4), "")).unwrap();
+    layout_with_options(&tpl, None, LayoutOptions::default().with_page_occur_max(omitted)).unwrap()
+}
+
+#[test]
+fn a_page_set_occur_without_a_max_runs_its_min_by_default_and_without_limit_as_an_option() {
+    let ps = format!(r#"<pageSet><occur min="2"/>{}</pageSet>"#, area("P", r#"<occur max="1"/>"#));
+    let form = omitted_max_areas(&ps, PageOccurMax::MinOrOne);
+    assert_eq!(areas_of(&form), ["P", "P"]);
+    assert!(ran_out(&form), "{:?}", form.warnings);
+    let form = omitted_max_areas(&ps, PageOccurMax::Unbounded);
+    assert_eq!(areas_of(&form), ["P", "P", "P", "P"]);
+    assert!(!ran_out(&form), "{:?}", form.warnings);
+}
+
+#[test]
+fn a_page_area_occur_without_a_max_is_used_its_min_by_default_and_without_limit_as_an_option() {
+    let ps = format!("<pageSet>{}{}</pageSet>", area("A", r#"<occur min="1"/>"#), area("B", ""));
+    assert_eq!(areas_of(&omitted_max_areas(&ps, PageOccurMax::MinOrOne)), ["A", "B", "B", "B"]);
+    assert_eq!(areas_of(&omitted_max_areas(&ps, PageOccurMax::Unbounded)), ["A", "A", "A", "A"]);
+}

@@ -104,7 +104,7 @@ pub use data::{
 };
 pub use layout::{
     Action, BorderShape, BreakLeaders, ChoiceInitial, ChoiceInstances, Form, Item, LayoutOptions, LeaderWithoutOccur, MAX_PAGES, MovedWhole,
-    NestedOverflow, Page, PageMinimums, Widget, WidgetKind, formatted_value, layout, layout_with_options,
+    NestedOverflow, Page, PageMinimums, PageOccurMax, Widget, WidgetKind, formatted_value, layout, layout_with_options,
 };
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
 pub use parse::{measure, numbers_pages, parse};

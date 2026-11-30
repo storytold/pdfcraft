@@ -20,6 +20,8 @@ pub struct LayoutOptions {
     pub choice_initial: ChoiceInitial,
     /// How many instances of the member a `choice` set keeps when the data picks it.
     pub choice_instances: ChoiceInstances,
+    /// What `occur max` a page area or page set has when its `<occur>` gives none.
+    pub page_occur_max: PageOccurMax,
 }
 
 impl LayoutOptions {
@@ -69,6 +71,13 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_choice_instances(mut self, v: ChoiceInstances) -> Self {
         self.choice_instances = v;
+        self
+    }
+
+    /// Set [`Self::page_occur_max`].
+    #[must_use]
+    pub const fn with_page_occur_max(mut self, v: PageOccurMax) -> Self {
+        self.page_occur_max = v;
         self
     }
 }
@@ -170,4 +179,18 @@ pub enum ChoiceInstances {
     AsData,
     /// p. 349: one instance, whatever the data holds.
     One,
+}
+
+/// A page area's or page set's `<occur>` without a `max`: the `occur` element's own default is
+/// its `min`, at least one (XFA 3.3 p. 786), while the page-set chapter gives page areas and page
+/// sets a default `max` of -1, unbounded (pp. 298-302). The specification does not say which wins
+/// when the element is there but its `max` is not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageOccurMax {
+    /// p. 786: its `min`, at least one.
+    #[default]
+    MinOrOne,
+    /// pp. 298-302: unbounded, as with no `<occur>` at all.
+    Unbounded,
 }

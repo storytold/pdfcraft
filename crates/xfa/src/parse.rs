@@ -914,10 +914,14 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
 }
 
 /// A `pageSet`'s page areas and nested page sets in document order, its page areas appended to
-/// `areas`. Its `occur max` defaults to unbounded, as a page area's does (XFA 3.3 p. 300).
+/// `areas`. Without an `<occur>` it runs without limit (XFA 3.3 p. 300); an `<occur>` without a
+/// `max` gives its `min`, at least one (p. 786), unless [`crate::PageOccurMax`] says otherwise.
 fn parse_page_sequence(n: XmlNode, warnings: &mut Vec<String>, depth: usize, areas: &mut Vec<PageArea>) -> PageSequence {
     // A negative `max` is unbounded; a larger one than `MAX_PAGE_SET_RUNS` is taken as that.
-    let max = child(n, "occur").and_then(|o| o.attribute("max")).and_then(|v| v.trim().parse::<i64>().ok());
+    let occur = child(n, "occur");
+    let int = |a: &str| occur.and_then(|o| o.attribute(a)).and_then(|v| v.trim().parse::<i64>().ok());
+    let occur_max_omitted = occur.is_some() && int("max").is_none();
+    let max = if occur_max_omitted { Some(int("min").unwrap_or(1).max(1)) } else { int("max") };
     if max.is_some_and(|m| m > MAX_PAGE_SET_RUNS) && warnings.len() < 100 {
         warnings.push(format!("a page set's occur max above {MAX_PAGE_SET_RUNS} is taken as {MAX_PAGE_SET_RUNS}"));
     }
@@ -933,7 +937,7 @@ fn parse_page_sequence(n: XmlNode, warnings: &mut Vec<String>, depth: usize, are
             _ => {}
         }
     }
-    PageSequence { occur_max, entries }
+    PageSequence { occur_max, occur_max_omitted, entries }
 }
 
 /// A `pageArea`: its medium, content areas (none for a page of master content only), master
@@ -974,6 +978,7 @@ fn parse_page_area(pa: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Pag
     // would exhaust it, and demand a page for every master).
     let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
     let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
+    let occur_max_omitted = child(pa, "occur").is_some_and(|o| o.attribute("max").and_then(|v| v.trim().parse::<i64>().ok()).is_none());
     PageArea {
         name: pa.attribute("name").map(str::to_string),
         id: pa.attribute("id").map(str::to_string),
@@ -983,6 +988,7 @@ fn parse_page_area(pa: XmlNode, warnings: &mut Vec<String>, depth: usize) -> Pag
         content_names,
         items,
         occur_max,
+        occur_max_omitted,
         occur_min,
     }
 }
