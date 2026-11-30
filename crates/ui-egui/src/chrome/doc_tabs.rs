@@ -212,12 +212,11 @@ fn show_strip_row<'a>(
             }
         };
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
-        let open = ui
-            .scope_builder(builder, |ui| {
-                Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
-            })
-            .inner;
-        let drawn = open.width();
+        let shown_open = ui.scope_builder(builder, |ui| {
+            Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+        });
+        let drawn = shown_open.response.rect.width();
+        let open = shown_open.inner;
         if all_show {
             let occupied = strip.tab_rects.iter().fold(open, |rect, (_, tab)| rect.union(*tab));
             window_drag_gap(ui, strip.response.response.rect, occupied);
