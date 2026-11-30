@@ -366,10 +366,21 @@ pub(crate) fn last_row(b: &Block) -> [f64; 4] {
     b.row_boxes.last().copied().filter(|r| r.iter().all(|v| v.is_finite())).unwrap_or(b.rect)
 }
 
+/// Where the ink of `b`'s last row ends: the right edge of its last word, when its words are
+/// known. A row's box takes in the advance of a space it ends with, which is room and not ink: the
+/// run after it may be set within that room (a `TJ` adjustment, an italic leaning back), and it
+/// still starts after the row's last glyph. Otherwise, or past the box, the box's right edge.
+fn ink_end(b: &Block) -> f64 {
+    let end = last_row(b)[2];
+    let row = if b.row_words.len() == b.row_boxes.len().max(1) { b.row_words.last() } else { None };
+    let words = row.into_iter().flatten().map(|w| w[2]).filter(|x| x.is_finite()).reduce(f64::max);
+    words.filter(|x| *x <= end).unwrap_or(end)
+}
+
 /// Per block, whether it continues another on the same line: it starts where that one ends (up to
-/// [`INLINE_GAP`] later, or up to [`overhang`] earlier, as a slanted italic leans into the word
-/// after it), so it is the same line of text running on (a link inside a sentence, a
-/// superscript), not a cell of its own.
+/// [`INLINE_GAP`] later, or up to [`overhang`] before its last glyph ([`ink_end`]), as a slanted
+/// italic leans into the word after it), so it is the same line of text running on (a link inside
+/// a sentence, a superscript), not a cell of its own.
 fn continuations(blocks: &[Block]) -> Vec<bool> {
     continued_from(blocks).into_iter().map(|from| from.is_some()).collect()
 }
@@ -378,8 +389,8 @@ fn continuations(blocks: &[Block]) -> Vec<bool> {
 /// continue, the one that ends nearest to where it starts. A list item's text continues its
 /// bullet, a tab stop before it (`flow::bullet_items`).
 fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
-    // A block continues another's last row with its first.
-    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (last_row(b)[2], i)).collect();
+    // A block continues another's last row with its first, starting past that row's ink.
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (ink_end(b), i)).collect();
     by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut from: Vec<Option<usize>> = blocks
         .iter()

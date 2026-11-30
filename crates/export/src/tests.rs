@@ -987,6 +987,32 @@ fn a_superscript_beside_a_number_keeps_its_table() {
     assert!(["st", "nd", "rd", "th"].iter().all(|suffix| cells.contains(suffix)));
 }
 
+/// A run whose box ends in a space ("2º O " before an italic word) takes in that space's advance,
+/// and the italic run after it may start inside it, more than an italic's overhang before the box
+/// ends: it still starts past the run's last glyph and continues its line. Articles that open
+/// with a bold number, a superscript and such an italic word are paragraphs, not a table's rows.
+#[test]
+fn a_run_set_within_the_space_before_it_continues_the_line() {
+    let size = 10.0;
+    let mut blocks = Vec::new();
+    for (k, top) in [700.0, 650.0].into_iter().enumerate() {
+        let y = top - size;
+        blocks.push(Block { size, bold: true, ..block(&format!("Art. {}", k + 2), 50.0, y, 75.0, top) });
+        blocks.push(Block { size: 0.6 * size, bold: true, ..block("o", 75.0, y + 0.4 * size, 78.0, top) });
+        // " O " ends with a space: its box runs 8 pt past the ink of its letter.
+        let roman = block(" O ", 78.0, y, 95.0, top);
+        blocks.push(Block { size, row_words: vec![vec![[80.0, y, 87.0, top]]], ..roman });
+        // The italic word starts 4 pt into that space, past an italic's overhang (0.3 em).
+        blocks.push(Block { size, italic: true, ..block("caput", 91.0, y, 112.0, top) });
+        blocks.push(Block { size, ..block(" of the article is amended to read:", 112.2, y, 400.0, top) });
+        blocks.push(Block { size, ..block("as follows.", 50.0, y - 12.0, 100.0, top - 12.0) });
+        blocks.push(Block { size, ..block(&".".repeat(120), 50.0, y - 24.0, 400.0, top - 24.0) });
+    }
+    let (found, consumed) = tables(&blocks, &[]);
+    assert!(found.is_empty(), "articles read as a table: {found:?}");
+    assert!(consumed.iter().all(|c| !c));
+}
+
 #[test]
 fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
