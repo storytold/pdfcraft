@@ -1,15 +1,15 @@
 //! A word's box from the detector can start past a narrow first character set a little apart
-//! from the rest: the `1.` of `1.250`, the minus sign of `-45.10`. That character is a small
+//! from the rest, such as the `1.` of `1.250`. That character is a small
 //! region of its own in the detector's mask, which the detector drops, and the recogniser, given
 //! the box, never sees it: `1.250` reads `250` (#8768).
 //!
 //! So before the lines are formed, a word's box is widened to its left over ink beside it: small
 //! pieces of ink, each a connected region of the page that lies within the word's height and
 //! begins no more than [`GAP`] word heights from the box or from the piece before it, up to
-//! [`REACH`] word heights in all, that no other word's box touches. At least one piece must cross
+//! [`REACH`] word heights in all, clear of every other word's box by [`CLEAR`] of a height. At least one piece must cross
 //! the middle of the word's height, as a digit or a minus sign does, so a lone dot or comma
-//! widens nothing. Ink that runs on out of that reach (a rule, a leader, an underline, a letter
-//! of a word the detector found) widens nothing either.
+//! widens nothing. Ink that runs on out of that reach (a rule, a leader, an underline), a letter
+//! of a word the detector found, and a list's bullet widen nothing either.
 
 use rten_imageproc::{PointF, RotatedRect};
 
@@ -21,6 +21,10 @@ const GAP: f32 = 0.5;
 const SLACK: f32 = 0.25;
 /// The middle of a word's height that a piece must cross: this fraction off its top and bottom.
 const BAND: f32 = 0.25;
+/// A bullet is at least this many word heights tall, and its ink fills at least this much of its
+/// box (a disc fills 0.79 of it).
+const BULLET_SIZE: f32 = 0.2;
+const BULLET_FILL: f32 = 0.65;
 /// How far, in word heights, a widened box keeps clear of another word's box.
 const CLEAR: f32 = 0.15;
 /// Ink is darker than this percentage of the paper's grey (the image's median).
@@ -100,6 +104,18 @@ struct Piece {
     within: bool,
     top: i64,
     bottom: i64,
+    /// Its pixels.
+    ink: usize,
+}
+
+impl Piece {
+    /// A list's bullet: a solid round or square blob across the middle of the word's height `h`,
+    /// which the recogniser reads as `?`. A `1` is narrow, a minus sign flat, a dot below the
+    /// middle, and a letter's strokes leave most of its box blank.
+    fn is_bullet(&self, h: f32) -> bool {
+        let (w, tall) = ((self.right - self.left + 1) as f32, (self.bottom - self.top + 1) as f32);
+        self.middle && tall >= BULLET_SIZE * h && (0.6..=1.67).contains(&(w / tall)) && self.ink as f32 >= BULLET_FILL * w * tall
+    }
 }
 
 impl Page<'_> {
@@ -153,10 +169,11 @@ impl Page<'_> {
                 if let Some(s) = seen.get_mut(at) {
                     *s = true;
                 }
-                let mut piece = Piece { left: sx, right: sx, runs_out: false, middle: false, within: false, top: sy, bottom: sy };
+                let mut piece = Piece { left: sx, right: sx, runs_out: false, middle: false, within: false, top: sy, bottom: sy, ink: 0 };
                 stack.push((sx, sy));
                 while let Some((x, y)) = stack.pop() {
                     piece.left = piece.left.min(x);
+                    piece.ink += 1;
                     piece.right = piece.right.max(x);
                     piece.top = piece.top.min(y);
                     piece.bottom = piece.bottom.max(y);
@@ -202,7 +219,7 @@ impl Page<'_> {
         usable.sort_by_key(|p| std::cmp::Reverse(p.right));
         let (mut left, mut middle) = (l, false);
         for p in usable {
-            if ((p.right + 1) as f32) < left - GAP * h || (p.left as f32) < fence {
+            if ((p.right + 1) as f32) < left - GAP * h || (p.left as f32) < fence || p.is_bullet(h) {
                 break;
             }
             left = left.min(p.left as f32);
@@ -289,8 +306,8 @@ mod tests {
     }
 
     /// What stays out: a dot or comma alone (nothing in the middle of the height), ink too far off,
-    /// a rule or underline running on beyond the reach, ink another word's box touches, and a
-    /// glyph taller than the word.
+    /// a rule or underline running on beyond the reach, ink another word's box holds or nearly
+    /// touches, a list's bullet, and a glyph taller than the word.
     #[test]
     fn ink_that_is_no_first_character_is_left_out() {
         // A dot alone.
@@ -315,6 +332,8 @@ mod tests {
         assert_eq!(widened(&[[150, 100, 186, 140], [186, 115, 192, 125]], &[BOX, [150.0, 100.0, 186.0, 140.0]]), vec![200.0, 150.0]);
         // A minus sign the box could take, but close against the box of the word before.
         assert_eq!(widened(&[[150, 100, 176, 140], [180, 118, 194, 122]], &[BOX, [150.0, 100.0, 178.0, 140.0]]), vec![200.0, 150.0]);
+        // A list's bullet, a solid disc or square across the middle, before the word.
+        assert_eq!(widened(&[[180, 112, 194, 126]], &[BOX]), vec![200.0]);
         // A bracket or bar much taller than the word.
         assert_eq!(widened(&[[190, 88, 194, 152]], &[BOX]), vec![200.0]);
     }
