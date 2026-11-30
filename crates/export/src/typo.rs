@@ -35,6 +35,27 @@ pub(crate) const RULE_THICK: f64 = 3.0;
 /// the gap the reading-block grouping uses for the same purpose.
 pub(crate) const WORD_GAP: f64 = 0.12;
 
+/// A line pitch is read as one between these multiples of the text size; outside them it is two
+/// lines' worth of a paragraph whose rows were misread, or lines that overlap (a superscript set
+/// on a line of its own). Text set solid has a pitch of its ascender plus descender, about an em,
+/// and tightened text a little less; past three em there is room for two lines between.
+pub(crate) const MIN_PITCH: f64 = 0.8;
+pub(crate) const MAX_PITCH: f64 = 3.0;
+
+/// The leading of lines set one after another at text size `size`, from the steps between
+/// successive lines (points, the higher line's position less the lower one's): the smallest step
+/// that is a line pitch ([`MIN_PITCH`], [`MAX_PITCH`]). Lines of one paragraph or list stand a
+/// leading apart, and a larger step is that leading plus space set between entries or groups of
+/// them, so the smallest step is the leading and every larger one keeps its extra as space. A
+/// median would be the space between groups wherever most lines are set apart, and the lines set
+/// closer would drift.
+pub(crate) fn leading(steps: impl IntoIterator<Item = f64>, size: f64) -> Option<f64> {
+    if !(size.is_finite() && size > 0.0) {
+        return None;
+    }
+    steps.into_iter().filter(|s| s.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(s)).reduce(f64::min)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,6 +68,28 @@ mod tests {
             assert!(!one_line(size + 0.9 * size, size), "{size}");
             assert!(!one_line(size + 1.5 * size, size), "{size}");
         }
+    }
+
+    /// The leading is the step of lines set one after another, whatever share of the steps has
+    /// space added between entries, at any size and pitch; overlapping or misread steps are not
+    /// pitches.
+    #[test]
+    fn leading_is_the_step_without_added_space() {
+        for size in [6.0, 9.0, 12.0, 30.0] {
+            for pitch in [0.9, 1.15, 1.5, 2.2] {
+                for spaced in [0usize, 1, 3, 7] {
+                    // Of every eight steps, `spaced` carry half a line of space more.
+                    let steps: Vec<f64> = (0..24).map(|k| if k % 8 < spaced { (pitch + 0.5) * size } else { pitch * size }).collect();
+                    let l = leading(steps.iter().copied(), size);
+                    assert!(l.is_some_and(|l| (l - pitch * size).abs() < 1e-9), "{size} {pitch} {spaced}: {l:?}");
+                }
+                // A superscript line or two lines read as one are no pitch.
+                let odd = [0.3 * size, pitch * size, 7.0 * size, f64::NAN];
+                assert!(leading(odd, size).is_some_and(|l| (l - pitch * size).abs() < 1e-9), "{size} {pitch}");
+            }
+        }
+        assert_eq!(leading([10.0], f64::NAN), None);
+        assert_eq!(leading([0.1, 100.0], 10.0), None);
     }
 
     #[test]

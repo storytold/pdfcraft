@@ -17,7 +17,7 @@ use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::columns;
 use super::layout::{Cell, Fill, Image, Item, Page, Table, body_size, items, reading_order};
-use super::typo::{RULE_THICK, WORD_GAP, one_line, same_line};
+use super::typo::{MAX_PITCH, MIN_PITCH, RULE_THICK, WORD_GAP, one_line, same_line};
 use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
@@ -49,10 +49,6 @@ const MAX_CONDENSED_BLOCKS: usize = 2_000;
 /// The room (points) a section without a footer gives its body below the PDF's lowest line: less
 /// than a line, so a column holds the lines the PDF gives it and no more.
 const BOTTOM_SLACK: f64 = 2.0;
-/// A line pitch is read as one between these shares of the text size; outside them it is two
-/// lines' worth of a paragraph whose rows were misread.
-const MIN_PITCH: f64 = 0.8;
-const MAX_PITCH: f64 = 3.0;
 /// A page with no paragraph of several lines spaces its lines this many times their size.
 const DEFAULT_PITCH: f64 = 1.2;
 /// Points by which a float may overlap what lies above or below it and still be between them.
@@ -1577,9 +1573,10 @@ impl<'a> Builder<'a> {
             .collect();
         ratios.sort_by(f64::total_cmp);
         // A page of one-line paragraphs (a table of contents, a list of entries) has none to
-        // measure: its paragraphs are then spaced at the median step from one such line to the
-        // next, where both are in one size (within the half point [`body_size`] measures sizes
-        // to), as the lines of one paragraph would be. A table's cells keep their own spacing.
+        // measure: its paragraphs are then spaced at the leading of its lines ([`crate::typo::leading`]), the
+        // step from one such line to the next where both are in one size (within the half point
+        // [`body_size`] measures sizes to), as the lines of one paragraph would be; a larger step
+        // keeps its extra as space before. A table's cells keep their own spacing.
         self.step_ratio = None;
         if ratios.is_empty() {
             let lines: Vec<(f64, measure::Lines)> = page_items
@@ -1587,18 +1584,14 @@ impl<'a> Builder<'a> {
                 .filter_map(|it| if let Item::Para(runs, _) = it { Some(runs) } else { None })
                 .filter_map(|runs| Some((runs.iter().map(|r| r.block.size).fold(0.0, f64::max), measure::lines(runs)?)))
                 .collect();
-            let mut steps: Vec<f64> = lines
-                .windows(2)
-                .filter_map(|w| match w {
-                    [(sa, a), (sb, b)] if a.count == 1 && b.count == 1 && *sa > 0.0 && (sa - sb).abs() <= 0.5 => {
-                        Some((a.last_bottom - b.first_bottom) / sa)
-                    }
-                    _ => None,
-                })
-                .filter(|r| r.is_finite() && (MIN_PITCH..=MAX_PITCH).contains(r))
-                .collect();
-            steps.sort_by(f64::total_cmp);
-            self.step_ratio = steps.get(steps.len() / 2).copied();
+            // Each step as a multiple of its lines' size, so the leading is one of a size of 1.
+            let steps = lines.windows(2).filter_map(|w| match w {
+                [(sa, a), (sb, b)] if a.count == 1 && b.count == 1 && *sa > 0.0 && (sa - sb).abs() <= 0.5 => {
+                    Some((a.last_bottom - b.first_bottom) / sa)
+                }
+                _ => None,
+            });
+            self.step_ratio = crate::typo::leading(steps, 1.0);
         }
         self.line_ratio = ratios.get(ratios.len() / 2).copied();
         self.prev_bottom = None;

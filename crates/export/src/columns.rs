@@ -6,7 +6,7 @@
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size, first_row, last_row, level};
-use super::typo::{RULE_THICK, WORD_GAP, same_line};
+use super::typo::{RULE_THICK, WORD_GAP, leading, same_line};
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
@@ -340,15 +340,10 @@ fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<u
         if share(at_edge) < AT_EDGE || share(referenced) < REFERENCES {
             return false;
         }
-        // The leading: the smallest step from one line to the next, which leaves out the space
-        // set between entries or groups of them, as a column may space its entries out to fill
-        // its height.
-        let steps: Vec<f64> = lines
-            .windows(2)
-            .filter_map(|w| Some(mid(w.first()?.first()?) - mid(w.get(1)?.first()?)))
-            .filter(|s| *s > 0.0 && *s <= 3.0 * em)
-            .collect();
-        let Some(pitch) = steps.into_iter().reduce(f64::min) else { return false };
+        // The leading ([`leading`]), which leaves out the space set between entries or groups of
+        // them, as a column may space its entries out to fill its height.
+        let steps = lines.windows(2).filter_map(|w| Some(mid(w.first()?.first()?) - mid(w.get(1)?.first()?)));
+        let Some(pitch) = leading(steps, em) else { return false };
         pitches.push(pitch);
     }
     let (low, high) = pitches.iter().fold((f64::INFINITY, 0.0f64), |(l, h), p| (l.min(*p), h.max(*p)));

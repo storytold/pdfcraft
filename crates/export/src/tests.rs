@@ -5516,3 +5516,29 @@ fn a_mark_in_a_cell_takes_the_size_of_its_text() {
         assert!(mark_runs.iter().all(|r| r.contains(&half_points(size))), "{size}: {mark_runs:?}");
     }
 }
+
+/// One-line entries grouped with space between the groups keep the leading of the lines set one
+/// after another, and the extra as space before, however many of the steps carry space, at any
+/// size and pitch.
+#[test]
+fn spaced_one_line_entries_keep_their_leading() {
+    for (size, pitch, extra) in [(10.0, 1.05, 0.8), (9.0, 1.4, 1.5), (12.0, 1.2, 0.6), (7.0, 1.1, 2.0)] {
+        let mut page = contents_page(&CONTENTS, size, pitch, '.', false);
+        // The entries after the second each stand `extra` em further down: three of the four
+        // steps carry space, one is the leading alone.
+        for (k, b) in page.blocks.iter_mut().enumerate() {
+            let shift = (k / 3).saturating_sub(1) as f64 * extra * size;
+            b.rect[1] -= shift;
+            b.rect[3] -= shift;
+        }
+        let paras = read_paragraphs(&[page]);
+        for (k, title) in CONTENTS.iter().enumerate().skip(1) {
+            let p = paras.iter().find(|p| p.plain_text().contains(title)).unwrap();
+            let Some(craft_wordmodel::props::LineSpacing::Exactly(pt)) = p.props.line_spacing else { panic!("{size}: {:?}", p.props.line_spacing) };
+            assert!((f64::from(pt) - pitch * size).abs() < 0.1, "{size} {pitch} {extra}: {pt}");
+            let before = f64::from(p.props.space_before.unwrap_or(0.0));
+            let want = if k >= 2 { extra * size } else { 0.0 };
+            assert!((before - want).abs() < 0.2, "{size} {pitch} {extra} {title}: {before}");
+        }
+    }
+}
