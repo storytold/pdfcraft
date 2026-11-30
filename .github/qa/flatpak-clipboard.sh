@@ -39,6 +39,11 @@ swaymsg 'seat seat0 cursor press button1'
 swaymsg 'seat seat0 cursor release button1'
 sleep .5
 printf 'preexisting external contents' | wl-copy
+# 0.22 offers the currently public 0.23 update in a blocking dialog.
+swaymsg 'seat seat0 cursor set 655 510'
+swaymsg 'seat seat0 cursor press button1'
+swaymsg 'seat seat0 cursor release button1'
+sleep .8
 grim /tmp/document-scene.png
 tesseract /tmp/document-scene.png stdout --psm 11 tsv 2>/dev/null > /tmp/ocr.tsv
 awk -F '\t' '$12 != "" {print $7,$8,$12}' /tmp/ocr.tsv | tail -80
