@@ -20,6 +20,11 @@ const GUTTER: f64 = 0.5;
 /// A word space, as a fraction of the size: a wrapped word needed this much room too.
 const SPACE: f64 = 0.25;
 
+/// Rows whose starts lie within this many times the size of each other start at one edge: a
+/// quarter em, less than the narrowest word, more than the side bearings and optical margin
+/// adjustments that move a row's first glyph.
+const SAME_START: f64 = 0.25;
+
 /// How many neighbour comparisons one page may spend; past it the remaining blocks keep the text
 /// they came with, so a hostile page of many rows stays quick.
 const BUDGET: usize = 4_000_000;
@@ -99,7 +104,10 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
     // Text beside the whole block (the next column, the next cell) bounds every row of it,
     // whether or not a row of that text shares this row's line.
     let span = b.rect;
-    let beside = |r: [f64; 4]| r[1] < span[3] && r[3] > span[1];
+    // Beside means on the block's lines: overlapping it by more than half the neighbour's height,
+    // as text on a line does ([`same_line`]). The line above or below overlaps a block's box by
+    // the bit of its ascenders and descenders that the pitch leaves, and is no neighbour.
+    let beside = |r: [f64; 4]| same_line(r, span);
     let mut neighbours: Vec<[f64; 4]> = Vec::new();
     for (j, o) in page.blocks.iter().enumerate() {
         *budget = budget.checked_sub(1)?;
@@ -160,8 +168,13 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], budget: &m
         right = right.min(b.rect[2]);
     }
     let (before, after) = ((row[0] - left).max(0.0), (right - end).max(0.0));
-    // A centred row has its room on both sides.
-    let centred = before > size && (before - after).abs() < 0.75 * size;
+    // A centred row has its room on both sides. Rows that all start at one left edge are set
+    // flush left, however evenly a row's room happens to fall on its two sides; centred rows of
+    // different widths start at different places.
+    let starts = b.rows.iter().filter_map(|r| r.wrap).flat_map(|w| [w.before[0], w.next_word[0]]);
+    let (first_start, last_start) = starts.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let flush_left = last_start - first_start <= SAME_START * size;
+    let centred = !flush_left && before > size && (before - after).abs() < 0.75 * size;
     Some(if centred { before + after } else { after })
 }
 

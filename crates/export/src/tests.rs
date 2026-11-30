@@ -2791,6 +2791,38 @@ fn settled(mut blocks: Vec<Block>, rules: Vec<[f64; 4]>, fills: Vec<Fill>) -> Ve
     p.blocks.into_iter().map(|b| b.text).collect()
 }
 
+/// Rows that all start at one indent are set flush left, however evenly a row's room falls on its
+/// two sides: its room is on its right, and a word wider than that wrapped, at any indent.
+#[test]
+fn rows_at_one_indent_are_not_centred() {
+    for indent in [18.0, 24.0, 30.0] {
+        let x0 = 72.0 + indent;
+        // The first row's room on the right is about its indent: a centred row's would be.
+        let end = 540.0 - indent - 3.0;
+        let rows = [
+            ("A paragraph set at an indent whose first row ends", x0, end, 0.0),
+            ("somewhere and the rest", x0, end + 2.0, indent + 13.0),
+            ("follows", x0, 200.0, indent + 13.0),
+        ];
+        let got = settled(vec![rows_block(&rows, None)], Vec::new(), Vec::new());
+        assert!(!got[0].contains('\n'), "{indent}: {got:?}");
+    }
+}
+
+/// The line under a block, on its right (the next paragraph, a column's line), touches the
+/// block's box only with its ascenders: it is no neighbour beside the block, and does not narrow
+/// the room its rows had. A row that ended with room for its next word ended on purpose.
+#[test]
+fn a_line_below_is_no_neighbour_beside_a_block() {
+    let rows = [("A label line that ends short", 72.0, 300.0, 0.0), ("Its value", 72.0, 140.0, 30.0)];
+    for overlap in [0.5, 2.0] {
+        // The block runs from 686 to 712; the line below on the right reaches `overlap` into it.
+        let below = line("The next paragraph on the right", 320.0, 540.0, 674.0 + overlap);
+        let got = settled(vec![rows_block(&rows, None), below], Vec::new(), Vec::new());
+        assert!(got[0].contains('\n'), "{overlap}: {got:?}");
+    }
+}
+
 /// A ragged line wrapped where its next word had no room left in the column: one paragraph that
 /// rewraps, however short the line, and whether or not an earlier rewrite marked it as typed.
 #[test]
