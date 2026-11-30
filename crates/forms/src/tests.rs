@@ -7919,3 +7919,172 @@ fn a_copied_check_box_keeps_an_escaped_on_state_name() {
     assert_eq!(field(&all, &copy).export_of(0), Some("#82#CD#82#A2"));
     assert_eq!(doc.get(field(&all, &copy).widgets[0].obj).as_dict().unwrap().name(b"AS"), Some(sjis_hai));
 }
+
+#[test]
+fn a_copied_check_box_and_radio_are_independent() {
+    let mut doc = fixture();
+    set_value(&mut doc, "agree", &FieldValue::Check(true)).unwrap();
+    let checkbox = copy_field_on_page(&mut doc, "agree", 0, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    assert_eq!(checkbox, "agree#1");
+    assert_eq!(field(&fields(&doc), &checkbox).value, vec!["Yes".to_string()]);
+
+    set_value(&mut doc, &checkbox, &FieldValue::Check(false)).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "agree").value, vec!["Yes".to_string()], "the original check box stays on");
+    assert!(field(&all, &checkbox).value.is_empty(), "the copy turns off alone");
+
+    set_value(&mut doc, "size", &FieldValue::Radio(Some("L".into()))).unwrap();
+    let radio = copy_field_on_page(&mut doc, "size", 1, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    assert_eq!(field(&all, &radio).value, vec!["L".to_string()], "the clicked widget's state is copied");
+    assert_eq!(field(&all, "size").value, vec!["L".to_string()], "the group is unchanged");
+    assert_eq!(field(&all, &radio).widgets.len(), 1, "a radio copy is one button");
+    assert!(field(&all, &radio).widget_on(0), "the copy's /AS names the state it copied");
+}
+
+#[test]
+fn a_copied_choice_and_button_keep_their_options_and_action() {
+    let mut doc = fixture();
+    set_value(&mut doc, "country", &FieldValue::Text("fr".into())).unwrap();
+    let source = field(&fields(&doc), "country").clone();
+    let choice = copy_field_on_page(&mut doc, "country", 0, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &choice);
+    assert_eq!(copied.options, source.options, "a choice copy keeps every option");
+    assert_eq!(copied.value, source.value, "the chosen value is copied");
+    assert_eq!(copied.selected, source.selected, "so is its position in the options");
+    set_value(&mut doc, &choice, &FieldValue::Text("ca".into())).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "country").value, source.value, "choosing in the copy leaves the source alone");
+
+    let go = field(&fields(&doc), "go").obj;
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("URI"));
+    action.set(b"URI".to_vec(), PdfString::text("https://example.org"));
+    doc.update_dict(go, |d| d.set(b"A".to_vec(), Object::Dict(action.clone()))).unwrap();
+    let source = field(&fields(&doc), "go").clone();
+    let button = copy_field_on_page(&mut doc, "go", 0, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &button);
+    assert_eq!(copied.kind, source.kind);
+    assert_eq!(copied.kind, FieldKind::PushButton);
+    assert_eq!(copied.button, source.button, "a button copy keeps its action");
+    assert_eq!(copied.button, Some(crate::af::ButtonAction::Uri("https://example.org".into())));
+}
+
+#[test]
+fn a_copied_signature_and_password_field_carry_no_secret() {
+    let mut doc = fixture();
+    let signature = add_field(&mut doc, 0, [50.0, 200.0, 250.0, 220.0], &NewField::Signature, Some("Sig")).unwrap();
+    let sig = field(&fields(&doc), &signature).obj;
+    doc.update_dict(sig, |d| {
+        d.set(b"V".to_vec(), Object::Dict(Dict::new()));
+        d.set(b"DV".to_vec(), Object::String(PdfString::text("signed")));
+        d.set(b"Lock".to_vec(), Object::Dict(Dict::new()));
+        d.set(b"SV".to_vec(), Object::Dict(Dict::new()));
+    })
+    .unwrap();
+    let copy = copy_field_on_page(&mut doc, &signature, 0, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert!(copied.value.is_empty(), "a signature copy has no /V");
+    let object = doc.get(copied.obj);
+    let d = object.as_dict().unwrap();
+    for key in [&b"V"[..], b"DV", b"Lock", b"SV"] {
+        assert!(!d.contains(key), "a signature copy holds no /{}", String::from_utf8_lossy(key));
+    }
+
+    set_value(&mut doc, "pin", &FieldValue::Text("hunter2".into())).unwrap();
+    let pin = field(&fields(&doc), "pin").obj;
+    doc.update_dict(pin, |d| d.set(b"DV".to_vec(), Object::String(PdfString::text("default")))).unwrap();
+    assert_eq!(field(&fields(&doc), "pin").value, ["hunter2"], "the source holds the typed password");
+    let password = copy_field_on_page(&mut doc, "pin", 0, 0, 1, [12.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    assert!(field(&all, &password).value.is_empty(), "a password copy stores no value");
+    let object = doc.get(field(&all, &password).obj);
+    let d = object.as_dict().unwrap();
+    assert!(!d.contains(b"V"), "a password copy has no /V");
+    assert_eq!(
+        d.get(b"DV").and_then(Object::as_string).map(|s| s.bytes.clone()),
+        Some(PdfString::text("default").bytes),
+        "a password copy keeps the source's /DV"
+    );
+}
+
+/// A field tree whose leaf inherits its kind, flags, value, default, appearance, alignment and
+/// length limit from its parent, as another writer may build it.
+fn nested_inherited_fixture() -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /T (Test) /Parent 6 0 R /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /T (Group) /FT /Tx /Ff 4096 /V (inherited value) /DV (inherited default) /DA (/Helv 10 Tf 0 0 1 rg) /Q 1 /MaxLen 40 /Kids [5 0 R] >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    document(&objs)
+}
+
+#[test]
+fn a_copy_of_a_nested_field_keeps_its_parent_and_inherited_values() {
+    let mut doc = nested_inherited_fixture();
+    let source = field(&fields(&doc), "Group.Test").clone();
+    let parent = doc.get(source.obj).as_dict().unwrap().reference(b"Parent").expect("the source is under its parent");
+    assert_eq!(source.kind, FieldKind::Text);
+    assert_eq!(source.value, ["inherited value"]);
+    assert_eq!(source.default, ["inherited default"]);
+    assert_eq!(source.max_len, Some(40));
+    assert_eq!(source.quadding, 1);
+
+    let copy = copy_field_on_page(&mut doc, "Group.Test", 0, 0, 1, [0.0, -12.0]).unwrap().remove(0);
+    assert_eq!(copy, "Group.Test#1");
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert_eq!(copied.kind, FieldKind::Text);
+    assert_eq!(copied.value, source.value);
+    assert_eq!(copied.default, source.default);
+    assert_eq!(copied.max_len, source.max_len);
+    assert_eq!(copied.quadding, source.quadding);
+    assert_eq!(copied.da, source.da);
+    let object = doc.get(copied.obj);
+    let d = object.as_dict().unwrap();
+    for key in [&b"FT"[..], b"Ff", b"V", b"DV", b"DA", b"Q", b"MaxLen"] {
+        assert!(d.contains(key), "the copy holds inherited /{}", String::from_utf8_lossy(key));
+    }
+    assert_eq!(d.reference(b"Parent"), Some(parent), "the copy keeps the source's parent");
+    let kids = doc.get(parent).as_dict().unwrap().get(b"Kids").cloned().unwrap();
+    let kids = doc.resolve(&kids).as_array().cloned().unwrap();
+    assert_eq!(kids.iter().filter_map(|o| o.as_ref()).collect::<Vec<_>>(), [source.obj, copied.obj], "the source stays and the copy joins it");
+    assert_eq!(field(&fields(&doc), "Group.Test").obj, source.obj, "the source is not split or moved");
+    assert_eq!(field(&fields(&doc), "Group.Test").widgets.len(), 1, "the source keeps its widget");
+}
+
+#[test]
+fn a_copied_calculated_field_joins_the_calculation_order_without_changing_the_source() {
+    let mut doc = fixture();
+    let text = NewField::Text { multiline: false };
+    add_field(&mut doc, 0, [50.0, 300.0, 200.0, 320.0], &text, Some("qty")).unwrap();
+    add_field(&mut doc, 0, [50.0, 260.0, 200.0, 280.0], &text, Some("total")).unwrap();
+    let js = "event.value = getField(\"qty\").value * 2;";
+    set_field_script(&mut doc, "total", "calculate", Some(js)).unwrap();
+    let source = field(&fields(&doc), "total").obj;
+    let script = calculate_action_js(&doc, "total").expect("the source has a Calculate action");
+    let source_action = doc.get(source).as_dict().unwrap().get(b"AA").unwrap().as_dict().unwrap().get(b"C").cloned().unwrap();
+    assert!(matches!(source_action, Object::Ref(_)), "the source's action is an indirect object");
+
+    let copy = copy_field_on_page(&mut doc, "total", 0, 0, 1, [0.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert_eq!(copied.actions.scripts.calculate.as_deref(), Some(js), "the copy keeps the script verbatim");
+    assert_eq!(calculate_action_js(&doc, "total").unwrap().bytes, script.bytes, "the source's script is unchanged");
+    let aa = doc.get(copied.obj).as_dict().unwrap().get(b"AA").cloned().unwrap();
+    assert!(matches!(*doc.resolve(&aa), Object::Dict(_)), "the copy's /AA is a direct dictionary");
+    let calculate = aa.as_dict().unwrap().get(b"C").cloned().unwrap();
+    assert!(matches!(calculate, Object::Dict(_)), "its Calculate action is its own direct dictionary");
+    let order = calculation_order(&doc, &all);
+    let listed: Vec<(&str, bool)> = order.fields.iter().map(|f| (f.name.as_str(), f.listed)).collect();
+    assert_eq!(listed, [("total", true), ("total#1", true)], "the copy joins the order after the source");
+    assert!(order.fields.iter().all(|f| f.issues.is_empty()), "{:?}", order.fields);
+}
