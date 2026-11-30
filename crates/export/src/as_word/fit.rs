@@ -6,6 +6,7 @@
 //! difference, within limits, so bad data can't distort the text.
 
 use craft_wordmodel::CharProps;
+use craft_wordmodel::font_kind::GenericFamily;
 use pdfcraft_fonts::{Std14, fits_win_ansi};
 
 /// The horizontal scale a run may take, percent.
@@ -24,18 +25,41 @@ const MAX_WIDER: f64 = 1.1;
 /// Smaller adjustments than these are left out: Word stores spacing in twentieths of a point.
 const MIN_SPACING_STEP: f64 = 0.05;
 
+const SANS: [Std14; 4] = [Std14::Helvetica, Std14::HelveticaBold, Std14::HelveticaOblique, Std14::HelveticaBoldOblique];
+const SERIF: [Std14; 4] = [Std14::TimesRoman, Std14::TimesBold, Std14::TimesItalic, Std14::TimesBoldItalic];
+const MONO: [Std14; 4] = [Std14::Courier, Std14::CourierBold, Std14::CourierOblique, Std14::CourierBoldOblique];
+
+/// Of `faces` (regular, bold, italic, bold italic), the one `props` asks for.
+fn styled(props: &CharProps, faces: [Std14; 4]) -> Option<Std14> {
+    let k = usize::from(props.bold == Some(true)) | usize::from(props.italic == Some(true)) << 1;
+    faces.get(k).copied()
+}
+
 /// The standard-14 face whose widths Word's `family` has, set bold and italic as `props` asks.
 fn face(props: &CharProps) -> Option<Std14> {
-    let styled = |faces: [Std14; 4]| {
-        let k = usize::from(props.bold == Some(true)) | usize::from(props.italic == Some(true)) << 1;
-        faces.get(k).copied()
-    };
     match props.font.as_deref()? {
-        "Arial" => styled([Std14::Helvetica, Std14::HelveticaBold, Std14::HelveticaOblique, Std14::HelveticaBoldOblique]),
-        "Times New Roman" => styled([Std14::TimesRoman, Std14::TimesBold, Std14::TimesItalic, Std14::TimesBoldItalic]),
-        "Courier New" => styled([Std14::Courier, Std14::CourierBold, Std14::CourierOblique, Std14::CourierBoldOblique]),
+        "Arial" => styled(props, SANS),
+        "Times New Roman" => styled(props, SERIF),
+        "Courier New" => styled(props, MONO),
         _ => None,
     }
+}
+
+/// The standard-14 face whose widths Word sets `props` in where it lacks the family: the family's
+/// own ([`face`]), or else the standard face of the generic family the document's font table
+/// names for it (ECMA-376 Part 1 §17.8.3.10 and §17.18.30: roman, swiss or modern), which a
+/// reader without the font draws instead: Times New Roman, Arial or Courier New. A family the
+/// reader has is set in its own widths, which the PDF's are; this is the width of the
+/// substitute, the one that can overflow.
+fn substitute(props: &CharProps) -> Option<Std14> {
+    face(props).or_else(|| {
+        let faces = match GenericFamily::of(props.font.as_deref()?) {
+            GenericFamily::Roman => SERIF,
+            GenericFamily::Swiss => SANS,
+            GenericFamily::Modern => MONO,
+        };
+        styled(props, faces)
+    })
 }
 
 /// How wide `text` sets on one line in Word's substitute font for `props`, points; `None` when the
@@ -97,33 +121,68 @@ pub(super) fn overflow(props: &CharProps, text: &str, measured: &str, pdf_width:
 
 /// The most a paragraph is condensed, as a share of its text size per character.
 const MAX_CONDENSE_SHARE: f64 = 0.03;
+/// The narrowest a paragraph's glyphs are scaled (percent) where tightening alone leaves it too
+/// wide: layout programs' justification lets glyphs scale by up to 3% either way, as far as a
+/// reader does not see it; past that the face looks distorted.
+const MIN_CONDENSE_SCALE: f64 = 97.0;
 
-/// The character spacing (points, negative) that sets each of `rows`, a row's text with the width
-/// the PDF sets it in, no wider in Word's substitute font for `props` than in the PDF: a justified
-/// line the PDF set with its word spaces shrunk (as TeX does), or in a font a little narrower
-/// than the substitute, would not fit on its line in Word, and each such line would push a word
-/// onto a line more. At most [`MAX_CONDENSE_SHARE`] of the size; `None` when every row fits or
-/// no row's width in the substitute is known. A row the substitute sets far wider than the PDF
-/// is not that text at that width, and is left out.
-pub(super) fn condensed<'s>(props: &CharProps, rows: impl IntoIterator<Item = (&'s str, f64)>) -> Option<f64> {
+/// How a paragraph is condensed to keep its lines: a character spacing (points, negative) and a
+/// horizontal glyph scale (percent), each `None` when it needs none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Condense {
+    pub spacing: Option<f64>,
+    pub scale: Option<f64>,
+}
+
+impl Condense {
+    /// The tighter of two: the one more condensed each way.
+    pub(super) fn tighter(self, other: Condense) -> Condense {
+        let pick = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Condense { spacing: pick(self.spacing, other.spacing), scale: pick(self.scale, other.scale) }
+    }
+}
+
+/// The character spacing and glyph scale that set each of `rows`, a row's text with the width the
+/// PDF sets it in, no wider in Word's substitute font for `props` ([`substitute`]) than in the
+/// PDF: a justified line the PDF set with its word spaces shrunk (as TeX does), or in a font a
+/// little narrower than the substitute, would not fit on its line in Word, and each such line
+/// would push a word onto a line more, and a page's last lines onto a page of their own. The
+/// spacing comes first, at most [`MAX_CONDENSE_SHARE`] of the size; what it leaves, the scale,
+/// down to [`MIN_CONDENSE_SCALE`]. `None` when every row fits or no row's width in the substitute
+/// is known. A row the substitute sets far wider than the PDF is not that text at that width,
+/// and is left out.
+pub(super) fn condensed<'s>(props: &CharProps, rows: impl IntoIterator<Item = (&'s str, f64)>) -> Option<Condense> {
     let size = props.size.map_or(12.0, f64::from);
     if !size.is_finite() || size <= 0.0 {
         return None;
     }
+    let cap = MAX_CONDENSE_SHARE * size;
     let mut need: f64 = 0.0;
+    let mut scale: f64 = 1.0;
     for (text, pdf_width) in rows {
         let text = text.trim();
         let chars = text.chars().count();
         if chars < 2 || !pdf_width.is_finite() || pdf_width <= 0.0 {
             continue;
         }
-        let Some(word_width) = width(props, text) else { continue };
+        let Some(word_width) = substitute(props).filter(|_| fits_win_ansi(text)).map(|f| f.text_width(text, size)).filter(|w| w.is_finite()) else {
+            continue;
+        };
         if word_width > pdf_width && word_width <= pdf_width * MAX_WIDER {
-            need = need.max((word_width - pdf_width) / chars as f64);
+            let per_char = (word_width - pdf_width) / chars as f64;
+            need = need.max(per_char);
+            if per_char > cap {
+                scale = scale.min((pdf_width + cap * chars as f64) / word_width);
+            }
         }
     }
-    let need = ((need / MIN_SPACING_STEP).ceil() * MIN_SPACING_STEP).min(MAX_CONDENSE_SHARE * size);
-    (need >= MIN_SPACING_STEP).then_some(-need)
+    let need = ((need / MIN_SPACING_STEP).ceil() * MIN_SPACING_STEP).min(cap);
+    let scale = (scale * 100.0).floor().max(MIN_CONDENSE_SCALE);
+    let out = Condense { spacing: (need >= MIN_SPACING_STEP).then_some(-need), scale: (scale < 100.0).then_some(scale) };
+    (out != Condense::default()).then_some(out)
 }
 
 #[cfg(test)]
@@ -151,5 +210,57 @@ mod tests {
         assert_eq!(fit(arial(9.0), text, text, width * 1.3), arial(9.0), "a gap in the run");
         let other = CharProps { font: Some("Open Sans".into()), ..arial(9.0) };
         assert_eq!(fit(other.clone(), text, text, width * 0.88), other);
+    }
+
+    /// How wide `text` sets in `face` at `size` once condensed by `c` (Word adds the spacing after
+    /// every character).
+    fn set_width(face: Std14, text: &str, size: f64, c: Option<Condense>) -> f64 {
+        let c = c.unwrap_or_default();
+        face.text_width(text, size) * c.scale.unwrap_or(100.0) / 100.0 + c.spacing.unwrap_or(0.0) * text.chars().count() as f64
+    }
+
+    /// A face whose widths are not known (an Adobe or Google face the reader may lack) is measured
+    /// in the standard face of its generic family, the one a reader without it draws: rows the PDF
+    /// sets a little narrower are condensed until they fit, at any size, serif or sans.
+    #[test]
+    fn an_unknown_face_is_measured_in_its_generic_substitute() {
+        let text = "a cidade de seus habitantes, nos termos da lei complementar";
+        for (family, face) in [("Minion Pro", Std14::TimesRoman), ("Mukta", Std14::Helvetica), ("Source Serif", Std14::TimesRoman)] {
+            for size in [7.0, 9.5, 11.0, 16.0] {
+                let props = CharProps { font: Some(family.into()), size: Some(size as f32), ..CharProps::default() };
+                let natural = face.text_width(text, size);
+                for narrower in [0.01, 0.03, 0.06] {
+                    let pdf = natural * (1.0 - narrower);
+                    let c = condensed(&props, [(text, pdf)]);
+                    assert!(c.is_some() && set_width(face, text, size, c) <= pdf + 0.01, "{family} {size} {narrower}: {c:?}");
+                }
+                assert_eq!(condensed(&props, [(text, natural * 1.01)]), None, "{family} {size}: it fits");
+            }
+        }
+    }
+
+    /// Tightening comes first, within its share of the size; the glyphs are scaled only for what
+    /// it leaves, and never below the scale a reader does not see.
+    #[test]
+    fn glyphs_scale_only_past_the_spacing_and_within_bounds() {
+        let text = "Health insurance is a plan or policy that covers all or a portion";
+        let props = |size: f64| CharProps { font: Some("Arial".into()), size: Some(size as f32), ..CharProps::default() };
+        for size in [8.0, 11.0, 14.0] {
+            let natural = Std14::Helvetica.text_width(text, size);
+            let slight = condensed(&props(size), [(text, natural * 0.99)]).unwrap_or_default();
+            assert!(slight.spacing.is_some() && slight.scale.is_none(), "{size}: {slight:?}");
+            // Beyond what the spacing can take: scaled, and then it fits.
+            let pdf = natural * 0.92;
+            let more = condensed(&props(size), Some((text, pdf)));
+            let scale = more.and_then(|c| c.scale).unwrap_or(100.0);
+            assert!((MIN_CONDENSE_SCALE..100.0).contains(&scale), "{size}: {more:?}");
+            assert!(set_width(Std14::Helvetica, text, size, more) <= pdf + 0.01, "{size}: {more:?}");
+            // At the most the substitute is taken to be wider: within the bounds.
+            // Capitals are wide, so the spacing takes a smaller share of them.
+            let caps = "HEALTH INSURANCE PLAN OR POLICY";
+            let far = condensed(&props(size), Some((caps, Std14::Helvetica.text_width(caps, size) * 0.915))).unwrap_or_default();
+            assert!(far.scale.is_some_and(|s| s >= MIN_CONDENSE_SCALE), "{size}: {far:?}");
+            assert!(far.spacing.is_some_and(|s| s >= -MAX_CONDENSE_SHARE * size - 1e-9), "{size}: {far:?}");
+        }
     }
 }

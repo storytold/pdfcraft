@@ -101,11 +101,11 @@ fn rgb(c: [f64; 3]) -> Rgb {
 
 /// `props` in the family of the PDF font `base_font` (`ABCDEF+OpenSans-Bold` → `Open Sans`), when
 /// one can be told from it (`w:rFonts`); otherwise the document default.
-/// The character spacing (points, negative) that keeps each line of the paragraph `runs` as wide
-/// in Word as on the page ([`fit::condensed`]), measured on its blocks' rows; `None` when they fit.
-fn condensed(runs: &[crate::layout::Run]) -> Option<f64> {
+/// The character spacing and glyph scale that keep each line of the paragraph `runs` as wide in
+/// Word as on the page ([`fit::condensed`]), measured on its blocks' rows; `None` when they fit.
+fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
     let mut seen: Vec<*const crate::layout::Block> = Vec::new();
-    let mut need: Option<f64> = None;
+    let mut need: Option<fit::Condense> = None;
     for r in runs {
         let b = r.block;
         let ptr: *const crate::layout::Block = b;
@@ -120,7 +120,7 @@ fn condensed(runs: &[crate::layout::Run]) -> Option<f64> {
         let rows = (b.rows.len() == b.row_boxes.len()).then(|| b.rows.iter().zip(&b.row_boxes).map(|(row, r)| (row.text.as_str(), width(r))));
         let block_need = fit::condensed(&props, one.into_iter().chain(rows.into_iter().flatten()));
         need = match (need, block_need) {
-            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), Some(b)) => Some(a.tighter(b)),
             (a, b) => a.or(b),
         };
     }
@@ -1207,7 +1207,11 @@ impl<'a> Builder<'a> {
                 let condensed = if word { condensed(&runs) } else { None };
                 for r in &runs {
                     let props = chr(r.block.size, r.block.bold, r.block.italic, r.block.color);
-                    let word_props = || CharProps { spacing: condensed.map(|s| s as f32), ..with_font(props.clone(), &r.block.font) };
+                    let word_props = || CharProps {
+                        spacing: condensed.and_then(|c| c.spacing).map(|s| s as f32),
+                        scale: condensed.and_then(|c| c.scale).map(|s| s as f32),
+                        ..with_font(props.clone(), &r.block.font)
+                    };
                     match (word, self.page_number.as_deref()) {
                         (true, Some(n)) => push_with_page_field(&mut p, &r.text, n, word_props()),
                         (true, None) => push_text(&mut p, &r.text, word_props()),
