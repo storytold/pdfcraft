@@ -311,8 +311,22 @@ impl DataNode {
         self.apply_with(op, DataWriteOptions::new());
     }
 
-    /// [`Self::apply`] as [`write_data_ops_with_options`] writes the packet with `opts`.
+    /// [`Self::apply`] as [`write_data_ops_with_options`] writes the packet with `opts`, for a
+    /// template that binds in the default mode.
     pub fn apply_with(&mut self, op: &DataOp, opts: DataWriteOptions) {
+        self.apply_in(op, opts, false);
+    }
+
+    /// [`Self::apply_with`] for `tpl`, as [`write_data_ops_with_options`] writes the packet for
+    /// it: in `matchTemplate` mode (XFA 3.3 p. 185) every value has a node of its own, even an
+    /// empty one.
+    pub fn apply_for(&mut self, op: &DataOp, tpl: &Template, opts: DataWriteOptions) {
+        self.apply_in(op, opts, tpl.match_template);
+    }
+
+    /// `own_node`: an empty value at a missing node adds it, as the packet writer does in
+    /// `matchTemplate` mode.
+    fn apply_in(&mut self, op: &DataOp, opts: DataWriteOptions, own_node: bool) {
         // One budget for the op's whole path, as `Build::at` bounds a write.
         let mut budget = build::MAX_NEW_NAME_BYTES;
         let grouped = opts.grouped_attributes == GroupedAttributes::Promote;
@@ -322,8 +336,8 @@ impl DataNode {
                     v.clone_from(text);
                     return;
                 }
-                // An empty value adds no node, as the packet writer adds none.
-                if text.is_empty() && self.get(path).is_none() {
+                // An empty value adds no node unless each value has its own, as in the packet.
+                if text.is_empty() && !own_node && self.get(path).is_none() {
                     return;
                 }
                 if grouped {

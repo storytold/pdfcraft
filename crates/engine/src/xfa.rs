@@ -575,7 +575,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// is not rebuilt for it).
     fn value_op(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
         let op = pdfcraft_xfa::DataOp::Value { path, text };
-        self.data.get_or_insert_with(Default::default).apply(&op);
+        self.data.get_or_insert_with(Default::default).apply_for(&op, self.tpl, pdfcraft_xfa::DataWriteOptions::new());
         self.pending.push(op);
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
@@ -669,7 +669,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Change the data's structure (and the in-memory copy scripts read): the form is rebuilt
     /// for the next script.
     fn data_op(&mut self, op: pdfcraft_xfa::DataOp) {
-        self.data.get_or_insert_with(Default::default).apply(&op);
+        self.data.get_or_insert_with(Default::default).apply_for(&op, self.tpl, pdfcraft_xfa::DataWriteOptions::new());
         self.pending.push(op);
         self.invalidate();
     }

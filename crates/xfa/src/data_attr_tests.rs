@@ -309,6 +309,24 @@ fn an_empty_value_at_a_missing_node_adds_nothing_live_as_in_the_packet() {
 }
 
 #[test]
+fn in_match_template_mode_an_empty_value_at_a_missing_node_adds_it_live_as_in_the_packet() {
+    // Every value has a node of its own in matchTemplate mode (p. 185), an empty one too.
+    let xdp = registration(r#"mergeMode="matchTemplate""#);
+    let apt = som_to_path("registration[0].apt[0]");
+    let ops = [DataOp::Value { path: apt.clone(), text: String::new() }];
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let tpl = crate::script::template_of(&doc).unwrap();
+    let mut live = parse_datasets(&xdp).unwrap();
+    assert!(live.get(&apt).is_none());
+    live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
+    let w = write_data_ops_with(&mut doc, &tpl, &ops, None).unwrap();
+    assert!(w.written, "{w:?}");
+    let packet = parse_datasets(&saved(&doc)).unwrap();
+    assert!(packet.get(&apt).is_some(), "{}", saved(&doc));
+    assert_eq!(live, packet, "{}", saved(&doc));
+}
+
+#[test]
 fn an_empty_value_at_an_existing_node_or_attribute_clears_it_live_as_in_the_packet() {
     // `city` is an element; `apt` is the attribute of the `street` data value.
     for name in ["city", "apt"] {
@@ -341,6 +359,11 @@ fn match_template_rows_added_under_a_data_value_promote_none_of_its_attributes()
         assert!(xdp.contains("<line") && xdp.contains(r#"apt="2""#), "{how}: {xdp}");
         assert!(!xdp.contains("<apt>") && !xdp.contains("<note>"), "{how}: {xdp}");
     }
+    // Live, the row is added and nothing is copied out either.
+    let mut live = parse_datasets(&xdp).unwrap();
+    live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
+    let street = live.get(&som_to_path("registration[0].street[0]")).unwrap();
+    assert_eq!(street.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["line"], "{street:?}");
 }
 
 #[test]
