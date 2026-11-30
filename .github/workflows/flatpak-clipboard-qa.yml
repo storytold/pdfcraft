@@ -7,7 +7,7 @@ permissions:
 jobs:
   gui:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,5 +23,19 @@ jobs:
           flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak --user install -y flathub org.freedesktop.Platform//25.08
           flatpak --user install -y "$RUNNER_TEMP"/bundle/*.flatpak
+      - name: Build the integrated regression candidate
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_DEV_INCREMENTAL: "false"
+        run: |
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev
+          git fetch origin qa/pdfcraft-0231-combined
+          git worktree add --detach "$RUNNER_TEMP/candidate" FETCH_HEAD
+          cd "$RUNNER_TEMP/candidate"
+          cargo +stable build --locked -p pdfcraft
+          mkdir -p "$HOME/Documents"
+          git rev-parse HEAD
+          cp target/debug/pdfcraft "$HOME/Documents/pdfcraft-clipboard-candidate"
+          echo "PDFCRAFT_QA_EXEC=$HOME/Documents/pdfcraft-clipboard-candidate" >> "$GITHUB_ENV"
       - name: Copy document text to another app and paste into Find
         run: dbus-run-session -- bash .github/qa/flatpak-clipboard.sh

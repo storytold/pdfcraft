@@ -21,7 +21,9 @@ p.drawString(100,600,'PdfCraft outbound seat probe')
 p.save()
 PY
 export PDFCRAFT_CONTROL_TOKEN="$(openssl rand -hex 32)"
-flatpak run --filesystem="$CLIP_DIR:ro" --env=PDFCRAFT_CONTROL_TOKEN="$PDFCRAFT_CONTROL_TOKEN" --env=PDFCRAFT_RENDERER=gl ai.storyteller.pdfcraft --new-window --control 48572 "$CLIP_DIR/clipboard-source.pdf" >/tmp/pdfcraft.out 2>&1 &
+cmd=()
+if [ -n "${PDFCRAFT_QA_EXEC:-}" ]; then cmd+=(--command="$PDFCRAFT_QA_EXEC"); fi
+flatpak run "${cmd[@]}" --filesystem="$CLIP_DIR:ro" --env=PDFCRAFT_CONTROL_TOKEN="$PDFCRAFT_CONTROL_TOKEN" --env=PDFCRAFT_RENDERER=gl ai.storyteller.pdfcraft --new-window --control 48572 "$CLIP_DIR/clipboard-source.pdf" >/tmp/pdfcraft.out 2>&1 &
 for i in $(seq 80); do
   swaymsg -t get_tree | jq -e '..|objects|select(.focused == true and (.app_id // ""|ascii_downcase|contains("pdfcraft")))' >/dev/null && break
   sleep 1
