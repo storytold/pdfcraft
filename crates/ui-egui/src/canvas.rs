@@ -1784,6 +1784,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
         text_style: &app.text_style,
+        text_font_page: app.text_font_page,
         allowed,
         can_modify,
         can_crop: can_modify,
@@ -1849,6 +1850,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
+                .floating_scrollbars()
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
