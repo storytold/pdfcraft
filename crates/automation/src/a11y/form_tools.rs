@@ -135,13 +135,12 @@ impl Automation {
     pub(crate) fn js_tool_button(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
         let source = self.session.script_tool_button_source(id, a.str("name")?).map_err(failed)?;
-        let mut output = self.js_run(&Args(&json!({"doc":id.0,"script":source,"answers":a.0.get("answers").cloned().unwrap_or(json!([]))})))?;
-        let document = self.doc(a)?;
-        let summary = crate::json::summary(document);
-        for key in ["doc", "pages", "dirty", "undo", "redo"] {
-            output[key] = summary[key].clone();
-        }
-        Ok(output)
+        self.js_run(&Args(&json!({
+            "doc": id.0,
+            "script": source,
+            "answers": a.0.get("answers").cloned().unwrap_or(json!([])),
+            "attachment_input": a.get("attachment_input"),
+        })))
     }
     /// `js_run`: run `script` in the document, or as button `field`'s script, and report its
     /// messages, console lines, requests, error, the failing document scripts' errors and result.
@@ -187,10 +186,15 @@ impl Automation {
         }
         let reqs: Vec<Value> = o.requests.iter().map(request_json).collect();
         let alerts: Vec<Value> = o.alerts.iter().map(alert_json).collect();
-        Ok(with_warnings(
-            json!({ "alerts": alerts, "console": o.console, "requests": reqs, "error": o.error, "document_errors": o.doc_errors, "result": o.result, "standalone": standalone }),
-            edit.errors,
-        ))
+        let mut output = crate::json::summary(self.doc(a)?);
+        output["alerts"] = json!(alerts);
+        output["console"] = json!(o.console);
+        output["requests"] = json!(reqs);
+        output["error"] = json!(o.error);
+        output["document_errors"] = json!(o.doc_errors);
+        output["result"] = json!(o.result);
+        output["standalone"] = json!(standalone);
+        Ok(with_warnings(output, edit.errors))
     }
 
     /// `link_run_javascript`: run the JavaScript action of link `index` on page `page` (both

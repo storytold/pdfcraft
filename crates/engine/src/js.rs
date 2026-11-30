@@ -1569,7 +1569,7 @@ impl Session {
         if !o.page_changes.is_empty() {
             edits.push(Edit::ScriptPages { changes: o.page_changes.clone() });
         }
-        if !o.document_changes.is_empty() {
+        if o.error.is_none() && !o.document_changes.is_empty() {
             // Bookmark edits do not read form values. Keep resets adjacent to the
             // value writeback so they can defer intermediate calculation callbacks.
             edits.push(Edit::ScriptBookmarks { changes: o.document_changes.clone() });

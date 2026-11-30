@@ -1,6 +1,7 @@
 //! Live outline objects; edits are replayed by the engine in the script's undo transaction.
 use crate::host::{arg, error, function, host, s, text_with_budget};
 use crate::{Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer, js_string};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bookmark {
@@ -171,8 +172,17 @@ fn create_child(_: &JsValue, args: &[JsValue], parent: &u64, ctx: &mut Context) 
     }
     let siblings = h.doc.bookmarks.iter().filter(|b| b.path.len() == parent_path.len() + 1 && b.path.starts_with(&parent_path)).count();
     let index = (requested as usize).min(siblings);
-    // PDF objects use at most 48 bits. Temporary identities last only for this outcome.
-    let child = (1 << 63) | h.document_changes.len() as u64;
+    // Keep temporary identities outside the PDF object range and unique across invocations:
+    // the realm can retain a handle after the outcome that created it is gone.
+    static NEXT_CHILD: AtomicU64 = AtomicU64::new(1 << 63);
+    let mut child = NEXT_CHILD.load(Relaxed);
+    loop {
+        let next = child.checked_add(1).ok_or_else(|| error("bookmark identity limit exceeded"))?;
+        match NEXT_CHILD.compare_exchange_weak(child, next, Relaxed, Relaxed) {
+            Ok(_) => break,
+            Err(current) => child = current,
+        }
+    }
     for bookmark in &mut h.doc.bookmarks {
         shift_for_insertion(&mut bookmark.path, &parent_path, index);
     }

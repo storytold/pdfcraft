@@ -577,11 +577,16 @@ fn set_document_info(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let display = canonical.map_or(key.clone(), str::to_ascii_lowercase);
     h.doc.info.retain(|(key, _)| key != &display && key != stored);
     if !value.is_empty() {
-        h.doc.info.push((display, value));
+        h.doc.info.push((display.clone(), value.clone()));
     }
     drop(h);
     let target = arg(args, 0).as_object().ok_or_else(|| error("document info is unavailable"))?;
-    target.set(JsString::from(key), arg(args, 2), true, ctx)?;
+    if let Some(standard) = canonical {
+        target.set(JsString::from(standard), s(&value), true, ctx)?;
+        target.set(JsString::from(display), s(&value), true, ctx)?;
+    } else {
+        target.set(JsString::from(key), arg(args, 2), true, ctx)?;
+    }
     Ok(true.into())
 }
 

@@ -119,8 +119,10 @@ fn custom_elements(
                         image.revision = state.revision;
                         if image.value != e.value {
                             image.value.clone_from(&e.value);
-                            image.texture =
-                                dialog_image(&e.value).map(|pixels| ui.ctx().load_texture("dialog image", pixels, egui::TextureOptions::LINEAR));
+                            let max_side = ui.input(|input| input.max_texture_side);
+                            image.texture = dialog_image(&e.value)
+                                .filter(|pixels| pixels.size.into_iter().all(|side| side <= max_side))
+                                .map(|pixels| ui.ctx().load_texture("dialog image", pixels, egui::TextureOptions::LINEAR));
                         }
                     }
                     if let Some(texture) = &image.texture {
@@ -357,6 +359,7 @@ pub(crate) struct Pending {
     dialog: Option<DialogId>,
     asked: Option<Asked>,
     started: Instant,
+    prompt_started: Instant,
     zoom: f64,
     page: usize,
 }
@@ -368,7 +371,7 @@ impl Pending {
             && self.serial == serial
             && matches!(self.custom_prompt, Some(ScriptPrompt::File))
             && self.file_read.is_none()
-            && self.started.elapsed() < PROMPT_TIMEOUT
+            && self.prompt_started.elapsed() < PROMPT_TIMEOUT
     }
     /// Whether this invocation is waiting for an explicit user reply rather than worker execution.
     pub(crate) fn has_prompt(&self) -> bool {
@@ -645,7 +648,6 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
     }
     pending.dialog = None;
     pending.asked = None;
-    pending.started = Instant::now();
     frame::request_repaint_after(ctx, 0.0);
 }
 
@@ -694,6 +696,7 @@ impl PdfCraftApp {
         let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
         let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
+        let started = Instant::now();
         match start(&mut self.session) {
             Ok(run) => {
                 self.script_pending = Some(Pending {
@@ -702,7 +705,8 @@ impl PdfCraftApp {
                     custom_prompt: None,
                     dialog: None,
                     asked: None,
-                    started: Instant::now(),
+                    started,
+                    prompt_started: started,
                     zoom,
                     page,
                     focus: false,
@@ -764,13 +768,13 @@ impl PdfCraftApp {
     ) -> ScriptPick<T> {
         let target = self.pick_target(Some(pending.run.id));
         let (send, result) = std::sync::mpsc::channel();
-        pending.started = Instant::now();
+        pending.prompt_started = Instant::now();
         let token = pending.token.clone();
         self.pick_file(request, target, move |app, ctx, picked| {
             if !app.script_pending.as_ref().is_some_and(|pending| {
                 std::sync::Arc::ptr_eq(&pending.token, &token)
                     && pending.has_prompt()
-                    && pending.started.elapsed() < PROMPT_TIMEOUT
+                    && pending.prompt_started.elapsed() < PROMPT_TIMEOUT
                     && app.session.script_pending_current(&pending.run)
             }) {
                 return;
@@ -801,17 +805,14 @@ impl PdfCraftApp {
             self.session.discard_javascript(&pending.run);
             return;
         }
-        if pending.has_prompt() && pending.started.elapsed() >= PROMPT_TIMEOUT {
+        if pending.has_prompt() && pending.prompt_started.elapsed() >= PROMPT_TIMEOUT {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
             self.notify("The form script timed out; its result was discarded");
             return;
         }
-        if let Some(result) = finish_pick(&mut pending.pdf_pick).or_else(|| finish_pick(&mut pending.form_data_pick)) {
-            if let Some(error) = result {
-                self.notify(tl!(&error));
-            }
-            pending.started = Instant::now();
+        if let Some(Some(error)) = finish_pick(&mut pending.pdf_pick).or_else(|| finish_pick(&mut pending.form_data_pick)) {
+            self.notify(tl!(&error));
         }
         if let Some((serial, read)) = pending.file_read.as_ref() {
             let serial = *serial;
@@ -822,7 +823,9 @@ impl PdfCraftApp {
             };
             if let Some(result) = result {
                 pending.file_read = None;
-                if pending.started.elapsed() < PROMPT_TIMEOUT && serial == pending.serial && matches!(pending.custom_prompt, Some(ScriptPrompt::File))
+                if pending.prompt_started.elapsed() < PROMPT_TIMEOUT
+                    && serial == pending.serial
+                    && matches!(pending.custom_prompt, Some(ScriptPrompt::File))
                 {
                     match result {
                         Ok(text) => reply_to_prompt(ctx, &mut pending, Some(text), false),
@@ -900,7 +903,7 @@ impl PdfCraftApp {
                     pending.serial = pending.serial.saturating_add(1);
                     pending.dialog_state.revision = pending.serial;
                     pending.focus = true;
-                    pending.started = Instant::now();
+                    pending.prompt_started = Instant::now();
                     pending.custom_prompt = Some(prompt);
                     pending.reply = Some(reply);
                 }
@@ -909,7 +912,7 @@ impl PdfCraftApp {
                         pending.reply = Some(reply);
                         pending.dialog = Some(dialog);
                         pending.asked = Some(asked);
-                        pending.started = Instant::now();
+                        pending.prompt_started = Instant::now();
                     }
                     // Dropping `reply` cancels the question for the worker.
                     None => drop(reply),
@@ -1056,11 +1059,18 @@ impl PdfCraftApp {
                     use std::io::Read;
                     let _slot = slot;
                     let result = (|| {
-                        if !std::fs::metadata(&path)?.is_file() {
+                        #[cfg(unix)]
+                        let file = {
+                            use rustix::fs::{Mode, OFlags, open};
+                            std::fs::File::from(open(&path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?)
+                        };
+                        #[cfg(not(unix))]
+                        let file = std::fs::File::open(path)?;
+                        if !file.metadata()?.is_file() {
                             return Err(std::io::Error::other("not a regular file"));
                         }
                         let mut text = String::new();
-                        std::fs::File::open(path)?.take((8 << 20) + 1).read_to_string(&mut text)?;
+                        file.take((8 << 20) + 1).read_to_string(&mut text)?;
                         if text.len() > 8 << 20 {
                             return Err(std::io::Error::other("limit: 8 MiB"));
                         }
@@ -1276,7 +1286,12 @@ mod review13_ui_tests {
                 assert!(app.script_pending.as_ref().unwrap().dialog.is_some());
             }
             if timeout {
-                app.script_pending.as_mut().unwrap().started = Instant::now() - Duration::from_secs(if prompt { 301 } else { 11 });
+                let pending = app.script_pending.as_mut().unwrap();
+                if prompt {
+                    pending.prompt_started = Instant::now() - PROMPT_TIMEOUT - Duration::from_secs(1);
+                } else {
+                    pending.started = Instant::now() - pending.run.timeout - Duration::from_secs(1);
+                }
             } else {
                 app.views.iter_mut().find(|v| v.id == id).unwrap().view.zoom += 1.0;
             }
@@ -1314,6 +1329,29 @@ mod review13_ui_tests {
         app.poll_script_dialog(&ctx);
         assert!(app.script_pending.is_none());
         assert!(app.posted_notices.is_empty());
+    }
+
+    #[test]
+    fn replying_to_a_prompt_does_not_extend_the_run_deadline() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        app.start_ui_script(id, "1 + 1;", None, None);
+        let pending = app.script_pending.as_mut().unwrap();
+        let InteractiveEvent::Complete(mut out) = pending.run.receiver.recv_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected the script to finish");
+        };
+        pending.started = Instant::now() - pending.run.timeout - Duration::from_secs(1);
+        let (reply, answered) = std::sync::mpsc::channel();
+        pending.reply = Some(reply);
+        reply_to_prompt(&ctx, pending, Some("answer".into()), false);
+        assert_eq!(answered.try_recv().unwrap().as_deref(), Some("answer"));
+        out.completed_at = Some(Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(InteractiveEvent::Complete(out)).unwrap();
+        pending.run.receiver = rx;
+        app.poll_script_dialog(&ctx);
+        assert!(app.script_pending.is_none());
+        assert_eq!(app.posted_notices, [PostedNotice::new("The form script timed out; its result was discarded")]);
     }
 
     /// Comparison completion preserves globals and sends Save As/Print to its source document.

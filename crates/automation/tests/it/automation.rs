@@ -9892,6 +9892,20 @@ fn script_dialog_and_tool_button_commit_answers_without_replaying_callbacks() {
         assert_eq!(cancelled[key], out[key]);
     }
     assert_eq!(ok(&mut a, "js_run", json!({"doc":doc,"script":"getField('class').value"}))["result"], "Wizard");
+    let saved = ok(&mut a, "doc_save", json!({"doc":doc,"path":"before-attachment.pdf"}));
+    assert_eq!(saved["document"]["dirty"], false);
+    ok(
+        &mut a,
+        "js_run",
+        json!({"doc":doc,"script":"app.addToolButton({cName:'attach',cLabel:'Attach file',cExec:\"importDataObject('Guide.pdf')\"})"}),
+    );
+    let cancelled = ok(&mut a, "js_tool_button", json!({"doc":doc,"name":"attach"}));
+    assert_eq!(cancelled["standalone"][0]["cancelled"], true);
+    err(&mut a, "js_tool_button", json!({"doc":doc,"name":"attach","attachment_input":"../outside.pdf"}));
+    let attached = ok(&mut a, "js_tool_button", json!({"doc":doc,"name":"attach","attachment_input":"a.pdf"}));
+    assert_eq!(attached["standalone"][0]["attachment"], "Guide.pdf");
+    assert_eq!(attached["dirty"], true);
+    assert_ne!(attached["undo"], saved["document"]["undo"]);
 }
 
 #[test]
@@ -15765,7 +15779,7 @@ fn selected_pdf_custom_icons_render_after_reopen_and_undo_with_the_import() {
     assert_eq!(pixels(&mut a, dest), before);
     let interrupted = script.replace("source.closeDoc(true);", "throw Error('interrupted');");
     let failed = ok(&mut a, "js_run", json!({"doc":dest,"script":interrupted,"answers":selected}));
-    assert!(failed["error"].is_string(), "{failed}");
+    assert!(failed["error"].as_str().is_some_and(|error| error.contains("interrupted")), "{failed}");
     assert_eq!(pixels(&mut a, dest), before);
     let result = ok(&mut a, "js_run", json!({"doc":dest,"script":script,"answers":selected}));
     assert_eq!(result["error"], Value::Null, "{result}");
@@ -15888,6 +15902,14 @@ fn standalone_script_workflows_reopen_with_the_selected_pages_fields_and_attachm
         let made = ok(&mut a, "js_run", json!({"doc":source,"script":format!("var from = this; from.extractPages({{nStart:0,nEnd:{end}}});")}));
         assert!(made["error"].is_null(), "{made}");
         let generated = made["standalone"][0]["document"]["doc"].as_u64().unwrap();
+        assert_eq!(made["doc"], source);
+        assert_ne!(generated, source);
+        let failed = ok(
+            &mut a,
+            "js_run",
+            json!({"doc":generated,"script":"bookmarkRoot.createChild('Dropped','pageNum=0'); var stale = bookmarkRoot.children[0]; throw Error('drop bookmark');"}),
+        );
+        assert!(failed["error"].as_str().is_some_and(|error| error.contains("drop bookmark")), "{failed}");
         let carried = ok(&mut a, "js_run", json!({"doc":generated,"script":"[getField('status').value, info.Revision].join('/')"}));
         assert_eq!(carried["result"], "source/synthetic", "{carried}");
         let extracted = page_text(&mut a, generated);
@@ -15902,14 +15924,21 @@ fn standalone_script_workflows_reopen_with_the_selected_pages_fields_and_attachm
         assert_eq!(ok(&mut a, "doc_info", json!({"doc":generated}))["attachments"], json!([]));
         let followup = format!(
             "removeScript('unused'); createTemplate({{cName:'Extra',nPage:{end}}}).hidden = true; \
-             info.Title = '{label}'; finishSheet('{label}'); \
+             var metadata = info; metadata.title = 123; \
+             if (metadata.Title !== '123') throw Error('stale Title alias'); \
+             metadata.Title = '{label}'; if (metadata.title !== '{label}') throw Error('stale title alias'); finishSheet('{label}'); \
              bookmarkRoot.createChild({{cName:'Tools',cExpr:'calculateNow()',nIndex:0}}); \
+             if (typeof stale !== 'object') throw Error('missing retained bookmark handle'); \
+             var staleRejected = false; try {{ stale.name = 'wrong'; }} catch (e) {{ staleRejected = true; }} \
+             if (!staleRejected) throw Error('stale bookmark handle accepted'); \
              var tools = bookmarkRoot.children[0]; tools.style = 2; \
              tools.createChild({{cName:'Guide',cExpr:\"exportDataObject('Guide.pdf')\",nIndex:0}}); \
              bookmarkRoot.createChild('Start','pageNum=0',0); tools.children[0].color = ['RGB',0.3,0.4,0.5]; {import}"
         );
         let edited = ok(&mut a, "js_run", json!({"doc":generated,"script":followup,"attachment_input":"selected.pdf"}));
         assert!(edited["error"].is_null(), "{edited}");
+        assert_eq!(edited["dirty"], true);
+        assert!(edited["undo"].as_str().is_some(), "{edited}");
         let path = format!("{label}.pdf");
         err(&mut a, "doc_save", json!({"doc":generated,"path":"."}));
         ok(&mut a, "doc_save", json!({"doc":generated,"path":path}));
