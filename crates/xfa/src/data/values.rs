@@ -206,9 +206,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => {
                 let text = radio_dataset_value(doc, f, sel);
                 // A group kept in the long format is written in it: the first button whose on
-                // value is the choice gets it in its element, and the others are emptied. A
-                // choice no button has goes to the group's node, which reports it as unwritable
-                // rather than clearing every button.
+                // value is the choice gets it in its element, and the others their off values
+                // (each button binds to its own element). A choice no button has goes to the
+                // group's node, which reports it as unwritable rather than clearing every button.
                 let long = group_at(tpl, &som).and_then(|g| {
                     let data = data.get_or_insert_with(|| datasets_of(doc));
                     let buttons = data.as_ref()?.get(&path)?.long_group(g)?;
@@ -217,15 +217,15 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                         buttons
                             .into_iter()
                             .enumerate()
-                            .map(|(i, b)| (b.name.to_string(), b.index, (Some(i) == chosen).then_some(b.on)))
+                            .map(|(i, b)| (b.name.to_string(), b.index, if Some(i) == chosen { b.on } else { b.off }))
                             .collect::<Vec<_>>(),
                     )
                 });
                 if let Some(buttons) = long {
-                    for (name, index, on) in buttons {
+                    for (name, index, value) in buttons {
                         let mut at = path.clone();
                         at.push((name.clone(), index));
-                        out.push(Want { som: format!("{som}.{name}[{index}]"), path: at, text: on.unwrap_or_default(), ensure: false });
+                        out.push(Want { som: format!("{som}.{name}[{index}]"), path: at, text: value, ensure: false });
                     }
                     continue;
                 }

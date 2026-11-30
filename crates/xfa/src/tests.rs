@@ -1819,6 +1819,26 @@ fn a_static_group_in_the_long_data_format_is_read_and_written_in_that_format() {
     assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
 }
 
+/// In the long data format each button binds to its own element, so a button that is not chosen
+/// writes its off value (its second item) there, and one without an off value writes nothing.
+#[test]
+fn a_group_in_the_long_data_format_writes_each_unchosen_buttons_off_value() {
+    let tpl = template_with_data(1, "<form><head><answer><yes>Y</yes><no/></answer></head></form>")
+        .replace("<items><text>Y</text></items>", "<items><text>Y</text><text>off</text></items>");
+    assert!(tpl.contains("<text>off</text>"), "the fixture was reshaped");
+    let mut doc = Document::open(Arc::new(shell(&tpl))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let answer = fields.iter_mut().find(|f| f.name == "answer").expect("the group's field");
+    assert_eq!(answer.data, FieldData::Radio(Some("Y".into())), "read from the long format");
+    answer.data = FieldData::Radio(Some("N".into()));
+    let w = write_datasets(&mut doc, &fields).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let d = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    let at = |button: &str| d.text_at(&som_to_path(&format!("form[0].head[0].answer[0].{button}[0]"))).map(str::to_string);
+    assert_eq!((at("yes").as_deref(), at("no").as_deref()), (Some("off"), Some("N")));
+}
+
 /// The AcroForm's terminal fields as the engine would hand them over.
 fn field_data(doc: &Document) -> Vec<FieldDatum> {
     let root = doc.get(doc.root().unwrap());

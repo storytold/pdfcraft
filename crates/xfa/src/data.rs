@@ -71,6 +71,8 @@ pub(crate) struct LongButton<'a> {
     pub index: usize,
     /// What its element holds when it is the chosen one.
     pub on: String,
+    /// What its element holds when another one is chosen: its second item, else nothing.
+    pub off: String,
     /// What its element holds now; `None` when the data has no element for it.
     pub text: Option<&'a str>,
 }
@@ -98,7 +100,8 @@ impl DataNode {
             *count += 1;
             let element = elements.get(name).and_then(|e| e.get(index)).copied();
             any |= element.is_some();
-            buttons.push(LongButton { name, index, on: g.on_value(i), text: element.map(|e| e.text.as_str()) });
+            let off = f.items.get(1).cloned().unwrap_or_default();
+            buttons.push(LongButton { name, index, on: g.on_value(i), off, text: element.map(|e| e.text.as_str()) });
         }
         any.then_some(buttons)
     }
