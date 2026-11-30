@@ -878,6 +878,9 @@ struct Builder<'a> {
     /// The page's line pitch as a share of the text size, from its paragraphs of several lines:
     /// a paragraph of one line is spaced with it.
     line_ratio: Option<f64>,
+    /// On a page without paragraphs of several lines, the step between its one-line paragraphs
+    /// as a share of the text size: they are spaced with it.
+    step_ratio: Option<f64>,
     /// The page's floats that text keeps above and below (Word only): the boxes (y up) of its
     /// islands, and the bottom of what flowed last on the page, so a table that the PDF sets
     /// below a float starts below it ([`Builder::clear_floats`]).
@@ -923,6 +926,7 @@ impl<'a> Builder<'a> {
             flow_top: None,
             flow_start: 0,
             line_ratio: None,
+            step_ratio: None,
             floats: Vec::new(),
             flowed_bottom: None,
             icons: Vec::new(),
@@ -1396,7 +1400,7 @@ impl<'a> Builder<'a> {
             p.props.align = None;
         }
         let fits = |pitch: &f64| pitch.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(pitch);
-        let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.map(|r| r * size)).filter(fits);
+        let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.or(self.step_ratio).map(|r| r * size)).filter(fits);
         if let Some(pitch) = pitch {
             p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
         }
@@ -1545,6 +1549,30 @@ impl<'a> Builder<'a> {
             .filter(|r| r.is_finite() && (MIN_PITCH..=MAX_PITCH).contains(r))
             .collect();
         ratios.sort_by(f64::total_cmp);
+        // A page of one-line paragraphs (a table of contents, a list of entries) has none to
+        // measure: its paragraphs are then spaced at the median step from one such line to the
+        // next, where both are in one size (within the half point [`body_size`] measures sizes
+        // to), as the lines of one paragraph would be. A table's cells keep their own spacing.
+        self.step_ratio = None;
+        if ratios.is_empty() {
+            let lines: Vec<(f64, measure::Lines)> = page_items
+                .iter()
+                .filter_map(|it| if let Item::Para(runs, _) = it { Some(runs) } else { None })
+                .filter_map(|runs| Some((runs.iter().map(|r| r.block.size).fold(0.0, f64::max), measure::lines(runs)?)))
+                .collect();
+            let mut steps: Vec<f64> = lines
+                .windows(2)
+                .filter_map(|w| match w {
+                    [(sa, a), (sb, b)] if a.count == 1 && b.count == 1 && *sa > 0.0 && (sa - sb).abs() <= 0.5 => {
+                        Some((a.last_bottom - b.first_bottom) / sa)
+                    }
+                    _ => None,
+                })
+                .filter(|r| r.is_finite() && (MIN_PITCH..=MAX_PITCH).contains(r))
+                .collect();
+            steps.sort_by(f64::total_cmp);
+            self.step_ratio = steps.get(steps.len() / 2).copied();
+        }
         self.line_ratio = ratios.get(ratios.len() / 2).copied();
         self.prev_bottom = None;
         self.flow_start = self.body.len();

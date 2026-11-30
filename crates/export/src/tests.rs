@@ -5220,3 +5220,17 @@ fn a_leader_is_a_right_tab_stop_that_draws_its_dots() {
         assert!(prose.plain_text().contains(". . .") && prose.props.tabs.is_none(), "{:?}", prose.plain_text());
     }
 }
+
+/// A page of one-line paragraphs (a table of contents) keeps the pitch the PDF sets them at,
+/// though none of them has a second line to measure it by.
+#[test]
+fn one_line_entries_keep_their_pitch() {
+    for (size, pitch) in [(10.0, 1.05), (9.0, 1.4), (12.0, 1.2)] {
+        let paras = read_paragraphs(&[contents_page(&CONTENTS, size, pitch, '.', false)]);
+        for title in CONTENTS.iter().skip(1) {
+            let p = paras.iter().find(|p| p.plain_text().contains(title)).unwrap();
+            let Some(craft_wordmodel::props::LineSpacing::Exactly(pt)) = p.props.line_spacing else { panic!("{size}: {:?}", p.props.line_spacing) };
+            assert!((f64::from(pt) - pitch * size).abs() < 0.1, "{size} {pitch}: {pt}");
+        }
+    }
+}
