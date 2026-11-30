@@ -2488,22 +2488,42 @@ const MIN_FIGURE_PARTS: usize = 4;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_LABEL_LINES: f64 = 3.5;
 
-/// The figures `page` draws with boxes and lines: clusters of its filled boxes and rules (parts
-/// within [`FIGURE_LINK`] of each other), with at least [`MIN_FIGURE_PARTS`] parts and a coloured
-/// box among them, holding two or more labels and nothing but labels (short upright text), no
-/// table, and less than [`MAX_FIGURE`] of the page. Each figure's box, and the blocks it holds.
-/// Pages with more parts than [`MAX_DRAWINGS`] have none.
-fn drawn_figures(page: &Page) -> Vec<([f64; 4], Vec<usize>)> {
+/// A figure a page draws ([`drawn_figures`]).
+struct Figure {
+    /// Its box on the page.
+    rect: [f64; 4],
+    /// The blocks it holds, its labels.
+    labels: Vec<usize>,
+    /// Curves or slanted lines are among its parts, which Word's boxes and lines can't draw: the
+    /// figure is pictured whole ([`drawn_path_figures`]).
+    curved: bool,
+}
+
+/// The figures `page` draws: clusters of its filled boxes, rules and other painted paths
+/// (curves, slanted lines; parts within [`FIGURE_LINK`] of each other), with at least
+/// [`MIN_FIGURE_PARTS`] parts and a coloured box or a path among them, holding two or more labels
+/// and nothing but labels (short upright text), no table, and less than [`MAX_FIGURE`] of the
+/// page. A figure with paths in it (a chart) takes in the labels set around its drawing
+/// ([`with_labels`]). Pages with more parts than [`MAX_DRAWINGS`] have none.
+fn drawn_figures(page: &Page) -> Vec<Figure> {
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
     let area = |r: &[f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
     let page_area = page.width * page.height;
-    // (box, is a coloured fill)
-    let parts: Vec<([f64; 4], bool)> = page
+    // A white fill or path is paper, not a part.
+    let paper = |c: &[f64; 3]| c.iter().all(|v| *v >= 0.99);
+    // (box, is a coloured fill or a path, is a path)
+    let parts: Vec<([f64; 4], bool, bool)> = page
         .fills
         .iter()
-        .filter(|f| finite(&f.rect) && !f.color.iter().all(|c| *c >= 0.99) && area(&f.rect) < MAX_FIGURE * page_area)
-        .map(|f| (f.rect, true))
-        .chain(page.rules.iter().filter(|r| finite(r)).map(|r| (*r, false)))
+        .filter(|f| finite(&f.rect) && !paper(&f.color) && area(&f.rect) < MAX_FIGURE * page_area)
+        .map(|f| (f.rect, true, false))
+        .chain(page.rules.iter().filter(|r| finite(r)).map(|r| (*r, false, false)))
+        .chain(
+            page.paths
+                .iter()
+                .filter(|p| finite(&p.rect) && !p.color.as_ref().is_some_and(paper) && area(&p.rect) < MAX_FIGURE * page_area)
+                .map(|p| (p.rect, true, true)),
+        )
         .collect();
     if parts.len() < MIN_FIGURE_PARTS || parts.len() > MAX_DRAWINGS {
         return Vec::new();
@@ -2538,21 +2558,32 @@ fn drawn_figures(page: &Page) -> Vec<([f64; 4], Vec<usize>)> {
             }
         }
     }
-    let mut clusters: std::collections::BTreeMap<usize, ([f64; 4], usize, bool)> = std::collections::BTreeMap::new();
+    let mut clusters: std::collections::BTreeMap<usize, ([f64; 4], usize, bool, bool)> = std::collections::BTreeMap::new();
     for i in 0..parts.len() {
-        let Some(&(r, fill)) = parts.get(i) else { continue };
+        let Some(&(r, fill, path)) = parts.get(i) else { continue };
         let k = find(&mut root, i);
-        let e = clusters.entry(k).or_insert((r, 0, false));
+        let e = clusters.entry(k).or_insert((r, 0, false, false));
         e.0 = [e.0[0].min(r[0]), e.0[1].min(r[1]), e.0[2].max(r[2]), e.0[3].max(r[3])];
         e.1 += 1;
         e.2 |= fill;
+        e.3 |= path;
     }
     let mut tables: Option<Vec<[f64; 4]>> = None;
     let mut out = Vec::new();
-    for (bbox, count, filled) in clusters.into_values() {
-        if count < MIN_FIGURE_PARTS || !filled || area(&bbox) > MAX_FIGURE * page_area {
+    let mut budget = PAIR_BUDGET;
+    let mut chart: Option<Vec<bool>> = None;
+    for (drawing, count, filled, curved) in clusters.into_values() {
+        if count < MIN_FIGURE_PARTS || !filled || area(&drawing) > MAX_FIGURE * page_area {
             continue;
         }
+        if curved && chart.is_none() {
+            // Which blocks are labels: each block against each other.
+            budget = budget.saturating_sub(page.blocks.len().saturating_mul(page.blocks.len()));
+            chart = Some(if budget > 0 { chart_labels(page) } else { Vec::new() });
+        }
+        let labels = chart.as_deref().unwrap_or_default();
+        let bbox = if curved { with_labels(page, drawing, labels, &mut budget) } else { Some(drawing) };
+        let Some(bbox) = bbox.filter(|b| area(b) <= MAX_FIGURE * page_area) else { continue };
         let inside: Vec<usize> = page
             .blocks
             .iter()
@@ -2566,17 +2597,135 @@ fn drawn_figures(page: &Page) -> Vec<([f64; 4], Vec<usize>)> {
             })
             .map(|(i, _)| i)
             .collect();
-        if inside.len() < 2 || inside.iter().any(|&i| page.blocks.get(i).is_some_and(|b| !is_label(b))) {
+        let label = |i: usize, b: &crate::layout::Block| if curved { labels.get(i).copied().unwrap_or(false) } else { is_label(b) };
+        if inside.len() < 2 || inside.iter().any(|&i| page.blocks.get(i).is_some_and(|b| !label(i, b))) {
             continue;
         }
-        // A table drawn with shaded cells is a table, not a figure.
-        let tables = tables.get_or_insert_with(|| crate::layout::tables(&page.blocks, &page.rules).0.into_iter().map(|t| t.rect).collect());
-        if tables.iter().any(|t| overlaps(*t, bbox)) {
+        // A chart pictured whole would take the text it reaches into: none may.
+        if curved && page.blocks.iter().enumerate().any(|(i, b)| !inside.contains(&i) && overlaps(b.rect, bbox)) {
             continue;
         }
-        out.push((bbox, inside));
+        if curved {
+            // A chart's labels stand in rows and columns around it, which the page's tables
+            // could take for one: only its own labels tell.
+            let labels: Vec<crate::layout::Block> = inside.iter().filter_map(|&i| page.blocks.get(i).cloned()).collect();
+            if tabled(page, bbox, &labels) {
+                continue;
+            }
+        } else {
+            // A table drawn with shaded cells is a table, not a figure.
+            let tables = tables.get_or_insert_with(|| crate::layout::tables(&page.blocks, &page.rules).0.into_iter().map(|t| t.rect).collect());
+            if tables.iter().any(|t| overlaps(*t, bbox)) {
+                continue;
+            }
+        }
+        // Its box holds its labels whole.
+        let rect = inside
+            .iter()
+            .filter_map(|&i| page.blocks.get(i))
+            .fold(bbox, |r, b| [r[0].min(b.rect[0]), r[1].min(b.rect[1]), r[2].max(b.rect[2]), r[3].max(b.rect[3])]);
+        out.push(Figure { rect: if curved { rect } else { bbox }, labels: inside, curved });
     }
     out
+}
+
+/// How many pairs of a page's items the figure and island tests compare at most: past it there
+/// are no more figures or labels, so a hostile page stays bounded.
+const PAIR_BUDGET: usize = 1_000_000;
+
+/// Whether `b` reads as a chart's label: short upright text ([`MAX_LABEL_CHARS`]). A chart sets
+/// its labels in narrow measures beside its slices and lines, so how many lines one takes says
+/// little; its length tells it from a paragraph.
+fn is_chart_label(b: &crate::layout::Block) -> bool {
+    b.rotation.abs() <= 0.1 && b.rect.iter().all(|v| v.is_finite()) && b.text.chars().count() <= MAX_LABEL_CHARS
+}
+
+/// The box of a chart's `drawing` with the labels set around it ([`chart_labels`]): those level
+/// with the drawing, or above or below it, no farther from it than it is wide, or tall, with no
+/// other text between them and it (a label belongs to the drawing it is next to; farther, it is
+/// the text around it); then, in turn, the labels that go with one taken ([`goes_with`]: a
+/// chart's heading over its labels, a note's mark beside one). `labels` are the page's chart
+/// labels. `None` past the `budget` of pairs compared.
+fn with_labels(page: &Page, drawing: [f64; 4], labels: &[bool], budget: &mut usize) -> Option<[f64; 4]> {
+    let d = drawing;
+    let (w, h) = (d[2] - d[0], d[3] - d[1]);
+    let label = |k: usize| labels.get(k).copied().unwrap_or(false);
+    // Whether the label `r` is next to the drawing: the space between them, and how far that is.
+    let next_to = |r: [f64; 4]| {
+        let level = r[1] < d[3] && d[1] < r[3];
+        let over = r[0] < d[2] && d[0] < r[2];
+        let (between, gap, reach) = if over {
+            let (lo, hi) = if r[1] >= d[3] {
+                (d[3], r[1])
+            } else if r[3] <= d[1] {
+                (r[3], d[1])
+            } else {
+                (0.0, 0.0)
+            };
+            ([r[0].max(d[0]), lo, r[2].min(d[2]), hi], hi - lo, h)
+        } else if level {
+            let (lo, hi) = if r[0] >= d[2] { (d[2], r[0]) } else { (r[2], d[0]) };
+            ([lo, r[1].max(d[1]), hi, r[3].min(d[3])], hi - lo, w)
+        } else {
+            return false;
+        };
+        gap <= reach && !page.blocks.iter().enumerate().any(|(o, b)| !label(o) && overlaps(b.rect, between))
+    };
+    *budget = budget.checked_sub(page.blocks.len().saturating_mul(page.blocks.len()))?;
+    let mut joined: Vec<bool> = page.blocks.iter().enumerate().map(|(k, b)| label(k) && next_to(b.rect)).collect();
+    // Each pass takes in at least one more label, or ends.
+    loop {
+        let count = joined.iter().filter(|j| **j).count();
+        *budget = budget.checked_sub(page.blocks.len().saturating_mul(count))?;
+        let next: Vec<usize> = (0..page.blocks.len())
+            .filter(|&k| {
+                !joined.get(k).copied().unwrap_or(true)
+                    && label(k)
+                    && page.blocks.get(k).is_some_and(|b| page.blocks.iter().zip(&joined).any(|(o, j)| *j && goes_with(o, b)))
+            })
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        for k in next {
+            if let Some(slot) = joined.get_mut(k) {
+                *slot = true;
+            }
+        }
+    }
+    let taken = page.blocks.iter().zip(&joined).filter(|(_, j)| **j).map(|(b, _)| b.rect);
+    Some(taken.fold(d, |o, r| [o[0].min(r[0]), o[1].min(r[1]), o[2].max(r[2]), o[3].max(r[3])]))
+}
+
+/// Whether the labels `a` and `b` go together: one over the other with no room for a line of
+/// their text between them ([`crate::typo::ONE_LINE`] of the larger size), or within
+/// [`FIGURE_LINK`] of each other.
+fn goes_with(a: &crate::layout::Block, b: &crate::layout::Block) -> bool {
+    let (r, q) = (a.rect, b.rect);
+    let near = r[0] - FIGURE_LINK <= q[2] && q[0] - FIGURE_LINK <= r[2] && r[1] - FIGURE_LINK <= q[3] && q[1] - FIGURE_LINK <= r[3];
+    let over = r[0] < q[2] && q[0] < r[2];
+    let gap = (q[1] - r[3]).max(r[1] - q[3]);
+    near || (over && gap <= crate::typo::ONE_LINE * a.size.max(b.size))
+}
+
+/// Which of `page`'s blocks read as a chart's labels: short upright text ([`is_chart_label`]) that
+/// no other text goes on from on its line (a run-in heading is its paragraph's first words).
+fn chart_labels(page: &Page) -> Vec<bool> {
+    let runs_on = |a: &crate::layout::Block, b: &crate::layout::Block| {
+        let level = a.rect[1] < b.rect[3] && b.rect[1] < a.rect[3];
+        level && (b.rect[0] - a.rect[2]).abs() <= FIGURE_LINK
+    };
+    page.blocks.iter().map(|b| is_chart_label(b) && !page.blocks.iter().any(|o| !is_chart_label(o) && (runs_on(b, o) || runs_on(o, b)))).collect()
+}
+
+/// The regions of `page`'s figures drawn with curves or slanted lines among their parts (pie and
+/// line charts, diagrams with arcs; [`drawn_figures`]), which Word can't draw with its boxes and
+/// lines: each holds the drawing and its labels. A writer pictures each region without its text
+/// and adds the picture to `page.images` there, before the pictures the page draws in it, and
+/// leaves out the page's boxes, lines and paths inside it; Word then keeps the picture in place
+/// with its labels as text boxes on it, as it does any picture with text on it.
+pub fn drawn_path_figures(page: &Page) -> Vec<[f64; 4]> {
+    drawn_figures(page).into_iter().filter(|f| f.curved).map(|f| f.rect).collect()
 }
 
 /// A figure pictured from a group of artwork ([`drawn_figure_at`]) is at least this wide and tall
@@ -2616,14 +2765,20 @@ pub fn drawn_figure_at(page: &Page, region: [f64; 4]) -> bool {
     if inside.len() < 2 || inside.iter().any(|&i| page.blocks.get(i).is_some_and(|b| !is_label(b))) {
         return false;
     }
-    // A table drawn with ruled lines is a table, and so is a grid of figures (an excerpt of a
-    // tax table). Labels set out in rows and columns without either (the boxes of a flow chart
-    // in a grid) are still a figure's.
     let labels: Vec<crate::layout::Block> = inside.iter().filter_map(|&i| page.blocks.get(i).cloned()).collect();
+    !tabled(page, region, &labels)
+}
+
+/// Whether `labels`, the text in `region` of `page`, are a table rather than a figure's: a table
+/// drawn with ruled lines is a table, and so is a grid of figures (an excerpt of a tax table).
+/// Labels set out in rows and columns without either (the boxes of a flow chart in a grid, the
+/// labels around a chart) are still a figure's.
+fn tabled(page: &Page, region: [f64; 4], labels: &[crate::layout::Block]) -> bool {
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
     // Rules are lines with no thickness: those that touch the region.
     let touches = |r: &[f64; 4]| r[0] <= region[2] && region[0] <= r[2] && r[1] <= region[3] && region[1] <= r[3];
     let rules: Vec<[f64; 4]> = page.rules.iter().filter(|r| finite(r) && touches(r)).copied().collect();
-    let (tables, taken) = crate::layout::tables(&labels, &rules);
+    let (tables, taken) = crate::layout::tables(labels, &rules);
     let numeric = |b: &crate::layout::Block| {
         let t = b.text.trim();
         t.chars().any(|c| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || " ,.$%+-\u{2212}()".contains(c))
@@ -2631,7 +2786,7 @@ pub fn drawn_figure_at(page: &Page, region: [f64; 4]) -> bool {
     let cells: Vec<&crate::layout::Block> = labels.iter().zip(&taken).filter(|(_, t)| **t).map(|(b, _)| b).collect();
     let figures = cells.iter().filter(|b| numeric(b)).count();
     let grid_of_figures = cells.len() * 2 > labels.len() && figures * 2 > cells.len();
-    !grid_of_figures && !tables.iter().any(|t| t.ruled.is_some())
+    grid_of_figures || tables.iter().any(|t| t.ruled.is_some())
 }
 
 /// A label lies on a picture when at least this share of its box does.
@@ -2663,7 +2818,9 @@ pub(crate) fn islands(page: &Page) -> Islands {
             }
         }
     }
-    for (region, labels) in drawn_figures(page) {
+    // Figures with paths are pictured before the page reaches Word ([`drawn_path_figures`]); one
+    // that wasn't keeps flowing, as Word could draw only some of it.
+    for Figure { rect: region, labels, .. } in drawn_figures(page).into_iter().filter(|f| !f.curved) {
         for i in labels {
             if let Some(slot) = out.blocks.get_mut(i) {
                 *slot = true;
@@ -2672,7 +2829,7 @@ pub(crate) fn islands(page: &Page) -> Islands {
         out.regions.push(region);
     }
     let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
-    let mut budget: usize = 1_000_000;
+    let mut budget: usize = PAIR_BUDGET;
     for (k, im) in page.images.iter().enumerate() {
         // A picture covering much of the page (a scan under its text) is the page, not a figure.
         if !finite(&im.rect) || im.rotation.abs() > 0.1 || area(im.rect) > MAX_FIGURE * page.width * page.height {

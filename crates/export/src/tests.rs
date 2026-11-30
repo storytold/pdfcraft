@@ -4643,6 +4643,61 @@ fn figure_page() -> Page {
     Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
 }
 
+/// A page with body text down its left column and, on the right, a pie chart drawn with curves
+/// (three slices, each filled and outlined, in [340, 420, 500, 480]) with its labels around it:
+/// two above, one below, one beside it with a heading over it (past the pie's corner), a note's
+/// mark set beside the end of one above it (past the corner too), a heading farther above its labels than the pie is tall, and below it a
+/// note whose first words are set apart in bold, as a run-in heading.
+fn pie_page() -> Page {
+    let mut blocks: Vec<Block> =
+        (0..12).map(|k| line(&format!("Body line {k} of the paper, set in the column."), 72.0, 300.0, 700.0 - 14.0 * f64::from(k))).collect();
+    blocks.push(line("Wages 40%", 360.0, 420.0, 490.0));
+    blocks.push(line("Taxes 35%", 380.0, 430.0, 400.0));
+    blocks.push(Block { size: 10.0, ..block("Other income 25%", 510.0, 445.0, 560.0, 469.0) });
+    blocks.push(line("All sources", 541.0, 566.0, 482.0));
+    blocks.push(line("Rents 9%", 480.0, 530.0, 490.0));
+    blocks.push(Block { size: 6.0, ..block("2", 531.0, 498.0, 534.0, 506.0) });
+    blocks.push(line("Income", 340.0, 380.0, 580.0));
+    blocks.push(line("Note.", 340.0, 365.0, 380.0));
+    blocks.push(line("The shares are of the year's whole income and outlays, rounded to the nearest whole percent.", 365.0, 560.0, 380.0));
+    let slices = [[340.0, 420.0, 420.0, 480.0], [420.0, 450.0, 500.0, 480.0], [420.0, 420.0, 500.0, 450.0]];
+    let paths = slices.iter().flat_map(|&rect| [PathMark { rect, color: Some([0.2, 0.4, 0.8]) }, PathMark { rect, color: Some([0.0; 3]) }]).collect();
+    Page { width: 612.0, height: 792.0, blocks, paths, ..Page::default() }
+}
+
+/// A figure drawn with curves (a pie chart) is a figure to picture with the labels set around it:
+/// above, below and beside its drawing, and the headings over them and marks beside them, but not a heading farther
+/// from them than the drawing is tall, a run-in heading, or a label with a paragraph between it
+/// and the drawing. A paragraph on the drawing, too few parts, or parts all paper white make no
+/// figure. Word leaves such figures to be pictured.
+#[test]
+fn a_chart_drawn_with_curves_is_a_figure_with_the_labels_around_it() {
+    let p = pie_page();
+    assert_eq!(drawn_path_figures(&p), vec![[340.0, 400.0, 566.0, 506.0]], "the pie, its labels, a label's heading and the mark");
+    assert!(crate::as_word::islands(&p).regions.is_empty(), "Word can't draw the curves: the figure is pictured first");
+
+    let mut between = p.clone();
+    between.blocks.retain(|b| b.text != "All sources");
+    between.blocks.push(Block { size: 10.0, ..block(&"A sentence of the paper that runs on and on. ".repeat(3), 340.0, 482.0, 500.0, 488.0) });
+    assert_eq!(drawn_path_figures(&between), vec![[340.0, 400.0, 560.0, 480.0]], "the labels past the paragraph are its text's");
+
+    let mut edge = p.clone();
+    edge.blocks.push(Block { size: 10.0, ..block(&"A sentence of the paper that runs on and on. ".repeat(3), 200.0, 430.0, 345.0, 445.0) });
+    assert!(drawn_path_figures(&edge).is_empty(), "a picture of the figure would take in a paragraph reaching into it");
+
+    let mut on = p.clone();
+    on.blocks.push(Block { size: 10.0, ..block(&"A sentence of the paper that runs on and on. ".repeat(3), 350.0, 440.0, 490.0, 460.0) });
+    assert!(drawn_path_figures(&on).is_empty(), "a paragraph on the drawing keeps it flowing");
+
+    let mut few = p.clone();
+    few.paths.truncate(3);
+    assert!(drawn_path_figures(&few).is_empty(), "three parts are too few");
+
+    let mut paper = p.clone();
+    paper.paths.iter_mut().for_each(|q| q.color = Some([1.0; 3]));
+    assert!(drawn_path_figures(&paper).is_empty(), "white paths are paper");
+}
+
 /// A group of artwork holding only labels is a figure to picture; one holding a paragraph, an
 /// icon too small to be a figure, one that is mostly a picture of the page's own, a grid of
 /// figures (a table excerpt) and a box that isn't one are not.
