@@ -447,8 +447,15 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
                 return false;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Dialog::OcrLanguages => {
+            crate::workflows::ocr_languages::body(ui, app);
+            req.next = app.dialog;
+            return false;
+        }
         Dialog::RecognizeText => {
             let (go, cancel) = crate::ocr_ui::body(ui, app, &t);
+            req.next = app.dialog;
             req.ocr_now = go;
             req.close = go || cancel;
             return false;
@@ -2211,6 +2218,13 @@ fn finish_edits(app: &mut PdfCraftApp, dialog: Dialog, req: &mut Pending) {
 /// Closes (or switches) the dialog, then runs what closing it asked for.
 fn finish_close(app: &mut PdfCraftApp, dialog: Dialog, modal_closed: bool, req: &mut Pending) {
     // Protect / Remove security replace the Properties dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    let modal_closed = if modal_closed && dialog == Dialog::OcrLanguages {
+        req.next = Some(if app.ocr_languages.busy() { dialog } else { Dialog::RecognizeText });
+        false
+    } else {
+        modal_closed
+    };
     let replaces = req.link_command.is_some_and(|c| c.starts_with("protect.")) || req.open_revision.is_some();
     if modal_closed || req.close || replaces {
         // Only now: the number in Preferences can pass through 0 on its way to the one wanted.

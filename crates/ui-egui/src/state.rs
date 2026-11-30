@@ -176,6 +176,8 @@ pub enum Dialog {
     /// Check for accessibility ▸ Accessibility Checker Options.
     AccessibilityOptions,
     /// Scan & OCR ▸ Recognize text.
+    #[cfg(not(target_arch = "wasm32"))]
+    OcrLanguages,
     RecognizeText,
     /// Scan & OCR ▸ Enhance scanned file.
     EnhanceScan,

@@ -29,6 +29,7 @@ pub struct OcrDraft {
     pub from: usize,
     pub to: usize,
     pub language: String,
+    pub languages: Vec<(String, bool)>,
     /// "Downsample to" resolution.
     pub dpi: u32,
     /// Also recognize pages that already have text (pictures on them; their text isn't added again).
@@ -61,6 +62,7 @@ impl Default for OcrDraft {
             pages: OcrPages::All,
             from: 1,
             to: 1,
+            languages: LANGUAGES.iter().map(|(id, _)| (id.to_string(), true)).collect(),
             language: "en".into(),
             dpi: 300,
             text_pages: false,
@@ -80,6 +82,21 @@ impl Default for OcrDraft {
 }
 
 impl OcrDraft {
+    pub fn choices(&self) -> Vec<String> {
+        self.languages
+            .iter()
+            .filter(|(id, on)| *on && id.split('+').all(|part| self.languages.iter().any(|(code, enabled)| code == part && *enabled)))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn reconcile_language(&mut self) {
+        let choices = self.choices();
+        if !choices.contains(&self.language) {
+            self.language = choices.first().cloned().unwrap_or_else(|| "en".into());
+        }
+    }
+
     pub(super) fn select_language_engine(&mut self) -> bool {
         if pdfcraft_engine::ocr::needs_tesseract(&self.language) {
             self.engine = EngineChoice::Tesseract;
@@ -111,7 +128,19 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+        if let Ok(entries) = serde_json::from_value::<Vec<(String, bool)>>(v["languages"].clone()) {
+            let mut languages = Vec::new();
+            for (id, on) in entries {
+                if pdfcraft_engine::ocr::valid_language(&id) && !languages.iter().any(|(s, _)| s == &id) {
+                    languages.push((id, on));
+                }
+            }
+            if languages.iter().any(|(id, on)| *on && !id.contains('+')) {
+                self.languages = languages;
+            }
+        }
+        self.reconcile_language();
+        if let Some(l) = v["language"].as_str().filter(|l| self.choices().iter().any(|id| id == l)) {
             self.language = l.to_string();
         }
         if let Some(e) = v["engine"].as_str() {
@@ -155,6 +184,7 @@ impl OcrDraft {
     pub fn to_pref(&self) -> serde_json::Value {
         serde_json::json!({
             "language": self.language,
+            "languages": self.languages,
             "engine": self.engine.name(),
             "strategy": match self.strategy {
                 MergeStrategy::PrimaryOnly => "primary",
@@ -292,13 +322,23 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
             group(ui, "Settings", &mut |ui| {
                 egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label(tl!("Document language"));
-                    let name = LANGUAGES.iter().find(|l| l.0 == d.language).map_or("English", |l| l.1);
-                    craft_ui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name)).width(220.0).show_ui(ui, |ui| {
-                        for (code, name) in LANGUAGES {
-                            ui.selectable_value(&mut d.language, (*code).to_string(), tl!(*name));
+                    let name = pdfcraft_engine::ocr::language_label(&d.language);
+                    craft_ui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name.as_str())).width(220.0).show_ui(ui, |ui| {
+                        for code in d.choices() {
+                            let name = pdfcraft_engine::ocr::language_label(&code);
+                            ui.selectable_value(&mut d.language, code, tl!(name.as_str()));
                         }
                     });
                     ui.end_row();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        ui.label("");
+                        if ui.button(tl!("Manage Languages…")).clicked() {
+                            app.ocr_languages.open();
+                            app.dialog = Some(crate::Dialog::OcrLanguages);
+                        }
+                        ui.end_row();
+                    }
                     ui.label(tl!("Engine"));
                     let fixed = d.select_language_engine();
                     let engine_name = match d.engine {
@@ -1133,6 +1173,23 @@ mod tests {
 
     /// These rules need no OCR models (the run itself judges the page's own text), so they are
     /// tested everywhere, unlike the tests that recognize something.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn language_pairs_follow_enabled_packs_and_survive_preferences() {
+        let mut d = OcrDraft::default();
+        d.languages.extend([("de".into(), true), ("de+en".into(), true)]);
+        d.language = "de+en".into();
+        let mut restored = OcrDraft::default();
+        restored.apply_pref(&d.to_pref());
+        assert_eq!(restored.language, "de+en");
+        restored.languages.iter_mut().find(|e| e.0 == "de").unwrap().1 = false;
+        restored.reconcile_language();
+        assert_eq!(restored.language, "en");
+        assert!(!restored.choices().contains(&"de+en".to_owned()));
+        restored.languages.iter_mut().find(|e| e.0 == "de").unwrap().1 = true;
+        assert!(restored.choices().contains(&"de+en".to_owned()));
+    }
+
     #[test]
     fn edit_reads_a_page_that_is_a_picture_and_no_other() {
         assert_eq!(found(&mut app_with(scan())), Some(0));

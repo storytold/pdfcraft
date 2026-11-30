@@ -30,7 +30,50 @@ pub use pdfcraft_ocr::LANGUAGES;
 pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("zh-Hant", "Traditional Chinese"), ("zh-Hant+en", "Traditional Chinese + English")];
 
 pub fn needs_tesseract(language: &str) -> bool {
-    matches!(language, "zh-Hant" | "zh-Hant+en")
+    language != "en" && valid_language(language)
+}
+
+/// The OCR catalog starts with the existing desktop presets for older API clients.
+pub fn language_catalog() -> Vec<(&'static str, &'static str)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        LANGUAGES
+            .iter()
+            .copied()
+            .chain(pdfcraft_ocr::language_packs::catalog().iter().filter(|p| !LANGUAGES.iter().any(|(id, _)| *id == p.id)).map(|p| (p.id, p.name)))
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES.to_vec()
+    }
+}
+
+pub fn valid_language(language: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::language_packs::argument(language).is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        language == "en"
+    }
+}
+
+pub fn language_label(code: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::language_packs::label(code)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES.iter().find(|x| x.0 == code).map_or(code, |x| x.1).into()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn refresh_ocr_language_packs() {
+    *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
@@ -552,15 +595,15 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     let configured = configured_tesseract(settings);
     if needs_tesseract(&settings.language) {
         if settings.engine == EngineChoice::Ocrs {
-            return Err("Traditional Chinese recognition requires Tesseract.".into());
+            return Err(format!("{} recognition requires Tesseract.", language_label(&settings.language)));
         }
         let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let installed = primary.languages();
-            for code in pdfcraft_ocr::tesseract::language_code(&settings.language).split('+') {
+            for code in pdfcraft_ocr::language_packs::argument(&settings.language).ok_or("Unknown OCR language")?.split('+') {
                 if !installed.iter().any(|(found, _)| found == code) {
-                    return Err(format!("Install the {code}.traineddata language pack in Tesseract's tessdata folder and restart PdfCraft."));
+                    return Err(format!("Install the {code}.traineddata language pack using Manage Languages in Recognize Text."));
                 }
             }
         }

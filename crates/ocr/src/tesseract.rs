@@ -298,6 +298,18 @@ impl TesseractCli {
         &self.program
     }
 
+    /// The active data directory reported by the same executable used for recognition.
+    pub fn data_directory(&self) -> Result<PathBuf, String> {
+        let (out, err) = self.run_capture(&["--list-langs"], self.timeout, self.max_output).map_err(|e| e.to_string())?;
+        out.lines()
+            .chain(err.lines())
+            .filter_map(|line| line.strip_prefix("List of available languages in \""))
+            .filter_map(|rest| rest.rsplit_once("\" ("))
+            .map(|(dir, _)| PathBuf::from(dir))
+            .find(|p| p.is_absolute() && p.is_dir())
+            .ok_or_else(|| "Tesseract did not report an accessible tessdata directory.".into())
+    }
+
     /// The program at a user-configured `path`, if it is usable there: only an absolute path
     /// to an existing, executable file is accepted (a directory, a missing file or a relative
     /// path is unavailable, never a panic), and it must answer `--list-langs`.
@@ -504,7 +516,8 @@ impl Recognizer for TesseractCli {
 
     /// Write the page as a PNG and read it back as TSV.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        let lang = language_code(&options.language);
+        let language = crate::language_packs::argument(&options.language);
+        let lang = language.as_deref().unwrap_or_else(|| language_code(&options.language));
         let png = encode_png(image)?;
         let dir = TempDir::create()?;
         let png_path = dir.path.join("page.png");
@@ -519,7 +532,7 @@ impl Recognizer for TesseractCli {
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
         }
-        if matches!(lang, "chi_tra" | "chi_tra+eng") {
+        if lang.split('+').any(|code| code == "chi_tra") {
             join_adjacent_han(&mut lines);
         }
         Ok(lines)

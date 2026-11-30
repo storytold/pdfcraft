@@ -233,6 +233,8 @@ impl PdfCraftApp {
             digital_ids: Vec::new(),
             sig_expanded: Vec::new(),
             a11y_options: a11y_ui::A11yOptions::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ocr_languages: Default::default(),
             ocr_draft: ocr_ui::OcrDraft::default(),
             ocr_run: None,
             ocr_batch: None,
