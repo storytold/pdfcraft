@@ -233,21 +233,45 @@ const MAX_PROGRAMS_PER_FONT: usize = 8;
 /// it draws, forms read once each and at most [`MAX_FORM_DEPTH`] deep, within
 /// [`MAX_EXPORT_FONT_DICTS`] dictionaries and [`MAX_EXPORT_FONT_BYTES`] decoded.
 fn font_programs(cos: &pdfcraft_cos::Document, pages: &[pdfcraft_export::Page]) -> Vec<pdfcraft_export::FontProgram> {
+    let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_EXPORT_FONT_BYTES, 0);
+    font_programs_within(cos, pages, &mut budget)
+}
+
+/// [`font_programs`], decoding within `budget`. Pages and forms share resource dictionaries and
+/// fonts by reference: each shared one is read once, so its repeats on later pages neither count
+/// against [`MAX_EXPORT_FONT_DICTS`] nor decode its program again.
+pub(crate) fn font_programs_within(
+    cos: &pdfcraft_cos::Document,
+    pages: &[pdfcraft_export::Page],
+    budget: &mut pdfcraft_cos::DecodeBudget,
+) -> Vec<pdfcraft_export::FontProgram> {
     use pdfcraft_cos::Object;
     let wanted: std::collections::BTreeSet<&str> = pages.iter().flat_map(|p| &p.blocks).map(|b| b.font.as_str()).filter(|f| !f.is_empty()).collect();
     let mut out = Vec::new();
     if wanted.is_empty() {
         return out;
     }
-    let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_EXPORT_FONT_BYTES, 0);
     let mut seen: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
-    let mut todo: Vec<(pdfcraft_cos::Dict, usize)> =
-        pdfcraft_model::pages(cos).into_iter().filter_map(|p| p.dict.get(b"Resources").and_then(|r| cos.dict(r))).map(|r| (r, 0)).collect();
+    let mut seen_resources: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut seen_fonts: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut todo: Vec<(Object, usize)> =
+        pdfcraft_model::pages(cos).into_iter().filter_map(|p| p.dict.get(b"Resources").cloned()).map(|r| (r, 0)).collect();
     todo.reverse();
     let mut looked = 0usize;
     while let Some((resources, depth)) = todo.pop() {
+        if let Object::Ref(r) = &resources
+            && !seen_resources.insert(*r)
+        {
+            continue;
+        }
+        let Some(resources) = cos.dict(&resources) else { continue };
         let fonts = resources.get(b"Font").and_then(|f| cos.dict(f)).unwrap_or_default();
         for (_, font) in fonts.iter() {
+            if let Object::Ref(r) = font
+                && !seen_fonts.insert(*r)
+            {
+                continue;
+            }
             looked += 1;
             if looked > MAX_EXPORT_FONT_DICTS {
                 return out;
@@ -260,7 +284,7 @@ fn font_programs(cos: &pdfcraft_cos::Document, pages: &[pdfcraft_export::Page]) 
             {
                 continue;
             }
-            if let Some(program) = pdfcraft_fonts::pdf::embedded_sfnt_within(cos, &font, &mut budget)
+            if let Some(program) = pdfcraft_fonts::pdf::embedded_sfnt_within(cos, &font, budget)
                 && !out.iter().any(|p| p.base_font == base && p.program == program)
             {
                 out.push(pdfcraft_export::FontProgram { base_font: base, program });
@@ -281,8 +305,8 @@ fn font_programs(cos: &pdfcraft_cos::Document, pages: &[pdfcraft_export::Page]) 
             if stream.dict.name(b"Subtype") != Some(b"Form".as_slice()) {
                 continue;
             }
-            if let Some(r) = stream.dict.get(b"Resources").and_then(|r| cos.dict(r)) {
-                todo.push((r, depth + 1));
+            if let Some(r) = stream.dict.get(b"Resources") {
+                todo.push((r.clone(), depth + 1));
             }
         }
     }

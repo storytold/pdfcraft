@@ -8143,6 +8143,61 @@ fn a_word_export_embeds_the_programs_its_licences_permit() {
     assert!(named(b"word/fonts/font1.odttf") > 0 && named(b"word/fonts/font2.odttf") == 0);
 }
 
+/// Pages that share one resource dictionary are read once for their fonts: a long document's
+/// repeats neither use up the cap on font dictionaries, so a font only a later page uses is still
+/// found, nor decode a shared font's program again on every page.
+#[test]
+fn a_word_export_reads_shared_page_fonts_once() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    // More shared fonts on more pages than `MAX_EXPORT_FONT_DICTS` counts once per page.
+    let (shared_pages, fillers) = (65usize, 64usize);
+    let last_page = 3 + shared_pages;
+    let resources = last_page + 1;
+    let first_filler = resources + 1;
+    let (inter_font, late_font) = (first_filler + fillers, first_filler + fillers + 1);
+    let (descriptor, program) = (late_font + 1, late_font + 2);
+    let kids: Vec<String> = (3..=last_page).map(|k| format!("{k} 0 R")).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        kids.len()
+    ));
+    for _ in 0..shared_pages {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources {resources} 0 R >>"));
+    }
+    pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /L {late_font} 0 R >> >> >>"));
+    let names: Vec<String> = (0..fillers).map(|k| format!("/F{k} {} 0 R", first_filler + k)).collect();
+    pdf = pdf.obj(format!("<< /Font << {} /I {inter_font} 0 R >> >>", names.join(" ")));
+    for k in 0..fillers {
+        pdf = pdf.obj(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Filler{k} >>"));
+    }
+    let font = |base: &str| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar 32 /LastChar 126 /Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>"
+        )
+    };
+    let pdf = pdf
+        .obj(font("ABCDEF+Inter-Regular"))
+        .obj(font("GHIJKL+Late-Regular"))
+        .obj(format!(
+            "<< /Type /FontDescriptor /FontName /ABCDEF+Inter-Regular /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 {program} 0 R >>"
+        ))
+        .stream(&format!("/Length1 {}", inter.len()), inter)
+        .build();
+    let cos = pdfcraft_cos::Document::open(Arc::new(pdf)).unwrap();
+    let block = |font: &str| pdfcraft_export::Block { text: "Text".into(), font: font.into(), ..pdfcraft_export::Block::default() };
+    let pages =
+        vec![pdfcraft_export::Page { blocks: vec![block("ABCDEF+Inter-Regular"), block("GHIJKL+Late-Regular")], ..pdfcraft_export::Page::default() }];
+    let total = 64 << 20;
+    let mut budget = pdfcraft_cos::DecodeBudget::new(total, 0);
+    let programs = compare::font_programs_within(&cos, &pages, &mut budget);
+    let found: Vec<&str> = programs.iter().map(|p| p.base_font.as_str()).collect();
+    assert!(found.contains(&"ABCDEF+Inter-Regular") && found.contains(&"GHIJKL+Late-Regular"), "{found:?}");
+    // Each of the two fonts decodes its program once.
+    let spent = total - budget.remaining();
+    assert!(spent <= 2 * inter.len(), "decoded {spent} bytes of a {}-byte program", inter.len());
+}
+
 #[test]
 fn exporting_office_files_keeps_images() {
     let mut s = Session::new();
