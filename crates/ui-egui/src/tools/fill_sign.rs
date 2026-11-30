@@ -52,9 +52,9 @@ fn pdf_stroke_point([x, y]: [f32; 2]) -> [f64; 2] {
 /// signature face has nothing to draw for, or an image the engine refuses.
 pub fn graphic(sig: &SavedSignature) -> Option<pdfcraft_engine::sign::Graphic> {
     match sig {
-        SavedSignature::Drawn(strokes) => Some(pdfcraft_engine::sign::Graphic::Strokes(
-            strokes.iter().map(|s| s.iter().copied().map(pdf_stroke_point).collect()).collect(),
-        )),
+        SavedSignature::Drawn(strokes) => {
+            Some(pdfcraft_engine::sign::Graphic::Strokes(strokes.iter().map(|s| s.iter().copied().map(pdf_stroke_point).collect()).collect()))
+        }
         SavedSignature::Typed(text) => pdfcraft_engine::typed_signature_graphic(text),
         SavedSignature::Image(image) => engine_image(image).map(|i| i.graphic()),
     }
