@@ -181,7 +181,7 @@ impl Rig {
         self.h.query_all_by_label_contains(text).any(|node| {
             let card = node.accesskit_node();
             matches!(card.role(), egui::accesskit::Role::Label | egui::accesskit::Role::Status | egui::accesskit::Role::Alert)
-                && !card.children().is_empty()
+                && card.children().next().is_some()
         })
     }
 
