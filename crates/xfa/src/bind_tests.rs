@@ -437,8 +437,8 @@ fn star_numbering_settles_through_deep_nesting() {
 /// hundreds of such sections ran out of its script time when each lookup walked them all.
 #[test]
 fn data_paths_through_match_none_sections_dont_look_inside_them() {
-    // The objects looked at to resolve the first field of the last of 200 sections, each
-    // holding `fields` fields two `match="none"` levels down, and the path it resolves to.
+    // The objects looked at to resolve the first four fields of each of 200 sections, each
+    // holding `fields` fields two `match="none"` levels down, and the last path resolved.
     let looks = |fields: usize| {
         let section = |i: usize| {
             let fields: String = (0..fields).map(|f| format!(r#"<field name="f{f}" {TEXT}</field>"#)).collect();
@@ -449,12 +449,17 @@ fn data_paths_through_match_none_sections_dont_look_inside_them() {
         let body: String = (0..200).map(section).collect();
         let (tpl, _) = parse(&xdp(&body, "")).unwrap();
         crate::data::ADOPTED_LOOKS.with(|n| n.set(0));
-        let resolved = path(&tpl, "form[0].s199[0].mid[0].inner[0].f0[0]");
+        let mut resolved = String::new();
+        for i in 0..200 {
+            for f in 0..4 {
+                resolved = path(&tpl, &format!("form[0].s{i}[0].mid[0].inner[0].f{f}[0]"));
+            }
+        }
         (crate::data::ADOPTED_LOOKS.with(|n| n.get()), resolved)
     };
     let (few, few_path) = looks(4);
     let (many, many_path) = looks(40);
-    assert_eq!(few_path, "form[0].f0[199]", "each section's field takes the next node of its name");
+    assert_eq!(few_path, "form[0].f3[199]", "each section's field takes the next node of its name");
     assert_eq!(many_path, few_path);
     assert!(few > 0, "the sections before it are counted");
     assert_eq!(many, few, "what the sections hold isn't walked again for each path");
@@ -619,4 +624,26 @@ fn indexed_references_in_match_none_table_rows_fill_each_row() {
     assert_eq!(at("form[0].control[0]").as_deref(), Some("shown"));
     assert_eq!([at("row[0].item[0]"), at("row[0].quantity[0]")], [Some("Copper".to_string()), Some("17".to_string())]);
     assert_eq!([at("row[1].item[0]"), at("row[1].quantity[0]")], [Some("Marble".to_string()), Some("29".to_string())]);
+}
+
+/// What a refresh found holds for the tree it found it in: once the tree's shape changes, the
+/// next refresh asks for a rebuild instead of giving the value to whatever field is now where
+/// the bound one was.
+#[test]
+fn a_refresh_after_the_tree_changed_shape_asks_for_a_rebuild() {
+    let xml = |answer: &str| {
+        xdp(
+            &format!(r#"<subform name="s" layout="tb"><bind match="none"/><field name="a" {TEXT}</field><field name="b" {TEXT}</field></subform>"#),
+            &format!("<b>{answer}</b>"),
+        )
+    };
+    let (tpl, _) = parse(&xml("old")).unwrap();
+    let mut live = crate::script::form_tree(&tpl, parse_datasets(&xml("old")).as_ref(), &Default::default());
+    let data = parse_datasets(&xml("new"));
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, data.as_ref(), "form[0].s[0].b[0]"), Some(true));
+    let section = live.root.children.iter_mut().find(|c| c.som == "form[0].s[0]").unwrap();
+    section.children.reverse();
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, data.as_ref(), "form[0].s[0].b[0]"), None);
+    let a = live.root.children.iter().flat_map(|s| &s.children).find(|c| c.som == "form[0].s[0].a[0]").map(|c| c.value.clone());
+    assert_eq!(a.as_deref(), Some(""), "a keeps its own value");
 }

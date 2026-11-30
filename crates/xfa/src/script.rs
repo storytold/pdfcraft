@@ -909,6 +909,11 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             for i in steps {
                 c = c.children.get_mut(i)?;
             }
+            // A tree whose shape changed since, or another template: not the field found then.
+            if c.kind != Some(NodeKind::Field) || data_path(tpl, &c.som) != path {
+                live.bound = BoundFields::default();
+                return None;
+            }
             let f = crate::data::template_field(tpl, &c.som)?;
             let value = Walker::plain_field_value(tpl, data, f, &c.som);
             if c.value != value {

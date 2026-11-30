@@ -458,9 +458,6 @@ impl Layouter<'_> {
 
     // ───────────────────────────────────────────────────────────────────────── sizing
 
-    /// The size a node takes when given `avail_w` of width. Containers are measured once per
-    /// (node, width, depth): measuring a width-less container measures its content twice (for
-    /// its width, then its height), which would otherwise be exponential in the nesting.
     /// How many instances of `node` to lay out under the container at `parent_som`, its first
     /// at SOM index `sib` there: a repeating subform's `occur` and data instances
     /// ([`instance_count`]); one for anything else.
