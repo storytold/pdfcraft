@@ -131,6 +131,15 @@ impl ClipBuilder {
     }
 }
 
+/// A font's `/BaseFont` without its subset tag (six capital letters and `+`, ISO 32000-2
+/// §9.6.4), which a document may give the same face differently on each page.
+pub(crate) fn without_subset_tag(base_font: &str) -> &str {
+    match base_font.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
+        _ => base_font,
+    }
+}
+
 /// The family names to try for a font's `/BaseFont`, best first: subset tag and style suffix
 /// removed, `PSMT`/`MT`/`PS` dropped. The first has camel case and hyphens spaced
 /// (`ABCDEF+TimesNewRomanPSMT` → `Times New Roman`, `MS-Gothic` → `MS Gothic`); the second,
@@ -138,10 +147,7 @@ impl ClipBuilder {
 /// style word (`Arial-BoldMT`). Only letters, digits, spaces, `-`, `_` and `.` are kept, so a
 /// name cannot leave its CSS string. Empty when nothing is left.
 pub fn font_family(base_font: &str) -> Vec<String> {
-    let name = match base_font.split_once('+') {
-        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
-        _ => base_font,
-    };
+    let name = without_subset_tag(base_font);
     let name = name.split_once(',').map_or(name, |(family, _)| family);
     let family = match name.rsplit_once('-') {
         Some((family, style)) if STYLE_WORDS.iter().any(|w| style.starts_with(w)) => family,

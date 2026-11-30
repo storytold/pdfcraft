@@ -151,13 +151,9 @@ fn fold_digits(text: &str) -> String {
     out
 }
 
-/// A font's `/BaseFont` without its subset tag (`ABCDEF+`, ISO 32000 §9.6.4), which a document
-/// may give the same face differently on each page.
+/// A font's `/BaseFont` without its subset tag ([`crate::clip::without_subset_tag`]).
 fn face(base_font: &str) -> &str {
-    match base_font.split_once('+') {
-        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
-        _ => base_font,
-    }
+    crate::clip::without_subset_tag(base_font)
 }
 
 /// Each block's line key: the line it is on in its band, as the text the line reads in order
