@@ -51,6 +51,7 @@ impl PdfCraftApp {
         match self.updater.run_with_save(&mut self.dialogs, dirty.is_empty(), can_save) {
             Action::OpenUrl(url) => self.open_url(&url),
             Action::Close => {
+                self.update_restart_pending = true;
                 self.request_quit(ctx);
             }
             // `None`, and any later action this app doesn't know: nothing to do this frame.

@@ -387,6 +387,9 @@ pub struct PdfCraftApp {
     /// The update check, its prompt and the self-update.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updater: craft::update::updater::Updater,
+    /// An installed update will restart the app when this exit completes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) update_restart_pending: bool,
     /// The desktop app asks for a newer release once it has started (Preferences permitting).
     pub(crate) startup_check: bool,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see

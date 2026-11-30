@@ -346,6 +346,8 @@ impl PdfCraftApp {
             fill_text_default: fill_sign::TextBorder::NONE,
             #[cfg(not(target_arch = "wasm32"))]
             updater,
+            #[cfg(not(target_arch = "wasm32"))]
+            update_restart_pending: false,
             startup_check: false,
             printer_source: None,
             options_source: None,
@@ -715,6 +717,11 @@ impl eframe::App for PdfCraftApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
         if !crate::settings::is_nightly() {
+            // eframe saves before `on_exit`; this makes the update handoff explicit and covers a
+            // helper that starts from `Drop`.
+            if self.update_restart_pending || self.updater.is_installing() {
+                self.save_settings();
+            }
             self.updater.start_pending_update();
         }
         if let Some(at_exit) = self.at_exit.take() {

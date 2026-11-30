@@ -33,10 +33,17 @@ impl PdfCraftApp {
     }
 
     /// The one-time handoff for a restart that installs an update: the files open when the quit
-    /// began. Filled in by the exit save; `None` while no update restart waits.
+    /// began. Filled in by the exit save; `None` while no update restart waits. `is_installing`
+    /// covers the user closing the app while the installer runs; the exit save then still carries
+    /// the handoff.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn update_session_for_restart(&self) -> Option<Session> {
-        None
+        if self.update_restart_pending || self.updater.is_installing() {
+            let session = self.session_to_save();
+            (!session.documents.is_empty()).then_some(session)
+        } else {
+            None
+        }
     }
 
     /// At startup, with the preference on: reopen the last session's files at the pages they

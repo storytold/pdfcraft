@@ -278,3 +278,62 @@ fn saving_at_the_restart_question_writes_the_file_and_quits() {
     assert_eq!(name.as_deref(), Some("Changed"), "the change is in the file");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// An app with a five-page file open and a ready update, with Reopen the files… off.
+fn app_for_update_restart(test: &str) -> (Harness<'static, PdfCraftApp>, String) {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-update-session-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("source.pdf");
+    std::fs::write(&path, crate::support::fixtures::pdf_pages(5)).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let opened = path.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let updater = craft::update::updater::Updater::ready_for_tests(&pdfcraft_ui_egui::UPDATE_APP, "0.1.0", release("v99.0.0"), || Ok(()));
+        let host = Arc::new(Host::builder(info()).build());
+        let mut app = PdfCraftApp::with_host(host, services_asking(None).with_updater(updater));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app
+    });
+    h.run_steps(2);
+    h.state_mut().open_path(&opened);
+    assert!(crate::support::step_until(&mut h, |h| h.state().views.len() == 1), "the file opens");
+    h.state_mut().views[0].go_to_page(3);
+    h.run_steps(2);
+    assert!(!h.state().reopen_last_session, "the preference is off, as on a default Windows/Linux install");
+    (h, path)
+}
+
+/// The session a settings snapshot carries as the update restart's handoff.
+fn saved_session(text: &Option<String>) -> craft::platform::session::Session {
+    let value: serde_json::Value = serde_json::from_str(text.as_deref().expect("a saved session")).expect("valid JSON");
+    craft::platform::session::Session::from_json(&value)
+}
+
+/// Answers the open check dialog with Restart to Update and runs frames one at a time until the
+/// app asks to close, so the close is seen in the frame the update requests it.
+fn restart_to_update_and_close(h: &mut Harness<'static, PdfCraftApp>) -> bool {
+    let dialog = h.state_mut().dialogs.get_mut::<UpdateCheckDialog>().expect("the check dialog is open");
+    dialog.set_choice(CheckChoice::RestartToUpdate);
+    let id = dialog.id();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().dialogs.confirm_by_id(&ctx, id));
+    crate::support::step_until(h, |h| close_requested(h))
+}
+
+#[test]
+fn an_update_restart_writes_the_open_file_and_page_even_with_the_preference_off() {
+    let (mut h, path) = app_for_update_restart("write");
+    assert!(h.execute("help.check_updates"));
+    settle(&mut h);
+    assert!(restart_to_update_and_close(&mut h), "the update restart closes the app");
+
+    let saved = h.state().settings_snapshot();
+    assert!(saved.session.last_session.is_none(), "the reopen preference is off");
+    let handoff = saved_session(&saved.session.update_session);
+    assert_eq!(handoff.documents.len(), 1);
+    assert_eq!(handoff.documents[0].path, path);
+    assert_eq!(handoff.documents[0].view["page"], 3);
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
+}
