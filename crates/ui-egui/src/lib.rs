@@ -440,6 +440,8 @@ pub struct PdfCraftApp {
     pub update_check_at_start: bool,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
+    /// Native launch time, consumed after the first UI pass for startup diagnostics.
+    pub startup_time: Option<std::time::Instant>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
