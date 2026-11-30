@@ -55,14 +55,70 @@ const KEPT: &[&str] = &[
     "arguments",
 ];
 
+/// The globals the engine starts with (`Number`, `Date`, …; a test keeps the list in step with boa): a script object of such a
+/// name would replace them for every script that reaches it, so it is reached through its subform only.
+const BUILT_INS: &[&str] = &[
+    "AggregateError",
+    "Array",
+    "ArrayBuffer",
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "Boolean",
+    "DataView",
+    "Date",
+    "Error",
+    "EvalError",
+    "FinalizationRegistry",
+    "Float32Array",
+    "Float64Array",
+    "Function",
+    "Infinity",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Iterator",
+    "JSON",
+    "Map",
+    "Math",
+    "NaN",
+    "Number",
+    "Object",
+    "Promise",
+    "Proxy",
+    "RangeError",
+    "ReferenceError",
+    "Reflect",
+    "RegExp",
+    "Set",
+    "SharedArrayBuffer",
+    "String",
+    "Symbol",
+    "SyntaxError",
+    "TypeError",
+    "TypedArray",
+    "URIError",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "decodeURI",
+    "decodeURIComponent",
+    "encodeURI",
+    "encodeURIComponent",
+    "escape",
+    "isFinite",
+    "isNaN",
+    "parseFloat",
+    "parseInt",
+    "unescape",
+];
+
 thread_local! {
-    /// The ECMAScript built-ins (`Number`, `Date`, …): a script object of such a name would replace the constructor for every
-    /// script that reaches it, so it is reached through its subform only.
-    static BUILT_INS: Vec<String> = {
-        let mut ctx = Context::default();
-        let global = ctx.global_object();
-        global.own_property_keys(&mut ctx).unwrap_or_default().iter().map(ToString::to_string).collect()
-    };
     /// The members read from each object's code, by a hash of the code: a form's scripts reach the same objects again and again.
     static MEMBERS: RefCell<HashMap<u64, Result<Arc<str>, String>>> = RefCell::new(HashMap::new());
 }
@@ -92,14 +148,12 @@ pub(super) fn key(objects: &[ScriptObjectCode]) -> u64 {
 /// Sets `objects` up on the global object: an object named like a host global (`util`, say) replaces it, there and each time
 /// [`expose`] gives the getters again.
 pub(super) fn setup(ctx: &mut Context, objects: &[ScriptObjectCode], key: u64) -> JsResult<Defined> {
-    let globals: Vec<(usize, String)> = BUILT_INS.with(|built_ins| {
-        objects
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.bare && !KEPT.contains(&o.name.as_str()) && !built_ins.contains(&o.name))
-            .map(|(k, o)| (k, o.name.clone()))
-            .collect()
-    });
+    let globals: Vec<(usize, String)> = objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.bare && !KEPT.contains(&o.name.as_str()) && !BUILT_INS.contains(&o.name.as_str()))
+        .map(|(k, o)| (k, o.name.clone()))
+        .collect();
     let load = function(ctx, NativeFunction::from_fn_ptr(load));
     ctx.register_global_property(js_string!("__xfa_load"), load, Attribute::CONFIGURABLE)?;
     let extend = function(ctx, NativeFunction::from_fn_ptr(extend));
@@ -321,4 +375,21 @@ fn read_members(text: &str) -> Result<Arc<str>, String> {
 /// The identifier-like words of `text`, strings and comments not told apart.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|w| !w.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The fixed list of built-ins is every global a fresh engine has, apart from those [`super::KEPT`] already keeps: a boa
+    /// update adding one shows here.
+    #[test]
+    fn the_built_ins_are_the_globals_a_fresh_engine_has() {
+        let mut ctx = boa_engine::Context::default();
+        let global = ctx.global_object();
+        let mut fresh: Vec<String> = global.own_property_keys(&mut ctx).unwrap().iter().map(ToString::to_string).collect();
+        fresh.retain(|n| !super::KEPT.contains(&n.as_str()));
+        fresh.sort();
+        let mut listed: Vec<String> = super::BUILT_INS.iter().map(|n| n.to_string()).collect();
+        listed.sort();
+        assert_eq!(listed, fresh);
+    }
 }
