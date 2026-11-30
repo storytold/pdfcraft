@@ -341,6 +341,89 @@ pub(crate) fn ends_in_reference(text: &str) -> bool {
     word.chars().any(|c| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | ','))
 }
 
+/// The characters a leader repeats: the period, the one-, two- and three-dot leaders (U+2024,
+/// U+2025, U+2026) and the middle dot, the leaders a tab stop draws (ECMA-376 Part 1 §17.18.84:
+/// dot and middle dot). A row of underscores or hyphens is a blank to fill in or a rule, not a
+/// leader to an entry.
+const LEADER_DOTS: [char; 5] = ['.', '\u{2024}', '\u{2025}', '\u{2026}', '\u{00B7}'];
+
+/// The most dots an ellipsis has: three, or four where it follows a sentence's own period (The
+/// Chicago Manual of Style §13.50–13.53), set close or with spaces between. More dots in a row
+/// are a leader.
+const MAX_ELLIPSIS: usize = 4;
+
+/// A leader in a run's text: a row of one dot ([`LEADER_DOTS`]), close or spaced, longer than an
+/// ellipsis ([`MAX_ELLIPSIS`]), which carries the eye from an entry to its number (a table of
+/// contents, an index, a price list). `span` is the bytes of the run's text it takes, with the
+/// spaces around it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Leader {
+    pub(crate) dot: char,
+    pub(crate) span: std::ops::Range<usize>,
+}
+
+/// The leaders in `text`, left to right.
+pub(crate) fn leaders(text: &str) -> Vec<Leader> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let end_of = |k: usize| chars.get(k).map_or(text.len(), |&(at, _)| at);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while let Some(&(_, dot)) = chars.get(k) {
+        if !LEADER_DOTS.contains(&dot) {
+            k += 1;
+            continue;
+        }
+        // The dots go on while the next character is the dot, or one space and then the dot.
+        let (mut last, mut dots) = (k, 1);
+        loop {
+            let next = chars.get(last + 1).map(|&(_, c)| c);
+            if next == Some(dot) {
+                last += 1;
+            } else if next == Some(' ') && chars.get(last + 2).map(|&(_, c)| c) == Some(dot) {
+                last += 2;
+            } else {
+                break;
+            }
+            dots += 1;
+        }
+        if dots > MAX_ELLIPSIS {
+            let mut first = k;
+            while first > 0 && chars.get(first - 1).is_some_and(|&(_, c)| c.is_whitespace()) {
+                first -= 1;
+            }
+            let mut after = last + 1;
+            while chars.get(after).is_some_and(|&(_, c)| c.is_whitespace()) {
+                after += 1;
+            }
+            out.push(Leader { dot, span: end_of(first)..end_of(after) });
+            k = after;
+        } else {
+            k = last + 1;
+        }
+    }
+    out
+}
+
+/// Whether a leader on `line` (its runs, left to right) leads to text after it: the line is an
+/// entry, which ends where its number does by design, so it is no wrap.
+pub(crate) fn leads_to_text(line: &[&Run]) -> bool {
+    let mut led = false;
+    for r in line {
+        let mut at = 0;
+        for l in leaders(&r.text) {
+            if led && !r.text.get(at..l.span.start).unwrap_or_default().trim().is_empty() {
+                return true;
+            }
+            led = true;
+            at = l.span.end;
+        }
+        if led && !r.text.get(at..).unwrap_or_default().trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 /// How wide (points) the first word of `run` is on the page: its share of the characters of the
 /// run's first row, of that row's width.
 fn first_word_width(run: &Run) -> f64 {
@@ -468,6 +551,10 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     }
     // The last line: the runs at the end of `prev` that share the last run's line.
     let on_last_line: Vec<&Run> = prev.iter().rev().take_while(|r| same_line(last_row(r.block), end)).collect();
+    // A line whose leader leads to its number ends there by design, however full it is.
+    if leads_to_text(&on_last_line.iter().rev().copied().collect::<Vec<_>>()) {
+        return false;
+    }
     let line_right = on_last_line.iter().map(|r| last_row(r.block)[2]).fold(f64::NEG_INFINITY, f64::max);
     // A list item's label (a bullet, a dash, "2.") hangs left of its text: on the item's first
     // line, the line starts where the text after the label does, and the item's lines wrap there.

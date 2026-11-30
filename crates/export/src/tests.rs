@@ -5134,3 +5134,59 @@ fn a_form_of_short_answers_beside_conditions_is_not_columns() {
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
     assert!(crate::columns::columns(&p).is_none());
 }
+
+/// A table of contents at `size`: each title of `titles`, a leader of `dot`s (spaced or close)
+/// from the title to the number, and the page number flush right at 540 pt, as three blocks on one
+/// line, the lines `pitch` times the size apart.
+fn contents_page(titles: &[&str], size: f64, pitch: f64, dot: char, spaced: bool) -> Page {
+    let mut blocks = Vec::new();
+    for (k, title) in titles.iter().enumerate() {
+        let top = 720.0 - k as f64 * pitch * size;
+        let row = |t: &str, x0: f64, x1: f64| Block { size, ..block(t, x0, top - 1.3 * size, x1, top) };
+        let end = 72.0 + 0.45 * size * title.chars().count() as f64;
+        let count = ((520.0 - end) / (0.25 * size)).max(0.0) as usize;
+        let leader: String = if spaced { vec![dot.to_string(); count / 2].join(" ") } else { std::iter::repeat_n(dot, count).collect() };
+        blocks.push(row(title, 72.0, end));
+        blocks.push(row(&format!(" {leader}"), end, 528.0));
+        blocks.push(row(&format!("{}", 11 + 7 * k), 528.5, 540.0));
+    }
+    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+}
+
+const CONTENTS: [&str; 5] = ["Preamble", "Part One: Fundamental Principles", "Chapter I: Rights", "Chapter II: Duties of the State", "Annex"];
+
+/// A table of contents' entries each end where their number does: a line whose leader leads to its
+/// number is no wrap, though it reaches the column's edge, at any size, pitch and leader.
+#[test]
+fn an_entry_whose_leader_leads_to_its_number_ends_its_line() {
+    for (size, pitch, dot, spaced) in
+        [(10.0, 1.05, '.', false), (9.0, 1.2, '.', true), (12.0, 1.1, '\u{00B7}', false), (11.0, 1.3, '\u{2026}', false)]
+    {
+        let texts = word_texts(contents_page(&CONTENTS, size, pitch, dot, spaced).blocks);
+        for title in CONTENTS {
+            let holding: Vec<&String> = texts.iter().filter(|t| t.contains(title)).collect();
+            assert_eq!(holding.len(), 1, "{size} {dot:?}: {texts:?}");
+            let others = CONTENTS.iter().filter(|o| **o != title && holding[0].contains(**o)).count();
+            assert_eq!(others, 0, "one entry a paragraph, {size} {dot:?}: {texts:?}");
+        }
+    }
+}
+
+/// Dots in a row are a leader only past an ellipsis (three dots, four after a period), close or
+/// spaced, and only of one dot; a leader takes the spaces around it.
+#[test]
+fn a_leader_is_a_row_of_one_dot_longer_than_an_ellipsis() {
+    let spans = |t: &str| crate::flow::leaders(t).into_iter().map(|l| (l.dot, t.get(l.span).unwrap_or_default().to_string())).collect::<Vec<_>>();
+    assert_eq!(spans("Title ........ 12"), [('.', " ........ ".to_string())]);
+    assert_eq!(spans("Title . . . . . . 12"), [('.', " . . . . . . ".to_string())]);
+    assert_eq!(spans("A\u{00B7}\u{00B7}\u{00B7}\u{00B7}\u{00B7}B"), [('\u{00B7}', "\u{00B7}\u{00B7}\u{00B7}\u{00B7}\u{00B7}".to_string())]);
+    assert_eq!(spans("é……………… 7"), [('\u{2026}', "……………… ".to_string())]);
+    for prose in ["Wait... and see.", "Wait . . . . and see", "a.b.c.d.e", ".·.·.·.·.·", "", "....", "12.3.4.5.6"] {
+        assert!(spans(prose).is_empty(), "{prose:?}: {:?}", spans(prose));
+    }
+    assert_eq!(spans("A ..... B ..... C").len(), 2);
+    // A hostile run of dots is one leader, read in one pass.
+    let long = ".".repeat(200_000);
+    assert_eq!(crate::flow::leaders(&long).len(), 1);
+    assert_eq!(crate::flow::leaders(&format!("{long}x{long}")).len(), 2);
+}
