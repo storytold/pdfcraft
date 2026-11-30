@@ -6070,6 +6070,21 @@ fn a_leader_may_space_its_dots_widely() {
     assert!(crate::flow::leaders("Wait .    .    .    . and see").is_empty());
 }
 
+/// A leader repeats its dot at a constant pitch: dots spaced alike, give or take the one space a
+/// gap's rounding to whole spaces makes, are a leader; dots strewn at uneven gaps are not.
+#[test]
+fn a_leader_spaces_its_dots_at_a_constant_pitch() {
+    let even = ["."; 8].join("    ");
+    let found = crate::flow::leaders(&format!("Total {even} 12"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let jittered = ".    .     .    .    .     .    .";
+    assert_eq!(crate::flow::leaders(&format!("Total {jittered} 12")).len(), 1);
+    for uneven in [". .   .  .", ".  .     . .      .   .", ". . . .      . .  .   ."] {
+        let found = crate::flow::leaders(&format!("Total {uneven} 12"));
+        assert!(found.is_empty(), "{uneven:?}: {found:?}");
+    }
+}
+
 /// The text of each body paragraph Word reads back for a page of `blocks`, tabs as `\t`.
 fn plain_texts(blocks: Vec<Block>) -> Vec<String> {
     read_paragraphs(&[Page { width: 612.0, height: 792.0, blocks, ..Page::default() }]).iter().map(|p| p.plain_text()).collect()

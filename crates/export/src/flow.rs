@@ -384,8 +384,14 @@ const LEADER_DOTS: [char; 5] = ['.', '\u{2024}', '\u{2025}', '\u{2026}', '\u{00B
 /// are a leader.
 const MAX_ELLIPSIS: usize = 4;
 
-/// A leader in a run's text: a row of one dot ([`LEADER_DOTS`]), close or spaced by one or more
-/// spaces, longer than an ellipsis ([`MAX_ELLIPSIS`]), which carries the eye from an entry to its
+/// How many spaces the gaps between one leader's dots may differ by. A leader repeats its dot at
+/// a constant pitch (a tab leader, TeX's `\leaders`), so its gaps are alike; the text gives each
+/// gap as whole spaces, rounded, and a space advances about as far as a dot does, so a gap may
+/// come out one space, about one dot advance, wider or narrower than the others.
+const LEADER_PITCH_SLACK: usize = 1;
+
+/// A leader in a run's text: a row of one dot ([`LEADER_DOTS`]), close or spaced by spaces at a
+/// constant pitch ([`LEADER_PITCH_SLACK`]), longer than an ellipsis ([`MAX_ELLIPSIS`]), which carries the eye from an entry to its
 /// number (a table of contents, an index, a price list, a worksheet's line). `span` is the bytes of the run's text it takes, with the
 /// spaces around it.
 #[derive(Clone, Debug, PartialEq)]
@@ -406,13 +412,20 @@ pub(crate) fn leaders(text: &str) -> Vec<Leader> {
             continue;
         }
         // The dots go on while the next character is the dot, or spaces and then the dot: a
-        // leader's dots are set close or spaced, as widely as its pitch puts them.
+        // leader's dots are set close or spaced, as widely as its pitch puts them, and that pitch
+        // is constant: a gap wider or narrower than the others by more than the slack ends it.
         let (mut last, mut dots) = (k, 1);
+        let mut gaps: Option<(usize, usize)> = None;
         loop {
             let spaces = chars.get(last + 1..).unwrap_or_default().iter().take_while(|&&(_, c)| c == ' ').count();
             if chars.get(last + 1 + spaces).map(|&(_, c)| c) != Some(dot) {
                 break;
             }
+            let (low, high) = gaps.map_or((spaces, spaces), |(low, high)| (low.min(spaces), high.max(spaces)));
+            if high.abs_diff(low) > LEADER_PITCH_SLACK {
+                break;
+            }
+            gaps = Some((low, high));
             last += 1 + spaces;
             dots += 1;
         }
