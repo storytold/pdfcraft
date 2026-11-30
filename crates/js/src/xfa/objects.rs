@@ -363,6 +363,11 @@ fn read_members(text: &str) -> Result<Arc<str>, String> {
     if names.len() > MAX_MEMBERS {
         return Err(format!("it declares {} names at its top level, more than {MAX_MEMBERS}", names.len()));
     }
+    // each name is written into the getters below as it resolved: one spelled with escapes may resolve to a word that can't be
+    // written as a name there
+    if let Some(bad) = names.iter().find(|n| !writable_name(n)) {
+        return Err(format!("it declares {bad:?}, which can't be written as a plain name (a reserved word, or a name spelled with escapes)"));
+    }
     names.sort();
     let member = |n: &String| {
         format!(
@@ -370,6 +375,21 @@ fn read_members(text: &str) -> Result<Arc<str>, String> {
         )
     };
     Ok(names.iter().map(member).collect::<Vec<_>>().join(" ").into())
+}
+
+/// Words that are never a name in a script (ECMA-262's reserved words, the literals `null`, `true` and `false` among them).
+/// Those reserved only in strict code, or in modules and async code (`await`), are left out: an object that declares one runs
+/// as sloppy code, and its getters do too.
+const RESERVED: &str = "break case catch class const continue debugger default delete do else enum export extends false finally for \
+    function if import in instanceof new null return super switch this throw true try typeof var void while with";
+
+/// Whether `name`, as the parser resolved it, can be written as it is where a name goes: not a reserved word, and made of
+/// characters a name is written with (no escape, quote or space left in it).
+fn writable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false };
+    let plain = |c: char| if c.is_ascii() { c.is_ascii_alphanumeric() || c == '_' || c == '$' } else { !c.is_whitespace() && !c.is_control() };
+    !first.is_ascii_digit() && plain(first) && chars.all(plain) && !RESERVED.split_whitespace().any(|w| w == name)
 }
 
 /// The identifier-like words of `text`, strings and comments not told apart.
@@ -391,5 +411,17 @@ mod tests {
         let mut listed: Vec<String> = super::BUILT_INS.iter().map(|n| n.to_string()).collect();
         listed.sort();
         assert_eq!(listed, fresh);
+    }
+
+    /// A name the parser resolved is written into the getters only when it can be written as it is: a reserved word (which
+    /// boa's parser also refuses when spelled with escapes) or a name left holding a quote, a backslash or a space is not.
+    #[test]
+    fn only_names_that_can_be_written_as_they_are_get_getters() {
+        for ok in ["calc", "_x", "$1", "let", "yield", "await", "static", "\u{e1}b", "a\u{200c}b"] {
+            assert!(super::writable_name(ok), "{ok}");
+        }
+        for bad in ["", "var", "this", "null", "enum", "1a", "a b", "a\"b", "a\\u0061", "a-b", "a\u{2028}b"] {
+            assert!(!super::writable_name(bad), "{bad:?}");
+        }
     }
 }
