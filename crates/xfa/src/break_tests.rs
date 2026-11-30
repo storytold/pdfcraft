@@ -278,6 +278,21 @@ fn a_first_start_new_break_to_the_current_page_area_leaves_it_blank() {
     }
 }
 
+/// A first subform whose `startNew` break names a content area of another page area gets a new
+/// page for it, leaving the first `Body` page blank (p. 362); without `startNew` page 1 switches.
+#[test]
+fn a_first_start_new_break_to_another_page_areas_content_area_leaves_page_one_blank() {
+    let cases =
+        [(r#" startNew="1""#, vec![vec![], vec!["fb".to_string()]], vec!["Body", "Other"]), ("", vec![vec!["fb".to_string()]], vec!["Other"])];
+    for (start_new, want, want_areas) in cases {
+        let sub = format!(r#"<subform name="b" layout="tb"><breakBefore targetType="contentArea" target="o1"{start_new}/>{}</subform>"#, field("fb"));
+        let laid = layout_xml(&two_masters(&sub, "")).unwrap();
+        let areas: Vec<_> = laid.pages.iter().map(|p| p.area.clone().unwrap_or_default()).collect();
+        assert_eq!(names(&laid), want, "{start_new:?} {areas:?}");
+        assert_eq!(areas, want_areas, "{start_new:?}");
+    }
+}
+
 /// A first subform whose `startNew` break to a content area names none moves to the next
 /// content area, leaving the first column empty (p. 362); without `startNew` it stays.
 #[test]

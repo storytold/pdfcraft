@@ -90,8 +90,7 @@ impl Layouter<'_> {
             return self.break_frames(0.0, true);
         };
         self.select_break_area(idx);
-        let fresh = start_new && self.flow_started();
-        if !after && !fresh && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {
+        if !after && !start_new && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {
             return self.switch_empty_page(idx, i);
         }
         self.break_frames_into(0.0, Dest::Content(idx, i))
@@ -118,10 +117,5 @@ impl Layouter<'_> {
     fn on_page_area(&self, target: &str) -> bool {
         let Some(keys) = TargetKeys::of(target) else { return false };
         self.cur.as_ref().and_then(|c| self.areas.get(c.area)).is_some_and(|a| keys.names(a.name.as_deref(), a.id.as_deref()))
-    }
-
-    /// Whether the flow has placed anything yet, on this page or an earlier one.
-    fn flow_started(&self) -> bool {
-        self.pages.len() > 1 || self.page_has_flow()
     }
 }
