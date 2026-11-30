@@ -773,6 +773,8 @@ impl PdfCraftApp {
                 .take(5)
                 .collect();
             if !hits.is_empty() {
+                // Ask for a different folder on retry, even if this one came from saved preferences.
+                self.ocr_draft.output_folder = None;
                 self.notify_error(crate::i18n::fmt(
                     tl!("The output folder already holds files of these names; nothing was written: {list}"),
                     &[("list", &hits.join(", "))],
@@ -1548,28 +1550,64 @@ mod tests {
         assert_eq!(app.ocr_batches.counts().running + app.ocr_batches.counts().queued, 0, "nothing was submitted");
         let toast = posted(&mut app);
         assert!(toast.contains("same name") && toast.contains("Scan.PDF"), "{toast}");
+        assert_eq!(app.ocr_draft.output_folder.as_deref(), dir.to_str(), "changing folders would not fix duplicate inputs");
         assert_eq!(std::fs::read_dir(&dir).expect("fixture").count(), 0, "nothing was written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A remembered output folder is used without asking, is remembered again after the run,
-    /// and its collision pre-flight still stops the batch before the first page is read.
     #[test]
-    fn a_remembered_output_folder_is_used_and_still_preflights_collisions() {
-        let mut app = PdfCraftApp::for_unit_tests();
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-folder-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("fixture");
-        std::fs::write(dir.join("a.pdf"), b"would be overwritten").expect("fixture");
-        app.ocr_draft.output_folder = Some(dir.to_string_lossy().into_owned());
-        let s = pdfcraft_engine::Session::new();
-        let pdf = s.create_from_text("t", "scanned words here").expect("fixture");
-        app.ocr_files(&egui::Context::default(), vec![("a.pdf".into(), pdf.to_vec()), ("b.pdf".into(), pdf.to_vec())]);
-        assert!(app.ocr_batch.is_none(), "the collision stops the batch before anything is read");
+    fn batch_folder_collision_asks_again_and_reuses_the_new_choice() {
+        use craft::host::{Host, Picked, ScriptedFiles};
+
+        let ctx = egui::Context::default();
+        let input = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let source = input.path().join("scan.pdf");
+        let pdf = Session::new().create_from_text("scan", "Already typed").unwrap();
+        std::fs::write(&source, pdf.as_slice()).unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(source.clone(), pdf.to_vec()));
+        let make_app = || {
+            let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build();
+            let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+            app.set_option(&ctx, "language", "en").unwrap();
+            app
+        };
+        let start = |app: &mut PdfCraftApp| {
+            assert!(app.execute(&ctx, "ocr.recognize_batch"));
+            files.answer(Picked::Paths(vec![source.clone()])).expect("the input picker is open");
+            app.process_picks(&ctx);
+        };
+        let choose = |app: &mut PdfCraftApp, path: &std::path::Path| {
+            assert_eq!(files.requests().last(), Some(&output_folder_request()));
+            files.answer(Picked::Paths(vec![path.to_owned()])).expect("a folder picker is open");
+            app.process_picks(&ctx);
+        };
+        let mut app = make_app();
+        start(&mut app);
+        choose(&mut app, input.path());
         let toast = posted(&mut app);
-        assert!(toast.contains("already holds files of these names"), "{toast}");
-        assert!(toast.contains("a.pdf"), "the colliding names are in the error: {toast}");
-        assert_eq!(app.ocr_draft.output_folder.as_deref(), Some(dir.to_string_lossy().as_ref()), "the folder stays remembered for the next batch");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(toast.contains("already holds files of these names") && toast.contains("scan.pdf"), "{toast}");
+        assert!(app.ocr_batch.is_none());
+        assert_eq!(std::fs::read(&source).unwrap(), pdf.to_vec());
+        start(&mut app);
+        choose(&mut app, output.path());
+        assert_eq!(app.ocr_draft.output_folder.as_deref(), output.path().to_str());
+
+        // A saved folder is reused without asking. Even a stale preference from an older
+        // version recovers after one collision, including when preferences are saved again.
+        let mut restored = make_app();
+        restored.ocr_draft.apply_pref(&app.ocr_draft.to_pref());
+        std::fs::write(output.path().join("scan.pdf"), b"keep").unwrap();
+        let before = files.requests().len();
+        start(&mut restored);
+        assert_eq!(files.requests().len(), before + 1, "only the input files were requested");
+        assert!(posted(&mut restored).contains("already holds files of these names"));
+        assert_eq!(std::fs::read(output.path().join("scan.pdf")).unwrap(), b"keep");
+        let mut restarted = make_app();
+        restarted.ocr_draft.apply_pref(&restored.ocr_draft.to_pref());
+        start(&mut restarted);
+        assert!(restarted.picks_pending());
+        assert_eq!(files.requests().last(), Some(&output_folder_request()));
     }
 
     /// A result that arrives after the document changed (here: a page turned while the worker was
