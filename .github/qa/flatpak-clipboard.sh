@@ -121,4 +121,8 @@ chord c
 incoming="$(timeout 8 wl-paste -n || true)"
 printf 'Find contained <%s>\n' "$incoming"
 python3 /tmp/find-state.py after-copy
+chord a
+wtype -s 100 'typed replacement'
+sleep .6
+python3 /tmp/find-state.py typed-replacement
 [[ "$out_ok" = 1 && "$incoming" = 'External clipboard into Find' ]]
