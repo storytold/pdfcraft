@@ -223,6 +223,17 @@ pub(super) fn overflow(props: &CharProps, text: &str, measured: &str, pdf_width:
     (set.is_finite() && pdf_width.is_finite()).then_some(set - pdf_width)
 }
 
+/// Whether a row's `text` is what the PDF sets `pdf_width` wide, so that Word must keep it to that
+/// width. The substitute's width (`word_width`) tells where it is near the PDF's: a row it sets
+/// far wider than the PDF is taken for another text (a gap, a run cut short). The PDF's own widths
+/// of it (`natural`) tell however wide the substitute is: the row is its text when the page sets
+/// it within the spacing a run is fitted with ([`MAX_NARROWER`], [`MAX_WIDER`]) of what its glyphs
+/// and spaces measure, as a face much narrower than its substitute is.
+fn same_text(text: &str, pdf_width: f64, natural: Option<Natural>, word_width: f64) -> bool {
+    let own = natural.map(|n| n.glyphs + text.chars().filter(|c| c.is_whitespace()).count() as f64 * n.space.unwrap_or(0.0));
+    word_width <= pdf_width * MAX_WIDER || own.is_some_and(|own| own > 0.0 && (1.0 / MAX_NARROWER..=MAX_WIDER).contains(&(pdf_width / own)))
+}
+
 /// The most a paragraph is condensed, as a share of its text size per character.
 const MAX_CONDENSE_SHARE: f64 = 0.03;
 /// The narrowest a paragraph's glyphs are scaled (percent) where tightening alone leaves it too
@@ -256,8 +267,7 @@ impl Condense {
 /// would push a word onto a line more, and a page's last lines onto a page of their own. The
 /// spacing comes first, at most [`MAX_CONDENSE_SHARE`] of the size; what it leaves, the scale,
 /// down to [`MIN_CONDENSE_SCALE`]. `None` when every row fits or no row's width in the substitute
-/// is known. A row the substitute sets far wider than the PDF is not that text at that width,
-/// and is left out.
+/// is known. A row that is not that text at that width ([`same_text`]) is left out.
 pub(super) fn condensed<'s>(props: &CharProps, rows: impl IntoIterator<Item = (&'s str, f64, Option<Natural>)>) -> Option<Condense> {
     let size = props.size.map_or(12.0, f64::from);
     if !size.is_finite() || size <= 0.0 {
@@ -276,7 +286,7 @@ pub(super) fn condensed<'s>(props: &CharProps, rows: impl IntoIterator<Item = (&
         let Some(word_width) = word_widths(face, props, text, natural).map(|w| w.whole) else {
             continue;
         };
-        if word_width > pdf_width && word_width <= pdf_width * MAX_WIDER {
+        if word_width > pdf_width && same_text(text, pdf_width, natural, word_width) {
             let per_char = (word_width - pdf_width) / chars as f64;
             need = need.max(per_char);
             if per_char > cap {
@@ -444,6 +454,33 @@ mod tests {
                 let c = condensed(&props, [(text, own * 0.98, natural)]);
                 assert!(c.is_some_and(|c| c.spacing.is_some()), "{family} {size}: {c:?}");
                 assert_eq!(condensed(&props, [(text, own * 1.02, natural)]), None, "{family} {size}");
+            }
+        }
+    }
+
+    /// A row whose PDF width its own glyph widths account for is that text, however much wider
+    /// the substitute sets it: it is condensed as far as the bounds allow, at any size and in any
+    /// generic family. A row set far wider than its glyphs holds a gap and is left out.
+    #[test]
+    fn a_row_its_own_widths_account_for_is_condensed_however_wide_the_substitute() {
+        let text = "providers that have agreed to offer health care services at negotiated rates";
+        let spaces = text.chars().filter(|c| c.is_whitespace()).count() as f64;
+        for (family, face) in [("Mukta", Std14::Helvetica), ("Minion Pro", Std14::TimesRoman)] {
+            for size in [8.0, 11.0, 14.0] {
+                let props = CharProps { font: Some(family.into()), size: Some(size as f32), ..CharProps::default() };
+                let word = face.text_width(text, size);
+                for narrower in [0.85, 0.88] {
+                    // The PDF's face is that much narrower than the substitute, and the page sets the
+                    // row at its own width.
+                    let space = 0.25 * size * narrower;
+                    let natural = Some(Natural { glyphs: word * narrower - spaces * space, space: Some(space) });
+                    let pdf = word * narrower;
+                    let c = condensed(&props, [(text, pdf, natural)]);
+                    assert!(c.is_some_and(|c| c.scale == Some(MIN_CONDENSE_SCALE) && c.spacing.is_some()), "{family} {size} {narrower}: {c:?}");
+                    // The same row set with a gap the text does not hold.
+                    let gapped = Some(Natural { glyphs: word * 0.5 - spaces * space, space: Some(space) });
+                    assert_eq!(condensed(&props, [(text, pdf, gapped)]), None, "{family} {size}: a gap");
+                }
             }
         }
     }
