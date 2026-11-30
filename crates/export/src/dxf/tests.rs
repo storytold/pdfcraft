@@ -288,12 +288,12 @@ fn more_segments_than_the_cap_end_the_walk_and_say_so() {
     assert!(!found.is_empty() && found.len() <= 100, "{}", found.len());
 }
 
-/// On R12 every cubic becomes up to 64 chords: the points written are capped, not only the
-/// segments read.
+/// On R12 every cubic becomes chords (about 95 each here): the points written are capped, not
+/// only the segments read.
 #[test]
 fn chords_past_the_point_cap_are_not_written_and_say_so() {
     let content = "0 0 m 50 200 150 -200 200 0 c S ".repeat(50);
-    let opts = DxfOptions { version: DxfVersion::R12, tolerance: 0.001, ..R2000 };
+    let opts = DxfOptions { version: DxfVersion::R12, tolerance: 0.05, ..R2000 };
     let (file, outcome) = within(&content, &opts, DxfLimits { points: 300, ..DxfLimits::default() });
     assert!(outcome.truncated);
     let written = points(&file);
@@ -379,4 +379,137 @@ fn a_form_drawing_itself_under_two_names_is_entered_once() {
     let (file, outcome) = dxf(&page("/F Do", "", &[&f]), 0, &R2000).unwrap();
     assert!(!outcome.truncated);
     assert_eq!(entities(&file).len(), 1);
+}
+
+/// The straight edges of the polylines in a file, as `(from, to)` in drawing units.
+fn edges(file: &[u8]) -> Vec<([f64; 2], [f64; 2])> {
+    let mut out = Vec::new();
+    for k in entities(file) {
+        let EntityKind::LwPolyline(p) = k else { continue };
+        let v: Vec<[f64; 2]> = p.vertices.iter().map(|v| [v.x, v.y]).collect();
+        out.extend(v.windows(2).map(|w| (w[0], w[1])));
+        if p.closed
+            && let (Some(a), Some(b)) = (v.last(), v.first())
+        {
+            out.push((*a, *b));
+        }
+    }
+    out
+}
+
+const POINTS: DxfOptions = DxfOptions { units: DxfUnits::Inches, scale: 72.0, ..R2000 };
+
+/// A closed subpath whose curve is written as a SPLINE still has its closing edge, from where
+/// the curve ends back to the start, and not one closing only the straight run after it.
+#[test]
+fn a_closed_path_split_by_a_curve_keeps_its_closing_edge() {
+    let (file, outcome) = export("0 0 m 0 100 100 100 100 0 c h S", &POINTS);
+    assert_eq!(outcome.splines, 1);
+    assert_eq!(edges(&file), [([100.0, 0.0], [0.0, 0.0])]);
+    let (file, _) = export("0 0 m 0 100 100 100 100 0 c 100 -50 l h S", &POINTS);
+    assert_eq!(edges(&file), [([100.0, 0.0], [100.0, -50.0]), ([100.0, -50.0], [0.0, 0.0])]);
+    // Ending on its start, it needs no edge of its own.
+    let (file, _) = export("0 0 m 0 100 100 100 100 0 c 0 0 l h S", &POINTS);
+    assert_eq!(edges(&file), [([100.0, 0.0], [0.0, 0.0])]);
+}
+
+/// R13 and R14 have SPLINE: a cubic that is not an arc stays exact.
+#[test]
+fn r13_and_r14_keep_cubics_as_splines() {
+    for version in [DxfVersion::R13, DxfVersion::R14] {
+        let (file, outcome) = export("0 0 m 50 200 150 -200 200 0 c S", &DxfOptions { version, ..R2000 });
+        assert_eq!((outcome.splines, outcome.splines_flattened), (1, 0), "{version:?}");
+        assert!(matches!(entities(&file).as_slice(), [EntityKind::Spline(_)]), "{version:?}");
+    }
+}
+
+fn cubic_point(q: [[f64; 2]; 4], t: f64) -> [f64; 2] {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    [0, 1].map(|a| (0..4).map(|i| w[i] * q[i][a]).sum())
+}
+
+fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+}
+
+/// R12 chords stay within the tolerance however many it takes; one the point cap can't hold
+/// ends the export as truncated rather than being written coarser.
+#[test]
+fn r12_chords_keep_the_tolerance_or_say_they_cannot() {
+    let q = [[0.0, 0.0], [0.0, 1000.0], [1000.0, 1000.0], [1000.0, 0.0]];
+    let content = "0 0 m 0 1000 1000 1000 1000 0 c S";
+    let opts = DxfOptions { version: DxfVersion::R12, tolerance: 0.001, ..POINTS };
+    let (file, outcome) = export(content, &opts);
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::Polyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    let v: Vec<[f64; 2]> = p.vertices.iter().map(|v| [v.location[0], v.location[1]]).collect();
+    let n = v.len() - 1;
+    assert!(n > 1000, "{n}");
+    for (i, w) in v.windows(2).enumerate() {
+        let mid = cubic_point(q, (i as f64 + 0.5) / n as f64);
+        let off = to_segment(mid, w[0], w[1]);
+        assert!(off <= 0.001, "chord {i} strays {off}");
+    }
+    // A tolerance no point cap can hold is not met by fewer chords.
+    let (file, outcome) = export(content, &DxfOptions { tolerance: 1e-30, ..opts });
+    assert!(outcome.truncated && outcome.splines_flattened == 0);
+    assert!(entities(&file).is_empty());
+}
+
+/// A segment cap counts the unpainted path a form is drawn inside, as well as the form's own.
+#[test]
+fn the_segment_cap_counts_the_path_a_form_is_drawn_inside() {
+    let f = form("5 5 m 6 5 l 7 5 l S", "");
+    let d = page("0 0 m 1 0 l 2 0 l /F Do S", "", &[&f]);
+    let segs = |file: &[u8]| edges(file).len();
+    let (file, outcome) = dxf_within(&d, 0, &POINTS, DxfLimits { segments: 3, ..DxfLimits::default() }).unwrap();
+    assert!(outcome.truncated);
+    assert!(segs(&file) <= 3, "{}", segs(&file));
+    let (file, outcome) = dxf_within(&d, 0, &POINTS, DxfLimits { segments: 4, ..DxfLimits::default() }).unwrap();
+    assert!(!outcome.truncated);
+    assert_eq!(segs(&file), 4);
+}
+
+/// A page whose `/Contents` is the streams `parts`, walked within `bytes` decoded bytes.
+fn walk_parts(parts: &[&str], bytes: usize) -> super::walk::Walked {
+    let refs: Vec<String> = (0..parts.len()).map(|i| format!("{} 0 R", i + 4)).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Contents [{}] >>", refs.join(" ")));
+    for part in parts {
+        pdf = pdf.stream("", part);
+    }
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let page = pdfcraft_model::page_at(&doc, 0).unwrap();
+    let contents = page.dict.get(b"Contents").unwrap().clone();
+    super::walk::walk(
+        &doc,
+        &contents,
+        &pdfcraft_cos::Dict::new(),
+        pdfcraft_content::Matrix::default(),
+        1000,
+        pdfcraft_cos::DecodeBudget::new(bytes, 10),
+    )
+}
+
+/// The decode budget running out partway through `/Contents` keeps the paths decoded before
+/// it, and says the walk was cut short; a budget used up to the byte cuts nothing short.
+#[test]
+fn a_decode_budget_spent_partway_keeps_what_came_before_and_says_so() {
+    let first = "0 0 m 10 0 l S";
+    let second = "0 0 m 0 10 l S 0 0 m 0 20 l S 0 0 m 0 30 l S";
+    // Spent by the first stream exactly: the second is refused.
+    let w = walk_parts(&[first, second], first.len());
+    assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (1, true, 0));
+    // Run out within the second.
+    let w = walk_parts(&[first, second], first.len() + 5);
+    assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (1, true, 0));
+    // Both fit to the byte.
+    let w = walk_parts(&[first, second], first.len() + second.len());
+    assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (4, false, 0));
 }

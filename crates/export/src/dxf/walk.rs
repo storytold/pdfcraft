@@ -32,9 +32,10 @@ pub(crate) struct Walked {
 }
 
 /// The painted paths of the content `contents` (a page's `/Contents`), starting from `initial`
-/// (user space to display space), keeping at most `max_segments` segments.
-pub(crate) fn walk(doc: &Document, contents: &Object, resources: &Dict, initial: Matrix, max_segments: usize) -> Walked {
-    let mut w = Walker { doc, budget: DecodeBudget::page(), seen: HashSet::new(), out: Walked::default(), max_segments };
+/// (user space to display space), keeping at most `max_segments` segments and decoding within
+/// `budget` ([`DecodeBudget::page`] for a page).
+pub(crate) fn walk(doc: &Document, contents: &Object, resources: &Dict, initial: Matrix, max_segments: usize, budget: DecodeBudget) -> Walked {
+    let mut w = Walker { doc, budget, seen: HashSet::new(), out: Walked::default(), max_segments, held: 0 };
     w.contents(contents, resources, initial, 0);
     w.out
 }
@@ -46,6 +47,8 @@ struct Walker<'a> {
     seen: HashSet<ObjRef>,
     out: Walked,
     max_segments: usize,
+    /// Segments of the unpainted paths of the content streams that drew the form being read.
+    held: usize,
 }
 
 /// The path being built and the graphics state it is built under.
@@ -63,14 +66,20 @@ struct State {
 }
 
 impl Walker<'_> {
+    /// A content stream drawn. When the budget refused part of it, what decoded before is still
+    /// read, and the walk ends after it.
     fn contents(&mut self, o: &Object, resources: &Dict, m: Matrix, depth: usize) {
-        if let Some(data) = self.decode(o) {
-            self.ops(&data, resources, m, depth);
+        let refused = self.budget.refused();
+        let data = self.decode(o);
+        self.ops(&data, resources, m, depth);
+        if self.budget.refused() > refused {
+            self.out.truncated = true;
         }
     }
 
-    /// A content stream, or an array of them joined as one, decoded within the budget.
-    fn decode(&mut self, o: &Object) -> Option<Vec<u8>> {
+    /// A content stream, or an array of them joined as one, decoded within the budget. A part
+    /// the budget refuses ends it; a part that fails to decode otherwise is counted and skipped.
+    fn decode(&mut self, o: &Object) -> Vec<u8> {
         let resolved = self.doc.resolve(o);
         let parts: Vec<Object> = match &*resolved {
             Object::Array(a) => a.clone(),
@@ -80,10 +89,7 @@ impl Walker<'_> {
         for part in &parts {
             let s = self.doc.resolve(part);
             let Object::Stream(s) = &*s else { continue };
-            if self.budget.remaining() == 0 {
-                self.out.truncated = true;
-                break;
-            }
+            let refused = self.budget.refused();
             match self.budget.decode_within(s, self.budget.remaining()) {
                 Ok(data) => {
                     joined.extend(data);
@@ -91,10 +97,11 @@ impl Walker<'_> {
                     // stay two.
                     joined.push(b' ');
                 }
+                Err(_) if self.budget.refused() > refused => break,
                 Err(_) => self.out.unreadable = self.out.unreadable.saturating_add(1),
             }
         }
-        Some(joined)
+        joined
     }
 
     fn ops(&mut self, data: &[u8], resources: &Dict, initial: Matrix, depth: usize) {
@@ -111,7 +118,8 @@ impl Walker<'_> {
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     st.build(&op);
-                    if self.out.segments.saturating_add(st.pending) > self.max_segments {
+                    // Painted, held by the streams that drew this form, and this path's own.
+                    if self.out.segments.saturating_add(self.held).saturating_add(st.pending) > self.max_segments {
                         self.out.truncated = true;
                     }
                 }
@@ -121,7 +129,9 @@ impl Walker<'_> {
                 b"BI" => self.out.images = self.out.images.saturating_add(1),
                 b"Do" => {
                     if let Some(name) = op.name(0) {
+                        self.held = self.held.saturating_add(st.pending);
                         self.xobject(name, resources, st.m, depth);
+                        self.held = self.held.saturating_sub(st.pending);
                     }
                 }
                 _ => {}

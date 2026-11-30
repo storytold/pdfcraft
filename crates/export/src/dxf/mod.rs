@@ -13,7 +13,7 @@ mod walk;
 use craft_dxf::model::write::Drawing;
 use craft_dxf::model::{Color, Common, Entity, EntityKind, Lineweight, Transparency};
 use pdfcraft_content::Matrix;
-use pdfcraft_cos::{Dict, Document};
+use pdfcraft_cos::{DecodeBudget, Dict, Document};
 
 pub use craft_dxf::model::write::Format as DxfVersion;
 
@@ -154,7 +154,7 @@ pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLi
     let empty = Dict::new();
     let resources = resources.as_ref().and_then(|o| o.as_dict()).unwrap_or(&empty);
     let walked = match page.dict.get(b"Contents") {
-        Some(c) => walk::walk(doc, c, resources, view, limits.segments),
+        Some(c) => walk::walk(doc, c, resources, view, limits.segments, DecodeBudget::page()),
         None => walk::Walked::default(),
     };
     write(&walked, [w, h], opts, limits.points)
@@ -175,7 +175,7 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
     if drawn.is_none() && !walked.subpaths.is_empty() {
         return Err(DxfError::BadOptions);
     }
-    let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance.abs(), splines: opts.version.r2000() };
+    let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance.abs(), splines: opts.version > DxfVersion::R12 };
     let mut out = fit::Out::new(outcome, max_points);
     for sp in &walked.subpaths {
         if out.full {

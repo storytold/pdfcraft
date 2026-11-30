@@ -40,8 +40,6 @@ pub(crate) struct Fit {
     pub(crate) splines: bool,
 }
 
-/// Most chords one cubic is flattened into.
-const MAX_CHORDS: u32 = 64;
 /// Samples (plus the start) along a cubic when testing it against a circle.
 const ARC_SAMPLES: u32 = 10;
 
@@ -101,17 +99,27 @@ pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Out) {
     }
     let mut run = vec![sp.start];
     let mut at = sp.start;
+    // A curve written as its own entity splits the subpath: the last run no longer starts at
+    // the subpath's start, so the closing edge is drawn to it instead of by the close flag.
+    let mut split = false;
     for seg in &sp.segs {
         match *seg {
             Seg::Line(to) => run.push(to),
-            Seg::Cubic(c1, c2, to) => curve([at, c1, c2, to], fit, &mut run, out),
+            Seg::Cubic(c1, c2, to) => split |= curve([at, c1, c2, to], fit, &mut run, out),
         }
         if out.full {
             return;
         }
         at = end_of(*seg);
     }
-    flush(&mut run, sp.closed, fit.scale, out);
+    if sp.closed && split {
+        if run.last() != Some(&sp.start) {
+            run.push(sp.start);
+        }
+        flush(&mut run, false, fit.scale, out);
+    } else {
+        flush(&mut run, sp.closed, fit.scale, out);
+    }
 }
 
 fn end_of(seg: Seg) -> Pt {
@@ -121,20 +129,20 @@ fn end_of(seg: Seg) -> Pt {
 }
 
 /// One cubic: an ARC or SPLINE of its own (ending the straight run before it), or chords added
-/// to the run.
-fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) {
+/// to the run. `true` when it was written as its own entity.
+fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) -> bool {
     let arc = if fit.fit_arcs { arc_fit(q, fit.tolerance) } else { None };
     if let Some((c, r, a0, a1)) = arc {
         flush(run, false, fit.scale, out);
         let arc = EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 };
         if !out.push(arc, 1) {
-            return;
+            return true;
         }
         out.outcome.arcs = out.outcome.arcs.saturating_add(1);
     } else if fit.splines {
         flush(run, false, fit.scale, out);
         if !out.push(EntityKind::Spline(spline(q, fit.scale)), 4) {
-            return;
+            return true;
         }
         out.outcome.splines = out.outcome.splines.saturating_add(1);
     } else {
@@ -142,21 +150,22 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) {
         if run.is_empty() {
             run.push(q[0]);
         }
-        let chords = flatten(q, fit.tolerance);
-        // The run is written as one polyline. When its chords would take it past the cap, the
-        // run so far, which fits, is written and the output ends there.
-        let pending = out.points.saturating_add(run.len()).saturating_add(chords.len()).saturating_add(1);
-        if pending > out.max_points {
+        // The run is written as one polyline. When the chords the tolerance needs would take
+        // it past the cap, the run so far, which fits, is written and the output ends there:
+        // the tolerance is never loosened to fit.
+        let room = out.max_points.saturating_sub(out.points).saturating_sub(run.len()).saturating_sub(1);
+        let Some(chords) = flatten(q, fit.tolerance, room) else {
             flush(run, false, fit.scale, out);
             out.full = true;
             out.outcome.truncated = true;
-            return;
-        }
+            return false;
+        };
         run.extend(chords);
         out.outcome.splines_flattened = out.outcome.splines_flattened.saturating_add(1);
-        return;
+        return false;
     }
     run.push(q[3]);
+    true
 }
 
 /// A straight run of at least two points as one LWPOLYLINE, closed by its flag (the first
@@ -186,16 +195,20 @@ fn spline(q: [Pt; 4], s: f64) -> Spline {
     }
 }
 
-/// The cubic's points at `t = 1/n … 1`, `n` from Wang's bound so the chords stay within `tol`.
-pub(crate) fn flatten(q: [Pt; 4], tol: f64) -> Vec<Pt> {
+/// The cubic's points at `t = 1/n … 1`, `n` from Wang's bound so the chords stay within
+/// `tol`; `None` when that takes more than `max` points.
+pub(crate) fn flatten(q: [Pt; 4], tol: f64, max: usize) -> Option<Vec<Pt>> {
     let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
     let dd = |a: Pt, b: Pt, c: Pt| (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y);
     let m = dd(q[0], q[1], q[2]).max(dd(q[1], q[2], q[3]));
-    let n = (0.75 * m / tol).sqrt().ceil();
-    let n = if n.is_finite() { n.clamp(1.0, f64::from(MAX_CHORDS)) } else { f64::from(MAX_CHORDS) };
-    // Clamped to 1..=MAX_CHORDS above, so the cast is exact.
-    let n = n as u32;
-    (1..=n).map(|i| cubic_at(q, f64::from(i) / f64::from(n))).collect()
+    let need = (0.75 * m / tol).sqrt().ceil().max(1.0);
+    let max = u32::try_from(max).unwrap_or(u32::MAX);
+    // A whole number from 1 to `max` (a NaN or infinity is refused), so the cast is exact.
+    if !need.is_finite() || need > f64::from(max) {
+        return None;
+    }
+    let n = need as u32;
+    Some((1..=n).map(|i| cubic_at(q, f64::from(i) / f64::from(n))).collect())
 }
 
 /// The cubic read as a circular arc: `(centre, radius, start°, end°)`, counter-clockwise as
