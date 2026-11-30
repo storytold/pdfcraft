@@ -1287,8 +1287,11 @@ fn xobject(
                 let v: Vec<f64> = doc.resolve(b).as_array()?.iter().filter_map(Object::as_f64).collect();
                 (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
             });
+            // Under a mark that keeps a box, a form whose box lies in the kept one is walked too:
+            // what it draws past its box is clipped from view but stays in the file.
             if let Some(bb) = bbox
                 && !scope.everywhere()
+                && scope.outside.is_empty()
                 && !scope.hits(fctm.bbox(bb))
             {
                 return None;

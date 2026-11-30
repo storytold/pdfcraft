@@ -7580,3 +7580,87 @@ fn an_outside_mark_keeps_a_shading_in_a_far_kept_box() {
     assert!(shading_clip_shows(&c, (2000050.0, 110.0)), "{c}");
     assert!(!shading_clip_shows(&c, (100.0, 110.0)), "{c}");
 }
+
+/// Whether any stream of `doc`, decoded, holds `secret`.
+fn any_stream_holds(doc: &Document, secret: &[u8]) -> bool {
+    doc.scan_objects().any(|(_, o)| matches!(&*o, Object::Stream(s) if s.decoded().is_ok_and(|d| d.windows(secret.len()).any(|w| w == secret))))
+}
+
+/// A form whose box lies in the kept box is walked: the text it draws far past its box, clipped
+/// from view but still in the file, goes, and the text in its box stays.
+#[test]
+fn an_outside_mark_takes_what_a_form_in_the_box_draws_far_out() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [95 95 200 125]",
+        b"BT /F1 10 Tf 1000000 100 Td (HIDDEN) Tj ET BT /F1 10 Tf 100 100 Td (INFORM) Tj ET",
+    );
+    let mut doc = one_page(b"/Fm Do", "/XObject << /Fm 7 0 R >>", vec![form]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!((r.glyphs, r.forms_rewritten), (6, 1), "{r:?}");
+    let saved = reopen(&doc);
+    assert!(!any_stream_holds(&saved, b"HIDDEN") && any_stream_holds(&saved, b"INFORM"));
+}
+
+/// A form placed far out goes under such a mark with what it draws, and one in the box stays.
+#[test]
+fn an_outside_mark_takes_a_form_placed_far_out() {
+    let far = stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50]", b"BT /F1 10 Tf 0 0 Td (FARFORM) Tj ET");
+    let kept = stream("/Type /XObject /Subtype /Form /BBox [0 0 50 20]", b"BT /F1 10 Tf 0 5 Td (KEPTFORM) Tj ET");
+    let page = b"q 1 0 0 1 100 100 cm /FmKeep Do Q q 1 0 0 1 1.0e150 0 cm /FmFar Do Q";
+    let mut doc = one_page(page, "/XObject << /FmFar 7 0 R /FmKeep 8 0 R >>", vec![far, kept]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    apply(&mut doc, None).unwrap();
+    let saved = reopen(&doc);
+    assert!(!any_stream_holds(&saved, b"FARFORM") && any_stream_holds(&saved, b"KEPTFORM"));
+    assert!(content(&saved, 0).contains("/FmKeep Do"));
+}
+
+/// An inline image placed far out goes under such a mark, and one in the box stays.
+#[test]
+fn an_outside_mark_takes_an_inline_image_far_out() {
+    let page = b"q 10 0 0 10 100 100 cm BI /W 1 /H 1 /CS /G /BPC 8 ID K EI Q q 10 0 0 10 1.0e150 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID F EI Q";
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    let r = apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert_eq!((r.images_removed, c.matches("BI").count()), (1, 1), "{c} {r:?}");
+    assert!(c.contains("100 100 cm"), "{c}");
+}
+
+/// A stroke in a space of NaN (an infinite scale times a zero) has a box of NaN corners alone:
+/// it has no place, so it goes; the path in the box stays.
+#[test]
+fn an_outside_mark_takes_a_stroke_whose_box_is_all_nan() {
+    let page = b"100 100 7 7 re f q 1.0e999 0 0 1.0e999 0 0 cm 0 0 m 0 0 l S Q";
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("7 7 re") && !c.contains(" l S") && !c.contains("l\nS"), "{c}");
+}
+
+/// A shading in a kept box near a million million units out is shown there, and clipped away
+/// outside it.
+#[test]
+fn an_outside_mark_keeps_a_shading_in_a_kept_box_near_1e12() {
+    let shading =
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 300 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
+    let mut doc = one_page(b"/Sh sh", "/Shading << /Sh 7 0 R >>", vec![shading.as_bytes().to_vec()]);
+    mark_outside_box(&mut doc);
+    // Set directly: the kept box a caller draws stays near the page.
+    let keep = [1.0e12, 90.0, 1.0e12 + 100.0, 130.0];
+    let obj = marks(&doc)[0].obj;
+    doc.update_dict(obj, |d| d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Array(keep.iter().map(|v| Object::Real(*v)).collect())))
+        .unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(marks(&doc)[0].keep, Some(keep));
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(shading_clip_shows(&c, (1.0e12 + 50.0, 110.0)), "{c}");
+    assert!(!shading_clip_shows(&c, (100.0, 110.0)), "{c}");
+}
