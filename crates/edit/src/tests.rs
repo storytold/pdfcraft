@@ -9417,6 +9417,29 @@ fn actual_text_from_named_property_list() {
     assert_eq!(reading, ["Form text"]);
 }
 
+/// An `/ActualText` that holds U+FFFD or a control character does not say what its glyphs are (a
+/// tab leader written as U+0008 and one U+FFFD per dot): the glyphs' own text is read instead.
+/// One made of text, tabs included, still replaces the glyphs.
+#[test]
+fn actual_text_that_lost_its_characters_leaves_the_glyphs_text() {
+    for (actual, drawn, expected) in [
+        ("<FEFF0008FFFDFFFDFFFD>", "(...)", "..."),
+        ("<FEFFFFFDFFFD>", "(--)", "--"),
+        ("<FEFF0041FFFD0042>", "(AxB)", "AxB"),
+        ("<FEFF0001>", "(Glyphs)", "Glyphs"),
+        ("<FEFF007F0041>", "(Mark)", "Mark"),
+        ("(Hello World)", "(Glyphs)", "Hello World"),
+        ("<FEFF00410009004200E9>", "(Glyphs)", "A\tB\u{e9}"),
+    ] {
+        let doc = text_page(&format!("/Span <</ActualText {actual}>> BDC BT /F1 12 Tf 72 700 Td {drawn} Tj ET EMC"));
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [expected], "{actual}");
+        let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert_eq!(reading, [expected], "{actual}");
+        assert!(!reading.concat().contains('\u{FFFD}'), "{actual}");
+    }
+}
+
 #[test]
 fn actual_text_and_visual_rtl_glyphs_keep_their_own_reading_order() {
     let hex: String = "שלום".encode_utf16().map(|u| format!("{u:04X}")).collect();

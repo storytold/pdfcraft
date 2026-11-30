@@ -749,6 +749,7 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
+        let logical = logical.filter(|text| replaces_glyphs(text));
         self.actual_text.push(logical.map(|text| (shown_count, index, text)));
     }
 
@@ -791,6 +792,16 @@ impl MarkedContent {
             }
         }
     }
+}
+
+/// Whether an `/ActualText` string says what its glyphs mean, so it may replace them (ISO 32000-2
+/// §14.9.4). One holding U+FFFD, which Unicode reserves for a character whose value was lost (The
+/// Unicode Standard §23.8, Specials), or a control character other than tab, line feed and
+/// carriage return (general category Cc: not text) does not: the glyphs' own mapping (ToUnicode,
+/// then the encoding) reads them better. Layout programs write a tab leader's dots this way, as
+/// U+0008 and one U+FFFD per dot. An empty string still replaces: it says the glyphs mean no text.
+fn replaces_glyphs(text: &str) -> bool {
+    !text.chars().any(|c| c == char::REPLACEMENT_CHARACTER || (c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
 }
 
 struct TextRunState<'a> {
