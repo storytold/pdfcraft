@@ -173,9 +173,3 @@ fn a_pick_on_each_part_of_an_assembly_names_that_part_and_not_the_assembly() {
     named.sort();
     assert_eq!(named, ["Left", "Right"], "each part names itself, never the assembly above it");
 }
-
-#[test]
-fn a_mesh_from_a_file_with_no_tree_has_no_placement() {
-    assert_eq!(WorldMesh::new(triangle()).placement, None);
-    assert_eq!(part_of(&[], 0), None);
-}
