@@ -388,9 +388,10 @@ impl Layouter<'_> {
             self.draw_border(b, rect)?;
         }
         let ctx = ctx.with_som(&g.common, sib);
-        // The group's data node holds the selected button's on value.
+        // The group's data node holds the selected button's on value, itself or in the element
+        // named after that button.
         let selected: Option<String> =
-            self.data.and_then(|d| d.text_at(&data_path(self.tpl, &ctx.som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+            self.data.and_then(|d| d.get(&data_path(self.tpl, &ctx.som))).map(|n| n.group_value(g).trim().to_string()).filter(|t| !t.is_empty());
         let inner = rect.inset(&g.common.margin);
         let group = self.unique_name(g.common.name.as_deref().unwrap_or("group"), g.common.name.is_none());
         let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
@@ -432,7 +433,7 @@ impl Layouter<'_> {
                 if !views.any() {
                     continue;
                 }
-                let on = f.items.first().cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
+                let on = g.on_value(i);
                 let tip = f.tooltip.clone().or_else(|| g.tooltip.clone());
                 let chosen = selected.as_deref() == Some(on.as_str());
                 // A group that must be answered makes each of its buttons required, as the group

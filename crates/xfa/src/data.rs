@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 use crate::XfaError;
-use crate::model::{Field, Node, SomIndices, Template, Ui};
+use crate::model::{ExclGroup, Field, Node, SomIndices, Template, Ui};
 use crate::packets::{Encoding, encode};
 
 mod build;
@@ -64,7 +64,55 @@ pub struct DataNode {
 /// A path into the data: `(name, index among same-named siblings)` per level.
 pub type DataPath = Vec<(String, usize)>;
 
+/// A button of an exclusion group whose data is in the long format ([`DataNode::long_group`]).
+pub(crate) struct LongButton<'a> {
+    /// The button's name and its number among the group's buttons of that name: its element.
+    pub name: &'a str,
+    pub index: usize,
+    /// What its element holds when it is the chosen one.
+    pub on: String,
+    /// What its element holds now; `None` when the data has no element for it.
+    pub text: Option<&'a str>,
+}
+
 impl DataNode {
+    /// `g`'s named buttons, when this node holds `g`'s value in the long format (XFA 3.3
+    /// pp. 195-197): an element named after a button, as in `<sex><male/><female>F</female></sex>`.
+    /// `None` in the short format, where the node's own text is the chosen button's on value.
+    pub(crate) fn long_group<'a>(&'a self, g: &'a ExclGroup) -> Option<Vec<LongButton<'a>>> {
+        if self.children.is_empty() {
+            return None;
+        }
+        // The elements by name, so the lookups cost one pass over them however many buttons.
+        let mut elements: HashMap<&str, Vec<&DataNode>> = HashMap::new();
+        for c in &self.children {
+            elements.entry(c.name.as_str()).or_default().push(c);
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut buttons = Vec::new();
+        let mut any = false;
+        for (i, f) in g.fields.iter().enumerate() {
+            let Some(name) = f.common.name.as_deref() else { continue };
+            let count = seen.entry(name).or_insert(0);
+            let index = *count;
+            *count += 1;
+            let element = elements.get(name).and_then(|e| e.get(index)).copied();
+            any |= element.is_some();
+            buttons.push(LongButton { name, index, on: g.on_value(i), text: element.map(|e| e.text.as_str()) });
+        }
+        any.then_some(buttons)
+    }
+
+    /// The on value of `g`'s chosen button, as this node (`g`'s data node) holds it: in the long
+    /// format, the first button whose element holds its on value, else none; otherwise the
+    /// node's own text.
+    pub(crate) fn group_value(&self, g: &ExclGroup) -> String {
+        match self.long_group(g) {
+            Some(buttons) => buttons.into_iter().find(|b| b.text.is_some_and(|t| t.trim() == b.on)).map(|b| b.on).unwrap_or_default(),
+            None => self.text.clone(),
+        }
+    }
+
     /// The node at `path` below this one.
     pub fn get(&self, path: &[(String, usize)]) -> Option<&DataNode> {
         let mut node = self;

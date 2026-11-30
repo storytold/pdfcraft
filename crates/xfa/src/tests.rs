@@ -1769,6 +1769,56 @@ fn data_fills_the_fields_and_adds_rows() {
     assert_eq!(by("agree").items, vec!["1".to_string(), "0".to_string()]);
 }
 
+/// An exclusion group's data in the long format (XFA 3.3 pp. 195-197), one child per button
+/// named after it, selects the button whose child holds its on value, as the short format's
+/// `<answer>N</answer>` does.
+#[test]
+fn a_group_in_the_long_data_format_selects_the_button_whose_child_holds_its_value() {
+    let selected = |answer: &str| {
+        let form = layout_xml(&template_with_data(1, &format!("<form><head>{answer}</head></form>"))).unwrap();
+        let all: Vec<&Widget> = form.pages.iter().flat_map(widgets).collect();
+        let on = |v: &str| all.iter().find(|w| matches!(&w.kind, WidgetKind::Radio { on, .. } if on == v)).unwrap().value.is_some();
+        (on("Y"), on("N"))
+    };
+    assert_eq!(selected("<answer>N</answer>"), (false, true), "short format");
+    assert_eq!(selected("<answer><yes/><no>N</no></answer>"), (false, true), "long format");
+    assert_eq!(selected("<answer><yes>Y</yes><no/></answer>"), (true, false), "long format");
+    // A child holding another button's value selects nothing.
+    assert_eq!(selected("<answer><yes>N</yes><no/></answer>"), (false, false));
+}
+
+/// A static form reads an exclusion group kept in the long data format, and writes a new choice
+/// back in that format: the chosen button's child holds its on value and the others are
+/// emptied, with no text put beside them in the group's element. A choice no button has is
+/// reported rather than clearing every button.
+#[test]
+fn a_static_group_in_the_long_data_format_is_read_and_written_in_that_format() {
+    let mut doc =
+        Document::open(Arc::new(crate::fixtures::static_radio_shell("<form1><page1><lang><en/><fr>2</fr></lang></page1></form1>"))).unwrap();
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("2".into())))]);
+    // Choosing the first button (state `/0`, item `1`).
+    let w = write_datasets(&mut doc, &[group(Some("0"))]).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    let d = parse_datasets(&xdp).unwrap();
+    let lang = som_to_path("form1[0].page1[0].lang[0]");
+    let child = |name: &str| d.text_at(&[lang.clone(), vec![(name.to_string(), 0)]].concat()).map(str::to_string);
+    assert_eq!((child("en").as_deref(), child("fr").as_deref()), (Some("1"), Some("")), "{xdp}");
+    let inner = xdp.split_once("<lang>").and_then(|(_, rest)| rest.split_once("</lang>")).map(|(inner, _)| inner).unwrap_or_default();
+    let beside = inner.replace("<en>1</en>", "").replace("<fr></fr>", "").replace("<fr/>", "");
+    assert!(beside.trim().is_empty(), "no value beside the buttons' elements: {xdp}");
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
+    // A choice no button has is reported, and the buttons keep what they hold.
+    let w = write_datasets(&mut doc, &[group(Some("9"))]).unwrap();
+    assert!(!w.warnings.is_empty(), "{w:?}");
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
+}
+
 /// The AcroForm's terminal fields as the engine would hand them over.
 fn field_data(doc: &Document) -> Vec<FieldDatum> {
     let root = doc.get(doc.root().unwrap());

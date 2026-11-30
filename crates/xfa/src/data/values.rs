@@ -1,6 +1,6 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{data_path, parse_datasets, som_to_path};
-use super::{DataPath, Dict, Document, ObjRef, Object, Template};
+use super::path::{data_path, parse_datasets, som_to_path, template_object};
+use super::{DataNode, DataPath, Dict, Document, ExclGroup, Node, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +182,8 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
+    // The data as it is, read once when a group's format has to be known.
+    let mut data: Option<Option<DataNode>> = None;
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
@@ -201,12 +203,53 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 let (on_item, off_item) = items_of(doc, f);
                 if *on { on_item } else { off_item }
             }
-            FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
+            FieldData::Radio(sel) => {
+                let text = radio_dataset_value(doc, f, sel);
+                // A group kept in the long format is written in it: the first button whose on
+                // value is the choice gets it in its element, and the others are emptied. A
+                // choice no button has goes to the group's node, which reports it as unwritable
+                // rather than clearing every button.
+                let long = group_at(tpl, &som).and_then(|g| {
+                    let data = data.get_or_insert_with(|| datasets_of(doc));
+                    let buttons = data.as_ref()?.get(&path)?.long_group(g)?;
+                    let chosen = if text.is_empty() { None } else { Some(buttons.iter().position(|b| b.on == text)?) };
+                    Some(
+                        buttons
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, b)| (b.name.to_string(), b.index, (Some(i) == chosen).then_some(b.on)))
+                            .collect::<Vec<_>>(),
+                    )
+                });
+                if let Some(buttons) = long {
+                    for (name, index, on) in buttons {
+                        let mut at = path.clone();
+                        at.push((name.clone(), index));
+                        out.push(Want { som: format!("{som}.{name}[{index}]"), path: at, text: on.unwrap_or_default(), ensure: false });
+                    }
+                    continue;
+                }
+                text
+            }
             FieldData::None => continue,
         };
         out.push(Want { som, path, text, ensure: false });
     }
     out
+}
+
+/// The exclusion group of `tpl` at `som`, if that is one.
+fn group_at<'a>(tpl: Option<&'a Template>, som: &str) -> Option<&'a ExclGroup> {
+    match template_object(tpl?, som)? {
+        Node::ExclGroup(g) => Some(g),
+        _ => None,
+    }
+}
+
+/// The `xfa:data` element of `doc`'s datasets packet, if it has one that parses.
+fn datasets_of(doc: &Document) -> Option<DataNode> {
+    let packets = crate::read_packets(doc).ok()??;
+    parse_datasets(&packets.xdp)
 }
 
 /// The values the datasets hold for `fields`: `(field name, what it should hold)`, only for
@@ -241,7 +284,12 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
                 let (on, _) = items_of(doc, f);
                 FieldData::Check(is_on(text, &on))
             }
-            FieldData::Radio(_) => FieldData::Radio((!text.trim().is_empty()).then(|| text.trim().to_string())),
+            FieldData::Radio(_) => {
+                // A template group's value may be in its buttons' elements (the long format).
+                let group = group_at(tpl, &som).zip(data.get(&path)).map(|(g, node)| node.group_value(g));
+                let text = group.as_deref().unwrap_or(text).trim();
+                FieldData::Radio((!text.is_empty()).then(|| text.to_string()))
+            }
             FieldData::None => continue,
         };
         out.push((f.name.clone(), value));
