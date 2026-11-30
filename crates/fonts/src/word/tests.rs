@@ -147,6 +147,17 @@ fn a_character_whose_glyph_a_subset_emptied_is_not_mapped() {
 }
 
 #[test]
+fn a_soft_hyphen_a_subset_did_not_draw_is_drawn_with_its_hyphen() {
+    // The PDF drew a line-end hyphen with `-`; the subset emptied its own soft hyphen glyph.
+    let font = Font { cmap: vec![(0x2D, 1), (0xAD, 2), (0x20, 2)], ..Font::default() };
+    let face = word_face(&font.bytes(), "Synthetic", true).unwrap();
+    assert_eq!(FontRef::new(&face.bytes).unwrap().charmap().map('\u{ad}').map(|g| g.to_u32()), Some(1));
+    // A font without a hyphen maps no soft hyphen.
+    let face = word_face(&Font::default().bytes(), "Synthetic", true).unwrap();
+    assert_eq!(FontRef::new(&face.bytes).unwrap().charmap().map('\u{ad}'), None);
+}
+
+#[test]
 fn cff_outlines_are_not_embedded() {
     assert_eq!(word_face(&Font { cff: true, ..Font::default() }.bytes(), "Synthetic", true), Err(Refusal::NotTrueType));
 }

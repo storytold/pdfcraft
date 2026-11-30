@@ -421,6 +421,12 @@ impl<'a> Source<'a> {
             }
             mappings.entry(cp).or_insert(gid);
         }
+        // A soft hyphen is drawn, where a line breaks at it, as a hyphen (The Unicode Standard,
+        // §23.2, "Hyphenation"): a subset that drew only the hyphen keeps no glyph of its own for
+        // it, yet a document's optional hyphens (`w:softHyphen`) are set in the font.
+        if let Some(&hyphen) = mappings.get(&u32::from('-')) {
+            mappings.entry(0xAD).or_insert(hyphen);
+        }
         Ok(Source { tables, post: raw(b"post"), glyphs, fs_type, selection, mappings })
     }
 }
