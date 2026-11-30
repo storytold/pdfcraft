@@ -5,7 +5,9 @@
 //! Each font is embedded only when its licence permits editable embedding and its program is a
 //! TrueType font that maps the text written in it ([`pdfcraft_fonts::word::word_face`]); every
 //! other font Word lacks is set in a substitute as before, and the export says why
-//! ([`FontNote`]). An embedded font is named for its face (`ABCDEF+Mukta-Light` → `Mukta
+//! ([`FontNote`]). A font the PDF splits across several programs under one name, none of which
+//! draws all its text, is embedded as their merge ([`pdfcraft_fonts::word::merged_word_face`]),
+//! when they are one face. An embedded font is named for its face (`ABCDEF+Mukta-Light` → `Mukta
 //! Light`), filling the font table slot its own style bits give it, and its runs ask for that
 //! slot. The font table names it with `w:embedRegular` (or `w:embedBold`…) and the part's
 //! obfuscation key (§17.8.3.3), and the settings say the document embeds TrueType fonts and only
@@ -18,7 +20,7 @@ use craft_wordmodel::font_kind::GenericFamily;
 use craft_wordmodel::symbol_fonts::is_symbol_font;
 use craft_wordmodel::walk::{each_para, each_para_mut};
 use craft_wordmodel::{CharProps, Document, Paragraph};
-use pdfcraft_fonts::word::word_face;
+use pdfcraft_fonts::word::{Refusal, merged_word_face, word_face};
 
 use super::Page;
 use crate::clip::without_subset_tag;
@@ -181,11 +183,12 @@ impl Plan {
             let source = without_subset_tag(base);
             let subset = source.len() != base.len();
             // Of the programs the PDF has under the name, the first that has every glyph its text
-            // needs; else the reason of the one that came nearest.
+            // needs; else all of them merged, when each draws part of it (one font a producer split
+            // across a simple and a composite font); else the reason of the one that came nearest.
             let mut refusal = None;
             let mut least_missing: Option<usize> = None;
             let mut chosen = None;
-            for program in candidates {
+            for program in &candidates {
                 match word_face(&program.program, &family, subset) {
                     Ok(face) if pdfcraft_fonts::embedding::covers(&face.bytes, &text) => {
                         chosen = Some(face);
@@ -198,10 +201,24 @@ impl Plan {
                     Err(r) => refusal = refusal.or(Some(r)),
                 }
             }
+            let mut unmerged = None;
+            if chosen.is_none() && candidates.len() > 1 {
+                let parts: Vec<&[u8]> = candidates.iter().map(|p| p.program.as_slice()).collect();
+                match merged_word_face(&parts, &family, subset) {
+                    Ok(face) if pdfcraft_fonts::embedding::covers(&face.bytes, &text) => chosen = Some(face),
+                    Ok(face) => {
+                        let missing = missing(&face.bytes, &text);
+                        least_missing = Some(least_missing.map_or(missing, |m| m.min(missing)));
+                    }
+                    Err(r @ Refusal::Unmergeable(_)) => unmerged = Some(r),
+                    Err(_) => {}
+                }
+            }
             let face = match (chosen, least_missing, refusal) {
                 (Some(face), _, _) => face,
                 (None, Some(n), _) => {
-                    skip(&mut plan.notes, format!("its program lacks glyphs for {n} of the characters of its text"));
+                    let why = unmerged.map(|r| format!(", and {r}")).unwrap_or_default();
+                    skip(&mut plan.notes, format!("its program lacks glyphs for {n} of the characters of its text{why}"));
                     continue;
                 }
                 (None, None, Some(r)) => {

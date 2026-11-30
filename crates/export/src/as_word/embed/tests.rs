@@ -180,6 +180,31 @@ fn of_the_programs_a_font_name_holds_the_one_that_draws_its_text_is_embedded() {
 }
 
 #[test]
+fn a_font_split_across_programs_none_of_which_draws_its_text_is_embedded_merged() {
+    // One face split across a simple and a composite font, each drawing part of the text.
+    let pages = [page(vec![block("Split text", "ABCDEF+Split-Regular", 700.0)])];
+    let programs = [font("ABCDEF+Split-Regular", program("Spl", 0, 0x0040)), font("ABCDEF+Split-Regular", program("it tex", 0, 0x0040))];
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let note = notes.iter().find(|n| n.font == "ABCDEF+Split-Regular").unwrap();
+    assert_eq!(note.embedded.as_deref(), Some("Split"), "{}", note.reason);
+    let fonts = craft_docx::embedded_fonts(&craft_docx::read(&zip).unwrap());
+    assert_eq!(fonts.len(), 1);
+    let merged = pdfcraft_fonts::word::merged_word_face(&[&programs[0].program, &programs[1].program], "Split", true).unwrap();
+    assert_eq!(fonts[0].data, merged.bytes);
+    assert!(pdfcraft_fonts::embedding::covers(&fonts[0].data, "Splittext"));
+    // Programs that are not one face are not merged, and the note says why.
+    let programs = [font("ABCDEF+Split-Regular", program("Spl", 0, 0x0040)), font("ABCDEF+Split-Regular", program("it tex", 8, 0x0040))];
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let note = notes.iter().find(|n| n.font == "ABCDEF+Split-Regular").unwrap();
+    assert_eq!(note.embedded, None);
+    assert_eq!(
+        note.reason,
+        "its program lacks glyphs for 3 of the characters of its text, and its programs can't be merged: their embedding permissions (fsType) differ"
+    );
+    assert_eq!(zip, docx_with_language(&pages, "Plan", None));
+}
+
+#[test]
 fn a_run_asks_for_the_style_of_the_face_embedded_for_it() {
     // Semibold reads as bold, but the face is the regular slot of its own family: Word would
     // thicken it again.
