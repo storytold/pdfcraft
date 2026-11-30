@@ -1,6 +1,8 @@
 //! A choice list's methods (the scripting reference XFA 3.3 p. 392 points to: `addItem`, `boundItem`, `clearItems`, `deleteItem`, `getDisplayItem`,
 //! `getSaveItem`, `setItems`) and its `length` and `selectedIndex`. They read the field's item lists and change the script's
 //! copy of them (`HNode::items`), which every later read of the field's items in the run follows (`items.nodes`, `length`).
+//! The page and the saved file don't follow that copy yet, so a run that changes a list says so on its console
+//! (`XHost::lists_changed`).
 
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue};
 
@@ -192,6 +194,7 @@ pub(crate) fn clear_items(_: &JsValue, _: &[JsValue], r: &JsObject, ctx: &mut Co
     // what was written to the old entries goes with them
     take_item_writes(&mut h, node);
     set_lists(&mut h, node, Vec::new(), Vec::new());
+    h.lists_changed.insert(node);
     Ok(JsValue::undefined())
 }
 
@@ -244,6 +247,7 @@ pub(crate) fn add_item(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Co
             l.entries.push(("text".into(), saved_text));
         }
     }
+    h.lists_changed.insert(node);
     Ok(JsValue::undefined())
 }
 
@@ -267,6 +271,7 @@ pub(crate) fn delete_item(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut
             l.entries.remove(i);
         }
     }
+    h.lists_changed.insert(node);
     Ok(JsValue::from(true))
 }
 
@@ -295,5 +300,6 @@ pub(crate) fn set_items(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut C
     let mut h = host(ctx)?.borrow_mut();
     take_item_writes(&mut h, node);
     set_lists(&mut h, node, shown, saved);
+    h.lists_changed.insert(node);
     Ok(JsValue::from(true))
 }
