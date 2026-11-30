@@ -572,6 +572,10 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     // The next line starts under the last one, or at the text's left edge: the last line may be
     // a paragraph's indented first.
     let same_left = (start[0] - line_left).abs() <= SAME_LEFT || ((start[0] - left).abs() <= SAME_LEFT && line_left >= start[0]);
+    // An entry's turnover line (its leader leads to its number) is indented under the entry's
+    // first: tables of contents and indexes indent an entry's runover lines.
+    let first_line: Vec<&Run> = next.iter().take_while(|r| same_line(first_row(r.block), start)).collect();
+    let turnover = start[0] >= line_left - SAME_LEFT && leads_to_text(&first_line);
     // In the same column, not the one before: the next line starts left of where the last one
     // ends, and its runs reach under it, or it starts less than that line's width left of it (a
     // short last line).
@@ -579,5 +583,5 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let under = start[0] < line_right && (next_right > line_left || line_left - start[0] <= line_right - line_left);
     // Just below: no paragraph space between the two lines.
     let gap = end[1] - start[3];
-    full && same_left && under && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
+    full && (same_left || turnover) && under && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
 }

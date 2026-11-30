@@ -5234,3 +5234,28 @@ fn one_line_entries_keep_their_pitch() {
         }
     }
 }
+
+/// An entry too long for its line turns over onto an indented line that holds its leader and
+/// number: the two lines are one entry.
+#[test]
+fn an_entry_turns_over_onto_its_indented_line() {
+    for size in [9.0, 10.0, 12.0] {
+        let first = "Section V: Of the Superior Court of Labour, the Regional Courts of Labour and the";
+        let mut page =
+            contents_page(&["Section IV: Of the Federal Courts", "Juries of Labour", "Section VI: Of the Electoral Courts"], size, 1.1, '.', false);
+        // The second entry's first line, full across the column, and its turnover indented under it.
+        let pitch = 1.1 * size;
+        for b in page.blocks.iter_mut().skip(3) {
+            b.rect[1] -= pitch;
+            b.rect[3] -= pitch;
+        }
+        if let Some(b) = page.blocks.get_mut(3) {
+            b.rect[0] += 0.5 * size;
+        }
+        let top = 720.0 - pitch;
+        page.blocks.push(Block { size, ..block(first, 72.0, top - 1.3 * size, 538.0, top) });
+        let texts = word_texts(page.blocks);
+        assert!(texts.iter().any(|t| t.starts_with(first) && t.contains("Juries of Labour")), "{size}: {texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("Federal") && t.contains("Superior")), "{size}: {texts:?}");
+    }
+}
