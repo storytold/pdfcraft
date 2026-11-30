@@ -234,6 +234,51 @@ fn an_instance_past_the_attributes_writes_them_all_as_elements() {
     assert!(w.written && w.warnings.is_empty(), "{w:?}");
     let d = parse_datasets(&saved(&doc)).unwrap();
     assert_eq!([at(&d, 0), at(&d, 1), at(&d, 2)], [Some("2".into()), Some("5".into()), Some("300".into())], "{}", saved(&doc));
+    // The live data a script reads before saving holds the same three values.
+    let mut live = parse_datasets(&two).unwrap();
+    for op in &ops {
+        live.apply(op);
+    }
+    assert_eq!([at(&live, 0), at(&live, 1), at(&live, 2)], [at(&d, 0), at(&d, 1), at(&d, 2)], "{live:?}");
+}
+
+/// The apartment, live and after saving, when one batch writes `ops` with `opts`.
+fn apt_after(ops: &[DataOp], opts: crate::data::DataWriteOptions) -> (Option<String>, Option<String>, String) {
+    let xdp = registration("");
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let tpl = crate::script::template_of(&doc).unwrap();
+    let mut live = parse_datasets(&xdp).unwrap();
+    for op in ops {
+        live.apply_with(op, opts);
+    }
+    let w = crate::data::write_data_ops_with_options(&mut doc, &tpl, ops, None, opts).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let apt = som_to_path("registration[0].apt[0]");
+    let read = |d: &crate::data::DataNode| d.text_at(&apt).map(str::to_string);
+    (read(&live), read(&parse_datasets(&saved(&doc)).unwrap()), saved(&doc))
+}
+
+#[test]
+fn a_data_value_given_children_keeps_its_attributes_readable_as_elements() {
+    use crate::data::{DataWriteOptions, GroupedAttributes};
+    let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
+    let apt = DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() };
+    let promote = DataWriteOptions::new();
+    assert_eq!(promote.grouped_attributes, GroupedAttributes::Promote, "the default");
+    // `street` becomes a group (XFA 3.3 p. 181): its attributes go beside it as elements.
+    for ops in [[line.clone(), apt.clone()], [apt.clone(), line.clone()]] {
+        let (live, saved, xdp) = apt_after(&ops, promote);
+        assert_eq!((live.as_deref(), saved.as_deref()), (Some("3"), Some("3")), "{xdp}");
+        assert!(xdp.contains("<apt>3</apt>") && xdp.contains("<note>kept</note>") && xdp.contains("<line>Flat 2</line>"), "{xdp}");
+    }
+    // Not written in the batch, the attribute's own value is the one kept.
+    let (live, saved, xdp) = apt_after(std::slice::from_ref(&line), promote);
+    assert_eq!((live.as_deref(), saved.as_deref()), (Some("2"), Some("2")), "{xdp}");
+    // Kept as attributes, they bind nothing once `street` is a group, live as after saving.
+    let keep = DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep);
+    let (live, saved, xdp) = apt_after(&[apt, line], keep);
+    assert_eq!((live, saved), (None, None), "{xdp}");
+    assert!(xdp.contains(r#"apt="3""#) && !xdp.contains("<apt>") && !xdp.contains("<note>"), "{xdp}");
 }
 
 #[test]

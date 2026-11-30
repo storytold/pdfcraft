@@ -2,7 +2,7 @@ use super::build::{MAX_INDEX, build_children, fresh_datasets};
 use super::merge::{Op, Within, merge_all, readable};
 use super::path::path_som;
 use super::values::{FieldDatum, Want, wanted, with_template};
-use super::{DataOp, DataPath, Dict, Document, Encoding, HashMap, ObjRef, Object, PdfString, Stream, Template, XfaError, encode};
+use super::{DataOp, DataPath, DataWriteOptions, Dict, Document, Encoding, HashMap, ObjRef, Object, PdfString, Stream, Template, XfaError, encode};
 
 /// What [`write_datasets`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,7 +102,7 @@ thread_local! {
 pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
     let sets_value = ops.iter().any(|op| matches!(op, DataOp::Value { .. }));
     let own_node = sets_value && with_template(doc, None, |t| t.is_some_and(|t| t.match_template));
-    write_ops(doc, ops, reuse, own_node)
+    write_ops(doc, ops, reuse, own_node, DataWriteOptions::new())
 }
 
 /// [`write_data_ops`] with the form's parsed template when the caller has it. A value is
@@ -110,11 +110,23 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
 /// (XFA 3.3 p. 172) it goes into a data node of its own, never into a same-named attribute,
 /// so the form binds it again on reopening (pp. 175-176, 185).
 pub fn write_data_ops_with(doc: &mut Document, tpl: &Template, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
-    write_ops(doc, ops, reuse, tpl.match_template)
+    write_ops(doc, ops, reuse, tpl.match_template, DataWriteOptions::new())
+}
+
+/// [`write_data_ops_with`], written as `opts` says; [`crate::DataNode::apply_with`] given the same
+/// options changes the live data the same way.
+pub fn write_data_ops_with_options(
+    doc: &mut Document,
+    tpl: &Template,
+    ops: &[DataOp],
+    reuse: Option<ObjRef>,
+    opts: DataWriteOptions,
+) -> Result<DatasetsWrite, XfaError> {
+    write_ops(doc, ops, reuse, tpl.match_template, opts)
 }
 
 /// [`write_data_ops`]; `own_node`: each value gets a data node of its own (`matchTemplate`).
-fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node: bool) -> Result<DatasetsWrite, XfaError> {
+fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node: bool, opts: DataWriteOptions) -> Result<DatasetsWrite, XfaError> {
     // Runs of values (and instances) merge in one pass; a value set twice keeps the last.
     let mut steps: Vec<Vec<Want>> = Vec::new();
     let mut removes: Vec<Option<DataPath>> = Vec::new();
@@ -184,7 +196,7 @@ fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node
             None => Op::Values(w),
         })
         .collect();
-    let mut written = rewrite(doc, &plan, reuse)?;
+    let mut written = rewrite_with(doc, &plan, reuse, opts)?;
     if capped {
         written.warnings.push(format!("XFA data instances not written past {MAX_ENSURED}: the rows were added and removed too often"));
     }
@@ -213,6 +225,11 @@ fn put_stream(doc: &mut Document, old: Option<&Object>, reuse: Option<ObjRef>, b
 pub(super) const MAX_PACKET_WRITE: usize = 48 << 20;
 
 pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
+    rewrite_with(doc, ops, reuse, DataWriteOptions::new())
+}
+
+/// [`rewrite`], written as `opts` says.
+fn rewrite_with(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, opts: DataWriteOptions) -> Result<DatasetsWrite, XfaError> {
     let mut report = DatasetsWrite::default();
     if ops.is_empty() {
         return Ok(report);
@@ -234,7 +251,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, ops, opts, warnings) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -250,7 +267,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings).unwrap_or(fresh);
+                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), opts, warnings).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -265,7 +282,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, ops, opts, warnings) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }

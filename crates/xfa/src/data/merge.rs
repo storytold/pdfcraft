@@ -1,8 +1,9 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
+use super::path::path_som;
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
-use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
+use super::{DataPath, DataWriteOptions, GroupedAttributes, HashMap, MAX_NODES, XFA_DATA_NS};
 
 /// What a rewrite of the datasets packet does.
 #[derive(Clone, Copy)]
@@ -103,7 +104,7 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
-fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
+fn merge(text: &str, within: Within, op: Op, write: DataWriteOptions, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
         Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
@@ -177,7 +178,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
+            Op::Values(w) => merge_values(src, data, w, write, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -339,14 +340,17 @@ fn locate<'a>(data: crate::xml::Node<'a>, path: &DataPath, index: &mut ChildInde
 }
 
 /// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], opts: DataWriteOptions, edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
     let mut index = ChildIndex::new();
     let tree = data.document();
     // Nodes to add, per existing element they go into.
     let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
     let mut budget = NewNodes::new();
     let located: Vec<_> = wants.iter().map(|w| locate(data, &w.path, &mut index)).collect();
-    let promoted = promoted_parents(wants, &located);
+    let mut promoted = promoted_parents(wants, &located);
+    if opts.grouped_attributes == GroupedAttributes::Promote {
+        grouped_parents(data, wants, &located, &mut promoted);
+    }
     for (w, &(node, depth, have)) in wants.iter().zip(&located) {
         let (escaped, dropped) = escape(&w.text);
         let promote = promoted.iter().any(|p| p.matches(node, w, depth));
@@ -543,6 +547,35 @@ fn promoted_parents(wants: &[Want], located: &[(crate::xml::Node, usize, usize)]
     out
 }
 
+/// The parents where a want gives element children to a data value carrying attributes: as a
+/// group it no longer binds them (XFA 3.3 p. 181), so each is promoted there as [`Promoted`]
+/// says ([`GroupedAttributes::Promote`]). A value of its own (`matchTemplate`) binds none.
+fn grouped_parents(data: crate::xml::Node, wants: &[Want], located: &[(crate::xml::Node, usize, usize)], out: &mut Vec<Promoted>) {
+    for (w, &(owner, depth, _)) in wants.iter().zip(located) {
+        let adds = !(w.text.is_empty() && !w.ensure) && !w.own_node;
+        let is_value = !owner.children().any(|c| c.is_element()) && !marked_data_group(owner);
+        if !adds || depth == 0 || depth >= w.path.len() || !is_value {
+            continue;
+        }
+        let Some(parent) = depth.checked_sub(1).and_then(|d| w.path.get(..d)) else { continue };
+        let Some(parent_node) =
+            parent.iter().try_fold(data, |n, (name, idx)| n.children().filter(|c| c.is_element() && c.tag_name().name() == name.as_str()).nth(*idx))
+        else {
+            continue;
+        };
+        for a in owner.attributes().filter(|a| a.namespace().is_none()) {
+            let name = a.name();
+            let hidden = parent_node.children().any(|c| c.is_element() && c.tag_name().name() == name);
+            if hidden || out.iter().any(|p| p.node == parent_node.id() && p.name == name) {
+                continue;
+            }
+            let mut at = parent.to_vec();
+            at.push((name.to_string(), 0));
+            out.push(Promoted { node: parent_node.id(), parent: parent.to_vec(), name: name.to_string(), som: path_som(&at) });
+        }
+    }
+}
+
 /// The data values in `node` carrying an attribute named `name`, with its value, in document
 /// order: the attributes fields of that name bind to there (XFA 3.3 p. 202).
 fn bindable<'a, 'n>(node: crate::xml::Node<'a>, name: &'n str) -> impl Iterator<Item = (crate::xml::Node<'a>, &'a str)> + use<'a, 'n> {
@@ -600,10 +633,10 @@ fn attribute_escape(text: &str) -> String {
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>) -> Option<String> {
+pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], opts: DataWriteOptions, warnings: &mut Vec<String>) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
-        match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
+        match merge(current.as_deref().unwrap_or(text), within, *op, opts, warnings) {
             Merged::Changed(t) => current = Some(t),
             Merged::Unchanged => {}
             // Later steps still apply to what merged so far; the reason is in the warnings.

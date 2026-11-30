@@ -43,8 +43,8 @@ pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, r
 #[cfg(test)]
 pub(crate) use write::ENSURED;
 pub use write::{
-    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_ops_with, write_data_value, write_datasets,
-    write_datasets_reusing, write_datasets_with,
+    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_ops_with, write_data_ops_with_options, write_data_value,
+    write_datasets, write_datasets_reusing, write_datasets_with,
 };
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
@@ -191,7 +191,94 @@ pub enum DataOp {
     Remove(DataPath),
 }
 
+/// What a write does with the attributes of a data value it gives element children. As a data
+/// group the value no longer binds its attributes (XFA 3.3 p. 181), while p. 202 has fields bind
+/// the attributes of data values; neither says how a writer keeps a value bound such an
+/// attribute held, so this is a choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GroupedAttributes {
+    /// Each attribute is written as an element of its name beside the value too (with every
+    /// same-named attribute there), so a field bound to it reads the same value after saving.
+    #[default]
+    Promote,
+    /// The attributes stay as they are, and no field binds them once the value is a group. A
+    /// batch that sets one after giving its value children differs: [`DataNode::apply_with`]
+    /// adds an element for it, while the packet keeps it in the attribute.
+    Keep,
+}
+
+/// How [`write_data_ops_with_options`] and [`DataNode::apply_with`] write the data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DataWriteOptions {
+    /// See [`GroupedAttributes`].
+    pub grouped_attributes: GroupedAttributes,
+}
+
+impl DataWriteOptions {
+    /// The defaults.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { grouped_attributes: GroupedAttributes::Promote }
+    }
+
+    /// With `grouped_attributes` (see [`GroupedAttributes`]).
+    #[must_use]
+    pub const fn with_grouped_attributes(mut self, grouped_attributes: GroupedAttributes) -> Self {
+        self.grouped_attributes = grouped_attributes;
+        self
+    }
+}
+
 impl DataNode {
+    /// Before the last step of `path` adds an element where none of its name is: every
+    /// attribute so named on the data values beside it, as an element of that value, in order,
+    /// since the element hides them (XFA 3.3 p. 202). The attributes stay, as in the packet.
+    fn promote_hidden(&mut self, path: &[(String, usize)], budget: &mut usize) {
+        let Some(((name, _), parent)) = path.split_last() else { return };
+        let Some(parent) = self.get_mut(parent) else { return };
+        if parent.children.iter().any(|c| &c.name == name) {
+            return;
+        }
+        let values: Vec<String> =
+            parent.children.iter().filter(|c| c.is_value()).flat_map(|c| &c.attributes).filter(|(k, _)| k == name).map(|(_, v)| v.clone()).collect();
+        for text in values {
+            if name.len() > *budget {
+                return;
+            }
+            *budget -= name.len();
+            parent.children.push(DataNode { name: name.clone(), text, ..Default::default() });
+        }
+    }
+
+    /// Before `path` adds children to a data value carrying attributes: each of them promoted
+    /// beside it ([`GroupedAttributes::Promote`]), as [`Self::promote_hidden`] does.
+    fn promote_grouped(&mut self, path: &[(String, usize)], budget: &mut usize) {
+        // The deepest node of `path` that exists, and how many steps down it is.
+        let mut depth = 0;
+        let mut node: &DataNode = self;
+        for (name, idx) in path {
+            match node.children.iter().filter(|c| &c.name == name).nth(*idx) {
+                Some(next) => {
+                    node = next;
+                    depth += 1;
+                }
+                None => break,
+            }
+        }
+        if depth == 0 || depth >= path.len() || !node.is_value() {
+            return;
+        }
+        let names: Vec<String> = node.attributes.iter().map(|(k, _)| k.clone()).collect();
+        let Some(parent) = depth.checked_sub(1).and_then(|d| path.get(..d)) else { return };
+        for name in names {
+            let mut at = parent.to_vec();
+            at.push((name, 0));
+            self.promote_hidden(&at, budget);
+        }
+    }
+
     /// The node at `path`, made (with empty siblings before it) where missing; `None` past
     /// the index cap.
     fn ensure(&mut self, path: &[(String, usize)], budget: &mut usize) -> Option<&mut DataNode> {
@@ -220,13 +307,25 @@ impl DataNode {
     /// Apply `op` to this tree (the root is the `xfa:data` element), as [`write_data_ops`]
     /// will to the packet, so scripts that run before it is written see the change.
     pub fn apply(&mut self, op: &DataOp) {
+        self.apply_with(op, DataWriteOptions::new());
+    }
+
+    /// [`Self::apply`] as [`write_data_ops_with_options`] writes the packet with `opts`.
+    pub fn apply_with(&mut self, op: &DataOp, opts: DataWriteOptions) {
         // One budget for the op's whole path, as `Build::at` bounds a write.
         let mut budget = build::MAX_NEW_NAME_BYTES;
+        let grouped = opts.grouped_attributes == GroupedAttributes::Promote;
         match op {
             DataOp::Value { path, text } => {
                 if let Some(v) = self.attribute_at_mut(path) {
                     v.clone_from(text);
-                } else if let Some(n) = self.ensure(path, &mut budget) {
+                    return;
+                }
+                if grouped {
+                    self.promote_grouped(path, &mut budget);
+                }
+                self.promote_hidden(path, &mut budget);
+                if let Some(n) = self.ensure(path, &mut budget) {
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
                     let picks = if n.children.is_empty() { n.group } else { n.children.iter().all(|c| c.name == "value" && c.children.is_empty()) };
@@ -247,6 +346,10 @@ impl DataNode {
                 if let Some(&last) = count.checked_sub(1).as_ref() {
                     let mut path = parent.clone();
                     path.push((name.clone(), last.min(MAX_INDEX.saturating_sub(1))));
+                    if grouped {
+                        self.promote_grouped(&path, &mut budget);
+                    }
+                    self.promote_hidden(&path, &mut budget);
                     let _ = self.ensure(&path, &mut budget);
                 }
             }
