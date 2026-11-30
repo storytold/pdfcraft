@@ -1,7 +1,7 @@
 use super::interp::{Carry, interpret};
 use super::lines::{content_streams, joined, page_dict, reading_lines, rewritten_contents, show_side_effects, splice, text_lines};
 use super::rewrite::{LineEdit, coincident_ops, rewrite_block};
-use super::{Document, EditError, HashMap, Object, Op, TextLine, group_blocks, regions};
+use super::{Document, EditError, HashMap, Natural, Object, Op, TextLine, group_blocks, regions};
 
 /// An editable text region: adjacent runs on visual rows, followed by aligned rows.
 /// A region may contain several source fonts, sizes, colours and weights.
@@ -447,6 +447,9 @@ pub struct ReadingBlocks {
     /// user space, row by row as in `row_rects`: the spaces between them are the row's word
     /// spaces, which a justified line stretches.
     pub row_words: Vec<Vec<Vec<[f64; 4]>>>,
+    /// For each of `blocks`, what each of its rows measures in its own fonts ([`Natural`]), row
+    /// by row as in `row_rects`; `None` for a row whose widths are not all known.
+    pub row_natural: Vec<Vec<Option<Natural>>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
@@ -479,7 +482,16 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
         .iter()
         .map(|b| b.rows.iter().map(|row| row.iter().filter_map(|&i| lines.get(i)).flat_map(|l| l.ink.iter().copied()).collect()).collect())
         .collect();
-    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels, row_rects, row_words })
+    let row_natural = blocks
+        .iter()
+        .map(|b| {
+            b.rows
+                .iter()
+                .map(|row| row.iter().filter_map(|&i| lines.get(i)).try_fold(Natural::default(), |n, l| Natural::join(Some(n), l.natural)))
+                .collect()
+        })
+        .collect();
+    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels, row_rects, row_words, row_natural })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.

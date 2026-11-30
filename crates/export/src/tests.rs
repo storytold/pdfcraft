@@ -6,6 +6,7 @@ fn varied_page(n: usize) -> Page {
         .map(|i| Block {
             row_boxes: Vec::new(),
             row_words: Vec::new(),
+            row_natural: Vec::new(),
             tag_level: None,
             cell: None,
             rows: Vec::new(),
@@ -64,6 +65,7 @@ fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -254,6 +256,7 @@ fn word_overlap_does_not_consume_invoice_body_space() {
     p.blocks.push(Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -461,6 +464,7 @@ fn word_opens_text_with_control_characters_and_long_pages() {
     p.blocks.push(Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -538,6 +542,7 @@ fn rtf_escapes_and_sizes() {
     p.blocks.push(Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -640,6 +645,7 @@ fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -674,6 +680,7 @@ fn table_page() -> Page {
             Block {
                 row_boxes: Vec::new(),
                 row_words: Vec::new(),
+                row_natural: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -755,6 +762,7 @@ fn a_staircase_of_blocks_is_not_a_huge_table() {
             Block {
                 row_boxes: Vec::new(),
                 row_words: Vec::new(),
+                row_natural: Vec::new(),
                 tag_level: None,
                 cell: None,
                 rows: Vec::new(),
@@ -793,6 +801,7 @@ fn word_opens_tables_up_to_its_column_limit() {
                     Block {
                         row_boxes: Vec::new(),
                         row_words: Vec::new(),
+                        row_natural: Vec::new(),
                         tag_level: None,
                         cell: None,
                         rows: Vec::new(),
@@ -824,6 +833,7 @@ fn block(t: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
     Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -975,6 +985,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
     let para = |t: &str, x: f64, y: f64| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1309,6 +1320,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let b = |t: &str, y: f64, bold: bool, italic: bool| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1377,6 +1389,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     let para = |t: &str, x: f64, y0: f64, y1: f64, size: f64| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -1425,6 +1438,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     let turned_line = |t: &str, x: f64, size: f64| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),
@@ -2476,6 +2490,7 @@ fn word_rotated_text_is_a_turned_line() {
     p.blocks.push(Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),
+        row_natural: Vec::new(),
         tag_level: None,
         cell: None,
         rows: Vec::new(),

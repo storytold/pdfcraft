@@ -33,12 +33,27 @@ pub struct Block {
     /// The boxes of the words on each of `row_boxes`' rows (y up); empty when not known. The
     /// spaces between them are the row's word spaces, which a justified line stretches.
     pub row_words: Vec<Vec<[f64; 4]>>,
+    /// What each of `row_boxes`' rows measures in the PDF's own fonts ([`Natural`]); `None` for
+    /// a row whose widths are not known, and empty when none are.
+    pub row_natural: Vec<Option<Natural>>,
     /// The paragraph a Tagged PDF puts this text in (its structure element), `None` for untagged
     /// text: blocks of one paragraph are its runs, in their order, wherever they stand.
     pub element: Option<u32>,
     /// The heading level a Tagged PDF's structure gives the block: 1 to 6 for `H1` to `H6`, 0
     /// for a paragraph or any other type; `None` untagged.
     pub tag_level: Option<u8>,
+}
+
+/// What a row of text measures in the fonts the PDF sets it in (points): the advances of its
+/// visible glyphs, the fonts' own widths (`/Widths` or `/W`, ISO 32000-2 §9.2.4 and §9.7.4.3)
+/// times the size and horizontal scaling, without the character and word spacing and the `TJ`
+/// adjustments the page adds; and the width of the font's own space, when the font declares one.
+/// The row's box is how wide the page sets it, these how wide its glyphs are: the difference is
+/// the spacing the page set it with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Natural {
+    pub glyphs: f64,
+    pub space: Option<f64>,
 }
 
 /// One row of a [`Block`]: its text, and the break before it (`None` for the first row).

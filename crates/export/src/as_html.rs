@@ -134,6 +134,7 @@ mod tests {
         Block {
             row_boxes: Vec::new(),
             row_words: Vec::new(),
+            row_natural: Vec::new(),
             tag_level: None,
             cell: None,
             rows: Vec::new(),

@@ -1,6 +1,6 @@
 use super::fallback::is_type3_fallback;
 use super::rewrite::vertical_advance;
-use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
+use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Natural, Object, Op, Rc};
 
 /// Text and graphics state captured for rewriting.
 #[derive(Clone, Debug, PartialEq)]
@@ -464,6 +464,8 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
+    /// What its visible glyphs and a space measure in its own font (see [`TextLine::natural`]).
+    pub(super) natural: Option<Natural>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -772,6 +774,7 @@ impl MarkedContent {
                         ];
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
+                        first.natural = Natural::join(first.natural, item.natural);
                     }
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
@@ -850,6 +853,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
     let mut glyph_count = 0_usize;
+    // The advances of the visible glyphs alone (text space), and whether the font declares each.
+    let mut glyphs = 0.0;
+    let mut declared = true;
     for p in &pieces {
         match p {
             Object::String(s) => {
@@ -887,6 +893,8 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     if !blank {
+                        glyphs += m.width(code) * ts.size * ts.scale;
+                        declared &= m.width_declared(code);
                         let ink_end = x_text + m.width(code) * ts.size * ts.scale;
                         // A negative font size or `Tz` runs the glyphs backwards:
                         // the word is the union of its glyphs, whichever way they go.
@@ -961,6 +969,14 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         })
         .collect();
     let size_user = (trm0.0[2].powi(2) + trm0.0[3].powi(2)).sqrt() * ts.size;
+    // Text space to user space along the baseline.
+    let along = trm0.0[0].hypot(trm0.0[1]);
+    // The font's own space (code 32, which word spacing applies to, §9.3.3), when it declares one.
+    let space =
+        (!m.composite && m.width_declared(32) && m.text_of(32).as_deref() == Some(" ")).then(|| (m.width(32) * ts.size * ts.scale * along).abs());
+    let natural = (vertical.is_none() && declared && glyph_count > 0)
+        .then(|| Natural { glyphs: (glyphs * along).abs(), space })
+        .filter(|n| n.glyphs.is_finite() && n.space.is_none_or(f64::is_finite));
     // A numeric-only TJ adjusts the current text matrix but paints no glyphs.
     // Outside an `/ActualText` replacement it must not create a phantom editable
     // line or enlarge its neighbours' boxes; inside one (such as a space gap in a
@@ -993,6 +1009,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         rect,
         frame,
         ink,
+        natural,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,

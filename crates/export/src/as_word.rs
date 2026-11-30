@@ -115,9 +115,10 @@ fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
         seen.push(ptr);
         let props = with_font(chr(b.size, b.bold, b.italic, b.color), &b.font);
         let width = |r: &[f64; 4]| r[2] - r[0];
-        let one =
-            (b.rows.is_empty() && b.row_boxes.len() <= 1 && !b.text.contains('\n')).then(|| (b.text.as_str(), width(&crate::layout::first_row(b))));
-        let rows = (b.rows.len() == b.row_boxes.len()).then(|| b.rows.iter().zip(&b.row_boxes).map(|(row, r)| (row.text.as_str(), width(r))));
+        let one = (b.rows.is_empty() && b.row_boxes.len() <= 1 && !b.text.contains('\n'))
+            .then(|| (b.text.as_str(), width(&crate::layout::first_row(b)), one_row_natural(b)));
+        let rows = (b.rows.len() == b.row_boxes.len())
+            .then(|| b.rows.iter().zip(&b.row_boxes).enumerate().map(|(k, (row, r))| (row.text.as_str(), width(r), row_natural(b, k))));
         let block_need = fit::condensed(&props, one.into_iter().chain(rows.into_iter().flatten()));
         need = match (need, block_need) {
             (Some(a), Some(b)) => Some(a.tighter(b)),
@@ -125,6 +126,21 @@ fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
         };
     }
     need
+}
+
+/// A row's text as the PDF sets it: the text its width covers, that width (points), and what the
+/// text measures in the PDF's fonts.
+type Measured<'a> = (&'a str, f64, Option<fit::Natural>);
+
+/// What row `k` of `b` measures in the PDF's fonts ([`fit::Natural`]), when known.
+fn row_natural(b: &crate::layout::Block, k: usize) -> Option<fit::Natural> {
+    b.row_natural.get(k).copied().flatten()
+}
+
+/// What the text of `b`, a block of one row, measures in the PDF's fonts; `None` for a block of
+/// several rows or one whose widths are not known.
+fn one_row_natural(b: &crate::layout::Block) -> Option<fit::Natural> {
+    (b.row_natural.len() == 1).then(|| row_natural(b, 0)).flatten()
 }
 
 fn with_font(mut props: CharProps, base_font: &str) -> CharProps {
@@ -2077,11 +2093,11 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
     // known, a share of the width ([`BOX_SLACK`]) stands for what can't be measured.
     let slack = if one_line || rows.is_some() {
         let props = with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font);
-        let own: Vec<(&str, f64)> = match rows {
-            Some(_) => bl.rows.iter().zip(&bl.row_boxes).map(|(r, b)| (r.text.as_str(), b[2] - b[0])).collect(),
-            None => vec![(bl.text.as_str(), bl.rect[2] - bl.rect[0])],
+        let own: Vec<(&str, f64, Option<fit::Natural>)> = match rows {
+            Some(_) => bl.rows.iter().zip(&bl.row_boxes).enumerate().map(|(k, (r, b))| (r.text.as_str(), b[2] - b[0], row_natural(bl, k))).collect(),
+            None => vec![(bl.text.as_str(), bl.rect[2] - bl.rect[0], one_row_natural(bl))],
         };
-        let over = own.iter().map(|(t, pw)| fit::overflow(&props, t.trim_end(), t, *pw)).collect::<Option<Vec<f64>>>();
+        let over = own.iter().map(|(t, pw, n)| fit::overflow(&props, t.trim_end(), t, *pw, *n)).collect::<Option<Vec<f64>>>();
         let measured = (bl.rotation.abs() <= 0.1 && lead.is_empty()).then_some(over).flatten().filter(|v| !v.is_empty());
         let past = measured.map_or(BOX_SLACK * w, |v| v.into_iter().fold(0.0, f64::max));
         layout_number(past + bl.size.max(0.0))
@@ -2103,7 +2119,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         p.props.align = align;
     }
     let mut y = y;
-    let text: Vec<(String, Option<(&str, f64)>)> = match rows {
+    let text: Vec<(String, Option<Measured>)> = match rows {
         Some(boxes) => {
             // The rows exactly as far apart as the PDF sets them, not at the pitch Word gives
             // the font it sets them in. Word puts an exact line's room beyond the font's height
@@ -2130,10 +2146,17 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
                 }
             }
             // Each row is its own run, which keeps the width the PDF sets it in.
-            bl.rows.iter().zip(&bl.row_boxes).map(|(r, b)| (r.text.trim_end().to_string(), Some((r.text.as_str(), b[2] - b[0])))).collect()
+            bl.rows
+                .iter()
+                .zip(&bl.row_boxes)
+                .enumerate()
+                .map(|(k, (r, b))| (r.text.trim_end().to_string(), Some((r.text.as_str(), b[2] - b[0], row_natural(bl, k)))))
+                .collect()
         }
         // A line that is one line in the PDF keeps its width too.
-        None => vec![(bl.text.clone(), (one_line && bl.rotation.abs() <= 0.1).then(|| (bl.text.as_str(), bl.rect[2] - bl.rect[0])))],
+        None => {
+            vec![(bl.text.clone(), (one_line && bl.rotation.abs() <= 0.1).then(|| (bl.text.as_str(), bl.rect[2] - bl.rect[0], one_row_natural(bl))))]
+        }
     };
     for (k, run) in lead.iter().enumerate() {
         let next = lead.get(k + 1).copied().unwrap_or(bl);
@@ -2149,7 +2172,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         }
         let props = with_font(chr(run.size, run.bold, run.italic, run.color), &run.font);
         let props = match known_first_row(run) {
-            Some(r) if run.rows.len() <= 1 => fit::fit(props, &run.text, &run.text, r[2] - r[0]),
+            Some(r) if run.rows.len() <= 1 => fit::fit(props, &run.text, &run.text, r[2] - r[0], one_row_natural(run)),
             _ => props,
         };
         push_text(&mut p, &text, props);
@@ -2157,7 +2180,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
     let props = with_font(chr(bl.size, bl.bold, bl.italic, bl.color), &bl.font);
     let last = text.len().saturating_sub(1);
     for (k, (row, width)) in text.iter().enumerate() {
-        let props = width.map_or_else(|| props.clone(), |(measured, w)| fit::fit(props.clone(), row, measured, w));
+        let props = width.map_or_else(|| props.clone(), |(measured, w, natural)| fit::fit(props.clone(), row, measured, w, natural));
         push_text(&mut p, row, props);
         if k < last {
             push_text(&mut p, "\n", CharProps::default());

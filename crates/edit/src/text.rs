@@ -79,6 +79,27 @@ pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_star
 #[cfg(test)]
 pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};
 
+/// What text measures in its own font: the advances of its visible glyphs, `w0 × Tfs × Th` (ISO
+/// 32000-2 §9.4.4) with `w0` from the font's `/Widths` or `/W` (§9.2.4, §9.7.4.3), without the
+/// character and word spacing (`Tc`, `Tw`) and the `TJ` adjustments the page sets them with; and
+/// the width of the font's own space, when it declares one. All in user space. A writer that sets
+/// the text in another font compares like with like: these with that font's widths, and the
+/// width the page sets the text in with these.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Natural {
+    pub glyphs: f64,
+    pub space: Option<f64>,
+}
+
+impl Natural {
+    /// Two pieces of text together: the glyphs of both, and the first one's space (else the
+    /// second's). `None` when either piece's is not known.
+    pub(crate) fn join(a: Option<Natural>, b: Option<Natural>) -> Option<Natural> {
+        let (a, b) = (a?, b?);
+        Some(Natural { glyphs: a.glyphs + b.glyphs, space: a.space.or(b.space) })
+    }
+}
+
 /// One line of existing text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
@@ -90,6 +111,9 @@ pub struct TextLine {
     /// its last, without the spaces and `TJ` adjustments around it. `rect` also spans gaps that
     /// draw nothing, such as the adjustment an applied redaction leaves where text was removed.
     pub ink: Vec<[f64; 4]>,
+    /// What its visible glyphs measure in its own font ([`Natural`]); `None` when a width the
+    /// font doesn't declare, or vertical text, is in it.
+    natural: Option<Natural>,
     /// The font's resource name and `/BaseFont` (or Type 3 descriptor's `/FontName`), and its size in text space.
     pub font: String,
     pub base_font: String,

@@ -308,6 +308,7 @@ impl crate::Document {
                 let levels = reading.levels;
                 let row_rects = reading.row_rects;
                 let row_words = reading.row_words;
+                let row_natural = reading.row_natural;
                 let blocks = reading
                     .blocks
                     .into_iter()
@@ -356,6 +357,15 @@ impl crate::Document {
                             row_words: row_words
                                 .get(k)
                                 .map(|rows| rows.iter().map(|words| words.iter().map(|&w| visible_rect(w)).collect()).collect())
+                                .unwrap_or_default(),
+                            // Widths are in default user space; the display unit scales them like the text.
+                            row_natural: row_natural
+                                .get(k)
+                                .map(|rows| {
+                                    rows.iter()
+                                        .map(|n| n.map(|n| pdfcraft_export::Natural { glyphs: n.glyphs * unit, space: n.space.map(|s| s * unit) }))
+                                        .collect()
+                                })
                                 .unwrap_or_default(),
                             element,
                             tag_level,

@@ -12075,6 +12075,33 @@ fn rows_after_a_contents_entry_lie_inside_their_block() {
     assert!(entry[2] > 500.0 && entry[0] < 80.0, "{entry:?}");
 }
 
+/// A row's natural width is its visible glyphs' advances in its own font, at its size, horizontal
+/// scaling and matrix: the character and word spacing that set it wider leave it unchanged, and
+/// the font's space is measured apart.
+#[test]
+fn a_rows_natural_width_leaves_out_its_spacing() {
+    let text = "Spacing sets words apart";
+    let ink: String = text.chars().filter(|c| *c != ' ').collect();
+    for (size, tz, scale) in [(9.0, 100.0, 1.0), (12.0, 85.0, 1.0), (10.0, 110.0, 2.0)] {
+        let mut glyphs = Vec::new();
+        let mut set = Vec::new();
+        for (tc, tw) in [(0.0, 0.0), (0.5, 0.0), (0.0, 3.0), (-0.3, 1.5)] {
+            let content = format!("q {scale} 0 0 {scale} 0 0 cm BT /F1 {size} Tf {tz} Tz {tc} Tc {tw} Tw 20 300 Td ({text}) Tj ET Q");
+            let read = text::reading_blocks_checked(&text_page(&content), 0).unwrap();
+            let natural = read.row_natural.first().and_then(|r| r.first()).copied().flatten().unwrap();
+            let row = read.row_rects.first().and_then(|r| r.first()).copied().unwrap();
+            let expected = pdfcraft_fonts::Std14::Helvetica.text_width(&ink, size) * tz / 100.0 * scale;
+            assert!((natural.glyphs - expected).abs() < 0.01, "{size} {tz} {tc} {tw}: {natural:?} vs {expected}");
+            let space = pdfcraft_fonts::Std14::Helvetica.text_width(" ", size) * tz / 100.0 * scale;
+            assert!(natural.space.is_some_and(|s| (s - space).abs() < 0.01), "{natural:?}");
+            glyphs.push(natural.glyphs);
+            set.push(row[2] - row[0]);
+        }
+        assert!(glyphs.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-6), "{glyphs:?}");
+        assert!(set.iter().skip(1).take(2).all(|w| *w > set[0] + 1.0), "{set:?}");
+    }
+}
+
 /// #3803: Tesseract and PDFium write invisible (`3 Tr`) OCR layers in a `/Glyphless` CIDFontType2
 /// whose `/ToUnicode` and `/W` cover Latin text while `/CIDToGIDMap` maps every CID to GID 1 (a
 /// solid rectangle). Rewriting such text as visible (`0 Tr`) must substitute a real font rather
