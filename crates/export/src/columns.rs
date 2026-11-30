@@ -161,10 +161,11 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
         Some(Part::Column(k)) => Some(k),
         _ => None,
     };
-    // Lines that don't fill their columns are a table's cells, or the entries of an index.
+    // Lines that don't fill their columns are a table's cells, or the entries of an index; the
+    // entries of a table of contents fill theirs with leaders.
     let fills = |f: &[f64], c: &[usize]| f.iter().zip(c).all(|(f, c)| *c > 0 && f / *c as f64 > FILLS_COLUMN - f64::EPSILON);
     let short_lines = !fills(&fill, &chars);
-    let entries = short_lines && entries_in_columns(text, &column_of, n, em);
+    let entries = entries_in_columns(text, &column_of, n, em);
     // Short pieces beside paragraphs that wrap at the column's measure (a flow chart's answers
     // beside its questions) are the column's own, unless the rows pair across the gutter as a
     // table's cells do.
@@ -252,23 +253,27 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
 const MIN_ENTRIES: usize = 12;
 /// An entry starts at its column's left edge, or a sub-entry at most this many ems in from it.
 const ENTRY_INDENT: f64 = 2.5;
-/// At least this share of a column's lines start at its left edge ([`ENTRY_INDENT`]) with a
+/// A line that starts more than this many ems right of the line before it is indented under it
+/// (a sub-entry, or an entry's runover line): the left edges of lines set flush differ by far
+/// less, and an indent is an em or more.
+const RUNOVER_INDENT: f64 = 0.5;
+/// At least this share of a column's entries start at its left edge ([`ENTRY_INDENT`]) with a
 /// letter: entries are words, not the figures of a table's rows.
 const AT_EDGE: f64 = 0.85;
-/// At least this share of a column's lines end in a page reference (a figure): an index entry's.
+/// At least this share of a column's entries end in a page reference (a figure): an index entry's.
 const REFERENCES: f64 = 0.5;
 /// A word this many ems or more past the text before it on its line starts another entry beside
 /// it: the line is in two columns.
 const ENTRY_GAP: f64 = 2.0;
-/// The line pitch of the columns differs by at most this ratio: entries set alike in each.
+/// The leading of the columns differs by at most this ratio: entries set alike in each.
 const PITCH_SPREAD: f64 = 1.2;
 
 /// Whether the column text of `text` (`column_of` gives a block's column of `n`, `None` for a
-/// band's) is an index or a list of short entries in columns, whose lines don't fill their
-/// column ([`FILLS_COLUMN`]) as running text does: each column holds many lines
-/// ([`MIN_ENTRIES`]), nearly all starting at the column's left edge with a word, half or more
-/// ending in a page reference, and the columns' lines are about as far apart. A form's labels
-/// and values, a table's rows of figures and a few lines side by side are not.
+/// band's) is an index, a table of contents or a list of short entries in columns: each column
+/// holds many lines ([`MIN_ENTRIES`]), nearly all its entries starting at the column's left edge
+/// with a word and half or more ending in a page reference, and the columns are set with about
+/// the same leading. A form's labels and values, a table's rows of figures and a few lines side
+/// by side are not.
 fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<usize>, n: usize, em: f64) -> bool {
     let mut pitches = Vec::with_capacity(n);
     for k in 0..n {
@@ -283,6 +288,9 @@ fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<u
                 _ => lines.push(vec![b]),
             }
         }
+        // A line set as a heading by the rule the export sets headings with (`layout::level`) is
+        // the head of the entries under it (a column's head, an index's letter), not an entry.
+        lines.retain(|line| !line.iter().all(|b| level(b, em, false) > 0));
         if lines.len() < MIN_ENTRIES {
             return false;
         }
@@ -303,20 +311,31 @@ fn entries_in_columns(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<u
         };
         let ends_in_reference =
             |line: &[&Block]| line.iter().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2])).is_some_and(|b| super::flow::ends_in_reference(&b.text));
-        let at_edge = lines.iter().filter(|l| starts_entry(l)).count();
-        let referenced = lines.iter().filter(|l| ends_in_reference(l)).count();
-        let share = |m: usize| m as f64 / lines.len() as f64;
+        // An entry's runover lines, indented under its first while it has not reached its
+        // reference, carry the entry on: the entry is from its first line to its last.
+        let start = |line: &[&Block]| line.iter().map(|b| b.rect[0]).fold(f64::INFINITY, f64::min);
+        let mut entries: Vec<(&[&Block], &[&Block])> = Vec::new();
+        for line in &lines {
+            match entries.last_mut() {
+                Some((_, last)) if !ends_in_reference(last) && start(line) - start(last) > RUNOVER_INDENT * em => *last = line,
+                _ => entries.push((line, line)),
+            }
+        }
+        let at_edge = entries.iter().filter(|(first, _)| starts_entry(first)).count();
+        let referenced = entries.iter().filter(|(_, last)| ends_in_reference(last)).count();
+        let share = |m: usize| m as f64 / entries.len().max(1) as f64;
         if share(at_edge) < AT_EDGE || share(referenced) < REFERENCES {
             return false;
         }
-        // The usual step from one line to the next, leaving out the space between groups.
-        let mut steps: Vec<f64> = lines
+        // The leading: the smallest step from one line to the next, which leaves out the space
+        // set between entries or groups of them, as a column may space its entries out to fill
+        // its height.
+        let steps: Vec<f64> = lines
             .windows(2)
             .filter_map(|w| Some(mid(w.first()?.first()?) - mid(w.get(1)?.first()?)))
             .filter(|s| *s > 0.0 && *s <= 3.0 * em)
             .collect();
-        steps.sort_by(f64::total_cmp);
-        let Some(&pitch) = steps.get(steps.len() / 2) else { return false };
+        let Some(pitch) = steps.into_iter().reduce(f64::min) else { return false };
         pitches.push(pitch);
     }
     let (low, high) = pitches.iter().fold((f64::INFINITY, 0.0f64), |(l, h), p| (l.min(*p), h.max(*p)));

@@ -5396,3 +5396,56 @@ fn a_reference_set_close_to_its_leader_ends_its_line() {
     }
     assert!(!crate::flow::ends_in_reference("The law took effect in 2025."));
 }
+
+/// A table of contents in two columns at `size`: over each column its head, "Contents" and
+/// "Page" set bold on one line; under it entries whose leaders run close up to their page
+/// numbers, some turning over onto a line indented under a sub-entry's, the left column's lines
+/// 1.1 sizes apart and the right column's entries spaced out to 1.6. The tags set it as one table,
+/// the heads one row across both columns, each line a row of its own.
+fn contents_in_two_columns(size: f64) -> Page {
+    let mut blocks = Vec::new();
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 9, row, cell, ..CellTag::default() });
+    let mut row = 0;
+    for (c, [x0, x1], spaced, entries) in [(0, [72.0, 297.0], 1.1, 14), (1, [315.0, 540.0], 1.6, 13)] {
+        let head = |t: &str, a: f64, b: f64, cell: u32| Block {
+            size: 1.25 * size,
+            bold: true,
+            cell: tag(0, cell),
+            ..block(t, a, 720.0 - 1.25 * size, b, 720.0)
+        };
+        blocks.push(head("Contents", x0, x0 + 5.0 * size, 2 * c));
+        blocks.push(head("Page", x1 - 2.5 * size, x1, 2 * c + 1));
+        let mut top = 720.0 - 2.5 * size;
+        let mut line = |t: &str, indent: f64, top: f64| {
+            row += 1;
+            blocks.push(Block { size, cell: tag(row, 0), ..block(t, x0 + indent * size, top - size, x1, top) });
+        };
+        for k in 0..entries {
+            let leader: String = std::iter::repeat_n('.', 40).collect();
+            let indent = if k % 3 == 1 { 1.8 } else { 0.0 };
+            if k % 5 == 2 && (c == 0 || k < 8) {
+                // An entry too long for its line turns over onto a line further in.
+                line(&format!("Instructions for the Schedules of Part {k} and"), indent, top);
+                top -= 1.1 * size;
+                line(&format!("Related Forms{leader}{}", 3 * k + 1), indent + 3.0, top);
+            } else {
+                line(&format!("Entry {c}-{k}{leader}{}", 3 * k + 1), indent, top);
+            }
+            top -= spaced * size;
+        }
+    }
+    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+}
+
+/// A table of contents in two columns is a list of entries in columns, at any size, though the
+/// tags set its heads as one row across the gutter and leaders fill its lines: its column
+/// heads are no entries side by side, an entry's turnover line is part of it, a number set close
+/// up to its leader is a reference, and a column spaced out to its height sets its lines as the
+/// other does.
+#[test]
+fn a_table_of_contents_in_two_columns_is_entries_in_columns() {
+    for size in [9.0, 10.0, 12.0] {
+        let split = crate::columns::columns(&contents_in_two_columns(size));
+        assert!(split.as_ref().is_some_and(|s| s.columns.len() == 2), "{size}: {:?}", split.map(|s| s.gutters));
+    }
+}
