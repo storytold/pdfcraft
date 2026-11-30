@@ -205,3 +205,84 @@ fn a_leader_built_from_another_prototype_is_found() {
     assert_eq!(pages_with(&f, "Base"), [1]);
     assert!(f.warnings.is_empty(), "{:?}", f.warnings);
 }
+
+/// The room kept for a trailer is its height at the width it is drawn at: the innermost flowed
+/// subform's. Two 200pt fields side by side in 540pt go one under the other in 300pt.
+#[test]
+fn the_room_kept_for_a_trailer_is_measured_where_it_is_drawn() {
+    let field = |n: &str| format!(r#"<field name="{n}" w="200pt" h="30pt"><ui><textEdit/></ui></field>"#);
+    let proto = format!(r#"<subform id="T" name="T" layout="lr-tb">{}{}</subform>"#, field("Ta"), field("Tb"));
+    let inner = r#"<subform name="d" layout="tb" w="300pt"><field name="d1" w="10pt" h="300pt"/><field name="d2" w="10pt" h="300pt"/><field name="d3" w="10pt" h="80pt"/><field name="d4" w="10pt" h="300pt"/></subform>"#;
+    let body = format!(r##"<subform name="o" layout="tb"><overflow trailer="#T"/>{inner}</subform>"##);
+    let f = lay_default(&proto, &body);
+    assert_eq!(names(&f).first().cloned(), Some(vec!["d1".into(), "d2".into(), "Ta".into(), "Tb".into()]), "{:?}", names(&f));
+    for page in &f.pages {
+        for item in &page.items {
+            if let Item::Widget(w) = item {
+                assert!(w.rect.bottom() <= 756.0 + 0.01, "{} is below the content area: {:?}", w.name, w.rect);
+            }
+        }
+    }
+}
+
+/// A leader kept inside a prototype that a subform uses is copied into that subform with its
+/// `id`; the copy and the prototype are one leader. Two different subforms with one `id` are
+/// still no single leader.
+#[test]
+fn a_leader_copied_by_use_is_still_found_once() {
+    let proto = format!(r#"<subform id="P" name="P">{}</subform>"#, part("H", 20, None));
+    let body = format!(r##"<subform name="u" use="#P"/>{}"##, tall("d", 4, r##"<overflow leader="#H"/>"##));
+    let f = lay_default(&proto, &body);
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+    assert_eq!(pages_with(&f, "H"), [0, 1], "the copy in u, then the leader on page 2");
+    let two = format!("{}{}", part("H", 20, None), part("H", 30, None));
+    let f = lay_default(&two, &tall("d", 4, r##"<overflow leader="#H"/>"##));
+    assert!(f.warnings.iter().any(|w| w.contains("#H")), "{:?}", f.warnings);
+}
+
+/// A table's bookend leader and trailer open and close it once, as a top-to-bottom subform's do.
+#[test]
+fn a_table_has_its_bookends() {
+    let proto = format!("{}{}", part("BL", 20, None), part("BT", 20, None));
+    let row = |n: &str| format!(r#"<subform name="r{n}" layout="row"><field name="c{n}" w="100pt" h="300pt"><ui><textEdit/></ui></field></subform>"#);
+    let body = format!(r##"<subform name="t" layout="table" columnWidths="100pt">{BOOKEND}{}{}{}</subform>"##, row("1"), row("2"), row("3"));
+    let f = lay_default(&proto, &body);
+    assert_eq!(names(&f), [vec!["BL", "c1", "c2"], vec!["c3", "BT"]]);
+    assert!(f.warnings.is_empty(), "{:?}", f.warnings);
+}
+
+/// A first break to another page area replaces the empty first page, so only the half of the
+/// break's leader and trailer that goes on the new page is laid, there: by default the leader.
+/// A break to a named content area of that page area lays it in that content area.
+#[test]
+fn a_break_that_replaces_the_empty_first_page_lays_its_incoming_half() {
+    let page = |body: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f" layout="tb">
+ <pageSet>
+  <pageArea name="P"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+  <pageArea name="Q"><contentArea name="q1" x="0.5in" y="0.5in" w="3in" h="10in"/><contentArea name="q2" x="4in" y="0.5in" w="3in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+ </pageSet>
+ <proto>{}{}</proto>
+ {body}
+</subform></template>
+</xdp:xdp>"#,
+            part("BL", 20, None),
+            part("BT", 30, None)
+        )
+    };
+    let lay_page = |body: &str, options: LayoutOptions| {
+        let (tpl, _) = parse(&page(body)).unwrap();
+        layout_with_options(&tpl, None, options).unwrap()
+    };
+    let to_q = r##"<subform name="b" layout="tb"><breakBefore targetType="pageArea" target="Q" leader="#BL" trailer="#BT"/><field name="fb" w="10pt" h="20pt"/></subform>"##;
+    assert_eq!(names(&lay_page(to_q, LayoutOptions::default())), [vec!["BL", "fb"]]);
+    let swapped = LayoutOptions::default().with_break_leaders(BreakLeaders::LeaderThenTrailer);
+    assert_eq!(names(&lay_page(to_q, swapped)), [vec!["BT", "fb"]]);
+    let to_q2 = r##"<subform name="b" layout="tb"><breakBefore targetType="contentArea" target="q2" leader="#BL" trailer="#BT"/><field name="fb" w="10pt" h="20pt"/></subform>"##;
+    let f = lay_page(to_q2, LayoutOptions::default());
+    assert_eq!(names(&f), [vec!["BL", "fb"]]);
+    let x = f.pages[0].items.iter().find_map(|i| if let Item::Widget(w) = i { w.name.starts_with("BL").then_some(w.rect.x) } else { None });
+    assert!(x.is_some_and(|x| (x - 4.0 * 72.0).abs() < 0.01), "the leader is in q2: {x:?}");
+}

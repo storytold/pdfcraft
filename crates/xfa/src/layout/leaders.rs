@@ -14,10 +14,12 @@ const MAX_WALK: usize = 1_000_000;
 /// Most names a leader or trailer list is read for.
 const MAX_LIST: usize = 64;
 
-/// One subform of a leader or trailer list: the most times it is used and its height.
+/// One subform of a leader or trailer list: the most times it is used, and its height laid out
+/// `w` wide.
 pub(super) struct Target<'t> {
     node: &'t Node,
     max: usize,
+    w: f64,
     h: f64,
 }
 
@@ -64,7 +66,9 @@ fn addr(n: &Node) -> usize {
 impl<'t> Layouter<'t> {
     /// The one subform or subform set of the template (its `<proto>` subforms included) whose
     /// `id` (for `#id`) or `name` is `spec`. Of a SOM expression only the last name is looked up.
-    /// `None` when none or several match.
+    /// `None` when none or several different subforms match. A subform a `use` copies keeps its
+    /// `id`, so the prototype and each copy of it match: as they are the same subform, they count
+    /// once.
     pub(super) fn find_subform(&mut self, spec: &str) -> Option<&'t Node> {
         if let Some(found) = self.found.get(spec) {
             return *found;
@@ -87,7 +91,7 @@ impl<'t> Layouter<'t> {
             match n {
                 Node::Subform(s) => {
                     let key = if by_id { s.common.id.as_deref() } else { s.common.name.as_deref() };
-                    if key == Some(want) {
+                    if key == Some(want) && found.is_none_or(|f| f != n) {
                         count += 1;
                         found = Some(n);
                     }
@@ -125,8 +129,8 @@ impl<'t> Layouter<'t> {
     /// and move past it. It is not counted as placed, so a leader that leaves too little room
     /// for what follows does not make another break.
     fn lay_leader(&mut self, node: &Node, ctx: &Ctx, depth: usize, cols: Option<&[f64]>) -> Result<(), XfaError> {
-        let (rect, y, _) = self.cursor();
-        let (x, w) = self.frames.last().map_or((rect.x, rect.w), |f| f.inner_width());
+        let (_, y, _) = self.cursor();
+        let (x, w) = self.leader_span();
         let (lw, h) = self.leader_size(node, w, ctx, depth, cols);
         let at = Rect::new(x, y, lw, h);
         match (node, cols) {
@@ -135,6 +139,13 @@ impl<'t> Layouter<'t> {
         }
         self.advance(h);
         Ok(())
+    }
+
+    /// Where a leader or trailer goes across: the innermost flowed subform's inner width, or the
+    /// content area's.
+    fn leader_span(&self) -> (f64, f64) {
+        let rect = self.cur.as_ref().map_or(Rect::new(0.0, 0.0, 612.0, 792.0), |c| c.rect);
+        self.frames.last().map_or((rect.x, rect.w), |f| f.inner_width())
     }
 
     /// Start the overflow level of flowed subform `sf`, the innermost of [`Self::frames`], whose
@@ -169,7 +180,7 @@ impl<'t> Layouter<'t> {
                 },
             };
             let h = self.leader_size(node, w, ctx, depth, cols).1;
-            out.push(Target { node, max, h });
+            out.push(Target { node, max, w, h });
         }
         out
     }
@@ -221,9 +232,14 @@ impl<'t> Layouter<'t> {
             return 0.0;
         }
         // The trailers [`Self::due`] picks, summed without building its list: this runs for every
-        // placement.
+        // placement. Each is measured at the width it is drawn at ([`Self::lay_leader`]), which
+        // differs from the one it was first measured at inside a narrower subform.
         let cut = self.frames.len().saturating_sub(1);
-        let height = |l: &Level<'_>| l.next(false).and_then(|t| l.trailers.as_ref()?.get(t)).map_or(0.0, |t| t.h);
+        let w = self.leader_span().1;
+        let height = |l: &Level<'_>| {
+            let Some(t) = l.next(false).and_then(|t| l.trailers.as_ref()?.get(t)) else { return 0.0 };
+            if (t.w - w).abs() < 0.01 { t.h } else { self.leader_size(t.node, w, &l.ctx, l.depth, l.cols.as_deref()).1 }
+        };
         let mut sum = 0.0;
         let mut first = None;
         for (li, l) in self.levels.iter().enumerate().rev() {

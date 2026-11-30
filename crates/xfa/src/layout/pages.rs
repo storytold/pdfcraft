@@ -191,7 +191,8 @@ impl Layouter<'_> {
 
     /// Replace the current page when nothing from the flow has been placed on it yet and a
     /// subform's `breakBefore` targets a different `pageArea` `idx`, entering its content area
-    /// `content` before the open subforms take their top margins there.
+    /// `content` before the open subforms take their top margins there, then laying the break's
+    /// incoming leader or trailer.
     pub(super) fn switch_empty_page(&mut self, idx: usize, content: usize) -> Result<(), XfaError> {
         if let Some(c) = &self.cur
             && let Some(u) = self.uses.get_mut(c.area)
@@ -226,7 +227,12 @@ impl Layouter<'_> {
             room = (room - top).max(0.0);
             self.advance(top);
         }
-        Ok(())
+        // The page left held nothing and is gone, so only the half of a break's leader and
+        // trailer that goes on the new page is laid ([`Self::lay_break_extras`]).
+        match self.break_extras.take() {
+            Some(e) => self.lay_break_extras(&e, false),
+            None => Ok(()),
+        }
     }
 
     /// Once the body has been laid out, give every page area that has been used fewer times than
