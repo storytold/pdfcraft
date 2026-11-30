@@ -13511,6 +13511,18 @@ fn a_static_xfa_forms_script_values_are_not_held_to_max_len() {
     assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].total[0]")), Some("init"));
 }
 
+/// Opening a static form whose scripts change it keeps the note that its values were taken from its XFA data, beside
+/// the note on what the scripts changed.
+#[test]
+fn a_static_scripted_form_keeps_its_opening_warnings() {
+    let mut s = Session::new();
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("<form1><page1><name>Bob</name></page1></form1>"));
+    let id = s.open("static.pdf", None, bytes, None).expect("opens");
+    let warnings = &s.get(id).unwrap().info.warnings;
+    assert!(warnings.iter().any(|w| w.contains("taken from this form's XFA data")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("scripts changed it on opening")), "{warnings:?}");
+}
+
 /// Importing data into a static form whose template has scripts replaces every value too: a field the file doesn't name
 /// is emptied, and its scripts don't read the old value back from the field.
 #[test]
