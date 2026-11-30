@@ -47,3 +47,15 @@ fn a_rise_that_is_not_finite_or_too_large_is_refused() {
         assert_eq!(before, after, "rise {rise}");
     }
 }
+
+/// A lowered run drawn where the run before it ends abuts it, though the two edges can differ by
+/// rounding error: "H2O and x2" with its first "2" lowered (7.2 pt, 2.16 pt down, the default
+/// ratios at 12 pt) is still one paragraph.
+#[test]
+fn a_lowered_run_that_abuts_the_text_before_it_stays_in_its_paragraph() {
+    let mut doc = page("BT /F1 12 Tf 72 700 Td (H2O and x2) Tj ET");
+    text::rewrite_block(&mut doc, 0, 0, Some("H2O and x2"), &raised(1..2, 7.2, -2.16)).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
+    assert_eq!(texts, ["H2O and x2"]);
+}

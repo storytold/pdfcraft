@@ -151,8 +151,8 @@ fn a_superscript_from_another_producer_reads_as_raised_and_goes_back_to_the_size
 }
 
 /// Hidden text (`3 Tr`, as OCR layers are written) raised by Superscript is rewritten like any
-/// other edit of it, so it comes out raised and drawn. The character path left `QQ` alone (Q has no
-/// superscript character), so it stayed hidden and unchanged.
+/// other edit of it, so it comes out raised and drawn. The character path (`mode: characters`)
+/// leaves `QQ` alone (Q has no superscript character), so it stays hidden and unchanged.
 #[test]
 fn superscript_on_hidden_text_raises_it_and_draws_it() {
     let dir = workdir("hidden");
@@ -193,4 +193,17 @@ fn the_size_and_distance_are_settings() {
         assert!(a.call("text_script", &args).is_err(), "{key} {bad}");
     }
     assert_eq!(text(&mut a, doc), "x2 and H2O");
+}
+
+/// A range of only spaces has nothing to raise: `text_script` refuses it and the page is unchanged.
+#[test]
+fn a_range_of_only_spaces_is_no_edit() {
+    let dir = workdir("spaces");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 12 Tf 72 700 Td (Say hello world) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    assert!(a.call("text_script", &script(doc, "superscript", [3, 4])).is_err());
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
+    assert!(lines.iter().all(|l| l.rise().abs() < 1e-9 && (l.size - 12.0).abs() < 1e-9), "{lines:?}");
+    assert_eq!(text(&mut a, doc), "Say hello world");
 }
