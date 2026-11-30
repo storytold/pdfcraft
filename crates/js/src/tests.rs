@@ -1026,6 +1026,27 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("object,object,object,object,function,object,function"), "{o:?}");
     }
 
+    /// A draw's `value` is its `<value>` node (XFA 3.3), not a string: it reads as the draw's text, and `rawValue` is
+    /// that text.
+    #[test]
+    fn a_text_draw_value_is_a_node_that_reads_as_its_text() {
+        let mut f = form();
+        if let Some(page) = f.children.first_mut() {
+            page.children.push(XfaNode {
+                name: "Text1".into(),
+                som: "form1[0].page1[0].Text1[0]".into(),
+                kind: Some(XfaKind::Draw),
+                value: "Hello".into(),
+                ..Default::default()
+            });
+        }
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let src = "[Text1.rawValue, String(Text1.value), Text1.value + '!', Text1.value == 'Hello', Text1.value === 'Hello', \
+                   Text1.value === '', typeof Text1.value, typeof Text1.value.length].join()";
+        let o = run_xfa(src, &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.result.as_deref(), Some("Hello,Hello,Hello!,true,false,false,object,undefined"), "{o:?}");
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]
