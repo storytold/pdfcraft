@@ -2705,25 +2705,98 @@ fn drawing(b: &mut Builder, page: &Page, anchor: &mut Paragraph) {
     }
 }
 
+/// The header (or footer) parts of a document, and which one each page shows.
+struct PartSet {
+    /// Each part's id and its distance from the page's edge.
+    built: Vec<(u32, f64)>,
+    /// The top of each part's items (points from the page's bottom edge).
+    tops: Vec<Option<f64>>,
+    of_page: Vec<Option<usize>>,
+    /// The empty part a page without running items shows, when the document has parts.
+    empty: Option<u32>,
+    mirrored: bool,
+}
+
+impl PartSet {
+    /// The part page `i` (0-based) shows: its own, or the empty one.
+    fn part(&self, i: usize) -> Option<u32> {
+        let own = self.of_page.get(i).copied().flatten().and_then(|g| self.built.get(g));
+        own.map(|p| p.0).or(self.empty)
+    }
+
+    /// Page `i`'s part's distance from the page's edge.
+    fn distance(&self, i: usize) -> Option<f64> {
+        self.of_page.get(i).copied().flatten().and_then(|g| self.built.get(g)).map(|p| p.1)
+    }
+
+    /// The top of page `i`'s footer.
+    fn top(&self, i: usize) -> Option<f64> {
+        self.of_page.get(i).copied().flatten().and_then(|g| self.tops.get(g)).copied().flatten()
+    }
+
+    /// The parts the section of page `i` of `n` shows. With even and odd parts (`even_and_odd`),
+    /// the page shows its own part on its side, and the part of a facing page on the other one,
+    /// which a page Word sets longer than the PDF runs onto.
+    fn refs(&self, i: usize, n: usize, even_and_odd: bool) -> craft_wordmodel::section::HeaderSet {
+        let own = self.part(i);
+        if !even_and_odd {
+            return craft_wordmodel::section::HeaderSet { default: own, ..Default::default() };
+        }
+        let facing = if !self.mirrored {
+            own
+        } else if i + 1 < n {
+            self.part(i + 1)
+        } else if i > 0 {
+            self.part(i - 1)
+        } else {
+            own
+        };
+        // Page `i` is page `i + 1` of the document: odd pages show the default part.
+        let (default, even) = if i.is_multiple_of(2) { (own, facing) } else { (facing, own) };
+        craft_wordmodel::section::HeaderSet { default, even, first: None }
+    }
+}
+
+/// The parts of `band` built from `src` (each part's page and its items alone) into `b`.
+fn part_set<'a>(b: &mut Builder<'a>, src: &'a [(usize, &Page, Page)], parts: &running::Parts, margins: Option<[f64; 4]>, band: Band) -> PartSet {
+    let built: Vec<(u32, f64)> = src.iter().map(|(i, page, only)| running_part(b, *i, page, only, margins, band)).collect();
+    // The top of each footer part (points from the page's bottom edge): each page is a section of
+    // its own, so the body may run down to just above its footer without taking a later page's
+    // text, and a line Word sets a little lower than the PDF still fits instead of spilling onto a
+    // page of its own.
+    let tops = src
+        .iter()
+        .map(|(_, _, only)| {
+            let tops = only.blocks.iter().map(|x| x.rect[3]).chain(only.images.iter().map(|x| x.rect[3]));
+            tops.filter(|t| t.is_finite()).reduce(f64::max)
+        })
+        .collect();
+    // A page with no running item in the band shows an empty part: a section without one
+    // would show the previous section's (ECMA-376 §17.10.5).
+    let kind = if band == Band::Header { PartKind::Header } else { PartKind::Footer };
+    let empty = (!built.is_empty()).then(|| b.doc.add_part(kind, Vec::new()));
+    PartSet { built, tops, of_page: parts.of_page.clone(), empty, mirrored: parts.mirrored }
+}
+
 /// The pages as a Word document: a page that can't flow ([`positioned`]) keeps its layout as
 /// positioned text boxes and pictures, and the others flow as paragraphs, tables and pictures.
 /// Each page is a section of its own size, and its headings are told from its own body size.
 ///
-/// What the pages repeat at their top and bottom ([`running`]) becomes one header and one footer
-/// part every flowing section shows, its page number a `PAGE` field. The margins are measured from
+/// What the pages repeat at their top and bottom ([`running`]) becomes header and footer parts,
+/// one for each set of running items a page shows (a chapter's heads), even and odd ones when
+/// left-hand and right-hand pages differ, a page number a `PAGE` field. The margins are measured from
 /// the body content of the flowing pages ([`geometry::margins`]). Paragraphs and cells on a filled
 /// box are shaded with its colour, one-line paragraphs keep their alignment, and runs keep their
 /// font family.
 pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     let running = running::detect(pages);
     let body: Vec<Page> = pages.iter().enumerate().map(|(i, p)| running::split(p, &running, i, None)).collect();
-    // Each part from the page that shows the most of it: its items alone, and that page.
-    let part_source = |band: Band| {
-        let i = running.representative(band)?;
-        let page = pages.get(i)?;
-        Some((i, page, running::split(page, &running, i, Some(band))))
+    // Each part from the first page that shows it: its items alone, and that page.
+    let part_sources = |band: Band| -> Vec<(usize, &Page, Page)> {
+        let parts = running.parts(band);
+        parts.sources.iter().filter_map(|&i| Some((i, pages.get(i)?, running::split(pages.get(i)?, &running, i, Some(band))))).collect()
     };
-    let (header_src, footer_src) = (part_source(Band::Header), part_source(Band::Footer));
+    let (header_src, footer_src) = (part_sources(Band::Header), part_sources(Band::Footer));
     // What flows of each page that flows: the margins come from it, not from a stamp in the margin.
     let flows: Vec<Page> = body.iter().map(|p| without(p, &islands(p))).collect();
     let flowing: Vec<&Page> = body.iter().zip(&flows).filter(|(p, _)| !positioned(p)).map(|(_, f)| f).collect();
@@ -2732,23 +2805,17 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     let margins = geometry::margins(&flowing);
 
     let mut b = Builder::new(pages, meta, None);
-    let header = header_src.as_ref().map(|(i, page, only)| running_part(&mut b, *i, page, only, margins, Band::Header));
-    let footer = footer_src.as_ref().map(|(i, page, only)| running_part(&mut b, *i, page, only, margins, Band::Footer));
-    // The footer's top (points from the page's bottom edge): each page is a section of its own,
-    // so the body may run down to just above the footer without taking a later page's text, and
-    // a line Word sets a little lower than the PDF still fits instead of spilling onto a page of
-    // its own.
-    let footer_top = footer_src.as_ref().and_then(|(_, _, only)| {
-        let tops = only.blocks.iter().map(|x| x.rect[3]).chain(only.images.iter().map(|x| x.rect[3]));
-        tops.filter(|t| t.is_finite()).reduce(f64::max)
-    });
+    let header = part_set(&mut b, &header_src, running.parts(Band::Header), margins, Band::Header);
+    let footer = part_set(&mut b, &footer_src, running.parts(Band::Footer), margins, Band::Footer);
+    // Word tells left-hand pages from right-hand ones by their page numbers (ECMA-376 §17.10.1),
+    // which are the PDF's while Word sets each of its pages on one page.
+    let even_and_odd = header.mirrored || footer.mirrored;
+    b.doc.settings.even_odd_headers = even_and_odd;
     let mut last = SectionProps::default();
     for (i, page) in body.iter().enumerate() {
         b.page = i;
-        let mut sec = measured_section(page, margins, header.map(|h| h.1), footer.map(|f| f.1));
-        if footer.is_some()
-            && let Some(top) = footer_top
-        {
+        let mut sec = measured_section(page, margins, header.distance(i), footer.distance(i));
+        if let Some(top) = footer.top(i) {
             let room = (top + FOOTER_GAP).clamp(geometry::MIN_MARGIN, f64::from(sec.margin_bottom)) as f32;
             sec.margin_bottom = sec.margin_bottom.min(room);
         } else if margins.is_some_and(|m| m[2] <= f64::from(sec.margin_bottom) + 0.01) {
@@ -2769,8 +2836,8 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                     island_floats(&mut b, page, source, &islands);
                 }
                 let page = flows.get(i).unwrap_or(page);
-                sec.headers.default = header.map(|h| h.0);
-                sec.footers.default = footer.map(|f| f.0);
+                sec.headers = header.refs(i, pages.len(), even_and_odd);
+                sec.footers = footer.refs(i, pages.len(), even_and_odd);
                 b.flow_top = Some(page.height - f64::from(sec.margin_top));
                 match splits.get(i).and_then(Option::as_ref) {
                     Some(split) => sec = b.flow_columns(split, sec),

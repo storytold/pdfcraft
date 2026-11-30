@@ -3252,6 +3252,65 @@ fn a_running_header_keeps_its_lines_and_their_alignment() {
     assert!(footer.first().is_some_and(|p| p.props.space_before.unwrap_or(0.0) < 12.0), "{:?}", footer.first().map(|p| p.props.space_before));
 }
 
+/// A book's heads, the book's title on even pages and the chapter's on odd ones, set in a smaller
+/// italic above the text, are even and odd header parts: the settings turn them on, each page's
+/// section shows its own head on its side and its neighbour's on the other, a chapter's head is
+/// a part of its own, a page with no head shows an empty part, and no head is left in the body.
+#[test]
+fn a_books_alternating_heads_are_even_and_odd_parts() {
+    let head = |t: &str, x0: f64, x1: f64| Block { size: 8.0, italic: true, ..block(t, x0, 750.0, x1, 759.0) };
+    let chapters = ["Of the Rights of Persons", "Of the Organisation of the State"];
+    let pages: Vec<Page> = (1..=8usize)
+        .map(|n| {
+            // The first page opens the book with no head.
+            let mut blocks = if n == 1 {
+                Vec::new()
+            } else if n % 2 == 0 {
+                vec![head(&n.to_string(), 72.0, 80.0), head("The Book of Rules", 410.0, 540.0)]
+            } else {
+                let chapter = chapters[usize::from(n > 4)];
+                vec![head(chapter, 72.0, 72.0 + 4.0 * chapter.len() as f64), head(&n.to_string(), 532.0, 540.0)]
+            };
+            let words = ["alder", "birch", "cedar", "maple", "rowan", "hazel", "aspen", "larch"][n - 1];
+            for k in 0..20 {
+                blocks.push(line(
+                    &format!("The {words} text, line {}.", ["one", "two", "three", "four"][k % 4]),
+                    72.0,
+                    540.0,
+                    700.0 - 13.0 * k as f64,
+                ));
+            }
+            Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+        })
+        .collect();
+    let zip = docx(&pages, "Book");
+    assert!(part(&zip, "word/settings.xml").contains("w:evenAndOddHeaders"));
+    let doc = craft_docx::read(&zip).unwrap();
+    let text = |id: Option<u32>| {
+        doc.parts
+            .get(&id.unwrap_or(u32::MAX))
+            .map(|p| {
+                p.blocks
+                    .iter()
+                    .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.plain_text()) } else { None })
+                    .collect::<String>()
+            })
+            .unwrap_or_default()
+    };
+    let sections: Vec<&craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s).collect();
+    assert_eq!(sections.len(), pages.len());
+    // The opening page shows an empty part, not the head of a page before it.
+    assert!(sections[0].headers.default.is_some() && text(sections[0].headers.default).is_empty());
+    for (i, s) in sections.iter().enumerate().skip(1) {
+        let (own, other) = if i % 2 == 0 { (s.headers.default, s.headers.even) } else { (s.headers.even, s.headers.default) };
+        let expected = if i % 2 == 0 { chapters[usize::from(i >= 4)] } else { "The Book of Rules" };
+        assert!(text(own).contains(expected), "page {}: {:?}", i + 1, text(own));
+        assert!(!text(other).contains(expected) && !text(other).is_empty(), "page {}: {:?}", i + 1, text(other));
+    }
+    let body = part(&zip, "word/document.xml");
+    assert!(chapters.iter().chain(&["The Book of Rules"]).all(|h| !body.contains(h)), "{body}");
+}
+
 /// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
 /// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
 /// spanning two columns over its sub-headers, and a header whose words the tags put in a
