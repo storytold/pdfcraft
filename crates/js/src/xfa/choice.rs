@@ -189,6 +189,10 @@ pub(crate) fn add_item(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Co
     let mut h = host(ctx)?.borrow_mut();
     let (shown, saved) = state(&mut h, node);
     let count = h.nodes.get(node).and_then(|n| n.items.as_ref()).and_then(|l| l.get(shown)).map_or(0, |l| l.entries.len());
+    // a full list takes nothing, not even the saved list the entry would need
+    if count >= MAX_ITEMS {
+        return Ok(JsValue::undefined());
+    }
     // a saved value other than the text needs a saved list: one is made, saving what each entry shows
     let saved = match saved {
         None if saved_text != shown_text => {
@@ -208,7 +212,7 @@ pub(crate) fn add_item(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Co
         other => other,
     };
     let bytes = shown_text.len() + if saved.is_some() { saved_text.len() } else { 0 };
-    if count >= MAX_ITEMS || !h.room(bytes) {
+    if !h.room(bytes) {
         return Ok(JsValue::undefined());
     }
     if let Some(lists) = h.nodes.get_mut(node).and_then(|n| n.items.as_mut()) {

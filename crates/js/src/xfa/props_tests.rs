@@ -494,6 +494,28 @@ fn choice_list_methods_read_and_change_the_items() {
     assert_eq!(o.result.as_deref(), Some("10000"), "{o:?}");
 }
 
+/// A country list saving codes, a size list saving what it shows, and a text field.
+fn choice_form() -> XfaNode {
+    let items = |attrs: &[(&str, &str)], entries: &[&str]| p("items", attrs, entries.iter().map(|e| t("text", &[], e)).collect());
+    let ui = || p("ui", &[], vec![p("choiceList", &[], vec![])]);
+    let mut list = node("country", XfaKind::Field, &[], vec![ui(), items(&[], &["Canada", "France"]), items(&[("save", "1")], &["CA", "FR"])]);
+    list.value = "FR".into();
+    let plain = node("size", XfaKind::Field, &[], vec![ui(), items(&[], &["S", "M"])]);
+    let text = node("note", XfaKind::Field, &[], vec![]);
+    XfaNode { name: "form1".into(), som: "form1[0]".into(), kind: Some(XfaKind::Subform), children: vec![list, plain, text], ..Default::default() }
+}
+
+/// `addItem` on a full list adds nothing: not the entry, nor the saved list a saved value would need.
+#[test]
+fn add_item_on_a_full_list_adds_no_saved_list() {
+    let root = choice_form();
+    let fill = "var a = []; for (var i = 0; i < 10000; i++) a.push('e' + i); this.setItems(a.join(','));";
+    let full = format!("{fill} this.addItem('x', 'X'); this.length + ',' + this.resolveNodes('#items[*]').length");
+    assert_eq!(eval_on(&root, &full, "size"), "10000,1");
+    // short of the bound, the saved value makes its saved list
+    assert_eq!(eval_on(&root, "this.addItem('x', 'X'); this.length + ',' + this.resolveNodes('#items[*]').length", "size"), "3,2");
+}
+
 /// A script can't grow the run past its limits: paths deeper than [`super::MAX_PATH`] take
 /// anything (a template nested deeper than the parser keeps), and one property keeps at most
 /// [`super::MAX_WRITTEN_ATTRS`] written attributes, with a note.
