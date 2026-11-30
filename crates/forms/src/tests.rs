@@ -94,6 +94,14 @@ fn ap_object(doc: &Document, w: &Widget) -> ObjRef {
     doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").expect("normal appearance stream")
 }
 
+/// The state names of widget `w`'s normal (`/N`) appearance dictionary (a check box or radio
+/// button holds one appearance per state, where other widgets hold a stream).
+fn ap_states(doc: &Document, w: &Widget) -> Vec<String> {
+    let wd = doc.get(w.obj).as_dict().cloned().unwrap();
+    let n = wd.get(b"AP").unwrap().as_dict().unwrap().get(b"N").cloned().unwrap();
+    doc.resolve(&n).as_dict().cloned().unwrap_or_default().iter().map(|(k, _)| name_text(k)).collect()
+}
+
 /// A push button's caption is drawn in the font, size and color its `/DA` asks for; with an
 /// automatic size (0) it is sized to fit the button, in the form's default font and color.
 #[test]
@@ -7818,4 +7826,63 @@ fn a_copy_does_not_change_the_source_or_its_appearance() {
     assert_eq!(field(&fields(&doc), "Test").widgets[0].rect, before.widgets[0].rect);
     assert_eq!(ap(&doc, &field(&fields(&doc), "Test").widgets[0]), appearance);
     assert_ne!(ap_object(&doc, &field(&fields(&doc), &copy).widgets[0]), appearance_object, "the copy is redrawn");
+}
+
+#[test]
+fn a_copied_radio_keeps_its_on_state_name_and_export_value() {
+    let mut doc = fixture();
+    set_value(&mut doc, "size", &FieldValue::Radio(Some("S".into()))).unwrap();
+    let copy = copy_field_on_page(&mut doc, "size", 0, 0, 1, [0.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert_eq!(copied.widgets.len(), 1);
+    assert_eq!(copied.widgets[0].state.as_deref(), Some("S"));
+    assert!(copied.widget_on(0), "the copy shows the source widget's on state");
+    let states = ap_states(&doc, &copied.widgets[0]);
+    assert!(states.iter().any(|s| s == "S"), "the copy's /AP /N names the source's on state: {states:?}");
+    set_value(&mut doc, &copy, &FieldValue::Radio(Some("S".into()))).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, &copy).export_of(0), Some("S"));
+}
+
+#[test]
+fn a_copied_check_box_keeps_its_on_state_name() {
+    let mut doc = fixture();
+    set_value(&mut doc, "agree", &FieldValue::Check(true)).unwrap();
+    let copy = copy_field_on_page(&mut doc, "agree", 0, 0, 1, [0.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert_eq!(copied.widgets.len(), 1);
+    assert_eq!(copied.widgets[0].state.as_deref(), Some("Yes"));
+    assert!(copied.widget_on(0), "the copy shows the source widget's on state");
+    let states = ap_states(&doc, &copied.widgets[0]);
+    assert!(states.iter().any(|s| s == "Yes"), "the copy's /AP /N names the source's on state: {states:?}");
+    set_value(&mut doc, &copy, &FieldValue::Check(false)).unwrap();
+    set_value(&mut doc, &copy, &FieldValue::Check(true)).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, &copy).export_of(0), Some("Yes"));
+}
+
+#[test]
+fn a_copy_of_one_button_keeps_its_export_value() {
+    let mut doc = fixture();
+    let group = field(&fields(&doc), "size").obj;
+    doc.update_dict(group, |d| {
+        d.set(
+            b"Opt".to_vec(),
+            Object::Array(vec![Object::String(pdfcraft_cos::PdfString::text("left")), Object::String(pdfcraft_cos::PdfString::text("right"))]),
+        );
+    })
+    .unwrap();
+    set_value(&mut doc, "size", &FieldValue::Radio(Some("S".into()))).unwrap();
+    let copy = copy_field_on_page(&mut doc, "size", 0, 0, 1, [0.0, -12.0]).unwrap().remove(0);
+    let all = fields(&doc);
+    let copied = field(&all, &copy);
+    assert_eq!(copied.widgets.len(), 1);
+    assert_eq!(copied.options.len(), 1, "the copy lists only its own export value");
+    assert_eq!(copied.value, vec!["S".to_string()]);
+    assert_eq!(copied.export_of(0), Some("left"), "the copy keeps its widget's export value");
+    set_value(&mut doc, &copy, &FieldValue::Radio(Some("S".into()))).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, &copy).export_of(0), Some("left"));
 }

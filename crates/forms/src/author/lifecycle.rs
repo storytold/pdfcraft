@@ -459,7 +459,7 @@ pub fn copy_field_on_page(
         return invalid("the copies' offset must be finite");
     }
     let refs = page_refs(doc);
-    let page_ref = *refs.get(page).ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page + 1)))?;
+    let page_ref = *refs.get(page).ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page.saturating_add(1))))?;
     let source = fields(doc).into_iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
     let from = source.widgets.get(widget).cloned().ok_or_else(|| FormError::Invalid(format!("{name} has no widget {}", widget.saturating_add(1))))?;
     // Every copy's place, checked before anything is written.
@@ -494,7 +494,8 @@ pub fn copy_field_on_page(
     let inherit = inherited(doc, source.obj);
     let kind = source.kind;
     let password = kind == FieldKind::Text && source.has(flags::PASSWORD);
-    let state = if source.widget_on(widget) { from.on_state.clone().unwrap_or_else(|| "Off".into()) } else { "Off".into() };
+    let on_state = from.on_state.clone();
+    let state = if source.widget_on(widget) { on_state.clone().unwrap_or_else(|| "Off".into()) } else { "Off".into() };
     let mut names = Vec::with_capacity(count);
     for rect in rects {
         let existing = fields(doc);
@@ -535,8 +536,19 @@ pub fn copy_field_on_page(
                 }
             }
         }
-        // Choice values, positions and the list's top row, by value.
-        for k in [&b"Opt"[..], b"I", b"TI"] {
+        // A one-widget copy of a button carries only that widget's export value: the source's
+        // /Opt lists every widget, and a one-widget copy would otherwise read none.
+        let one_export = (matches!(kind, FieldKind::CheckBox | FieldKind::Radio) && source.options.len() == source.widgets.len())
+            .then(|| source.export_of(widget))
+            .flatten();
+        if let Some(export) = one_export {
+            d.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text(export))]));
+        } else if let Some(v) = d.get(b"Opt") {
+            let resolved = doc.resolve(v);
+            d.set(b"Opt".to_vec(), resolved.as_ref().clone());
+        }
+        // Choice positions and a list's top row, by value.
+        for k in [&b"I"[..], b"TI"] {
             if let Some(v) = d.get(k) {
                 let resolved = doc.resolve(v);
                 d.set(k.to_vec(), resolved.as_ref().clone());
@@ -561,6 +573,30 @@ pub fn copy_field_on_page(
             d.set(b"AA".to_vec(), Object::Dict(actions));
         }
         doc.set(new_ref, Object::Dict(d));
+        // A button copy has no /AP yet, and `redraw_field` takes its on-state name from /AP /N: a
+        // provisional pair of states keeps the source's name (S, L, 0 and the like) instead of
+        // falling back to `Yes`, which the copy's /AS would no longer name.
+        if let Some(on) = &on_state {
+            let w = Widget {
+                obj: new_ref,
+                page: Some(page),
+                rect,
+                on_state: Some(on.clone()),
+                state: Some(state.clone()),
+                tab: usize::MAX,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                mouse_up_script: None,
+                mouse_down: false,
+                list: None,
+                round: kind == FieldKind::Radio,
+            };
+            let ap = appearance::check_box_states(doc, &w, kind, on, &source.da);
+            doc.update_dict(new_ref, |d| d.set(b"AP".to_vec(), Object::Dict(ap)))?;
+        }
         attach(doc, af, new_ref, &parts)?;
         add_to_page(doc, page_ref, new_ref)?;
         if calculates {
