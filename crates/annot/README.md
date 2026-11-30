@@ -18,14 +18,17 @@ Comments (annotations), ISO 32000-2 §12.5. Layer L3, depends on `pdfcraft-cos`,
   text is shaped and drawn from the craft-fonts Thai face with Add text's writer
   (`pdfcraft_fonts::shaped_text`: Type 3 glyphs with a ToUnicode map), the box sized to the ink
   of its stacked marks and descenders; a build without a Thai face refuses it
-  (`AnnotError::Undrawable`) instead of drawing `?`. Other text it can't
-  draw (in a text box, callout, Fill & Sign text, line caption, measurement label or dynamic
-  stamp's by-line; `appearance::undrawable_text`) is kept as typed and drawn as `?`, and the comment is marked with
-  the first such character (`pdfcraft_fonts::UNDRAWN_MARK`) so the engine reports the edit and
-  flattening refuses to make it permanent. Two refusals (`AnnotError::Undrawable`): a redaction
-  mark's overlay text, which becomes page content when applied; and a restyle or resize of a
-  comment another program drew with a font that has those characters, whose appearance is kept
-  rather than redrawn with `?` (new text for it is taken).
+  (`AnnotError::Undrawable`) instead of drawing `?`. Apart from the diameter sign below, other
+  text it can't draw (in a text box, callout, Fill & Sign text, line caption, measurement label or
+  dynamic stamp's by-line; `appearance::undrawable_text`) is kept as typed and drawn as `?`, and
+  the comment is marked with the first such character (`pdfcraft_fonts::UNDRAWN_MARK`) so the
+  engine reports the edit and flattening refuses to make it permanent. Three refusals
+  (`AnnotError::Undrawable`): the mathematical diameter sign `⌀` (U+2300) in a new text box,
+  callout or Fill & Sign text, which the standard fonts would draw as `?` in every viewer (the
+  message names `Ø`, U+00D8, which is WinAnsi 0xD8); a redaction mark's overlay text, which becomes
+  page content when applied; and a restyle or resize of a comment another program drew with a font
+  that has those characters, whose appearance is kept rather than redrawn with `?` (new text for
+  it is taken).
 - **Edits:** reply (`/IRT`), set review status (a `/State` reply, as Acrobat's "Set status"
   does), change text, move, resize, restyle, delete (with pop-up and replies), and open, close
   or move the pop-up window (`set_popup`: `/Popup` `/Open` and `/Rect`, created beside a comment
