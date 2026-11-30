@@ -97,7 +97,7 @@ with socket.create_connection(('127.0.0.1',48573),timeout=5) as sock,sock.makefi
   role=str(n.get('role','')).lower()
   if any(r in role for r in ['text_input','textbox','text_edit','textinput','textedit','search','entry']) or n.get('focused') or 'Find' in str(n.get('label','')):
    print(str(n)[:700])
-  if sys.argv[1]=='after-paste' and n.get('label')=='Find text' and n.get('role')=='TextInput':
+  if sys.argv[1] in ('after-paste','before-refocus') and n.get('label')=='Find text' and n.get('role')=='TextInput':
    assert n['value']=='External clipboard into Find',n
    r=n['rect'];open('/tmp/field.xy','w').write(f'{int(r[0]+30)} {int((r[1]+r[3])/2)}\n')
 PY
@@ -111,8 +111,10 @@ grim /tmp/find-pasted.png
 printf 'replacement clipboard owner' | wl-copy
 # An external owner can open its own Wayland surface. Return focus to the
 # actual text field, as a user returning from another application does.
+python3 /tmp/find-state.py before-refocus
 read -r fx fy < /tmp/field.xy
-/tmp/clipboard-key "$fx" "$fy" 1
+read -r ox oy < <(swaymsg -t get_tree | jq -r '..|objects|select(.focused==true and (.app_id // ""|ascii_downcase|contains("pdfcraft")))|[(.rect.x+.window_rect.x),(.rect.y+.window_rect.y)]|@tsv')
+/tmp/clipboard-key "$((fx+ox))" "$((fy+oy))" 1
 sleep .4
 chord a
 chord c
