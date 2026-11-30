@@ -917,14 +917,14 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// hides, and the nearest access wins. A radio group's buttons each take their own presence, on their own widget.
     fn show_static_overrides(&mut self) -> Result<(), String> {
         self.by_som();
-        // `Some(true)` when `som` or a container of it is hidden or invisible, `Some(false)` when only shown ones are set,
-        // `None` when nothing up the chain is set.
+        // `Some(true)` when `som` or a container of it is hidden, invisible or inactive (XFA 3.3: hidden, no events),
+        // `Some(false)` when only shown ones are set, `None` when nothing up the chain is set.
         let hidden = |map: &std::collections::BTreeMap<String, String>, som: &str| -> Option<bool> {
             let mut at = som;
             let mut set = false;
             loop {
                 if let Some(p) = map.get(at) {
-                    if p == "hidden" || p == "invisible" {
+                    if p == "hidden" || p == "invisible" || p == "inactive" {
                         return Some(true);
                     }
                     set = true;

@@ -13447,7 +13447,7 @@ fn a_static_xfa_forms_template_scripts_run_on_its_own_fields() {
     assert_eq!(out.error, None, "{out:?}");
     assert_eq!(out.alerts.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["done"]);
     assert_eq!(field(&s, total).value, vec!["clicked".to_string()]);
-    assert!(field(&s, name).widgets.iter().all(|w| w.hidden), "presence hidden hides the widget");
+    assert!(field(&s, name).widgets.iter().all(|w| w.hidden), "presence inactive hides the widget");
     assert!(field(&s, inner).read_only(), "access readOnly makes the field read-only");
     s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("Ada".into()) }).expect("fills it");
     assert_eq!(field(&s, total).value, vec!["exit:Ada".to_string()], "{:?}", s.take_js_output(id));
