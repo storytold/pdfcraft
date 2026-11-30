@@ -6,8 +6,9 @@
 //! `-0.250in`, `2.125-`, `1.063in -` (#8750). A minus sign, a range's dash or an underscore that
 //! belongs to the text is a short stroke on its own; a line or an arrowhead runs on out of the
 //! word's box. So a mark at either end of a word that holds a digit, or a word that is only marks,
-//! goes when the ink at that end, taken from the middle of the word's height (an underline below
-//! it does not count), joins ink that reaches past the box by [`REACH`] of the word's height.
+//! goes when the mark's own ink, the outermost ink at that end in the middle of the word's height
+//! (an underline below it does not count), joins ink that reaches past the box by [`REACH`] of the
+//! word's height.
 
 use crate::{Line, OcrImage};
 
@@ -82,10 +83,14 @@ impl Page<'_> {
             && self.image.gray(x, y).is_some_and(|g| u32::from(g) < self.threshold)
     }
 
-    /// Whether the ink at `end` of the word boxed by `rect` ([left, top, right, bottom], pixels)
-    /// joins ink that reaches past the box by [`REACH`] of its height. The ink is followed through
-    /// the end's own columns and outside the box, never through the rest of the word (whose
-    /// letters can touch anything), within [`WINDOW`] heights of the box.
+    /// Whether the mark at `end` of the word boxed by `rect` ([left, top, right, bottom], pixels)
+    /// joins ink that reaches past the box by [`REACH`] of its height. The mark is the outermost
+    /// column of ink at that end, in the middle of the word's height: the rest of the end's zone
+    /// can hold a digit, whose own ink (down to an underline, say) says nothing of the mark's
+    /// (review on #8761). The ink is followed, pixel to pixel in all eight directions (a thin
+    /// diagonal leader touches only at corners), through the end's own columns and outside the
+    /// box, never through the rest of the word (whose letters can touch anything), within
+    /// [`WINDOW`] heights of the box.
     fn runs_out(&self, rect: [f32; 4], end: Part) -> bool {
         let [l, t, r, b] = rect;
         if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) || r <= l || b <= t {
@@ -124,8 +129,16 @@ impl Page<'_> {
                 queue.push((x, y));
             }
         };
-        for x in z0..z1 {
-            for y in (t + band)..(b - band).max(t + band + 1) {
+        let rows = (t + band)..(b - band).max(t + band + 1);
+        let inked = |x: i64| rows.clone().any(|y| self.ink(x, y));
+        // The mark's own column: the outermost inked one at the end (every column of a lone mark).
+        let seeds: Vec<i64> = match end {
+            Part::Start => (z0..z1).find(|&x| inked(x)).into_iter().collect(),
+            Part::End => (z0..z1).rev().find(|&x| inked(x)).into_iter().collect(),
+            Part::Whole => (z0..z1).collect(),
+        };
+        for x in seeds {
+            for y in rows.clone() {
                 step(x, y, &mut queue);
             }
         }
@@ -133,8 +146,8 @@ impl Page<'_> {
             if x < l - reach || x >= r + reach || y < t - reach || y >= b + reach {
                 return true;
             }
-            for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
-                step(nx, ny, &mut queue);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                step(x + dx, y + dy, &mut queue);
             }
         }
         false
@@ -218,6 +231,17 @@ mod tests {
         assert_eq!(read(vec![vec![("-0.250in", VALUE)]], &page(1000, 400, &ink)), vec![vec!["0.250in"]]);
     }
 
+    /// A thin diagonal leader, touching pixel to pixel only at corners, is followed out of the box
+    /// (review on #8761).
+    #[test]
+    fn a_thin_diagonal_leader_is_followed() {
+        let mut ink = digits();
+        for k in 0..=40 {
+            ink.push([210 - k, 200 - k, 211 - k, 201 - k]);
+        }
+        assert_eq!(read(vec![vec![("-0.250in", VALUE)]], &page(1000, 400, &ink)), vec![vec!["0.250in"]]);
+    }
+
     /// Marks that are the text's own stay: a minus sign, a range's dash between two values, an
     /// underscore under a value that an underline runs on from, a hyphen in a word with no digit.
     #[test]
@@ -238,6 +262,13 @@ mod tests {
         let mut under = digits();
         under.push([150, 216, 600, 219]);
         assert_eq!(read(vec![vec![("0.250_", VALUE)]], &page(1000, 400, &under)), vec![vec!["0.250_"]]);
+        // A minus sign beside a digit that an underline runs on from: the digit's ink reaches out,
+        // the minus sign's does not, and the minus sign stays (review on #8761).
+        let short = [200.0, 180.0, 240.0, 220.0];
+        assert_eq!(
+            read(vec![vec![("-1", short)]], &page(1000, 400, &[[202, 199, 210, 202], [216, 182, 234, 218], [180, 216, 300, 219]])),
+            vec![vec!["-1"]]
+        );
         // No digit: a word's hyphen is never looked at.
         let mut line = digits();
         line.push([380, 199, 600, 202]);
