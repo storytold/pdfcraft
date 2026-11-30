@@ -45,15 +45,75 @@ fn face(props: &CharProps) -> Option<Std14> {
     }
 }
 
+/// The families Word has wherever it runs: the fonts Windows installs and those Office installs
+/// with Word (Microsoft's published lists of the fonts supplied with Windows and with Office), by
+/// name in lower case without spaces. Word sets a run in one of them in the face itself, so the
+/// run keeps the widths the PDF set it in and no substitute stands in for it.
+const WORD_SHIPS: &[&str] = &[
+    "aptos",
+    "arial",
+    "arialblack",
+    "arialnarrow",
+    "bahnschrift",
+    "bookantiqua",
+    "bookmanoldstyle",
+    "calibri",
+    "calibrilight",
+    "cambria",
+    "cambriamath",
+    "candara",
+    "century",
+    "centurygothic",
+    "comicsansms",
+    "consolas",
+    "constantia",
+    "corbel",
+    "couriernew",
+    "ebrima",
+    "franklingothicmedium",
+    "gabriola",
+    "gadugi",
+    "garamond",
+    "georgia",
+    "gillsansmt",
+    "impact",
+    "lucidaconsole",
+    "lucidasansunicode",
+    "microsoftsansserif",
+    "palatinolinotype",
+    "segoeprint",
+    "segoescript",
+    "segoeui",
+    "sylfaen",
+    "symbol",
+    "tahoma",
+    "timesnewroman",
+    "trebuchetms",
+    "verdana",
+    "webdings",
+    "wingdings",
+];
+
+/// Whether Word has `family` wherever it runs ([`WORD_SHIPS`]).
+fn word_ships(family: &str) -> bool {
+    let key: String = family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    WORD_SHIPS.contains(&key.as_str())
+}
+
 /// The standard-14 face whose widths Word sets `props` in where it lacks the family: the family's
 /// own ([`face`]), or else the standard face of the generic family the document's font table
 /// names for it (ECMA-376 Part 1 §17.8.3.10 and §17.18.30: roman, swiss or modern), which a
-/// reader without the font draws instead: Times New Roman, Arial or Courier New. A family the
-/// reader has is set in its own widths, which the PDF's are; this is the width of the
-/// substitute, the one that can overflow.
+/// reader without the font draws instead: Times New Roman, Arial or Courier New. A family Word
+/// has ([`word_ships`]) is set in its own widths, which the PDF's are, and has no substitute: the
+/// substitute's width is compared with the PDF's only for a run whose own font is replaced. (A
+/// document that embedded the font would not be replaced either; the export embeds none.)
 fn substitute(props: &CharProps) -> Option<Std14> {
     face(props).or_else(|| {
-        let faces = match GenericFamily::of(props.font.as_deref()?) {
+        let family = props.font.as_deref()?;
+        if word_ships(family) {
+            return None;
+        }
+        let faces = match GenericFamily::of(family) {
             GenericFamily::Roman => SERIF,
             GenericFamily::Swiss => SANS,
             GenericFamily::Modern => MONO,
@@ -235,6 +295,25 @@ mod tests {
                     assert!(c.is_some() && set_width(face, text, size, c) <= pdf + 0.01, "{family} {size} {narrower}: {c:?}");
                 }
                 assert_eq!(condensed(&props, [(text, natural * 1.01)]), None, "{family} {size}: it fits");
+            }
+        }
+    }
+
+    /// A face Word has whose widths are not known here (Calibri, which Carlito stands in for, or
+    /// Cambria, Segoe UI) is set in its own widths, which are the PDF's: it is never measured in
+    /// the generic substitute, however much narrower than that the PDF sets it.
+    #[test]
+    fn a_face_word_has_is_not_measured_in_a_substitute() {
+        let text = "This is an example of a data table, set in the face itself";
+        for (family, generic) in
+            [("Calibri", Std14::Helvetica), ("Cambria", Std14::TimesRoman), ("Segoe UI", Std14::Helvetica), ("Book Antiqua", Std14::TimesRoman)]
+        {
+            for size in [8.0, 11.0, 16.0] {
+                let props = CharProps { font: Some(family.into()), size: Some(size as f32), ..CharProps::default() };
+                for narrower in [0.02, 0.05, 0.08] {
+                    let pdf = generic.text_width(text, size) * (1.0 - narrower);
+                    assert_eq!(condensed(&props, [(text, pdf)]), None, "{family} {size} {narrower}");
+                }
             }
         }
     }
