@@ -5259,11 +5259,13 @@ tools = ["form_copy_field"]
 evidence = [
   "crates/forms/src/tests.rs::copying_a_field_on_the_same_page_names_copies_and_keeps_values_independent",
   "crates/forms/src/tests.rs::a_copied_check_box_and_radio_are_independent",
+  "crates/forms/src/tests.rs::a_copied_signature_and_password_field_carry_no_secret",
+  "crates/forms/src/tests.rs::a_copied_calculated_field_joins_the_calculation_order_without_changing_the_source",
   "crates/engine/src/tests.rs::copying_a_field_on_the_same_page_is_one_undo_step_and_persists",
   "crates/automation/tests/it/automation.rs::copying_a_field_on_the_same_page_through_tools",
   "crates/ui-egui/tests/it/prepare.rs::copying_a_field_on_this_page_from_its_menu",
 ]
-notes = "Right-click a field in Prepare ▸ Create Copy on This Page: one independent copy per click, named Test#1, Test#2, … after the source, with its own value, appearance and action dictionaries. Text, date, check box, radio, combo, list, button, image and signature fields are covered; signature data and password values are never copied. Calculated copies join /CO without rewriting the source script. The across-pages Duplicate… operation keeps one field and a shared value."
+notes = "Right-click a field in Prepare ▸ Create Copy on This Page: one independent copy per click, named Test#1, Test#2, … after the source, with its own value, appearance and action dictionaries. Text, check box, radio, choice, button and signature fields are covered; signature data and password values (typed or default) are never copied. Calculated copies join /CO without rewriting the source script. The across-pages Duplicate… operation keeps one field and a shared value."
 
 [[feature]]
 id = "form.multiple-copies"
