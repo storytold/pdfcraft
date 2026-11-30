@@ -1272,14 +1272,7 @@ fn ctrl_dragging_a_thumbnail_through_the_control_channel_copies_the_page() {
     let (mut h, c) = harness_pages(3);
     // The control protocol normalizes modifier flags for the host OS. Exercise that same
     // OS in the shell rather than pairing macOS protocol input with the Linux test shell.
-    let os = if cfg!(target_os = "macos") {
-        egui::os::OperatingSystem::Mac
-    } else if cfg!(target_os = "windows") {
-        egui::os::OperatingSystem::Windows
-    } else {
-        egui::os::OperatingSystem::Nix
-    };
-    craft::ui::testing::windows::set_os(&h.ctx, os);
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::current());
     ok(&mut h, &c, "ui.set", json!({ "key": "tool", "value": "organize" }));
     h.run_steps(3);
     // The grid cell of a page: the node labelled exactly "Page N" (the checkbox says "Select page N").
