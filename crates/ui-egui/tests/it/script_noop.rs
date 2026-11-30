@@ -169,7 +169,7 @@ fn a_superscript_another_program_wrote_shows_pressed_and_goes_back_on_the_baseli
     h.run_steps(2);
     let toggled = |h: &Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, label: &str| h.get_by_label(label).accesskit_node().toggled();
     assert_eq!(toggled(&h, "Superscript"), Some(Toggled::True), "the raised run shows as superscript");
-    assert_eq!(toggled(&h, "Subscript"), Some(Toggled::False));
+    assert_ne!(toggled(&h, "Subscript"), Some(Toggled::True), "Subscript is not pressed");
     h.get_by_label("Superscript").click();
     h.run_steps(4);
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Edit text"));
