@@ -293,11 +293,21 @@ fn an_update_session_is_cut_to_the_maximum_documents() {
     );
 }
 
-/// A normal save writes no handoff: nothing is waiting to restart. The save goes through an
+/// A normal save writes no handoff: no update waits to restart. The save goes through an
 /// attached `SettingsStore`, as the exit save does, so this covers the real `config.toml` write.
 #[test]
 fn a_normal_save_leaves_no_update_session() {
-    let (mut h, path) = app_for_update_restart("normal");
+    let dir = std::env::temp_dir().join(format!("pdfcraft-update-normal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("source.pdf");
+    std::fs::write(&path, crate::support::fixtures::pdf_pages(1)).unwrap();
+    // A check that finds nothing: no update is ready, unlike `app_for_update_restart`.
+    let mut h = harness(Ok(None));
+    h.run_steps(2);
+    h.state_mut().open_path(path.to_str().unwrap());
+    assert!(crate::support::step_until(&mut h, |h| h.state().views.len() == 1), "the file opens");
+
     let root = std::env::temp_dir().join(format!("pdfcraft-update-normal-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -316,6 +326,35 @@ fn a_normal_save_leaves_no_update_session() {
     let (again, report) = SettingsStore::open_with(options());
     assert!(report.section_errors.is_empty(), "{:?}", report.section_errors);
     assert!(again.get().session.update_session.is_none(), "the stored settings reopen nothing on an update's behalf");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An update can be ready without the updater ever asking the app to close: the user chose Later,
+/// or unsaved work withheld the close and the app is quit afterwards. That ordinary quit still
+/// starts the helper, so it must hand the files to the next launch.
+#[test]
+fn a_ready_update_reopens_after_an_ordinary_quit() {
+    let (mut h, path) = app_for_update_restart("ready-quit");
+    let root = std::env::temp_dir().join(format!("pdfcraft-update-ready-quit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let options = || OpenOptions::<PdfCraftSettings>::new(Location::Dir(root.clone()));
+    let (store, _) = SettingsStore::open_with(options());
+    h.state_mut().attach_settings(store);
+
+    craft::quit::on_menu_event(&h.ctx, craft::quit::QUIT_MENU_ID);
+    assert!(crate::support::step_until(&mut h, |h| close_requested(h)), "the ordinary quit closes the window");
+    eframe::App::on_exit(h.state_mut(), None);
+
+    let saved = h.state().settings_snapshot();
+    assert!(saved.session.last_session.is_none(), "the reopen preference is off");
+    let handoff = saved_session(&saved.session.update_session);
+    assert_eq!(handoff.documents.len(), 1);
+    assert_eq!(handoff.documents[0].path, path);
+    assert_eq!(handoff.documents[0].view["page"], 3, "at the page it showed");
+    let stored = std::fs::read_to_string(root.join("config.toml")).unwrap();
+    assert!(stored.contains("update_session"), "the exit save wrote the handoff:\n{stored}");
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
 }

@@ -717,6 +717,14 @@ impl eframe::App for PdfCraftApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
         if !crate::settings::is_nightly() {
+            // An update can be ready without ever asking this app to close: the user chose Later,
+            // or unsaved work withheld the close and the app is quit afterwards. The updater has
+            // no ready-state query, so at the exit ask to restart and take the answer; the helper
+            // starts either way, and this only tells the handoff to describe the files.
+            if !self.update_restart_pending && !self.updater.is_installing() {
+                self.updater.restart_to_update();
+                self.update_restart_pending = self.updater.take_close(true);
+            }
             // eframe saves before `on_exit`; this makes the update handoff explicit and covers a
             // helper that starts from `Drop`.
             if self.update_restart_pending || self.updater.is_installing() {
