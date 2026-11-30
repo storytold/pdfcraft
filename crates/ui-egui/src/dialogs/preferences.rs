@@ -74,6 +74,8 @@ struct PrefsDraft {
     show_page_edge_shadows: bool,
     show_page_indicator: bool,
     reading_colors: pdfcraft_render::ReadingColors,
+    // The picker stays editable even when the custom palette currently equals a preset.
+    custom_reading_colors: bool,
     default_mode: Mode,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
@@ -111,6 +113,7 @@ impl PrefsDraft {
             show_page_edge_shadows: app.show_page_edge_shadows,
             show_page_indicator: app.show_page_indicator,
             reading_colors: app.reading_colors,
+            custom_reading_colors: app.reading_colors.mode_name() == "custom",
             default_mode: app.default_mode,
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
@@ -153,6 +156,7 @@ impl PrefsDraft {
             show_page_edge_shadows: true,
             show_page_indicator: false,
             reading_colors: Default::default(),
+            custom_reading_colors: false,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
@@ -187,6 +191,20 @@ impl PdfCraftApp {
         self.open_preferences();
         if let Some(session) = self.preferences.as_mut() {
             session.state.selected = page.to_string();
+        }
+    }
+
+    /// Reflect an external format update without replacing the draft's language.
+    pub(crate) fn sync_open_date_format(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.date_format = self.session.date_format().to_owned();
+        }
+    }
+
+    /// Reflect an external language update without replacing a partially typed pattern.
+    pub(crate) fn sync_open_date_language(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.date_language = self.session.date_language().map(str::to_owned);
         }
     }
 
@@ -426,10 +444,12 @@ impl PreferencesModel for Prefs<'_> {
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
                 if id == "custom" {
+                    d.custom_reading_colors = true;
                     if d.reading_colors.params.is_none() {
                         d.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
                     }
                 } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
+                    d.custom_reading_colors = false;
                     d.reading_colors = colors;
                 }
             }
@@ -549,6 +569,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.show_page_edge_shadows = fresh.show_page_edge_shadows;
                 d.show_page_indicator = fresh.show_page_indicator;
                 d.reading_colors = fresh.reading_colors;
+                d.custom_reading_colors = fresh.custom_reading_colors;
                 d.highlight_fields = fresh.highlight_fields;
             }
             "documents" => {
@@ -592,7 +613,10 @@ impl PreferencesModel for Prefs<'_> {
 
 impl PreferencesDraft for Prefs<'_> {
     fn differs(&self) -> bool {
-        *self.draft != PrefsDraft::from_app(self.app) || *self.selection != SelectionChange::default()
+        let mut saved = PrefsDraft::from_app(self.app);
+        // Opening the custom colour controls is a UI choice, even if no colour has changed.
+        saved.custom_reading_colors = self.draft.custom_reading_colors;
+        *self.draft != saved || *self.selection != SelectionChange::default()
     }
 
     fn can_ok(&self) -> bool {
@@ -727,7 +751,7 @@ impl Prefs<'_> {
 
     fn appearance_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
-        let mode = d.reading_colors.mode_name();
+        let mode = if d.custom_reading_colors { "custom" } else { d.reading_colors.mode_name() };
         let presets = reading_presets();
         let mut modes: Vec<_> = presets.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
         modes.push(Entry::new("custom", tl!("Custom")));
