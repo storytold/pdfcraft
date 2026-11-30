@@ -381,14 +381,32 @@ pub(super) fn noop(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
+/// SOM expression `expr` split before its last step: the steps above it (`None` for a single step), the last step, and
+/// whether that step searches descendants (`a..b`). A dot inside an index (`[...]`) does not split.
+fn last_step(expr: &str) -> (Option<&str>, &str, bool) {
+    let mut depth = 0usize;
+    let mut cut = None;
+    for (i, c) in expr.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '.' if depth == 0 => cut = Some(i),
+            _ => {}
+        }
+    }
+    let Some(i) = cut else { return (None, expr, false) };
+    let (above, last) = (expr.get(..i).unwrap_or(""), expr.get(i + 1..).unwrap_or(""));
+    match above.strip_suffix('.') {
+        Some(a) => (Some(a), last, true),
+        None => (Some(above), last, false),
+    }
+}
+
 /// `resolveNode("table._row")`: the instance manager of the subform the last step names after `_` (the SOM instance manager shortcut), when the
 /// rest of the expression reaches a node holding instances of it (with no rest, the nearest container that does); `null`
 /// otherwise.
 fn manager_by_som(ctx: &mut Context, from: usize, expr: &str) -> JsResult<JsValue> {
-    let (parent, last) = match expr.trim().rsplit_once('.') {
-        Some((p, l)) => (Some(p), l),
-        None => (None, expr.trim()),
-    };
+    let (parent, last, descend) = last_step(expr.trim());
     let Some(name) = last.strip_prefix('_').filter(|n| !n.is_empty()) else { return Ok(JsValue::null()) };
     let at = {
         let h = host(ctx)?.borrow();
@@ -409,8 +427,15 @@ fn manager_by_som(ctx: &mut Context, from: usize, expr: &str) -> JsResult<JsValu
             }
         };
         // only subforms have instance managers
-        let managed = |p: usize| first_instance(&h, p, name).is_some_and(|i| h.nodes.get(i).is_some_and(|n| n.kind == XfaKind::Subform));
-        candidates.into_iter().find(|&p| managed(p))
+        let subform = |i: usize| h.nodes.get(i).is_some_and(|n| n.kind == XfaKind::Subform);
+        if descend {
+            // `form1.._row`: the parent of the first `row` subform under a node reached
+            candidates
+                .into_iter()
+                .find_map(|p| descendants_named(&h, p, name, 0).into_iter().find(|&i| subform(i)).and_then(|i| h.nodes.get(i).and_then(|n| n.parent)))
+        } else {
+            candidates.into_iter().find(|&p| first_instance(&h, p, name).is_some_and(subform))
+        }
     };
     match at {
         Some(p) => instance_manager(ctx, p, name),

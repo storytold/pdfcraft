@@ -947,6 +947,13 @@ mod xfa_model {
         // a bare `_row` from a field in a row: the nearest container holding rows, as a bare name is looked up
         let o = go("this.resolveNode('_row').count", "form1[0].page1[0].table[0].row[0].what[0]", "calculate");
         assert_eq!(o.result.as_deref(), Some("2"), "{o:?}");
+        // the expression splits before its last step: `form1.._row` searches under `form1`, and a dot in an index is no step
+        let o = go(
+            "xfa.resolveNode('form1.._row').count + ',' + xfa.resolveNode('form1..table[0]._row').count + ',' + xfa.resolveNode('form1.._row[0.5]')",
+            "form1[0].page1[0].total[0]",
+            "calculate",
+        );
+        assert_eq!(o.result.as_deref(), Some("2,2,null"), "{o:?}");
         // `row[*]._item`: the first row that holds an `item`, here the second
         let mut f = form();
         let table = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "table"));
