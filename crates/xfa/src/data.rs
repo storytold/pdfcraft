@@ -204,7 +204,8 @@ pub enum GroupedAttributes {
     Promote,
     /// The attributes stay as they are, and no field binds them once the value is a group. A
     /// batch that sets one after giving its value children differs: [`DataNode::apply_with`]
-    /// adds an element for it, while the packet keeps it in the attribute.
+    /// adds an element for it, which a field reads, while the packet keeps it in the
+    /// attribute, which no field reads after reopening.
     Keep,
 }
 
@@ -319,6 +320,10 @@ impl DataNode {
             DataOp::Value { path, text } => {
                 if let Some(v) = self.attribute_at_mut(path) {
                     v.clone_from(text);
+                    return;
+                }
+                // An empty value adds no node, as the packet writer adds none.
+                if text.is_empty() && self.get(path).is_none() {
                     return;
                 }
                 if grouped {

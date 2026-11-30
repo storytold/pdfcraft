@@ -282,6 +282,33 @@ fn a_data_value_given_children_keeps_its_attributes_readable_as_elements() {
 }
 
 #[test]
+fn keep_reads_an_attribute_set_after_its_value_became_a_group_only_until_saving() {
+    use crate::data::{DataWriteOptions, GroupedAttributes};
+    let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
+    let apt = DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() };
+    let keep = DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep);
+    // The difference `GroupedAttributes::Keep` documents: the live tree adds an element for the
+    // value, the packet keeps it in an attribute no field binds once `street` is a group.
+    let (live, saved, xdp) = apt_after(&[line, apt], keep);
+    assert_eq!((live.as_deref(), saved), (Some("3"), None), "{xdp}");
+    assert!(xdp.contains(r#"apt="3""#) && !xdp.contains("<apt>"), "{xdp}");
+}
+
+#[test]
+fn an_empty_value_at_a_missing_node_adds_nothing_live_as_in_the_packet() {
+    use crate::data::{DataWriteOptions, GroupedAttributes};
+    let xdp = registration("");
+    let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: String::new() };
+    let apt = som_to_path("registration[0].apt[0]");
+    for opts in [DataWriteOptions::new(), DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep)] {
+        let mut live = parse_datasets(&xdp).unwrap();
+        live.apply_with(&line, opts);
+        assert_eq!(live, parse_datasets(&xdp).unwrap(), "{opts:?}");
+        assert_eq!(live.text_at(&apt), Some("2"), "{opts:?}");
+    }
+}
+
+#[test]
 fn a_data_group_emptied_by_a_script_binds_its_attributes() {
     let xdp = with_street(r#"<street apt="2"><line>99 Candlestick Lane</line></street>"#);
     let doc = Document::open(Arc::new(shell(&xdp))).unwrap();
