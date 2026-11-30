@@ -87,7 +87,10 @@ fn removing_bates_numbers_keeps_the_other_header_and_survives_a_save() {
         assert!(page.contains("CONFIDENTIAL") && page.contains("Body"), "the header and page stay: {page:?}");
     }
     match remove_bates(&mut a, doc) {
-        Err(ToolError::Failed(why)) => assert!(why.contains("marked Bates numbers") && why.contains("Remove header & footer"), "{why}"),
+        Err(ToolError::Failed(why)) => assert!(
+            why.contains("marked Bates numbers") && why.contains("added as headers and footers") && why.contains("Remove header & footer"),
+            "{why}"
+        ),
         other => panic!("nothing left to remove: {other:?}"),
     }
 
