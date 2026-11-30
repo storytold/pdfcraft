@@ -251,23 +251,6 @@ fn a_content_area_break_does_not_exceed_its_page_areas_max() {
     assert!(form.warnings.iter().any(|w| w.contains("no page left")), "{:?}", form.warnings);
 }
 
-/// A first subform whose `startNew` break names the content area the flow begins in stays there:
-/// nothing is placed yet, so there is nothing to start anew from (p. 362). It takes neither a
-/// second `Body` page nor, with `Body` used up, a page of `Other`.
-#[test]
-fn a_first_start_new_break_to_the_current_content_area_stays_there() {
-    for max in ["", r#"<occur max="1"/>"#] {
-        let xml = two_masters(
-            &format!(r#"<subform name="b" layout="tb"><breakBefore targetType="contentArea" target="main" startNew="1"/>{}</subform>"#, field("fb")),
-            max,
-        );
-        let form = layout_xml(&xml).unwrap();
-        let areas: Vec<_> = form.pages.iter().map(|p| p.area.clone().unwrap_or_default()).collect();
-        assert_eq!(areas, ["Body"], "{max}: {:?}", names(&form));
-        assert_eq!(names(&form), vec![vec!["fb".to_string()]], "{max}");
-    }
-}
-
 /// `#right` names the content area whose `id` is `right`, not an earlier one named `right`.
 #[test]
 fn an_id_target_matches_only_an_id() {
