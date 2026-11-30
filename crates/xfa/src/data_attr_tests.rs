@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, ObjRef};
+use pdfcraft_cos::{Document, ObjRef, SaveOptions, write_incremental};
 
 use super::*;
-use crate::data::{DataOp, FieldData, FieldDatum, parse_datasets, read_values, som_to_path, write_data_ops, write_datasets};
+use crate::data::{DataOp, FieldData, FieldDatum, parse_datasets, read_values, som_to_path, write_data_ops, write_data_ops_with, write_datasets};
 use crate::fixtures::shell;
 use crate::layout::Item;
 
@@ -255,4 +255,32 @@ fn match_template_inherited_through_a_prototype_binds_no_attribute() {
     let doc = Document::open(Arc::new(shell(&xdp))).unwrap();
     assert_eq!(value_of(&read_values(&doc, &fields("")), "apt"), None);
     assert_eq!(parse_datasets(&saved(&doc)).unwrap().text_at(&som_to_path("registration[0].apt[0]")), None);
+}
+
+/// `doc` saved and opened again.
+fn reopened(doc: &Document) -> Document {
+    Document::open(Arc::new(write_incremental(doc, &SaveOptions::default()).unwrap())).unwrap()
+}
+
+#[test]
+fn in_match_template_mode_every_edit_path_shows_its_value_again_after_reopening() {
+    let xdp = registration(r#"mergeMode="matchTemplate""#);
+    let apt = som_to_path("registration[0].apt[0]");
+    let set = [DataOp::Value { path: apt.clone(), text: "4".into() }];
+    let tpl = crate::script::template_of(&Document::open(Arc::new(shell(&xdp))).unwrap()).unwrap();
+    type Edit<'a> = (&'a str, Box<dyn Fn(&mut Document) + 'a>);
+    let edits: [Edit; 3] = [
+        ("field save", Box::new(|d: &mut Document| assert!(write_datasets(d, &fields("4")).unwrap().written))),
+        ("script write", Box::new(|d: &mut Document| assert!(write_data_ops(d, &set, None).unwrap().written))),
+        ("script write with the template", Box::new(|d: &mut Document| assert!(write_data_ops_with(d, &tpl, &set, None).unwrap().written))),
+    ];
+    for (path, edit) in &edits {
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        edit(&mut doc);
+        let doc = reopened(&doc);
+        assert_eq!(value_of(&read_values(&doc, &fields("")), "apt"), Some(&FieldData::Text("4".into())), "{path}: {}", saved(&doc));
+        assert_eq!(widget_value(&saved(&doc), "apt").as_deref(), Some("4"), "{path}: the layout shows it");
+        // The value has a node of its own; the attribute stays as it was.
+        assert!(saved(&doc).contains(r#"apt="2""#), "{path}: {}", saved(&doc));
+    }
 }

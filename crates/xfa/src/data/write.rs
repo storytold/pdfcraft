@@ -96,8 +96,24 @@ thread_local! {
 /// Apply `ops` to the datasets packet, in order, as one rewrite of it: everything one script
 /// event changed becomes a single new datasets stream. When the packet is already the stream
 /// `reuse` (written earlier for the same event), that stream is replaced in place instead of
-/// a new one being added. The stream written is in the report.
+/// a new one being added. The stream written is in the report. The document's template is
+/// parsed for its merge mode when a value is set; see [`write_data_ops_with`].
 pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
+    let sets_value = ops.iter().any(|op| matches!(op, DataOp::Value { .. }));
+    let own_node = sets_value && with_template(doc, None, |t| t.is_some_and(|t| t.match_template));
+    write_ops(doc, ops, reuse, own_node)
+}
+
+/// [`write_data_ops`] with the form's parsed template when the caller has it. A value is
+/// written as the field save writes it in the template's merge mode: in `matchTemplate` mode
+/// (XFA 3.3 p. 172) it goes into a data node of its own, never into a same-named attribute,
+/// so the form binds it again on reopening (pp. 175-176, 185).
+pub fn write_data_ops_with(doc: &mut Document, tpl: &Template, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
+    write_ops(doc, ops, reuse, tpl.match_template)
+}
+
+/// [`write_data_ops`]; `own_node`: values bind in `matchTemplate` mode.
+fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node: bool) -> Result<DatasetsWrite, XfaError> {
     // Runs of values (and instances) merge in one pass; a value set twice keeps the last.
     let mut steps: Vec<Vec<Want>> = Vec::new();
     let mut removes: Vec<Option<DataPath>> = Vec::new();
@@ -118,7 +134,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
         match op {
             DataOp::Value { path, text } if !path.is_empty() => {
                 // An empty value clears an existing node and needs no new one.
-                run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false, own_node: false });
+                run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false, own_node });
             }
             DataOp::Instances { parent, name, count } => {
                 let done = queued.entry((parent, name.as_str())).or_insert(0);
