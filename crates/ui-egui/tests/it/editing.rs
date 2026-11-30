@@ -2822,7 +2822,8 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         let dismiss = h.get_by_label("Dismiss").rect();
         if button.top() >= msg.bottom() {
             stacked = true;
-            assert!(dismiss.top() >= msg.bottom(), "{width}: stacked actions stay below the message: {msg:?} vs {button:?}");
+            // The dismiss control stays at the end of the message line; only the action moves below it.
+            assert!(!msg.intersects(dismiss), "{width}: the message leaves room for dismiss: {msg:?} vs {dismiss:?}");
             assert!(!button.intersects(dismiss), "{width}: the actions stay apart: {button:?} vs {dismiss:?}");
             continue;
         }
