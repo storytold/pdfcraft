@@ -1041,21 +1041,28 @@ fn breaks_to_page(n: XmlNode, name: &str, legacy: &str) -> bool {
         || child(n, "break").is_some_and(|b| b.attribute(legacy).is_some_and(|v| v == "pageArea" || v == "contentArea"))
 }
 
-/// The `target` of break element `name`, or of the legacy `break`'s `target_attr`.
-fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> Option<String> {
-    children(n, name)
-        .filter(|b| is_page_target(b.attribute("targetType")))
-        .find_map(|b| non_empty(b.attribute("target")))
-        .or_else(|| child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))))
-}
-
-/// How break element `name` (or the legacy `break`'s `legacy` attribute) moves on, and its leader
-/// and trailer. The legacy `break` has no break leader or trailer (XFA 3.3 p. 632).
-fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
-    let el = children(n, name).find(|b| match b.attribute("targetType") {
+/// The break element of kind `name` that applies: the first to a page or content area. Its
+/// target ([`break_target`]) and its mode ([`break_mode`]) are read from it together, so neither
+/// comes from another element.
+fn break_el<'a>(n: XmlNode<'a>, name: &'a str) -> Option<XmlNode<'a>> {
+    children(n, name).find(|b| match b.attribute("targetType") {
         Some(t) => t == "pageArea" || t == "contentArea",
         None => non_empty(b.attribute("target")).is_some(),
-    });
+    })
+}
+
+/// The `target` of break element `name` ([`break_el`]), or of the legacy `break`'s `target_attr`.
+fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> Option<String> {
+    match break_el(n, name) {
+        Some(b) => non_empty(b.attribute("target")),
+        None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+    }
+}
+
+/// How break element `name` ([`break_el`], or the legacy `break`'s `legacy` attribute) moves on,
+/// and its leader and trailer. The legacy `break` has no break leader or trailer (XFA 3.3 p. 632).
+fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
+    let el = break_el(n, name);
     let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
     // Leaders and trailers are read from any break element of that kind.
     let leader = children(n, name).find_map(|b| non_empty(b.attribute("leader")));

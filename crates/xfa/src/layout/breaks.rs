@@ -58,20 +58,24 @@ impl Layouter<'_> {
         if let Some(idx) = idx
             && self.cur.as_ref().is_some_and(|c| c.area != idx)
         {
-            self.switch_empty_page(idx)?;
+            self.switch_empty_page(idx, 0)?;
         }
         Ok(())
     }
 
     /// A `targetType="contentArea"` break: to the content area `target` names, or the next one.
+    /// A named target counts as an explicit page-area choice for later pages. When reaching it
+    /// needs a new page and its page area has none left, another page area with a content area
+    /// of that name takes it, or else the flow moves to the next page, as for a page-area target.
     fn break_to_content(&mut self, target: Option<&str>, start_new: bool, after: bool) -> Result<(), XfaError> {
-        let named = target.and_then(|t| self.find_content_area(t));
+        let keys = target.and_then(TargetKeys::of);
+        let named = keys.and_then(|k| self.find_content_area(k));
         if let Some(t) = target
             && named.is_none()
         {
             self.warn_once(format!("a break names {t}, which is no content area; it moves to the next one"));
         }
-        let Some((idx, i)) = named else {
+        let (Some(keys), Some((idx, i))) = (keys, named) else {
             let placed = self.cur.as_ref().is_some_and(|c| c.placed);
             if after || placed || (start_new && self.flow_started()) {
                 return self.break_frames_into(0.0, Dest::Next);
@@ -80,25 +84,39 @@ impl Layouter<'_> {
         };
         let here = self.cur.as_ref().map(|c| (c.area, c.content));
         if here == Some((idx, i)) && !start_new {
+            self.select_break_area(idx);
             return Ok(());
         }
-        if !after && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {
-            self.switch_empty_page(idx)?;
-            self.enter_content(i);
-            return Ok(());
+        let later_here = here.is_some_and(|(area, content)| area == idx && i > content);
+        let usable = if later_here || self.area_left(idx) { Some((idx, i)) } else { self.content_area_left(keys) };
+        let Some((idx, i)) = usable else {
+            let t = target.unwrap_or_default();
+            self.warn_once(format!("a break names {t}, whose page area has no page left; it moves to the next page"));
+            return self.break_frames(0.0, true);
+        };
+        self.select_break_area(idx);
+        let fresh = start_new && self.flow_started();
+        if !after && !fresh && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {
+            return self.switch_empty_page(idx, i);
         }
         self.break_frames_into(0.0, Dest::Content(idx, i))
     }
 
-    /// The page area and content area `target` names: on the current page if it has one, else on
+    /// The page area and content area `keys` names: on the current page if it has one, else on
     /// the first page area that may start another page.
-    fn find_content_area(&self, target: &str) -> Option<(usize, usize)> {
-        let keys = TargetKeys::of(target)?;
-        let in_area = |idx: usize| {
-            self.areas.get(idx)?.content_names.iter().position(|(name, id)| keys.names(name.as_deref(), id.as_deref())).map(|i| (idx, i))
-        };
+    fn find_content_area(&self, keys: TargetKeys<'_>) -> Option<(usize, usize)> {
         let current = self.cur.as_ref().map(|c| c.area);
-        current.and_then(in_area).or_else(|| (0..self.areas.len()).filter(|&i| self.area_left(i)).find_map(in_area))
+        current.and_then(|idx| self.content_in(idx, keys)).or_else(|| self.content_area_left(keys))
+    }
+
+    /// The first page area that may start another page and has a content area `keys` names.
+    fn content_area_left(&self, keys: TargetKeys<'_>) -> Option<(usize, usize)> {
+        (0..self.areas.len()).filter(|&i| self.area_left(i)).find_map(|idx| self.content_in(idx, keys))
+    }
+
+    /// The content area of page area `idx` that `keys` names.
+    fn content_in(&self, idx: usize, keys: TargetKeys<'_>) -> Option<(usize, usize)> {
+        self.areas.get(idx)?.content_names.iter().position(|(name, id)| keys.names(name.as_deref(), id.as_deref())).map(|i| (idx, i))
     }
 
     /// Whether the current page is of the page area `target` names.
