@@ -342,13 +342,13 @@ pub(crate) fn ends_in_reference(text: &str) -> bool {
 }
 
 /// The characters a leader repeats: the period, the one-, two- and three-dot leaders (U+2024,
-/// U+2025, U+2026) and the middle dot, the leaders a tab stop draws (ECMA-376 Part 1 §17.18.84:
+/// U+2025, U+2026) and the middle dot, the leaders a tab stop draws (ECMA-376 Part 1, `ST_TabTlc`:
 /// dot and middle dot). A row of underscores or hyphens is a blank to fill in or a rule, not a
 /// leader to an entry.
 const LEADER_DOTS: [char; 5] = ['.', '\u{2024}', '\u{2025}', '\u{2026}', '\u{00B7}'];
 
 /// The most dots an ellipsis has: three, or four where it follows a sentence's own period (The
-/// Chicago Manual of Style §13.50–13.53), set close or with spaces between. More dots in a row
+/// Chicago Manual of Style, on ellipses), set close or with spaces between. More dots in a row
 /// are a leader.
 const MAX_ELLIPSIS: usize = 4;
 
