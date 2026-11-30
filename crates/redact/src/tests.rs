@@ -7363,3 +7363,42 @@ fn a_layer_a_view_rule_turns_off_is_hidden() {
     let c = content(&doc, 0);
     assert!(!c.contains("ScreenOff") && c.contains("(PrintOff)"), "{c}");
 }
+
+/// A mark is widened by nothing but a kept box it records: an ordinary mark whose edge lies far
+/// out removes only what it covers, however far out that edge is.
+#[test]
+fn an_ordinary_mark_with_a_far_edge_takes_only_what_it_covers() {
+    let mut doc = one_page(b"BT /F1 10 Tf 100 100 Td (NEAR) Tj ET BT /F1 10 Tf 50000 100 Td (BEYOND) Tj ET", "", vec![]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 40000.0, 300.0]], "");
+    assert_eq!(marks(&doc)[0].keep, None);
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(!c.contains("NEAR") && c.contains("BEYOND"), "{c}");
+}
+
+/// A mark over everything outside a box takes content past its strips, and keeps the box's
+/// content, wherever the box is; moving the mark moves the box it keeps.
+#[test]
+fn an_outside_mark_takes_content_past_its_strips_and_keeps_its_box() {
+    let page = b"BT /F1 10 Tf 40000 100 Td (KEPT) Tj ET BT /F1 10 Tf 100 100 Td (LEFT) Tj ET BT /F1 10 Tf 2000000 100 Td (FAR) Tj ET";
+    let outside = |doc: &mut Document| {
+        let shape = Shape::RedactOutside { keep: [39990.0, 90.0, 40100.0, 130.0], outer: [-32767.0, -32767.0, 1000000.0, 1000000.0] };
+        let style = Style::default_for(&shape);
+        add_annotation(doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default()).unwrap();
+    };
+    let mut doc = one_page(page, "", vec![]);
+    outside(&mut doc);
+    let mut doc = reopen(&doc);
+    assert_eq!(marks(&doc)[0].keep, Some([39990.0, 90.0, 40100.0, 130.0]));
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("KEPT") && !c.contains("LEFT") && !c.contains("FAR"), "{c}");
+
+    let mut doc = one_page(page, "", vec![]);
+    outside(&mut doc);
+    pdfcraft_annot::move_annotation(&mut doc, 0, 0, -39890.0, 0.0, &Meta::default()).unwrap();
+    assert_eq!(marks(&doc)[0].keep, Some([100.0, 90.0, 210.0, 130.0]));
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("LEFT") && !c.contains("KEPT") && !c.contains("FAR"), "{c}");
+}

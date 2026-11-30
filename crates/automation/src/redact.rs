@@ -12,23 +12,23 @@ use crate::comments::{DEFAULT_AUTHOR, parse_color};
 use crate::{Args, Automation, Result, ToolError, failed};
 
 /// How far, in user units, the strips of an `outside` mark reach from the origin: far past any
-/// page, so content drawn off the page or hidden by its crop box is outside the kept box too.
+/// page, so the mark is shown over content drawn off the page or hidden by its crop box.
 const OUTSIDE_REACH: f64 = 32_767.0;
 
-/// The quads of one mark covering everything on `info`'s page outside the view-space box `keep`:
-/// the kept box in user space, with strips around it reaching past the page in every direction.
-fn outside_marks(info: &PageInfo, keep: [f32; 4]) -> Result<Vec<[f64; 8]>> {
+/// One mark covering everything on `info`'s page outside the view-space box `keep`: the kept box
+/// in user space, with strips around it reaching past the page in every direction. The mark
+/// records the box, so applying it takes content past the strips too.
+fn outside_mark(info: &PageInfo, keep: [f32; 4]) -> Result<Shape> {
     let keep = info.view_rect_to_user(keep).map(f64::from);
     if keep.iter().any(|v| !v.is_finite()) {
         return Err(ToolError::InvalidArgs("rect must be 4 finite numbers".into()));
     }
     let c = info.crop.map(f64::from);
     let outer = [c[0].min(-OUTSIDE_REACH), c[1].min(-OUTSIDE_REACH), c[2].max(OUTSIDE_REACH), c[3].max(OUTSIDE_REACH)];
-    let quads = outside_quads(keep, outer);
-    if quads.is_empty() {
+    if outside_quads(keep, outer).is_empty() {
         return Err(failed("the kept rect covers everything, so nothing is outside it to mark"));
     }
-    Ok(quads)
+    Ok(Shape::RedactOutside { keep, outer })
 }
 
 impl Automation {
@@ -80,8 +80,9 @@ impl Automation {
         if let Some(c) = a.opt_str("fill")? {
             style.fill = Some(parse_color(c)?);
         }
-        // (page, quads) per mark.
-        let mut marks: Vec<(usize, Vec<[f64; 8]>)> = Vec::new();
+        // (page, shape) per mark.
+        let mut marks: Vec<(usize, Shape)> = Vec::new();
+        let redact = |quads: Vec<[f64; 8]>| Shape::Redact { quads, overlay: overlay.clone(), look: Default::default() };
         let chosen = [
             a.get("rect").is_some(),
             a.get("find").is_some(),
@@ -111,15 +112,15 @@ impl Automation {
             let r = r.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
             let view = [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32];
             if outside {
-                marks.push((page, outside_marks(info, view)?));
+                marks.push((page, outside_mark(info, view)?));
             } else {
-                marks.push((page, vec![info.view_rect_to_quad(view)]));
+                marks.push((page, redact(vec![info.view_rect_to_quad(view)])));
             }
         } else if a.opt_bool("whole_pages")?.unwrap_or(false) {
             let info = &self.doc(a)?.info;
             for &p in &pages {
                 let c = info.pages[p].crop;
-                marks.push((p, vec![rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64])]));
+                marks.push((p, redact(vec![rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64])])));
             }
         } else {
             let pattern = match a.opt_str("pattern")? {
@@ -187,7 +188,7 @@ impl Automation {
                 for (word, h) in hits {
                     let quads: Vec<[f64; 8]> = text.line_rects(h).into_iter().map(|r| info.pages[p].view_rect_to_quad(r)).collect();
                     if !quads.is_empty() {
-                        marks.push((p, quads));
+                        marks.push((p, redact(quads)));
                         if let Some(m) = word.and_then(|i| matched_words.get_mut(i)) {
                             m.1 += 1;
                         }
@@ -201,9 +202,14 @@ impl Automation {
         let count = marks.len();
         let edits: Vec<Edit> = marks
             .iter()
-            .map(|(page, quads)| {
-                let shape = Shape::Redact { quads: quads.clone(), overlay: overlay.clone(), look: Default::default() };
-                Edit::AddAnnotation(NewAnnotation { page: *page, shape, style: style.clone(), contents: String::new(), author: author.clone() })
+            .map(|(page, shape)| {
+                Edit::AddAnnotation(NewAnnotation {
+                    page: *page,
+                    shape: shape.clone(),
+                    style: style.clone(),
+                    contents: String::new(),
+                    author: author.clone(),
+                })
             })
             .collect();
         let edit = match <[Edit; 1]>::try_from(edits) {
