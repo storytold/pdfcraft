@@ -77,7 +77,10 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
     if text.len() < 4 || text.iter().any(|b| b.rotation.abs() > 0.1) {
         return None;
     }
-    (2..=MAX_COLUMNS).find_map(|n| split(page, &text, n))
+    // The tables whose grid the page's rules draw: a grid is one object, which stands across the
+    // columns when it crosses a gutter, as a band's text does.
+    let grids: Vec<[f64; 4]> = super::lattice::tables(&page.blocks, &page.rules).0.into_iter().map(|t| t.rect).filter(finite).collect();
+    (2..=MAX_COLUMNS).find_map(|n| split(page, &text, &grids, n))
 }
 
 /// Whether `r` is a box with a place: finite, and wider than nothing.
@@ -85,8 +88,9 @@ fn finite(r: &[f64; 4]) -> bool {
     r.iter().all(|v| v.is_finite()) && r[2] > r[0]
 }
 
-/// `page` split into `n` columns, from its `text` (the blocks with text and a place).
-fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
+/// `page` split into `n` columns, from its `text` (the blocks with text and a place) and the boxes
+/// of its ruled tables (`grids`).
+fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<Split> {
     let left = text.iter().map(|b| b.rect[0]).fold(f64::INFINITY, f64::min);
     let right = text.iter().map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
     let width = right - left;
@@ -94,11 +98,17 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     if !(width.is_finite() && width > 4.0 * em) {
         return None;
     }
-    let gutters = gutters(text, left, width, em, n)?;
+    let gutters = gutters(text, grids, left, width, em, n)?;
+    // A ruled table across a gutter, and the text in its cells, stand across the columns.
+    let across: Vec<&[f64; 4]> = grids.iter().filter(|g| gutters.iter().any(|e| g[0] < e[0] && g[2] > e[1])).collect();
+    let in_grid = |r: &[f64; 4]| {
+        let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        across.iter().any(|g| (g[0]..=g[2]).contains(&x) && (g[1]..=g[3]).contains(&y))
+    };
     // The column a box stands in, `None` across a gutter.
     let side = |r: &[f64; 4]| {
         let k = gutters.partition_point(|g| r[0] >= g[1] - 0.5);
-        gutters.get(k).is_none_or(|g| r[2] <= g[0] + 0.5).then_some(k)
+        (gutters.get(k).is_none_or(|g| r[2] <= g[0] + 0.5) && !in_grid(r)).then_some(k)
     };
     let (top_cut, bottom_cut) = bands(text, &side);
     let part_of = |r: &[f64; 4]| {
@@ -551,10 +561,16 @@ fn window(j: usize, n: usize) -> [f64; 2] {
 /// ([`window`]; a title, a full-width caption) that holds the most characters. A block across all
 /// of them doesn't tell where a gutter is; one that reaches only part of the way across, as a
 /// listing set full width above the columns does, would hide the gutter between columns set below
-/// it.
-fn slab<'a>(text: &[&'a Block], left: f64, width: f64, n: usize) -> Vec<&'a Block> {
+/// it. A block in the cells of a ruled table (`grids`) that spans them all is part of one object
+/// across them, as a block that spans them is.
+fn slab<'a>(text: &[&'a Block], grids: &[[f64; 4]], left: f64, width: f64, n: usize) -> Vec<&'a Block> {
     let (from, to) = (left + window(0, n)[0] * width, left + window(n.saturating_sub(2), n)[1] * width);
-    let spans = |b: &Block| b.rect[0] <= from && b.rect[2] >= to;
+    let wide: Vec<&[f64; 4]> = grids.iter().filter(|g| g[0] <= from && g[2] >= to).collect();
+    let in_wide = |r: &[f64; 4]| {
+        let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        wide.iter().any(|g| (g[0]..=g[2]).contains(&x) && (g[1]..=g[3]).contains(&y))
+    };
+    let spans = |b: &Block| (b.rect[0] <= from && b.rect[2] >= to) || in_wide(&b.rect);
     let centre = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
     let mut across: Vec<f64> = text.iter().filter(|b| spans(b)).map(|b| centre(b)).collect();
     across.sort_by(|a, b| b.total_cmp(a));
@@ -610,8 +626,8 @@ fn word_space(text: &[&Block]) -> Option<f64> {
 /// `[start, end]`: in each gutter's [`window`], the widest strip that the fewest characters
 /// cross, at least [`GUTTER_SPACES`] of the page's word spaces wide (and [`MIN_GUTTER`] `em`, or
 /// [`UNMEASURED_GUTTER`] `em` when the spaces are not known). `None` when one has no such strip
-/// or two strips meet.
-fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<Vec<[f64; 2]>> {
+/// or two strips meet. The text of ruled tables (`grids`) is weighed as [`slab`] says.
+fn gutters(text: &[&Block], grids: &[[f64; 4]], left: f64, width: f64, em: f64, n: usize) -> Option<Vec<[f64; 2]>> {
     let narrowest = word_space(text).map_or(UNMEASURED_GUTTER * em, |s| (GUTTER_SPACES * s).max(MIN_GUTTER * em));
     let bins = (width.ceil() as usize).clamp(1, MAX_BINS);
     let step = width / bins as f64;
@@ -620,7 +636,7 @@ fn gutters(text: &[&Block], left: f64, width: f64, em: f64, n: usize) -> Option<
     let end_bin = |x: f64| (((x - left) / step).ceil().max(0.0) as usize).min(bins);
     // Characters over each bin, by a difference array.
     let mut diff = vec![0i64; bins + 1];
-    for b in slab(text, left, width, n) {
+    for b in slab(text, grids, left, width, n) {
         let count = i64::try_from(b.text.chars().count()).unwrap_or(i64::MAX / 4);
         let (a, z) = (bin(b.rect[0]), end_bin(b.rect[2]));
         if let Some(d) = diff.get_mut(a) {

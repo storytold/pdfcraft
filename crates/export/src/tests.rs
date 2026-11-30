@@ -3716,6 +3716,46 @@ fn two_column_page() -> Page {
     Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
 }
 
+/// A table ruled as a grid above the columns is one object across them, though its cells stand
+/// each on one side of the gutter or reach into it from both sides: its text is the band above,
+/// and the gutter is found in the columns' text below it. Without the grid, the cells that stand
+/// on one side are that column's.
+#[test]
+fn a_ruled_table_above_the_columns_is_the_band_above() {
+    for size in [10.0, 12.0] {
+        let mut page = two_column_page();
+        page.blocks.remove(0);
+        for b in &mut page.blocks {
+            b.size = size;
+        }
+        // Two ruled rows over the columns, of cells at 72, 180, 309 and 420 to 540.
+        let (top, mid, bottom) = (770.0, 750.0, 712.0);
+        let edges = [72.0, 180.0, 309.0, 420.0, 540.0];
+        let cell = |t: &str, x0: f64, x1: f64, y1: f64| Block { size, ..block(t, x0, y1 - size, x1, y1) };
+        page.blocks.extend([
+            cell("1", 76.0, 90.0, top - 4.0),
+            cell("(a) Amount of tips reported by the employer", 185.0, 305.0, top - 4.0),
+            cell("(b) Tips", 312.0, 415.0, top - 4.0),
+            cell("(c) Greater of (a) or (b)", 424.0, 536.0, top - 4.0),
+            cell("A", 76.0, 90.0, mid - 4.0),
+            cell("1,000", 185.0, 230.0, mid - 4.0),
+            cell("2,000", 320.0, 360.0, mid - 4.0),
+            cell("2,000", 424.0, 470.0, mid - 4.0),
+        ]);
+        let h = |y: f64| [72.0, y - 0.25, 540.0, y + 0.25];
+        let v = |x: f64| [x - 0.25, bottom, x + 0.25, top];
+        let grid: Vec<[f64; 4]> = [top, mid, bottom].into_iter().map(h).chain(edges.into_iter().map(v)).collect();
+        let split = |rules: Vec<[f64; 4]>| crate::columns::columns(&Page { rules, ..page.clone() });
+        let ruled = split(grid);
+        assert!(ruled.as_ref().is_some_and(|s| s.columns.len() == 2), "{size}: {ruled:?}");
+        let top_band: Vec<&str> = ruled.as_ref().map(|s| s.top.blocks.iter().map(|b| b.text.as_str()).collect()).unwrap_or_default();
+        assert_eq!(top_band.len(), 8, "{size}: {top_band:?}");
+        // Unruled, the cells that stand on one side are that column's text.
+        let bare = split(Vec::new());
+        assert!(bare.as_ref().is_none_or(|s| s.top.blocks.len() < 8), "{size}: {bare:?}");
+    }
+}
+
 /// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
 /// column's text before the right's with no forced break between them, and the title above them
 /// in a section of one column.
