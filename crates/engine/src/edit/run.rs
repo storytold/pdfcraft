@@ -114,6 +114,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddWatermark { .. }
         | Edit::AddBackground { .. }
         | Edit::RemoveMarks { .. }
+        | Edit::RemoveBates
         | Edit::AddField { .. }
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
@@ -989,6 +990,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let n = pdfcraft_model::pages(doc).len();
             if pdfcraft_edit::remove_marks(doc, &(0..n).collect::<Vec<_>>(), *kind)? == 0 {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there is nothing to remove".into())));
+            }
+        }
+        Edit::RemoveBates => {
+            let n = pdfcraft_model::pages(doc).len();
+            if pdfcraft_edit::remove_bates(doc, &(0..n).collect::<Vec<_>>())? == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there are no Bates numbers to remove".into())));
             }
         }
         Edit::AddText { page, text } => {

@@ -6,7 +6,7 @@ use super::marks::{
 };
 use super::place::{
     END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, contents, free_font_name, isolation, page_fonts, page_list, place,
-    place_inside_wrapper, stream_tag, undrawable, wrapper_role,
+    place_inside_wrapper, place_marked, stream_tag, tagged, undrawable, wrapper_role,
 };
 use super::{Document, EditError, Object, added, backdrop, helvetica_width};
 
@@ -28,9 +28,9 @@ pub fn add_header_footer(doc: &mut Document, pages: &[usize], hf: &HeaderFooter,
     apply_mark_transaction(doc, |staged| add_header_footer_in_place(staged, pages, hf, replace, cx))
 }
 
-fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFooter, replace: bool, cx: &Context) -> Result<(), EditError> {
-    let all = page_list(doc);
-    check(pages, all.len())?;
+/// Refuse a header or footer that cannot be drawn on `pages` pages, before anything is changed.
+/// Returns the first Bates number (1 when the text has none).
+fn check_header_footer(hf: &HeaderFooter, pages: usize) -> Result<u64, EditError> {
     if hf.text.iter().all(|t| t.trim().is_empty()) {
         return Err(EditError::Invalid("type the header or footer text first".into()));
     }
@@ -47,25 +47,33 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     // Refuse the whole run before drawing anything: headers applied to some pages and then a
     // failed page number would leave the document half changed.
     let last_number = u64::from(hf.start_number)
-        .checked_add(pages.len().saturating_sub(1) as u64)
+        .checked_add(pages.saturating_sub(1) as u64)
         .ok_or_else(|| EditError::Invalid("the header page numbers are too large".into()))?;
     if last_number > u64::from(u32::MAX) {
         return Err(EditError::Invalid(format!(
             "the header start number {} leaves no room for {} pages (page numbers stop at {})",
             hf.start_number,
-            pages.len(),
+            pages,
             u32::MAX
         )));
     }
     // The same goes for Bates numbers: the last selected page must still fit in a u64.
     let bates0 = hf.text.iter().find_map(|t| bates_start(t)).unwrap_or(1);
-    if bates0.checked_add(pages.len().saturating_sub(1) as u64).is_none() {
+    if bates0.checked_add(pages.saturating_sub(1) as u64).is_none() {
         return Err(EditError::Invalid(format!(
             "the Bates start number {bates0} leaves no room for {} pages (Bates numbers stop at {})",
-            pages.len(),
+            pages,
             u64::MAX
         )));
     }
+    Ok(bates0)
+}
+
+fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFooter, replace: bool, cx: &Context) -> Result<(), EditError> {
+    let all = page_list(doc);
+    check(pages, all.len())?;
+    let bates0 = check_header_footer(hf, pages.len())?;
+    let has_bates = hf.text.iter().any(|t| bates_start(t).is_some());
     // Shrinking needs room on every page: refuse before anything is drawn or replaced.
     let shrinks = pages
         .iter()
@@ -94,10 +102,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str))?;
     for (k, &i) in pages.iter().enumerate() {
         let page = &all[i];
-        let (w, h) = page.display_size(doc);
         let (number, bates) = (number_of(k)?, bates_of(k)?);
-        let size = hf.font_size;
-        let [top, bottom, left, right] = hf.margins;
         // The page resource the face is added under: the usual name, unless the page already
         // draws another font by it, which must not change under the header.
         let preferred = match hf.font {
@@ -107,14 +112,68 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         };
         let base = hf.font.base_font(false, false);
         let resource = free_font_name(doc, &page_fonts(doc, page), preferred, base);
-        let mut body: Vec<u8> = format!("BT\n/{resource} {} Tf\n{}\n", n(size), rgb(hf.color)).into_bytes();
+        // Bates slots get a stream of their own, so removing Bates numbers leaves the rest.
+        let draw = Slots { hf, size: page.display_size(doc), number, count, bates, cx, resource: &resource, thai: &thai };
+        let streams: Vec<(bool, Vec<u8>)> = [false, true]
+            .into_iter()
+            .filter_map(|b| draw.body(|t| bates_start(t).is_some() == b).map(|body| (b, body)))
+            .map(|(b, body)| {
+                let mut content = begin(MarkKind::HeaderFooter, "Header", page.view_matrix(doc)).into_bytes();
+                content.extend(body);
+                content.extend_from_slice(END.as_bytes());
+                (b, content)
+            })
+            .collect();
+        // A name already there is that very font (see `free_font_name`): left as it is.
+        if !page_fonts(doc, page).contains(resource.as_bytes()) {
+            add_page_resources(doc, page, None, &[(resource.into_bytes(), base)])?;
+        }
+        thai.add_to(doc, &page_list(doc)[i])?;
+        for (b, content) in streams {
+            let page = &page_list(doc)[i];
+            place_marked(doc, page, MarkKind::HeaderFooter, header_footer_dict(b), content, false)?;
+        }
+        // The shrink makes room for the Bates numbers when there are any, so it goes with them.
+        if let Some(Some(m)) = shrinks.get(k) {
+            let cm = format!("{} cm\n", m.map(matrix_number).join(" "));
+            let page = &page_list(doc)[i];
+            place_inside_wrapper(doc, page, header_footer_dict(has_bates), cm.into_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// What one page's header and footer text is drawn with.
+struct Slots<'a> {
+    hf: &'a HeaderFooter,
+    /// The page's displayed width and height.
+    size: (f64, f64),
+    number: u32,
+    count: usize,
+    bates: u64,
+    cx: &'a Context,
+    resource: &'a str,
+    thai: &'a MarkText,
+}
+
+impl Slots<'_> {
+    /// The text of the slots whose template `pick` takes, inside `BT … ET`, with any underlines;
+    /// `None` when every such slot is empty.
+    fn body(&self, pick: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+        let hf = self.hf;
+        let (w, h) = self.size;
+        let size = hf.font_size;
+        let [top, bottom, left, right] = hf.margins;
+        let mut body: Vec<u8> = format!("BT\n/{} {} Tf\n{}\n", self.resource, n(size), rgb(hf.color)).into_bytes();
         let mut current = None;
         let mut underlines = String::new();
+        let mut any = false;
         for (slot, template) in hf.text.iter().enumerate() {
-            if template.trim().is_empty() {
+            if template.trim().is_empty() || !pick(template) {
                 continue;
             }
-            let lines: Vec<String> = expand(template, number, count, bates, cx).lines().map(str::to_owned).collect();
+            any = true;
+            let lines: Vec<String> = expand(template, self.number, self.count, self.bates, self.cx).lines().map(str::to_owned).collect();
             let header = slot < 3;
             let line_h = size * 1.2;
             for (li, line) in lines.iter().enumerate() {
@@ -128,33 +187,37 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
                 };
                 // Headers hang below the top margin; footers sit on the bottom margin.
                 let y = if header { h - top - size * 0.8 - li as f64 * line_h } else { bottom + (lines.len() - 1 - li) as f64 * line_h };
-                thai.show(&mut body, line, x, y, size, &resource, |s| face(s, size), &mut current);
+                self.thai.show(&mut body, line, x, y, size, self.resource, |s| face(s, size), &mut current);
                 if hf.underline {
                     underlines.push_str(&format!("{} {} {} {} re f\n", n(x), n(y - size * 0.15), n(tw), n((size * 0.06).max(0.4))));
                 }
             }
         }
+        if !any {
+            return None;
+        }
         body.extend_from_slice(b"ET\n");
         if !underlines.is_empty() {
             body.extend(format!("{}\n{underlines}", rgb(hf.color)).bytes());
         }
-        let mut content = begin(MarkKind::HeaderFooter, "Header", page.view_matrix(doc)).into_bytes();
-        content.extend(body);
-        content.extend_from_slice(END.as_bytes());
-        // A name already there is that very font (see `free_font_name`): left as it is.
-        if !page_fonts(doc, page).contains(resource.as_bytes()) {
-            add_page_resources(doc, page, None, &[(resource.into_bytes(), base)])?;
-        }
-        thai.add_to(doc, &page_list(doc)[i])?;
-        let page = &page_list(doc)[i];
-        place(doc, page, MarkKind::HeaderFooter, content, false)?;
-        if let Some(Some(m)) = shrinks.get(k) {
-            let cm = format!("{} cm\n", m.map(matrix_number).join(" "));
-            let page = &page_list(doc)[i];
-            place_inside_wrapper(doc, page, MarkKind::HeaderFooter.tag(), cm.into_bytes())?;
-        }
+        Some(body)
     }
-    Ok(())
+}
+
+/// The stream-dictionary key that tells a header and footer drawing Bates numbers from any other.
+const BATES_KEY: &[u8] = b"PCBates";
+
+fn header_footer_dict(bates: bool) -> super::Dict {
+    let mut d = tagged(MarkKind::HeaderFooter.tag());
+    if bates {
+        d.set(BATES_KEY.to_vec(), Object::Bool(true));
+    }
+    d
+}
+
+fn is_bates(doc: &Document, o: &Object) -> bool {
+    stream_tag(doc, o).as_deref() == Some(MarkKind::HeaderFooter.tag())
+        && doc.resolve(o).as_dict().is_some_and(|d| matches!(d.get(BATES_KEY), Some(Object::Bool(true))))
 }
 
 /// Add a text or picture watermark to `pages`. All selected pages, including mark replacement,
@@ -301,17 +364,29 @@ fn add_background_in_place(doc: &mut Document, pages: &[usize], bg: &Background,
 /// turns a backdrop [`add_background`] replaced back on where that is still safe; the pages where
 /// it isn't are [`backdrops_left_off`].
 pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Result<usize, EditError> {
+    remove_streams(doc, pages, kind == MarkKind::Background, |doc, o| stream_tag(doc, o).as_deref() == Some(kind.tag()))
+}
+
+/// Remove the headers and footers that draw Bates numbers (see [`add_header_footer`]) from
+/// `pages`, leaving every other header, footer and mark; returns how many were removed. Wrappers
+/// go as in [`remove_marks`]. A header or footer without a Bates token, or one written before
+/// Bates numbers were told apart, is not one.
+pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditError> {
+    remove_streams(doc, pages, false, is_bates)
+}
+
+fn remove_streams(doc: &mut Document, pages: &[usize], backdrops: bool, remove: impl Fn(&Document, &Object) -> bool) -> Result<usize, EditError> {
     let all = page_list(doc);
     check(pages, all.len())?;
     let mut removed = 0;
     for &i in pages {
         let page = &all[i];
-        if kind == MarkKind::Background {
+        if backdrops {
             backdrop::restore(doc, page)?;
         }
         let list = contents(doc, page)?;
         let before = list.len();
-        let mut kept: Vec<Object> = list.into_iter().filter(|o| stream_tag(doc, o).as_deref() != Some(kind.tag())).collect();
+        let mut kept: Vec<Object> = list.into_iter().filter(|o| !remove(doc, o)).collect();
         removed += before - kept.len();
         // Strip only wrapper pairs whose close ends the list (after stripping the pairs after
         // it): nothing comes after them to need the state they restore. Pairs come from the

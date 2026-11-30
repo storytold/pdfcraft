@@ -627,6 +627,7 @@ impl Session {
                     | Edit::AddBackground { .. }
                     | Edit::AddPrinterMarks { .. }
                     | Edit::RemoveMarks { .. }
+                    | Edit::RemoveBates
             )
         });
         (touches_added, touches_marks)

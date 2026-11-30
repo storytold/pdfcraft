@@ -12,7 +12,9 @@
 //! readers and screen readers skip it:
 //! `/Artifact <</Type /Pagination /Subtype /Header /PCMark /HeaderFooter>> BDC … EMC`. The
 //! `/PCMark` entry (also in the stream dictionary) names the kind of mark, which is how Update and
-//! Remove find them again without decompressing page content. When
+//! Remove find them again without decompressing page content. A header and footer that draws
+//! Bates numbers also has `/PCBates true` in its stream dictionary, so Remove Bates numbering
+//! takes it off and leaves the other headers and footers. When
 //! anything is drawn on top, the page's original content is wrapped in `q … Q` (two tiny streams)
 //! so its graphics state cannot reach the mark. The closing stream also ends known unfinished
 //! marked-content sequences before the new mark.
@@ -83,7 +85,7 @@ mod apply;
 mod marks;
 mod place;
 
-pub use apply::{add_background, add_header_footer, add_watermark, marks_present, remove_marks};
+pub use apply::{add_background, add_header_footer, add_watermark, marks_present, remove_bates, remove_marks};
 #[cfg(test)]
 use marks::bates_start;
 pub use marks::{Background, Context, HeaderFooter, MarkKind, MarkSource, Watermark, expand};

@@ -302,6 +302,73 @@ fn replace_and_remove_restore_the_original_content() {
     assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
 }
 
+#[test]
+fn removing_bates_numbers_takes_their_shrink_and_leaves_other_headers() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    let mut plain = HeaderFooter::default();
+    plain.text[1] = "CONFIDENTIAL".into();
+    add_header_footer(&mut doc, &[0], &plain, false, &cx()).unwrap();
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0, "a header without a Bates token is not one");
+    add_header_footer(&mut doc, &[0], &shrinking("", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the Bates footer and its shrink, after a save");
+    let s = streams(&doc, 0);
+    assert!(s.iter().all(|x| !x.contains("X-000001")), "{s:?}");
+    assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the other header stays: {s:?}");
+    let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
+    assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn one_call_mixing_bates_and_other_text_loses_only_the_bates_numbers() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the Bates footer and its shrink");
+    let s = streams(&doc, 0);
+    assert!(s.iter().all(|x| !x.contains("X-000001")), "{s:?}");
+    assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the header from the same call stays: {s:?}");
+    let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
+    assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn headers_without_the_bates_key_survive_remove_bates() {
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = contents(&mut doc, &page).unwrap();
+    let label = b"q
+BT /PCHelv 10 Tf 500 30 Td (X-000001) Tj ET
+Q
+";
+    // A header and footer written before Bates numbers were told apart, and another producer's.
+    let old = doc.add(Object::Stream(Stream::flate(tagged(MarkKind::HeaderFooter.tag()), label)));
+    let foreign = doc.add(Object::Stream(Stream::flate(Dict::new(), label)));
+    list.extend([Object::Ref(old), Object::Ref(foreign)]);
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let before = streams(&doc, 0);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0);
+    assert_eq!(streams(&doc, 0), before, "neither stream is taken");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1, "the old header goes with Remove header and footer");
+}
+
+#[test]
+fn remove_header_and_footer_takes_bates_numbers_too() {
+    let mut doc = fixture();
+    let mut hf = HeaderFooter::default();
+    hf.text[2] = "<<Bates Number#6#1#X-#>>".into();
+    add_header_footer(&mut doc, &[0], &hf, false, &cx()).unwrap();
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0);
+}
+
 /// The six numbers of the first `… cm` in `content`.
 fn first_cm(content: &str) -> [f64; 6] {
     let line = content.lines().find(|l| l.ends_with(" cm")).unwrap_or_else(|| panic!("no cm in {content:?}"));
@@ -332,8 +399,8 @@ fn shrink_scales_the_original_content_into_the_band_between_header_and_footer() 
     add_header_footer(&mut doc, &[0], &shrinking("ACME", "<<Bates Number#6#1##>>"), false, &cx()).unwrap();
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
-    // q-wrapper, shrink, original, Q-wrapper, header/footer.
-    assert_eq!(s.len(), 5, "{s:?}");
+    // q-wrapper, shrink, original, Q-wrapper, header, Bates footer.
+    assert_eq!(s.len(), 6, "{s:?}");
     assert_eq!((s[0].as_str(), s[3].as_str()), ("q %PdfCraft\n", "\nQ %PdfCraft\n"));
     assert!(s[2].contains("(Hi) Tj"), "the original content follows the shrink: {s:?}");
     let m = first_cm(&s[1]);
@@ -342,7 +409,8 @@ fn shrink_scales_the_original_content_into_the_band_between_header_and_footer() 
     // The page's corners land on the band, centred across.
     assert!(near(map_point(m, 0.0, 0.0), ((600.0 - 600.0 * k) / 2.0, 46.4)), "{m:?}");
     assert!(near(map_point(m, 600.0, 800.0), ((600.0 + 600.0 * k) / 2.0, 800.0 - 48.0)), "{m:?}");
-    assert!(s[4].contains("(000001) Tj"), "{}", s[4]);
+    assert!(s[4].contains("(ACME) Tj") && !s[4].contains("000001"), "{}", s[4]);
+    assert!(s[5].contains("(000001) Tj"), "{}", s[5]);
 }
 
 #[test]
