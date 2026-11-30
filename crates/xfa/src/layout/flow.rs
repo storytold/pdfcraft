@@ -433,6 +433,9 @@ impl Layouter<'_> {
                 && let Some(f) = self.frames.last()
             {
                 (inner_x, inner_w) = f.inner_width();
+                // Its overflow leader and trailer rows take the columns at that width too.
+                let cols = self.columns(sf, inner_w);
+                self.set_level_cols(cols);
             }
             self.flow_table(sf, inner_x, inner_w, ctx, depth)?;
         } else {

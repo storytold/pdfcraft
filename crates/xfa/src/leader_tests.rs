@@ -318,6 +318,42 @@ fn a_table_moved_by_its_bookend_leader_takes_the_new_content_areas_width() {
     assert!(x("c2").is_some_and(|x| (x - 396.0).abs() < 0.01), "two columns share Q's 3in: {:?}", x("c2"));
 }
 
+/// A table without column widths that its bookend leader moves to a narrower content area
+/// divides that area's width among its columns for its overflow trailer row too, so the trailer
+/// stays inside the content area.
+#[test]
+fn a_moved_tables_overflow_trailer_row_takes_the_new_columns() {
+    let cell = |n: &str| format!(r#"<field name="{n}" w="10pt" h="20pt"><ui><textEdit/></ui></field>"#);
+    let xml = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f" layout="tb">
+ <pageSet>
+  <pageArea name="P"><occur max="1"/><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+  <pageArea name="Q"><contentArea x="4in" y="0.5in" w="3in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+ </pageSet>
+ <proto>{}<subform id="OT" name="OT" layout="row">{}{}</subform></proto>
+ <field name="pre" w="10pt" h="700pt"><ui><textEdit/></ui></field>
+ <subform name="t" layout="table"><bookend leader="#BL"/><overflow trailer="#OT"/><subform name="r" layout="row"><occur min="60" initial="60" max="60"/>{}{}</subform></subform>
+</subform></template>
+</xdp:xdp>"##,
+        part("BL", 30, None),
+        cell("o1"),
+        cell("o2"),
+        cell("c1"),
+        cell("c2")
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let f = layout_with_options(&tpl, None, LayoutOptions::default()).unwrap();
+    assert!(pages_with(&f, "o2").contains(&1), "the table overflows Q's first page: {:?}", names(&f));
+    let o2 = f.pages.get(1).and_then(|p| {
+        p.items.iter().find_map(|i| match i {
+            Item::Widget(w) if w.name.starts_with("o2") => Some(w.rect.x),
+            _ => None,
+        })
+    });
+    assert!(o2.is_some_and(|x| (x - 396.0).abs() < 0.01), "o2 starts Q's second 1.5in column: {o2:?}");
+}
+
 /// A first break to another page area replaces the empty first page, so only the half of the
 /// break's leader and trailer that goes on the new page is laid, there: by default the leader.
 /// A break to a named content area of that page area lays it in that content area.
