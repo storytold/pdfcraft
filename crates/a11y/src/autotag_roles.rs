@@ -52,7 +52,8 @@ pub(crate) struct Evidence {
     /// in glyphs whose widths the font declares ([`Metrics::width_declared`]) and that have a
     /// Unicode mapping, in a font that writes horizontally.
     pub place: Option<[f64; 4]>,
-    /// Some of it is in glyphs without a Unicode mapping: it paints, but what it says is not known.
+    /// Some of it is in glyphs without a Unicode mapping, or in a font past [`MAX_FONTS`]: it
+    /// paints, but what it says is not known.
     pub unmapped: bool,
 }
 
@@ -186,6 +187,8 @@ impl Shown {
         let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible) else {
             self.unbounded |= state.metrics.is_none();
             self.unplaced |= state.metrics.is_none();
+            // Text in a font past the measuring cap still paints: what it says is not known.
+            self.unmapped |= state.metrics.is_none() && !state.invisible && !bytes.is_empty();
             return;
         };
         // Codes without a Unicode mapping still paint glyphs: the text's extent is not known.
@@ -532,6 +535,11 @@ mod tests {
     /// with no widths whose name is no standard face as `/F2`, and one whose `/Widths` covers
     /// only `a` as `/F3`.
     fn walk(content: &[u8]) -> Vec<Evidence> {
+        walk_with(content, &mut Fonts::default())
+    }
+
+    /// [`walk`] with `fonts` carrying what earlier pages measured.
+    fn walk_with(content: &[u8], fonts: &mut Fonts) -> Vec<Evidence> {
         let doc = Document::new_empty();
         let mut resources = Dict::new();
         for (name, base, widths) in [("F1", "Helvetica-Bold", None), ("F2", "HouseFont", None), ("F3", "HouseFont", Some(500))] {
@@ -548,7 +556,15 @@ mod tests {
         let ops = pdfcraft_content::parse(content).ops;
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
-        evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)
+        evidence(&doc, fonts, &resources, &ops, &spans)
+    }
+
+    #[test]
+    fn text_in_a_font_past_the_measuring_cap_paints_unless_invisible() {
+        let mut fonts = Fonts { measured: MAX_FONTS, ..Fonts::default() };
+        let found = walk_with(b"BT /F1 10 Tf 72 700 Td (Cell) Tj ET BT /F1 10 Tf 3 Tr 72 700 Td (Cell) Tj ET", &mut fonts);
+        assert_eq!(found[0], Evidence { unmapped: true, ..Evidence::default() }, "it paints, though it is not measured");
+        assert_eq!(found[1], Evidence::default(), "render mode 3 paints nothing");
     }
 
     #[test]
