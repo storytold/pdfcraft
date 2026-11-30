@@ -188,6 +188,7 @@ mod tests {
         let page = crate::layout::Page {
             rule_widths: Vec::new(),
             rule_colors: Vec::new(),
+            paths: Vec::new(),
             fills: Vec::new(),
             width: 10.0,
             height: 10.0,
@@ -223,6 +224,7 @@ mod tests {
         let page = crate::layout::Page {
             rule_widths: Vec::new(),
             rule_colors: Vec::new(),
+            paths: Vec::new(),
             fills: Vec::new(),
             width: 10.0,
             height: 10.0,

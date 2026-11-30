@@ -125,6 +125,19 @@ pub struct Page {
     /// The opaque filled rectangles the page paints (bands, boxes, cell backgrounds), in painting
     /// order. Writers shade the paragraphs and table cells that sit on one.
     pub fills: Vec<Fill>,
+    /// The other paths the page paints (curves, slanted lines, turned boxes: a pie's slices, a
+    /// chart's lines), in painting order. Writers that can't draw them tell where a drawing is
+    /// by them.
+    pub paths: Vec<PathMark>,
+}
+
+/// A painted path that is neither a box nor a ruled line, by its bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PathMark {
+    /// A box [x0, y0, x1, y1] on the displayed page in points (y up) that holds what it paints.
+    pub rect: [f64; 4],
+    /// The colour it is painted in (sRGB, 0..=1); `None` when it isn't a plain colour.
+    pub color: Option<[f64; 3]>,
 }
 
 /// An opaque filled rectangle of a page.

@@ -411,11 +411,10 @@ impl crate::Document {
                 // Widths are in default user space; the display unit scales them like the text.
                 let rule_widths: Vec<f64> = painted.iter().map(|r| r.width * unit).collect();
                 // The bands and boxes the page paints, which Word shades its paragraphs and cells with.
-                let fills = pdfcraft_edit::page_fills(cos, i)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color })
-                    .collect();
+                // The page's other paths (curves, slanted lines) tell where it draws a figure.
+                let (fills, paths) = pdfcraft_edit::page_fills_and_paths(cos, i).unwrap_or_default();
+                let fills = fills.into_iter().map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color }).collect();
+                let paths = paths.into_iter().map(|p| pdfcraft_export::PathMark { rect: visible_rect(p.rect), color: p.color }).collect();
                 let mut page = pdfcraft_export::Page {
                     width: info.width as f64,
                     height: info.height as f64,
@@ -426,6 +425,7 @@ impl crate::Document {
                     rule_colors,
                     rule_widths,
                     fills,
+                    paths,
                 };
                 // Wraps and typed breaks, told from the room each row had in its column or cell.
                 pdfcraft_export::settle_breaks(&mut page);

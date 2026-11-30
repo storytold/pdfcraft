@@ -16346,6 +16346,24 @@ fn weight_and_slant_read_style_abbreviations() {
     assert_eq!(w("Sans-Circuit"), (false, false));
 }
 
+/// The paths a page paints with curves (a pie's slices) reach the export, on the page as it is
+/// shown (here under a crop box), with their colours; its boxes stay fills.
+#[test]
+fn exported_pages_carry_their_curved_paths() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [12 20 612 792] /Contents 4 0 R >>")
+        .stream("", "0 0 1 rg 100 100 m 200 100 l 200 150 150 200 100 200 c h f 1 0 0 rg 300 300 50 50 re f")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("pie.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let paths: Vec<([f64; 4], Option<[f64; 3]>)> = pages[0].paths.iter().map(|p| (p.rect, p.color)).collect();
+    assert_eq!(paths, vec![([88.0, 80.0, 188.0, 180.0], Some([0.0, 0.0, 1.0]))]);
+    assert_eq!(pages[0].fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[288.0, 280.0, 338.0, 330.0]]);
+}
+
 /// A figure a page places as a group of artwork (a form XObject drawing a curved shape, with two
 /// labels and a small picture) is pictured for Word without its text: the picture covers the
 /// figure and shows the shape, its labels, which stay text boxes, are not in it, and the small

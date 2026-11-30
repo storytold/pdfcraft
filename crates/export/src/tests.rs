@@ -25,6 +25,7 @@ fn varied_page(n: usize) -> Page {
     Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -83,6 +84,7 @@ fn page() -> Page {
     Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -663,6 +665,7 @@ fn table_page() -> Page {
     Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -791,6 +794,7 @@ fn word_opens_tables_up_to_its_column_limit() {
     let grid = |n: usize| Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 1500.0,
         height: 792.0,
@@ -858,6 +862,7 @@ fn a_link_inside_a_sentence_is_not_a_table_column() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -902,6 +907,7 @@ fn sentences_that_run_on_into_links_are_not_a_table() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -963,6 +969,7 @@ fn a_superscript_beside_a_number_keeps_its_table() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1003,6 +1010,7 @@ fn two_column_body_text_is_not_mistaken_for_a_table() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1102,6 +1110,7 @@ fn an_italic_word_stays_in_its_sentence() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1152,6 +1161,7 @@ fn a_sentence_keeps_its_reading_order() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1183,6 +1193,7 @@ fn runs_keep_the_spaces_the_source_had_between_them() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1205,6 +1216,7 @@ fn turned_text_is_not_a_run_of_the_line_beside_it() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1226,6 +1238,7 @@ fn a_block_on_the_next_line_starts_a_paragraph() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1253,6 +1266,7 @@ fn table_cells_are_not_runs_of_a_paragraph() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1283,6 +1297,7 @@ fn a_paragraph_is_a_heading_only_when_its_text_is() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1338,6 +1353,7 @@ fn markdown_escapes_markup_and_keeps_emphasis_and_tables() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -1438,6 +1454,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     let columns = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 595.0,
         height: 842.0,
@@ -1487,6 +1504,7 @@ fn two_column_and_turned_text_export_in_reading_order() {
     let rotated = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 792.0,
         height: 612.0,
@@ -2610,6 +2628,7 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
     let page = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,

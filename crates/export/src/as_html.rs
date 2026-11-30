@@ -156,6 +156,7 @@ mod tests {
         let page = Page {
             rule_widths: Vec::new(),
             rule_colors: Vec::new(),
+            paths: Vec::new(),
             fills: Vec::new(),
             width: 612.0,
             height: 792.0,

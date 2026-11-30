@@ -25,6 +25,7 @@ fn sample_page() -> Page {
     Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 720.0,
         height: 540.0,
@@ -222,6 +223,7 @@ fn pptx_package_parts_are_complete_and_consistent() {
     let table_page = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 612.0,
         height: 792.0,
@@ -351,6 +353,7 @@ fn hostile_sizes_do_not_overflow_the_slide_position() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: f64::MAX,
         height: f64::NAN,
@@ -425,6 +428,7 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
     let p = Page {
         rule_widths: Vec::new(),
         rule_colors: Vec::new(),
+        paths: Vec::new(),
         fills: Vec::new(),
         width: 720.0,
         height: 540.0,

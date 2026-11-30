@@ -46,7 +46,7 @@ pub(crate) use craft_html::standalone::esc;
 use craft_html::standalone::{allowed, base64};
 #[cfg(test)]
 use flow::list_item;
-pub use layout::{Block, Cell, CellTag, Fill, Image, Natural, Page, Row, Table, Wrap};
+pub use layout::{Block, Cell, CellTag, Fill, Image, Natural, Page, PathMark, Row, Table, Wrap};
 #[cfg(test)]
 use layout::{LOOKUP_STEPS, MAX_COLS, body_size};
 pub(crate) use layout::{Run, flowing_paragraphs, reading_order, tables};
