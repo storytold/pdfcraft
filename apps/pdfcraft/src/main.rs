@@ -662,7 +662,7 @@ fn app_creator<'a>(
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
-            use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+            use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
             if window.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_))) {
                 app.use_wayland_clipboard(&cc.egui_ctx);
             }
