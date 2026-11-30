@@ -2079,6 +2079,75 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
     order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect()
 }
 
+/// The most item boxes [`split_at_strays`] looks at for one table, so a hostile page of many
+/// rows and many items between them stays quick.
+const STRAY_BUDGET: usize = 1_000_000;
+
+/// The top and bottom of the text of `row` (y up): the highest top and the lowest bottom of its
+/// cells that have text and a place. `None` for a row of padded or covered cells only.
+fn row_extent(row: &[Cell]) -> Option<[f64; 2]> {
+    row.iter()
+        .filter(|c| !c.merged && !c.text.trim().is_empty() && c.rect.iter().all(|v| v.is_finite()) && c.rect[3] > c.rect[1])
+        .fold(None, |acc: Option<[f64; 2]>, c| Some(acc.map_or([c.rect[3], c.rect[1]], |[t, b]| [t.max(c.rect[3]), b.min(c.rect[1])])))
+}
+
+/// `t` split between two of its rows wherever one of `strays` (the boxes of the page's other
+/// items, sorted by their middles) stands in the gap between them: its middle lower than the
+/// one row's text and higher than the next's, across the table's width. A cell that covers rows
+/// below its own (`rows_below`) keeps them together. Each part keeps the columns and rules. At
+/// most [`STRAY_BUDGET`] boxes are looked at; past it the rest of the table stays whole.
+fn split_at_strays(t: Table, strays: &[[f64; 4]]) -> Vec<Table> {
+    let extents: Vec<Option<[f64; 2]>> = t.rows.iter().map(|r| row_extent(r)).collect();
+    // The rows that a cell above still covers: no cut just above them.
+    let mut covered = vec![false; t.rows.len()];
+    for (k, row) in t.rows.iter().enumerate() {
+        let below = row.iter().map(|c| c.rows_below).max().unwrap_or(0);
+        for c in covered.iter_mut().skip(k + 1).take(below) {
+            *c = true;
+        }
+    }
+    let middle = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
+    let mut budget = STRAY_BUDGET;
+    let mut cuts = Vec::new();
+    for k in 1..t.rows.len() {
+        let (Some(Some(above)), Some(Some(below))) = (extents.get(k - 1), extents.get(k)) else { continue };
+        let (low, high) = (below[0], above[1]);
+        if covered.get(k).copied().unwrap_or(true) || low >= high {
+            continue;
+        }
+        let from = strays.partition_point(|r| middle(r) <= low);
+        let stands = strays
+            .iter()
+            .skip(from)
+            .take_while(|r| middle(r) < high)
+            .take_while(|_| super::flow::step(&mut budget))
+            .any(|r| r[0] < t.rect[2] && r[2] > t.rect[0]);
+        if stands {
+            cuts.push(k);
+        }
+    }
+    if cuts.is_empty() {
+        return vec![t];
+    }
+    let Table { rect, cols, rows, ruled } = t;
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    let mut rows = rows.into_iter();
+    let mut at = 0;
+    for end in cuts.into_iter().chain(std::iter::once(usize::MAX)) {
+        let part: Vec<Vec<Cell>> = rows.by_ref().take(end.saturating_sub(at)).collect();
+        at = end;
+        let ys = part
+            .iter()
+            .filter_map(|r| row_extent(r))
+            .fold(None, |acc: Option<[f64; 2]>, [top, bottom]| Some(acc.map_or([top, bottom], |[t, b]| [t.max(top), b.min(bottom)])));
+        let [top, bottom] = ys.unwrap_or([rect[3], rect[1]]);
+        if !part.is_empty() {
+            out.push(Table { rect: [rect[0], bottom, rect[2], top], cols: cols.clone(), rows: part, ruled });
+        }
+    }
+    out
+}
+
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
     let body = body_size(pages);
     let mut out = Vec::new();
@@ -2101,6 +2170,13 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
                 Some(([first.rect[0], y0, x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
             })
             .collect();
+        // What the page sets between two rows of a table without being one of its cells (a
+        // note, a connector of a flow chart, a picture) is read where it stands: the table ends
+        // above it and goes on below it.
+        let mut strays: Vec<[f64; 4]> =
+            parts.iter().map(|(r, _, _)| *r).chain(p.images.iter().map(|im| im.rect)).filter(|r| r.iter().all(|v| v.is_finite())).collect();
+        strays.sort_by(|a, b| (a[1] + a[3]).total_cmp(&(b[1] + b[3])));
+        let tables: Vec<Table> = tables.into_iter().flat_map(|t| split_at_strays(t, &strays)).collect();
         parts.extend(tables.into_iter().map(|t| (t.rect, body, Item::Table(t))));
         parts.extend(p.images.iter().map(|im| (im.rect, (im.rect[3] - im.rect[1]).max(body), Item::Img(im))));
         out.extend(reading_order(p, parts));

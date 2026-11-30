@@ -142,7 +142,7 @@ const BULLET_GAP: f64 = 3.0;
 const BULLET_BUDGET: usize = 1_000_000;
 
 /// Takes a step from `budget`: whether there was one left.
-fn step(budget: &mut usize) -> bool {
+pub(crate) fn step(budget: &mut usize) -> bool {
     budget.checked_sub(1).map(|left| *budget = left).is_some()
 }
 

@@ -2621,6 +2621,62 @@ fn a_tagged_table_is_a_table_whatever_its_layout() {
     assert_eq!(docx_tables(&docx(&[page], "Tagged")).len(), 1);
 }
 
+/// What a page sets between two rows of a table without being one of its cells (a flow chart's
+/// "AND" between its boxes, a picture) is read where it stands: the table ends above it and
+/// goes on below. Text beside the table, outside its width, parts nothing.
+#[test]
+fn an_item_between_two_rows_of_a_table_stands_between_its_parts() {
+    use crate::layout::{Item, items};
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    for size in [9.0, 12.0] {
+        let pitch = 6.0 * size;
+        let row = |k: u32| {
+            let top = 700.0 - pitch * f64::from(k);
+            [
+                Block { size, cell: tag(k, 10 * k), ..block(&format!("Condition {k}"), 72.0, top - size, 200.0, top) },
+                Block { size, cell: tag(k, 10 * k + 1), ..block(&format!("What it means {k}"), 250.0, top - size, 400.0, top) },
+            ]
+        };
+        let mut blocks: Vec<Block> = (0..4).flat_map(row).collect();
+        // Between the second and third rows, across the table.
+        let gap = 700.0 - pitch * 1.5;
+        blocks.push(Block { size, ..block("AND", 220.0, gap - size / 2.0, 250.0, gap + size / 2.0) });
+        // Beside the table, right of it, level with the gap between the last two.
+        blocks
+            .push(Block { size, ..block("A note in the margin.", 450.0, 700.0 - pitch * 2.5 - size / 2.0, 560.0, 700.0 - pitch * 2.5 + size / 2.0) });
+        let gap = 700.0 - pitch * 0.5;
+        let image = Image {
+            ext: "png",
+            bytes: b"\x89PNG\r\n\x1a\n".as_slice().into(),
+            rect: [100.0, gap - size, 140.0, gap + size],
+            size: [40.0, 2.0 * size],
+            rotation: 0.0,
+        };
+        let page = Page { width: 612.0, height: 792.0, blocks, images: vec![image], ..Page::default() };
+        let kinds: Vec<String> = items(std::slice::from_ref(&page))
+            .iter()
+            .map(|it| match it {
+                Item::Table(t) => format!("table of {}", t.rows.len()),
+                Item::Img(_) => "picture".into(),
+                Item::Para(runs, _) => runs.iter().map(|r| r.text.as_str()).collect(),
+                _ => "other".into(),
+            })
+            .collect();
+        let tables: Vec<&String> = kinds.iter().filter(|k| k.starts_with("table")).collect();
+        assert_eq!(tables, ["table of 1", "table of 1", "table of 2"], "{size}: {kinds:?}");
+        let at = |k: &str| kinds.iter().position(|x| x == k);
+        let (Some(picture), Some(and)) = (at("picture"), at("AND")) else { panic!("{size}: {kinds:?}") };
+        assert!(
+            kinds.get(picture - 1).is_some_and(|k| k.starts_with("table")) && kinds.get(picture + 1).is_some_and(|k| k.starts_with("table")),
+            "{size}: {kinds:?}"
+        );
+        assert!(
+            kinds.get(and - 1).is_some_and(|k| k.starts_with("table")) && kinds.get(and + 1).is_some_and(|k| k.starts_with("table")),
+            "{size}: {kinds:?}"
+        );
+    }
+}
+
 /// A link set inside a cell's paragraph splits it into the part before, which ends on the link's
 /// line, and the part after, which starts there though its box reaches back to the cell's edge
 /// on the rows below: the cell reads in the order of those rows, the links where they stand.
