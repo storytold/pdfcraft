@@ -265,6 +265,39 @@ fn a_table_has_its_bookends() {
     assert!(f.warnings.is_empty(), "{:?}", f.warnings);
 }
 
+/// A table whose bookend leader moves it to a page area with a narrower content area further
+/// right lays its rows across that content area, not the one it started in.
+#[test]
+fn a_table_moved_by_its_bookend_leader_takes_the_new_content_areas_width() {
+    let xml = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f" layout="tb">
+ <pageSet>
+  <pageArea name="P"><occur max="1"/><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+  <pageArea name="Q"><contentArea x="4in" y="0.5in" w="3in" h="10in"/><medium short="8.5in" long="11in"/></pageArea>
+ </pageSet>
+ <proto>{}</proto>
+ <field name="pre" w="10pt" h="700pt"><ui><textEdit/></ui></field>
+ <subform name="t" layout="table"><bookend leader="#BL"/><subform name="r" layout="row"><field name="c1" w="10pt" h="20pt"><ui><textEdit/></ui></field><field name="c2" w="10pt" h="20pt"><ui><textEdit/></ui></field></subform></subform>
+</subform></template>
+</xdp:xdp>"##,
+        part("BL", 30, None)
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let f = layout_with_options(&tpl, None, LayoutOptions::default()).unwrap();
+    assert_eq!(names(&f), [vec!["pre"], vec!["BL", "c1", "c2"]], "{:?}", f.warnings);
+    let x = |name: &str| {
+        f.pages.get(1).and_then(|p| {
+            p.items.iter().find_map(|i| match i {
+                Item::Widget(w) if w.name == name => Some(w.rect.x),
+                _ => None,
+            })
+        })
+    };
+    assert!(x("c1").is_some_and(|x| (x - 288.0).abs() < 0.01), "c1 starts Q's content area: {:?}", x("c1"));
+    assert!(x("c2").is_some_and(|x| (x - 396.0).abs() < 0.01), "two columns share Q's 3in: {:?}", x("c2"));
+}
+
 /// A first break to another page area replaces the empty first page, so only the half of the
 /// break's leader and trailer that goes on the new page is laid, there: by default the leader.
 /// A break to a named content area of that page area lays it in that content area.
