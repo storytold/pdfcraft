@@ -51,30 +51,47 @@ impl PdfCraftApp {
     /// `skip` (files the app is about to open anyway, e.g. from the command line) and documents
     /// the Recovery dialog offers, so neither opens twice.
     ///
+    /// An update handoff is reopened even when the preference is off, and only once.
+    ///
     /// Only one password prompt can wait at a time: the first encrypted file asks for its
     /// password and later ones stay closed (in the recent-files list, if there is one).
     pub fn reopen_last_files(&mut self, skip: &[String]) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let handoff = std::mem::take(&mut self.restart_session);
+            if !handoff.documents.is_empty() {
+                self.reopen_session(handoff, skip);
+                return;
+            }
+        }
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
         if self.reopen_last_session {
-            let skip: Vec<String> = skip
-                .iter()
-                .cloned()
-                .chain(self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())))
-                .collect();
-            let is_open = |path: &str| {
-                self.views.iter().any(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute).as_deref() == Some(path))
-            };
-            // The opens are queued: each takes the page it showed with it, and only the session's active file comes
-            // to the front.
-            for document in last.to_reopen(&skip, is_open) {
-                let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
-                let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
-                let front = last.active.as_deref().is_none_or(|active| active == document.path);
-                self.reopen_path(&document.path, place, front);
-            }
+            self.reopen_session(last, skip);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (last, skip);
+    }
+
+    /// Reopen `session`'s files at their pages and bring its active tab forward, skipping `skip`,
+    /// recovered documents and files already open.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reopen_session(&mut self, session: Session, skip: &[String]) {
+        let skip: Vec<String> = skip
+            .iter()
+            .cloned()
+            .chain(self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())))
+            .collect();
+        let is_open = |path: &str| {
+            self.views.iter().any(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute).as_deref() == Some(path))
+        };
+        // The opens are queued: each takes the page it showed with it, and only the session's active file comes
+        // to the front.
+        for document in session.to_reopen(&skip, is_open) {
+            let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
+            let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
+            let front = session.active.as_deref().is_none_or(|active| active == document.path);
+            self.reopen_path(&document.path, place, front);
+        }
     }
 }

@@ -337,3 +337,38 @@ fn an_update_restart_writes_the_open_file_and_page_even_with_the_preference_off(
     assert_eq!(handoff.documents[0].view["page"], 3);
     let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
 }
+
+/// The handoff an update restart leaves reopens at the next start even with the preference off, and
+/// only once: the launch that reads it clears it from what it saves.
+#[test]
+fn the_update_handoff_reopens_once_and_is_cleared() {
+    let (mut h, path) = app_for_update_restart("read");
+    assert!(h.execute("help.check_updates"));
+    settle(&mut h);
+    assert!(restart_to_update_and_close(&mut h), "the update restart closes the app");
+    let settings = h.state().settings_snapshot();
+    let settings = std::sync::Arc::new(settings);
+
+    let next = settings.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.apply_settings(&next);
+        app.reopen_last_files(&[]);
+        app
+    });
+    assert!(crate::support::step_until(&mut h, |h| h.state().views.len() == 1), "the handoff opens the file");
+    assert_eq!(h.state().views[0].current(), 3, "at the page it showed");
+    assert_eq!(h.state().active, Some(0), "in front");
+    assert!(!h.state().reopen_last_session, "the preference is still off");
+    assert!(h.state().settings_snapshot().session.update_session.is_none(), "the handoff is consumed once");
+
+    // A second start from the same app state must not reopen it again.
+    let saved = h.state().settings_snapshot();
+    let mut later = crate::control::new_app();
+    later.apply_settings(&saved);
+    later.reopen_last_files(&[]);
+    assert!(later.views.is_empty(), "nothing reopens on the next launch");
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
+}
