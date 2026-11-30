@@ -962,6 +962,17 @@ mod xfa_model {
             "calculate",
         );
         assert_eq!(o.result.as_deref(), Some("2,2,null,null"), "{o:?}");
+        // a field named `row` before the rows does not hide them
+        let mut f = form();
+        if let Some(table) = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "table")) {
+            table.children.insert(
+                0,
+                XfaNode { name: "row".into(), som: "form1[0].page1[0].table[0].row[0]".into(), kind: Some(XfaKind::Field), ..Default::default() },
+            );
+        }
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let o = run_xfa("page1.table.resolveNode('_row') !== null", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.result.as_deref(), Some("true"), "{o:?}");
         // `row[*]._item`: the first row that holds an `item`, here the second
         let mut f = form();
         let table = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "table"));

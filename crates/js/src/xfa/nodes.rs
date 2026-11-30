@@ -82,9 +82,10 @@ pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
-/// The first live child of node `parent` named `name`, without collecting the others as [`instances`] does.
-fn first_instance(h: &XHost, parent: usize, name: &str) -> Option<usize> {
-    h.nodes.get(parent)?.children.iter().copied().find(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && &*n.name == name))
+/// The first live subform child of node `parent` named `name`, without collecting the others as [`instances`] does;
+/// a field of that name before it is passed over.
+fn first_subform(h: &XHost, parent: usize, name: &str) -> Option<usize> {
+    h.nodes.get(parent)?.children.iter().copied().find(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && &*n.name == name && n.kind == XfaKind::Subform))
 }
 
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
@@ -444,7 +445,7 @@ fn manager_by_som(ctx: &mut Context, from: usize, expr: &str) -> JsResult<JsValu
                 .into_iter()
                 .find_map(|p| descendants_named(&h, p, name, 0).into_iter().find(|&i| subform(i)).and_then(|i| h.nodes.get(i).and_then(|n| n.parent)))
         } else {
-            candidates.into_iter().find(|&p| first_instance(&h, p, name).is_some_and(subform))
+            candidates.into_iter().find(|&p| first_subform(&h, p, name).is_some())
         }
     };
     match at {
