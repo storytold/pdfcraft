@@ -11,7 +11,7 @@ use pdfcraft_cos::ObjRef;
 /// Why a person should check part of an auto-tag result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReviewKind {
-    /// A heading chosen because it is bold, not because it is larger than the body text.
+    /// A heading chosen because it is bold, not because it is at least 1.15 times the body size.
     HeadingByWeight,
     /// A heading whose level was lowered so no level is skipped, or capped at H6.
     HeadingLevelAdjusted,

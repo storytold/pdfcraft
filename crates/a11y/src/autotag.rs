@@ -479,7 +479,7 @@ fn heading_review(role: Role, page: usize, object: ObjRef, bbox: Option<[f64; 4]
     if role.by_weight {
         review.push(item(
             ReviewKind::HeadingByWeight,
-            format!("Tagged {} because it is bold, not because it is larger than the body text; check that it is a heading.", role.tag),
+            format!("Tagged {} because it is bold, not because its size sets it apart from the body text; check that it is a heading.", role.tag),
         ));
     }
     if let Some(ranked) = role.ranked {
