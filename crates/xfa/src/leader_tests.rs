@@ -239,6 +239,26 @@ fn the_room_kept_for_a_trailer_is_measured_where_it_is_drawn() {
     }
 }
 
+/// The room kept for a trailer is its height at the width it is drawn at, even when that width is
+/// a hair narrower than the one it was first measured at and the hair wraps it onto a second row.
+#[test]
+fn the_room_kept_for_a_trailer_follows_a_hairline_change_of_width() {
+    let field = |n: &str, w: &str| format!(r#"<field name="{n}" w="{w}" h="30pt"><ui><textEdit/></ui></field>"#);
+    // 540.046pt in all: one row across o (540pt), two inside d (539.992pt).
+    let proto = format!(r#"<subform id="T" name="T" layout="lr-tb">{}{}</subform>"#, field("Ta", "270pt"), field("Tb", "270.046pt"));
+    let inner = r#"<subform name="d" layout="tb" w="539.992pt"><field name="d1" w="10pt" h="300pt"/><field name="d2" w="10pt" h="300pt"/><field name="d3" w="10pt" h="80pt"/><field name="d4" w="10pt" h="300pt"/></subform>"#;
+    let body = format!(r##"<subform name="o" layout="tb"><overflow trailer="#T"/>{inner}</subform>"##);
+    let f = lay_default(&proto, &body);
+    assert_eq!(names(&f).first().cloned(), Some(vec!["d1".into(), "d2".into(), "Ta".into(), "Tb".into()]), "{:?}", names(&f));
+    for page in &f.pages {
+        for item in &page.items {
+            if let Item::Widget(w) = item {
+                assert!(w.rect.bottom() <= 756.0 + 0.01, "{} is below the content area: {:?}", w.name, w.rect);
+            }
+        }
+    }
+}
+
 /// A leader kept inside a prototype that a subform uses is copied into that subform with its
 /// `id`; the copy and the prototype are one leader. Two different subforms with one `id` are
 /// still no single leader.
