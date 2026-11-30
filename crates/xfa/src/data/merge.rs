@@ -246,7 +246,8 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     edits.sort_by_key(|e| (e.start, e.end));
     let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
     for e in edits {
-        if kept.last().is_some_and(|k| e.start < k.end) {
+        // Two edits of one empty span (an empty attribute two fields bind to) overlap too.
+        if kept.last().is_some_and(|k| e.start < k.end || (e.start == k.start && e.end == k.end)) {
             if kept.last().is_some_and(|k| k.text != e.text) && !warnings.iter().any(|w| w == CONFLICT) {
                 warnings.push(CONFLICT.into());
             }
@@ -344,11 +345,19 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
     // Nodes to add, per existing element they go into.
     let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
     let mut budget = NewNodes::new();
-    for w in wants {
+    let located: Vec<_> = wants.iter().map(|w| locate(data, &w.path, &mut index)).collect();
+    let promoted = promoted_parents(wants, &located);
+    for (w, &(node, depth, have)) in wants.iter().zip(&located) {
         let (escaped, dropped) = escape(&w.text);
-        let (node, depth, have) = locate(data, &w.path, &mut index);
+        let promote = promoted.iter().any(|p| p.matches(node, w, depth));
         let written = if depth == w.path.len() {
             fill_node(src, node, w, &escaped, edits, warnings)
+        } else if promote {
+            // The attribute keeps step with the element that takes its place.
+            if let Some((owner, current)) = bound_attribute(node, w, depth, have) {
+                fill_attribute(src, owner, current, w, edits, warnings);
+            }
+            add_missing(node, w, (depth, have), &mut added, &mut budget, warnings)
         } else if let Some((owner, current)) = bound_attribute(node, w, depth, have) {
             fill_attribute(src, owner, current, w, edits, warnings)
         } else {
@@ -356,6 +365,12 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
         };
         if written && dropped {
             skipped(warnings, CONTROL, &w.som);
+        }
+    }
+    for p in &promoted {
+        let Some(node) = tree.get_node(p.node) else { continue };
+        for w in p.unwritten(node, wants) {
+            add_missing(node, &w, (p.parent.len(), 0), &mut added, &mut budget, warnings);
         }
     }
     for (id, build) in added {
@@ -479,6 +494,63 @@ fn add_missing(
     true
 }
 
+/// A parent where an element of a field's name is added beside data values carrying attributes
+/// so named. Read back, the element would hide them (XFA 3.3 p. 202), so every attribute so
+/// named there is written as an element too, in its own place among them.
+struct Promoted {
+    node: crate::xml::NodeId,
+    parent: DataPath,
+    name: String,
+    som: String,
+}
+
+impl Promoted {
+    /// Whether `w`, located at `node` after `depth` steps, is a field of this name here.
+    fn matches(&self, node: crate::xml::Node, w: &Want, depth: usize) -> bool {
+        node.id() == self.node && depth == self.parent.len() && w.path.len() == depth + 1 && w.path.last().is_some_and(|(n, _)| *n == self.name)
+    }
+
+    /// The attributes so named in `node` no field of `wants` writes, as wants of their own value.
+    fn unwritten(&self, node: crate::xml::Node, wants: &[Want]) -> Vec<Want> {
+        bindable(node, &self.name)
+            .enumerate()
+            .map(|(i, (_, v))| {
+                let mut path = self.parent.clone();
+                path.push((self.name.clone(), i));
+                Want { som: self.som.clone(), path, text: v.to_string(), ensure: false, own_node: false }
+            })
+            .filter(|u| !wants.iter().any(|w| w.path == u.path))
+            .collect()
+    }
+}
+
+/// The parents where a want adds an element that would hide attributes of its name; see
+/// [`Promoted`].
+fn promoted_parents(wants: &[Want], located: &[(crate::xml::Node, usize, usize)]) -> Vec<Promoted> {
+    let mut out: Vec<Promoted> = Vec::new();
+    for (w, &(node, depth, have)) in wants.iter().zip(located) {
+        let Some((name, _)) = w.path.last() else { continue };
+        let adds = !(w.text.is_empty() && !w.ensure) && !w.own_node;
+        let here = have == 0 && depth.checked_add(1) == Some(w.path.len());
+        if !adds || !here || bound_attribute(node, w, depth, have).is_some() || bindable(node, name).next().is_none() {
+            continue;
+        }
+        if !out.iter().any(|p| p.matches(node, w, depth)) {
+            let parent = w.path.get(..depth).unwrap_or_default().to_vec();
+            out.push(Promoted { node: node.id(), parent, name: name.clone(), som: w.som.clone() });
+        }
+    }
+    out
+}
+
+/// The data values in `node` carrying an attribute named `name`, with its value, in document
+/// order: the attributes fields of that name bind to there (XFA 3.3 p. 202).
+fn bindable<'a, 'n>(node: crate::xml::Node<'a>, name: &'n str) -> impl Iterator<Item = (crate::xml::Node<'a>, &'a str)> + use<'a, 'n> {
+    node.children()
+        .filter(|c| c.is_element() && !c.children().any(|g| g.is_element()) && !marked_data_group(*c))
+        .filter_map(move |c| c.attribute(name).map(|v| (c, v)))
+}
+
 /// The data value whose attribute the field of `w` binds to, and the attribute's value: when the
 /// walk stopped at the field's parent (`node`, at `depth`) with no element of the field's name
 /// (`have` of them), the `index`-th attribute so named among the data values in `node`, as
@@ -488,10 +560,7 @@ fn bound_attribute<'a>(node: crate::xml::Node<'a>, w: &Want, depth: usize, have:
         return None;
     }
     let (name, index) = w.path.last()?;
-    node.children()
-        .filter(|c| c.is_element() && !c.children().any(|g| g.is_element()) && !marked_data_group(*c))
-        .filter_map(|c| c.attribute(name.as_str()).map(|v| (c, v)))
-        .nth(*index)
+    bindable(node, name.as_str()).nth(*index)
 }
 
 /// The edit that makes `w`'s text the value of the unprefixed attribute named after its field

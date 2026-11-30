@@ -1,6 +1,7 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-/// `n` as a data node; `attributes`: whether a data value keeps its attributes.
+/// `n` as a data node; `attributes`: whether elements keep their attributes. A group keeps
+/// them too, so that once a script empties it they bind as a data value's do.
 fn to_node(n: crate::xml::Node, depth: usize, attributes: bool) -> DataNode {
     let name = n.tag_name().name().to_string();
     let children: Vec<DataNode> =
@@ -10,7 +11,7 @@ fn to_node(n: crate::xml::Node, depth: usize, attributes: bool) -> DataNode {
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
     // Namespaced attributes (`xfa:dataNode`, `xmlns`) direct the loader and are not data.
-    let attributes = if attributes && children.is_empty() && !group {
+    let attributes = if attributes {
         n.attributes().filter(|a| a.namespace().is_none()).map(|a| (a.name().to_string(), a.value().to_string())).collect()
     } else {
         Vec::new()
@@ -19,18 +20,34 @@ fn to_node(n: crate::xml::Node, depth: usize, attributes: bool) -> DataNode {
 }
 
 /// Whether the template in `doc` binds direct matches only: its root subform says
-/// `mergeMode="matchTemplate"` (XFA 3.3 p. 172). No field is left to bind to an attribute then.
+/// `mergeMode="matchTemplate"` (XFA 3.3 p. 172), itself or through the prototype it uses, as
+/// the template parser reads it. No field is left to bind to an attribute then.
 fn match_template(doc: &crate::xml::Document) -> bool {
     let root = doc.root_element();
     let is_template = |n: &crate::xml::Node| n.is_element() && n.tag_name().name() == "template";
-    let template = if is_template(&root) {
-        Some(root)
-    } else {
-        root.children().find(|n| is_template(n) && n.children().any(|c| c.is_element() && c.tag_name().name() == "subform"))
-    };
-    template
-        .and_then(|t| t.children().find(|c| c.is_element() && c.tag_name().name() == "subform"))
-        .is_some_and(|sf| sf.attribute("mergeMode") == Some("matchTemplate"))
+    let template = if is_template(&root) { Some(root) } else { root.children().find(|n| is_template(n) && first_subform(*n).is_some()) };
+    let Some(template) = template else { return false };
+    let Some(sf) = first_subform(template) else { return false };
+    if let Some(mode) = sf.attribute("mergeMode") {
+        return mode == "matchTemplate";
+    }
+    let uses = |a: &str| sf.attribute(a).is_some_and(|u| !u.trim().is_empty());
+    if !uses("use") && !uses("usehref") {
+        return false;
+    }
+    // Resolved within the prototype writer's own budgets; past them the template is read as
+    // it is, as the parser reads it.
+    let Some(expanded) = crate::proto::expand(template).0 else { return false };
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    crate::xml::Document::parse_with_options(&expanded, opts)
+        .ok()
+        .and_then(|d| first_subform(d.root_element()).map(|sf| sf.attribute("mergeMode") == Some("matchTemplate")))
+        .unwrap_or(false)
+}
+
+/// The first `subform` child of `n`.
+fn first_subform(n: crate::xml::Node<'_>) -> Option<crate::xml::Node<'_>> {
+    n.children().find(|c| c.is_element() && c.tag_name().name() == "subform")
 }
 
 /// The `xfa:data` element of the datasets packet in `xdp` (or a bare datasets document), as a

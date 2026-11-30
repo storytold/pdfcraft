@@ -193,3 +193,66 @@ fn a_control_character_left_out_of_an_attribute_is_reported() {
     assert!(saved(&doc).contains(r#"apt="3""#), "{}", saved(&doc));
     assert!(w.warnings.iter().any(|m| m.contains("apt[0]") && m.contains("left out")), "{w:?}");
 }
+
+#[test]
+fn two_fields_bound_to_one_empty_attribute_keep_one_value_and_warn() {
+    let mut doc = Document::open(Arc::new(shell(&with_street(r#"<street apt="">99 Candlestick Lane</street>"#)))).unwrap();
+    let mut f = fields("A");
+    f.push(FieldDatum { obj: ObjRef::new(94, 0), name: "registration[0].apt[0]".into(), data: FieldData::Text("B".into()) });
+    let w = write_datasets(&mut doc, &f).unwrap();
+    assert!(w.warnings.iter().any(|m| m.contains("same data node")), "{w:?}");
+    let xdp = saved(&doc);
+    // One edit of the empty span is kept; the two are not run together.
+    assert!(xdp.contains(r#"apt="A""#) || xdp.contains(r#"apt="B""#), "{xdp}");
+}
+
+/// Three `apt` fields where the data holds two `apt` attributes, written `zip`-style.
+fn apt_fields(values: [&str; 3]) -> Vec<FieldDatum> {
+    (0..3)
+        .map(|i| FieldDatum {
+            obj: ObjRef::new(95 + i as u32, 0),
+            name: format!("registration[0].apt[{i}]"),
+            data: FieldData::Text(values[i].into()),
+        })
+        .collect()
+}
+
+#[test]
+fn an_instance_past_the_attributes_writes_them_all_as_elements() {
+    let two = with_street(r#"<street apt="2">99 Candlestick Lane</street><street apt="5">1 Other Road</street>"#);
+    let at = |d: &crate::data::DataNode, i: usize| d.text_at(&som_to_path(&format!("registration[0].apt[{i}]"))).map(str::to_string);
+    // Fields for all three: each reads back what it wrote.
+    let mut doc = Document::open(Arc::new(shell(&two))).unwrap();
+    let w = write_datasets(&mut doc, &apt_fields(["101", "201", "300"])).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let d = parse_datasets(&saved(&doc)).unwrap();
+    assert_eq!([at(&d, 0), at(&d, 1), at(&d, 2)], [Some("101".into()), Some("201".into()), Some("300".into())], "{}", saved(&doc));
+    // A script writing the third alone keeps the first two values.
+    let mut doc = Document::open(Arc::new(shell(&two))).unwrap();
+    let ops = [DataOp::Value { path: som_to_path("registration[0].apt[2]"), text: "300".into() }];
+    let w = write_data_ops(&mut doc, &ops, None).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let d = parse_datasets(&saved(&doc)).unwrap();
+    assert_eq!([at(&d, 0), at(&d, 1), at(&d, 2)], [Some("2".into()), Some("5".into()), Some("300".into())], "{}", saved(&doc));
+}
+
+#[test]
+fn a_data_group_emptied_by_a_script_binds_its_attributes() {
+    let xdp = with_street(r#"<street apt="2"><line>99 Candlestick Lane</line></street>"#);
+    let doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let mut d = parse_datasets(&saved(&doc)).unwrap();
+    let apt = som_to_path("registration[0].apt[0]");
+    // A group's attribute does not bind (XFA 3.3 p. 181) ...
+    assert_eq!(d.text_at(&apt), None);
+    // ... until its last child is removed and it is a data value (p. 202).
+    d.apply(&DataOp::Remove(som_to_path("registration[0].street[0].line[0]")));
+    assert_eq!(d.text_at(&apt), Some("2"));
+}
+
+#[test]
+fn match_template_inherited_through_a_prototype_binds_no_attribute() {
+    let xdp = registration(r##"use="#base""##).replace("<pageSet>", r#"<proto><subform id="base" mergeMode="matchTemplate"/></proto><pageSet>"#);
+    let doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    assert_eq!(value_of(&read_values(&doc, &fields("")), "apt"), None);
+    assert_eq!(parse_datasets(&saved(&doc)).unwrap().text_at(&som_to_path("registration[0].apt[0]")), None);
+}

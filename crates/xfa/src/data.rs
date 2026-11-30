@@ -62,9 +62,10 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
-    /// The non-namespaced attributes of a data value (an element with no element children, not
-    /// marked a group), in document order: values a field can bind to (XFA 3.3 p. 202). A
-    /// group's attributes are not kept, as binding ignores them (p. 181).
+    /// The element's non-namespaced attributes, in document order. Those of a data value (no
+    /// element children, not a group) are values a field can bind to (XFA 3.3 p. 202); a group's
+    /// bind only once it becomes a value (its last child removed), as binding ignores a group's
+    /// (p. 181). Empty when the template binds in `matchTemplate` mode.
     pub attributes: Vec<(String, String)>,
 }
 
@@ -127,7 +128,12 @@ impl DataNode {
         if parent.children.iter().any(|c| &c.name == name) {
             return None;
         }
-        parent.children.iter().flat_map(|c| &c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v.as_str())
+        parent.children.iter().filter(|c| c.is_value()).flat_map(|c| &c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v.as_str())
+    }
+
+    /// Whether this is a data value: no element children and not a group.
+    fn is_value(&self) -> bool {
+        self.children.is_empty() && !self.group
     }
 
     /// [`Self::attribute_at`], to change.
@@ -137,7 +143,7 @@ impl DataNode {
         if parent.children.iter().any(|c| &c.name == name) {
             return None;
         }
-        parent.children.iter_mut().flat_map(|c| &mut c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v)
+        parent.children.iter_mut().filter(|c| c.is_value()).flat_map(|c| &mut c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v)
     }
 
     fn get_mut(&mut self, path: &[(String, usize)]) -> Option<&mut DataNode> {
