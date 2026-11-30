@@ -57,7 +57,7 @@ impl PdfCraftApp {
         let mut latest: Vec<Changed<DocId>> = Vec::new();
         self.watch_changes.extend(self.watch.take_changes());
         let changes = std::mem::take(&mut self.watch_changes);
-        for change in changes {
+        for mut change in changes {
             if !self.reload_changed_files
                 || self.session.get(change.key).and_then(|doc| doc.path.as_deref()).is_none_or(|path| Path::new(path) != change.path)
             {
@@ -65,6 +65,9 @@ impl PdfCraftApp {
             }
             if !self.views.iter().any(|view| view.id == change.key) {
                 if self.session.get(change.key).is_some() {
+                    // Another window may apply this after a newer write. Retain the notice,
+                    // and read the current file only once its view can handle the change.
+                    change.bytes = None;
                     if let Some(previous) = self.watch_changes.iter_mut().find(|previous| previous.key == change.key) {
                         *previous = change;
                     } else {
@@ -93,7 +96,8 @@ impl PdfCraftApp {
     }
 
     /// A watched file has a new version: reload its document, or say so when it has unsaved
-    /// changes. Stale versions never reach here: [`FileWatch::take_changes`] drops them.
+    /// changes. The watch filters stale snapshots; retained notices have no bytes and read the
+    /// current file after the unsaved-work check.
     fn file_changed(&mut self, ctx: &egui::Context, change: Changed<DocId>) {
         let Some(i) = self.views.iter().position(|v| v.id == change.key) else { return };
         // LaunchServices recovery (and Finder metadata edits) changes ctime. The watch already
@@ -112,8 +116,7 @@ impl PdfCraftApp {
         }
         match change.bytes {
             Some(bytes) => self.reload_view(ctx, i, bytes),
-            // The watch reads every change whole (`document_watch`); one reported by its stamp
-            // alone is read here.
+            // Retained notices, and changes reported by their stamp alone, read the file now.
             None => self.reload_from_disk(ctx, change.key),
         }
     }
@@ -313,6 +316,48 @@ mod tests {
         r.app().reload_request = Some(r.doc().id);
         r.steps(4);
         assert_eq!(r.doc().saved_bytes().as_slice(), latest.as_slice());
+    }
+
+    #[test]
+    fn a_retained_change_reads_the_current_file_when_its_view_returns() {
+        let (_dir, path) = TempDir::new("retained-current", &fixture(1));
+        let mut r = Rig::new(&path);
+        let ctx = egui::Context::default();
+        let views = std::mem::take(&mut r.app().views);
+        rebuild(&path, &fixture(2), 1);
+        r.app().watch_files(&ctx);
+        r.app().watch_files(&ctx);
+        assert!(!r.app().watch_changes.is_empty(), "the change waits for its document window");
+
+        let latest = fixture(3);
+        rebuild(&path, &latest, 2);
+        r.app().views = views;
+        // One pass sees the next write, before the watch can settle and report it.
+        r.app().watch_files(&ctx);
+        assert_eq!(r.doc().saved_bytes().as_slice(), latest.as_slice(), "the retained change applies the current file");
+    }
+
+    #[test]
+    fn a_retained_change_preserves_unsaved_work_when_its_view_returns() {
+        let (_dir, path) = TempDir::new("retained-dirty", &fixture(1));
+        let mut r = Rig::new(&path);
+        let ctx = egui::Context::default();
+        r.app().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert!(r.doc().dirty);
+        let saved = r.doc().saved_bytes();
+        let views = std::mem::take(&mut r.app().views);
+        rebuild(&path, &fixture(2), 1);
+        r.app().watch_files(&ctx);
+        r.app().watch_files(&ctx);
+        assert!(!r.app().watch_changes.is_empty());
+
+        rebuild(&path, &fixture(3), 2);
+        r.app().views = views;
+        r.app().watch_files(&ctx);
+        assert!(r.doc().dirty, "the edit is still unsaved");
+        assert!(r.doc().can_undo().is_some(), "the edit history is preserved");
+        assert_eq!(r.doc().saved_bytes().as_slice(), saved.as_slice(), "the document was not replaced");
+        assert!(r.app().views[0].disk_changed, "the document window offers a reload");
     }
 
     /// #1802: the watch found version B of the file, then the user saved version C over it
