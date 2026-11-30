@@ -98,6 +98,19 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
     row.tooltip(tip)
 }
 
+/// The natural sidebar width of all localized rows, including icons, badges, pins and the dock body's two insets.
+pub(super) fn all_tools_width(ui: &egui::Ui) -> f32 {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let cache = egui::Id::unique(("all-tools-width", crate::i18n::current().code(), std::sync::Arc::as_ptr(&env.tokens) as usize));
+    if let Some(width) = ui.data(|data| data.get_temp::<f32>(cache)) {
+        return width;
+    }
+    let rows = TOOL_GROUPS.iter().map(|group| tool_row(group, true).measure_in(ui, craft::behavior::Proposal::Ideal).x);
+    let width = (rows.fold(0.0, f32::max) + 2.0 * env.tokens.space.pad.regular).ceil();
+    ui.data_mut(|data| data.insert_temp(cache, width));
+    width
+}
+
 /// The All tools sidebar body: the tool list, the first few tools until View more shows them all. Its Expand and
 /// Close belong to the dock's group header.
 fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {

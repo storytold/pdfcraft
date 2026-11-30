@@ -2,12 +2,13 @@
 
 use std::borrow::Cow;
 
-use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::layout_components::Row;
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::Grid;
 use craft::ui::menu::HelpEntry;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
@@ -46,7 +47,10 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    Row::new().show(ui, |ui, _| {
+    const WITH_MENU: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
+    const MODES_ONLY: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
+    let columns = if menus { WITH_MENU } else { MODES_ONLY };
+    Grid::new(columns).fill_width().fit(GridFit::Fixed).show(ui, |ui, _| {
         if menus {
             app.menu_bar_ui(ui);
         }
@@ -84,7 +88,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     Some(at) => strip.shown(at),
                     None => strip,
                 };
-                let out = strip.show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)));
+                let out = strip
+                    .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
                 for event in out.response.events {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
