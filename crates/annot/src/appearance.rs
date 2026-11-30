@@ -26,7 +26,9 @@ pub fn text_width(text: &str, size: f64) -> f64 {
 
 /// [`text_width`] in the standard `face` a text box draws its other text in.
 pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
-    shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
+    // The width of the pieces the appearance prepares for this line. A line whose shaping fails is
+    // measured as the standard font draws it, which is what the appearance then paints.
+    pdfcraft_fonts::layout::relayout_line(text, size, pdfcraft_fonts::layout::LayoutConfig::TEXT_BOX, |s, size| face.text_width(s, size)).advance
 }
 
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
