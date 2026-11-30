@@ -2714,6 +2714,34 @@ fn the_paragraph_between_two_tables_takes_no_room() {
     }
 }
 
+/// A cell with no text, and a cell that pads a short row to the grid, are lines of the row's own
+/// text: their paragraph marks take its size and they keep no space around them, so the row is
+/// no taller than its text.
+#[test]
+fn empty_and_padding_cells_are_lines_of_their_rows_text() {
+    for size in [7.5, 9.5] {
+        let cell = |t: &str, x0: f64, top: f64| Cell { text: t.into(), size, span: 1, rect: [x0, top - size, x0 + 60.0, top], ..Cell::default() };
+        let t = Table {
+            rect: [72.0, 600.0, 400.0, 700.0],
+            cols: vec![72.0, 200.0, 330.0],
+            rows: vec![
+                vec![cell("1.", 72.0, 700.0), cell("Enter the amount", 200.0, 700.0), cell("1.", 330.0, 700.0)],
+                vec![cell("2.", 72.0, 680.0), Cell { text: String::new(), size: 11.0, span: 1, ..Cell::default() }],
+            ],
+            ruled: None,
+        };
+        let word = crate::as_word::table(&t);
+        let row = &word.rows[1];
+        assert_eq!(row.cells.len(), 3, "{size}");
+        for c in row.cells.iter().skip(1) {
+            let craft_wordmodel::Block::Para(p) = &*c.blocks[0] else { panic!("{size}: a paragraph") };
+            assert!(p.plain_text().is_empty(), "{size}");
+            assert_eq!(p.mark.size, Some(size as f32), "{size}: {:?}", p.mark);
+            assert_eq!(p.props.space_after, Some(0.0), "{size}: {:?}", p.props);
+        }
+    }
+}
+
 /// A link set inside a cell's paragraph splits it into the part before, which ends on the link's
 /// line, and the part after, which starts there though its box reaches back to the cell's edge
 /// on the rows below: the cell reads in the order of those rows, the links where they stand.

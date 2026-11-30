@@ -422,6 +422,10 @@ fn shaded_table_painted(
                 let size = if empty { row_size.unwrap_or(c.size) } else { c.size };
                 let mut p = Paragraph::new();
                 p.props = cell_spacing(size, line_ratio);
+                // A paragraph with no text is a line of its mark's size (ECMA-376 §17.3.1.29).
+                if empty {
+                    p.mark.size = Some(layout_number(size) as f32);
+                }
                 for (text, props) in cell_runs(c) {
                     push_text(&mut p, text, props);
                 }
@@ -457,11 +461,20 @@ fn shaded_table_painted(
                 });
                 column = column.saturating_add(span);
             }
-            // A short row is padded to the grid, as Word expects every row to fill it.
+            // A short row is padded to the grid, as Word expects every row to fill it, with cells
+            // as empty as the row's own: a line of the row's smallest text, at the row's pitch.
             for w in widths.iter().skip(column) {
+                let mut p = Paragraph::new();
+                if let Some(size) = row_size {
+                    p.props = cell_spacing(size, line_ratio);
+                    p.mark.size = Some(layout_number(size) as f32);
+                    if let Some(pitch) = tight.filter(|p| *p >= MIN_PITCH * size) {
+                        p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
+                    }
+                }
                 cells.push(craft_wordmodel::Cell {
                     props: CellProps { width: Some(*w), ..CellProps::default() },
-                    blocks: vec![craft_wordmodel::para_block(Paragraph::new())],
+                    blocks: vec![craft_wordmodel::para_block(p)],
                     ..Default::default()
                 });
             }
