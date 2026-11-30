@@ -77,7 +77,8 @@ fn run_script(s: Script, doc: &XfaDoc, session: u64, started: &dyn Fn()) -> XfaO
         started();
         return XfaOutcome { error: Some(why), ..Default::default() };
     }
-    crate::xfa::run_here_with(&s.source, s.objects, &s.event, doc, s.root, true, session, s.limits, started)
+    let reach = crate::xfa::Reach { objects: s.objects, reuse: true, session };
+    crate::xfa::run_here_with(&s.source, reach, &s.event, doc, s.root, s.limits, started)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
