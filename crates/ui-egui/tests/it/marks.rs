@@ -829,8 +829,8 @@ fn shown_at(h: &Rig, at: egui::Pos2) -> egui::Color32 {
         if !clip.contains(at) {
             continue;
         }
-        for t in m.indices.chunks_exact(3) {
-            let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.vertices[i as usize]);
+        for t in m.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
             let cross = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
             let area = cross(b.pos - a.pos, c.pos - a.pos);
             if area.abs() < 1e-6 {
