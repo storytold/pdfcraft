@@ -1147,6 +1147,10 @@ fn japanese_dialogs_errors_and_custom_action_names() {
         ("compare-files", "ファイルを比較"),
         ("sign", "署名用のデジタル ID を設定"),
     ] {
+        // Close the previous modal before opening another; a hosted dialog must not be
+        // inspected through the JavaScript console or another modal's access boundary.
+        ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "none"}));
+        settle(&mut h);
         ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": dialog}));
         // Hosted dialogs publish their access tree on a subsequent frame.
         settle(&mut h);
@@ -1266,6 +1270,16 @@ fn commands_keys_and_typing() {
 #[test]
 fn ctrl_dragging_a_thumbnail_through_the_control_channel_copies_the_page() {
     let (mut h, c) = harness_pages(3);
+    // The control protocol normalizes modifier flags for the host OS. Exercise that same
+    // OS in the shell rather than pairing macOS protocol input with the Linux test shell.
+    let os = if cfg!(target_os = "macos") {
+        egui::os::OperatingSystem::Mac
+    } else if cfg!(target_os = "windows") {
+        egui::os::OperatingSystem::Windows
+    } else {
+        egui::os::OperatingSystem::Nix
+    };
+    craft::ui::testing::windows::set_os(&h.ctx, os);
     ok(&mut h, &c, "ui.set", json!({ "key": "tool", "value": "organize" }));
     h.run_steps(3);
     // The grid cell of a page: the node labelled exactly "Page N" (the checkbox says "Select page N").
