@@ -933,8 +933,6 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
-    /// A calculate script finds its siblings by name and yields its last expression, and a
-    /// value it sets comes back as an effect.
     /// `resolveNode` reaches a repeated subform's instance manager by `_name`, from a node, through a path and from `xfa`, as
     /// `table._row` does; a name with no instances there is `null`.
     #[test]
@@ -967,6 +965,8 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("1"), "{o:?}");
     }
 
+    /// A calculate script finds its siblings by name and yields its last expression, and a
+    /// value it sets comes back as an effect.
     #[test]
     fn calculate_scripts_see_siblings_by_name_and_yield_their_last_expression() {
         let o = go("qty.rawValue * price.rawValue", "form1[0].page1[0].total[0]", "calculate");
