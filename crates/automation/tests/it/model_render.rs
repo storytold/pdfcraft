@@ -247,6 +247,7 @@ fn a_pick_finds_the_model_exactly_where_the_picture_shows_it() {
     assert_eq!((hit["mesh"].as_u64(), hit["triangle"].as_u64()), (Some(1), Some(1)), "{hit}");
     assert!(hit["point"][2].as_f64().unwrap().abs() < 1e-9, "the triangle lies at z = 0: {hit}");
     assert_eq!(hit["normal"], json!([0.0, 0.0, 1.0]), "it faces +z");
+    assert!(hit["part"].is_null(), "a model with no product tree has no part: {hit}");
     // The default perspective view meets the model too.
     let hit = json_of(a.call("model_pick", &json!({ "doc": doc, "page": 1, "at": [256, 256] })).unwrap());
     assert!(!hit["hit"].is_null(), "{hit}");
@@ -372,4 +373,52 @@ fn a_wrong_orbit_is_a_clear_error() {
         let err = a.call("model_render", &args).unwrap_err().to_string();
         assert!(err.contains("orbit must be") && err.contains(reason), "{bad}: {err}");
     }
+}
+
+/// A PRC model whose root "Assembly" holds parts "Left" and "Right", one triangle each at z = 0
+/// facing +z, centred at x = -2 and x = 2, in hexadecimal.
+fn assembly_prc_hex() -> String {
+    use craft_prc::{MeshScene, SceneMesh, SceneNode, ScenePrimitive, write_prc};
+    let mesh = |x: f64| SceneMesh {
+        name: None,
+        primitives: vec![ScenePrimitive {
+            positions: vec![[x - 1.0, -1.0, 0.0], [x + 1.0, -1.0, 0.0], [x, 1.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            ..ScenePrimitive::default()
+        }],
+    };
+    let node = |name: &str, mesh: Option<usize>, children: Vec<usize>| SceneNode { name: Some(name.into()), matrix: None, mesh, children };
+    let scene = MeshScene {
+        nodes: vec![node("Assembly", None, vec![1, 2]), node("Left", Some(0), vec![]), node("Right", Some(1), vec![])],
+        roots: vec![0],
+        meshes: vec![mesh(-2.0), mesh(2.0)],
+        units_in_mm: 1.0,
+        ..MeshScene::default()
+    };
+    write_prc(&scene).unwrap().prc.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn a_pick_names_the_part_of_the_assembly_under_it() {
+    let (dir, mut a) = setup("pick-part");
+    std::fs::write(dir.join("in/assembly.pdf"), pdf("PRC", &assembly_prc_hex())).unwrap();
+    let doc = open(&mut a, "assembly.pdf");
+    let view = json!({ "doc": doc, "page": 1, "width": 100, "height": 50, "direction": [0, 0, -1], "perspective": false });
+    let mut parts: Vec<(String, u64)> = Vec::new();
+    for x in 0..100 {
+        let mut args = view.clone();
+        args["at"] = json!([f64::from(x) + 0.5, 25.5]);
+        let hit = json_of(a.call("model_pick", &args).unwrap())["hit"].clone();
+        if hit.is_null() {
+            continue;
+        }
+        let part = (hit["part"]["label"].as_str().unwrap().to_owned(), hit["part"]["node"].as_u64().unwrap());
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts.sort();
+    let labels: Vec<&str> = parts.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, ["Left", "Right"], "each part is named, never the assembly above them: {parts:?}");
+    assert!(parts.iter().all(|&(_, n)| n > 1), "the assembly is node 1: {parts:?}");
 }

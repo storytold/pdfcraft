@@ -312,8 +312,9 @@ with an error, and the annotation's own views, lighting and render modes are not
 
 `model_pick` takes the same arguments plus `at`, a pixel position `[x, y]` from the picture's
 top left (pixel (i, j)'s centre is `[i + 0.5, j + 0.5]`), and says what of the model lies there:
-`{"hit": {"mesh", "triangle", "point", "normal", "distance"}}` (mesh and triangle counted from 1,
-point and normal in model coordinates), or `{"hit": null}` over the background. A position
+`{"hit": {"mesh", "triangle", "point", "normal", "distance", "part"}}` (mesh and triangle counted from 1,
+point and normal in model coordinates, part the model-tree part as `{"node", "label"}`, node counted
+from 1 in the tree's depth-first order, or null for a model with no product tree), or `{"hit": null}` over the background. A position
 outside the picture is an error.
 
 ## Viewer navigation history

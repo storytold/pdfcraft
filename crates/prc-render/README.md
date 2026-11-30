@@ -18,6 +18,7 @@ render(&[WorldMesh], &Camera, &RenderOptions) -> Result<Image, RenderError>
 Camera::ray_through(x, y, width, height) -> Result<Ray, RenderError>   // the ray through an image position
 pick(&[WorldMesh], &Ray) -> Option<Hit>                              // the nearest triangle on it
 PickIndex::new(&[WorldMesh]) / .pick(&Ray) / .pick_where(&Ray, max_distance, include)
+part_of(&prc.model_tree()?, mesh.placement?) -> Option<usize>          // the model-tree part a hit's mesh belongs to
 nav::Orbit::named(NamedView, perspective, Upright) / nav::Orbit::looking(direction, up, perspective)
 orbit.turn(yaw, pitch) / pan_by([right, up]) / zoom_at(&Bounds, reach, aspect, factor, [right, up]) / anchor_at(&Camera, point) / centre_on / refit
 orbit.camera(&Bounds, nav::reach(&[WorldMesh], &Bounds), aspect) -> Result<Camera, RenderError>

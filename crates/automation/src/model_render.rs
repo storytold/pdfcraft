@@ -60,7 +60,7 @@ impl Automation {
                 Camera::fit_meshes(&meshes, direction, up_for(direction), perspective, aspect).map_err(failed)?
             }
         };
-        Ok(ModelView { meshes, camera, width, height })
+        Ok(ModelView { meshes, camera, width, height, prc })
     }
 }
 
@@ -70,6 +70,8 @@ pub(crate) struct ModelView {
     pub(crate) camera: Camera,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// The parsed model, for its product tree.
+    pub(crate) prc: PrcFile,
 }
 
 fn side(a: &Args, key: &str) -> Result<u32> {

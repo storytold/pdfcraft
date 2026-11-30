@@ -19,7 +19,7 @@ mod raster;
 mod render;
 mod vec3;
 
-pub use assemble::{MAX_ASSEMBLED_TRIANGLES, MAX_ASSEMBLED_VERTICES, WorldMesh, assemble, place};
+pub use assemble::{MAX_ASSEMBLED_TRIANGLES, MAX_ASSEMBLED_VERTICES, WorldMesh, assemble, part_of, place};
 pub use pick::{Hit, Ray, pick};
 pub use pick_index::PickIndex;
 pub use render::{Bounds, Camera, Image, Lighting, MAX_RENDER_PIXELS, MAX_RENDER_WORK, Projection, RenderError, RenderOptions, render};
