@@ -1273,6 +1273,7 @@ impl Session {
                 caption,
                 options,
                 actions,
+                beyond_max_len: _,
             } = c;
             read_only.is_some()
                 || required.is_some()
