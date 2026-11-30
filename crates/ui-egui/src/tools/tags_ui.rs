@@ -417,9 +417,10 @@ trailer << /Root 1 0 R >>
     #[test]
     fn the_selected_tag_is_outlined_until_highlight_content_is_off() {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
-            let mut app = PdfCraftApp::new(&cc.egui_ctx);
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
             app.set_option(&cc.egui_ctx, "language", "en").unwrap();
-            app.open_bytes(&cc.egui_ctx, "figures.pdf", None, FIGURES.to_vec()).unwrap();
+            app.open_bytes(&egui::Context::default(), "figures.pdf", None, FIGURES.to_vec()).unwrap();
             app
         });
         h.run_steps(4);
