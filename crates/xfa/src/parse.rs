@@ -1071,8 +1071,11 @@ fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
             leader: non_empty(b.attribute("leader")),
             trailer: non_empty(b.attribute("trailer")),
         },
-        None => child(n, "break")
-            .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b), ..BreakMode::default() }),
+        None => child(n, "break").map_or_else(BreakMode::default, |b| BreakMode {
+            content_area: b.attribute(legacy) == Some("contentArea"),
+            start_new: start_new(b),
+            ..BreakMode::default()
+        }),
     }
 }
 
