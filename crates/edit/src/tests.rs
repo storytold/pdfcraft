@@ -12738,6 +12738,33 @@ fn page_fills_read_boxes_drawn_as_four_lines() {
     assert_eq!(fills[1].color, [1.0, 0.95, 0.82]);
 }
 
+/// A band a form XObject paints is the page's: forms are read where `Do` draws them, under the
+/// transform in force and clipped to their boxes, forms inside forms too, with the page's colour
+/// back after each; a form that draws itself is read once.
+#[test]
+fn page_fills_read_the_bands_forms_paint() {
+    let forms = [
+        ("Band".to_string(), "0.2 0.4 0.8 rg 0 0 612 60 re f /Inner Do".to_string()),
+        ("Inner".to_string(), "0.9 0.1 0.1 rg 36 8 540 30 re f".to_string()),
+        ("Loop".to_string(), "/Loop Do 0 1 0 rg 100 100 50 50 re f".to_string()),
+        ("Back".to_string(), "1 1 0 rg -50 -60 800 900 re f".to_string()),
+    ];
+    let doc = page_with_forms("q 1 0 0 1 0 -20 cm /Band Do Q /Loop Do 20 300 40 40 re f q 0.5 0 0 0.5 100 100 cm /Back Do Q", &forms);
+    let fills = page_fills(&doc, 0).unwrap();
+    let got: Vec<([f64; 4], [f64; 3])> = fills.iter().map(|f| (f.rect, f.color)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ([0.0, -20.0, 612.0, 40.0], [0.2, 0.4, 0.8]),
+            ([36.0, -12.0, 576.0, 18.0], [0.9, 0.1, 0.1]),
+            ([100.0, 100.0, 150.0, 150.0], [0.0, 1.0, 0.0]),
+            ([20.0, 300.0, 60.0, 340.0], [0.0, 0.0, 0.0]),
+            // Painted past the form's box, which clips it, scaled with it onto the page.
+            ([100.0, 100.0, 406.0, 496.0], [1.0, 1.0, 0.0]),
+        ]
+    );
+}
+
 #[test]
 fn page_fills_leave_out_translucent_fills_and_stay_bounded() {
     let doc = page_with(|doc| {
