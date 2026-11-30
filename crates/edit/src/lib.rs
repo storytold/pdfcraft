@@ -47,7 +47,7 @@ mod rules;
 pub use rules::{PaintedRule, page_rules, painted_rules};
 mod fills;
 mod hide_text;
-pub use fills::{Fill, MAX_FILLS, page_fills};
+pub use fills::{Fill, MAX_FILLS, MAX_PATHS, PathMark, page_fills, page_fills_and_paths, page_paths};
 pub use hide_text::{MAX_HIDDEN_FORMS, hide_text};
 pub mod objects;
 pub use objects::{

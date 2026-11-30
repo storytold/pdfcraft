@@ -1,7 +1,8 @@
 //! A page's filled rectangles and their colours: the bands, boxes and cell backgrounds its content
 //! paints, so exports can shade the paragraphs and table cells drawn on them (`w:shd` in Word,
 //! ECMA-376 Part 1 §17.3.1.31 and §17.4.33) instead of losing them, which leaves white text on
-//! a dark band invisible.
+//! a dark band invisible. The same walk reports the other paths a page paints (curves, slanted
+//! lines: pie slices, chart lines, arcs) by their bounds, so exports can tell where a drawing is.
 
 use pdfcraft_content::{Matrix, Op, parse};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
@@ -18,7 +19,23 @@ const MAX_SAVES: usize = 64;
 pub const MAX_FILLS: usize = 4096;
 
 /// A filled rectangle thinner than this (points) is a rule, which [`crate::page_rules`] reports.
-const THIN: f64 = 2.0;
+const THIN: f64 = crate::rules::THIN;
+
+/// At most this many painted paths are returned ([`page_paths`]), as many as fills.
+pub const MAX_PATHS: usize = MAX_FILLS;
+
+/// A painted path that is neither a box nor a ruled line: one with a curve, a slanted line or a
+/// turned rectangle in it (a pie slice, a chart's line, an arc).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathMark {
+    /// A box `[x0, y0, x1, y1]` in default user space that holds what it paints: its points and
+    /// the control points of its curves (which hold the curve, ISO 32000-2 §8.5.2.2), widened by
+    /// half the line width when it is stroked, and clipped to the boxes of the forms it is in.
+    pub rect: [f64; 4],
+    /// The colour it is painted in as sRGB components in 0..=1 (its fill colour when filled, else
+    /// its stroking colour); `None` in a colour space with no plain colour (a pattern).
+    pub color: Option<Rgb>,
+}
 
 /// An opaque filled rectangle on the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +51,12 @@ struct State {
     ctm: Matrix,
     space: Space,
     fill: Option<Rgb>,
+    stroke_space: Space,
+    stroke: Option<Rgb>,
+    /// The line width (`w`) in user space units.
+    line_width: f64,
+    /// The stroking opacity (`CA`); a path stroked fully transparent paints nothing.
+    stroke_alpha: f64,
     /// The fill opacity (`ca`); a fill that isn't opaque is left out, as its colour on the page
     /// depends on what is under it.
     alpha: f64,
@@ -50,6 +73,21 @@ struct State {
 /// ([`crate::MAX_FORM_DEPTH`], [`crate::MAX_FORM_VISITS`]). Curved and slanted paths, patterns,
 /// shadings and translucent fills are left out. At most [`MAX_FILLS`].
 pub fn page_fills(doc: &Document, page: usize) -> Result<Vec<Fill>, EditError> {
+    Ok(page_fills_and_paths(doc, page)?.0)
+}
+
+/// The other paths the page paints ([`PathMark`]), in content order, the page's own and those of
+/// the forms it draws, read as [`page_fills`] reads them: paths with a curve (`c`, `v`, `y`), a
+/// line more than two points out of level and plumb (straighter ones are rules,
+/// [`crate::page_rules`]), or a rectangle turned on the page, filled or stroked. Paths only
+/// clipped (`n`), and fills or strokes fully transparent (`ca` or `CA` 0), paint nothing and are
+/// left out. At most [`MAX_PATHS`].
+pub fn page_paths(doc: &Document, page: usize) -> Result<Vec<PathMark>, EditError> {
+    Ok(page_fills_and_paths(doc, page)?.1)
+}
+
+/// [`page_fills`] and [`page_paths`] in one reading of the page.
+pub fn page_fills_and_paths(doc: &Document, page: usize) -> Result<(Vec<Fill>, Vec<PathMark>), EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -61,12 +99,133 @@ pub fn page_fills(doc: &Document, page: usize) -> Result<Vec<Fill>, EditError> {
     }
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
-    let mut out: Vec<Fill> = Vec::new();
+    let mut out = Painted::default();
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    let st = State { ctm: Matrix::IDENTITY, space: Space::Gray, fill: Some([0.0; 3]), alpha: 1.0, clip: None };
+    let st = State {
+        ctm: Matrix::IDENTITY,
+        space: Space::Gray,
+        fill: Some([0.0; 3]),
+        stroke_space: Space::Gray,
+        stroke: Some([0.0; 3]),
+        line_width: 1.0,
+        stroke_alpha: 1.0,
+        alpha: 1.0,
+        clip: None,
+    };
     walk(doc, &ops, &resources, st, &mut forms, &mut out);
-    out.truncate(MAX_FILLS);
-    Ok(out)
+    out.fills.truncate(MAX_FILLS);
+    out.paths.truncate(MAX_PATHS);
+    Ok((out.fills, out.paths))
+}
+
+/// What a walk collects.
+#[derive(Default)]
+struct Painted {
+    fills: Vec<Fill>,
+    paths: Vec<PathMark>,
+}
+
+impl Painted {
+    fn full(&self) -> bool {
+        self.fills.len() >= MAX_FILLS && self.paths.len() >= MAX_PATHS
+    }
+}
+
+/// The current path's extent and whether it is drawing rather than boxes and rules.
+#[derive(Default)]
+struct Trace {
+    /// The box of its points and control points on the page.
+    bounds: Option<[f64; 4]>,
+    /// It has a curve, a slanted line or a turned rectangle.
+    drawn: bool,
+    /// The current point and where the current subpath started.
+    at: Option<(f64, f64)>,
+    start: Option<(f64, f64)>,
+}
+
+impl Trace {
+    fn add(&mut self, p: (f64, f64)) {
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            return;
+        }
+        let b = self.bounds.get_or_insert([p.0, p.1, p.0, p.1]);
+        *b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
+    }
+
+    /// A straight segment from the current point to `b`: slanted past what [`crate::page_rules`]
+    /// takes for a rule, it is drawing.
+    fn line_to(&mut self, b: (f64, f64)) {
+        self.add(b);
+        if let Some(a) = self.at
+            && (a.0 - b.0).abs().min((a.1 - b.1).abs()) > THIN
+        {
+            self.drawn = true;
+        }
+        self.at = Some(b);
+    }
+
+    /// Follows `op`, read in the graphics state `st`: path construction extends the trace, and
+    /// painting the path (or only clipping to it, `n`) ends it, reporting it to `out` when it is
+    /// drawing ([`path_mark`]).
+    fn read(&mut self, op: &Op, st: &State, out: &mut Painted) {
+        let o = op.op.as_slice();
+        match o {
+            b"m" => {
+                if let Some([x, y]) = op.nums::<2>() {
+                    let p = st.ctm.apply(x, y);
+                    self.add(p);
+                    (self.at, self.start) = (Some(p), Some(p));
+                }
+            }
+            b"l" => {
+                if let Some([x, y]) = op.nums::<2>() {
+                    self.line_to(st.ctm.apply(x, y));
+                }
+            }
+            b"re" => {
+                if let Some([x, y, w, h]) = op.nums::<4>() {
+                    let q = [st.ctm.apply(x, y), st.ctm.apply(x + w, y), st.ctm.apply(x + w, y + h), st.ctm.apply(x, y + h)];
+                    (self.at, self.start) = (Some(q[0]), Some(q[0]));
+                    self.add(q[0]);
+                    for p in [q[1], q[2], q[3], q[0]] {
+                        self.line_to(p);
+                    }
+                }
+            }
+            b"h" => {
+                if let Some(b) = self.start {
+                    self.line_to(b);
+                }
+            }
+            b"c" | b"v" | b"y" => {
+                // The curve lies in the hull of its control points (ISO 32000-2 §8.5.2.2).
+                let nums: Vec<f64> = op.operands.iter().filter_map(|o| o.as_f64()).take(6).collect();
+                for [x, y] in nums.as_chunks::<2>().0 {
+                    let p = st.ctm.apply(*x, *y);
+                    self.add(p);
+                    self.at = Some(p);
+                }
+                self.drawn = true;
+            }
+            b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" => {
+                if matches!(o, b"b" | b"b*" | b"s")
+                    && let Some(b) = self.start
+                {
+                    self.line_to(b);
+                }
+                let (filled, stroked) = (!matches!(o, b"S" | b"s"), matches!(o, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s"));
+                let painted = std::mem::take(self);
+                if out.paths.len() < MAX_PATHS
+                    && painted.drawn
+                    && let Some(mark) = path_mark(st, painted.bounds, filled, stroked)
+                {
+                    out.paths.push(mark);
+                }
+            }
+            b"n" => *self = Trace::default(),
+            _ => {}
+        }
+    }
 }
 
 /// The form XObjects a page's walk is inside, and what it may still spend on them.
@@ -77,7 +236,7 @@ struct Forms {
 
 /// The fills `ops` paint, read with `resources` from the graphics state `st`, into `out`; a form
 /// they draw is read in turn, as a `q … Q` around its content.
-fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut Forms, out: &mut Vec<Fill>) {
+fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut Forms, out: &mut Painted) {
     let (mut held_cs, mut held_gs, none) = (None, None, Dict::new());
     let cs_res = crate::text::resource_dict(doc, resources, b"ColorSpace", &mut held_cs).unwrap_or(&none);
     let gstates = crate::text::resource_dict(doc, resources, b"ExtGState", &mut held_gs).unwrap_or(&none);
@@ -88,10 +247,12 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
     let mut rects: Vec<[(f64, f64); 4]> = Vec::new();
     let mut corners: Vec<(f64, f64)> = Vec::new();
     let mut other = false;
+    let mut trace = Trace::default();
     for op in ops {
-        if out.len() >= MAX_FILLS {
+        if out.full() {
             break;
         }
+        trace.read(op, &st, out);
         match op.op.as_slice() {
             b"q" => {
                 if saved.len() < MAX_SAVES {
@@ -115,9 +276,19 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
             b"g" => (st.space, st.fill) = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
             b"rg" => (st.space, st.fill) = (Space::Rgb, op.nums::<3>()),
             b"k" => (st.space, st.fill) = (Space::Cmyk, op.nums::<4>().map(cmyk)),
+            b"G" => (st.stroke_space, st.stroke) = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
+            b"RG" => (st.stroke_space, st.stroke) = (Space::Rgb, op.nums::<3>()),
+            b"K" => (st.stroke_space, st.stroke) = (Space::Cmyk, op.nums::<4>().map(cmyk)),
             // Named spaces (an ICC profile, Indexed, Separation, Lab) through the resources.
             b"cs" => (st.space, st.fill) = set_space(doc, op, cs_res),
+            b"CS" => (st.stroke_space, st.stroke) = set_space(doc, op, cs_res),
             b"sc" | b"scn" => st.fill = set_colour(&st.space, op),
+            b"SC" | b"SCN" => st.stroke = set_colour(&st.stroke_space, op),
+            b"w" => {
+                if let Some([w]) = op.nums::<1>().filter(|[w]| w.is_finite() && *w >= 0.0) {
+                    st.line_width = w;
+                }
+            }
             b"gs" => {
                 let mut held = None;
                 let gstate = match op.name(0).and_then(|n| gstates.get(n)) {
@@ -126,6 +297,12 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                 };
                 if let Some(ca) = gstate.and_then(|g| g.get(b"ca")).and_then(|v| doc.resolve(v).as_f64()) {
                     st.alpha = if ca.is_finite() { ca } else { 0.0 };
+                }
+                if let Some(ca) = gstate.and_then(|g| g.get(b"CA")).and_then(|v| doc.resolve(v).as_f64()) {
+                    st.stroke_alpha = if ca.is_finite() { ca } else { 0.0 };
+                }
+                if let Some(w) = gstate.and_then(|g| g.get(b"LW")).and_then(|v| doc.resolve(v).as_f64()).filter(|w| w.is_finite() && *w >= 0.0) {
+                    st.line_width = w;
                 }
             }
             b"re" => match op.nums::<4>() {
@@ -165,7 +342,8 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                         Some(c) => thick([r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[2]), r[3].min(c[3])]),
                         None => Some(r),
                     };
-                    out.extend(rects.iter().filter_map(upright_box).filter_map(clipped).map(|rect| Fill { rect, color }));
+                    let room = MAX_FILLS.saturating_sub(out.fills.len());
+                    out.fills.extend(rects.iter().filter_map(upright_box).filter_map(clipped).map(|rect| Fill { rect, color }).take(room));
                 }
                 (rects, other) = (Vec::new(), false);
             }
@@ -194,6 +372,38 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
         }
     }
 }
+
+/// The mark a drawn path with `bounds` leaves when painted in `st` (filled, stroked or both), or
+/// `None` when it paints nothing: no points, every paint fully transparent, or all of it outside
+/// the forms' boxes.
+fn path_mark(st: &State, bounds: Option<[f64; 4]>, filled: bool, stroked: bool) -> Option<PathMark> {
+    let (filled, stroked) = (filled && st.alpha > 0.0, stroked && st.stroke_alpha > 0.0);
+    let mut r = bounds?;
+    if !(filled || stroked) {
+        return None;
+    }
+    if stroked {
+        // Half the line on each side of the path, on the page (the transform's area scale).
+        let (o, x, y) = (st.ctm.apply(0.0, 0.0), st.ctm.apply(1.0, 0.0), st.ctm.apply(0.0, 1.0));
+        let scale = ((x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0)).abs().sqrt();
+        let half = (st.line_width * scale / 2.0).min(MAX_HALF_WIDTH);
+        if half.is_finite() {
+            r = [r[0] - half, r[1] - half, r[2] + half, r[3] + half];
+        }
+    }
+    if let Some(c) = st.clip {
+        r = [r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[2]), r[3].min(c[3])];
+    }
+    if !(r.iter().all(|v| v.is_finite()) && r[0] <= r[2] && r[1] <= r[3]) {
+        return None;
+    }
+    let color = if filled { st.fill } else { st.stroke }.map(|c| c.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }));
+    Some(PathMark { rect: r, color })
+}
+
+/// Half the widest line [`crate::painted_rules`] reads as a line (points): a wider stroke widens a
+/// path's box no further.
+const MAX_HALF_WIDTH: f64 = crate::rules::MAX_WIDTH / 2.0;
 
 /// Ends the straight-line subpath in `corners`: four corners (a fifth back on the first is the
 /// same box) go to `rects` as a rectangle. Returns whether it was something else, which makes the

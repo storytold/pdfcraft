@@ -12830,6 +12830,56 @@ fn page_fills_leave_out_translucent_fills_and_stay_bounded() {
     assert!(fills.iter().all(|f| f.rect == [10.0, 10.0, 60.0, 60.0]), "the half-transparent box is left out");
 }
 
+/// A pie slice, a chart's slanted line and a turned box are drawing, reported by the box of their
+/// points and control points; boxes, rules, clipping paths and paths painted fully transparent
+/// are not.
+#[test]
+fn page_paths_report_the_curves_and_slanted_lines_a_page_paints() {
+    let doc = page_with(|doc| {
+        let gs = |k: &[u8]| -> Object { Object::Dict([(k.to_vec(), Object::Real(0.0))].into_iter().collect()) };
+        let ext: Dict = [(b"Clear".to_vec(), gs(b"ca")), (b"NoInk".to_vec(), gs(b"CA"))].into_iter().collect();
+        let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
+        let content = doc.add(Stream::flate(
+            Dict::new(),
+            // A slice (a curve) filled blue under a transform; a slanted line stroked red 4 wide;
+            // a box and a rule; a curve only clipped to; a box turned 45 degrees, filled; a curve
+            // filled fully transparent, and one stroked fully transparent.
+            b"q 2 0 0 2 0 0 cm 0 0 1 rg 50 50 m 50 70 l 60 70 70 60 70 50 c h f Q \
+              1 0 0 RG 4 w 10 10 m 40 30 l S \
+              0 g 100 100 30 30 re f 100 200 m 150 200 l S \
+              10 250 m 20 260 30 260 40 250 c W n \
+              q 0.7071 0.7071 -0.7071 0.7071 150 20 cm 0 g 0 0 10 10 re f Q \
+              q /Clear gs 10 150 m 20 160 30 160 40 150 c f Q \
+              q /NoInk gs 10 150 m 20 160 30 160 40 150 c S Q",
+        ));
+        (Object::Ref(content), resources)
+    });
+    let paths = page_paths(&doc, 0).unwrap();
+    let rects: Vec<[f64; 4]> = paths.iter().map(|p| p.rect.map(|v| (v * 100.0).round() / 100.0)).collect();
+    assert_eq!(rects, vec![[100.0, 100.0, 140.0, 140.0], [8.0, 8.0, 42.0, 32.0], [142.93, 20.0, 157.07, 34.14]]);
+    assert_eq!(paths.iter().map(|p| p.color).collect::<Vec<_>>(), vec![Some([0.0, 0.0, 1.0]), Some([1.0, 0.0, 0.0]), Some([0.0; 3])]);
+    // The boxes are still fills, and only they.
+    let (fills, again) = page_fills_and_paths(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[100.0, 100.0, 130.0, 130.0]]);
+    assert_eq!(again, paths);
+    assert_eq!(page_paths(&doc, 1), Err(EditError::NoSuchPage(1)));
+}
+
+/// A form's curves are the page's, clipped to the form's box; the count is bounded.
+#[test]
+fn page_paths_read_forms_and_stay_bounded() {
+    let forms = [("Pie".to_string(), "0 0 1 rg 500 500 m 700 500 700 900 500 900 c f".to_string())];
+    let doc = page_with_forms("q 1 0 0 1 0 -100 cm /Pie Do Q", &forms);
+    let paths = page_paths(&doc, 0).unwrap();
+    assert_eq!(paths.iter().map(|p| p.rect).collect::<Vec<_>>(), vec![[500.0, 400.0, 612.0, 692.0]], "clipped to the form's box");
+
+    let doc = page_with(|doc| {
+        let many = "0 g ".to_string() + &"0 0 m 10 10 20 10 30 0 c f ".repeat(MAX_PATHS + 10);
+        (Object::Ref(doc.add(Stream::flate(Dict::new(), many.as_bytes()))), Dict::new())
+    });
+    assert_eq!(page_paths(&doc, 0).unwrap().len(), MAX_PATHS);
+}
+
 #[test]
 fn repeated_content_references_share_one_decode_budget() {
     // One 1 MiB stream (a kilobyte on disk) named 300 times by the page's /Contents.

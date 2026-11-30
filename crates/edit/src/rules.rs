@@ -17,7 +17,7 @@ pub const MAX_RULES: usize = 4096;
 
 /// A segment whose ends differ by at most this much across its run (points) is horizontal or
 /// vertical; a filled rectangle at most this thick is a bar drawn as a rule.
-const THIN: f64 = 2.0;
+pub(crate) const THIN: f64 = 2.0;
 
 /// The page's ruled lines, each as its box `[x0, y0, x1, y1]` in default user space (`x0 <= x1`,
 /// `y0 <= y1`; a stroke has zero thickness): horizontal and vertical straight segments of stroked
@@ -41,7 +41,7 @@ pub struct PaintedRule {
 }
 
 /// The longest line width read (points): wider is a filled area, not a line.
-const MAX_WIDTH: f64 = 72.0;
+pub(crate) const MAX_WIDTH: f64 = 72.0;
 
 /// A colour space and the colour set in it (`None`: not a plain colour).
 type Paint = (Space, Option<Rgb>);
