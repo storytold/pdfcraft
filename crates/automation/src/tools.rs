@@ -700,7 +700,7 @@ pub fn tools() -> Vec<ToolDef> {
         t("form_delete_field", "Delete a field", "Delete a form field and all its widgets, or with widget only that one: one radio button of a group (widget n is the nth of the radio group's options in form_fields), or one copy of a duplicated field. A field's last widget takes the field with it. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "field": { "type": "string" }, "widget": { "type": "integer", "minimum": 1, "description": "Delete only this widget (1-based)." } }), &["doc", "field"])),
-        t("form_copy_field", "Copy a form field on its page", "Copy one widget of a form field onto its page as independent fields with their own value and appearance, named Test, Test#1, Test#2, … after the source. widget selects the widget (1-based; default 1). page defaults to the widget's page. count is 1 to 100 (default 1); offset moves each copy in displayed points right/down (default [12, -12]). Signature data and password values are not copied. Undoable.")
+        t("form_copy_field", "Copy a form field on its page", "Copy one widget of a form field onto its page as independent fields with their own value and appearance, named Test, Test#1, Test#2, … after the source. widget selects the widget (1-based; default 1). page defaults to the widget's page. count is 1 to 100 (default 1); offset moves each copy in displayed points right/down (default [12, 12]). Signature data and password values are not copied. Undoable.")
             .with(schema(json!({
                 "doc": doc(),
                 "field": { "type": "string" },

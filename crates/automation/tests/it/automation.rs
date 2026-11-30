@@ -5923,10 +5923,31 @@ fn copying_a_field_on_the_same_page_through_tools() {
     // A second copy continues the numbering; the 1-based widget/page reach the first widget.
     let out = ok(&mut a, "form_copy_field", json!({ "doc": doc, "field": "name", "widget": 1, "page": 1 }));
     assert_eq!(out["fields"], json!(["name#3"]));
+    // `offset` is displayed points, right/down: [0, 25] moves the copy down the screen.
+    let rect = |a: &mut Automation, name: &str| -> Vec<f64> {
+        let fields = ok(a, "form_fields", json!({ "doc": doc }));
+        fields["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .and_then(|f| f["rect"].as_array())
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    };
+    let source = rect(&mut a, "name");
+    let out = ok(&mut a, "form_copy_field", json!({ "doc": doc, "field": "name", "offset": [0, 25] }));
+    assert_eq!(out["fields"], json!(["name#4"]));
+    let moved = rect(&mut a, "name#4");
+    assert!((moved[0] - source[0]).abs() < 0.01, "no sideways move: {source:?} -> {moved:?}");
+    assert!((moved[1] - source[1] - 25.0).abs() < 0.01, "25 points down the screen: {source:?} -> {moved:?}");
     // Bad arguments are refused before any edit.
     assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "nope" })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "name", "widget": 2 })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "name", "offset": [1, 2, 3] })), Err(ToolError::InvalidArgs(_))));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));

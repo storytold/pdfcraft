@@ -881,13 +881,15 @@ impl Automation {
         let doc = self.doc(a)?;
         let field = doc.form.iter().find(|f| f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
         let widgets = field.widgets.len();
-        let widget = a.opt_int("widget")?.map_or(Ok(0), |w| {
-            usize::try_from(w)
+        let widget = match a.opt_int("widget")? {
+            Some(w) => usize::try_from(w)
                 .ok()
                 .and_then(|w| w.checked_sub(1))
                 .filter(|w| *w < widgets)
-                .ok_or_else(|| bad(format!("widget must be 1 to {widgets}: {name} has {widgets} widgets")))
-        })?;
+                .ok_or_else(|| bad(format!("widget must be 1 to {widgets}: {name} has {widgets} widgets")))?,
+            None if widgets > 0 => 0,
+            None => return Err(bad(format!("{name} has no widgets"))),
+        };
         let page = match a.opt_int("page")? {
             Some(p) => usize::try_from(p).ok().and_then(|p| p.checked_sub(1)).ok_or_else(|| bad("page must be 1 or more"))?,
             None => field
@@ -905,8 +907,11 @@ impl Automation {
                 let n = |i: usize| v[i].as_f64().ok_or_else(|| bad("offset must be [dx, dy]"));
                 [n(0)?, n(1)?]
             }
-            None => [12.0, -12.0],
+            None => [12.0, 12.0],
         };
+        // `offset` is displayed right/down; the engine places copies in user space. A zero offset
+        // is a copy exactly on top, which the move helper refuses.
+        let offset = if offset == [0.0, 0.0] { offset } else { doc.object_move_offset(page, offset).map_err(failed)? };
         let mut out = self.apply(a, Edit::CopyField { name, widget, page, count, offset })?;
         let doc = self.doc(a)?;
         let copied: Vec<String> = doc.form.iter().map(|f| f.name.clone()).filter(|n| !before.contains(n)).collect();

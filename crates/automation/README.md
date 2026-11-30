@@ -126,7 +126,7 @@ Prepare ▸ right-click a field ▸ **Create Copy on This Page**. Each copy is i
 own value, appearance and action dictionaries, and is named `Test#1`, `Test#2`, … after the
 source. `widget` picks the source widget (1-based, default 1) and `page` the page to copy onto
 (1-based, default the widget's page); `count` is 1–100 and `offset` moves each copy from the
-source in displayed points, right/down (default `[12, -12]`). Signature data and password values
+source in displayed points, right/down (default `[12, 12]`). Signature data and password values
 are not copied. The result lists the copies' names in `fields`. Undoable.
 
 ```json
