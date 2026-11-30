@@ -1,11 +1,11 @@
 //! The font programs PdfCraft draws the standard 14 fonts with when a document names one without
 //! embedding it.
 
-use hayro::hayro_interpret::font::StandardFont;
+use craft_pdf::interpret::font::StandardFont;
 use pdfcraft_fonts::Std14;
 
 /// The program PdfCraft draws `face` with when a document doesn't embed it: one of the
-/// BSD-3-Clause Foxit substitutes bundled with the vendored renderer (`ATTRIBUTION.toml`), as a
+/// BSD-3-Clause Foxit substitutes bundled with the shared renderer (`ATTRIBUTION.toml`), as a
 /// bare CFF font (what a `/FontFile3` of subtype `/Type1C` holds, ISO 32000-2 §9.9). A document
 /// that embeds it shows its text in the glyphs PdfCraft already draws it with.
 pub fn standard_font_program(face: Std14) -> Vec<u8> {
