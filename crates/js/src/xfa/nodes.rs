@@ -312,8 +312,15 @@ fn node_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Ok(JsValue::from(true));
     }
     let key = text(&key, ctx)?;
-    let value = arg(args, 2);
-    let value = if value.is_null() || value.is_undefined() { String::new() } else { text(&value, ctx)? };
+    let raw = arg(args, 2);
+    if key == "selectedIndex" {
+        // a choice list's selection; on any other node the write is taken as before
+        let i = raw.to_number(ctx)?;
+        if choice::set_selected_index(&mut host(ctx)?.borrow_mut(), idx, i) {
+            return Ok(JsValue::from(true));
+        }
+    }
+    let value = if raw.is_null() || raw.is_undefined() { String::new() } else { text(&raw, ctx)? };
     let mut h = host(ctx)?.borrow_mut();
     let Some(n) = h.nodes.get(idx) else { return Ok(JsValue::from(true)) };
     let som = n.som.to_string();
