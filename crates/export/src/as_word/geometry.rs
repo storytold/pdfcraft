@@ -140,8 +140,8 @@ const MAX_STRIP: f64 = 6.0;
 const MAX_STRIP_SHARE: f64 = 0.25;
 
 /// A rule painted along the bottom edge of `band` (`top`: its top edge), as a thin fill in
-/// another colour lying over that edge across the band's width (a gold line under a navy title
-/// band): its colour and thickness. Without it the band's border takes the band's own colour
+/// another colour lying over that edge across the band's width (a line of an accent colour
+/// under a title band): its colour and thickness. Without it the band's border takes the band's own colour
 /// and the rule is lost.
 pub(crate) fn edge_strip(fills: &[Fill], band: [f64; 4], top: bool) -> Option<([f64; 3], f64)> {
     let height = band[3] - band[1];

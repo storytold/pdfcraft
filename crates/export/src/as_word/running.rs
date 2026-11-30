@@ -163,8 +163,8 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
         return running;
     }
     // The text of a table a Tagged PDF declares is the table's, though a table that runs over
-    // several pages repeats its header at the top of each: "At least" over p1040's EIC tables is
-    // no running header. (A table found from the layout alone may be a row of running text.)
+    // several pages repeats its header at the top of each: a column heading repeated over a
+    // table on every page is no running header. (A table found from the layout alone may be a row of running text.)
     let taken: Vec<Vec<bool>> = pages
         .iter()
         .map(|p| {
