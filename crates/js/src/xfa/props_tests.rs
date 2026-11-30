@@ -505,6 +505,21 @@ fn choice_form() -> XfaNode {
     XfaNode { name: "form1".into(), som: "form1[0]".into(), kind: Some(XfaKind::Subform), children: vec![list, plain, text], ..Default::default() }
 }
 
+/// `setItems` takes one column or two (the shown text and the saved value): any other count is refused, the list left as
+/// it was.
+#[test]
+fn set_items_refuses_a_column_count_other_than_1_or_2() {
+    let root = choice_form();
+    let cases = [
+        ("this.setItems('One,Uno,1,Two,Due,2', 3) + ',' + this.length + ',' + this.getDisplayItem(0)", "false,2,Canada"),
+        ("this.setItems('a,b', 0) + ',' + this.setItems('a,b', 1.5) + ',' + this.setItems('a,b', NaN) + ',' + this.length", "false,false,false,2"),
+        ("this.setItems('a,b,c', 1) + ',' + this.length + ',' + this.setItems('x,y', null) + ',' + this.length", "true,3,true,2"),
+    ];
+    for (script, want) in cases {
+        assert_eq!(eval_on(&root, script, "country"), want, "{script}");
+    }
+}
+
 /// `addItem` on a full list adds nothing: not the entry, nor the saved list a saved value would need.
 #[test]
 fn add_item_on_a_full_list_adds_no_saved_list() {
