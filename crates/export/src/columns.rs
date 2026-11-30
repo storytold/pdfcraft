@@ -46,8 +46,9 @@ const FILLS_COLUMN: f64 = 0.6;
 /// it is a heading by the rule the export sets headings with (`layout::level`): a column's
 /// paragraph is longer, a heading beside the band's text may be as tall as that text.
 const MAX_BAND_PIECE: f64 = 3.0;
-/// A gutter is more than this many of the page's word spaces wide ([`word_space`]). Justifying a
-/// line stretches its spaces to about twice their natural width before the line reads as loose,
+/// A gutter is more than this many of the page's natural word spaces wide ([`word_space`]).
+/// Justifying a line stretches its spaces to about twice their natural width before the line reads
+/// as loose,
 /// so a gap of a row's spaces, or a river of them down several rows, is two spaces or less; a
 /// gutter is set wider, typically an em, which is three or four spaces.
 const GUTTER_SPACES: f64 = 2.5;
@@ -573,26 +574,34 @@ fn slab<'a>(text: &[&'a Block], left: f64, width: f64, n: usize) -> Vec<&'a Bloc
     text.iter().copied().filter(|b| !spans(b) && stretch(b) == best).collect()
 }
 
-/// The page's word space (points): the median gap between the words of the rows of `text` that
-/// are wider than a left-out space ([`WORD_GAP`]: the letter gaps of text set a glyph at a time
-/// are not word spaces). `None` when no row's words are known.
+/// The page's natural word space (points): the median gap between the words of the last rows of
+/// the paragraphs of `text` that wrap, wider than a left-out space ([`WORD_GAP`]: the letter gaps
+/// of text set a glyph at a time are not word spaces). A justified paragraph stretches the spaces
+/// of every row but its last, which is set at the face's natural spacing (and ragged), so those
+/// rows tell the space that [`GUTTER_SPACES`] counts in. A page with no such row (lines set one
+/// to a block) gives the median over all its rows. `None` when no row's words are known.
 fn word_space(text: &[&Block]) -> Option<f64> {
-    let mut spaces: Vec<f64> = Vec::new();
+    let (mut natural, mut all): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     'rows: for b in text {
-        for row in &b.row_words {
+        let last = b.row_words.len().saturating_sub(1);
+        for (k, row) in b.row_words.iter().enumerate() {
             for w in row.windows(2) {
-                if spaces.len() >= MAX_SPACES {
+                if all.len() >= MAX_SPACES {
                     break 'rows;
                 }
                 if let [a, z] = w {
                     let gap = z[0] - a[2];
                     if gap.is_finite() && gap > WORD_GAP * b.size {
-                        spaces.push(gap);
+                        all.push(gap);
+                        if k == last && last > 0 {
+                            natural.push(gap);
+                        }
                     }
                 }
             }
         }
     }
+    let mut spaces = if natural.is_empty() { all } else { natural };
     spaces.sort_by(f64::total_cmp);
     spaces.get(spaces.len() / 2).copied()
 }

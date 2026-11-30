@@ -3748,6 +3748,47 @@ fn a_gutter_is_wider_than_the_word_spaces_beside_it() {
     }
 }
 
+/// A justified page stretches the spaces of every row of a paragraph but its last, which keeps the
+/// face's natural spacing: a gutter is counted in natural spaces. Columns of justified text a
+/// little less than an em apart (well over two natural spaces, under three stretched ones) are
+/// columns; the same page with a gap of one and a half natural spaces is not.
+#[test]
+fn a_gutter_is_counted_in_the_natural_spaces_of_last_lines() {
+    for size in [12.0, 16.0] {
+        let page = |gutter: f64| {
+            let width = 30.0 * size;
+            let mut blocks = Vec::new();
+            for k in 0..10 {
+                let top = 700.0 - 4.0 * size * f64::from(k);
+                for x0 in [72.0, 72.0 + width + gutter] {
+                    // Words of 3 em: the first rows justified to the column, `0.4` em apart, the
+                    // last ragged, `0.25` em apart.
+                    let row = |y1: f64, space: f64, end: f64| {
+                        let mut words = Vec::new();
+                        let mut x = x0;
+                        while x + 3.0 * size <= end {
+                            words.push([x, y1 - size, x + 3.0 * size, y1]);
+                            x += 3.0 * size + space;
+                        }
+                        words
+                    };
+                    let rows = vec![
+                        row(top, 0.4 * size, x0 + width),
+                        row(top - 1.2 * size, 0.4 * size, x0 + width),
+                        row(top - 2.4 * size, 0.25 * size, x0 + 0.6 * width),
+                    ];
+                    let text = format!("Paragraph {k} at {x0} is justified across its column, its last line ragged.");
+                    blocks.push(Block { size, row_words: rows, ..block(&text, x0, top - 3.4 * size, x0 + width, top) });
+                }
+            }
+            Page { width: 72.0 * 2.0 + 2.0 * width + gutter, height: 792.0, blocks, ..Page::default() }
+        };
+        let columns = |p: &Page| crate::columns::columns(p).is_some_and(|s| s.columns.len() == 2);
+        assert!(columns(&page(0.75 * size)), "{size}: three natural spaces apart");
+        assert!(!columns(&page(0.375 * size)), "{size}: one and a half natural spaces apart");
+    }
+}
+
 /// A rule drawn across both columns above them is no border of a column's first paragraph, which
 /// it would push down; a rule under a paragraph inside its column still is. The rule across is
 /// drawn where the page has it, a line behind the text.
