@@ -656,7 +656,17 @@ fn column_text(t: &Table) -> Vec<ColumnText> {
 fn cell_runs(c: &Cell) -> Vec<(&str, CharProps)> {
     let style = |size, bold, italic, color, font: &str| with_font(chr(size, bold, italic, color), font);
     if !c.runs.is_empty() && c.runs.iter().map(|r| r.text.as_str()).collect::<String>() == c.text {
-        return c.runs.iter().map(|r| (r.text.as_str(), style(r.size, r.bold, r.italic, r.color, &r.font))).collect();
+        // A lone mark (a bullet, a box to tick) that a symbol font sets at a larger size to draw
+        // it as large as the text is set at the text's size: in Word its size would make its line
+        // taller than the text's, which a line's own text sets in the PDF.
+        let mark = |t: &str| t.trim().chars().count() == 1 && !t.trim().chars().any(char::is_alphanumeric);
+        // The text's size: that of its longest run that is no mark.
+        let text = c.runs.iter().filter(|r| !mark(&r.text)).max_by_key(|r| r.text.chars().count()).map_or(c.size, |r| r.size);
+        return c
+            .runs
+            .iter()
+            .map(|r| (r.text.as_str(), style(if mark(&r.text) { r.size.min(text) } else { r.size }, r.bold, r.italic, r.color, &r.font)))
+            .collect();
     }
     vec![(c.text.as_str(), style(c.size, c.bold, c.italic, c.color, &c.font))]
 }

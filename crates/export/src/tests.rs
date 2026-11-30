@@ -5489,3 +5489,30 @@ fn a_short_last_column_is_a_column() {
         assert_eq!(crate::columns::columns(&p).map(|s| s.columns.len()), Some(3), "{kept}");
     }
 }
+
+/// A bullet that a symbol font sets larger than the text after it, in a cell of several runs, is
+/// set at the text's size in Word, where its size would make each of its lines taller than the
+/// PDF's.
+#[test]
+fn a_mark_in_a_cell_takes_the_size_of_its_text() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    for (size, scale, mark) in [(10.0, 1.5, "\u{2022}"), (9.0, 1.3, "\u{25A1}"), (12.0, 1.4, "\u{25CF}")] {
+        let mut blocks = Vec::new();
+        for k in 0..3u32 {
+            let top = 700.0 - 6.0 * size * f64::from(k);
+            blocks.push(Block { cell: tag(k, 10 * k), size, ..block(&format!("{}.", k + 1), 72.0, top - size, 80.0, top) });
+            let cell = tag(k, 10 * k + 1);
+            for (j, text) in ["first condition of the question", "second condition of the question"].iter().enumerate() {
+                let y = top - 1.2 * size * j as f64;
+                blocks.push(Block { cell, size: scale * size, space_around: [false, true], ..block(mark, 100.0, y - scale * size, 106.0, y) });
+                blocks.push(Block { cell, size, ..block(text, 110.0, y - size, 300.0, y) });
+            }
+        }
+        let page = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+        let xml = part(&docx(&[page], "Chart"), "word/document.xml");
+        let half_points = |s: f64| format!("<w:sz w:val=\"{}\"/>", (2.0 * s).round());
+        let mark_runs: Vec<&str> = xml.split("<w:r>").skip(1).filter(|r| r.split("</w:r>").next().is_some_and(|r| r.contains(mark))).collect();
+        assert!(!mark_runs.is_empty(), "{size}: {xml}");
+        assert!(mark_runs.iter().all(|r| r.contains(&half_points(size))), "{size}: {mark_runs:?}");
+    }
+}
