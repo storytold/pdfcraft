@@ -289,9 +289,14 @@ fn complete_entries(doc: &Document, kind: &[u8]) -> Result<Vec<(String, ObjRef)>
 
 /// Hide the template's visible page, or append its hidden page to the visible pages.
 /// Already matching visibility is a no-op. Refuses a missing name, hiding the last
-/// page, invalid page trees, or unsupported name trees.
+/// page, an alias that also names a different page, invalid page trees, or
+/// unsupported name trees.
 ///
-/// Callers requiring rollback must clone and commit only on success:
+/// An error can leave the document partially changed. For example, the source
+/// name tree may already have changed when the destination update rejects a
+/// branched name tree. A later error can also leave changes to the page tree.
+/// For rollback on error, edit a clone and commit it only on success.
+///
 /// ```
 /// # fn update(doc: &mut pdfcraft_cos::Document) -> Result<(), pdfcraft_organize::OrganizeError> {
 /// let mut working = doc.clone();
@@ -347,8 +352,13 @@ fn set_page_hidden(doc: &mut Document, page: ObjRef, hidden: bool) -> Result<(),
     Ok(())
 }
 /// Insert a template copy before zero-based `at`, clamped to the page count (append).
-/// Return its visible index. With renaming, copied fields get a new page namespace.
-/// Without renaming, widgets share the original fields. Use a working clone for rollback.
+/// Return its zero-based visible index. With renaming, copied fields get a new
+/// page namespace rooted at `P{at}`, using the clamped index. If the root is
+/// taken, the first available numeric suffix (`-1`, `-2`, and so on) is appended.
+/// Without renaming, widgets share the original fields.
+///
+/// Returns an error for a missing template, an invalid page tree or template
+/// object graph, or an exceeded copy limit. Use a working clone for rollback.
 pub fn spawn_template(doc: &mut Document, name: &str, at: usize, rename: bool) -> Result<usize, OrganizeError> {
     let at = at.min(crate::page_count(doc)?);
     spawn_template_page(doc, name, at, rename)?;
