@@ -837,16 +837,24 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
             }));
         }
     }
-    if cfg!(target_os = "windows") && std::env::var_os("WGPU_BACKEND").is_none() {
-        // An explicit power preference delegates adapter ranking to wgpu. In Auto mode
-        // that bypasses our selector, so exclude its problematic GL surface path here.
-        // With no DX12 adapter, the regular startup retry runs native OpenGL.
-        setup.instance_descriptor.backends =
-            if power_chosen && !explicit_renderer { eframe::wgpu::Backends::DX12 } else { eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL };
+    if let Some(backends) =
+        automatic_windows_backends(cfg!(target_os = "windows"), std::env::var_os("WGPU_BACKEND").is_some(), power_chosen, explicit_renderer)
+    {
+        setup.instance_descriptor.backends = backends;
     }
     if cfg!(target_os = "windows") {
         setup.instance_descriptor.backend_options.dx12.presentation_system = dx12_presentation(eframe::wgpu::Dx12SwapchainKind::from_env());
     }
+}
+
+/// A power preference delegates adapter ranking to wgpu, bypassing the selector that declines
+/// its OpenGL surface on Windows. Auto mode must then try DX12 alone before native OpenGL.
+fn automatic_windows_backends(windows: bool, explicit_backend: bool, power_chosen: bool, explicit_renderer: bool) -> Option<eframe::wgpu::Backends> {
+    use eframe::wgpu::Backends;
+    if !windows || explicit_backend {
+        return None;
+    }
+    Some(if power_chosen && !explicit_renderer { Backends::DX12 } else { Backends::DX12 | Backends::GL })
 }
 
 /// Whether wgpu should draw with the adapter it picked on `backend`. On Windows (`windows`) wgpu

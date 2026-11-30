@@ -20,6 +20,19 @@ pub(crate) fn install_runtime(ctx: &egui::Context) {
 }
 
 #[test]
+fn a_power_preference_without_an_explicit_renderer_retries_native_opengl_on_windows() {
+    use eframe::wgpu::Backends;
+    for power in [false, true] {
+        for renderer in [false, true] {
+            assert_eq!(super::automatic_windows_backends(false, false, power, renderer), None);
+            assert_eq!(super::automatic_windows_backends(true, true, power, renderer), None);
+            let expected = if power && !renderer { Backends::DX12 } else { Backends::DX12 | Backends::GL };
+            assert_eq!(super::automatic_windows_backends(true, false, power, renderer), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn on_windows_wgpu_leaves_an_opengl_only_gpu_to_eframes_opengl_renderer() {
     use eframe::wgpu::Backend;
     // Issues #4134 and #5553: an Intel HD 4000 has no Direct3D 12 driver, so wgpu picks its
