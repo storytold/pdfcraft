@@ -363,6 +363,13 @@ fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
     viewport.monitor_size = Some(egui::vec2(1080., 1920.));
     h.run_steps(4);
 
+    h.get_by_role_and_label(Role::Button, "Hand").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Hand);
+    h.get_by_role_and_label(Role::Button, "Select").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
+
     let file = crate::support::menu_row(&h, "File").rect();
     crate::support::open_menu(&mut h, "File");
     let print = crate::support::menu_row(&h, "Print…");
