@@ -348,7 +348,7 @@ impl Layouter<'_> {
                 }
                 (rect, c.y, c.placed)
             }
-            None => (Rect::new(0.0, 0.0, 612.0, 792.0), 0.0, false),
+            None => (super::no_page_rect(), 0.0, false),
         }
     }
 

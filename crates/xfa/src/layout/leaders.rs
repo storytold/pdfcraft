@@ -67,8 +67,7 @@ impl<'t> Layouter<'t> {
     /// The one subform or subform set of the template (its `<proto>` subforms included) whose
     /// `id` (for `#id`) or `name` is `spec`. Of a SOM expression only the last name is looked up.
     /// `None` when none or several different subforms match. A subform a `use` copies keeps its
-    /// `id`, so the prototype and each copy of it match: as they are the same subform, they count
-    /// once.
+    /// `id`, so the prototype and each copy of it match: matches equal in content count once.
     pub(super) fn find_subform(&mut self, spec: &str) -> Option<&'t Node> {
         if let Some(found) = self.found.get(spec) {
             return *found;
@@ -144,7 +143,7 @@ impl<'t> Layouter<'t> {
     /// Where a leader or trailer goes across: the innermost flowed subform's inner width, or the
     /// content area's.
     fn leader_span(&self) -> (f64, f64) {
-        let rect = self.cur.as_ref().map_or(Rect::new(0.0, 0.0, 612.0, 792.0), |c| c.rect);
+        let rect = self.cur.as_ref().map_or_else(super::no_page_rect, |c| c.rect);
         self.frames.last().map_or((rect.x, rect.w), |f| f.inner_width())
     }
 

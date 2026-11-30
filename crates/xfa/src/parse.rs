@@ -1204,19 +1204,19 @@ fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> 
 }
 
 /// How break element `name` ([`break_el`], or the legacy `break`'s `legacy` attribute) moves on,
-/// and its leader and trailer. The legacy `break` has no break leader or trailer (XFA 3.3 p. 632).
+/// and its leader and trailer, read from the same element as its target. The legacy `break` has
+/// no break leader or trailer (XFA 3.3 p. 632).
 fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
-    let el = break_el(n, name);
     let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
-    // Leaders and trailers are read from any break element of that kind.
-    let leader = children(n, name).find_map(|b| non_empty(b.attribute("leader")));
-    let trailer = children(n, name).find_map(|b| non_empty(b.attribute("trailer")));
-    match el {
-        Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b), leader, trailer },
-        None => match child(n, "break") {
-            Some(b) => BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b), leader, trailer },
-            None => BreakMode { leader, trailer, ..BreakMode::default() },
+    match break_el(n, name) {
+        Some(b) => BreakMode {
+            content_area: b.attribute("targetType") == Some("contentArea"),
+            start_new: start_new(b),
+            leader: non_empty(b.attribute("leader")),
+            trailer: non_empty(b.attribute("trailer")),
         },
+        None => child(n, "break")
+            .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b), ..BreakMode::default() }),
     }
 }
 
