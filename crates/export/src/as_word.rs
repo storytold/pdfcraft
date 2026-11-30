@@ -1312,7 +1312,7 @@ impl<'a> Builder<'a> {
                     // A line shows where it sits in the column. Of a paragraph of several lines, whose
                     // box is its longest line, only centring can be told: a ragged-right paragraph
                     // would read as right-aligned.
-                    let one_line = bbox[3] - bbox[1] <= size * 1.7;
+                    let one_line = one_line(bbox[3] - bbox[1], size);
                     if p.props.numbering.is_none() && !led {
                         p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
                     }
