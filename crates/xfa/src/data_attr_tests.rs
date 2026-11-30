@@ -309,6 +309,58 @@ fn an_empty_value_at_a_missing_node_adds_nothing_live_as_in_the_packet() {
 }
 
 #[test]
+fn an_empty_value_at_an_existing_node_or_attribute_clears_it_live_as_in_the_packet() {
+    // `city` is an element; `apt` is the attribute of the `street` data value.
+    for name in ["city", "apt"] {
+        let path = som_to_path(&format!("registration[0].{name}[0]"));
+        let ops = [DataOp::Value { path: path.clone(), text: String::new() }];
+        let xdp = registration("");
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        let tpl = crate::script::template_of(&doc).unwrap();
+        let mut live = parse_datasets(&xdp).unwrap();
+        live.apply(&ops[0]);
+        let w = write_data_ops_with(&mut doc, &tpl, &ops, None).unwrap();
+        assert!(w.written, "{name}: {w:?}");
+        let packet = parse_datasets(&saved(&doc)).unwrap();
+        assert_eq!((live.text_at(&path), packet.text_at(&path)), (Some(""), Some("")), "{name}: {}", saved(&doc));
+    }
+}
+
+#[test]
+fn match_template_rows_added_under_a_data_value_promote_none_of_its_attributes() {
+    let xdp = registration(r#"mergeMode="matchTemplate""#);
+    let ops = [DataOp::Instances { parent: som_to_path("registration[0].street[0]"), name: "line".into(), count: 1 }];
+    let tpl = crate::script::template_of(&Document::open(Arc::new(shell(&xdp))).unwrap()).unwrap();
+    let with_tpl = |d: &mut Document| write_data_ops_with(d, &tpl, &ops, None).unwrap();
+    let parsing = |d: &mut Document| write_data_ops(d, &ops, None).unwrap();
+    for (how, write) in [("with the template", &with_tpl as &dyn Fn(&mut Document) -> _), ("parsing the template", &parsing)] {
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        assert!(write(&mut doc).written, "{how}");
+        let xdp = saved(&doc);
+        // No field binds an attribute in matchTemplate mode (p. 185), so none is copied out.
+        assert!(xdp.contains("<line") && xdp.contains(r#"apt="2""#), "{how}: {xdp}");
+        assert!(!xdp.contains("<apt>") && !xdp.contains("<note>"), "{how}: {xdp}");
+    }
+}
+
+#[test]
+fn an_attribute_kept_beside_its_promoted_element_is_not_updated_live() {
+    // Pins a known difference: in one batch, `street` gains a child and `apt` is set. The packet
+    // judges the batch against the data before it, so `apt` still binds `street`'s attribute
+    // there and both the attribute and the promoted element take `3`. Live, `apt` is already
+    // an element when it is set, so the attribute keeps `2`. Removing the element and the child
+    // in the same batch rebinds the attribute: live reads `2`, the packet `3`.
+    let ops = [
+        DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() },
+        DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() },
+        DataOp::Remove(som_to_path("registration[0].apt[0]")),
+        DataOp::Remove(som_to_path("registration[0].street[0].line[0]")),
+    ];
+    let (live, saved, xdp) = apt_after(&ops, crate::data::DataWriteOptions::new());
+    assert_eq!((live.as_deref(), saved.as_deref()), (Some("2"), Some("3")), "{xdp}");
+}
+
+#[test]
 fn a_data_group_emptied_by_a_script_binds_its_attributes() {
     let xdp = with_street(r#"<street apt="2"><line>99 Candlestick Lane</line></street>"#);
     let doc = Document::open(Arc::new(shell(&xdp))).unwrap();

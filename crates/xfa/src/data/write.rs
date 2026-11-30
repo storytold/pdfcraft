@@ -96,12 +96,13 @@ thread_local! {
 /// Apply `ops` to the datasets packet, in order, as one rewrite of it: everything one script
 /// event changed becomes a single new datasets stream. When the packet is already the stream
 /// `reuse` (written earlier for the same event), that stream is replaced in place instead of
-/// a new one being added. The stream written is in the report. When an op sets a value, the
-/// document's template is parsed on each call for its merge mode, and a template that doesn't
-/// parse gives the default mode; [`write_data_ops_with`] takes a template already parsed.
+/// a new one being added. The stream written is in the report. When an op sets a value or adds
+/// instances, the document's template is parsed on each call for its merge mode, and a template
+/// that doesn't parse gives the default mode; [`write_data_ops_with`] takes a template already
+/// parsed.
 pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
-    let sets_value = ops.iter().any(|op| matches!(op, DataOp::Value { .. }));
-    let own_node = sets_value && with_template(doc, None, |t| t.is_some_and(|t| t.match_template));
+    let adds = ops.iter().any(|op| matches!(op, DataOp::Value { .. } | DataOp::Instances { .. }));
+    let own_node = adds && with_template(doc, None, |t| t.is_some_and(|t| t.match_template));
     write_ops(doc, ops, reuse, own_node, DataWriteOptions::new())
 }
 
@@ -125,7 +126,8 @@ pub fn write_data_ops_with_options(
     write_ops(doc, ops, reuse, tpl.match_template, opts)
 }
 
-/// [`write_data_ops`]; `own_node`: each value gets a data node of its own (`matchTemplate`).
+/// [`write_data_ops`]; `own_node`: each value or instance gets a data node of its own and
+/// promotes no attribute (`matchTemplate`).
 fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node: bool, opts: DataWriteOptions) -> Result<DatasetsWrite, XfaError> {
     // Runs of values (and instances) merge in one pass; a value set twice keeps the last.
     let mut steps: Vec<Vec<Want>> = Vec::new();
@@ -175,7 +177,7 @@ fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node
                     *done += 1;
                     let mut path = parent.clone();
                     path.push((name.clone(), k));
-                    run.push(Want { som: format!("{name}[{k}]"), path, text: String::new(), ensure: true, own_node: false });
+                    run.push(Want { som: format!("{name}[{k}]"), path, text: String::new(), ensure: true, own_node });
                 }
             }
             DataOp::Remove(path) if !path.is_empty() => {
