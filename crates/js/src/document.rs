@@ -447,7 +447,15 @@ const MAX_ITEM_BYTES: usize = 1 << 20;
 // ── the document (global object) ────────────────────────────────────────────────────────────
 
 fn rect_value(args: &[JsValue], c: &mut Context) -> JsResult<[f64; 4]> {
-    let a = arg(args, 0).as_object().ok_or_else(|| error("rect needs an array"))?;
+    let coords = rect_coordinates(&arg(args, 0), c)?;
+    if coords[2] < coords[0] || coords[1] < coords[3] {
+        return Err(error("rect must use left, top, right, bottom order"));
+    }
+    Ok(coords)
+}
+
+pub(crate) fn rect_coordinates(value: &JsValue, c: &mut Context) -> JsResult<[f64; 4]> {
+    let a = value.as_object().ok_or_else(|| error("rect needs an array"))?;
     let a = JsArray::from_object(a)?;
     if a.length(c)? != 4 {
         return Err(error("rect needs four coordinates"));
@@ -458,9 +466,6 @@ fn rect_value(args: &[JsValue], c: &mut Context) -> JsResult<[f64; 4]> {
         if !v.is_finite() || v.abs() > 1e7 {
             return Err(error("rect coordinates are out of range"));
         }
-    }
-    if coords[2] < coords[0] || coords[1] < coords[3] {
-        return Err(error("rect must use left, top, right, bottom order"));
     }
     Ok(coords)
 }

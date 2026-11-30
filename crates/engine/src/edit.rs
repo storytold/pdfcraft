@@ -483,6 +483,7 @@ pub enum Edit {
     /// read-only, required and visibility.
     ApplyScriptChanges {
         changes: Vec<pdfcraft_forms::FieldChange>,
+        selected_icon_source: Option<std::sync::Arc<Vec<u8>>>,
     },
     /// An XFA form's scripted event (a button's `click`, say) on the object at `som`: what the
     /// script changes (values, rows, visibility) is applied and the form laid out again.

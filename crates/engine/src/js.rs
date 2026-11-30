@@ -1580,7 +1580,7 @@ impl Session {
         }
         let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
         if !changes.is_empty() {
-            edits.push(Edit::ApplyScriptChanges { changes });
+            edits.push(Edit::ApplyScriptChanges { changes, selected_icon_source: o.selected_icon_source.take() });
         }
         if !edits.is_empty()
             && let Err(error) = self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })
@@ -2209,14 +2209,12 @@ pub fn read_selected_pdf(path: &std::path::Path) -> Result<SelectedPdf, String> 
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err("The selected PDF exceeds 64 MiB".into());
     }
-    let cos =
-        crate::sources::source_document_if(&Arc::new(bytes), None, |d| d.permissions().is_none_or(|p| p.copy())).map_err(
-            |problem| match problem {
-                crate::SourceProblem::Password | crate::SourceProblem::WrongPassword => "The selected PDF requires a password",
-                crate::SourceProblem::NotPermitted => "The selected PDF does not permit copying",
-                crate::SourceProblem::Unreadable(_) => "The selected PDF could not be read",
-            },
-        )?;
+    let bytes = Arc::new(bytes);
+    let cos = crate::sources::source_document_if(&bytes, None, |d| d.permissions().is_none_or(|p| p.copy())).map_err(|problem| match problem {
+        crate::SourceProblem::Password | crate::SourceProblem::WrongPassword => "The selected PDF requires a password",
+        crate::SourceProblem::NotPermitted => "The selected PDF does not permit copying",
+        crate::SourceProblem::Unreadable(_) => "The selected PDF could not be read",
+    })?;
     if pdfcraft_forms::acroform(&cos).is_none() {
         return Err("The selected PDF must be an AcroForm".into());
     }
@@ -2230,15 +2228,18 @@ pub fn read_selected_pdf(path: &std::path::Path) -> Result<SelectedPdf, String> 
     let mut scripts = runner.doc_scripts;
     let actions = pdfcraft_forms::document_action_scripts(&cos, pdfcraft_forms::DocumentTrigger::Open);
     Arc::make_mut(&mut scripts).extend(actions);
-    Ok(SelectedPdf(Arc::new(pdfcraft_js::session::Job {
-        script: String::new(),
-        event: pdfcraft_js::Event::doc("Open"),
-        fields: Arc::new(fields.iter().map(|f| field_state(&cos, f, &runner.doc)).collect()),
-        doc: runner.doc,
-        doc_scripts: scripts,
-        calculations: calculation,
-        timer: None,
-    })))
+    Ok(SelectedPdf {
+        job: Arc::new(pdfcraft_js::session::Job {
+            script: String::new(),
+            event: pdfcraft_js::Event::doc("Open"),
+            fields: Arc::new(fields.iter().map(|f| field_state(&cos, f, &runner.doc)).collect()),
+            doc: runner.doc,
+            doc_scripts: scripts,
+            calculations: calculation,
+            timer: None,
+        }),
+        bytes,
+    })
 }
 
 pub use pdfcraft_js::dialogs::{Dialog as CustomDialog, Element as DialogElement};

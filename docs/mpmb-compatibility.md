@@ -125,9 +125,16 @@ add-on removed. With that add-on present, final initialization exceeded the
 existing dynamic compilation budget and the engine discarded the transfer.
 The version rejection and permission-denied writeback cases use synthetic forms.
 
-Custom-image import uses cross-document button icons and, for some paths,
-temporary source form edits and saves. Those operations are outside this
-workflow. Leave the sheet's custom-image option off.
+The custom-image option transfers normal push-button icons such as portraits
+and companion images. The sheet filters out default icons, then uses a
+temporary page and buttons labeled with destination field names to pass the
+remaining icons through `buttonGetIcon` and `buttonSetIcon`. PdfCraft models
+the source template spawn, field removal and temporary buttons in memory.
+The page handoff exposes those buttons to the script, and the engine copies the
+referenced icon forms and resources when it commits the destination import.
+The source script libraries stay in their own realm, so the handoff needs no
+script stripping or intermediate save. The destination remains open for undo
+after the sheet's final Save As request.
 
 ## Importing and exporting form data
 

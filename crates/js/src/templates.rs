@@ -79,7 +79,7 @@ fn template(ctx: &Context, name: &str) -> JsResult<Template> {
         .ok_or_else(|| error(format!("there is no page template named {name:?}")))
 }
 /// Replace positions without invalidating held field objects, and remap calculation targets.
-fn fields(h: &mut crate::host::Host, next: Vec<crate::FieldState>, added: &HashSet<FieldIdentity>) {
+pub(crate) fn fields(h: &mut crate::host::Host, next: Vec<crate::FieldState>, added: &HashSet<FieldIdentity>) {
     h.calculations_current = false;
     let key = FieldIdentity::of;
     let changed: HashSet<_> = h.changed.iter().filter_map(|i| h.fields.get(*i)).map(key).collect();
@@ -361,6 +361,9 @@ fn delete_pages(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let start = page(start, h.doc.num_pages, 0);
     let end = page(end, h.doc.num_pages, start);
     if !guard(&mut h) {
+        return Ok(JsValue::undefined());
+    }
+    if crate::selected_pdf::delete_carrier(ctx, &mut h, start, end)? {
         return Ok(JsValue::undefined());
     }
     delete(&mut h, start, end)?;

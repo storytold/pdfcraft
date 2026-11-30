@@ -446,6 +446,8 @@ pub struct Outcome {
     pub alerts: Vec<Message>,
     /// Informational import alerts which the viewer should show after destination writeback.
     pub post_commit_alerts: Vec<Message>,
+    /// Bytes of the already selected source, retained only for importing referenced icons.
+    pub selected_icon_source: Option<std::sync::Arc<Vec<u8>>>,
     pub console: Vec<String>,
     pub requests: Vec<Request>,
     /// The script's error (syntax error, exception, or a limit reached), if it failed.

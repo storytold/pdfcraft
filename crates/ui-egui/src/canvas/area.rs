@@ -233,8 +233,10 @@ pub(super) fn run_button(
                 .collect();
             if !changes.is_empty() {
                 let label = if hide { "Hide a field" } else { "Show a field" };
-                app.views[index].session.pending_edit =
-                    Some(pdfcraft_engine::Edit::Batch { label: label.into(), edits: vec![pdfcraft_engine::Edit::ApplyScriptChanges { changes }] });
+                app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::Batch {
+                    label: label.into(),
+                    edits: vec![pdfcraft_engine::Edit::ApplyScriptChanges { changes, selected_icon_source: None }],
+                });
             }
         }
         B::SetLayers { changes, preserve_rb } => {

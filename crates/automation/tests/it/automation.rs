@@ -15704,6 +15704,83 @@ fn selected_pdf_import_is_confined_and_commits_only_destination_edits() {
 }
 
 #[test]
+fn selected_pdf_custom_icons_render_after_reopen_and_undo_with_the_import() {
+    let dir = workdir("selected-pdf-icons");
+    std::fs::write(dir.join("blank.pdf"), fixture(2)).unwrap();
+    // Original solid-color test image generated here.
+    let png = encode_png(4, 4, craft_image_codecs::ChannelLayout::Rgb, [255, 0, 0].repeat(16));
+    std::fs::write(dir.join("portrait.png"), png).unwrap();
+    let mut a = auto(&dir);
+    let source = ok(&mut a, "doc_open", json!({"path":"blank.pdf"}))["doc"].as_u64().unwrap();
+    let dest = ok(&mut a, "doc_open", json!({"path":"blank.pdf"}))["doc"].as_u64().unwrap();
+    for doc in [source, dest] {
+        ok(&mut a, "form_add_field", json!({"doc":doc,"page":1,"name":"portrait","type":"image","rect":[20,40,120,140]}));
+        ok(&mut a, "form_add_field", json!({"doc":doc,"page":1,"name":"character","type":"text","rect":[20,10,140,32]}));
+    }
+    ok(&mut a, "form_add_field", json!({"doc":dest,"page":1,"name":"picker","type":"text","rect":[150,10,250,32]}));
+    ok(&mut a, "form_add_field", json!({"doc":source,"page":2,"name":"notes","type":"text","rect":[20,10,140,32]}));
+    ok(&mut a, "form_set_image", json!({"doc":source,"field":"portrait","path":"portrait.png"}));
+    let prepared = ok(
+        &mut a,
+        "js_run",
+        json!({"doc":source,"script":"getField('character').value='Rowan'; createTemplate('carrier',1); getTemplate('carrier').hidden=true;"}),
+    );
+    assert_eq!(prepared["error"], Value::Null, "{prepared}");
+    ok(&mut a, "doc_save", json!({"doc":source,"path":"source.pdf"}));
+    let original = std::fs::read(dir.join("source.pdf")).unwrap();
+    let script = r#"
+        (function (dest) {
+            dest.getField('character').value = 'staged';
+            var picker = dest.getField('picker');
+            if (!picker.browseForFileToSubmit()) return 'cancelled';
+            MPMBOpenFile(dest, picker.value, false);
+            var source = global.docFrom;
+            var page = source.numPages;
+            source.getTemplate('carrier').spawn(page, true, false);
+            var note = source.getNthFieldName(source.numFields - 1);
+            source.removeField(note);
+            if (source.getField(note) !== null) throw Error('temporary field removal failed');
+            var carrier = source.addField({cName:'transfer.0', cFieldType:'button', nPageNum:page, oCoords:[40,40,0,0]});
+            carrier.buttonPosition = position.iconOnly;
+            carrier.buttonSetIcon(source.getField('portrait').buttonGetIcon());
+            carrier.userName = 'portrait';
+            source.removeScript('library');
+            MPMBImportPage(dest, source.path, page);
+            var copy = dest.getField('transfer').getArray()[0];
+            dest.getField(copy.userName).buttonSetIcon(copy.buttonGetIcon());
+            dest.deletePages(dest.numPages - 1);
+            dest.getField('character').value = source.getField('character').value;
+            source.closeDoc(true);
+            app.execMenuItem('SaveAs');
+            app.execMenuItem('Close');
+            dest.closeDoc();
+            return [dest.numPages, dest.getField('transfer') === null].join(':');
+        })(this);
+    "#;
+    let selected = json!([{"pdf":"source.pdf"}]);
+    let pixels = |a: &mut Automation, doc| a.render_pixels(doc, 1, 1.0).unwrap().2;
+    let before = pixels(&mut a, dest);
+    let cancelled = ok(&mut a, "js_run", json!({"doc":dest,"script":script,"answers":[null]}));
+    assert_eq!(cancelled["result"], "cancelled");
+    assert_eq!(pixels(&mut a, dest), before);
+    let interrupted = script.replace("source.closeDoc(true);", "throw Error('interrupted');");
+    let failed = ok(&mut a, "js_run", json!({"doc":dest,"script":interrupted,"answers":selected}));
+    assert!(failed["error"].is_string(), "{failed}");
+    assert_eq!(pixels(&mut a, dest), before);
+    let result = ok(&mut a, "js_run", json!({"doc":dest,"script":script,"answers":selected}));
+    assert_eq!(result["error"], Value::Null, "{result}");
+    assert_eq!(result["result"], "2:true");
+    ok(&mut a, "doc_save", json!({"doc":dest,"path":"destination.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"destination.pdf"}))["doc"].as_u64().unwrap();
+    let saved = pixels(&mut a, reopened);
+    assert!(saved.as_ref().as_chunks::<4>().0.iter().any(|p| p[0] > 240 && p[1] < 10 && p[2] < 10));
+    assert_eq!(ok(&mut a, "js_run", json!({"doc":reopened,"script":"getField('character').value"}))["result"], "Rowan");
+    ok(&mut a, "edit_undo", json!({"doc":dest}));
+    assert_eq!(pixels(&mut a, dest), before);
+    assert_eq!(std::fs::read(dir.join("source.pdf")).unwrap(), original);
+}
+
+#[test]
 fn scripted_form_data_round_trips_and_rolls_back_failed_imports() {
     let parent = workdir("script-form-data");
     let dir = parent.join("root");

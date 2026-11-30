@@ -528,6 +528,13 @@ fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(s(&host(ctx)?.borrow().doc.file_name))
 }
 
+fn path_get(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    match crate::selected_pdf::source_path(ctx) {
+        Some(path) => Ok(s(path)),
+        None => document_file_name_get(this, args, ctx),
+    }
+}
+
 /// Build the information object from the current snapshot, omitting metadata removed by edits.
 fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let info = host(ctx)?.borrow().doc.info.clone();
@@ -608,7 +615,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, getter) in [
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
-        ("path", document_file_name_get),
+        ("path", path_get),
         ("info", document_info_get),
     ] {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
