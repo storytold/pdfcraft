@@ -161,6 +161,18 @@ fn consistent(tables: &BTreeMap<[u8; 4], &[u8]>, glyphs: usize) -> Option<()> {
     Some(())
 }
 
+/// Whether glyph `gid` of a font [`consistent`] found sound has an outline: its `loca` entry
+/// ends after it starts (OpenType, "loca" table: an empty glyph has a zero length).
+fn drawn(tables: &BTreeMap<[u8; 4], &[u8]>, gid: u16) -> Option<bool> {
+    let long = u16_at(tables.get(b"head")?, 50)? == 1;
+    let loca = tables.get(b"loca")?;
+    let at = |g: usize| {
+        if long { u32_at(loca, g.checked_mul(4)?).map(|v| v as usize) } else { u16_at(loca, g.checked_mul(2)?).map(|v| usize::from(v) * 2) }
+    };
+    let g = usize::from(gid);
+    Some(at(g.checked_add(1)?)? > at(g)?)
+}
+
 /// `table` padded to four bytes, and its checksum (OpenType, "Calculating checksums").
 fn checksum(table: &[u8]) -> u32 {
     table.chunks(4).fold(0u32, |sum, c| {
@@ -359,7 +371,14 @@ pub fn word_face(program: &[u8], family: &str, subset: bool) -> Result<WordFace,
     let mut mappings: BTreeMap<u32, u16> = BTreeMap::new();
     for (cp, gid) in font.charmap().mappings() {
         let Ok(gid) = u16::try_from(gid.to_u32()) else { continue };
-        if gid == 0 || gid >= glyphs || char::from_u32(cp).is_none() {
+        let Some(c) = char::from_u32(cp) else { continue };
+        if gid == 0 || gid >= glyphs {
+            continue;
+        }
+        // A subset keeps every glyph id but empties the glyphs its text does not use, while the
+        // program's own `cmap` still maps their characters: such a character would show as
+        // nothing. Only a space may be drawn by an empty glyph.
+        if !c.is_whitespace() && !drawn(&tables, gid).ok_or(Refusal::Inconsistent)? {
             continue;
         }
         if mappings.len() >= MAX_MAPPINGS {

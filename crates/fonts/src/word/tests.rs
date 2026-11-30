@@ -135,6 +135,18 @@ fn a_font_without_readable_permissions_is_refused() {
 }
 
 #[test]
+fn a_character_whose_glyph_a_subset_emptied_is_not_mapped() {
+    // Glyph 2 has no outline: right for a space, wrong for a letter the subset dropped.
+    let font = Font { cmap: vec![(0x20, 2), (0x41, 1), (0x42, 2), (0xA0, 2)], ..Font::default() };
+    let face = word_face(&font.bytes(), "Synthetic", true).unwrap();
+    let charmap = FontRef::new(&face.bytes).unwrap().charmap();
+    assert_eq!(charmap.map('A').map(|g| g.to_u32()), Some(1));
+    assert_eq!(charmap.map(' ').map(|g| g.to_u32()), Some(2));
+    assert_eq!(charmap.map('\u{a0}').map(|g| g.to_u32()), Some(2));
+    assert_eq!(charmap.map('B'), None, "a letter drawn by an empty glyph");
+}
+
+#[test]
 fn cff_outlines_are_not_embedded() {
     assert_eq!(word_face(&Font { cff: true, ..Font::default() }.bytes(), "Synthetic", true), Err(Refusal::NotTrueType));
 }
@@ -175,7 +187,7 @@ fn a_name_word_cannot_use_is_refused() {
 
 #[test]
 fn characters_past_the_basic_plane_get_a_full_repertoire_subtable() {
-    let map: BTreeMap<u32, u16> = [(0x41, 1), (0x1_F600, 2), (0x1_F601, 3)].into_iter().collect();
+    let map: BTreeMap<u32, u16> = [(0x41, 1), (0x1_F600, 1), (0x1_F601, 3)].into_iter().collect();
     let table = cmap(&map).unwrap();
     let mut tables = Font::default().tables();
     tables.insert(*b"cmap", table);
@@ -183,7 +195,7 @@ fn characters_past_the_basic_plane_get_a_full_repertoire_subtable() {
     let face = word_face(&assemble(&tables), "Synthetic", true).unwrap();
     let font = FontRef::new(&face.bytes).unwrap();
     assert_eq!(font.charmap().map('A').map(|g| g.to_u32()), Some(1));
-    assert_eq!(font.charmap().map('\u{1F600}').map(|g| g.to_u32()), Some(2));
+    assert_eq!(font.charmap().map('\u{1F600}').map(|g| g.to_u32()), Some(1));
     assert_eq!(font.charmap().map('\u{1F601}').map(|g| g.to_u32()), None);
 }
 
