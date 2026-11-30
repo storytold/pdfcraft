@@ -6,7 +6,7 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, Ems, ExclGroup, Field, FontSpec, HAlign, Layout,
     Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Percents, Placement, Presence, Prop, Props, Rect, RichText, Run, Script,
     Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
@@ -48,10 +48,6 @@ pub fn measure(s: &str) -> Option<f64> {
     Some((v * k).clamp(-100_000.0, 100_000.0))
 }
 
-/// The font size, in points, a rich-text `em` (or a `line-height` in `%`) is taken against when
-/// the text sets none of its own (the XFA `font` default).
-const DEFAULT_FONT_SIZE: f64 = 10.0;
-
 /// `n` times `k` points, held to [`measure`]'s limit; `None` unless `n` is a finite number.
 fn scaled(n: &str, k: f64) -> Option<f64> {
     n.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| (n * k).clamp(-100_000.0, 100_000.0))
@@ -70,45 +66,66 @@ fn css_length(v: &str, size: f64) -> Option<f64> {
     measure(v)
 }
 
-/// A CSS margin or indent: a length in points ([`css_length`]), or a percentage, which layout
-/// takes of a [`crate::model::PercentBasis`].
+/// A CSS margin, indent or line height: a length in points ([`css_length`]), a percentage, which
+/// layout takes of a [`crate::model::PercentBasis`], or a multiple of a font size the text does
+/// not set, which layout takes of the font it draws in ([`crate::model::Ems`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum CssLength {
     Points(f64),
     Percent(f64),
+    Em(f64),
 }
 
 impl CssLength {
-    /// The length in points and the percentage, at most one of them `Some`.
-    fn split(v: Option<CssLength>) -> (Option<f64>, Option<f64>) {
+    /// The length in points, the percentage and the multiple of the font size, at most one of
+    /// them `Some`.
+    fn split(v: Option<CssLength>) -> (Option<f64>, Option<f64>, Option<f64>) {
         match v {
-            Some(CssLength::Points(p)) => (Some(p), None),
-            Some(CssLength::Percent(p)) => (None, Some(p)),
-            None => (None, None),
+            Some(CssLength::Points(p)) => (Some(p), None, None),
+            Some(CssLength::Percent(p)) => (None, Some(p), None),
+            Some(CssLength::Em(e)) => (None, None, Some(e)),
+            None => (None, None, None),
+        }
+    }
+
+    /// `n` times the font size: in points against `size`, or [`CssLength::Em`] without one.
+    fn ems(n: &str, size: Option<f64>) -> Option<CssLength> {
+        match size {
+            Some(size) => scaled(n, size).map(CssLength::Points),
+            None => scaled(n, 1.0).map(CssLength::Em),
         }
     }
 }
 
-/// [`css_length`], or a percentage such as `50%`.
-fn css_length_or_percent(v: &str, size: f64) -> Option<CssLength> {
-    match v.trim().strip_suffix('%') {
-        Some(n) => scaled(n, 1.0).map(CssLength::Percent),
-        None => css_length(v, size).map(CssLength::Points),
+/// [`css_length`], or a percentage such as `50%`; an `em` without a `size` stays one.
+fn css_length_or_percent(v: &str, size: Option<f64>) -> Option<CssLength> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix('%') {
+        return scaled(n, 1.0).map(CssLength::Percent);
     }
+    if let Some(n) = v.strip_suffix("em") {
+        return CssLength::ems(n, size);
+    }
+    css_length(v, 0.0).map(CssLength::Points)
 }
 
-/// A CSS `line-height` in points: a bare number is a multiple of `size`, a `%` a percentage of
-/// it, anything else a length (see [`css_length`]). `None` unless it is above 0.
-fn css_line_height(v: &str, size: f64) -> Option<f64> {
+/// A CSS `line-height`: a bare number is a multiple of the font size, a `%` a percentage of it,
+/// as is an `em`; anything else a length (see [`css_length`]). Against `size`, or left a
+/// [`CssLength::Em`] without one. `None` unless it is above 0.
+fn css_line_height(v: &str, size: Option<f64>) -> Option<CssLength> {
     let v = v.trim();
-    let points = match v.parse::<f64>() {
-        Ok(_) => scaled(v, size),
-        Err(_) => match v.strip_suffix('%') {
-            Some(n) => scaled(n, size / 100.0),
-            None => css_length(v, size),
-        },
+    let height = if v.parse::<f64>().is_ok() {
+        CssLength::ems(v, size)
+    } else if let Some(n) = v.strip_suffix('%') {
+        CssLength::ems(n, size).map(|l| match l {
+            CssLength::Points(p) => CssLength::Points(p / 100.0),
+            CssLength::Em(e) => CssLength::Em(e / 100.0),
+            l @ CssLength::Percent(_) => l,
+        })
+    } else {
+        css_length_or_percent(v, size).filter(|l| !matches!(l, CssLength::Percent(_)))
     };
-    points.filter(|p| *p > 0.0)
+    height.filter(|l| matches!(l, CssLength::Points(n) | CssLength::Em(n) if *n > 0.0))
 }
 
 /// The value of the last `key` declaration in `css` that `read` can read.
@@ -119,7 +136,7 @@ fn last_readable<T>(css: &str, key: &str, read: impl Fn(&str) -> Option<T>) -> O
 /// The margins a CSS `style` sets, as left, right, top and bottom: the `margin` shorthand (one
 /// to four lengths, in the order top, right, bottom, left) and its `margin-left`, `-right`,
 /// `-top` and `-bottom` parts, the later declaration winning, each a length or a `%`. `None` where none is set.
-fn css_margins(css: &str, size: f64) -> [Option<CssLength>; 4] {
+fn css_margins(css: &str, size: Option<f64>) -> [Option<CssLength>; 4] {
     let mut m = [None; 4];
     for decl in css.split(';') {
         let Some((k, v)) = decl.split_once(':') else { continue };
@@ -308,6 +325,7 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
         percents: Percents::default(),
+        ems: Ems::default(),
     }
 }
 
@@ -645,7 +663,8 @@ struct Style {
 }
 /// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
 /// `xfa-font-horizontal-scale`, `text-align`, `text-indent` and `line-height` (an `em`, and a
-/// line height in `%`, against the font size these leave). Anything else is ignored.
+/// line height in `%`, against the font size these leave, or against the font the text is drawn
+/// in when they leave none). Anything else is ignored.
 fn styled(base: &Style, css: Option<&str>) -> Style {
     let mut s = base.clone();
     let css = css.unwrap_or("");
@@ -663,23 +682,23 @@ fn styled(base: &Style, css: Option<&str>) -> Style {
         }
     }
     // The last readable one wins, against the font size the style leaves.
-    let size = s.size.unwrap_or(DEFAULT_FONT_SIZE);
+    let size = s.size;
     if let Some(v) = last_readable(css, "text-indent", |v| css_length_or_percent(v, size)) {
-        (s.para.text_indent, s.para.percents.text_indent) = CssLength::split(Some(v));
+        (s.para.text_indent, s.para.percents.text_indent, s.para.ems.text_indent) = CssLength::split(Some(v));
     }
     if let Some(v) = last_readable(css, "line-height", |v| css_line_height(v, size)) {
-        s.para.line_height = Some(v);
+        (s.para.line_height, _, s.para.ems.line_height) = CssLength::split(Some(v));
     }
     s
 }
 /// `style` in a `p` with `css`: its own margins, and the container's for those it leaves out.
 fn p_style(style: &Style, css: Option<&str>) -> Style {
     let mut st = styled(style, css);
-    let [left, right, top, bottom] = css_margins(css.unwrap_or(""), st.size.unwrap_or(DEFAULT_FONT_SIZE));
-    let (left, left_pct) = CssLength::split(left);
-    let (right, right_pct) = CssLength::split(right);
-    let (top, top_pct) = CssLength::split(top);
-    let (bottom, bottom_pct) = CssLength::split(bottom);
+    let [left, right, top, bottom] = css_margins(css.unwrap_or(""), st.size);
+    let (left, left_pct, left_em) = CssLength::split(left);
+    let (right, right_pct, right_em) = CssLength::split(right);
+    let (top, top_pct, top_em) = CssLength::split(top);
+    let (bottom, bottom_pct, bottom_em) = CssLength::split(bottom);
     let percents = Percents {
         margin_left: left_pct,
         margin_right: right_pct,
@@ -687,7 +706,8 @@ fn p_style(style: &Style, css: Option<&str>) -> Style {
         space_below: bottom_pct,
         text_indent: st.para.percents.text_indent,
     };
-    st.para = ParaSpec { margin_left: left, margin_right: right, space_above: top, space_below: bottom, percents, ..st.para };
+    let ems = Ems { margin_left: left_em, margin_right: right_em, space_above: top_em, space_below: bottom_em, ..st.para.ems };
+    st.para = ParaSpec { margin_left: left, margin_right: right, space_above: top, space_below: bottom, percents, ems, ..st.para };
     st
 }
 /// A run of `text` in `style`, or of the field `embed` names.
@@ -721,7 +741,7 @@ fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>,
             if let Some(t) = c.text()
                 && !t.is_empty()
             {
-                push_run(out, explicit, run(style, t.to_string(), None));
+                push_run(out, explicit, style, run(style, t.to_string(), None));
             }
             continue;
         }
@@ -759,7 +779,7 @@ fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>,
                 }
                 let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
                 if let Some(e) = embed {
-                    push_run(out, explicit, run(&st, String::new(), Some(e)));
+                    push_run(out, explicit, &st, run(&st, String::new(), Some(e)));
                 }
                 walk(c, &st, out, explicit, depth + 1);
             }
@@ -767,10 +787,10 @@ fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>,
         }
     }
 }
-/// Add `run` to the last paragraph, starting one if there is none.
-fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, run: Run) {
+/// Add `run` to the last paragraph, starting one in `style` if there is none.
+fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, style: &Style, run: Run) {
     if out.paragraphs.is_empty() {
-        out.paragraphs.push(Paragraph::default());
+        out.paragraphs.push(paragraph(style, false));
         explicit.push(false);
     }
     if let Some(p) = out.paragraphs.last_mut() {
@@ -783,7 +803,8 @@ fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, run: Run) {
 fn parse_rich(body: XmlNode) -> RichText {
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let style = styled(&Style::default(), body.attribute("style"));
+    walk(body, &style, &mut out, &mut explicit, 0);
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {

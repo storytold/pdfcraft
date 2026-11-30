@@ -381,3 +381,49 @@ fn an_unreadable_later_indent_or_line_height_keeps_the_earlier() {
     assert_eq!(starts(&got), [2.0, 0.0]);
     assert!(near(gaps(&got)[0], 20.0), "{got:?}");
 }
+
+/// The lines of the rich draw laid out from `xml`, the template of [`xdp`] edited.
+fn lines_xml(xml: &str) -> Vec<(f64, f64, String)> {
+    lines_of(&layout_xml(xml).unwrap())
+}
+
+/// An `em` is of the text's font size: the draw's when the `p` sets none, its own `font-size`
+/// when it does.
+#[test]
+fn an_em_is_of_the_texts_font_size() {
+    let at_30 = |body: &str| lines_xml(&xdp(body, "", r#"h="5in""#).replacen(r#"size="10pt""#, r#"size="30pt""#, 1));
+    let got = at_30(r#"<p style="margin-left:1em;line-height:1.5em">A<br/>B</p>"#);
+    assert!(near(got[0].0, 30.0), "a 1em margin in 30pt text: {got:?}");
+    assert!(near(gaps(&got)[0], 45.0), "a 1.5em line height in 30pt text: {got:?}");
+    let own = at_30(r#"<p style="font-size:20pt;margin-left:1em">A</p>"#);
+    assert!(near(own[0].0, 20.0), "a 1em margin in a p of 20pt: {own:?}");
+    let inherited = at_30(r#"<div style="font-size:20pt"><p style="margin-left:1em">A</p></div>"#);
+    assert!(near(inherited[0].0, 20.0), "a 1em margin in a p inside a div of 20pt: {inherited:?}");
+}
+
+/// Text with no `p` around it is set in the style of the elements it is in, its line after a
+/// `br` too; the `body`'s own style counts.
+#[test]
+fn text_outside_a_paragraph_takes_the_style_it_is_in() {
+    let div = lines(r#"<div style="text-align:right">A<br/>B</div>"#, "");
+    let left = lines("A<br/>B", "");
+    assert_eq!(div.len(), 2, "{div:?}");
+    assert!(div.iter().zip(&left).all(|(r, l)| r.0 > l.0 + 100.0), "both lines are set right: {div:?}");
+    let body = xdp("<p>A</p>", "", r#"h="5in""#).replacen(
+        r#"<body xmlns="http://www.w3.org/1999/xhtml">"#,
+        r#"<body xmlns="http://www.w3.org/1999/xhtml" style="text-align:right">"#,
+        1,
+    );
+    let got = lines_xml(&body);
+    assert!(got[0].0 > lines("<p>A</p>", "")[0].0 + 100.0, "the body's alignment reaches its p: {got:?}");
+}
+
+/// A line after a `br` goes on with its paragraph, so a `%` of a space's width is the one its
+/// first line took, whatever font the later line starts in.
+#[test]
+fn a_line_after_a_break_keeps_its_paragraphs_percent_margin() {
+    let body = r#"<p style="margin-left:1000%">A<br/><span style="font-size:20pt">B</span></p>"#;
+    let got = lines_with(body, LayoutOptions::default().with_percent_basis(PercentBasis::SpaceWidth));
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(near(got[0].0, got[1].0), "both lines start at the margin: {got:?}");
+}

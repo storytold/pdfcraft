@@ -288,6 +288,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     // The hang depends on the widest glyph of all the text, so every paragraph hangs alike.
     let widest = paragraphs.iter().flatten().map(widest_glyph).fold(1.0, f64::max);
     let mut lines: Vec<Placed> = Vec::new();
+    let mut start: Option<(crate::model::ParaSpec, Para)> = None;
     for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
         let flow = Flow {
             // The text's first line starts a paragraph, even after a leading `br`.
@@ -296,12 +297,21 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             goes_on: rich.paragraphs.get(pi + 1).is_some_and(|n| n.line_break),
             keep_blank: pi + 1 < rich.paragraphs.len(),
             margins: (
-                p.para.space_above.is_some() || p.para.percents.space_above.is_some(),
-                p.para.space_below.is_some() || p.para.percents.space_below.is_some(),
+                p.para.space_above.is_some() || p.para.percents.space_above.is_some() || p.para.ems.space_above.is_some(),
+                p.para.space_below.is_some() || p.para.percents.space_below.is_some() || p.para.ems.space_below.is_some(),
             ),
         };
-        // Each paragraph is set in the container's `para` as its own style changes it.
-        let para = para.apply(&p.para).resolved(rect.w, space_width(&ws, base));
+        // Each paragraph is set in the container's `para` as its own style changes it. A line
+        // after a `br` in the same style goes on with its paragraph's margins as they were
+        // resolved, though its first word (a space's width) may be in another font.
+        let resolved = match &start {
+            Some((spec, at)) if !flow.starts && *spec == p.para => at.clone(),
+            _ => para.apply(&p.para).resolved(rect.w, space_width(&ws, base), base.size),
+        };
+        if flow.starts || start.is_none() {
+            start = Some((p.para.clone(), resolved.clone()));
+        }
+        let para = resolved;
         lines.extend(place(ws, rect.w, &para, base.size, widest, flow));
     }
     combine_margins(&mut lines, para.adjacent_margins);
@@ -495,7 +505,7 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
         .map(|(pi, p)| {
             let ws = words(&p.runs, base, embed, &mut embed_left);
             // The box is as wide as this comes to, so a `%` of its width counts nothing here.
-            let para = para.apply(&p.para).resolved(0.0, space_width(&ws, base));
+            let para = para.apply(&p.para).resolved(0.0, space_width(&ws, base), base.size);
             // Unwrapped, every line is a paragraph's first line (or a line after a `br`); the hang
             // is as wide as asked, since the box will be as wide as this.
             let (margin_left, first_indent) = indents(&para, -para.text_indent);

@@ -298,6 +298,38 @@ pub struct ParaSpec {
     pub text_indent: Option<f64>,
     /// The margins and indent written in `%`; one set here wins over the length beside it.
     pub percents: Percents,
+    /// The margins, indent and line height written against a font size the text does not set
+    /// itself; one set here wins over the length beside it.
+    pub ems: Ems,
+}
+
+/// Rich-text paragraph values written against the font size (`1em`, a `line-height` of `1.5` or
+/// `150%`) where the text sets no `font-size` of its own: multiples of the size of the font it
+/// is drawn in, which only layout knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ems {
+    pub margin_left: Option<f64>,
+    pub margin_right: Option<f64>,
+    pub space_above: Option<f64>,
+    pub space_below: Option<f64>,
+    pub text_indent: Option<f64>,
+    pub line_height: Option<f64>,
+}
+
+impl Ems {
+    /// `spec`'s values over these, where `spec` gives no length in points or `%` instead.
+    fn apply(&self, spec: &ParaSpec) -> Ems {
+        let pick = |other: bool, em: Option<f64>, inherited: Option<f64>| if other { em } else { em.or(inherited) };
+        let (p, e) = (&spec.percents, &spec.ems);
+        Ems {
+            margin_left: pick(spec.margin_left.is_some() || p.margin_left.is_some(), e.margin_left, self.margin_left),
+            margin_right: pick(spec.margin_right.is_some() || p.margin_right.is_some(), e.margin_right, self.margin_right),
+            space_above: pick(spec.space_above.is_some() || p.space_above.is_some(), e.space_above, self.space_above),
+            space_below: pick(spec.space_below.is_some() || p.space_below.is_some(), e.space_below, self.space_below),
+            text_indent: pick(spec.text_indent.is_some() || p.text_indent.is_some(), e.text_indent, self.text_indent),
+            line_height: pick(spec.line_height.is_some(), e.line_height, self.line_height),
+        }
+    }
 }
 
 /// What a rich-text margin or first-line indent written in `%` is a percentage of. The XFA
@@ -348,16 +380,18 @@ pub struct Percents {
 }
 
 impl Percents {
-    /// `spec`'s percentages over these, where `spec` gives no length in points instead.
+    /// `spec`'s percentages over these, where `spec` gives no length in points or `em` instead.
     fn apply(&self, spec: &ParaSpec) -> Percents {
-        let pick = |pt: Option<f64>, pct: Option<f64>, inherited: Option<f64>| if pt.is_some() { pct } else { pct.or(inherited) };
-        let p = &spec.percents;
+        let pick = |pt: Option<f64>, em: Option<f64>, pct: Option<f64>, inherited: Option<f64>| {
+            if pt.is_some() || em.is_some() { pct } else { pct.or(inherited) }
+        };
+        let (p, e) = (&spec.percents, &spec.ems);
         Percents {
-            margin_left: pick(spec.margin_left, p.margin_left, self.margin_left),
-            margin_right: pick(spec.margin_right, p.margin_right, self.margin_right),
-            space_above: pick(spec.space_above, p.space_above, self.space_above),
-            space_below: pick(spec.space_below, p.space_below, self.space_below),
-            text_indent: pick(spec.text_indent, p.text_indent, self.text_indent),
+            margin_left: pick(spec.margin_left, e.margin_left, p.margin_left, self.margin_left),
+            margin_right: pick(spec.margin_right, e.margin_right, p.margin_right, self.margin_right),
+            space_above: pick(spec.space_above, e.space_above, p.space_above, self.space_above),
+            space_below: pick(spec.space_below, e.space_below, p.space_below, self.space_below),
+            text_indent: pick(spec.text_indent, e.text_indent, p.text_indent, self.text_indent),
         }
     }
 }
@@ -375,6 +409,9 @@ pub struct Para {
     pub text_indent: f64,
     /// Margins and indent in `%`, which win over the lengths above once resolved.
     pub percents: Percents,
+    /// Margins, indent and line height in multiples of the font size, which win over the
+    /// lengths above once resolved.
+    pub ems: Ems,
     /// What [`Self::percents`] are of; set once for the whole layout.
     pub percent_basis: PercentBasis,
     /// How adjacent rich-text margins combine; set once for the whole layout.
@@ -383,24 +420,26 @@ pub struct Para {
 
 impl Para {
     /// This paragraph with its `%` values made points: of `box_width`, or of `space` (a space's
-    /// width in its font), as [`Self::percent_basis`] says.
-    pub fn resolved(&self, box_width: f64, space: f64) -> Para {
+    /// width in its font), as [`Self::percent_basis`] says; and its [`Self::ems`] made points
+    /// against `font_size`, the size of the font it is drawn in.
+    pub fn resolved(&self, box_width: f64, space: f64, font_size: f64) -> Para {
         let basis = match self.percent_basis {
             PercentBasis::BoxWidth => box_width,
             PercentBasis::SpaceWidth => space,
         };
-        let of = |pct: Option<f64>, pt: f64| match pct.map(|n| n / 100.0 * basis) {
-            Some(v) if v.is_finite() => v.clamp(-100_000.0, 100_000.0),
-            _ => pt,
-        };
-        let p = self.percents;
+        let points = |v: f64| v.is_finite().then(|| v.clamp(-100_000.0, 100_000.0));
+        let em = |e: Option<f64>, pt: f64| e.and_then(|e| points(e * font_size)).unwrap_or(pt);
+        let of = |pct: Option<f64>, pt: f64| pct.and_then(|n| points(n / 100.0 * basis)).unwrap_or(pt);
+        let (p, e) = (self.percents, self.ems);
         Para {
-            margin_left: of(p.margin_left, self.margin_left),
-            margin_right: of(p.margin_right, self.margin_right),
-            space_above: of(p.space_above, self.space_above),
-            space_below: of(p.space_below, self.space_below),
-            text_indent: of(p.text_indent, self.text_indent),
+            margin_left: of(p.margin_left, em(e.margin_left, self.margin_left)),
+            margin_right: of(p.margin_right, em(e.margin_right, self.margin_right)),
+            space_above: of(p.space_above, em(e.space_above, self.space_above)),
+            space_below: of(p.space_below, em(e.space_below, self.space_below)),
+            text_indent: of(p.text_indent, em(e.text_indent, self.text_indent)),
+            line_height: e.line_height.and_then(|e| points(e * font_size)).filter(|h| *h > 0.0).or(self.line_height),
             percents: Percents::default(),
+            ems: Ems::default(),
             ..self.clone()
         }
     }
@@ -416,6 +455,7 @@ impl Para {
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
             percents: self.percents.apply(spec),
+            ems: self.ems.apply(spec),
             percent_basis: self.percent_basis,
             adjacent_margins: self.adjacent_margins,
         }
