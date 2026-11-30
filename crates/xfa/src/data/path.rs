@@ -83,6 +83,8 @@ pub fn som_to_path(som: &str) -> DataPath {
 /// which segments are transparent; segments it doesn't have (page-set objects, or a SOM from
 /// another template) are kept.
 pub fn data_path(tpl: &Template, som: &str) -> DataPath {
+    #[cfg(test)]
+    DATA_PATHS.with(|n| n.set(n.get().saturating_add(1)));
     let mut out = DataPath::new();
     // The template children the next segment is looked up in; `None` until the root matched,
     // and again once a segment is not a container the template has.
@@ -212,8 +214,9 @@ fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usiz
 /// data holds: the nodes its reference matches when it ends in `[*]` (from the one its first
 /// instance takes on), the one node a reference without one names, else the groups named
 /// after it under its parent's data node. A subform with no data group of its own
-/// ([`Subform::data_name`]) and one that occurs once count none.
-pub(crate) fn data_instances(tpl: &Template, data: &DataNode, sf: &Subform, parent_som: &str) -> usize {
+/// ([`Subform::data_name`]) and one that occurs once count none. `sib` is the SOM index of its
+/// first instance among its siblings ([`crate::model::SomIndices`]).
+pub(crate) fn data_instances(tpl: &Template, data: &DataNode, sf: &Subform, parent_som: &str, sib: usize) -> usize {
     if sf.occur.max == Some(1) {
         return 0;
     }
@@ -235,32 +238,10 @@ pub(crate) fn data_instances(tpl: &Template, data: &DataNode, sf: &Subform, pare
     sf.data_name().map_or(0, |name| {
         // Its first instance's data index: same-named objects before it in the data scope (one
         // of its name, or what a `match="none"` sibling hands on) take the nodes before that.
-        let first = som_index(tpl, parent_som, sf)
-            .map(|sib| if parent_som.is_empty() { format!("{name}[{sib}]") } else { format!("{parent_som}.{name}[{sib}]") })
-            .and_then(|som| data_path(tpl, &som).last().map(|(_, index)| *index))
-            .unwrap_or(0);
+        let som = if parent_som.is_empty() { format!("{name}[{sib}]") } else { format!("{parent_som}.{name}[{sib}]") };
+        let first = data_path(tpl, &som).last().map_or(0, |(_, index)| *index);
         data.count(&parent, name).saturating_sub(first)
     })
-}
-
-/// The SOM index of the subform `sf` among the children of the container at `parent_som`, or
-/// `None` when it isn't one of them (it sits in a nameless wrapper, or the template lacks it).
-fn som_index(tpl: &Template, parent_som: &str, sf: &Subform) -> Option<usize> {
-    let path = som_to_path(parent_som);
-    let children: &[Node] = if path.len() == 1 && tpl.root.common.name.as_deref() == path.first().map(|(n, _)| n.as_str()) {
-        &tpl.root.children
-    } else {
-        match template_object(tpl, parent_som).or_else(|| master_object(tpl, parent_som))? {
-            Node::Subform(s) => &s.children,
-            Node::Area(a) => &a.children,
-            _ => return None,
-        }
-    };
-    // The layout works on a copy of the template, so a subform equal to `sf` is `sf`.
-    let pos =
-        children.iter().position(|n| matches!(n, Node::Subform(s) if s.common.name == sf.common.name && (std::ptr::eq(&**s, sf) || **s == *sf)))?;
-    let name = sf.common.name.as_deref()?;
-    Some(children.get(..pos)?.iter().filter(|n| n.common().name.as_deref() == Some(name)).count())
 }
 
 /// Number the objects whose reference has a `[*]` ([`Common::star_ordinal`]): each counts the
@@ -491,8 +472,22 @@ fn adopted(nodes: &[Node], name: &str) -> usize {
     nodes.iter().fold(0usize, |n, node| n.saturating_add(adopted_one(node, name)))
 }
 
+// Data paths resolved on this thread, for tests that bound how many a refresh resolves.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DATA_PATHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Objects adopted_one has looked at on this thread, for tests that bound what a data path costs.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ADOPTED_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What one object hands its data scope of the objects named `name`, as [`adopted`] counts.
 fn adopted_one(node: &Node, name: &str) -> usize {
+    #[cfg(test)]
+    ADOPTED_LOOKS.with(|n| n.set(n.get().saturating_add(1)));
     match node {
         // Counted once, after parsing ([`mark_bindings`]).
         Node::Subform(sf) if sf.unbound => sf.adopted.get(name).copied().unwrap_or(0).saturating_mul(crate::layout::instance_count(&sf.occur, 0)),
@@ -692,11 +687,12 @@ fn is_star_segment(seg: &str) -> bool {
 }
 
 /// Whether the object at `som` is a subform of the template whose instances are not data groups
-/// named after it under its parent's data node: one bound by a reference (`match="dataRef"`),
-/// or one with no data group of its own ([`Subform::data_name`]). Adding or removing its
+/// named after it under its parent's data node: one bound by a reference the binding follows
+/// (`match="dataRef"`; one it can't follow binds by name, as [`data_instances`] counts it), or
+/// one with no data group of its own ([`Subform::data_name`]). Adding or removing its
 /// instances by name would change some other node. `false` for objects the template lacks.
 pub fn binds_elsewhere(tpl: &Template, som: &str) -> bool {
-    matches!(template_object(tpl, som), Some(Node::Subform(sf)) if sf.data_name().is_none() || sf.common.data_ref.is_some())
+    matches!(template_object(tpl, som), Some(Node::Subform(sf)) if sf.data_name().is_none() || sf.common.follows_ref)
 }
 
 /// Whether the objects at SOM paths `a` and `b` are instances of the same template object: the

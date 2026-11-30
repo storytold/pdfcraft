@@ -144,7 +144,7 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                         let sib = sibs.at(i);
                         match n {
                             Node::Subform(sf) => {
-                                let from_data = crate::data::data_instances(self.tpl, self.data, sf, parent_som);
+                                let from_data = crate::data::data_instances(self.tpl, self.data, sf, parent_som, sib);
                                 let instances = crate::layout::instance_count(&sf.occur, from_data).max(from_data);
                                 for k in 0..instances {
                                     if k > 0 {

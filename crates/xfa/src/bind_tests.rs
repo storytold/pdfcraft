@@ -436,24 +436,28 @@ fn star_numbering_settles_through_deep_nesting() {
 /// at everything they hold: scripts resolve one for each field they touch, and a form with
 /// hundreds of such sections ran out of its script time when each lookup walked them all.
 #[test]
-fn data_paths_through_many_match_none_sections_stay_quick() {
-    let section = |i: usize| {
-        let fields: String = (0..40).map(|f| format!(r#"<field name="f{f}" {TEXT}</field>"#)).collect();
-        format!(
-            r#"<subform name="s{i}" layout="tb"><bind match="none"/><subform name="mid" layout="tb"><bind match="none"/><subform name="inner" layout="tb"><bind match="none"/>{fields}</subform></subform></subform>"#
-        )
+fn data_paths_through_match_none_sections_dont_look_inside_them() {
+    // The objects looked at to resolve the first field of the last of 200 sections, each
+    // holding `fields` fields two `match="none"` levels down, and the path it resolves to.
+    let looks = |fields: usize| {
+        let section = |i: usize| {
+            let fields: String = (0..fields).map(|f| format!(r#"<field name="f{f}" {TEXT}</field>"#)).collect();
+            format!(
+                r#"<subform name="s{i}" layout="tb"><bind match="none"/><subform name="mid" layout="tb"><bind match="none"/><subform name="inner" layout="tb"><bind match="none"/>{fields}</subform></subform></subform>"#
+            )
+        };
+        let body: String = (0..200).map(section).collect();
+        let (tpl, _) = parse(&xdp(&body, "")).unwrap();
+        crate::data::ADOPTED_LOOKS.with(|n| n.set(0));
+        let resolved = path(&tpl, "form[0].s199[0].mid[0].inner[0].f0[0]");
+        (crate::data::ADOPTED_LOOKS.with(|n| n.get()), resolved)
     };
-    let body: String = (0..1000).map(section).collect();
-    let (tpl, _) = parse(&xdp(&body, "")).unwrap();
-    let started = std::time::Instant::now();
-    let mut last = String::new();
-    for i in 0..1000 {
-        for f in [0, 13, 26, 39] {
-            last = path(&tpl, &format!("form[0].s{i}[0].mid[0].inner[0].f{f}[0]"));
-        }
-    }
-    assert_eq!(last, "form[0].f39[999]", "each section's field takes the next node of its name");
-    assert!(started.elapsed() < std::time::Duration::from_secs(1), "took {:?}", started.elapsed());
+    let (few, few_path) = looks(4);
+    let (many, many_path) = looks(40);
+    assert_eq!(few_path, "form[0].f0[199]", "each section's field takes the next node of its name");
+    assert_eq!(many_path, few_path);
+    assert!(few > 0, "the sections before it are counted");
+    assert_eq!(many, few, "what the sections hold isn't walked again for each path");
 }
 
 /// The root comes first in the form's order, so its own `[*]` reference takes the first
@@ -550,4 +554,69 @@ fn a_repeating_subform_bound_to_one_node_lays_out_once() {
     let form = layout_xml(&xml).unwrap();
     let values: Vec<Option<String>> = form.pages.iter().flat_map(|p| widgets(p)).map(|w| w.value.clone()).collect();
     assert_eq!(values, [Some("7".to_string())]);
+}
+
+/// Two same-named repeating siblings that are copies of each other are still two objects: the
+/// second counts its data from its own first node, as it does when something tells them apart.
+#[test]
+fn identical_repeating_siblings_count_their_data_apart() {
+    let values = |second_id: &str| {
+        let row = |id: &str| format!(r#"<subform name="row" layout="tb"{id}><occur min="1" max="-1"/><field name="qty" {TEXT}</field></subform>"#);
+        let xml = xdp(&format!("{}{}", row(""), row(second_id)), "<row><qty>a</qty></row><row><qty>b</qty></row><row><qty>c</qty></row>");
+        let form = layout_xml(&xml).unwrap();
+        form.pages.iter().flat_map(|p| widgets(p)).map(|w| (w.som.clone(), w.value.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(values(""), values(r#" id="second""#));
+}
+
+/// A refresh in a template with explicit bindings finds the fields bound to each data node once
+/// for the live form, not by resolving every field's data path again for each value a script
+/// sets: later refreshes cost less than the first, and still give the field its new value.
+#[test]
+fn refreshes_through_explicit_bindings_find_the_bound_fields_once() {
+    let xml = |answer: &str| {
+        let fields: String = (0..100).map(|f| format!(r#"<field name="f{f}" {TEXT}</field>"#)).collect();
+        xdp(&format!(r#"<subform name="s" layout="tb"><bind match="none"/>{fields}</subform>"#), &format!("<f5>{answer}</f5>"))
+    };
+    let (tpl, _) = parse(&xml("old")).unwrap();
+    assert!(tpl.explicit_binds);
+    let mut live = crate::script::form_tree(&tpl, parse_datasets(&xml("old")).as_ref(), &Default::default());
+    let data = parse_datasets(&xml("new"));
+    let lookups = |live: &mut crate::script::LiveForm, fields: std::ops::Range<usize>| {
+        crate::data::DATA_PATHS.with(|n| n.set(0));
+        for f in fields {
+            crate::script::refresh_value(live, &tpl, data.as_ref(), &format!("form[0].s[0].f{f}[0]")).unwrap();
+        }
+        crate::data::DATA_PATHS.with(|n| n.get())
+    };
+    let first = lookups(&mut live, 0..1);
+    let later = lookups(&mut live, 1..11);
+    assert!(later < first, "ten later refreshes took {later} lookups, the first {first}");
+    let shown = live.root.children.iter().flat_map(|s| &s.children).find(|c| c.som == "form[0].s[0].f5[0]").map(|c| c.value.clone());
+    assert_eq!(shown.as_deref(), Some("new"));
+}
+
+/// A table marked `match="none"` whose two same-named rows are `match="none"` too, each cell
+/// bound by an indexed reference to its own entry, beside a field bound by name: every cell
+/// shows its own entry's value, in its own row (the shape of a sample on #7499 whose cells all
+/// opened blank).
+#[test]
+fn indexed_references_in_match_none_table_rows_fill_each_row() {
+    let row = |i: usize| {
+        format!(
+            r#"<subform name="row" layout="row"><bind match="none"/><field name="item" {TEXT}<bind match="dataRef" ref="$record.inventory.entry[{i}].label"/></field><field name="quantity" {TEXT}<bind match="dataRef" ref="$record.inventory.entry[{i}].count"/></field></subform>"#
+        )
+    };
+    let body = format!(
+        r#"<field name="control" {TEXT}</field>
+<subform name="table" layout="table" columnWidths="2in 2in"><bind match="none"/><subform name="header" layout="row"><bind match="none"/><draw w="2in" h="0.3in"><value><text>Item</text></value></draw></subform>{}{}</subform>"#,
+        row(0),
+        row(1)
+    );
+    let data = "<control>shown</control><inventory><entry><label>Copper</label><count>17</count></entry><entry><label>Marble</label><count>29</count></entry></inventory>";
+    let form = layout_xml(&xdp(&body, data)).unwrap();
+    let at = |tail: &str| value_at(&form, tail);
+    assert_eq!(at("form[0].control[0]").as_deref(), Some("shown"));
+    assert_eq!([at("row[0].item[0]"), at("row[0].quantity[0]")], [Some("Copper".to_string()), Some("17".to_string())]);
+    assert_eq!([at("row[1].item[0]"), at("row[1].quantity[0]")], [Some("Marble".to_string()), Some("29".to_string())]);
 }

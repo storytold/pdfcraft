@@ -217,8 +217,8 @@ pub fn instance_count(occur: &Occur, from_data: usize) -> usize {
 
 /// How many instances of `sf` the layout makes under the container at `parent_som`: its `occur`
 /// and the instances `data` holds ([`instance_count`]). The traversal counts them the same way.
-pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str) -> usize {
-    let from_data = data.map_or(0, |d| crate::data::data_instances(tpl, d, sf, parent_som));
+pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str, sib: usize) -> usize {
+    let from_data = data.map_or(0, |d| crate::data::data_instances(tpl, d, sf, parent_som, sib));
     instance_count(&sf.occur, from_data)
 }
 

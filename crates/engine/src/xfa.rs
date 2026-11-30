@@ -565,7 +565,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
-            Some(live) => pdfcraft_xfa::refresh_value(&mut live.root, self.tpl, self.data.as_ref(), som).is_some(),
+            Some(live) => pdfcraft_xfa::refresh_value(live, self.tpl, self.data.as_ref(), som).is_some(),
             None => true,
         };
         if !refreshed {
@@ -1577,6 +1577,7 @@ mod tests {
                     <subform name="line"><occur min="1" max="4"/></subform>
                     <subform name="byref"><bind match="dataRef" ref="$.person"/><occur min="1" max="4"/></subform>
                     <subform name="bystar"><bind match="dataRef" ref="$.items.item[*]"/><occur min="1" max="4"/></subform>
+                    <subform name="unfollowed"><bind match="dataRef" ref="$form.x"/><occur min="1" max="4"/></subform>
                 </subform></subform>
             </template>"#,
         )
@@ -1587,6 +1588,12 @@ mod tests {
         // by name would remove or copy the wrong node (the shared `person`, here).
         assert_eq!(split_instance(&tpl, "form[0].table[0].byref[2]"), None);
         assert_eq!(split_instance(&tpl, "form[0].table[0].bystar[2]"), None);
+        // A reference the binding doesn't follow binds by name, so its rows are groups named
+        // after it, as they are for the layout's count of them.
+        assert_eq!(
+            split_instance(&tpl, "form[0].table[0].unfollowed[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
+            Some((2, "form[0].table[0]".into(), "unfollowed".into(), 2))
+        );
         assert_eq!(
             split_instance(&tpl, "form[0].table[0].line[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
             Some((2, "form[0].table[0]".into(), "line".into(), 2))

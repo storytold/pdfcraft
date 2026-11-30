@@ -80,6 +80,57 @@ pub struct LiveForm {
     /// The form was larger than [`MAX_FORM_NODES`] objects (or [`MAX_EVENTS`] events, or
     /// [`MAX_EVENT_SCRIPT_BYTES`] of their scripts): what is past that was left out.
     pub truncated: bool,
+    /// The fields bound to each data node, for [`refresh_value`] in a template with explicit
+    /// bindings.
+    pub(crate) bound: BoundFields,
+}
+
+/// Where the live fields and exclusion groups bound to each data node are in a [`LiveForm`]'s
+/// tree, by the child positions down to them. [`refresh_value`] finds them all on its first
+/// refresh in a template with explicit bindings ([`Template::explicit_binds`]), where they can
+/// be anywhere, and looks them up after that: a value refresh leaves the tree's shape alone, and
+/// a change to its shape builds a new [`LiveForm`]. A cache, not part of the form, so it is
+/// equal to any other.
+#[derive(Clone, Default)]
+pub(crate) struct BoundFields(Option<BoundMap>);
+
+/// Each data path's bound objects: the child positions down to each, and whether it is an
+/// exclusion group.
+type BoundMap = HashMap<crate::DataPath, Vec<(Vec<usize>, bool)>>;
+
+impl BoundFields {
+    /// Every field and exclusion group under `root` by its data path, with whether it is a group.
+    fn of(root: &FormNode, tpl: &Template) -> BoundMap {
+        fn walk(n: &FormNode, tpl: &Template, at: &mut Vec<usize>, out: &mut BoundMap, depth: usize) {
+            if depth > MAX_DEPTH {
+                return;
+            }
+            for (i, c) in n.children.iter().enumerate() {
+                at.push(i);
+                match c.kind {
+                    Some(NodeKind::Field) => out.entry(data_path(tpl, &c.som)).or_default().push((at.clone(), false)),
+                    Some(NodeKind::ExclGroup) => out.entry(data_path(tpl, &c.som)).or_default().push((at.clone(), true)),
+                    _ => walk(c, tpl, at, out, depth + 1),
+                }
+                at.pop();
+            }
+        }
+        let mut out = HashMap::new();
+        walk(root, tpl, &mut Vec::new(), &mut out, 0);
+        out
+    }
+}
+
+impl PartialEq for BoundFields {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for BoundFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "BoundFields(found)" } else { "BoundFields(not yet)" })
+    }
 }
 
 /// What scripts changed about the template's objects, by SOM path.
@@ -313,7 +364,7 @@ impl Walker<'_> {
             let sib = sibs.at(i);
             match n {
                 Node::Subform(sf) => {
-                    let from_data = self.data.map_or(0, |d| crate::data::data_instances(self.tpl, d, sf, parent_som));
+                    let from_data = self.data.map_or(0, |d| crate::data::data_instances(self.tpl, d, sf, parent_som, sib));
                     let instances = crate::layout::instance_count(&sf.occur, from_data);
                     for k in 0..instances {
                         // The first instance was counted above.
@@ -459,7 +510,7 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
             }
         }
     }
-    LiveForm { root: root_node, events: w.events, truncated: w.truncated }
+    LiveForm { root: root_node, events: w.events, truncated: w.truncated, bound: BoundFields::default() }
 }
 
 /// Does the template declare any script (an event, calculation or validation)? Forms without
@@ -832,53 +883,39 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
 /// paths), the value [`form_tree`] would give it from `data` now, so a value change needs no
 /// rebuild of the tree. The walk follows the data path only (through areas and unnamed
 /// containers, which have no data segment), so it costs the depth, not the form, except in a
-/// template with explicit bindings ([`Template::explicit_binds`]), where each field's own data
-/// path is compared. `None`: a
-/// node bound there is not a plain field the tree can refresh alone (a radio button, an
-/// exclusion group, an object the template doesn't have): rebuild the tree.
-pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
+/// template with explicit bindings ([`Template::explicit_binds`]), where the fields bound to the
+/// node can be anywhere: they are found once for the tree ([`BoundFields`]). `None`: a node
+/// bound there is not a plain field the tree can refresh alone (a radio button, an exclusion
+/// group, an object the template doesn't have): rebuild the tree.
+pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
     if path.is_empty() {
         return None;
     }
     // Where data paths don't follow the form's names (a `match="none"` section, a field bound
-    // by a reference), the fields bound to the node can be anywhere: each field's own path
-    // is compared instead of walking down the names.
+    // by a reference), the fields bound to the node are looked up instead of walked down to.
     if tpl.explicit_binds {
-        fn every(
-            n: &mut FormNode,
-            tpl: &Template,
-            data: Option<&DataNode>,
-            path: &[(String, usize)],
-            changed: &mut bool,
-            depth: usize,
-        ) -> Option<()> {
-            if depth > MAX_DEPTH {
-                return Some(());
-            }
-            for c in n.children.iter_mut() {
-                match c.kind {
-                    Some(NodeKind::Field) => {
-                        if data_path(tpl, &c.som) == path {
-                            let f = crate::data::template_field(tpl, &c.som)?;
-                            let value = Walker::plain_field_value(tpl, data, f, &c.som);
-                            if c.value != value {
-                                c.value = value;
-                                *changed = true;
-                            }
-                        }
-                    }
-                    // Not a plain field the tree can refresh alone: rebuild the tree.
-                    Some(NodeKind::ExclGroup) if data_path(tpl, &c.som) == path => return None,
-                    Some(NodeKind::ExclGroup) => {}
-                    _ => every(c, tpl, data, path, changed, depth + 1)?,
-                }
-            }
-            Some(())
-        }
+        let root = &live.root;
+        let bound = live.bound.0.get_or_insert_with(|| BoundFields::of(root, tpl));
+        let at = bound.get(&path).cloned().unwrap_or_default();
         let mut changed = false;
-        every(live, tpl, data, &path, &mut changed, 0)?;
+        for (steps, group) in at {
+            // Not a plain field the tree can refresh alone: rebuild the tree.
+            if group {
+                return None;
+            }
+            let mut c = &mut live.root;
+            for i in steps {
+                c = c.children.get_mut(i)?;
+            }
+            let f = crate::data::template_field(tpl, &c.som)?;
+            let value = Walker::plain_field_value(tpl, data, f, &c.som);
+            if c.value != value {
+                c.value = value;
+                changed = true;
+            }
+        }
         return Some(changed);
     }
     /// Down the one branch of `n` that `path` leads to from segment `pos`, giving each field
@@ -924,6 +961,7 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
         Some(())
     }
     let mut changed = false;
+    let live = &mut live.root;
     // The root subform is the path's first segment.
     let (first, rest) = path.split_first()?;
     if live.name != first.0 || live.index != first.1 {
