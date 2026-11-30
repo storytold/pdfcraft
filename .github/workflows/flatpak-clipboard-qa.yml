@@ -32,3 +32,13 @@ jobs:
           flatpak --user install -y "$(find "$RUNNER_TEMP/bundle" -name '*.flatpak' -print -quit)"
       - name: Copy document text to another app and paste into Find
         run: dbus-run-session -- bash .github/qa/flatpak-clipboard.sh
+
+      - name: Save the rendered window captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdfcraft-flatpak-rendered-windows
+          path: |
+            /tmp/sharpness-100.png
+            /tmp/document-scene.png
+          if-no-files-found: ignore
