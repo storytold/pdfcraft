@@ -104,6 +104,10 @@ pub(crate) fn repair(path: &Path) {
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
+    if crate::settings::is_nightly() {
+        return;
+    }
+
     if !objc2::available!(macos = 12.0)
         || objc2::MainThreadMarker::new().is_none()
         || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))

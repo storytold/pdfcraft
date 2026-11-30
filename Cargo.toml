@@ -5,7 +5,7 @@ exclude = ["vendor"]
 default-members = ["crates/*", "apps/pdfcraft", "apps/pdfcraft-cli", "xtask"]
 
 [workspace.package]
-version = "0.22.0"
+version = "0.23.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -62,43 +62,45 @@ craft-opc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0"
 # Shared MCP stdio framing and JSON-RPC 2.0 envelopes (storytold/craft-libs#778).
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
 craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
+# Nightly profile isolation, launch protocol, and security fence.
+craft-nightly = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "8945bdb09b36245a1d442438ce8876377ef430d0" }
 # internal
-pdfcraft-geom = { path = "crates/geom", version = "0.22.0" }
-pdfcraft-filters = { path = "crates/filters", version = "0.22.0" }
-pdfcraft-cos = { path = "crates/cos", version = "0.22.0" }
-pdfcraft-crypt = { path = "crates/crypt", version = "0.22.0" }
-pdfcraft-organize = { path = "crates/organize", version = "0.22.0" }
-pdfcraft-measure = { path = "crates/measure", version = "0.22.0" }
-pdfcraft-annot = { path = "crates/annot", version = "0.22.0" }
-pdfcraft-audit = { path = "crates/audit", version = "0.22.0" }
-pdfcraft-fonts = { path = "crates/fonts", version = "0.22.0" }
-pdfcraft-model = { path = "crates/model", version = "0.22.0" }
-pdfcraft-content = { path = "crates/content", version = "0.22.0" }
-pdfcraft-redact = { path = "crates/redact", version = "0.22.0" }
-pdfcraft-print = { path = "crates/print", version = "0.22.0" }
-pdfcraft-xfdf = { path = "crates/xfdf", version = "0.22.0" }
-pdfcraft-sign = { path = "crates/sign", version = "0.22.0" }
-pdfcraft-optimize = { path = "crates/optimize", version = "0.22.0" }
-pdfcraft-a11y = { path = "crates/a11y", version = "0.22.0" }
-pdfcraft-oracle = { path = "crates/oracle", version = "0.22.0" }
-pdfcraft-testkit = { path = "crates/testkit", version = "0.22.0" }
-pdfcraft-ocr = { path = "crates/ocr", version = "0.22.0" }
-pdfcraft-js = { path = "crates/js", version = "0.22.0" }
-pdfcraft-compare = { path = "crates/compare", version = "0.22.0" }
-pdfcraft-preflight = { path = "crates/preflight", version = "0.22.0" }
-pdfcraft-export = { path = "crates/export", version = "0.22.0" }
-pdfcraft-edit = { path = "crates/edit", version = "0.22.0" }
-pdfcraft-create = { path = "crates/create", version = "0.22.0" }
-pdfcraft-forms = { path = "crates/forms", version = "0.22.0" }
-pdfcraft-xfa = { path = "crates/xfa", version = "0.22.0" }
-pdfcraft-render = { path = "crates/render", version = "0.22.0" }
-pdfcraft-engine = { path = "crates/engine", version = "0.22.0" }
-pdfcraft-platform = { path = "crates/platform", version = "0.22.0" }
-pdfcraft-ui-egui = { path = "crates/ui-egui", version = "0.22.0" }
-pdfcraft-automation = { path = "crates/automation", version = "0.22.0", default-features = false }
+pdfcraft-geom = { path = "crates/geom", version = "0.23.0" }
+pdfcraft-filters = { path = "crates/filters", version = "0.23.0" }
+pdfcraft-cos = { path = "crates/cos", version = "0.23.0" }
+pdfcraft-crypt = { path = "crates/crypt", version = "0.23.0" }
+pdfcraft-organize = { path = "crates/organize", version = "0.23.0" }
+pdfcraft-measure = { path = "crates/measure", version = "0.23.0" }
+pdfcraft-annot = { path = "crates/annot", version = "0.23.0" }
+pdfcraft-audit = { path = "crates/audit", version = "0.23.0" }
+pdfcraft-fonts = { path = "crates/fonts", version = "0.23.0" }
+pdfcraft-model = { path = "crates/model", version = "0.23.0" }
+pdfcraft-content = { path = "crates/content", version = "0.23.0" }
+pdfcraft-redact = { path = "crates/redact", version = "0.23.0" }
+pdfcraft-print = { path = "crates/print", version = "0.23.0" }
+pdfcraft-xfdf = { path = "crates/xfdf", version = "0.23.0" }
+pdfcraft-sign = { path = "crates/sign", version = "0.23.0" }
+pdfcraft-optimize = { path = "crates/optimize", version = "0.23.0" }
+pdfcraft-a11y = { path = "crates/a11y", version = "0.23.0" }
+pdfcraft-oracle = { path = "crates/oracle", version = "0.23.0" }
+pdfcraft-testkit = { path = "crates/testkit", version = "0.23.0" }
+pdfcraft-ocr = { path = "crates/ocr", version = "0.23.0" }
+pdfcraft-js = { path = "crates/js", version = "0.23.0" }
+pdfcraft-compare = { path = "crates/compare", version = "0.23.0" }
+pdfcraft-preflight = { path = "crates/preflight", version = "0.23.0" }
+pdfcraft-export = { path = "crates/export", version = "0.23.0" }
+pdfcraft-edit = { path = "crates/edit", version = "0.23.0" }
+pdfcraft-create = { path = "crates/create", version = "0.23.0" }
+pdfcraft-forms = { path = "crates/forms", version = "0.23.0" }
+pdfcraft-xfa = { path = "crates/xfa", version = "0.23.0" }
+pdfcraft-render = { path = "crates/render", version = "0.23.0" }
+pdfcraft-engine = { path = "crates/engine", version = "0.23.0" }
+pdfcraft-platform = { path = "crates/platform", version = "0.23.0" }
+pdfcraft-ui-egui = { path = "crates/ui-egui", version = "0.23.0" }
+pdfcraft-automation = { path = "crates/automation", version = "0.23.0", default-features = false }
 pdfcraft-prc = { package = "craft-prc", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
 craft-prc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "0a6e42b80bfd586aee6ee1144aa98cf1ea37a844" }
-pdfcraft-prc-render = { path = "crates/prc-render", version = "0.22.0" }
+pdfcraft-prc-render = { path = "crates/prc-render", version = "0.23.0" }
 
 # pdf
 hayro = "0.7.1"
@@ -202,7 +204,7 @@ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev
 eframe = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
-winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "0dfcec0eb62fda5904137a63a6dd0c3d83295f45" }
 lopdf = { path = "vendor/lopdf" }
 vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
