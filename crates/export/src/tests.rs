@@ -3269,8 +3269,9 @@ fn a_running_header_keeps_its_lines_and_their_alignment() {
 
 /// A book's heads, the book's title on even pages and the chapter's on odd ones, set in a smaller
 /// italic above the text, are even and odd header parts: the settings turn them on, each page's
-/// section shows its own head on its side and its neighbour's on the other, a chapter's head is
-/// a part of its own, a page with no head shows an empty part, and no head is left in the body.
+/// section shows its own head on both sides, so a page Word sets longer than the PDF does not
+/// swap the heads of the pages after it, a chapter's head is a part of its own, a page with no
+/// head shows an empty part, and no head is left in the body.
 #[test]
 fn a_books_alternating_heads_are_even_and_odd_parts() {
     let head = |t: &str, x0: f64, x1: f64| Block { size: 8.0, italic: true, ..block(t, x0, 750.0, x1, 759.0) };
@@ -3317,10 +3318,10 @@ fn a_books_alternating_heads_are_even_and_odd_parts() {
     // The opening page shows an empty part, not the head of a page before it.
     assert!(sections[0].headers.default.is_some() && text(sections[0].headers.default).is_empty());
     for (i, s) in sections.iter().enumerate().skip(1) {
-        let (own, other) = if i % 2 == 0 { (s.headers.default, s.headers.even) } else { (s.headers.even, s.headers.default) };
         let expected = if i % 2 == 0 { chapters[usize::from(i >= 4)] } else { "The Book of Rules" };
-        assert!(text(own).contains(expected), "page {}: {:?}", i + 1, text(own));
-        assert!(!text(other).contains(expected) && !text(other).is_empty(), "page {}: {:?}", i + 1, text(other));
+        for side in [s.headers.default, s.headers.even] {
+            assert!(text(side).contains(expected), "page {}: {:?}", i + 1, text(side));
+        }
     }
     let body = part(&zip, "word/document.xml");
     assert!(chapters.iter().chain(&["The Book of Rules"]).all(|h| !body.contains(h)), "{body}");

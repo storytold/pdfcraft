@@ -2790,26 +2790,15 @@ impl PartSet {
         self.of_page.get(i).copied().flatten().and_then(|g| self.tops.get(g)).copied().flatten()
     }
 
-    /// The parts the section of page `i` of `n` shows. With even and odd parts (`even_and_odd`),
-    /// the page shows its own part on its side, and the part of a facing page on the other one,
-    /// which a page Word sets longer than the PDF runs onto.
-    fn refs(&self, i: usize, n: usize, even_and_odd: bool) -> craft_wordmodel::section::HeaderSet {
+    /// The parts the section of page `i` shows: its own, on either side. With even and odd parts
+    /// (`even_and_odd`) Word picks a page's part by its own page number (ECMA-376 Part 1
+    /// §17.10.1), and after a page Word sets one page longer than the PDF its numbers are no
+    /// longer the PDF's; but each PDF page is a section of its own, so the section that holds it
+    /// carries its head as both its default and its even part, and shows it on whichever side the
+    /// page falls.
+    fn refs(&self, i: usize, even_and_odd: bool) -> craft_wordmodel::section::HeaderSet {
         let own = self.part(i);
-        if !even_and_odd {
-            return craft_wordmodel::section::HeaderSet { default: own, ..Default::default() };
-        }
-        let facing = if !self.mirrored {
-            own
-        } else if i + 1 < n {
-            self.part(i + 1)
-        } else if i > 0 {
-            self.part(i - 1)
-        } else {
-            own
-        };
-        // Page `i` is page `i + 1` of the document: odd pages show the default part.
-        let (default, even) = if i.is_multiple_of(2) { (own, facing) } else { (facing, own) };
-        craft_wordmodel::section::HeaderSet { default, even, first: None }
+        craft_wordmodel::section::HeaderSet { default: own, even: own.filter(|_| even_and_odd), first: None }
     }
 }
 
@@ -2924,8 +2913,8 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                     island_floats(&mut b, page, source, &islands);
                 }
                 let page = flows.get(i).unwrap_or(page);
-                sec.headers = header.refs(i, pages.len(), even_and_odd);
-                sec.footers = footer.refs(i, pages.len(), even_and_odd);
+                sec.headers = header.refs(i, even_and_odd);
+                sec.footers = footer.refs(i, even_and_odd);
                 b.flow_top = Some(page.height - f64::from(sec.margin_top));
                 match splits.get(i).and_then(Option::as_ref) {
                     Some(split) => sec = b.flow_columns(split, sec),
