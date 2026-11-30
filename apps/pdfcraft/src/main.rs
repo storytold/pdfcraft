@@ -126,37 +126,29 @@ fn report_launch_profile_error(error: &str) {
 /// the version query before any of that: `None` means the query has been answered.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
-    {
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
         return None;
     }
-    let early = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity()?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let early = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && early.is_version_query() {
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error);
+        std::process::exit(2);
+    }
     if let Some(root) = early.profile.root()
         && let Err(error) = pdfcraft_ui_egui::settings::install_nightly_profile_root(root.to_path_buf())
     {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
-    if let Err(error) = launch_profile::install(early.profile) {
-        report_launch_profile_error(&error);
-        std::process::exit(2);
-    }
-    Some(early.args)
+    Some(early.passthrough_args)
 }
 
 /// What `-h` / `--help` prints (#4076): a hint, not the full option list (that is this file's
@@ -297,14 +289,7 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
-    let mut startup = if is_nightly() {
-        // Nightly-v1 already parsed `--launch-profile ... --profile-root ... -- [files...]`;
-        // every token after the leading `--` is a literal file path.
-        let files = raw_args.into_iter().skip(1).map(|a| craft::platform::default_app::path_from_arg(a.to_string_lossy().into_owned())).collect();
-        startup::Arguments { files, ..Default::default() }
-    } else {
-        startup::Arguments::parse(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()))
-    };
+    let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
