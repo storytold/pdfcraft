@@ -2779,10 +2779,12 @@ fn convert_keeps_a_usage_rights_object_a_kept_permission_shares() {
         )
     };
     let int_fixable = |issues: &[Issue]| issues.iter().find(|i| i.message == "An integer is outside the 32-bit range").map(|i| i.fixable);
-    // The kept entry, resolved through the saved and reopened file.
-    let kept = |doc: &Document, key: &[u8]| -> Object {
+    let reopen = |doc: &Document| -> Document {
         let bytes = pdfcraft_cos::write_full(doc, &Default::default()).unwrap();
-        let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
+        Document::open(std::sync::Arc::new(bytes)).unwrap()
+    };
+    // The kept entry, resolved in the reopened file.
+    let kept = |back: &Document, key: &[u8]| -> Object {
         let perms = back.resolve(back.get(back.root().unwrap()).as_dict().unwrap().get(b"Perms").unwrap());
         let value = perms.as_dict().unwrap().get(key).cloned().expect("the kept entry is still there");
         (*back.resolve(&value)).clone()
@@ -2794,15 +2796,20 @@ fn convert_keeps_a_usage_rights_object_a_kept_permission_shares() {
     let r = convert(&mut doc, Level::A2b).unwrap();
     assert!(r.fixed.contains(&"Removed the Reader usage rights, which converting voids".to_string()), "{:?}", r.fixed);
     assert_eq!(int_fixable(&r.remaining), Some(false), "{:#?}", r.remaining);
-    assert!(kept(&doc, b"DocMDP").as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Sig")), "DocMDP still resolves to its signature");
+    let back = reopen(&doc);
+    assert!(kept(&back, b"DocMDP").as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Sig")), "DocMDP still resolves to its signature");
 
     // Reached through the kept signature's own objects.
     let mut doc = with("<< /UR3 4 0 R /DocMDP 5 0 R >>");
     convert(&mut doc, Level::A2b).unwrap();
-    let docmdp = kept(&doc, b"DocMDP");
+    let back = reopen(&doc);
+    let docmdp = kept(&back, b"DocMDP");
     let reference = docmdp.as_dict().and_then(|d| d.get(b"Reference")).and_then(Object::as_array).and_then(|a| a.first()).cloned();
     let data = reference.as_ref().and_then(Object::as_dict).and_then(|d| d.get(b"Data")).and_then(Object::as_ref).expect("Data is a reference");
-    assert!(!matches!(*doc.get(data), Object::Null), "the object the kept signature names is not emptied");
+    let data = back.get(data);
+    let data = data.as_dict().expect("the object the kept signature names is not emptied in the reopened file");
+    assert!(data.name(b"Type") == Some(b"Sig"), "/Data still resolves to the signature it named");
+    assert!(data.get(b"Prop_Build").is_some(), "and keeps what that signature holds");
 }
 
 /// Font dictionaries of one face share one embedded program: a generator that writes a
