@@ -317,14 +317,14 @@ fn finish_pick<T>(slot: &mut Option<ScriptPick<T>>) -> Option<Option<String>> {
     Some(error)
 }
 
-/// Keep selected-file decoding off the UI thread and inside the shared reader limit.
-fn read_script_pick<T: Send + 'static>(
+/// Keep selected-file I/O off the UI thread and inside the shared worker limit.
+fn run_script_pick<T: Send + 'static>(
     ctx: &egui::Context,
     send: Sender<Result<Option<T>, String>>,
-    read: impl FnOnce() -> Result<Option<T>, String> + Send + 'static,
+    operation: impl FnOnce() -> Result<Option<T>, String> + Send + 'static,
 ) {
     let Some(slot) = FileReaderSlot::acquire() else {
-        let _ = send.send(Err("The selected-file reader is busy".into()));
+        let _ = send.send(Err("The selected-file worker is busy".into()));
         return;
     };
     let wake = ctx.clone();
@@ -333,12 +333,12 @@ fn read_script_pick<T: Send + 'static>(
         .name("pdfcraft-script-file".into())
         .spawn(move || {
             let _slot = slot;
-            let _ = send.send(read());
+            let _ = send.send(operation());
             wake.request_repaint();
         })
         .is_err()
     {
-        let _ = report.send(Err("Couldn't start the selected-file reader".into()));
+        let _ = report.send(Err("Couldn't start the selected-file worker".into()));
     }
 }
 
@@ -867,16 +867,16 @@ impl PdfCraftApp {
                     };
                     pending.form_data_pick = Some(self.pick_script_path(&mut pending, request, reply, move |app, ctx, path, send| match operation {
                         FormDataPicker::Import(format) => {
-                            read_script_pick(ctx, send, move || pdfcraft_engine::js::read_selected_form_data(&path, format))
+                            run_script_pick(ctx, send, move || pdfcraft_engine::js::read_selected_form_data(&path, format))
                         }
                         FormDataPicker::Export(xml) => {
-                            let result = app
-                                .host
-                                .files()
-                                .write(&path, xml.as_bytes(), craft::host::WriteIntent::SaveAs)
-                                .map(|_| Some(Vec::new()))
-                                .map_err(|e| e.to_string());
-                            let _ = send.send(result);
+                            let host = app.host.clone();
+                            run_script_pick(ctx, send, move || {
+                                host.files()
+                                    .write(&path, xml.as_bytes(), craft::host::WriteIntent::SaveAs)
+                                    .map(|_| Some(Vec::new()))
+                                    .map_err(|e| e.to_string())
+                            });
                         }
                     }));
                 }
@@ -886,7 +886,7 @@ impl PdfCraftApp {
                         .title(tl!("Select a source PDF for this document"))
                         .filter(tl!("PDF documents"), &["pdf"]);
                     pending.pdf_pick = Some(self.pick_script_path(&mut pending, request, reply, |_, ctx, path, send| {
-                        read_script_pick(ctx, send, move || pdfcraft_engine::js::read_selected_pdf(&path).map(Some));
+                        run_script_pick(ctx, send, move || pdfcraft_engine::js::read_selected_pdf(&path).map(Some));
                     }));
                 }
                 Ok(InteractiveEvent::Prompt(_, _)) if pending.started.elapsed() >= pending.run.timeout => break,

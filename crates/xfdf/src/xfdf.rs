@@ -473,7 +473,8 @@ fn xfdf_fields(values: impl IntoIterator<Item = (String, Vec<String>)>, out: &mu
         // a long enough name, recursed in `write_node` until the stack overflowed. The parts past
         // the last level stay together in the deepest element's name, and the import joins them
         // back with periods into the same full name.
-        for part in name.splitn(MAX_DEPTH, '.') {
+        let depth = if name.starts_with('.') { 1 } else { MAX_DEPTH };
+        for part in name.splitn(depth, '.') {
             let i = match node.index.get(part) {
                 Some(&i) => i,
                 None => {

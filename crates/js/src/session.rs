@@ -392,15 +392,19 @@ struct WorkerPermit(&'static std::sync::atomic::AtomicUsize);
 impl WorkerPermit {
     /// Reserve bounded address space without evicting another document's retained state.
     fn acquire() -> Result<Self, String> {
+        Self::reserve(live_workers(), MAX_DOCUMENT_WORKERS)
+            .ok_or_else(|| "document script worker limit reached; close a scripted document and retry".into())
+    }
+
+    fn reserve(count: &'static std::sync::atomic::AtomicUsize, limit: usize) -> Option<Self> {
         use std::sync::atomic::Ordering::SeqCst;
-        let count = live_workers();
         let mut live = count.load(SeqCst);
         loop {
-            if live >= MAX_DOCUMENT_WORKERS {
-                return Err("document script worker limit reached; close a scripted document and retry".into());
+            if live >= limit {
+                return None;
             }
             match count.compare_exchange(live, live.saturating_add(1), SeqCst, SeqCst) {
-                Ok(_) => return Ok(Self(count)),
+                Ok(_) => return Some(Self(count)),
                 Err(current) => live = current,
             }
         }
@@ -654,7 +658,28 @@ impl ScriptSession {
                 Ok(InteractiveEvent::Progress(_)) => {}
                 Ok(InteractiveEvent::FormData(request, reply)) => {
                     let answer = match answers.next() {
-                        Some(Answer::FormData(select)) => select(request),
+                        Some(Answer::FormData(select)) => {
+                            use std::sync::atomic::AtomicUsize;
+                            static LIVE_PICKS: AtomicUsize = AtomicUsize::new(0);
+                            if let Some(slot) = WorkerPermit::reserve(&LIVE_PICKS, 4) {
+                                let select = select.clone();
+                                let (send, result) = mpsc::channel();
+                                match std::thread::Builder::new().name("pdfcraft-script-form-data".into()).spawn(move || {
+                                    let answer = select(request);
+                                    drop(slot);
+                                    let _ = send.send(answer);
+                                }) {
+                                    Ok(_) => match result.recv_timeout(limit.saturating_sub(started.elapsed())) {
+                                        Ok(answer) if started.elapsed() < limit => answer,
+                                        Err(mpsc::RecvTimeoutError::Disconnected) => Err("form data file worker stopped".into()),
+                                        _ => return None,
+                                    },
+                                    Err(e) => Err(format!("could not start the form data file worker: {e}")),
+                                }
+                            } else {
+                                Err("form data file workers are busy".into())
+                            }
+                        }
                         Some(Answer::Cancel) | None => Ok(None),
                         _ => Err("a form data picker requires a selected form data file or export destination".into()),
                     };
@@ -1072,6 +1097,59 @@ mod tests {
         drop(rx);
         producer.join().unwrap();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn form_data_import_preserves_empty_options_and_targets_the_matching_radio() {
+        use crate::FieldType::{ListBox, RadioButton};
+
+        let mut first = FieldState::new("radio", RadioButton, Vec::new());
+        first.object_id = Some(1);
+        first.button_exports = vec![("On".into(), "first".into())];
+        let mut second = first.clone();
+        second.object_id = Some(2);
+        second.button_exports = vec![("On".into(), "second".into())];
+        let mut list = FieldState::new("list", ListBox, vec!["filled".into()]);
+        list.options = vec![(String::new(), "Empty option".into()), ("filled".into(), "Filled".into())];
+        let mut clear = list.clone();
+        clear.name = "clear".into();
+
+        let job = Job {
+            fields: Arc::new(vec![first, second, list, clear]),
+            event: Event::doc("Console"),
+            doc_scripts: Vec::new().into(),
+            ..job("importAnXFDF();")
+        };
+        let select = Answer::FormData(Arc::new(|_| {
+            Ok(Some(vec![("radio".into(), vec!["second".into()]), ("list".into(), vec![String::new()]), ("clear".into(), Vec::new())]))
+        }));
+        let out = ScriptSession::default().run_answers(job, &[select]);
+        assert_eq!(out.error, None);
+        let radio = out.changed.iter().find(|f| f.name == "radio").unwrap();
+        assert_eq!(radio.object_id, Some(2));
+        assert_eq!(radio.value, ["On"]);
+        assert_eq!(out.changed.iter().find(|f| f.name == "list").unwrap().value, [""]);
+        assert!(out.changed.iter().find(|f| f.name == "clear").unwrap().value.is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn stalled_form_data_selection_drops_the_script_reply_at_the_deadline() {
+        use std::time::{Duration, Instant};
+        let (events, rx) = mpsc::channel();
+        let (answer, reply) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let select = Answer::FormData(Arc::new(move |_| {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(1));
+            Ok(Some(Vec::new()))
+        }));
+        events.send(InteractiveEvent::FormData(crate::form_data::Picker::Export(String::new()), answer)).unwrap();
+
+        assert!(ScriptSession::receive(&rx, &[select], Instant::now(), Duration::from_millis(100)).is_none());
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        drop(release);
+    }
+
     /// A timed-out invocation cannot seed globals/custom Field properties in its replacement realm.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

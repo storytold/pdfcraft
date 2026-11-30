@@ -94,16 +94,32 @@ fn import(args: &[JsValue], ctx: &mut Context, format: Format) -> JsResult<JsVal
 fn apply_import(ctx: &Context, values: Values) -> JsResult<()> {
     let mut h = host(ctx)?.borrow_mut();
     let mut by_name = HashMap::with_capacity(h.fields.len());
+    let mut radio_choices: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for (i, field) in h.fields.iter().enumerate() {
         by_name.entry(field.name.as_str()).or_insert(i);
+        if field.kind == FieldType::RadioButton {
+            let choices = radio_choices.entry(&field.name).or_default();
+            for (_, export) in &field.button_exports {
+                choices.entry(export).or_insert(i);
+            }
+        }
     }
     let mut updates = HashMap::new();
     for (name, mut values) in values {
         let Some(&i) = by_name.get(name.as_str()) else { continue };
+        let i = if h.fields[i].kind == FieldType::RadioButton {
+            values.first().and_then(|value| radio_choices.get(name.as_str())?.get(value.as_str()).copied()).unwrap_or(i)
+        } else {
+            i
+        };
         let field = &h.fields[i];
         match field.kind {
             FieldType::Button | FieldType::Signature => continue,
-            FieldType::ComboBox | FieldType::ListBox => values.retain(|v| !v.is_empty()),
+            FieldType::ComboBox | FieldType::ListBox => {
+                if !field.options.iter().any(|(export, _)| export.is_empty()) {
+                    values.retain(|v| !v.is_empty());
+                }
+            }
             FieldType::CheckBox | FieldType::RadioButton => {
                 if let Some(value) = values.first_mut()
                     && let Some((state, _)) = field.button_exports.iter().find(|(_, export)| export == value)
@@ -195,17 +211,27 @@ fn export(args: &[JsValue], ctx: &mut Context, to_file: bool) -> JsResult<String
     if !codec.may_copy {
         return Err(error("document permissions prohibit exporting form data"));
     }
+    let write_xfdf = codec.write_xfdf;
     let mut values = Vec::new();
     let mut remaining = MAX_BYTES;
-    for field in h.fields.iter() {
+    let fields = h.fields.clone();
+    for field in fields.iter() {
         if matches!(field.kind, FieldType::Button | FieldType::Signature)
             || (no_password && field.password)
             || (!all && field.value.iter().all(String::is_empty))
-            || names
-                .as_ref()
-                .is_some_and(|names| !names.contains(&field.name) && !field.name.match_indices('.').any(|(i, _)| names.contains(&field.name[..i])))
         {
             continue;
+        }
+        if let Some(names) = &names {
+            // Charge the bytes hashed by all possible lookups before checking any prefixes.
+            let work = field.name.match_indices('.').fold(field.name.len(), |work, (i, _)| work.saturating_add(i + 1));
+            h.form_data_work = h.form_data_work.saturating_add(work);
+            if h.form_data_work > crate::xfa::MAX_PAYLOAD {
+                return Err(error("script XFDF exports exceed the invocation text limit"));
+            }
+            if !names.contains(&field.name) && !field.name.match_indices('.').any(|(i, _)| names.contains(&field.name[..i])) {
+                continue;
+            }
         }
         let size = field.name.len().saturating_add(crate::host::text_bytes(&field.value)).saturating_add(64);
         remaining = remaining.checked_sub(size).ok_or_else(|| error("XFDF export exceeds its size limit"))?;
@@ -225,7 +251,7 @@ fn export(args: &[JsValue], ctx: &mut Context, to_file: bool) -> JsResult<String
         }
         values.push((field.name.clone(), field_values));
     }
-    let xml = (codec.write_xfdf)(values, href.as_deref().unwrap_or(&h.doc.file_name));
+    let xml = write_xfdf(values, href.as_deref().unwrap_or(&h.doc.file_name));
     h.form_data_work = h.form_data_work.saturating_add(xml.len());
     if xml.len() > MAX_BYTES {
         return Err(error("XFDF export exceeds its size limit"));

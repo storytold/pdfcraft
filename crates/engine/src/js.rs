@@ -341,7 +341,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             .filter_map(|(i, widget)| {
                 let state = widget.on_state.as_ref()?;
                 let export = f.export_of(i)?;
-                (export != state).then(|| (state.clone(), export.to_owned()))
+                Some((state.clone(), export.to_owned()))
             })
             .collect();
     }
