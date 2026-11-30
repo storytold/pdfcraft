@@ -5,6 +5,7 @@
 //! positioned text boxes and pictures ([`word_doc`]).
 
 mod fit;
+mod form;
 mod geometry;
 mod icons;
 pub use icons::drawn_icons;
@@ -1739,9 +1740,9 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     (b.doc.add_part(kind, blocks.into_iter().map(std::sync::Arc::new).collect()), distance)
 }
 
-/// Pages with rotated text, or text that actually overlaps an image or an oversized
-/// (watermark-like) text block, cannot be put in paragraph flow without changing their layout.
-/// Keep those pages as editable, absolutely positioned text boxes. Every other page, including
+/// Pages with rotated text, text that actually overlaps an image or an oversized
+/// (watermark-like) text block, or text set mostly on a form's ruled rows ([`form::ruled_form`]),
+/// cannot be put in paragraph flow without changing their layout. Keep those pages as editable, absolutely positioned text boxes. Every other page, including
 /// one with a logo or a big title that sits clear of the text, flows as paragraphs and tables.
 pub(crate) fn positioned(page: &Page) -> bool {
     let islands = islands(page);
@@ -1753,7 +1754,7 @@ pub(crate) fn positioned(page: &Page) -> bool {
 
 /// [`positioned`] for a page whose islands are already taken out.
 fn positioned_alone(page: &Page) -> bool {
-    if page.blocks.iter().any(|b| b.rotation.abs() > 0.1) {
+    if page.blocks.iter().any(|b| b.rotation.abs() > 0.1) || form::ruled_form(page) {
         return true;
     }
     let body = body_size(std::slice::from_ref(page)).max(1.0);
