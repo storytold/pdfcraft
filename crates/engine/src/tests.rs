@@ -16417,6 +16417,52 @@ fn a_drawn_figure_is_pictured_without_its_labels() {
     assert_eq!(inked, 0, "the labels are not in the picture");
 }
 
+/// A pie chart a page draws with curves in its own content, with its labels set around it, is
+/// pictured for Word without its text: the picture holds the slices and reaches the labels,
+/// which stay text (boxes on it), and the slices are no longer paths to draw.
+#[test]
+fn a_chart_drawn_with_curves_is_pictured_with_room_for_its_labels() {
+    let body: String =
+        (0..8).map(|k| format!("BT /F1 10 Tf 72 {} Td (Body line {k} of the paper, set in its column.) Tj ET ", 700 - 14 * k)).collect();
+    let slices = "0.2 0.4 0.8 rg 420 450 m 500 450 l 500 467 465 480 420 480 c h B                   0.9 0.5 0.1 rg 420 450 m 420 480 l 375 480 340 467 340 450 c h B                   0.3 0.7 0.3 rg 420 450 m 340 450 l 340 433 375 420 420 420 c h B                   0.8 0.2 0.2 rg 420 450 m 420 420 l 465 420 500 433 500 450 c h B";
+    let labels = "0 g BT /F1 10 Tf 360 490 Td (Wages 40%) Tj ET BT /F1 10 Tf 380 402 Td (Taxes 35%) Tj ET                   BT /F1 10 Tf 510 446 Td (Other 25%) Tj ET";
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream("", format!("{body} {slices} {labels}"))
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("pie.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert_eq!(pages[0].paths.len(), 4, "four slices");
+    d.picture_drawn_figures(&mut pages);
+    assert!(pages[0].paths.is_empty(), "the picture holds the slices");
+    for label in ["Wages 40%", "Taxes 35%", "Other 25%"] {
+        assert!(pages[0].blocks.iter().any(|b| b.text.contains(label)), "{label} stays text");
+    }
+    let [picture] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+    let r = picture.rect;
+    assert!(r[0] <= 340.0 && r[1] <= 402.0 && r[2] >= 555.0 && r[3] >= 497.0 && r[2] < 600.0 && r[3] < 520.0, "the pie and its labels: {r:?}");
+    let img = craft_image_codecs::decode(&picture.bytes).unwrap();
+    let (w, rgba) = (img.width(), img.to_rgba8());
+    let scale = f64::from(w) / (r[2] - r[0]);
+    let px = |x: f64, y: f64| {
+        let (i, j) = (((x - r[0]) * scale) as usize, ((r[3] - y) * scale) as usize);
+        let k = (j * w as usize + i) * 4;
+        [rgba[k], rgba[k + 1], rgba[k + 2]]
+    };
+    assert_eq!(px(470.0, 460.0), [51, 102, 204], "a slice is drawn");
+    // Where the labels are set, from their baselines up.
+    let inked = (0..40)
+        .flat_map(|i| (0..7).flat_map(move |j| [(362.0 + f64::from(i), 491.0 + f64::from(j)), (512.0 + f64::from(i), 447.0 + f64::from(j))]))
+        .filter(|&(x, y)| px(x, y).iter().any(|c| *c < 200))
+        .count();
+    assert_eq!(inked, 0, "the labels are not in the picture");
+}
+
 /// An icon a page sets in its text as a small group of artwork with a word on it (a "tip" sign
 /// that the lines beside it wrap around) is pictured for Word with its word: the picture is at
 /// the icon's box and shows it, and the word is no longer text that would flow as a paragraph of

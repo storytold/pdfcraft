@@ -478,7 +478,9 @@ impl crate::Document {
     /// sets in place with the labels as text boxes on it. The page's boxes and lines inside it go
     /// with the picture; the pictures it draws inside it stay as they are, on top of it. At most
     /// [`MAX_DRAWN_FIGURES`]; a page that can't be drawn without its text keeps its figures as
-    /// they were.
+    /// they were. Figures the page draws with curves or slanted lines among their parts (a pie or
+    /// line chart, [`pdfcraft_export::drawn_path_figures`]), wherever their artwork is, are
+    /// pictured the same way, with the labels set around them.
     pub(crate) fn picture_drawn_figures(&self, pages: &mut [pdfcraft_export::Page]) {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
         let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
@@ -491,11 +493,15 @@ impl crate::Document {
             if page.blocks.is_empty() {
                 continue;
             }
-            let Ok(placed) = pdfcraft_edit::page_images(cos, i) else { continue };
+            let forms: Vec<[f64; 4]> = match pdfcraft_edit::page_images(cos, i) {
+                Ok(placed) => placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)).collect(),
+                Err(_) => Vec::new(),
+            };
             let mut regions: Vec<[f64; 4]> = Vec::new();
-            for r in placed.iter().filter(|im| im.is_form).filter_map(|im| im.visible_rect).map(|r| view_rect(info, r)) {
+            let groups = forms.into_iter().filter(|r| pdfcraft_export::drawn_figure_at(page, *r));
+            for r in groups.chain(pdfcraft_export::drawn_path_figures(page)) {
                 let apart = |g: &[f64; 4]| r[2] <= g[0] || g[2] <= r[0] || r[3] <= g[1] || g[3] <= r[1];
-                if count < MAX_DRAWN_FIGURES && regions.iter().all(apart) && pdfcraft_export::drawn_figure_at(page, r) {
+                if count < MAX_DRAWN_FIGURES && regions.iter().all(apart) {
                     regions.push(r);
                     count += 1;
                 }
@@ -629,8 +635,8 @@ impl crate::Document {
     }
 }
 
-/// Leaves out the boxes and lines `page` draws inside `rect`, which a picture of that region
-/// holds.
+/// Leaves out the boxes, lines and other paths `page` draws inside `rect`, which a picture of
+/// that region holds.
 fn drop_drawing_in(page: &mut pdfcraft_export::Page, rect: [f64; 4]) {
     let inside = |r: &[f64; 4]| r[0] >= rect[0] - 0.5 && r[1] >= rect[1] - 0.5 && r[2] <= rect[2] + 0.5 && r[3] <= rect[3] + 0.5;
     let keep: Vec<bool> = page.rules.iter().map(|r| !inside(r)).collect();
@@ -639,4 +645,5 @@ fn drop_drawing_in(page: &mut pdfcraft_export::Page, rect: [f64; 4]) {
     page.rule_widths = page.rule_widths.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, w)| *w).collect();
     page.rules = page.rules.iter().enumerate().filter(|(k, _)| kept(*k)).map(|(_, r)| *r).collect();
     page.fills.retain(|f| !inside(&f.rect));
+    page.paths.retain(|p| !inside(&p.rect));
 }
