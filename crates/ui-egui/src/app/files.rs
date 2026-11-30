@@ -928,7 +928,7 @@ impl PdfCraftApp {
         {
             self.startup_superseded = true;
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
-                doc,
+                target: crate::tab_windows::WindowOpenTarget::Document(doc),
                 destination: after_open,
                 command: then,
                 display: display_override,
@@ -936,6 +936,9 @@ impl PdfCraftApp {
             return OpenOutcome::Focused;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
+            if then.is_some() {
+                pending.then = then;
+            }
             if display_override.is_some() {
                 pending.display_override = display_override;
             }
@@ -966,6 +969,16 @@ impl PdfCraftApp {
             }
             return OpenOutcome::Pending;
         }
+        if self.managed_windows && !self.window_open_paths.reserve(path) {
+            self.startup_superseded = true;
+            self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
+                target: crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned(), group: target_group },
+                destination: after_open,
+                command: then,
+                display: display_override,
+            });
+            return OpenOutcome::Pending;
+        }
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
         // Taken before reading: a build that rewrites the file meanwhile still counts as a change.
         let stamp = FileStamp::at(std::path::Path::new(path));
@@ -991,8 +1004,15 @@ impl PdfCraftApp {
 
     /// Complete a same-file open in the window that already owns its live views.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn focus_window_document(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
-        let Some(index) = self.views.iter().position(|view| view.id == request.doc) else { return };
+    pub(crate) fn accept_window_open(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
+        let doc = match request.target {
+            crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
+            crate::tab_windows::WindowOpenTarget::Pending { path, group } => {
+                self.open_file_request(&path, request.destination, request.command, request.display, group);
+                return;
+            }
+        };
+        let Some(index) = self.views.iter().position(|view| view.id == doc) else { return };
         self.startup_superseded = true;
         self.active = Some(index);
         if let Some((layout, continuous)) = request.display {

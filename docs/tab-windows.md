@@ -18,6 +18,9 @@ starts outside any tab group from the source window.
 Opening an already-open file again brings its owning window forward, including a minimized
 window, without opening a second copy from disk. A destination or tool requested with that
 open runs on the existing document in its window.
+Requests for the same file while it is still loading, including a pending password prompt,
+join the existing open across windows instead of starting another read. The requested
+destination, display settings and tool stay with the owning window.
 
 Each window asks about its own unsaved work before closing. Closing the original window
 leaves the other windows running; the original event loop stays hidden until the last window

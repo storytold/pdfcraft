@@ -343,6 +343,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             window_open_requests: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            window_open_paths: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             watch_changes: Vec::new(),
             pending_lock: None,
             lock_answered: None,

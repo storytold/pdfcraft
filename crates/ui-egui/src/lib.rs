@@ -676,6 +676,8 @@ pub struct PdfCraftApp {
     pub(crate) detach_request: Option<(u64, Option<egui::Pos2>)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) window_open_requests: Vec<tab_windows::WindowOpenRequest>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_open_paths: tab_windows::PendingWindowPaths,
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
