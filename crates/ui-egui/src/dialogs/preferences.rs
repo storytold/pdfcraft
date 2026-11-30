@@ -608,7 +608,10 @@ impl PreferencesModel for Prefs<'_> {
 
 impl PreferencesDraft for Prefs<'_> {
     fn differs(&self) -> bool {
-        *self.draft != PrefsDraft::from_app(self.app) || *self.selection != SelectionChange::default()
+        let mut saved = PrefsDraft::from_app(self.app);
+        // Opening the custom colour controls is a UI choice, even if no colour has changed.
+        saved.custom_reading_colors = self.draft.custom_reading_colors;
+        *self.draft != saved || *self.selection != SelectionChange::default()
     }
 
     fn can_ok(&self) -> bool {

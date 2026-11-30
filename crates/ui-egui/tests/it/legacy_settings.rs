@@ -19,6 +19,8 @@ fn an_app_ron_from_the_last_release_imports_every_family_once() {
     // The nearer folder holds only a PrintCraft entry; the stale one a PdfCraft entry that must not win.
     let printcraft = serde_json::json!({
         "author": "Printer",
+        "side_panels": {"version": 1, "tools_side":"right", "rail_side":"left", "tools_open":true},
+        "comment_styles": [{"tool":"comment.pencil","color":[0.2,0.4,0.6]}],
         "recent_limit": 7,
         "reopen_last_session": false,
         "theme": "dark",
@@ -37,6 +39,9 @@ fn an_app_ron_from_the_last_release_imports_every_family_once() {
     {
         let s = store.get();
         assert_eq!(s.view.author.as_deref(), Some("Printer"), "the nearer folder's PrintCraft entry wins over a stale PdfCraft one");
+        assert_eq!(s.dock.rail_side.as_deref(), Some("Start"));
+        let styles: serde_json::Value = serde_json::from_str(s.comment.comment_styles.as_deref().unwrap()).unwrap();
+        assert_eq!(styles[0]["color"], serde_json::json!([0.2, 0.4, 0.6]));
         assert_eq!(s.recent.recent_limit, Some(7));
         assert_eq!(s.layout.reopen_last_session, Some(false));
         assert!(matches!(s.layout.theme, Some(ModeChoice::Dark)));
