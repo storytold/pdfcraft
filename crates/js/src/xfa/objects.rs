@@ -31,8 +31,8 @@ pub struct ScriptObjectCode {
     pub unnamed: bool,
 }
 
-/// The most script object code one script may have compiled: each object is at most 2 MiB, and a script reaching many large
-/// ones is stopped here rather than compiling them all.
+/// The most script object code one engine may have compiled: each object is at most 2 MiB, and the engine a session's scripts
+/// share keeps every object they built, so a load past this total is refused rather than compiled.
 pub const MAX_LOADED_BYTES: usize = 8 << 20;
 
 /// The most names one object may declare at its top level: each becomes an accessor, which boa compiles in time growing with
@@ -227,13 +227,9 @@ fn object_at(ctx: &mut Context, k: usize) -> JsResult<JsValue> {
 fn load(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let k = arg(args, 0).to_number(ctx)? as usize;
     let (object, this) = {
-        let mut h = host(ctx)?.borrow_mut();
+        let h = host(ctx)?.borrow();
         let Some(o) = h.objects.get(k).cloned() else { return Ok(JsValue::undefined()) };
-        h.loaded_bytes = h.loaded_bytes.saturating_add(o.text.len());
-        if h.loaded_bytes > MAX_LOADED_BYTES {
-            let why = format!("the script object {} was not loaded: the script's objects pass {} MiB", o.name, MAX_LOADED_BYTES >> 20);
-            return Err(JsNativeError::range().with_message(why).into());
-        }
+        check_room(h.loaded_bytes, o.text.len(), &o.name)?;
         let this = o.som.as_deref().and_then(|som| h.nodes.iter().position(|n| &*n.som == som && n.kind != XfaKind::Form));
         (o, this)
     };
@@ -245,11 +241,9 @@ fn load(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     // the members it exports are code compiled too: a short object declaring many names comes to more than its text
     {
         let mut h = host(ctx)?.borrow_mut();
-        h.loaded_bytes = h.loaded_bytes.saturating_add(members.len());
-        if h.loaded_bytes > MAX_LOADED_BYTES {
-            let why = format!("the script object {} was not loaded: the script's objects pass {} MiB", object.name, MAX_LOADED_BYTES >> 20);
-            return Err(JsNativeError::range().with_message(why).into());
-        }
+        let size = object.text.len().saturating_add(members.len());
+        check_room(h.loaded_bytes, size, &object.name)?;
+        h.loaded_bytes = h.loaded_bytes.saturating_add(size);
     }
     let code = format!("(function () {{\n{}\n;return (function (o) {{ {members} return o; }})({{}});\n}})", object.text);
     let build = ctx.eval(Source::from_bytes(code.as_bytes())).map_err(|e| failed(e.to_string()))?;
@@ -259,6 +253,16 @@ fn load(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let Some(build) = build.as_callable() else { return Ok(JsValue::undefined()) };
     build.call(&this, &[], ctx).map_err(|e| failed(e.to_string()).into())
+}
+
+/// Whether `size` more bytes of object code fit on an engine that compiled `loaded` already: an object refused counts nothing,
+/// so a smaller one may still load after it.
+fn check_room(loaded: usize, size: usize, name: &str) -> JsResult<()> {
+    if loaded.saturating_add(size) > MAX_LOADED_BYTES {
+        let why = format!("the script object {name} was not loaded: the form's objects pass {} MiB", MAX_LOADED_BYTES >> 20);
+        return Err(JsNativeError::range().with_message(why).into());
+    }
+    Ok(())
 }
 
 /// A live member on `o` for every function, variable and lexical name `text` declares at its top level (`var`s in its blocks
