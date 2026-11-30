@@ -39,8 +39,8 @@ impl Layouter<'_> {
     }
 
     /// One break. A page or content area the flow has placed nothing in yet is the new one
-    /// already, so the flow stays there, unless `startNew` asks for a fresh one after the layout
-    /// has started. A target the flow is already in is kept unless `startNew` is set. `after`: a
+    /// already, so the flow stays there, unless `startNew` asks for a fresh one, on the first page
+    /// too (p. 362). A target the flow is already in is kept unless `startNew` is set. `after`: a
     /// `breakAfter`, which leaves what was just laid out behind whether or not it placed anything.
     fn apply_break(&mut self, target: Option<&str>, mode: &BreakMode, after: bool) -> Result<(), XfaError> {
         if mode.content_area {
@@ -57,11 +57,10 @@ impl Layouter<'_> {
             self.select_break_area(idx);
         }
         let on_target = target.is_some_and(|t| self.on_page_area(t));
-        let fresh = mode.start_new && self.flow_started();
         if on_target && !mode.start_new {
             return Ok(());
         }
-        if after || fresh || self.page_has_flow() {
+        if after || mode.start_new || self.page_has_flow() {
             return self.break_frames_to(0.0, true, idx);
         }
         if let Some(idx) = idx
@@ -86,7 +85,7 @@ impl Layouter<'_> {
         }
         let (Some(keys), Some((idx, i))) = (keys, named) else {
             let placed = self.cur.as_ref().is_some_and(|c| c.placed);
-            if after || placed || (start_new && self.flow_started()) {
+            if after || placed || start_new {
                 return self.break_frames_into(0.0, Dest::Next);
             }
             return Ok(());
@@ -104,8 +103,7 @@ impl Layouter<'_> {
             return self.break_frames(0.0, true);
         };
         self.select_break_area(idx);
-        let fresh = start_new && self.flow_started();
-        if !after && !fresh && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {
+        if !after && !start_new && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {
             return self.switch_empty_page(idx, i);
         }
         self.break_frames_into(0.0, Dest::Content(idx, i))
@@ -132,10 +130,5 @@ impl Layouter<'_> {
     fn on_page_area(&self, target: &str) -> bool {
         let Some(keys) = TargetKeys::of(target) else { return false };
         self.cur.as_ref().and_then(|c| self.areas.get(c.area)).is_some_and(|a| keys.names(a.name.as_deref(), a.id.as_deref()))
-    }
-
-    /// Whether the flow has placed anything yet, on this page or an earlier one.
-    fn flow_started(&self) -> bool {
-        self.pages.len() > 1 || self.page_has_flow()
     }
 }
