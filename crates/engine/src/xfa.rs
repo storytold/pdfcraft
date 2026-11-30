@@ -848,9 +848,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             wrote = true;
         }
         if !self.field_changes.is_empty() {
+            // Only a static form's /MaxLen may be Designer's, set where the template sets no maxChars; a laid-out form's
+            // comes from maxChars, which holds its scripts too.
+            let beyond_max_len = self.static_form;
             let changes: Vec<pdfcraft_forms::FieldChange> = std::mem::take(&mut self.field_changes)
                 .into_iter()
-                .map(|(name, value)| pdfcraft_forms::FieldChange { name, value: Some(value), beyond_max_len: true, ..Default::default() })
+                .map(|(name, value)| pdfcraft_forms::FieldChange { name, value: Some(value), beyond_max_len, ..Default::default() })
                 .collect();
             pdfcraft_forms::apply_script_changes(self.doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
             self.fields = None;

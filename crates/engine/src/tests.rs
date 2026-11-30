@@ -13511,6 +13511,20 @@ fn a_static_xfa_forms_script_values_are_not_held_to_max_len() {
     assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].total[0]")), Some("init"));
 }
 
+/// A laid-out XFA form's `/MaxLen` comes from its template's `maxChars`, which holds its scripts' values too: only a
+/// static form's script values pass it.
+#[test]
+fn a_dynamic_xfa_forms_script_values_are_held_to_max_chars() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><field name="total" w="2in" h="0.3in"><ui><textEdit/></ui><value><text maxChars="1"/></value><event activity="initialize"><script contentType="application/x-javascript">this.rawValue = "init";</script></event></field></subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("dynamic.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let out = s.take_js_output(id);
+    let total = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("total")).map(|f| (f.value.clone(), f.max_len)).expect("the field");
+    assert_eq!(total.1, Some(1), "maxChars is the field's /MaxLen");
+    assert_ne!(total.0, vec!["init".to_string()], "the script's value is held to maxChars: {out:?}");
+    assert!(out.errors.iter().any(|e| e.contains("takes at most 1")), "{out:?}");
+}
+
 /// Flattening a static form's fields removes its XFA, and its scripts go with it; an undo brings both back.
 #[test]
 fn a_static_xfa_forms_scripts_go_with_its_xfa() {
