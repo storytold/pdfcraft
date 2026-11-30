@@ -1,9 +1,9 @@
 //! PdfCraft desktop app.
 //!
-//! Usage: `pdfcraft [options] [files…]` (`-h` / `--help` prints a short version of this, [`USAGE`]).
+//! Usage: `pdfcraft [options] [filesâ€¦]` (`-h` / `--help` prints a short version of this, [`USAGE`]).
 //! `--two-paged` opens each command-line PDF in noncontinuous two-page view, without changing defaults.
 //! An explicit `--layout` takes precedence for the active document, regardless of argument order.
-//! `--create-images [images…]` stages the images in one PDF and asks for the page DPI.
+//! `--create-images [imagesâ€¦]` stages the images in one PDF and asks for the page DPI.
 //!
 //! View options (applied after the files open; also the seed of the UI control channel):
 //! `--page N  --zoom 150  --layout single|continuous|two-up|two-page  --continuous on|off  --panel comments|bookmarks|pages|fields|layers|attachments|none
@@ -12,7 +12,7 @@
 //!  --cover on|off  --default-layout single|continuous|two-up|two-page  --default-continuous on|off  --default-zoom fit-width|fit-page|<percent>  --always-default-view on|off
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
 //!  --combine-view grid|list  --combine-zoom 60..200`
-//! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
+//! `--combine filesâ€¦` adds the files to the Combine files tab (File Explorer's "Combine files in
 //! PdfCraft", #585), of the PdfCraft already running when there is one.
 //!
 //! `--new-window` opens a window of its own. Without it, on Windows, a launch that only names files
@@ -22,7 +22,7 @@
 //! 127.0.0.1:<PORT> (`0` picks a free one) and asks for the token `--control-token <TOKEN>` or
 //! `--control-token-file <FILE>` gives (or `PDFCRAFT_CONTROL_PORT`, `PDFCRAFT_CONTROL_TOKEN`,
 //! `PDFCRAFT_CONTROL_TOKEN_FILE`). The app doesn't start if it can't listen.
-//! Agents then drive it with `pdfcraft-cli ui …`.
+//! Agents then drive it with `pdfcraft-cli ui â€¦`.
 //!
 // PLAN: apps/pdfcraft/Cargo.toml needs `craft = { workspace = true, features = ["automation", "window", "platform", "settings", "host", "ui"] }`; the manifest is not in this set's Files table.
 // PLAN: forms-02's `reorder_keys` wiring names no signature this set can call; its owner wires it here.
@@ -43,6 +43,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+mod compatibility_frame;
 mod compositor_gpu;
 mod launch_profile;
 mod nightly_session;
@@ -156,18 +157,18 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 /// What `-h` / `--help` prints (#4076): a hint, not the full option list (that is this file's
 /// doc comment and the README). Scripts want `pdfcraft-cli`, which never opens a window.
 const USAGE: &str = "\
-Usage: pdfcraft [options] [files…]
+Usage: pdfcraft [options] [filesâ€¦]
 
 Opens the files in the PdfCraft desktop app.
 
 Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
-  --create-images [images…]   put the images in one PDF and ask for the page DPI
-  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
+  --create-images [imagesâ€¦]   put the images in one PDF and ask for the page DPI
+  --combine filesâ€¦            add the files to the Combine files tab, of a running PdfCraft if there is one
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
-  --page N, --zoom 150, --layout continuous, --theme dark, …
+  --page N, --zoom 150, --layout continuous, --theme dark, â€¦
                               view settings applied once the files are open
   -h, --help                  print this and exit
   --version                   print the version and exit
@@ -358,7 +359,7 @@ fn main() -> eframe::Result {
     if previous_unclean {
         log::warn!("the previous PdfCraft Nightly ended without finishing its session record");
     }
-    // Who draws the window frame: the platform and Preferences ▸ Use system title bar decide,
+    // Who draws the window frame: the platform and Preferences â–¸ Use system title bar decide,
     // unless `PDFCRAFT_TITLEBAR` overrides them. The store is read here and opened again by the
     // app (each window attempt opens its own: the OpenGL retry runs the creator again).
     // The interface language is read the same way, for the fonts the runtime installs with.
@@ -370,17 +371,37 @@ fn main() -> eframe::Result {
         });
         (title_bar, saved.behavior.language.clone())
     };
-    let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch = Launch { files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+    let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+    let windows_build = compatibility_frame::windows_build();
+    let frame_for = |renderer| {
+        let requires_native_frame = compatibility_frame::requires_native_frame(windows_build, renderer);
+        let pref = if requires_native_frame { craft::window::policy::TitleBarPref::System } else { title_bar };
+        (
+            craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), pref),
+            requires_native_frame,
+        )
+    };
+    let (frame, requires_native_frame) = frame_for(first);
+    let mut launch = Launch {
+        files,
+        options,
+        control,
+        create_images,
+        combine,
+        frame,
+        requires_native_frame,
+        lang,
+        two_paged,
+        nightly_watch: nightly_watch.clone(),
+    };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
     let apple_events = apple_events::AppleEvents::install();
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
-    let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     let result = eframe::run_native(
         app_title(),
         native_options(launch.integrated(), first),
@@ -399,6 +420,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers (#461, #435, #392) can't give wgpu a device; OpenGL
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
+            (launch.frame, launch.requires_native_frame) = frame_for(eframe::Renderer::Glow);
             eframe::run_native(
                 app_title(),
                 native_options(launch.integrated(), eframe::Renderer::Glow),
@@ -438,7 +460,7 @@ fn renderer_choice(value: Option<&str>) -> RendererChoice {
 
 /// The control server's port and token from `--control <PORT>`, `--control-token`,
 /// `--control-token-file` and their `PDFCRAFT_CONTROL_*` variables; `None` leaves the server off.
-/// A port needs a token or a token file, so the token is never printed (AGENTS.md §3).
+/// A port needs a token or a token file, so the token is never printed (AGENTS.md Â§3).
 fn control_options(port: Option<String>, token: Option<String>, token_file: Option<String>) -> Result<Option<(u16, String)>, String> {
     use craft::automation::args::{ControlOptions, EnvNames, FlagNames, OptionsError, Source, Sources, control_port};
     let names = EnvNames::for_app("PDFCRAFT");
@@ -538,6 +560,7 @@ struct Launch {
     combine: bool,
     /// Who draws the root window's frame.
     frame: craft::window::policy::Decision,
+    requires_native_frame: bool,
     /// The language the interface starts in, whose fonts are installed with the runtime.
     lang: pdfcraft_ui_egui::i18n::Lang,
     two_paged: bool,
@@ -628,7 +651,7 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { files, options, control, create_images, combine, frame, requires_native_frame, lang, two_paged, nightly_watch } = launch;
     Box::new(move |cc| {
         started.set(true);
         install_runtime(cc, frame, lang)?;
@@ -645,6 +668,7 @@ fn app_creator<'a>(
         #[cfg(target_os = "macos")]
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        app.requires_native_frame = requires_native_frame;
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
             use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
@@ -674,7 +698,7 @@ fn app_creator<'a>(
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
-        // The native menu bar. Its Quit (⌘Q) closes the window rather than ending the process as
+        // The native menu bar. Its Quit (âŒ˜Q) closes the window rather than ending the process as
         // winit's does (#1136), so the close path asks about unsaved changes, as for the close
         // button.
         #[cfg(target_os = "macos")]
