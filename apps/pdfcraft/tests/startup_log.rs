@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! The logger must reach disk while the real desktop app is running, before it can be closed.
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -41,7 +41,9 @@ fn startup_breadcrumbs_reach_the_portable_log_before_quit() {
     }
     std::fs::write(root.join("portable.txt"), []).unwrap();
     let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let token = format!("startup-log-{}", std::process::id());
+    let mut secret = [0_u8; 32];
+    std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut secret).unwrap();
+    let token: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
     let mut app = Running(
         Command::new(exe)
             .args(["--new-window", "--control", &port.to_string()])
