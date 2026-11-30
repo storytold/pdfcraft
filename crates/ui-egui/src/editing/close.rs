@@ -198,6 +198,10 @@ impl PdfCraftApp {
     /// Takes the answer of the unsaved-changes dialog and runs what follows. Called once per
     /// frame with the dialogs' other results.
     pub(crate) fn close_guard_pass(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if self.native_save_answer(ctx) {
+            return;
+        }
         let Some(result) = self.dialogs.take::<UnsavedChangesDialog>() else { return };
         let (answer, all) = result.ok().map_or((CloseAnswer::Cancel, false), |a| (a.answer, a.apply_to_all));
         self.answer_close(ctx, answer, all);
@@ -272,14 +276,53 @@ impl PdfCraftApp {
                 CloseScope::Quit => tl!("Save changes to “{name}” before quitting?"),
                 _ => tl!("Save changes to “{name}” before closing?"),
             };
+            let title = crate::i18n::fmt(template, &[("name", &shown)]);
+            #[cfg(target_os = "macos")]
+            if self.ask_native(title.clone()) {
+                return;
+            }
             dialog
                 .document_wording(true)
-                .title(crate::i18n::fmt(template, &[("name", &shown)]))
+                .title(title)
                 .message(tl!("Your changes will be lost if you don't save them."))
                 .icon(craft::behavior::IconId::new("save"))
                 .dont_save_label(tl!("Don't save"))
         };
         self.close_guard_dialog = Some(self.dialogs.open(dialog));
+    }
+
+    /// macOS: asks as the system's sheet on the document's window. False when there is no sheet to ask with.
+    #[cfg(target_os = "macos")]
+    fn ask_native(&mut self, title: String) -> bool {
+        use craft::dialogs::{Message, MessageButtons, MessageLevel};
+        let Some(sheet) = self.save_sheet.as_mut() else { return false };
+        let buttons = MessageButtons::YesNoCancelCustom(tl!("Save").to_owned(), tl!("Don't save").to_owned(), tl!("Cancel").to_owned());
+        let description = tl!("Your changes will be lost if you don't save them.").to_owned();
+        sheet.ask_message(Message { level: MessageLevel::Warning, title, description, buttons }, ());
+        true
+    }
+
+    /// macOS: the sheet's answer, given to the guard. A sheet that could not be shown asks again in the app's
+    /// own dialog. True when an answer came.
+    #[cfg(target_os = "macos")]
+    fn native_save_answer(&mut self, ctx: &egui::Context) -> bool {
+        use craft::dialogs::{Answer, MessageResult};
+        let Some(((), answer)) = self.save_sheet.as_mut().and_then(|s| s.take_answers().pop()) else { return false };
+        let answer = match answer {
+            Answer::Message(MessageResult::Custom(label)) if label == tl!("Save") => CloseAnswer::Save,
+            Answer::Message(MessageResult::Custom(label)) if label == tl!("Don't save") => CloseAnswer::DontSave,
+            Answer::Unavailable(_) => {
+                self.save_sheet = None;
+                if let Some(doc) = self.close_guard.as_ref().and_then(|g| g.current()).copied() {
+                    self.ask_close(ctx, doc);
+                }
+                return true;
+            }
+            _ => CloseAnswer::Cancel,
+        };
+        self.answer_close(ctx, answer, false);
+        ctx.request_repaint();
+        true
     }
 
     /// Saves `doc`, then lets the guard go on. The save may finish on a later frame (the user
