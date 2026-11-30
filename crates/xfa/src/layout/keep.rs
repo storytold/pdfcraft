@@ -5,7 +5,47 @@
 //! looked through: its members are siblings of its own siblings.
 
 use super::common::is_row;
-use super::{Ctx, Hold, Keep, Layouter, MAX_DEPTH, MAX_MEASURES, Node, SomIndices, XfaError};
+use super::{Ctx, Hold, Keep, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Node, SomIndices, Subform, XfaError};
+
+/// Choices XFA 3.3 leaves open about `<keep>`, each defaulting to the reading this crate takes
+/// as the best guess.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeepOptions {
+    pub break_in_intact: BreakInIntact,
+}
+
+impl KeepOptions {
+    pub fn with_break_in_intact(mut self, v: BreakInIntact) -> Self {
+        self.break_in_intact = v;
+        self
+    }
+}
+
+/// What a page break asked for inside a flowing subform kept intact (`intact="contentArea"`)
+/// does. XFA 3.3 says neither how such a break meets `intact` (pp. 291–292) nor how one meets
+/// adhesion (pp. 312–313).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BreakInIntact {
+    /// The break is made, and the subform flows on as one that may split: the author asked for
+    /// the break by name, and `intact` only keeps a page break from cutting it by chance.
+    #[default]
+    Break,
+    /// `intact` wins: the subform is placed whole and the break inside it is not made.
+    Intact,
+}
+
+/// Whether one of `sf`'s children asks for a page break before or after itself, looking into
+/// sets and into flowing child subforms that may themselves split at it.
+pub(super) fn breaks_inside(sf: &Subform, depth: usize) -> bool {
+    sf.children.iter().filter(|k| k.common().presence.occupies()).any(|k| {
+        let Node::Subform(c) = k else { return false };
+        let own = c.break_before_page || c.break_after_page || c.break_before_target.is_some() || c.break_after_target.is_some();
+        let flows = c.set || (matches!(c.layout, Layout::Tb | Layout::Table) && c.common.h.is_none());
+        own || (flows && depth < MAX_DEPTH && breaks_inside(c, depth + 1))
+    })
+}
 
 /// Most objects one run of tied objects is measured across: a longer run is laid as it comes.
 const MAX_RUN: usize = 4096;
@@ -283,8 +323,17 @@ impl Layouter<'_> {
             self.keep_run(&one, 0, i, w)?;
         }
         let Some(hold @ (Hold::ContentArea | Hold::PageArea)) = sf.common.keep.intact else { return Ok(()) };
+        if hold == Hold::ContentArea && self.breaks_intact(sf) {
+            return Ok(());
+        }
         let h = self.size_at(node, w, ctx, depth, sib.saturating_add(i)).1;
         if hold == Hold::ContentArea { self.keep_from_top(h) } else { self.keep_on_page(h) }
+    }
+
+    /// Whether flowing subform `sf`, kept intact in a content area, splits at a page break asked
+    /// for inside it ([`BreakInIntact`]).
+    pub(super) fn breaks_intact(&self, sf: &Subform) -> bool {
+        self.keep_opts.break_in_intact == BreakInIntact::Break && matches!(sf.layout, Layout::Tb | Layout::Table) && breaks_inside(sf, 0)
     }
 
     /// Before a subform of height `h` that a page break mustn't split (`intact` `pageArea`, XFA

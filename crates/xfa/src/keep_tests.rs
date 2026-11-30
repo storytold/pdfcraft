@@ -158,6 +158,36 @@ fn a_subform_kept_intact_moves_whole() {
 }
 
 #[test]
+fn a_page_break_inside_a_subform_kept_intact_is_made_unless_intact_is_picked_to_win() {
+    // `p`, then `s` kept intact: `f1`, and `f2` in a child asking for a new page (in a set or not).
+    let tall_xml = |in_set: bool, p: u32, f2: u32| {
+        let c = format!(r#"<subform name="c" layout="tb"><breakBefore targetType="pageArea"/>{}</subform>"#, field("f2", f2, ""));
+        let c = if in_set { format!("<subformSet>{c}</subformSet>") } else { c };
+        let s = format!(r#"<subform name="s" layout="tb"><keep intact="contentArea"/>{}{c}</subform>"#, field("f1", 250, ""));
+        form_xml(r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#, &[field("p", p, ""), s].concat())
+    };
+    let xml = |in_set: bool| tall_xml(in_set, 300, 250);
+    let laid = |xml: String, opts: KeepOptions| {
+        let (tpl, _) = parse(&xml).unwrap_or_else(|e| panic!("parse failed: {e:?}"));
+        layout_with_keep_options(&tpl, None, None, opts).unwrap_or_else(|e| panic!("layout failed: {e:?}"))
+    };
+    let with = |in_set: bool, opts: KeepOptions| laid(xml(in_set), opts);
+    for in_set in [false, true] {
+        // The default: the break is made, so `s` is not moved on whole and `f2` starts a page.
+        let form = with(in_set, KeepOptions::default());
+        assert_eq!(page(&form, "p[0]"), page(&form, "s[0].f1[0]"), "set {in_set}");
+        assert!(page(&form, "s[0].f1[0]") < page(&form, "s[0].c[0].f2[0]"), "set {in_set}");
+        // `intact` picked to win: `s` moves on whole, the break inside it not made.
+        let form = with(in_set, KeepOptions::default().with_break_in_intact(BreakInIntact::Intact));
+        assert!(page(&form, "p[0]") < page(&form, "s[0].f1[0]"), "set {in_set}");
+        assert_eq!(page(&form, "s[0].f1[0]"), page(&form, "s[0].c[0].f2[0]"), "set {in_set}");
+        // Taller than an area, it is not first moved to an empty one either: it splits at the break.
+        let form = laid(tall_xml(in_set, 100, 700), KeepOptions::default());
+        assert_eq!(page(&form, "p[0]"), page(&form, "s[0].f1[0]"), "tall, set {in_set}");
+    }
+}
+
+#[test]
 fn a_subform_kept_intact_but_taller_than_an_area_starts_in_an_empty_one() {
     let s = format!(r#"<subform name="s" layout="tb"><keep intact="contentArea"/>{}{}</subform>"#, field("f1", 400, ""), field("f2", 400, ""));
     let form = kept_form(&[field("p", 100, ""), s].concat(), false);
