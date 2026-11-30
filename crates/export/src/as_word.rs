@@ -1366,9 +1366,13 @@ impl<'a> Builder<'a> {
                     }
                     return;
                 }
-                // Tables that touch become one table: a paragraph keeps them apart.
+                // Tables that touch become one table: a paragraph keeps them apart. It holds no
+                // text, so it takes the least room Word sets a line in (1 pt, exactly), not a line
+                // of the body's size that the PDF does not have between the tables.
                 if matches!(self.body.last(), Some(Block::Table(_))) {
-                    self.body.push(Block::Para(Paragraph::new()));
+                    let mut p = Paragraph::new();
+                    p.props = exact_1pt();
+                    self.body.push(Block::Para(p));
                 }
                 self.body.push(Block::Table(t));
             }

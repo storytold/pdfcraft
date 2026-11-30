@@ -2677,6 +2677,43 @@ fn an_item_between_two_rows_of_a_table_stands_between_its_parts() {
     }
 }
 
+/// Two tables one under the other stay two tables, kept apart by a paragraph with no text,
+/// which takes the least room Word sets a line in rather than a line of body text the page does
+/// not have between them.
+#[test]
+fn the_paragraph_between_two_tables_takes_no_room() {
+    use craft_wordmodel::props::LineSpacing;
+    for size in [9.0, 14.0] {
+        let tag = |table: u32, row: u32, cell: u32| Some(CellTag { table, row, cell, header: false, ..CellTag::default() });
+        let mut blocks = Vec::new();
+        for (table, top) in [(1u32, 700.0), (2, 700.0 - 6.0 * size)] {
+            for row in 0..2u32 {
+                let y = top - 2.0 * size * f64::from(row);
+                blocks.push(Block {
+                    size,
+                    cell: tag(table, 10 * table + row, 100 * table + 10 * row),
+                    ..block("Question", 72.0, y - size, 200.0, y)
+                });
+                blocks.push(Block {
+                    size,
+                    cell: tag(table, 10 * table + row, 100 * table + 10 * row + 1),
+                    ..block("Answer", 250.0, y - size, 400.0, y)
+                });
+            }
+        }
+        let page = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+        let doc = craft_docx::read(&docx(&[page], "Tables")).unwrap();
+        let kinds: Vec<&craft_wordmodel::Block> = doc.body.iter().map(|b| &**b).collect();
+        let at = kinds.iter().position(|b| matches!(b, craft_wordmodel::Block::Table(_)));
+        let Some(at) = at else { panic!("{size}: no table") };
+        let (Some(craft_wordmodel::Block::Para(between)), Some(craft_wordmodel::Block::Table(_))) = (kinds.get(at + 1), kinds.get(at + 2)) else {
+            panic!("{size}: two tables kept apart by a paragraph")
+        };
+        assert!(between.plain_text().is_empty(), "{size}");
+        assert_eq!(between.props.line_spacing, Some(LineSpacing::Exactly(1.0)), "{size}: {:?}", between.props);
+    }
+}
+
 /// A link set inside a cell's paragraph splits it into the part before, which ends on the link's
 /// line, and the part after, which starts there though its box reaches back to the cell's edge
 /// on the rows below: the cell reads in the order of those rows, the links where they stand.
