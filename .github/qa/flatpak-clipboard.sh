@@ -97,6 +97,9 @@ with socket.create_connection(('127.0.0.1',48573),timeout=5) as sock,sock.makefi
   role=str(n.get('role','')).lower()
   if any(r in role for r in ['text_input','textbox','text_edit','textinput','textedit','search','entry']) or n.get('focused') or 'Find' in str(n.get('label','')):
    print(str(n)[:700])
+  if sys.argv[1]=='after-paste' and n.get('label')=='Find text' and n.get('role')=='TextInput':
+   assert n['value']=='External clipboard into Find',n
+   r=n['rect'];open('/tmp/field.xy','w').write(f'{int(r[0]+30)} {int((r[1]+r[3])/2)}\n')
 PY
 chord f
 python3 /tmp/find-state.py after-open
@@ -111,4 +114,14 @@ chord c
 incoming="$(timeout 8 wl-paste -n || true)"
 python3 /tmp/find-state.py after-copy
 printf 'Find contained <%s>\n' "$incoming"
+read -r fx fy < /tmp/field.xy
+/tmp/clipboard-key "$fx" "$fy" 2
+sleep .5
+printf 'replacement before mouse selection copy' | wl-copy
+chord c
+echo "Double-clicked Find word copied: <$(timeout 8 wl-paste -n || true)>"
+chord a
+printf 'selection replacement probe' | wl-copy
+chord v
+python3 /tmp/find-state.py after-replace
 [[ "$out_ok" = 1 && "$incoming" = 'External clipboard into Find' ]]
