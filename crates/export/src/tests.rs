@@ -5361,3 +5361,22 @@ fn a_flow_chart_in_two_columns_is_two_columns() {
         assert_eq!(columns(&flow_chart_page(size, 0.0)), None, "{size}");
     }
 }
+
+/// A tagged table whose row carries on from the foot of the left column to the head of the right
+/// one flows through the columns: the page is two columns. A row whose cells stand side by side
+/// across the gutter, on one line, is a table across it, and the page is not columns.
+#[test]
+fn a_tagged_row_is_across_the_gutter_only_beside_itself() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 3, row, cell, ..CellTag::default() });
+    for row in [0usize, 4, 9] {
+        let mut p = two_column_page();
+        // Blocks 1 + 2k and 2 + 2k are the left and the right paragraph k, on one line.
+        let (last_left, first_right) = (1 + 2 * 13, 2);
+        for (i, t) in [(last_left, tag(1, 1)), (first_right, tag(1, 1)), (1 + 2 * row, tag(2, 1))] {
+            p.blocks[i].cell = t;
+        }
+        assert!(crate::columns::columns(&p).is_some_and(|s| s.columns.len() == 2), "{row}: one row carried over");
+        p.blocks[2 + 2 * row].cell = tag(2, 2);
+        assert!(crate::columns::columns(&p).is_none(), "{row}: a row across the gutter");
+    }
+}

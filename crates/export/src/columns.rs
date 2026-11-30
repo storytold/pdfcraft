@@ -172,19 +172,20 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     if short_lines && !entries && !own_pieces {
         return None;
     }
-    // A tagged table with cells in columns on both sides of a gutter is a table, not columns. One
-    // in a band (a title beside an introduction) flows there, in one column. An index the tags
-    // set as one table is still its columns of entries.
-    let mut sides: Vec<(u32, usize)> = text
+    // A tagged table row (ISO 32000-2 §14.8.4.8.2, `TR`) whose cells stand side by side across a
+    // gutter, on one line, is a table, not columns. A table whose rows each stand in one column,
+    // or whose cell carries on in the next column as a column's text does, flows through the
+    // columns; one in a band (a title beside an introduction) flows there, in one column. An index
+    // the tags set as one table is still its columns of entries.
+    let mut cells: Vec<(u32, u32, usize, [f64; 4])> = text
         .iter()
         .filter_map(|b| match part_of(&b.rect) {
-            Some(Part::Column(k)) => Some((b.cell?.table, k)),
+            Some(Part::Column(k)) => b.cell.map(|c| (c.table, c.row, k, first_row(b))),
             _ => None,
         })
         .collect();
-    sides.sort_unstable();
-    sides.dedup();
-    if !entries && sides.windows(2).any(|w| matches!(w, [(a, _), (b, _)] if a == b)) {
+    cells.sort_by_key(|c| (c.0, c.1, c.2));
+    if !entries && row_across(&cells) {
         return None;
     }
     // Columns are wide enough for running text.
@@ -368,6 +369,25 @@ fn run_on_entries(blocks: &mut [Block], em: f64) {
 /// The first row of block `i` of `blocks` ([`first_row`]); nowhere when there is no such block.
 fn first_row_of(blocks: &[Block], i: usize) -> [f64; 4] {
     blocks.get(i).map_or([f64::NAN; 4], first_row)
+}
+
+/// The most pairs of cells of one row compared in [`row_across`]; past it the row is taken to
+/// stand across a gutter, as the page keeps one column.
+const ROW_BUDGET: usize = 1_000_000;
+
+/// Whether a tagged table row of `cells` (each its table, row, column and first row's box,
+/// sorted by table, row and column) has text in two columns on one line.
+fn row_across(cells: &[(u32, u32, usize, [f64; 4])]) -> bool {
+    let mut budget = ROW_BUDGET;
+    for (i, a) in cells.iter().enumerate() {
+        for b in cells.iter().skip(i + 1).take_while(|b| (b.0, b.1) == (a.0, a.1)) {
+            budget = budget.saturating_sub(1);
+            if budget == 0 || (b.2 != a.2 && same_line(a.3, b.3)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Rows on two sides of a gutter whose bottoms are at most this many ems apart stand on one
