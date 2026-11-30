@@ -41,10 +41,11 @@ const PER_COLUMN: f64 = 0.15;
 /// Column text fills its column: its blocks are, weighted by characters, at least this share of
 /// the column's width. Labels and values beside each other are not.
 const FILLS_COLUMN: f64 = 0.6;
-/// A piece of a band that stands in one column is at most this many ems of the body tall, two
-/// lines (one line box, [`ONE_LINE`](crate::typo::ONE_LINE), and a pitch of up to 1.3 em), unless
-/// it is a heading by the rule the export sets headings with (`layout::level`): a column's
-/// paragraph is longer, a heading beside the band's text may be as tall as that text.
+/// A piece of a band that stands in one column and fills its measure ([`FILLS_COLUMN`]) is at
+/// most this many ems of the body tall, two lines (one line box, [`ONE_LINE`](crate::typo::ONE_LINE),
+/// and a pitch of up to 1.3 em), unless it is a heading by the rule the export sets headings with
+/// (`layout::level`): a column's paragraph is longer, a heading beside the band's text may be as
+/// tall as that text. A narrower piece (a figure's label) is no column paragraph, however tall.
 const MAX_BAND_PIECE: f64 = 3.0;
 /// A gutter is more than this many of the page's natural word spaces wide ([`word_space`]).
 /// Justifying a line stretches its spaces to about twice their natural width before the line reads
@@ -138,8 +139,15 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
             // Text across a gutter between the columns: not columns.
             None => return None,
             // A band holds what spans the page and short pieces beside each other (the authors
-            // under a title), or a title set large beside its text, not a column's paragraphs.
-            Some(_) if side(&b.rect).is_some() && b.rect[3] - b.rect[1] > MAX_BAND_PIECE * em && level(b, em, false) == 0 => return None,
+            // under a title, a figure's labels), or a title set large beside its text, not a
+            // column's paragraphs, which fill their column's measure ([`FILLS_COLUMN`]).
+            Some(_)
+                if side(&b.rect).is_some_and(|k| (b.rect[2] - b.rect[0]) / span(k).max(1.0) > FILLS_COLUMN - f64::EPSILON)
+                    && b.rect[3] - b.rect[1] > MAX_BAND_PIECE * em
+                    && level(b, em, false) == 0 =>
+            {
+                return None;
+            }
             Some(_) => continue,
         };
         if let Some(c) = chars.get_mut(k) {

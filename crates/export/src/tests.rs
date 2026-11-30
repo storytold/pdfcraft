@@ -3821,6 +3821,42 @@ fn a_ruled_table_above_the_columns_is_the_band_above() {
     }
 }
 
+/// The band above two columns may hold a figure whose labels stand in one column's width, several
+/// lines tall but narrower than the column's measure: they are the figure's, and the page is
+/// still in columns. A piece as tall that fills the column's measure is a column's paragraph,
+/// which the band does not hold.
+#[test]
+fn a_figure_label_in_the_band_above_is_no_column_paragraph() {
+    for size in [10.0, 12.0] {
+        let page = |label_right: f64| {
+            let mut blocks = vec![
+                Block { size: 1.5 * size, ..block("Where the money comes from and where it goes", 72.0, 740.0, 540.0, 760.0) },
+                Block { size, ..block("Figure 1. Income and outlays, shown as shares of the whole.", 72.0, 600.0, 540.0, 600.0 + size) },
+                // Five lines of a label, 60 pt from the column's left edge.
+                Block {
+                    size,
+                    ..block("Social security, Medicare, unemployment and other retirement taxes 25%", 132.0, 620.0, label_right, 620.0 + 5.2 * size)
+                },
+            ];
+            for k in 0..14 {
+                let y = 560.0 - 2.6 * size * f64::from(k);
+                blocks.push(Block {
+                    size,
+                    ..block(&format!("Left paragraph {k} runs across the whole of the left column and wraps."), 72.0, y - 2.2 * size, 297.0, y)
+                });
+                blocks.push(Block {
+                    size,
+                    ..block(&format!("Right paragraph {k} runs across the whole of the right column and wraps."), 315.0, y - 2.2 * size, 540.0, y)
+                });
+            }
+            Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+        };
+        let split = crate::columns::columns(&page(232.0));
+        assert!(split.as_ref().is_some_and(|s| s.columns.len() == 2 && s.top.blocks.len() == 3), "{size}: {split:?}");
+        assert!(crate::columns::columns(&page(295.0)).is_none(), "{size}: a paragraph filling the column in the band");
+    }
+}
+
 /// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
 /// column's text before the right's with no forced break between them, and the title above them
 /// in a section of one column.
