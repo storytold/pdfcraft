@@ -302,6 +302,30 @@ fn autotag_review_lists_images_marked_as_artifacts_where_they_are_drawn() {
     );
 }
 
+/// Items name the page they are on, also after a page with nothing tagged (only a header).
+#[test]
+fn autotag_review_pages_count_pages_with_nothing_tagged() {
+    let header = "BT /F1 9 Tf 72 760 Td (Annual report) Tj ET";
+    let leaf = |contents: usize| format!("<< /Type /Page /Parent 2 0 R /Contents {contents} 0 R >>");
+    let mut doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R /F2 8 0 R >> /XObject << /Im1 9 0 R >> >> >>".into(),
+            leaf(5),
+            leaf(6),
+            stream(header),
+            stream(&format!("{header} BT /F2 12 Tf 72 700 Td (Overview) Tj ET q 20 0 0 20 80 80 cm /Im1 Do Q {REVIEW_BODY}")),
+            FONT.into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream".into(),
+        ],
+        "",
+    );
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    let placed: Vec<(usize, &str)> = items.iter().map(|i| (i.page, i.kind.id())).collect();
+    assert_eq!(placed, [(0, "pagination_guess"), (1, "pagination_guess"), (1, "heading_by_weight"), (1, "image_artifact")]);
+}
+
 #[test]
 fn autotag_review_lists_each_running_header_and_footer_and_not_a_repeated_body_line() {
     let mut doc = running_text_pdf();
