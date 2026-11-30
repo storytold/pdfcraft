@@ -121,7 +121,8 @@ pub enum LineConflict {
     /// falls.
     #[default]
     MoveWhole,
-    /// The widows, with the lines left over above the break.
+    /// The widows, with the lines left over above the break. Only orphans that fit above the
+    /// break yield: a draw whose orphans don't fit moves on whole, as with [`Self::MoveWhole`].
     KeepWidows,
     /// The orphans, with the lines left over below the break.
     KeepOrphans,

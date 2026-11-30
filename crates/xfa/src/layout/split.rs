@@ -148,10 +148,11 @@ pub(super) fn break_keeping_lines(
 ) -> (f64, usize) {
     let solid = || rest.iter().filter(|(item, ..)| !loose(item)).filter_map(|(item, kept, _)| kept.or_else(|| solid_extent(item)));
     let mut cut = lowest_break(solid(), limit, seg_top, fresh);
+    let first = cut;
     let mut reads = 0;
     for _ in 0..rest.len().min(MAX_LINE_MOVES) {
         reads += 1;
-        let kept = keep_lines(rest, tall, cut, seg_top, fresh, conflict);
+        let kept = keep_lines(rest, tall, (first, cut), seg_top, fresh, conflict);
         if kept >= cut - 0.01 {
             break;
         }
@@ -202,27 +203,35 @@ const MAX_LINE_MOVES: usize = 64;
 /// `cut`, or a break above it that leaves each tall draw's text in `tall` the fewest lines its
 /// `orphans` asks for above the break and its `widows` below (XFA 3.3, "para"). A draw whose
 /// lines can't keep both moves on whole, unless it starts a piece at the top of a content area
-/// that holds nothing else (not `fresh`), when `cut` stays.
-fn keep_lines(rest: &[Rest], tall: &[Tall], cut: f64, seg_top: f64, fresh: bool, conflict: LineConflict) -> f64 {
+/// that holds nothing else (not `fresh`), when `cut` stays. `first` is the break before any line
+/// moved it: whether the orphans fit is judged there.
+fn keep_lines(rest: &[Rest], tall: &[Tall], (first, cut): (f64, f64), seg_top: f64, fresh: bool, conflict: LineConflict) -> f64 {
     let mut out = cut;
     for (g, &(top, (orphans, widows))) in tall.iter().enumerate() {
-        // The tops of the draw's lines still to place, one per line: a line is a distinct top
-        // (within 0.5pt), so runs of mixed sizes on one line may count as more than one.
-        let mut lines: Vec<f64> = rest
-            .iter()
-            .filter(|(_, _, group)| *group == Some(g))
-            .filter(|(item, ..)| is_text(item))
-            .filter_map(|(item, ..)| solid_extent(item).map(|e| e.0))
-            .collect();
+        // The draw's lines still to place, one per baseline (within 0.5pt), so runs of mixed
+        // sizes on one line count once; each line stands at the top of its tallest run.
+        let mut runs: Vec<(f64, f64)> = rest.iter().filter(|(_, _, group)| *group == Some(g)).filter_map(|(item, ..)| text_line(item)).collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut lines: Vec<f64> = Vec::new();
+        let mut last = f64::NEG_INFINITY;
+        for (baseline, run_top) in runs {
+            match lines.last_mut() {
+                Some(line) if (baseline - last).abs() < 0.5 => *line = line.min(run_top),
+                _ => lines.push(run_top),
+            }
+            last = baseline;
+        }
         lines.sort_by(f64::total_cmp);
-        lines.dedup_by(|a, b| (*a - *b).abs() < 0.5);
         let above = lines.iter().filter(|t| **t < cut - 0.01).count();
         if above == 0 || above == lines.len() {
             continue;
         }
+        // The option chooses only for orphans that fit above the first cut; ones that don't move
+        // the draw on.
+        let fits = lines.iter().filter(|t| **t < first - 0.01).count() >= orphans.max(1) as usize;
         let (orphans, widows) = counts(orphans, widows, lines.len(), conflict);
         let keep = above.min(lines.len().saturating_sub(widows));
-        let at = if keep >= orphans { lines.get(keep).copied() } else { None };
+        let at = if fits && keep >= orphans { lines.get(keep).copied() } else { None };
         let moved = at.unwrap_or(if top > seg_top + 0.01 {
             top
         } else if fresh {
@@ -249,12 +258,12 @@ fn counts(orphans: u32, widows: u32, lines: usize, conflict: LineConflict) -> (u
     }
 }
 
-/// Is `item` a run of text, shown in every view or only some?
-fn is_text(item: &Item) -> bool {
+/// The baseline and top of `item` if it is a run of text, shown in every view or only some.
+fn text_line(item: &Item) -> Option<(f64, f64)> {
     match item {
-        Item::Text(_) => true,
-        Item::Only { item, .. } => is_text(item),
-        _ => false,
+        Item::Text(s) => solid_extent(item).map(|(top, _)| (s.baseline, top)),
+        Item::Only { item, .. } => text_line(item),
+        _ => None,
     }
 }
 
@@ -269,6 +278,23 @@ mod tests {
         let face = Face::of(&Font::default());
         let baseline = top + face.size * 0.8;
         (Item::Text(Span { x: 0.0, baseline, text: "L".into(), face, link: None }), None, Some(0))
+    }
+
+    /// A run of one tall draw in the default font at `size`, on `baseline`.
+    fn run(baseline: f64, size: f64) -> Rest {
+        let face = Face::of(&Font { size, ..Font::default() });
+        (Item::Text(Span { x: 0.0, baseline, text: "L".into(), face, link: None }), None, Some(0))
+    }
+
+    /// A 10pt and a 20pt run on one baseline are one line: with two orphans asked and only that
+    /// line above the break, the draw moves on whole (to its top).
+    #[test]
+    fn runs_of_mixed_sizes_on_one_baseline_count_as_one_line() {
+        let mut rest = vec![run(30.0, 10.0), run(30.0, 20.0)];
+        rest.extend((1..9).map(|i| run(30.0 + f64::from(i) * 12.0, 10.0)));
+        let tall = [(5.0, (2, 1))];
+        let (cut, _) = break_keeping_lines(&rest, &tall, &|_| false, 34.0, 0.0, false, LineConflict::MoveWhole);
+        assert!((cut - 5.0).abs() < 0.01, "{cut}");
     }
 
     /// A break the widows move up is read twice: once to move it, once to see it holds. Each read

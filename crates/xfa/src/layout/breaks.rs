@@ -79,7 +79,7 @@ impl Layouter<'_> {
             return Ok(());
         };
         let here = self.cur.as_ref().map(|c| (c.area, c.content));
-        if here == Some((idx, i)) && !start_new {
+        if here == Some((idx, i)) && !(start_new && self.flow_started()) {
             return Ok(());
         }
         if !after && !self.page_has_flow() && here.is_some_and(|(area, _)| area != idx) {

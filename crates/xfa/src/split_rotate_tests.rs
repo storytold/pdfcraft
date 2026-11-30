@@ -22,9 +22,10 @@ fn tall_text(spacer: f64, lines: usize, para: &str) -> String {
     ))
 }
 
-/// The words of the tall text on each page.
+/// The words of the tall text on each page, laid out with the default options.
 fn lines_per_page(xdp: &str) -> Vec<Vec<String>> {
-    lines_per_page_with(xdp, LineConflict::default())
+    let form = layout_xml(xdp).expect("lays out");
+    form.pages.iter().map(|p| words(p).into_iter().filter(|w| w.starts_with("Line")).collect()).collect()
 }
 
 /// [`lines_per_page`], laid out with `conflict`.
@@ -46,11 +47,12 @@ fn text_of(item: &Item) -> Option<String> {
     }
 }
 
-/// The breaks of `pages` (lines of one draw, page by page) keep every one of its `total` lines,
-/// at least `orphans` on the first page that holds some and `widows` on the last.
+/// The breaks of `pages` (lines of one draw, page by page) keep each of its `total` lines once
+/// and in order, at least `orphans` on the first page that holds some and `widows` on the last.
 fn assert_kept(pages: &[Vec<String>], total: usize, orphans: usize, widows: usize) {
+    let expected: Vec<String> = (1..=total).map(|i| format!("Line{i:02}")).collect();
+    assert_eq!(pages.concat(), expected, "every line once, in order: {pages:?}");
     let held: Vec<usize> = pages.iter().map(Vec::len).filter(|n| *n > 0).collect();
-    assert_eq!(held.iter().sum::<usize>(), total, "no line is lost: {pages:?}");
     if held.len() > 1 {
         assert!(held.first().is_some_and(|n| *n >= orphans), "orphans: {pages:?}");
         assert!(held.last().is_some_and(|n| *n >= widows), "widows: {pages:?}");
@@ -121,6 +123,18 @@ fn with_too_few_lines_for_orphans_and_widows_the_option_says_which_yields() {
     assert_eq!(orphans.iter().map(Vec::len).collect::<Vec<_>>(), [room, 10 - room], "{orphans:?}");
 }
 
+/// Twelve lines with three orphans and ten widows, two lines of room: the orphans don't fit, so
+/// `KeepWidows` moves the draw on whole as the default does, not keeping two lines above.
+#[test]
+fn keeping_widows_never_keeps_fewer_orphans_than_fit() {
+    let xdp = tall_text(70.0, 12, r#"orphans="3" widows="10""#);
+    let free = lines_per_page(&tall_text(70.0, 12, ""));
+    assert_eq!(free.first().map(Vec::len), Some(2), "two lines of room: {free:?}");
+    let widows = lines_per_page_with(&xdp, LineConflict::KeepWidows);
+    assert_eq!(widows.first().map(Vec::len), Some(0), "it moves on whole: {widows:?}");
+    assert_kept(&widows, 12, 1, 1);
+}
+
 /// A positioned subform of `draws` tall draws, each of 10 lines keeping two orphans, one under
 /// the other.
 fn many_tall(draws: usize) -> String {
@@ -184,17 +198,17 @@ fn orphan_and_widow_counts_read_whole_numbers_only() {
         let xdp = tall_text(0.0, 2, &format!(r#"orphans="{value}" widows="{value}""#));
         let (template, _) = crate::parse(&xdp).expect("parses");
         let draw = template.root.children.iter().find_map(|n| match n {
-            crate::model::Node::Draw(d) if d.common.name.as_deref() == Some("t") => Some(d.common.para.orphans.zip(d.common.para.widows)),
+            crate::model::Node::Draw(d) if d.common.name.as_deref() == Some("t") => Some((d.common.para.orphans, d.common.para.widows)),
             _ => None,
         });
         draw.expect("the draw")
     };
-    assert_eq!(count("3"), Some((3, 3)));
-    assert_eq!(count(" 7 "), Some((7, 7)));
-    assert_eq!(count("5000"), Some((1000, 1000)));
-    assert_eq!(count("99999999999"), Some((1000, 1000)));
+    assert_eq!(count("3"), (Some(3), Some(3)));
+    assert_eq!(count(" 7 "), (Some(7), Some(7)));
+    assert_eq!(count("5000"), (Some(1000), Some(1000)));
+    assert_eq!(count("99999999999"), (Some(1000), Some(1000)));
     for unread in ["-3", "+3", "2.5", "two", "", "3x"] {
-        assert_eq!(count(unread), None, "{unread:?}");
+        assert_eq!(count(unread), (None, None), "{unread:?}");
     }
     // A huge count still lays out, keeping every line.
     let huge = lines_per_page(&tall_text(0.0, 20, r#"orphans="99999999999" widows="99999999999""#));
