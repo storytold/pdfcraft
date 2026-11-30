@@ -1074,6 +1074,25 @@ fn copying_a_field_on_this_page_from_its_menu() {
     assert_eq!(doc.form.iter().filter(|f| f.name == "city").count(), 1);
     assert_eq!(doc.form.iter().filter(|f| f.name == "city#1").count(), 1);
     assert_eq!(doc.can_undo(), Some("Copy field"));
+    let first = copy.widgets[0].rect;
+
+    // A second click lands one step further instead of under the first copy.
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    h.get_by_label("Create Copy on This Page").click();
+    h.run_steps(3);
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    let second = doc.form.iter().find(|f| f.name == "city#2").expect("a second copy").widgets[0].rect;
+    assert!(second[0] > first[0] && second[1] < first[1], "the second copy is further right and down: {first:?} then {second:?}");
+    h.execute("edit.undo");
+    h.run_steps(2);
+    h.execute("edit.undo");
+    h.run_steps(2);
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert!(doc.form.iter().all(|f| !f.name.starts_with("city#")), "both copies undo together");
 }
 
 #[test]

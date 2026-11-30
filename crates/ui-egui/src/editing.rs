@@ -165,8 +165,8 @@ fn form_edit_pages(
 
 #[cfg(test)]
 mod form_edit_routing_tests {
-    use super::{form_edit_pages, is_form_edit};
-    use pdfcraft_engine::{Edit, FormField, FormFieldKind, FormWidget};
+    use super::{form_edit_pages, is_form_edit, needs_signature_refresh};
+    use pdfcraft_engine::{Edit, FieldValue, FormField, FormFieldKind, FormWidget};
 
     /// A text field `name` with one widget on `page`.
     fn field(name: &str, page: usize) -> FormField {
@@ -216,6 +216,10 @@ mod form_edit_routing_tests {
         let (pages, unbaked) = form_edit_pages(&before, &after);
         assert_eq!(pages, std::collections::BTreeSet::from([1]));
         assert_eq!(unbaked, vec![("a#1".to_string(), 1)]);
+
+        // The copy adds an unsigned signature field; that must not force a full-document refresh.
+        assert!(!needs_signature_refresh(&copy, true), "a copy keeps the partial refresh");
+        assert!(needs_signature_refresh(&Edit::SetFieldValue { name: "a".into(), value: FieldValue::Text("x".into()) }, true));
     }
 }
 
@@ -294,7 +298,8 @@ impl PdfCraftApp {
                     .filter(|_| doc.info.pages.len() == page_count_before && doc.xfa.is_some() == had_xfa && doc.xfa.is_none() && is_form_edit(&edit))
                     .map(|before| form_edit_pages(&before, &doc.form));
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
-                if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
+                let signatures_changed = signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures));
+                if needs_signature_refresh(&edit, signatures_changed) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
@@ -1257,6 +1262,13 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::PasteObjects { page, .. } => Some(*page),
         _ => None,
     }
+}
+
+/// Whether an edit must take the full-document refresh that a signature verdict change forces.
+/// Copying a field adds an unsigned signature field; it cannot change an existing verdict, and the
+/// copy's own page is refreshed by the form-edit path.
+fn needs_signature_refresh(edit: &Edit, states_changed: bool) -> bool {
+    !matches!(edit, Edit::CopyField { .. }) && states_changed
 }
 
 /// A signature shows its state on its own page, which an edit elsewhere can change (a

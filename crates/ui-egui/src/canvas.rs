@@ -2131,15 +2131,15 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     match field_menu {
         Some(FieldMenu::Duplicate(name)) => crate::dialogs::duplicate_field::open(app, ctx, name),
         Some(FieldMenu::CopyOnPage { name, widget }) => {
-            let found = app
-                .session
-                .get(app.views[index].id)
-                .and_then(|d| d.form.iter().find(|f| f.name == name))
-                .and_then(|f| f.widgets.get(widget))
-                .map(|w| w.page);
+            let id = app.views[index].id;
+            let found = app.session.get(id).and_then(|d| d.form.iter().find(|f| f.name == name)).and_then(|f| f.widgets.get(widget)).map(|w| w.page);
             match found {
                 Some(Some(page)) => {
-                    app.apply_edit(ctx, pdfcraft_engine::Edit::CopyField { name, widget, page, count: 1, offset: [12.0, -12.0] });
+                    // Each click lands one step further so a second copy does not hide under the first.
+                    let step = app.session.get(id).map_or(1, |d| d.form.iter().filter(|f| f.name.starts_with(&format!("{name}#"))).count() + 1);
+                    let shown = [12.0 * step as f64, 12.0 * step as f64];
+                    let offset = app.session.get(id).and_then(|d| d.object_move_offset(page, shown).ok()).unwrap_or([shown[0], -shown[1]]);
+                    app.apply_edit(ctx, pdfcraft_engine::Edit::CopyField { name, widget, page, count: 1, offset });
                 }
                 Some(None) => app.notify_tr("This field is not on a page, so it cannot be copied on one"),
                 None => app.notify_tr("This field is no longer there, so it cannot be copied"),
