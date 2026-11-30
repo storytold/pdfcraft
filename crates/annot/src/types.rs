@@ -512,7 +512,7 @@ pub fn rect_quad(r: [f64; 4]) -> [f64; 8] {
 /// The key on a Redact annotation made by [`Shape::RedactOutside`] that holds its kept box
 /// (`[x0 y0 x1 y1]`, user space). Applying the mark removes everything outside that box, so
 /// content drawn past the mark's strips goes too.
-pub const REDACT_KEEP_KEY: &[u8] = b"PdfCraftKeep";
+pub const REDACT_KEEP_KEY: &[u8] = b"PCKeep";
 
 /// The up-to-four strips that cover `outer` minus `keep`, as quads in [`rect_quad`]'s order: the
 /// bottom and top strips span `outer`'s full width, the left and right ones fill the band between
