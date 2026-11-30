@@ -56,6 +56,8 @@ impl PdfCraftApp {
     /// Only one password prompt can wait at a time: the first encrypted file asks for its
     /// password and later ones stay closed (in the recent-files list, if there is one).
     pub fn reopen_last_files(&mut self, skip: &[String]) {
+        // Taken even when the handoff wins, so a second call cannot reopen a stale last session.
+        let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let handoff = std::mem::take(&mut self.restart_session);
@@ -64,7 +66,6 @@ impl PdfCraftApp {
                 return;
             }
         }
-        let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
         if self.reopen_last_session {
             self.reopen_session(last, skip);

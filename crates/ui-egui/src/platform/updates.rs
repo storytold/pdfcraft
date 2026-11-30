@@ -125,6 +125,9 @@ impl PdfCraftApp {
             CheckChoice::Download => self.open_url(RELEASES_PAGE),
             CheckChoice::RestartToUpdate if clean => self.updater.restart_to_update(),
             CheckChoice::RestartToUpdate => {
+                // The quit asks about unsaved work: whichever answer closes the tabs, this exit is
+                // an update restart and the exit save keeps the handoff.
+                self.update_restart_pending = true;
                 self.updater.dismiss_status();
                 self.request_quit(ctx);
             }
