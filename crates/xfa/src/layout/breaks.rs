@@ -7,13 +7,22 @@ use crate::model::BreakMode;
 
 impl Layouter<'_> {
     /// Move on as the `breakBefore` of an instance of `sf` says, before it is laid out in a
-    /// container laid out with `ctx` at `depth`, with the break's leader and trailer.
+    /// container laid out with `ctx` at `depth`, with the break's leader and trailer. The root
+    /// subform (`depth` 0) always starts a new page and content area, so its `startNew` has no
+    /// effect (p. 362).
     pub(super) fn break_before(&mut self, sf: &Subform, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
         if !sf.break_before_page {
             return Ok(());
         }
         self.ready_break_extras(&sf.break_before_mode, ctx, depth);
-        let broke = self.apply_break(sf.break_before_target.as_deref(), &sf.break_before_mode, false);
+        let root_mode;
+        let mode = if depth == 0 && sf.break_before_mode.start_new {
+            root_mode = BreakMode { start_new: false, ..sf.break_before_mode.clone() };
+            &root_mode
+        } else {
+            &sf.break_before_mode
+        };
+        let broke = self.apply_break(sf.break_before_target.as_deref(), mode, false);
         self.break_extras = None;
         broke
     }
@@ -83,7 +92,7 @@ impl Layouter<'_> {
             return Ok(());
         };
         let here = self.cur.as_ref().map(|c| (c.area, c.content));
-        if here == Some((idx, i)) && !(start_new && self.flow_started()) {
+        if here == Some((idx, i)) && !start_new {
             self.select_break_area(idx);
             return Ok(());
         }

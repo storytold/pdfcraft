@@ -165,6 +165,15 @@ impl<'t> Layouter<'t> {
         true
     }
 
+    /// Give the overflow level of the innermost of [`Self::frames`], if it has one, table columns
+    /// `cols`.
+    pub(super) fn set_level_cols(&mut self, cols: Vec<f64>) {
+        let frame = self.frames.len().saturating_sub(1);
+        if let Some(level) = self.levels.last_mut().filter(|l| l.frame == frame) {
+            level.cols = Some(cols);
+        }
+    }
+
     /// A leader or trailer list: names or `#id`s separated by spaces (p. 322). One that names no
     /// single subform is skipped with a warning (p. 323).
     fn targets(&mut self, list: &str, ctx: &Ctx, depth: usize, w: f64, cols: Option<&[f64]>) -> Vec<Target<'t>> {
