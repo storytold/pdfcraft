@@ -208,8 +208,23 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        orphans: line_count(n.attribute("orphans")),
+        widows: line_count(n.attribute("widows")),
     }
 }
+
+/// `orphans` or `widows`: a whole number of lines, at most [`MAX_KEPT_LINES`] (a larger one, of
+/// any length, keeps that many). Anything else, a sign included, is not read.
+fn line_count(v: Option<&str>) -> Option<u32> {
+    let v = v?.trim();
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(v.parse::<u32>().map_or(MAX_KEPT_LINES, |n| n.min(MAX_KEPT_LINES)))
+}
+
+/// The most lines `orphans` or `widows` keeps together: more than any content area holds.
+const MAX_KEPT_LINES: u32 = 1000;
 
 /// `relevant`: a space-separated list of views, each `+name` (or `name`) or `-name`. What it says
 /// about printing (`Some(true)` for `+print`, `Some(false)` for `-print`; the last one counts), and

@@ -102,8 +102,8 @@ pub use data::{
     remove_data_instance, som_to_path, write_data_ops, write_data_value, write_datasets, write_datasets_reusing, write_datasets_with,
 };
 pub use layout::{
-    Action, BorderShape, BreakLeaders, Form, Item, LayoutOptions, LeaderWithoutOccur, MAX_PAGES, MovedWhole, NestedOverflow, Page, Widget,
-    WidgetKind, formatted_value, layout, layout_with_options,
+    Action, BorderShape, BreakLeaders, Form, Item, LayoutOptions, LeaderWithoutOccur, LineConflict, MAX_PAGES, MovedWhole, NestedOverflow, Page,
+    Widget, WidgetKind, formatted_value, layout, layout_with_options,
 };
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
 pub use parse::{measure, numbers_pages, parse};
@@ -200,6 +200,9 @@ mod leader_tests;
 
 #[cfg(test)]
 mod repeat_tests;
+
+#[cfg(test)]
+mod split_rotate_tests;
 
 #[cfg(test)]
 mod table_repeat_tests;

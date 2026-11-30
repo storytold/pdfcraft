@@ -31,13 +31,14 @@ mod leaders;
 mod measure;
 mod options;
 mod pages;
+mod split;
 
 pub(crate) use common::date_pattern;
 pub use common::formatted_value;
 use common::{clamp_opt, collect_names, collect_values};
 pub(crate) use items::UNDERLINE_DROP;
 pub use items::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetBorder, WidgetKind};
-pub use options::{BreakLeaders, LayoutOptions, LeaderWithoutOccur, MovedWhole, NestedOverflow};
+pub use options::{BreakLeaders, LayoutOptions, LeaderWithoutOccur, LineConflict, MovedWhole, NestedOverflow};
 
 /// Most pages a form may lay out to.
 pub const MAX_PAGES: usize = 500;
@@ -180,6 +181,10 @@ struct Splitting {
     pieces: Vec<(usize, usize, Rect)>,
 }
 
+/// A field or draw of the block being placed: (first item, one past the last, top, bottom, the
+/// fewest lines a break leaves above and below its text).
+type Leaf = (usize, usize, f64, f64, (u32, u32));
+
 struct Layouter<'t> {
     tpl: &'t Template,
     data: Option<&'t DataNode>,
@@ -215,9 +220,12 @@ struct Layouter<'t> {
     measures: Cell<usize>,
     /// Characters the draw phase has laid out, each pass counted (see [`MAX_DRAW_CHARS`]).
     drawn_chars: Cell<usize>,
-    /// The fields and draws of the block being placed: (first item, one past the last, top,
-    /// bottom) on the last page. A page break keeps each whole (see `split_block`).
-    leaves: Vec<(usize, usize, f64, f64)>,
+    /// The fields and draws of the block being placed, on the last page. A page break keeps each
+    /// whole (see `split_block`).
+    leaves: Vec<Leaf>,
+    /// The anchor the positioned draw being drawn turns about, and its box upright (see
+    /// `draw_turned`).
+    turn_about: Option<((f64, f64), Rect)>,
     /// The empty field a page break is splitting (see `flow_block` and `split_block`).
     splitting: Option<Splitting>,
     /// The items `draw_field` drew for the border of the field drawn last: (first, one past the last).
@@ -368,6 +376,7 @@ impl<'t> Layouter<'t> {
             measures: Cell::new(0),
             drawn_chars: Cell::new(0),
             leaves: Vec::new(),
+            turn_about: None,
             splitting: None,
             field_border: None,
             views: Views::ALL,

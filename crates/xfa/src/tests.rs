@@ -7713,9 +7713,9 @@ fn a_link_turns_with_its_text() {
     }
 }
 
-/// Only a draw placed by position turns: a field, and a draw in a flow, stand as they did.
+/// Only a draw turns: a field stands upright, and a draw in a flow turns as a positioned one does.
 #[test]
-fn only_positioned_draws_turn() {
+fn only_draws_turn() {
     let field = r#"<field name="f" x="1in" y="1in" w="2in" h="0.5in" rotate="90"><ui><textEdit/></ui></field>"#;
     let form = layout_xml(&form_of_draws("", field)).unwrap();
     assert!(turned(&form.pages[0]).is_empty());
@@ -7723,8 +7723,9 @@ fn only_positioned_draws_turn() {
     let flowed = form_of_draws("", &line_draw("1in", "1in", r#"rotate="90""#))
         .replace(r#"<subform name="s" w="8in" h="2.5in">"#, r#"<subform name="s" w="8in" layout="tb">"#);
     let form = layout_xml(&flowed).unwrap();
-    assert!(turned(&form.pages[0]).is_empty(), "{:?}", form.pages[0].items);
-    assert!(form.pages[0].items.iter().any(|i| matches!(i, Item::Line { .. })), "it is still drawn");
+    let held = turned(&form.pages[0]);
+    assert_eq!(held.len(), 1, "{:?}", form.pages[0].items);
+    assert!(held[0].items.iter().any(|i| matches!(i, Item::Line { .. })), "it draws its line");
     // A draw that shows nothing has nothing to turn.
     let form = layout_xml(&form_of_draws("", &line_draw("1in", "1in", r#"rotate="90" presence="invisible""#))).unwrap();
     assert!(form.pages[0].items.is_empty(), "{:?}", form.pages[0].items);

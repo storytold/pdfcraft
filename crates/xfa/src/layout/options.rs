@@ -14,6 +14,9 @@ pub struct LayoutOptions {
     pub break_leaders: BreakLeaders,
     /// Whether moving a subform on whole, before any of it is placed, splits its container.
     pub moved_whole: MovedWhole,
+    /// What a break through a tall draw's text keeps when it can't keep both its orphans and
+    /// its widows.
+    pub line_conflict: LineConflict,
 }
 
 impl LayoutOptions {
@@ -42,6 +45,13 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_moved_whole(mut self, v: MovedWhole) -> Self {
         self.moved_whole = v;
+        self
+    }
+
+    /// Set [`Self::line_conflict`].
+    #[must_use]
+    pub const fn with_line_conflict(mut self, v: LineConflict) -> Self {
+        self.line_conflict = v;
         self
     }
 }
@@ -99,4 +109,20 @@ pub enum BreakLeaders {
     TrailerThenLeader,
     /// pp. 314-317: the leader before the move, the trailer after it.
     LeaderThenTrailer,
+}
+
+/// What a break through a tall draw's text keeps when the draw's lines still to place are fewer
+/// than its `orphans` and `widows` together. XFA 3.3 ("para") gives both counts and doesn't say
+/// which yields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineConflict {
+    /// Both: the draw moves on whole; one that starts its content area breaks where the break
+    /// falls.
+    #[default]
+    MoveWhole,
+    /// The widows, with the lines left over above the break.
+    KeepWidows,
+    /// The orphans, with the lines left over below the break.
+    KeepOrphans,
 }

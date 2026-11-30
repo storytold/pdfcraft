@@ -296,6 +296,8 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    pub orphans: Option<u32>,
+    pub widows: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,6 +311,10 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    /// The fewest lines a page or column break leaves above it (`orphans`); 0 and 1 allow any break.
+    pub orphans: u32,
+    /// The fewest lines a break carries below it (`widows`); 0 and 1 allow any break.
+    pub widows: u32,
 }
 
 impl Para {
@@ -322,6 +328,8 @@ impl Para {
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            orphans: spec.orphans.unwrap_or(self.orphans),
+            widows: spec.widows.unwrap_or(self.widows),
         }
     }
 }
@@ -365,8 +373,7 @@ pub struct Common {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub anchor: Anchor,
-    /// Quarter turns counter-clockwise about the anchor (`rotate`), 0 to 3. Only a draw placed by
-    /// position is turned.
+    /// Quarter turns counter-clockwise about the anchor (`rotate`), 0 to 3. Only a draw is turned.
     pub rotate: u8,
     pub w: Option<f64>,
     pub h: Option<f64>,
