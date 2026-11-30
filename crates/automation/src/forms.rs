@@ -888,17 +888,21 @@ impl Automation {
                 .filter(|w| *w < widgets)
                 .ok_or_else(|| bad(format!("widget must be 1 to {widgets}: {name} has {widgets} widgets")))
         })?;
-        let page = a.opt_int("page")?.map_or_else(
-            || Ok(field.widgets.get(widget).and_then(|w| w.page).unwrap_or(0)),
-            |p| usize::try_from(p).ok().and_then(|p| p.checked_sub(1)).ok_or_else(|| bad("page must be 1 or more")),
-        )?;
-        let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
+        let page = match a.opt_int("page")? {
+            Some(p) => usize::try_from(p).ok().and_then(|p| p.checked_sub(1)).ok_or_else(|| bad("page must be 1 or more"))?,
+            None => field
+                .widgets
+                .get(widget)
+                .and_then(|w| w.page)
+                .ok_or_else(|| bad(format!("widget {} of {name:?} is not on a page; pass page", widget + 1)))?,
+        };
+        let before: std::collections::HashSet<String> = doc.form.iter().map(|f| f.name.clone()).collect();
         let count = a.opt_int("count")?.unwrap_or(1);
         let count = usize::try_from(count).ok().filter(|c| (1..=100).contains(c)).ok_or_else(|| bad("count must be 1 to 100"))?;
         let offset = match a.get("offset") {
             Some(v) => {
-                let v = v.as_array().ok_or_else(|| bad("offset must be [dx, dy]"))?;
-                let n = |i: usize| v.get(i).and_then(Value::as_f64).ok_or_else(|| bad("offset must be [dx, dy]"));
+                let v = v.as_array().filter(|v| v.len() == 2).ok_or_else(|| bad("offset must be [dx, dy]"))?;
+                let n = |i: usize| v[i].as_f64().ok_or_else(|| bad("offset must be [dx, dy]"));
                 [n(0)?, n(1)?]
             }
             None => [12.0, -12.0],

@@ -5920,6 +5920,14 @@ fn copying_a_field_on_the_same_page_through_tools() {
     assert_eq!(out["fields"], json!(["name#1", "name#2"]));
     let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
     assert_eq!(fields["fields"].as_array().unwrap().iter().filter(|f| f["name"].as_str().unwrap().starts_with("name#")).count(), 2);
+    // A second copy continues the numbering; the 1-based widget/page reach the first widget.
+    let out = ok(&mut a, "form_copy_field", json!({ "doc": doc, "field": "name", "widget": 1, "page": 1 }));
+    assert_eq!(out["fields"], json!(["name#3"]));
+    // Bad arguments are refused before any edit.
+    assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "nope" })), Err(ToolError::Failed(_))));
+    assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "name", "widget": 2 })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "name", "offset": [1, 2, 3] })), Err(ToolError::InvalidArgs(_))));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
     assert!(fields["fields"].as_array().unwrap().iter().all(|f| !f["name"].as_str().unwrap().starts_with("name#")));
