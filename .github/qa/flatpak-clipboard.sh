@@ -44,6 +44,7 @@ with s,s.makefile('rwb') as f:
   state=call('ui.state',{})['active']
   rect=state['pages_on_screen'][0]['rect']
   print(f"Reporter PDF at {zoom}%, origin={rect[:2]}, screen width={rect[2]-rect[0]}",flush=True)
+  subprocess.run(['grim',f'/tmp/sharpness-{zoom}.png'],check=True)
   assert state['zoom_percent']==int(zoom) and all(abs(v-round(v))<.001 for v in rect[:2]),state
  subprocess.run(['grim','/tmp/sharpness-100.png'],check=True)
  call('ui.quit',{})
@@ -60,23 +61,22 @@ swaymsg -t get_tree | jq -e '..|objects|select(.focused == true and (.name // ""
 curl -sSfL https://raw.githubusercontent.com/atx/wtype/4b9cc29664f178cf380ccfe7f98405d38dffda3c/protocol/virtual-keyboard-unstable-v1.xml -o /tmp/virtual-keyboard.xml
 wayland-scanner client-header /tmp/virtual-keyboard.xml /tmp/virtual-keyboard.h
 wayland-scanner private-code /tmp/virtual-keyboard.xml /tmp/virtual-keyboard.c
-cc -D_GNU_SOURCE -I/tmp .github/qa/clipboard-key.c /tmp/virtual-keyboard.c -lwayland-client -lxkbcommon -o /tmp/clipboard-key
+curl -sSfL https://raw.githubusercontent.com/swaywm/wlr-protocols/b010a03648b88d143236de193bddbfea0c08bc84/unstable/wlr-virtual-pointer-unstable-v1.xml -o /tmp/virtual-pointer.xml
+wayland-scanner client-header /tmp/virtual-pointer.xml /tmp/virtual-pointer.h
+wayland-scanner private-code /tmp/virtual-pointer.xml /tmp/virtual-pointer.c
+cc -D_GNU_SOURCE -I/tmp .github/qa/clipboard-key.c /tmp/virtual-keyboard.c /tmp/virtual-pointer.c -lwayland-client -lxkbcommon -o /tmp/clipboard-key
 chord() { /tmp/clipboard-key "$1"; sleep .6; }
-swaymsg 'seat seat0 cursor set 700 420'
-swaymsg 'seat seat0 cursor press button1'
-swaymsg 'seat seat0 cursor release button1'
+/tmp/clipboard-key 700 420 1
 sleep .5
 printf 'preexisting external contents' | wl-copy
+# 0.22 offers the currently public 0.23 update in a blocking dialog.
+/tmp/clipboard-key 655 510 1
+sleep .8
 grim /tmp/document-scene.png
-tesseract /tmp/document-scene.png stdout tsv 2>/dev/null > /tmp/ocr.tsv
-awk -F '\t' '$12 == "outbound" {print}' /tmp/ocr.tsv
+tesseract /tmp/document-scene.png stdout --psm 11 tsv 2>/dev/null > /tmp/ocr.tsv
+awk -F '\t' '$12 != "" {print $7,$8,$12}' /tmp/ocr.tsv | tail -80
 read -r tx ty < <(awk -F '\t' '$12 == "outbound" {print int($7+$9/2),int($8+$10/2);exit}' /tmp/ocr.tsv)
-swaymsg "seat seat0 cursor set $tx $ty"
-for press in 1 2; do
-  swaymsg 'seat seat0 cursor press button1'
-  swaymsg 'seat seat0 cursor release button1'
-  sleep .055
-done
+/tmp/clipboard-key "$tx" "$ty" 2
 sleep .5
 chord c
 out="$(timeout 8 wl-paste -n || true)"
