@@ -15,6 +15,35 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
+/// The `id` `doc_header_footers` gives a header and footer, for `doc_header_footer`'s `update`.
+/// A mark is known by its recorded settings (marks with equal ones count as one, and Update finds
+/// the one to change by them), so the id is a hash of those. It names the same mark wherever the
+/// mark moves and however the list around it changes. Once the mark is changed or removed the id
+/// names none, so a stale selection is refused rather than applied to another mark (#5785).
+/// Keyed afresh each run, like doc handles, so an id tells nothing about text a document doesn't
+/// allow copying.
+fn header_footer_id(settings: &pdfcraft_engine::HeaderFooter) -> String {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    // Every field, so a new one can't be left out: settings equal as compared hash alike.
+    let pdfcraft_engine::HeaderFooter { text, font, font_size, color, underline, margins, start_number, shrink } = settings;
+    let mut h = KEY.get_or_init(Default::default).build_hasher();
+    text.hash(&mut h);
+    h.write_u8(match font {
+        pdfcraft_engine::FontFamily::Helvetica => 0,
+        pdfcraft_engine::FontFamily::Times => 1,
+        pdfcraft_engine::FontFamily::Courier => 2,
+    });
+    // -0.0 equals 0.0 as a setting, so both hash as 0.0. (Listed settings are finite.)
+    for v in std::iter::once(font_size).chain(color).chain(margins) {
+        h.write_u64(if *v == 0.0 { 0 } else { v.to_bits() });
+    }
+    underline.hash(&mut h);
+    start_number.hash(&mut h);
+    shrink.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
 impl Automation {
     // ---- documents ---------------------------------------------------------------------------
 
@@ -603,17 +632,17 @@ impl Automation {
         Ok(out)
     }
 
-    /// The headers and footers with recorded settings, as `doc_header_footer`'s `update` names them.
-    /// Their text is copied out only where the document allows copying, as with `doc_to_copy`.
+    /// The headers and footers with recorded settings, each with the `id` `doc_header_footer`'s
+    /// `update` names it by. Their text is copied out only where the document allows copying, as
+    /// with `doc_to_copy`.
     pub(crate) fn header_footers(&mut self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let copying = doc.check_copying().is_ok();
         let found: Vec<Value> = doc
             .header_footers()
             .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let mut out = json!({ "index": i + 1, "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
+            .map(|m| {
+                let mut out = json!({ "id": header_footer_id(&m.settings), "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
                 if copying {
                     let boxes = ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"];
                     let text: serde_json::Map<String, Value> =
@@ -656,17 +685,17 @@ impl Automation {
         use pdfcraft_engine::{Background, HeaderFooter, MarkKind, Watermark};
         let n = self.doc(a)?.info.pages.len();
         // The header and footer `update` names, as `doc_header_footers` lists it.
-        let updating = match a.opt_int("update")? {
+        let updating = match a.opt_str("update")? {
             Some(_) if tool != "doc_header_footer" => return Err(ToolError::InvalidArgs("update is only for doc_header_footer".into())),
             Some(_) if a.opt_bool("replace")?.is_some() => return Err(ToolError::InvalidArgs("give update or replace, not both".into())),
-            Some(index) => {
-                let found = self.doc(a)?.header_footers();
-                // 1-based, as the listing numbers them and as `pages` are.
-                let mark = usize::try_from(index).ok().and_then(|i| i.checked_sub(1)).and_then(|i| found.get(i)).cloned();
-                let listed = found.len();
+            Some(id) => {
+                // By id, never by place in the list: a selection made before the list changed
+                // still reaches its own header and footer, or none (#5785).
+                let mark = self.doc(a)?.header_footers().into_iter().find(|m| header_footer_id(&m.settings) == id);
                 Some(mark.ok_or_else(|| {
-                    let range = if listed == 0 { "it lists none".to_string() } else { format!("1 to {listed}") };
-                    ToolError::InvalidArgs(format!("update must be an index doc_header_footers lists ({range}), not {index}"))
+                    ToolError::InvalidArgs(format!(
+                        "no header and footer has the id {id:?}: it was changed or removed since doc_header_footers listed it, so list them again"
+                    ))
                 })?)
             }
             None => None,
@@ -791,8 +820,8 @@ impl Automation {
             }
         };
         let mut out = self.apply(a, edit)?;
-        // An update renumbers the listing (the replacement goes on top of the page), so earlier
-        // indices no longer hold: hand back the list they now refer to.
+        // An update gives the header and footer it changed a new id (its settings changed): hand
+        // back the list as it now is.
         if updated {
             out["header_footers"] = self.header_footers(a)?["header_footers"].take();
         }
