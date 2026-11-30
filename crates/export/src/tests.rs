@@ -1788,6 +1788,47 @@ fn a_line_wraps_into_its_own_column_past_any_number_of_columns() {
     }
 }
 
+/// A list item's text wraps under its text, not under its label: the next line, a block of its
+/// own that starts where the text after the dash or bullet does, runs on in the item, at any size
+/// and indent.
+#[test]
+fn a_list_item_wraps_under_its_text() {
+    for (size, label, indent) in [(9.0, "\u{2013}", 12.0), (11.0, "\u{2022}", 16.0), (14.0, "\u{2013}", 22.0)] {
+        let h = 1.2 * size;
+        let text_x = 72.0 + indent;
+        let blocks = vec![
+            Block { size, ..block("A paragraph of the body sets the column from one edge to the other.", 72.0, 700.0, 540.0, 700.0 + h) },
+            Block { size, ..block(label, 72.0, 700.0 - 1.4 * h, 72.0 + 0.5 * size, 700.0 - 0.4 * h) },
+            Block { size, ..block("The item's first line runs on as far as the column's edge", text_x, 700.0 - 1.4 * h, 538.0, 700.0 - 0.4 * h) },
+            Block { size, ..block("and wraps under its own text.", text_x, 700.0 - 2.4 * h, 300.0, 700.0 - 1.4 * h) },
+        ];
+        let texts = word_texts(blocks);
+        assert!(texts.iter().any(|t| t.ends_with("edge and wraps under its own text.")), "{size}: {texts:?}");
+    }
+}
+
+/// A bullet's text is the block whose first row starts nearest after it on its line, though
+/// another block's box (the rest of the item after a note's mark, whose later rows wrap back to
+/// the text's edge) starts as far left.
+#[test]
+fn a_bullet_takes_the_text_its_line_starts_with() {
+    for size in [9.0, 12.0] {
+        let h = 1.2 * size;
+        let text_x = 72.0 + 1.3 * size;
+        let first = Block { size, ..block("Employer plans are offered", text_x, 700.0, text_x + 14.0 * size, 700.0 + h) };
+        let mark = Block { size: 0.6 * size, ..block("3", first.rect[2], 700.0 + 0.4 * h, first.rect[2] + 0.4 * size, 700.0 + h) };
+        let rest_x = mark.rect[2] + 0.3 * size;
+        let rest = Block {
+            size,
+            row_boxes: vec![[rest_x, 700.0, 540.0, 700.0 + h], [text_x, 700.0 - h, 400.0, 700.0]],
+            ..block("to employees as a benefit\nof their work.", text_x, 700.0 - h, 540.0, 700.0 + h)
+        };
+        let bullet = Block { size, ..block("\u{2022}", 72.0, 700.0, 72.0 + 0.4 * size, 700.0 + h) };
+        let items = crate::flow::bullet_items(&[bullet, rest, first, mark]);
+        assert_eq!(items, [(0, 2)], "{size}");
+    }
+}
+
 /// A note whose box sits as far in from either edge of the column hangs at its mark: its first
 /// line starts at the mark and the rest at its text, set from the left, not centred. Lines that
 /// share their centre stay centred.

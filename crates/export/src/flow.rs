@@ -202,7 +202,18 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .take_while(|_| step(&mut budget))
             .filter(|(_, bi)| *bi != ai)
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
-            .find(|(_, b)| same_line(a.rect, b.rect) && (a.rotation - b.rotation).abs() <= 0.1 && !is_bullet(b) && !is_note_mark(b))
+            // The text's first row is on the bullet's line and starts nearest it: a block whose
+            // box reaches back under the bullet from its later rows (the rest of the item after a
+            // link or a note's mark) starts its first row further along the line.
+            .filter(|(_, b)| {
+                let first = first_row(b);
+                same_line(a.rect, first)
+                    && first[0] <= a.rect[2] + BULLET_GAP * a.size
+                    && (a.rotation - b.rotation).abs() <= 0.1
+                    && !is_bullet(b)
+                    && !is_note_mark(b)
+            })
+            .min_by(|(_, x), (_, y)| first_row(x)[0].total_cmp(&first_row(y)[0]))
             .map(|(bi, _)| bi);
         let Some(text) = text else { continue };
         // Inside a line, a dash is punctuation and a note's mark refers to a note.
@@ -456,11 +467,13 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
         return false;
     }
     // The last line: the runs at the end of `prev` that share the last run's line.
-    let (line_left, line_right) = prev
-        .iter()
-        .rev()
-        .take_while(|r| same_line(last_row(r.block), end))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(last_row(x.block)[0]), r.max(last_row(x.block)[2])));
+    let on_last_line: Vec<&Run> = prev.iter().rev().take_while(|r| same_line(last_row(r.block), end)).collect();
+    let line_right = on_last_line.iter().map(|r| last_row(r.block)[2]).fold(f64::NEG_INFINITY, f64::max);
+    // A list item's label (a bullet, a dash, "2.") hangs left of its text: on the item's first
+    // line, the line starts where the text after the label does, and the item's lines wrap there.
+    let label = prev.first().filter(|r| prev.len() > 1 && (is_bullet(r.block) || is_note_mark(r.block) || is_item_label(&r.text)));
+    let line_left =
+        on_last_line.iter().filter(|r| !label.is_some_and(|l| std::ptr::eq(l, **r))).map(|r| last_row(r.block)[0]).fold(f64::INFINITY, f64::min);
     let full = line_right >= right - (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
     // A line ends where it does because the next word would not fit. A line that ends in page
     // references (an index entry, "Pensions and annuities 28-30") before a line that opens with a
