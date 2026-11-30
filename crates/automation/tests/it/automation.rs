@@ -6168,6 +6168,82 @@ fn redacting_outside_a_box_on_a_turned_page_keeps_the_box_as_shown_through_tools
     }
 }
 
+/// Marks everything outside the view box `rect` on a one-page file with the page dictionary
+/// entries `boxes`, applies it, and returns the page text left.
+fn text_left_after_outside_mark(boxes: &str, content: &str, rect: [f64; 4]) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let stream = format!(
+        "<< /Length {} >>
+stream
+{content}
+endstream",
+        content.len()
+    );
+    let page = format!("<< /Type /Page /Parent 2 0 R {boxes} /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &page,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": rect, "outside": true }));
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    page_text(&mut a, doc)[0].clone()
+}
+
+#[test]
+fn redacting_outside_a_box_on_a_page_turned_half_or_three_quarters_keeps_the_box_as_shown_through_tools() {
+    // A 200x200 page turned half: view (x, y) is user (200 - x, y). View [90 140 190 170] is
+    // user [10 140 110 170], around KEEPME only.
+    let content =
+        "BT /F1 12 Tf 20 150 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET                    BT /F1 12 Tf 120 100 Td (RIGHTOUT) Tj ET";
+    let text = text_left_after_outside_mark("/MediaBox [0 0 200 200] /Rotate 180", content, [90.0, 140.0, 190.0, 170.0]);
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT") && !text.contains("RIGHTOUT"), "turned 180: {text}");
+    // A 300x200 page turned three quarters: view (x, y) is user (300 - y, 200 - x). View
+    // [70 150 120 250] is user [50 80 150 130], around KEEPME only.
+    let content =
+        "BT /F1 12 Tf 60 100 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET                    BT /F1 12 Tf 160 100 Td (RIGHTOUT) Tj ET";
+    let text = text_left_after_outside_mark("/MediaBox [0 0 300 200] /Rotate 270", content, [70.0, 150.0, 120.0, 250.0]);
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT") && !text.contains("RIGHTOUT"), "turned 270: {text}");
+}
+
+#[test]
+fn redacting_outside_a_box_on_a_crop_box_off_the_origin_keeps_the_box_as_shown_through_tools() {
+    // Crop [100 100 300 300]: view (x, y) is user (100 + x, 300 - y). View [50 80 150 110] is
+    // user [150 190 250 220], around KEEPME only; CROPPED sits outside the crop box.
+    let content =
+        "BT /F1 12 Tf 160 200 Td (KEEPME) Tj ET BT /F1 12 Tf 110 120 Td (LEFTOUT) Tj ET                    BT /F1 12 Tf 20 20 Td (CROPPED) Tj ET";
+    let text = text_left_after_outside_mark("/MediaBox [0 0 400 400] /CropBox [100 100 300 300]", content, [50.0, 80.0, 150.0, 110.0]);
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT") && !text.contains("CROPPED"), "{text}");
+}
+
+#[test]
+fn an_area_mark_refuses_a_rect_with_an_entry_that_is_not_a_number_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(
+        dir.join("source.pdf"),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        ]),
+    )
+    .unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    for rect in [json!([50, 70, "x", 150, 120]), json!([50, 70, 150]), json!([50, 70, 150, 120, 9])] {
+        assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": rect })), Err(ToolError::InvalidArgs(_))), "{rect}");
+    }
+    let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [50, 70, 150, 120] }));
+    assert_eq!(r["marked"].as_u64(), Some(1));
+}
+
 #[test]
 fn redact_apply_refuses_unreadable_annotations_then_recovers_through_tools() {
     for inline in [false, true] {
