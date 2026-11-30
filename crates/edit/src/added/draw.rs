@@ -104,37 +104,79 @@ pub(super) fn draw_laid_shaped(
     Ok(())
 }
 
-/// Wraps text into lines using character advances measured from the selected font's `metrics`,
-/// paired with each line's paragraph index.
-fn wrap_with_metrics(t: &AddedText, metrics: &pdfcraft_fonts::pdf::Metrics) -> Vec<(String, usize)> {
+/// Wrap each paragraph using advances from the face that will actually draw it.
+fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>) -> Result<Vec<(String, usize)>, EditError> {
     let width = (t.rect[2] - t.rect[0]).abs().max(t.size);
-    let measure = |s: &str| -> f64 {
-        if let Some(encoded) = metrics.encode(s) {
-            let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
-            glyph_w + t.char_spacing * s.chars().count() as f64
-        } else {
-            latin_width(t, s)
-        }
-    };
-    let space = measure(" ");
+    let space = measure(" ")?;
     let mut out = Vec::new();
-    for (para_idx, para) in t.text.split('\n').enumerate() {
-        let (mut line, mut line_w) = (String::new(), 0.0);
-        for word in para.split(' ') {
-            let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            let candidate_w = if line.is_empty() { measure(word) } else { line_w + space + measure(word) };
-            if !line.is_empty() && candidate_w > width {
-                out.push((std::mem::take(&mut line), para_idx));
-                line = word.to_string();
-                line_w = measure(word);
+    for (paragraph, text) in t.text.split('\n').enumerate() {
+        let mut words = text.split(' ');
+        let mut line = words.next().unwrap_or_default().to_string();
+        let mut line_width = measure(&line)?;
+        for word in words {
+            let word_width = measure(word)?;
+            if !line.is_empty() && line_width + space + word_width > width {
+                out.push((std::mem::take(&mut line), paragraph));
+                line_width = 0.0;
             } else {
-                line = candidate;
-                line_w = candidate_w;
+                line.push(' ');
+                line_width += space;
             }
+            line.push_str(word);
+            line_width += word_width;
         }
-        out.push((line, para_idx));
+        out.push((line, paragraph));
     }
-    out
+    Ok(out)
+}
+
+/// Shape complex text with the selected PDF font program. The output CIDs map to
+/// shaped glyphs. ActualText keeps each line in logical Unicode order for copying.
+fn draw_selected_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, font: &Dict, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
+    use pdfcraft_fonts::source_shaping::{ShapedRun, shape};
+    let bytes = pdfcraft_fonts::pdf::embedded_sfnt(doc, font)
+        .ok_or_else(|| EditError::Invalid("the selected PDF font has no embedded font program for shaping; choose an installed font".into()))?;
+    let width = |run: &ShapedRun| run.advance * t.size + t.char_spacing * run.glyphs.iter().filter(|g| !g.text.is_empty()).count() as f64;
+    let lines = wrap_measured(t, |word| shape(&bytes, word).map(|run| width(&run)).map_err(EditError::Invalid))?;
+    let runs = lines.iter().map(|(line, _)| shape(&bytes, line).map_err(EditError::Invalid)).collect::<Result<Vec<_>, _>>()?;
+    let mappings: Vec<_> = runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (g.text.clone(), g.id))).collect();
+    let mut fonts = Dict::new();
+    let family = font.get(b"BaseFont").and_then(Object::as_name).and_then(|name| std::str::from_utf8(name).ok()).unwrap_or("Selected");
+    let embedded = pdfcraft_fonts::embedding::embed_mapping(doc, &mut fonts, &bytes, family, &mappings).map_err(EditError::Invalid)?;
+    let program = fonts.get(embedded.as_bytes()).cloned().ok_or_else(|| EditError::Invalid("missing shaped font".into()))?;
+    // Own only the mapping for this item. The selected page resource remains available
+    // to other items after this one is removed. own_fonts cleans up our PCAr names.
+    let resource = crate::text::unique_font_name(taken, "PCArSource");
+    let mut used = Dict::new();
+    used.set(resource.as_bytes().to_vec(), program);
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(used));
+    let mut rect = norm(t.rect);
+    rect[1] = rect[3] - runs.len().max(1) as f64 * t.size * 1.2;
+    let paragraphs: Vec<_> = lines.iter().map(|(_, paragraph)| *paragraph).collect();
+    let mut cid = 0;
+    for (i, ((line, _), run)) in lines.iter().zip(&runs).enumerate() {
+        let rtl = unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl;
+        let (x, word_spacing) = placed(t, rect, &paragraphs, i, width(run), line.matches(' ').count(), rtl);
+        let y = rect[3] - (i as f64 * 1.2 + 0.95) * t.size;
+        let logical: String = line.encode_utf16().map(|unit| format!("{unit:04X}")).collect();
+        out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\nBT /{resource} {} Tf {}\n", n(t.size), t.fill_op()).bytes());
+        let mut extra = 0.0;
+        let mut after_cluster = 0.0;
+        for glyph in &run.glyphs {
+            if !glyph.text.is_empty() {
+                extra += after_cluster;
+                after_cluster = t.char_spacing + word_spacing * glyph.text.matches(' ').count() as f64;
+            }
+            let gx = x + glyph.position[0] * t.size + extra;
+            let gy = y + glyph.position[1] * t.size;
+            cid += 1;
+            out.extend(format!("1 0 0 1 {} {} Tm <{cid:04X}> Tj\n", n(gx), n(gy)).bytes());
+        }
+        out.extend_from_slice(b"ET\nEMC\n");
+    }
+    out.extend_from_slice(b"Q\n");
+    Ok(DrawnItem { stream: out, resources: res, custom_rect: Some(rect) })
 }
 
 /// Content and resources produced by drawing an added item.
@@ -175,16 +217,29 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     .as_dict()
                     .cloned()
                     .ok_or_else(|| EditError::Invalid(format!("font resource /{resource} is not a dictionary")))?;
+                if pdfcraft_fonts::source_shaping::required(&t.text) {
+                    return draw_selected_shaped(doc, t, taken, &font_dict, out);
+                }
                 let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
                 let mut fonts = Dict::new();
                 fonts.set(resource.as_bytes().to_vec(), font_obj);
                 res.set(b"Font".to_vec(), Object::Dict(fonts));
-                let all = wrap_with_metrics(t, &metrics);
+                let all = wrap_measured(t, |s| {
+                    let encoded =
+                        metrics.encode(s).ok_or_else(|| EditError::Invalid(format!("the selected font /{resource} cannot encode {s:?}")))?;
+                    Ok(metrics.codes(&encoded).iter().map(|(code, _)| metrics.width(*code) * t.size).sum::<f64>()
+                        + t.char_spacing * s.chars().count() as f64)
+                })?;
                 let norm_r = norm(t.rect);
                 let h = all.len().max(1) as f64 * t.size * 1.2;
                 let r = [norm_r[0], norm_r[3] - h, norm_r[2], norm_r[3]];
                 // Painted like standard-font text: its gray or CMYK ink when it has one, else RGB.
-                out.extend(format!("BT /{resource} {} Tf {}\n", n(t.size), t.fill_op()).bytes());
+                out.extend_from_slice(b"BT ");
+                out.extend(pdfcraft_content::serialize_ops(&[pdfcraft_content::Op::new(
+                    "Tf",
+                    vec![Object::name(resource.as_str()), Object::Real(t.size)],
+                )]));
+                out.extend(format!("{}\n", t.fill_op()).bytes());
                 if t.char_spacing != 0.0 {
                     out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
                 }
