@@ -38,6 +38,8 @@ fn harness_on_file(path: String, files: Arc<ScriptedFiles>) -> Harness<'static, 
             app
         }
     });
+    // Opening the file runs on a worker. There is nothing to render until the document attaches.
+    crate::support::wait_until(&mut h, "the file to open before redaction", |app| app.active.is_some());
     crate::support::settle(&mut h);
     h
 }
