@@ -145,7 +145,12 @@ pub fn app_with_clipboard(clipboard: RecordingClipboard) -> PdfCraftApp {
 /// Installs the framework runtime on a harness's context, as the app's window does, with a system
 /// that opens no OS windows and the interface fonts of English. Every harness creator calls it.
 pub fn install_runtime(ctx: &egui::Context) {
-    let spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows));
+    install_runtime_with(ctx, Arc::new(NoWindows));
+}
+
+/// Install a runtime with the supplied desktop topology.
+pub fn install_runtime_with(ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>) {
+    let spec = InstallSpec::new(ShellInfo::default(), windows);
     embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
     pin_shell_os(ctx);
 }
