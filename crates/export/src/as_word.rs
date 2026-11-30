@@ -721,14 +721,17 @@ fn row_text(t: &Table) -> Vec<Option<[f64; 2]>> {
 /// The pitch of each row of `t` set tighter than its text is tall: from the top of its text to
 /// the top of the next row's, when that is less than its text's height (rows of figures set
 /// solid, each line's box overlapping the next). `None` for any other row. Word sets such a row
-/// at least a single line of its font apart, taller than the PDF's.
+/// at least a single line of its font apart, taller than the PDF's. Only a row of one line
+/// ([`crate::typo::one_line`] in its largest text) has a pitch that is a line's: a row whose cell
+/// wraps is several lines from top to top, and its one-line cells keep a line's spacing.
 fn tight_rows(t: &Table) -> Vec<Option<f64>> {
     let text = row_text(t);
     (0..text.len())
         .map(|k| {
             let ([top, bottom], [next, _]) = (text.get(k)?.as_ref()?, text.get(k + 1)?.as_ref()?);
+            let size = t.rows.get(k)?.iter().filter(|c| !c.text.trim().is_empty()).map(|c| c.size).fold(0.0, f64::max);
             let pitch = top - next;
-            (pitch > 0.0 && pitch < top - bottom).then_some(pitch)
+            (pitch > 0.0 && pitch < top - bottom && crate::typo::one_line(top - bottom, size)).then_some(pitch)
         })
         .collect()
 }

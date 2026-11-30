@@ -2742,6 +2742,39 @@ fn empty_and_padding_cells_are_lines_of_their_rows_text() {
     }
 }
 
+/// A one-line cell beside a cell that wraps is spaced as a line, not at the row's pitch from top
+/// to top, which is several lines: its text stays on the row's first line. Rows of one line set
+/// solid keep their pitch.
+#[test]
+fn a_one_line_cell_beside_a_wrapped_one_keeps_a_lines_spacing() {
+    use craft_wordmodel::props::LineSpacing;
+    for size in [8.0, 9.5] {
+        let cell = |t: &str, x0: f64, top: f64, lines: f64| Cell {
+            text: t.into(),
+            size,
+            span: 1,
+            rect: [x0, top - lines * size, x0 + 120.0, top],
+            ..Cell::default()
+        };
+        // Lines set solid: each row's text box is a little taller than the pitch to the next.
+        let pitch = 0.95 * size;
+        let rows = vec![
+            vec![cell("101", 72.0, 700.0, 1.0), cell("IRS services, outreach programs, and identity theft", 110.0, 700.0, 3.0)],
+            vec![cell("102", 72.0, 700.0 - 3.0 * pitch, 1.0), cell("Tax assistance", 110.0, 700.0 - 3.0 * pitch, 1.0)],
+            vec![cell("103", 72.0, 700.0 - 4.0 * pitch, 1.0), cell("Tax help", 110.0, 700.0 - 4.0 * pitch, 1.0)],
+        ];
+        let t = Table { rect: [72.0, 600.0, 230.0, 700.0], cols: vec![72.0, 110.0], rows, ruled: None };
+        let word = crate::as_word::table(&t);
+        let spacing = |r: usize| {
+            let craft_wordmodel::Block::Para(p) = &*word.rows[r].cells[0].blocks[0] else { return None };
+            p.props.line_spacing
+        };
+        let exactly = |v: Option<LineSpacing>, at: f64| matches!(v, Some(LineSpacing::Exactly(x)) if (f64::from(x) - at).abs() < 0.05);
+        assert!(!exactly(spacing(0), 3.0 * pitch), "{size}: {:?}", spacing(0));
+        assert!(exactly(spacing(1), pitch), "{size}: {:?}", spacing(1));
+    }
+}
+
 /// A link set inside a cell's paragraph splits it into the part before, which ends on the link's
 /// line, and the part after, which starts there though its box reaches back to the cell's edge
 /// on the rows below: the cell reads in the order of those rows, the links where they stand.
