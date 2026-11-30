@@ -552,13 +552,15 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         let bs = || row.iter().filter_map(|(_, i)| blocks.get(*i));
         [bs().map(|b| b.rect[1]).fold(f64::INFINITY, f64::min), bs().map(|b| b.rect[3]).fold(f64::NEG_INFINITY, f64::max)]
     };
-    // A run's top (its first row's top), bottom (its last row's bottom) and widest gap between
-    // neighbouring rows, in one pass over its rows.
+    // A run's top (its first row's top: rows are in order of their tops), bottom (the lowest of its
+    // rows' bottoms, as a tall cell in an earlier row can reach past the last row) and widest gap
+    // between neighbouring rows, in one pass over its rows.
     let run_spacing = |run: &[Vec<(usize, usize)>]| -> Option<[f64; 3]> {
         let mut spans = run.iter().map(|row| row_span(row));
         let first = spans.next()?;
-        let (last, widest) = spans.fold((first, 0.0_f64), |(prev, widest), span| (span, widest.max(prev[0] - span[1])));
-        Some([first[1], last[0], widest])
+        let (_, bottom, widest) =
+            spans.fold((first, first[0], 0.0_f64), |(prev, bottom, widest), span| (span, bottom.min(span[0]), widest.max(prev[0] - span[1])));
+        Some([first[1], bottom, widest])
     };
     // Whether a band row `band` (above the run, or under it) is as close to the run as its rows
     // are to each other, up to half a line more: a paragraph a paragraph gap away is not a band

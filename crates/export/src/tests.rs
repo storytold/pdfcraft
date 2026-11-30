@@ -766,6 +766,21 @@ fn a_paragraph_a_paragraph_gap_from_a_table_is_not_its_row() {
     assert!(h.contains("<td colspan=\"2\">Electricity</td>") && h.contains("<td colspan=\"2\">Totals</td>"), "{h}");
 }
 
+/// #7304: a tall cell can reach below the table's last row; a band is measured from the lowest
+/// edge of the table, not from the last row's.
+#[test]
+fn a_band_under_a_tall_cell_that_reaches_past_the_last_row_joins_the_table() {
+    let mut p = table_page();
+    p.blocks.retain(|b| b.text != "Totals" && !b.text.starts_with("Notes"));
+    // A1's reading runs down past A2's row (which ends at 560) to 550.
+    let tall = p.blocks.iter_mut().find(|b| b.text == "37414.00").expect("A1's reading");
+    tall.rect[1] = 550.0;
+    // 20 points under the tall cell, as close as the rows are to each other, but 30 under A2's row.
+    p.blocks.push(Block { text: "Totals".into(), rect: [72.0, 518.0, 312.0, 530.0], ..p.blocks[0].clone() });
+    let h = html(std::slice::from_ref(&p), "Bill");
+    assert!(h.contains("<td colspan=\"2\">Totals</td>") && !h.contains("<p>Totals</p>"), "{h}");
+}
+
 /// A continuation can drift into a grid column covered by the preceding cell's span.
 /// It must remain available as paragraph text if that slot never becomes an output cell.
 #[test]
