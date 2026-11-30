@@ -1819,6 +1819,29 @@ fn a_static_group_in_the_long_data_format_is_read_and_written_in_that_format() {
     assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
 }
 
+/// A choice in the long data format is written to every button's element or to none: when a
+/// button's element holds elements of its own, which a value can't be written into, the choice is
+/// reported and the button chosen before stays chosen, rather than every button being cleared.
+#[test]
+fn a_long_format_choice_that_one_button_cannot_take_leaves_every_button_as_it_was() {
+    let mut doc =
+        Document::open(Arc::new(crate::fixtures::static_radio_shell("<form1><page1><lang><en>1</en><fr><note>n</note></fr></lang></page1></form1>")))
+            .unwrap();
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    let chosen = vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))];
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+    // Choosing the second button (state `/1`, item `2`), whose element holds `note`.
+    let w = write_datasets(&mut doc, &[group(Some("1"))]).unwrap();
+    assert!(!w.warnings.is_empty(), "{w:?}");
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(xdp.contains("<en>1</en>") && xdp.contains("<fr><note>n</note></fr>"), "{xdp}");
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+}
+
 /// In the long data format each button binds to its own element, so a button that is not chosen
 /// writes its off value (its second item) there, and one without an off value writes nothing.
 #[test]

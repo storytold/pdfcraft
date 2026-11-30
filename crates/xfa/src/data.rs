@@ -75,6 +75,8 @@ pub(crate) struct LongButton<'a> {
     pub off: String,
     /// What its element holds now; `None` when the data has no element for it.
     pub text: Option<&'a str>,
+    /// Whether its element holds elements of its own, so no value can be written into it.
+    pub structured: bool,
 }
 
 impl DataNode {
@@ -101,7 +103,14 @@ impl DataNode {
             let element = elements.get(name).and_then(|e| e.get(index)).copied();
             any |= element.is_some();
             let off = f.items.get(1).cloned().unwrap_or_default();
-            buttons.push(LongButton { name, index, on: g.on_value(i), off, text: element.map(|e| e.text.as_str()) });
+            buttons.push(LongButton {
+                name,
+                index,
+                on: g.on_value(i),
+                off,
+                text: element.map(|e| e.text.as_str()),
+                structured: element.is_some_and(|e| !e.children.is_empty()),
+            });
         }
         any.then_some(buttons)
     }

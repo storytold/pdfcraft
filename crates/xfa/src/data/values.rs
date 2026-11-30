@@ -209,9 +209,14 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 // value is the choice gets it in its element, and the others their off values
                 // (each button binds to its own element). A choice no button has goes to the
                 // group's node, which reports it as unwritable rather than clearing every button.
+                // So does a group with a button whose element holds elements: the merger would
+                // skip that button alone, and could clear the old choice without writing the new.
                 let long = group_at(tpl, &som).and_then(|g| {
                     let data = data.get_or_insert_with(|| datasets_of(doc));
                     let buttons = data.as_ref()?.get(&path)?.long_group(g)?;
+                    if buttons.iter().any(|b| b.structured) {
+                        return None;
+                    }
                     let chosen = if text.is_empty() { None } else { Some(buttons.iter().position(|b| b.on == text)?) };
                     Some(
                         buttons
