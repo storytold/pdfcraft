@@ -44,6 +44,14 @@ fn home_shows_welcome_and_tools() {
     assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
 }
 
+#[test]
+fn open_lines_up_with_the_document_tab_strip() {
+    let h = harness(|_| {});
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let strip = h.get_by_label("Documents").rect();
+    assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+}
+
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
 #[test]
 fn app_start_registers_its_icons() {
