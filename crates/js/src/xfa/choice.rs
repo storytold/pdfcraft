@@ -250,14 +250,19 @@ pub(crate) fn delete_item(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut
 }
 
 /// `setItems("a,b,c")`, or `setItems("shown1,saved1,shown2,saved2", 2)`: the entries, replacing the list's; `false`, and the
-/// list as it was, when the texts don't make whole pairs.
+/// list as it was, when the texts don't make whole pairs or the column count is not 1 or 2.
 pub(crate) fn set_items(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
     let node = target(r, ctx)?;
     let all = text(&arg(args, 0), ctx)?;
-    let pairs = match args.get(1) {
-        Some(v) if !v.is_undefined() => v.to_number(ctx)? == 2.0,
-        _ => false,
+    let columns = match args.get(1) {
+        Some(v) if !v.is_null_or_undefined() => v.to_number(ctx)?,
+        _ => 1.0,
     };
+    // more columns than the shown text and the saved value are not modelled
+    if columns != 1.0 && columns != 2.0 {
+        return Ok(JsValue::from(false));
+    }
+    let pairs = columns == 2.0;
     if pairs && !all.is_empty() && all.split(',').count() % 2 != 0 {
         return Ok(JsValue::from(false));
     }
