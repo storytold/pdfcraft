@@ -174,11 +174,13 @@ pub(crate) fn run_here_with(
     let mut kept = match kept {
         Some(k) => k,
         None => match Context::builder().host_hooks(std::rc::Rc::new(crate::CheckedCodeFromStrings)).build() {
-            Ok(ctx) => Kept { shape, ctx, defined: None },
+            Ok(ctx) => Kept { shape, ctx, defined: None, loaded_bytes: 0 },
             Err(e) => return XfaOutcome { error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
         },
     };
-    let Kept { ctx, defined, .. } = &mut kept;
+    let Kept { ctx, defined, loaded_bytes, .. } = &mut kept;
+    // the objects' bound is the engine's: what earlier scripts compiled on it counts
+    host_state.loaded_bytes = *loaded_bytes;
     ctx.runtime_limits_mut().set_loop_iteration_limit(limits.loop_iterations);
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
     ctx.insert_data(RefCell::new(host_state));
@@ -227,6 +229,7 @@ pub(crate) fn run_here_with(
     }
     if let Some(h) = ctx.remove_data::<Shared>() {
         let h = h.into_inner();
+        *loaded_bytes = h.loaded_bytes;
         out.notes = h.notes();
         out.effects = h.effects;
         out.console = h.console;
@@ -246,6 +249,9 @@ struct Kept {
     ctx: Context,
     /// The script objects as the last script reached them.
     defined: Option<super::objects::Defined>,
+    /// Bytes of script object code compiled on `ctx` so far, by every script that ran on it, against
+    /// [`super::objects::MAX_LOADED_BYTES`].
+    loaded_bytes: usize,
 }
 
 /// Whether `script` names one of the script objects it reaches (`calcs.sum()`, `form1.calcs`, `resolveNode("calcs")`): a

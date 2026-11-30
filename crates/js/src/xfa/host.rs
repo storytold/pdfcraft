@@ -119,7 +119,8 @@ pub(crate) struct XHost {
     pub(crate) messages: usize,
     /// The script objects the script can reach ([`super::objects`]).
     pub(crate) objects: Vec<super::objects::ScriptObjectCode>,
-    /// Bytes of script object code compiled for the script, against [`super::objects::MAX_LOADED_BYTES`].
+    /// Bytes of script object code compiled on the script's engine, by it and by the scripts that ran on that engine before
+    /// it, against [`super::objects::MAX_LOADED_BYTES`].
     pub(crate) loaded_bytes: usize,
     /// A hash of the form's structure (each node's SOM and kind): the engine a session keeps serves the next script while it is
     /// the same, the objects it built pointing at the same nodes.
