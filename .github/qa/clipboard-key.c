@@ -1,5 +1,6 @@
 #include <wayland-client.h>
 #include "virtual-keyboard.h"
+#include "virtual-pointer.h"
 #include <xkbcommon/xkbcommon.h>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
@@ -7,9 +8,11 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+static struct zwlr_virtual_pointer_manager_v1 *pm;
 static struct wl_seat *seat;
 static struct zwp_virtual_keyboard_manager_v1 *manager;
 static void global(void *data, struct wl_registry *r, uint32_t n, const char *i, uint32_t v) {
+    if (!strcmp(i, "zwlr_virtual_pointer_manager_v1")) pm = wl_registry_bind(r,n,&zwlr_virtual_pointer_manager_v1_interface,1);
     if (!strcmp(i, "wl_seat") && !seat) seat = wl_registry_bind(r,n,&wl_seat_interface,1);
     if (!strcmp(i, "zwp_virtual_keyboard_manager_v1")) manager = wl_registry_bind(r,n,&zwp_virtual_keyboard_manager_v1_interface,1);
 }
@@ -17,9 +20,20 @@ static void removed(void *data, struct wl_registry *r, uint32_t n) {}
 static const struct wl_registry_listener events = {global, removed};
 int main(int argc,char **argv) {
     struct wl_display *d=wl_display_connect(NULL);
-    if (!d || argc != 2) return 1;
+    if (!d || (argc != 2 && argc != 4)) return 1;
     struct wl_registry *r=wl_display_get_registry(d);
     wl_registry_add_listener(r,&events,NULL);wl_display_roundtrip(d);
+    if (argc == 4) {
+        if (!pm || !seat) return 4;
+        struct zwlr_virtual_pointer_v1 *p=zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pm,seat);
+        zwlr_virtual_pointer_v1_motion_absolute(p,20,atoi(argv[1]),atoi(argv[2]),1280,900);
+        zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(150000);
+        for(int j=0;j<atoi(argv[3]);j++) {
+            zwlr_virtual_pointer_v1_button(p,180+j*95,BTN_LEFT,1);zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(35000);
+            zwlr_virtual_pointer_v1_button(p,215+j*95,BTN_LEFT,0);zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(60000);
+        }
+        usleep(150000);zwlr_virtual_pointer_v1_destroy(p);wl_display_roundtrip(d);return 0;
+    }
     if (!manager || !seat) return 2;
     struct zwp_virtual_keyboard_v1 *k=zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(manager,seat);
     struct xkb_context *ctx=xkb_context_new(0);

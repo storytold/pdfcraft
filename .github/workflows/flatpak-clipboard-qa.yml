@@ -31,6 +31,6 @@ jobs:
         with:
           name: pdfcraft-flatpak-rendered-windows
           path: |
-            /tmp/sharpness-100.png
+            /tmp/sharpness-*.png
             /tmp/document-scene.png
           if-no-files-found: ignore
