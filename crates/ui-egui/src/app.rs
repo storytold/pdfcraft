@@ -366,6 +366,8 @@ impl PdfCraftApp {
             restore_last_view: true,
             last_views: Vec::new(),
             last_session: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            restart_session: Default::default(),
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,

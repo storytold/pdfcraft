@@ -174,6 +174,21 @@ fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
 }
 
 #[test]
+fn an_update_session_round_trips_through_settings() {
+    let json = r#"{"update_session":{"documents":[{"path":"C:\\Docs\\a.pdf","window":null,"view":{"page":2}}],"active":"C:\\Docs\\a.pdf"}}"#;
+    let (settings, _) = pdfcraft_ui_egui::settings::import_json(json);
+    let handoff = settings.session.update_session.as_deref().expect("the update session is read");
+    let before: serde_json::Value = serde_json::from_str(handoff).unwrap();
+
+    let mut app = crate::control::new_app();
+    app.apply_settings(&settings);
+    let saved = app.settings_snapshot();
+    let after: serde_json::Value = serde_json::from_str(saved.session.update_session.as_deref().expect("the handoff is kept")).unwrap();
+    assert_eq!(before, after);
+    assert!(saved.session.last_session.is_none(), "the reopen preference is still off");
+}
+
+#[test]
 fn settings_from_the_old_opt_in_leave_the_check_at_start_on() {
     let mut app = app_asking(source(Ok(None)));
     app.apply_settings(&import_json(r#"{"check_updates_at_start": false}"#).0);

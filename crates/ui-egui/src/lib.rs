@@ -431,6 +431,10 @@ pub struct PdfCraftApp {
     /// The files open when PdfCraft last closed, read from the settings for
     /// [`PdfCraftApp::reopen_last_files`].
     pub last_session: craft::platform::session::Session,
+    /// The files open when an update restart began, taken from `session.update_session` and
+    /// consumed once by [`PdfCraftApp::reopen_last_files`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) restart_session: craft::platform::session::Session,
     /// What a quit that closes unsaved tabs one by one began with.
     session_keeper: craft::platform::session::SessionKeeper,
     /// Preferences: reload a document when its file changes on disk (#431).

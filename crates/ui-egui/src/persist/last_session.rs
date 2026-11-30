@@ -32,6 +32,13 @@ impl PdfCraftApp {
         self.session_keeper.to_save(self.quitting(), self.open_session())
     }
 
+    /// The one-time handoff for a restart that installs an update: the files open when the quit
+    /// began. Filled in by the exit save; `None` while no update restart waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn update_session_for_restart(&self) -> Option<Session> {
+        None
+    }
+
     /// At startup, with the preference on: reopen the last session's files at the pages they
     /// showed and bring its active tab forward. Files that are gone are skipped, and so are
     /// `skip` (files the app is about to open anyway, e.g. from the command line) and documents
