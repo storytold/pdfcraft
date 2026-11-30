@@ -587,8 +587,8 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
 /// start and still continue it: within one text object, a wide justified space; across objects, a
 /// word gap stretched by justification. An object the CTM moves away from where the line's first
 /// one stands (a producer placing every glyph with its own `cm`) continues the line only across
-/// a word space: at a wider gap it is the next column's header ("Single" and "Married" in p1040's
-/// tax tables), set in the same way.
+/// a word space: at a wider gap it is the next column's header, set in the same way (a table
+/// whose column headings stand side by side).
 fn reach(line: Option<&TextLine>, bt: usize, s: &Shown) -> f64 {
     if bt == s.bt {
         return 3.0;
@@ -618,7 +618,7 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
         && line.paint == shown.paint
         && same(&line.origin.tm[..4], &shown.tm.0[..4])
         // The CTM may move each object: a producer that places every glyph with its own `cm`
-        // sets one word in many objects (p1040's table headers). The pen checks where they sit.
+        // sets one word in many objects. The pen checks where they sit.
         && same(&line.origin.ctm[..4], &shown.state.ctm.0[..4])
         && within(&[a.char_spacing, a.word_spacing], &[b.char_spacing, b.word_spacing], em.max(1e-6))
         && same(&[a.scale, a.rise], &[b.scale, b.rise])
