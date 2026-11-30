@@ -956,8 +956,6 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
-    /// A calculate script finds its siblings by name and yields its last expression, and a
-    /// value it sets comes back as an effect.
     /// The SOM shortcuts are variables a script may use (`$`, `$form`, `$record`, …, XFA 3.3 p. 91), a name no scope reaches
     /// is the node of that name when the form holds just one, and what the host only stands in for takes the calls forms make
     /// on it: the datasets, the layout's page content, deltas, item states and a draw's `<value>`.
@@ -1018,6 +1016,8 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("function,function"), "{o:?}");
     }
 
+    /// A calculate script finds its siblings by name and yields its last expression, and a
+    /// value it sets comes back as an effect.
     #[test]
     fn calculate_scripts_see_siblings_by_name_and_yield_their_last_expression() {
         let o = go("qty.rawValue * price.rawValue", "form1[0].page1[0].total[0]", "calculate");
