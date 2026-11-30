@@ -2230,6 +2230,27 @@ fn unlocking_needs_the_permissions_password_not_the_open_password() {
 }
 
 #[test]
+fn a_document_with_an_empty_owner_password_unlocks_with_no_password() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), Some("reader")).unwrap();
+    assert!(s.get(id).unwrap().can_unlock());
+    s.unlock(id, "").unwrap();
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+/// An empty owner password means the empty password authenticates as the owner. Opening with no
+/// password therefore yields an unrestricted document, and the permissions prompt is unreachable.
+#[test]
+fn a_document_with_an_empty_owner_password_opens_as_the_owner() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), None).unwrap();
+    assert!(!s.get(id).unwrap().can_unlock());
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+#[test]
 fn combining_protected_files_is_refused_clearly() {
     let s = Session::new();
     let err = s.combine(&[("a.pdf".into(), protected("pw", "o", -1)), ("b.pdf".into(), Arc::new(fixture(1)))]).unwrap_err();
