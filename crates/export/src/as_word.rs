@@ -1742,8 +1742,9 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
 
 /// Pages with rotated text, text that actually overlaps an image or an oversized
 /// (watermark-like) text block, or text set mostly on a form's ruled rows ([`form::ruled_form`]),
-/// cannot be put in paragraph flow without changing their layout. Keep those pages as editable, absolutely positioned text boxes. Every other page, including
-/// one with a logo or a big title that sits clear of the text, flows as paragraphs and tables.
+/// cannot be put in paragraph flow without changing their layout. Keep those pages as editable,
+/// absolutely positioned text boxes. Every other page, including one with a logo or a big title
+/// that sits clear of the text, flows as paragraphs and tables.
 pub(crate) fn positioned(page: &Page) -> bool {
     let islands = islands(page);
     if islands.any() {
