@@ -450,23 +450,29 @@ pub fn encode_tiff(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> R
 /// on white paper.
 pub fn encode_tiff_g4(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> Result<Vec<u8>, String> {
     check_raster(width, height, premultiplied)?;
-    let rgb = over_white(premultiplied);
-    let packed = pack_g4_rows(&rgb, width, height);
+    let packed = pack_g4_rows(premultiplied, width, height);
     let coded = pdfcraft_filters::encode_g4(&packed, width, height).map_err(|e| e.to_string())?;
     write_g4_tiff(width, height, &coded, dpi)
 }
 
-/// Pack 8-bit RGB rows as 1-bit samples: 1 is white, each row starts on a new byte.
-fn pack_g4_rows(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// Pack premultiplied RGBA as 1-bit samples: composite over white, then 1 is white,
+/// each row starts on a new byte.
+fn pack_g4_rows(premultiplied: &[u8], width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let stride = w.div_ceil(8);
     let mut packed = vec![0u8; stride.saturating_mul(h)];
     for y in 0..h {
         for x in 0..w {
-            let i = (y * w + x) * 3;
-            let (Some(&r), Some(&g), Some(&b)) = (rgb.get(i), rgb.get(i + 1), rgb.get(i + 2)) else {
+            let i = (y * w + x) * 4;
+            let (Some(&r), Some(&g), Some(&b), Some(&a)) =
+                (premultiplied.get(i), premultiplied.get(i + 1), premultiplied.get(i + 2), premultiplied.get(i + 3))
+            else {
                 continue;
             };
+            let k = 255 - a;
+            let r = r.saturating_add(k);
+            let g = g.saturating_add(k);
+            let b = b.saturating_add(k);
             // Rec. 601 luma; 128 and above is paper.
             let luma = (77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)) >> 8;
             if luma >= 128
@@ -657,5 +663,74 @@ mod raster_tests {
         assert!(is_white(16), "mid-grey 128 is paper");
         assert!(is_black(17), "dark grey is ink");
         assert!((18..32).all(is_white), "rest of row 1 is paper");
+    }
+
+    /// The same Group 4 file as compositing into a full RGB buffer first, including a mid-grey
+    /// of 128 as paper, transparent pixels over white, and a blank page.
+    #[test]
+    fn a_mono_tiff_matches_packing_from_a_full_rgb_copy() {
+        fn pack_from_rgb(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
+            let (w, h) = (width as usize, height as usize);
+            let stride = w.div_ceil(8);
+            let mut packed = vec![0u8; stride.saturating_mul(h)];
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (y * w + x) * 3;
+                    let (Some(&r), Some(&g), Some(&b)) = (rgb.get(i), rgb.get(i + 1), rgb.get(i + 2)) else {
+                        continue;
+                    };
+                    let luma = (77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b)) >> 8;
+                    if luma >= 128
+                        && let Some(byte) = packed.get_mut(y * stride + x / 8)
+                    {
+                        *byte |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            packed
+        }
+
+        fn via_rgb(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> Vec<u8> {
+            super::check_raster(width, height, premultiplied).unwrap();
+            let packed = pack_from_rgb(&super::over_white(premultiplied), width, height);
+            let coded = pdfcraft_filters::encode_g4(&packed, width, height).unwrap();
+            super::write_g4_tiff(width, height, &coded, dpi).unwrap()
+        }
+
+        // The existing 16×2 fixture, including mid-grey 128 as paper.
+        let mut fixture = vec![255u8; 16 * 2 * 4];
+        for px in fixture.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        for px in fixture[..8 * 4].chunks_exact_mut(4) {
+            px[..3].fill(0);
+        }
+        fixture[16 * 4..16 * 4 + 3].fill(128);
+        fixture[16 * 4 + 4..16 * 4 + 7].fill(50);
+
+        // Transparent and semi-transparent pixels composited over white.
+        // Leading fully transparent pixels composite to white paper.
+        let mut translucent = vec![0u8; 16 * 2 * 4];
+        // Opaque black ink.
+        translucent[8 * 4..9 * 4].copy_from_slice(&[0, 0, 0, 255]);
+        // Premultiplied black at alpha 128 composites to RGB 127 (ink, just under 128).
+        translucent[9 * 4..10 * 4].copy_from_slice(&[0, 0, 0, 128]);
+        // Premultiplied mid-grey 128 at full opacity is paper; a lighter wash stays paper.
+        translucent[10 * 4..11 * 4].copy_from_slice(&[128, 128, 128, 255]);
+        translucent[11 * 4..12 * 4].copy_from_slice(&[200, 200, 200, 200]);
+
+        // A fully blank page: all opaque white, and another of fully transparent pixels.
+        let blank_white = vec![255u8; 16 * 2 * 4];
+        let blank_clear = vec![0u8; 16 * 2 * 4];
+
+        for (width, height, rgba, dpi) in [
+            (16, 2, fixture.as_slice(), 200.0),
+            (16, 2, translucent.as_slice(), 72.0),
+            (16, 2, blank_white.as_slice(), 600.0),
+            (16, 2, blank_clear.as_slice(), 600.0),
+        ] {
+            let direct = encode_image(width, height, rgba, ImageFormat::TiffG4, dpi).unwrap();
+            assert_eq!(direct, via_rgb(width, height, rgba, dpi));
+        }
     }
 }
