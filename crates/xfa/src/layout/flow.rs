@@ -368,7 +368,7 @@ impl Layouter<'_> {
                 _ => self.frames.last().map_or((rect.x, rect.w), Frame::inner_width),
             };
             let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
-            let whole = intact == Some(Hold::ContentArea) && !self.breaks_intact(sf);
+            let whole = intact == Some(Hold::ContentArea) && !self.breaks_intact(sf)?;
             if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() || whole {
                 // Not splittable: one block.
                 let (_, h) = self.size_at(node, w, ctx_parent, depth, sib + i);

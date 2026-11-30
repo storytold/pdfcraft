@@ -313,3 +313,66 @@ fn a_run_that_moves_on_in_a_fixed_width_subform_keeps_the_subform_position() {
     assert!((r2.x - 46.0).abs() < 0.01 && (r3.x - 46.0).abs() < 0.01, "{r2:?} {r3:?}");
     assert!((r2.y - 400.0).abs() < 0.01, "{r2:?}");
 }
+
+#[test]
+fn a_run_tied_in_a_content_area_is_fitted_to_the_area_it_moves_to() {
+    let next = r#"<keep next="contentArea"/>"#;
+    // A 200pt area, then a 500pt one: `a2` and `a3` (250pt) fit only the second, so they move
+    // on together though they would not fit an empty area of the first's height.
+    let short_first = r#"<contentArea x="36pt" y="36pt" w="540pt" h="200pt"/><contentArea x="36pt" y="250pt" w="540pt" h="500pt"/>"#;
+    let form = form_in(short_first, &[field("a1", 20, ""), field("a2", 100, next), field("a3", 150, "")].concat());
+    let ((p2, r2), (p3, r3)) = (at(&form, "a2[0]"), at(&form, "a3[0]"));
+    assert_eq!(p2, p3);
+    assert!((r2.y - 250.0).abs() < 0.01 && (r3.y - 350.0).abs() < 0.01, "{r2:?} {r3:?}");
+    // A 500pt area, then a 200pt one: the run fits an empty first area but not the second, so
+    // it is laid as it comes rather than moved into an area too short for it.
+    let tall_first = r#"<contentArea x="36pt" y="36pt" w="540pt" h="500pt"/><contentArea x="36pt" y="550pt" w="540pt" h="200pt"/>"#;
+    let form = form_in(tall_first, &[field("a1", 300, ""), field("a2", 100, next), field("a3", 150, "")].concat());
+    let (p2, r2) = at(&form, "a2[0]");
+    assert_eq!((p2, page(&form, "a1[0]")), (0, 0));
+    assert!((r2.y - 336.0).abs() < 0.01, "{r2:?}");
+}
+
+/// A template whose first page comes from page area `first` (used once) and the rest from
+/// `rest`, each one content area of the given height, laying `body` out top to bottom.
+fn two_page_areas(first: u32, rest: u32, body: &str) -> Form {
+    let xml = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet>
+  <pageArea name="one"><occur max="1"/><contentArea x="36pt" y="36pt" w="540pt" h="{first}pt"/><medium short="612pt" long="792pt"/></pageArea>
+  <pageArea name="more"><occur max="-1"/><contentArea x="36pt" y="36pt" w="540pt" h="{rest}pt"/><medium short="612pt" long="792pt"/></pageArea>
+ </pageSet>
+{body}
+</subform></template></xdp:xdp>"#
+    );
+    match layout_xml(&xml) {
+        Ok(form) => form,
+        Err(e) => panic!("layout failed: {e:?}"),
+    }
+}
+
+#[test]
+fn a_run_tied_to_a_page_is_fitted_to_the_page_area_it_moves_to() {
+    let next = r#"<keep next="pageArea"/>"#;
+    // A 200pt first page, then 700pt pages: the 250pt run moves to the second page together.
+    let form = two_page_areas(200, 700, &[field("a1", 100, ""), field("a2", 50, next), field("a3", 200, "")].concat());
+    assert_eq!((page(&form, "a1[0]"), page(&form, "a2[0]"), page(&form, "a3[0]")), (0, 1, 1));
+    // A 700pt first page, then 200pt pages: the run doesn't fit the next page, so `a2` stays.
+    let form = two_page_areas(700, 200, &[field("a1", 600, ""), field("a2", 50, next), field("a3", 200, "")].concat());
+    assert_eq!(page(&form, "a2[0]"), 0);
+}
+
+#[test]
+fn looking_for_page_breaks_inside_subforms_kept_intact_spends_the_layout_budget() {
+    // 1,000 instances of a subform kept intact, each over 2,000 child subforms with no
+    // instances: laying them out costs little, but each instance looks at every child for a
+    // page break, and counted that passes the budget.
+    let empty: String = (0..2000).map(|i| format!(r#"<subform name="e{i}"><occur min="0" initial="0"/></subform>"#)).collect();
+    let s = format!(
+        r#"<subform name="s" layout="tb"><occur min="1000" max="1000" initial="1000"/><keep intact="contentArea"/>{}{empty}</subform>"#,
+        field("f", 1, "")
+    );
+    let xml = form_xml(r#"<contentArea x="36pt" y="36pt" w="540pt" h="720pt"/>"#, &s);
+    assert!(matches!(layout_xml(&xml), Err(XfaError::TooLarge(_))));
+}

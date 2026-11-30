@@ -12,11 +12,14 @@ use super::{Ctx, Hold, Keep, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Node, So
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct KeepOptions {
+    /// What a page break inside a subform kept intact does ([`BreakInIntact`]).
     pub break_in_intact: BreakInIntact,
 }
 
 impl KeepOptions {
-    pub fn with_break_in_intact(mut self, v: BreakInIntact) -> Self {
+    /// These options with [`Self::break_in_intact`] set to `v`.
+    #[must_use]
+    pub const fn with_break_in_intact(mut self, v: BreakInIntact) -> Self {
         self.break_in_intact = v;
         self
     }
@@ -34,17 +37,6 @@ pub enum BreakInIntact {
     Break,
     /// `intact` wins: the subform is placed whole and the break inside it is not made.
     Intact,
-}
-
-/// Whether one of `sf`'s children asks for a page break before or after itself, looking into
-/// sets and into flowing child subforms that may themselves split at it.
-pub(super) fn breaks_inside(sf: &Subform, depth: usize) -> bool {
-    sf.children.iter().filter(|k| k.common().presence.occupies()).any(|k| {
-        let Node::Subform(c) = k else { return false };
-        let own = c.break_before_page || c.break_after_page || c.break_before_target.is_some() || c.break_after_target.is_some();
-        let flows = c.set || (matches!(c.layout, Layout::Tb | Layout::Table) && c.common.h.is_none());
-        own || (flows && depth < MAX_DEPTH && breaks_inside(c, depth + 1))
-    })
 }
 
 /// Most objects one run of tied objects is measured across: a longer run is laid as it comes.
@@ -162,13 +154,15 @@ impl Walk<'_> {
 
 impl Layouter<'_> {
     /// Room left on this page (this content area and the later ones of its page area) and the
-    /// room an empty page of the same page area has.
+    /// room the next page has: the content areas of the page area [`Self::new_page`] would
+    /// make it from, which needn't be this one.
     fn page_room(&self) -> (f64, f64) {
         let (rect, y, _) = self.cursor();
         let here = (rect.bottom() - y).max(0.0);
-        let Some((c, area)) = self.cur.as_ref().and_then(|c| Some((c, self.areas.get(c.area)?))) else { return (here, rect.h) };
+        let fresh = self.areas.get(self.next_page_area()).map_or(rect.h, |a| a.content.iter().map(|r| r.h.max(0.0)).sum());
+        let Some((c, area)) = self.cur.as_ref().and_then(|c| Some((c, self.areas.get(c.area)?))) else { return (here, fresh) };
         let later: f64 = area.content.iter().skip(c.content.saturating_add(1)).map(|r| r.h.max(0.0)).sum();
-        (here + later, area.content.iter().map(|r| r.h.max(0.0)).sum())
+        (here + later, fresh)
     }
 
     /// Walk the objects of `s` from instance `inst` of child `from`, adding each one tied to the
@@ -248,9 +242,11 @@ impl Layouter<'_> {
         (w.run.count > 0).then_some(w.run)
     }
 
+    /// The tallest run worth measuring: one taller than any area it could move to is laid as
+    /// it comes.
     fn run_cap(&self) -> f64 {
         let (rect, _, _) = self.cursor();
-        rect.h.max(self.page_room().1)
+        rect.h.max(self.next_content().h).max(self.page_room().1)
     }
 
     /// Before child `ci` of `s` is flowed as a subform of its own: tell it how it is tied to what
@@ -267,9 +263,10 @@ impl Layouter<'_> {
     }
 
     /// Before instance `inst` of child `ci` of `s` is laid: when nothing before ties to it and it
-    /// heads a run of tied objects that doesn't fit what is left here but fits an empty content
-    /// area (an empty page for a run tied only to a page), move on now so the run starts there
-    /// together (XFA 3.3 p. 313). A run too tall for that is laid as it comes.
+    /// heads a run of tied objects that doesn't fit what is left here but fits the empty content
+    /// area the flow would move to (the next page, for a run tied only to a page), move on now so
+    /// the run starts there together (XFA 3.3 p. 313). A run too tall for that is laid as it
+    /// comes.
     pub(super) fn keep_run(&mut self, s: &Scope<'_, '_>, ci: usize, inst: usize, width: f64) -> Result<bool, XfaError> {
         let (rect, y, placed) = self.cursor();
         if !placed || s.tied_before(ci, inst) != Hold::None {
@@ -288,7 +285,7 @@ impl Layouter<'_> {
         }
         let need = run.h + s.head.max(0.0);
         if run.area {
-            if y + run.h > rect.bottom() + 0.01 && need <= rect.h + 0.01 {
+            if y + run.h > rect.bottom() + 0.01 && need <= self.next_content().h + 0.01 {
                 self.break_frames(need, false)?;
                 return Ok(true);
             }
@@ -296,7 +293,7 @@ impl Layouter<'_> {
         }
         let (left, fresh) = self.page_room();
         if run.h > left + 0.01 && need <= fresh + 0.01 {
-            self.break_frames(need.min(rect.h), true)?;
+            self.break_frames(need.min(self.first_content(self.next_page_area()).h), true)?;
             return Ok(true);
         }
         Ok(false)
@@ -323,7 +320,7 @@ impl Layouter<'_> {
             self.keep_run(&one, 0, i, w)?;
         }
         let Some(hold @ (Hold::ContentArea | Hold::PageArea)) = sf.common.keep.intact else { return Ok(()) };
-        if hold == Hold::ContentArea && self.breaks_intact(sf) {
+        if hold == Hold::ContentArea && self.breaks_intact(sf)? {
             return Ok(());
         }
         let h = self.size_at(node, w, ctx, depth, sib.saturating_add(i)).1;
@@ -332,18 +329,40 @@ impl Layouter<'_> {
 
     /// Whether flowing subform `sf`, kept intact in a content area, splits at a page break asked
     /// for inside it ([`BreakInIntact`]).
-    pub(super) fn breaks_intact(&self, sf: &Subform) -> bool {
-        self.keep_opts.break_in_intact == BreakInIntact::Break && matches!(sf.layout, Layout::Tb | Layout::Table) && breaks_inside(sf, 0)
+    pub(super) fn breaks_intact(&self, sf: &Subform) -> Result<bool, XfaError> {
+        if self.keep_opts.break_in_intact != BreakInIntact::Break || !matches!(sf.layout, Layout::Tb | Layout::Table) {
+            return Ok(false);
+        }
+        let inside = self.breaks_inside(sf, 0);
+        self.check_measures()?;
+        Ok(inside)
+    }
+
+    /// Whether one of `sf`'s children asks for a page break before or after itself, looking into
+    /// sets and into flowing child subforms that may themselves split at it. Each child looked at
+    /// spends the layout's measure budget, as nested subforms kept intact ask this of the same
+    /// children again.
+    fn breaks_inside(&self, sf: &Subform, depth: usize) -> bool {
+        sf.children.iter().filter(|k| k.common().presence.occupies()).any(|k| {
+            self.measures.set(self.measures.get().saturating_add(1));
+            if self.measures.get() > MAX_MEASURES {
+                return false;
+            }
+            let Node::Subform(c) = k else { return false };
+            let own = c.break_before_page || c.break_after_page || c.break_before_target.is_some() || c.break_after_target.is_some();
+            let flows = c.set || (matches!(c.layout, Layout::Tb | Layout::Table) && c.common.h.is_none());
+            own || (flows && depth < MAX_DEPTH && self.breaks_inside(c, depth + 1))
+        })
     }
 
     /// Before a subform of height `h` that a page break mustn't split (`intact` `pageArea`, XFA
     /// 3.3 p. 292) is flowed: when it doesn't fit what is left of this page but fits an empty
     /// one, start a new page, where it may still split between content areas.
     pub(super) fn keep_on_page(&mut self, h: f64) -> Result<(), XfaError> {
-        let (rect, _, placed) = self.cursor();
+        let (_, _, placed) = self.cursor();
         let (left, fresh) = self.page_room();
         if placed && h > left + 0.01 && h <= fresh + 0.01 {
-            self.break_frames(h.min(rect.h), true)?;
+            self.break_frames(h.min(self.first_content(self.next_page_area()).h), true)?;
         }
         Ok(())
     }
