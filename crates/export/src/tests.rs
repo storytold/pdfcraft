@@ -3311,6 +3311,40 @@ fn a_books_alternating_heads_are_even_and_odd_parts() {
     assert!(chapters.iter().chain(&["The Book of Rules"]).all(|h| !body.contains(h)), "{body}");
 }
 
+/// A page number set in white on a coloured band at the foot of each page keeps the band's colour
+/// in the footer part; the band holds a note of the page's own too, which stays in the body on
+/// the band, so the part takes the band's colour and not its room.
+#[test]
+fn a_footer_on_a_coloured_band_keeps_its_colour() {
+    let navy = [0.1, 0.2, 0.45];
+    let white = [1.0; 3];
+    let notes = ["Printed on recycled paper.", "Figures are in thousands.", "See the notes at the end."];
+    let pages: Vec<Page> = (1..=3usize)
+        .map(|n| {
+            let blocks = vec![
+                line("The body of the page, set well above the band.", 72.0, 400.0, 400.0),
+                Block { color: white, size: 7.0, ..block(notes[n - 1], 72.0, 30.0, 300.0, 38.0) },
+                Block { color: white, size: 8.0, ..block(&n.to_string(), 530.0, 12.0, 540.0, 21.0) },
+            ];
+            let fills = vec![crate::layout::Fill { rect: [0.0, 0.0, 612.0, 50.0], color: navy }];
+            Page { width: 612.0, height: 792.0, blocks, fills, ..Page::default() }
+        })
+        .collect();
+    let doc = craft_docx::read(&docx(&pages, "Band")).unwrap();
+    let footer: Vec<craft_wordmodel::Paragraph> = doc
+        .parts
+        .values()
+        .filter(|p| p.kind == craft_wordmodel::PartKind::Footer)
+        .flat_map(|p| p.blocks.iter().filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.clone()) } else { None }))
+        .filter(|p| !p.plain_text().is_empty())
+        .collect();
+    assert!(!footer.is_empty());
+    for p in &footer {
+        assert_eq!(p.props.shading, Some(craft_wordmodel::Rgb(26, 51, 115)), "{:?}", p.props);
+        assert!(p.props.borders.is_none(), "the band's room is the body's: {:?}", p.props.borders);
+    }
+}
+
 /// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
 /// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
 /// spanning two columns over its sub-headers, and a header whose words the tags put in a

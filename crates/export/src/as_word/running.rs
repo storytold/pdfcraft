@@ -464,10 +464,11 @@ pub(crate) fn split(page: &Page, running: &Running, index: usize, band: Option<B
         blocks: page.blocks.iter().enumerate().filter(|(j, _)| keep(running.blocks.get(index), *j)).map(|(_, b)| b.clone()).collect(),
         images: page.images.iter().enumerate().filter(|(j, _)| keep(running.images.get(index), *j)).map(|(_, im)| im.clone()).collect(),
         // Rules and fills stay with the body: they place tables and shade paragraphs there. A
-        // part keeps the rules in its band, which border its paragraphs (a line over a footer).
+        // part keeps the rules and fills in its band, which border and shade its paragraphs (a
+        // line over a footer, a page number set on a coloured band).
         rules: rules_in(page, band).map(|(r, _)| r).collect(),
         rule_colors: rules_in(page, band).map(|(_, c)| c).collect(),
-        fills: if band.is_none() { page.fills.clone() } else { Vec::new() },
+        fills: page.fills.iter().filter(|f| band.is_none() || self::band(f.rect, page.height) == band).copied().collect(),
         ..page.clone()
     }
 }

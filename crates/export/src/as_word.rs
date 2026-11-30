@@ -1717,8 +1717,11 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     let sec = measured_section(source, margins, None, None);
     let saved = std::mem::take(&mut b.body);
     (b.fills, b.rules, b.rule_colors, b.page_size, b.page_number) =
-        (Vec::new(), only.rules.clone(), only.rule_colors.clone(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
+        (only.fills.clone(), only.rules.clone(), only.rule_colors.clone(), (source.width, source.height), Some(i.saturating_add(1).to_string()));
     (b.tables, b.used_rules) = (Vec::new(), vec![false; only.rules.len()]);
+    // The page's text, body text too: a band that holds other text than the part's gives the
+    // part's paragraph its colour, not its room, which the body's text on it takes.
+    b.texts = source.blocks.iter().take(MAX_BAND_TEXTS).map(|x| x.rect).collect();
     // The part's paragraphs follow on from nothing: the gap from another part or the body is
     // not room this part takes.
     let prev_bottom = b.prev_bottom.take();
