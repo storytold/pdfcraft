@@ -16,6 +16,7 @@ use craft::ui::contract::{
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
 
 use crate::PdfCraftApp;
@@ -286,6 +287,15 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
 }
 
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
+    // The document strip owns the space after the last tab, including on Home.
+    // Forward gestures in that space to the integrated title bar's window.
+    if place == Place::Main && (output.empty_drag || output.empty_double) {
+        let host = WindowHost::of(ui.ctx());
+        if matches!(host.frame(), craft::window::policy::Frame::Integrated(_)) {
+            let action = if output.empty_double { WindowAction::ToggleMaximize } else { WindowAction::StartMove };
+            host.act(host.current(), action);
+        }
+    }
     for event in output.response.events {
         match event {
             CollectionEvent::Selection(SelectionChange::Set(keys)) => {
