@@ -935,7 +935,10 @@ impl Walk {
             piece.changed = true;
             return None;
         }
-        let Some(c) = clip_out(scope.rects, &gs.ctm, [-1e6, -1e6, 1e6, 1e6]).filter(|c| !c.is_empty()) else { return Some(op) };
+        // The clip reaches past every kept box, however far out it lies, so what it holds stays.
+        let around =
+            scope.outside.iter().fold([-1e6_f64, -1e6, 1e6, 1e6], |a, (_, k)| [a[0].min(k[0]), a[1].min(k[1]), a[2].max(k[2]), a[3].max(k[3])]);
+        let Some(c) = clip_out(scope.rects, &gs.ctm, around).filter(|c| !c.is_empty()) else { return Some(op) };
         piece.changed = true;
         clipped.insert(op.span.start);
         piece.ops.push(Op::new("q", vec![]));

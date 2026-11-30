@@ -423,7 +423,18 @@ pub(crate) fn marks_checked(doc: &Document) -> (Vec<Mark>, Vec<usize>) {
                 continue;
             }
             let overlay = d.get(b"OverlayText").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())).unwrap_or_default();
-            let keep = rect_of(doc, d.get(pdfcraft_annot::REDACT_KEEP_KEY));
+            // A kept box that is there but can't be read would leave the mark an ordinary one,
+            // keeping everything past its strips: apply refuses it instead.
+            let keep = match d.get(pdfcraft_annot::REDACT_KEEP_KEY).filter(|k| !matches!(*doc.resolve(k), Object::Null)) {
+                None => None,
+                Some(k) => match rect_of(doc, Some(k)) {
+                    Some(r) => Some(r),
+                    None => {
+                        unreadable.push(pi);
+                        continue;
+                    }
+                },
+            };
             out.push(Mark { page: pi, obj: r, rects, fill: color(doc, d, b"IC"), overlay, look: overlay_look(doc, d), keep });
         }
     }

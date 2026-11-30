@@ -7502,3 +7502,81 @@ fn an_outside_mark_takes_a_comment_at_any_distance() {
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(bytes.windows(8).any(|w| w == b"KEPTNOTE") && !bytes.windows(7).any(|w| w == b"FARNOTE"));
 }
+
+/// A kept box that is there but can't be read refuses the apply, so content past the strips
+/// can't survive as under an ordinary mark; a kept box given as null is no kept box.
+#[test]
+fn an_unreadable_kept_box_refuses_the_apply() {
+    let page = b"BT /F1 10 Tf 100 100 Td (KEPT) Tj ET BT /F1 10 Tf 2000000 100 Td (FAR) Tj ET";
+    for bad in [
+        Object::Array(vec![Object::Int(1), Object::Int(2), Object::Int(3)]),
+        Object::Array(vec![Object::Real(f64::NAN), Object::Int(2), Object::Int(3), Object::Int(4)]),
+        Object::name("box"),
+    ] {
+        let mut doc = one_page(page, "", vec![]);
+        mark_outside_box(&mut doc);
+        let obj = marks(&doc)[0].obj;
+        doc.update_dict(obj, |d| d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), bad.clone())).unwrap();
+        assert!(marks(&doc).is_empty(), "{bad:?}");
+        assert_eq!(apply(&mut doc, None), Err(RedactError::UnreadableMark(1)), "{bad:?}");
+        assert!(content(&doc, 0).contains("(FAR) Tj"), "nothing changed");
+    }
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let obj = marks(&doc)[0].obj;
+    doc.update_dict(obj, |d| d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Null)).unwrap();
+    assert_eq!(marks(&doc)[0].keep, None);
+    apply(&mut doc, None).unwrap();
+}
+
+/// Whether the even-odd clips written before `sh` show the point `p`: inside every clip's outer
+/// ring and outside its inner one.
+fn shading_clip_shows(content: &str, p: (f64, f64)) -> bool {
+    let toks: Vec<&str> = content.split_whitespace().collect();
+    let end = toks.iter().position(|t| *t == "sh").unwrap();
+    let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut ring: Vec<(f64, f64)> = Vec::new();
+    let mut nums: Vec<f64> = Vec::new();
+    let mut shows = true;
+    for t in &toks[..end] {
+        match *t {
+            "m" | "l" => {
+                ring.push((nums[nums.len() - 2], nums[nums.len() - 1]));
+                nums.clear();
+            }
+            "h" => rings.push(std::mem::take(&mut ring)),
+            "W*" => {
+                let inside = |r: &Vec<(f64, f64)>| {
+                    let xs = r.iter().map(|q| q.0);
+                    let ys = r.iter().map(|q| q.1);
+                    let (x0, x1) = (xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max));
+                    let (y0, y1) = (ys.clone().fold(f64::MAX, f64::min), ys.fold(f64::MIN, f64::max));
+                    (x0..=x1).contains(&p.0) && (y0..=y1).contains(&p.1)
+                };
+                shows &= rings.iter().filter(|r| inside(r)).count() % 2 == 1;
+                rings.clear();
+            }
+            "q" | "n" => nums.clear(),
+            n => nums.extend(n.parse::<f64>().ok()),
+        }
+    }
+    shows
+}
+
+/// A shading inside a kept box lying past a million units out is shown there; outside the box
+/// it is clipped away.
+#[test]
+fn an_outside_mark_keeps_a_shading_in_a_far_kept_box() {
+    let shading =
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 300 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
+    let mut doc = one_page(b"/Sh sh", "/Shading << /Sh 7 0 R >>", vec![shading.as_bytes().to_vec()]);
+    let shape = Shape::RedactOutside { keep: [2000000.0, 90.0, 2000100.0, 130.0], outer: [0.0, 0.0, 300.0, 300.0] };
+    let style = Style::default_for(&shape);
+    add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(marks(&doc)[0].keep, Some([2000000.0, 90.0, 2000100.0, 130.0]));
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(shading_clip_shows(&c, (2000050.0, 110.0)), "{c}");
+    assert!(!shading_clip_shows(&c, (100.0, 110.0)), "{c}");
+}
