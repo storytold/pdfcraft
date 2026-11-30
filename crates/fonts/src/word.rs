@@ -1,0 +1,403 @@
+//! A PDF's TrueType program as a font a Word document can embed (ECMA-376 Part 1 §17.8.1):
+//! a standalone sfnt with the tables a word processor needs to install it for the document.
+//!
+//! A PDF's font program is whatever its producer kept, often a subset without the tables a
+//! system font has (ISO 32000-2 §9.9): no `cmap` but the PDF's own map from codes to glyphs, no
+//! `name`, no `post`. The text a document writes is Unicode, and the reader finds the font by the
+//! family its font table names. So the program is rebuilt: its outlines, metrics and hinting kept
+//! as they are, a Unicode `cmap` (format 4, and format 12 past the Basic Multilingual Plane), a
+//! `name` that names it as the document does, and a version 3 `post` (OpenType, "post" table).
+//!
+//! Only TrueType outlines (`glyf`) are taken: word processors embed TrueType outlines, and the
+//! obfuscated part (`.odttf`) is defined for them. A font is taken only where its own `OS/2`
+//! `fsType` lets it be embedded in a document that can be edited (OpenType, "OS/2" table): every
+//! other font is refused with the reason, and the document is set in a substitute as before.
+
+use std::collections::BTreeMap;
+
+use skrifa::raw::{TableProvider, types::Tag};
+use skrifa::{FontRef, MetadataProvider};
+
+/// The largest program rebuilt (the editor reads no larger one either).
+pub const MAX_PROGRAM: usize = 16 << 20;
+/// Most Unicode mappings a rebuilt `cmap` holds.
+const MAX_MAPPINGS: usize = 65_535;
+/// Longest family name written: a Windows face name is at most 31 characters (`LF_FACESIZE`).
+pub const MAX_FAMILY: usize = 31;
+
+/// `fsType` bits (OpenType, "OS/2" table).
+const RESTRICTED: u16 = 0x0002;
+const PREVIEW_PRINT: u16 = 0x0004;
+const EDITABLE: u16 = 0x0008;
+const NO_SUBSETTING: u16 = 0x0100;
+const BITMAP_ONLY: u16 = 0x0200;
+
+/// `fsSelection` bits (OpenType, "OS/2" table).
+const SEL_ITALIC: u16 = 0x0001;
+const SEL_BOLD: u16 = 0x0020;
+
+/// The tables a rebuilt font keeps from the program, as they are: outlines, metrics, the
+/// embedding permissions and hinting (a glyph's instructions call into `fpgm` and read `cvt `).
+const KEPT: [&[u8; 4]; 11] = [b"OS/2", b"cvt ", b"fpgm", b"gasp", b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp", b"prep"];
+/// Of [`KEPT`], those a font cannot do without.
+const REQUIRED: [&[u8; 4]; 7] = [b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp", b"OS/2"];
+
+/// A font ready to embed in a Word document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WordFace {
+    /// The standalone program (not yet obfuscated).
+    pub bytes: Vec<u8>,
+    /// The face's style, from its `OS/2` `fsSelection`: the slot of the font table it fills
+    /// (`w:embedBold`…) and what its runs ask for.
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Why a program is not embedded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Larger than [`MAX_PROGRAM`].
+    TooLarge,
+    /// Not an sfnt that can be read.
+    Unreadable,
+    /// PostScript (CFF) outlines, not TrueType ones.
+    NotTrueType,
+    /// No `OS/2` table that can be read: its permissions are unknown.
+    NoPermissions,
+    /// `fsType` Restricted License embedding.
+    Restricted,
+    /// `fsType` Preview & Print embedding: not for a document that can be edited.
+    PreviewAndPrint,
+    /// `fsType` No subsetting, and the program is a subset.
+    NoSubsetting,
+    /// `fsType` Bitmap embedding only.
+    BitmapOnly,
+    /// Metrics, glyph locations or glyph counts that disagree.
+    Inconsistent,
+    /// No Unicode mapping, or more than a `cmap` holds.
+    NoUnicode,
+    /// The family name is empty or longer than [`MAX_FAMILY`].
+    BadName,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refusal::TooLarge => "its program is too large",
+            Refusal::Unreadable => "its program can't be read",
+            Refusal::NotTrueType => "its outlines are CFF, and Word embeds TrueType outlines only",
+            Refusal::NoPermissions => "it has no readable OS/2 table, so its embedding permissions are unknown",
+            Refusal::Restricted => "its licence restricts embedding (fsType Restricted License)",
+            Refusal::PreviewAndPrint => "its licence allows embedding for preview and print only, not in an editable document",
+            Refusal::NoSubsetting => "its licence forbids subsetting and the PDF holds only a subset",
+            Refusal::BitmapOnly => "its licence allows embedding bitmaps only",
+            Refusal::Inconsistent => "its tables disagree",
+            Refusal::NoUnicode => "it maps no Unicode text to its glyphs",
+            Refusal::BadName => "its name can't be a Word font name",
+        })
+    }
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*b.get(at)?, *b.get(at.checked_add(1)?)?]))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    let s = b.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes([*s.first()?, *s.get(1)?, *s.get(2)?, *s.get(3)?]))
+}
+
+/// The embedding permissions `fs_type` gives a document that can be edited. Of several usage bits
+/// the least restrictive counts (OpenType, "OS/2" table, fsType: versions 0 to 2 may set more
+/// than one); the reserved bit 0 alone grants nothing.
+fn permitted(fs_type: u16, subset: bool) -> Result<(), Refusal> {
+    let usage = fs_type & 0x000F;
+    if usage & EDITABLE == 0 && usage != 0 {
+        return Err(if usage & PREVIEW_PRINT != 0 {
+            Refusal::PreviewAndPrint
+        } else if usage & RESTRICTED != 0 {
+            Refusal::Restricted
+        } else {
+            Refusal::NoPermissions
+        });
+    }
+    if fs_type & BITMAP_ONLY != 0 {
+        return Err(Refusal::BitmapOnly);
+    }
+    if fs_type & NO_SUBSETTING != 0 && subset {
+        return Err(Refusal::NoSubsetting);
+    }
+    Ok(())
+}
+
+/// Whether the `loca`, `hmtx` and `glyf` of a font with `glyphs` glyphs agree: every glyph's
+/// location within `glyf` and in order, and a metric for every glyph.
+fn consistent(tables: &BTreeMap<[u8; 4], &[u8]>, glyphs: usize) -> Option<()> {
+    let head = tables.get(b"head")?;
+    let loca = tables.get(b"loca")?;
+    let glyf = tables.get(b"glyf")?;
+    let hhea = tables.get(b"hhea")?;
+    let hmtx = tables.get(b"hmtx")?;
+    if glyphs == 0 || u32_at(head, 12)? != 0x5F0F_3CF5 || u16_at(head, 18)? == 0 {
+        return None;
+    }
+    let long = match u16_at(head, 50)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let mut last = 0usize;
+    for g in 0..=glyphs {
+        let at = if long { u32_at(loca, g.checked_mul(4)?)? as usize } else { usize::from(u16_at(loca, g.checked_mul(2)?)?) * 2 };
+        if at < last || at > glyf.len() {
+            return None;
+        }
+        last = at;
+    }
+    let metrics = usize::from(u16_at(hhea, 34)?);
+    if metrics == 0 || metrics > glyphs || hmtx.len() < metrics * 4 + (glyphs - metrics) * 2 {
+        return None;
+    }
+    Some(())
+}
+
+/// `table` padded to four bytes, and its checksum (OpenType, "Calculating checksums").
+fn checksum(table: &[u8]) -> u32 {
+    table.chunks(4).fold(0u32, |sum, c| {
+        let mut word = [0u8; 4];
+        for (w, b) in word.iter_mut().zip(c) {
+            *w = *b;
+        }
+        sum.wrapping_add(u32::from_be_bytes(word))
+    })
+}
+
+/// A `cmap` with a Windows Unicode BMP subtable (format 4) and, when a mapping lies past the
+/// BMP, a Windows Unicode full repertoire one (format 12) (OpenType, "cmap" table). `None` when
+/// the format 4 subtable would not fit its 16-bit length.
+fn cmap(mappings: &BTreeMap<u32, u16>) -> Option<Vec<u8>> {
+    // Format 4: one segment per run of characters whose glyphs are as consecutive, through idDelta.
+    let mut segments: Vec<(u16, u16, u16)> = Vec::new();
+    for (&cp, &gid) in mappings.range(..0xFFFF) {
+        let cp = u16::try_from(cp).ok()?;
+        let delta = gid.wrapping_sub(cp);
+        match segments.last_mut() {
+            Some((_, end, d)) if end.checked_add(1) == Some(cp) && *d == delta => *end = cp,
+            _ => segments.push((cp, cp, delta)),
+        }
+    }
+    segments.push((0xFFFF, 0xFFFF, 1));
+    let count = segments.len();
+    let length = u16::try_from(16usize.checked_add(count.checked_mul(8)?)?).ok()?;
+    let seg_x2 = u16::try_from(count * 2).ok()?;
+    let mut search = 1u16;
+    let mut selector = 0u16;
+    while usize::from(search) * 2 <= count {
+        search *= 2;
+        selector += 1;
+    }
+    let mut f4 = Vec::with_capacity(usize::from(length));
+    for v in [4, length, 0, seg_x2, search * 2, selector, seg_x2 - search * 2] {
+        f4.extend_from_slice(&v.to_be_bytes());
+    }
+    segments.iter().for_each(|(_, end, _)| f4.extend_from_slice(&end.to_be_bytes()));
+    f4.extend_from_slice(&0u16.to_be_bytes());
+    segments.iter().for_each(|(start, _, _)| f4.extend_from_slice(&start.to_be_bytes()));
+    segments.iter().for_each(|(_, _, delta)| f4.extend_from_slice(&delta.to_be_bytes()));
+    segments.iter().for_each(|_| f4.extend_from_slice(&0u16.to_be_bytes()));
+    // Format 12, for the whole repertoire, when any of it is past the BMP.
+    let f12 = mappings.range(0x1_0000..).next().is_some().then(|| {
+        let mut groups: Vec<(u32, u32, u32)> = Vec::new();
+        for (&cp, &gid) in mappings {
+            let gid = u32::from(gid);
+            match groups.last_mut() {
+                Some((start, end, first)) if end.checked_add(1) == Some(cp) && first.checked_add(cp - *start) == Some(gid) => *end = cp,
+                _ => groups.push((cp, cp, gid)),
+            }
+        }
+        let mut f12 = Vec::with_capacity(16 + groups.len() * 12);
+        f12.extend_from_slice(&[0, 12, 0, 0]);
+        f12.extend_from_slice(&((16 + groups.len() * 12) as u32).to_be_bytes());
+        f12.extend_from_slice(&0u32.to_be_bytes());
+        f12.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+        for (start, end, gid) in groups {
+            for v in [start, end, gid] {
+                f12.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        f12
+    });
+    let records: u16 = if f12.is_some() { 2 } else { 1 };
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&records.to_be_bytes());
+    let first = 4 + 8 * u32::from(records);
+    out.extend_from_slice(&[0, 3, 0, 1]);
+    out.extend_from_slice(&first.to_be_bytes());
+    if f12.is_some() {
+        out.extend_from_slice(&[0, 3, 0, 10]);
+        out.extend_from_slice(&(first + u32::from(length)).to_be_bytes());
+    }
+    out.extend_from_slice(&f4);
+    if let Some(f12) = f12 {
+        out.extend_from_slice(&f12);
+    }
+    Some(out)
+}
+
+/// A `name` table (format 0, Windows Unicode English) naming the face `family` in `style`
+/// (OpenType, "name" table: IDs 1, 2, 3, 4 and 6).
+fn name(family: &str, style: &str) -> Vec<u8> {
+    let full = if style == "Regular" { family.to_string() } else { format!("{family} {style}") };
+    let postscript: String = format!("{family}-{style}").chars().filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c)).take(63).collect();
+    let records: [(u16, &str); 5] = [(1, family), (2, style), (3, &full), (4, &full), (6, &postscript)];
+    let strings: Vec<Vec<u8>> = records.iter().map(|(_, s)| s.encode_utf16().flat_map(u16::to_be_bytes).collect()).collect();
+    let header = 6 + 12 * records.len();
+    let mut out = Vec::new();
+    for v in [0u16, records.len() as u16, header as u16] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut offset = 0usize;
+    for ((id, _), s) in records.iter().zip(&strings) {
+        for v in [3u16, 1, 0x0409, *id, s.len() as u16, offset as u16] {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        offset += s.len();
+    }
+    strings.iter().for_each(|s| out.extend_from_slice(s));
+    out
+}
+
+/// A version 3 `post` (no glyph names), with the program's italic angle, underline and pitch
+/// when it has a `post` to read them from.
+fn post(source: Option<&[u8]>) -> Vec<u8> {
+    let mut out = vec![0u8; 32];
+    if let Some(fields) = source.and_then(|p| p.get(4..16))
+        && let Some(dst) = out.get_mut(4..16)
+    {
+        dst.copy_from_slice(fields);
+    }
+    if let Some(dst) = out.get_mut(0..4) {
+        dst.copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    }
+    out
+}
+
+/// An sfnt of `tables`, its directory sorted by tag and `head`'s checkSumAdjustment set.
+fn assemble(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
+    let count = tables.len();
+    let mut search = 1usize;
+    let mut selector = 0u16;
+    while search * 2 <= count {
+        search *= 2;
+        selector += 1;
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for v in [count as u16, (search * 16) as u16, selector, (count * 16 - search * 16) as u16] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut offset = 12 + 16 * count;
+    let mut head_at = None;
+    for (tag, data) in tables {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&checksum(data).to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        if tag == b"head" {
+            head_at = Some(offset);
+        }
+        offset += data.len().div_ceil(4) * 4;
+    }
+    for data in tables.values() {
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+    }
+    if let Some(at) = head_at.and_then(|h| h.checked_add(8)) {
+        let adjustment = 0xB1B0_AFBAu32.wrapping_sub(checksum(&out));
+        if let Some(dst) = out.get_mut(at..at + 4) {
+            dst.copy_from_slice(&adjustment.to_be_bytes());
+        }
+    }
+    out
+}
+
+/// `program`, the PDF's font program (with the Unicode `cmap` the PDF's maps give it, as
+/// [`crate::pdf::embedded_sfnt`] reads it), as a standalone font named `family` that a Word
+/// document can embed, when its outlines are TrueType and its `fsType` permits editable
+/// embedding. `subset`: the PDF says the program is a subset (its `/BaseFont` has a subset tag,
+/// ISO 32000-2 §9.6.4).
+pub fn word_face(program: &[u8], family: &str, subset: bool) -> Result<WordFace, Refusal> {
+    if program.len() > MAX_PROGRAM {
+        return Err(Refusal::TooLarge);
+    }
+    let family = family.trim();
+    if family.is_empty() || family.chars().count() > MAX_FAMILY || family.chars().any(char::is_control) {
+        return Err(Refusal::BadName);
+    }
+    let font = FontRef::new(program).map_err(|_| Refusal::Unreadable)?;
+    let raw = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|d| d.as_bytes());
+    if raw(b"glyf").is_none() && (raw(b"CFF ").is_some() || raw(b"CFF2").is_some()) {
+        return Err(Refusal::NotTrueType);
+    }
+    // The permissions come first: a font that may not be embedded is not looked at further.
+    let os2 = raw(b"OS/2").filter(|t| t.len() >= 78).ok_or(Refusal::NoPermissions)?;
+    let fs_type = u16_at(os2, 8).ok_or(Refusal::NoPermissions)?;
+    permitted(fs_type, subset)?;
+    let selection = u16_at(os2, 62).ok_or(Refusal::NoPermissions)?;
+    let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
+    for tag in KEPT {
+        if let Some(data) = raw(tag) {
+            tables.insert(*tag, data);
+        }
+    }
+    if REQUIRED.iter().any(|t| !tables.contains_key(*t)) {
+        return Err(if raw(b"glyf").is_none() { Refusal::NotTrueType } else { Refusal::Inconsistent });
+    }
+    let glyphs = tables.get(b"maxp").and_then(|m| u16_at(m, 4)).ok_or(Refusal::Inconsistent)?;
+    consistent(&tables, usize::from(glyphs)).ok_or(Refusal::Inconsistent)?;
+    let mut mappings: BTreeMap<u32, u16> = BTreeMap::new();
+    for (cp, gid) in font.charmap().mappings() {
+        let Ok(gid) = u16::try_from(gid.to_u32()) else { continue };
+        if gid == 0 || gid >= glyphs || char::from_u32(cp).is_none() {
+            continue;
+        }
+        if mappings.len() >= MAX_MAPPINGS {
+            return Err(Refusal::NoUnicode);
+        }
+        mappings.entry(cp).or_insert(gid);
+    }
+    if mappings.is_empty() {
+        return Err(Refusal::NoUnicode);
+    }
+    let cmap = cmap(&mappings).ok_or(Refusal::NoUnicode)?;
+    let (bold, italic) = (selection & SEL_BOLD != 0, selection & SEL_ITALIC != 0);
+    let style = match (bold, italic) {
+        (false, false) => "Regular",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        (true, true) => "Bold Italic",
+    };
+    let mut out: BTreeMap<[u8; 4], Vec<u8>> = tables.into_iter().map(|(t, d)| (t, d.to_vec())).collect();
+    // checkSumAdjustment is computed over the whole font with it zero.
+    if let Some(adjustment) = out.get_mut(b"head").and_then(|h| h.get_mut(8..12)) {
+        adjustment.fill(0);
+    }
+    out.insert(*b"cmap", cmap);
+    out.insert(*b"name", name(family, style));
+    out.insert(*b"post", post(raw(b"post").filter(|p| p.len() >= 32)));
+    let bytes = assemble(&out);
+    // What is written must read back as a font that maps the same text to the same glyphs.
+    let check = FontRef::new(&bytes).map_err(|_| Refusal::Inconsistent)?;
+    if check.head().is_err() || check.hhea().is_err() || check.maxp().is_err() || check.os2().is_err() || check.loca(None).is_err() {
+        return Err(Refusal::Inconsistent);
+    }
+    let charmap = check.charmap();
+    if mappings.iter().any(|(&cp, &gid)| charmap.map(cp).map(|g| g.to_u32()) != Some(u32::from(gid))) {
+        return Err(Refusal::Inconsistent);
+    }
+    Ok(WordFace { bytes, bold, italic })
+}
+
+#[cfg(test)]
+mod tests;
