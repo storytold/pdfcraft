@@ -10698,7 +10698,9 @@ schedule, Blue Finch Studio, who agree as follows to rent the upper rooms for th
 
 /// A bulleted list drawn as Word draws one, each bullet in the Symbol font (read as U+F0B7, as
 /// Word maps it) a tab stop before its item's text, reaches Word as one paragraph per item and
-/// not as a two-column table.
+/// not as a two-column table. Each item is an item of a Word bulleted list (`w:numPr`), the
+/// bullet its label: the label is the list level's text, not the paragraph's, and it is the
+/// bullet U+F0B7 stands for in Symbol, not the private-use character only Symbol draws.
 #[test]
 fn exporting_to_word_keeps_a_bulleted_list_as_paragraphs() {
     let dir = workdir("bulleted-list-word");
@@ -10712,14 +10714,32 @@ fn exporting_to_word_keeps_a_bulleted_list_as_paragraphs() {
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "list.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "list.docx" }));
+    let word = craft_docx::read(&std::fs::read(dir.join("list.docx")).unwrap()).unwrap();
+    assert!(word.body.iter().all(|b| matches!(&**b, craft_wordmodel::Block::Para(_))), "no table");
+    // Each paragraph's text and, for a list item, its bullet: the label of its list level.
+    let paragraphs: Vec<(String, Option<String>)> = word
+        .body
+        .iter()
+        .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None })
+        .filter(|p| !p.plain_text().trim().is_empty())
+        .map(|p| {
+            let level = p.props.numbering.and_then(|n| word.numbering.level(n.num, n.level));
+            let bullet = level.map(|l| {
+                assert_eq!(l.format, craft_wordmodel::section::NumFormat::Bullet, "{:?}", p.plain_text());
+                l.text.clone()
+            });
+            (p.plain_text(), bullet)
+        })
+        .collect();
+    let item = |text: &str| (text.to_string(), Some("\u{2022}".to_string()));
     assert_eq!(
-        word_paragraph_texts(&dir.join("list.docx")),
+        paragraphs,
         [
-            "The tenant looks after:",
-            "\u{F0B7} the stairs and the landing;",
-            "\u{F0B7} the shared yard and its gate;",
-            "\u{F0B7} the bins, every week.",
-            "Rent is paid monthly in advance."
+            ("The tenant looks after:".to_string(), None),
+            item("the stairs and the landing;"),
+            item("the shared yard and its gate;"),
+            item("the bins, every week."),
+            ("Rent is paid monthly in advance.".to_string(), None),
         ]
     );
 }
