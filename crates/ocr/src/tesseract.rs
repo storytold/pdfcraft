@@ -79,6 +79,16 @@ pub fn configured_path() -> Option<PathBuf> {
     program_is_executable(&program).then_some(program)
 }
 
+fn reported_data_directory(out: &str, err: &str) -> Result<PathBuf, String> {
+    out.lines()
+        .chain(err.lines())
+        .filter_map(|line| line.strip_prefix("List of available languages in \""))
+        .filter_map(|rest| rest.rsplit_once("\" ("))
+        .map(|(dir, _)| PathBuf::from(dir))
+        .find(|p| p.is_absolute() && p.is_dir())
+        .ok_or_else(|| "Tesseract did not report an accessible tessdata directory.".into())
+}
+
 /// The program [`TesseractCli::find`] would run: a set `configured` location (the value of
 /// `PDFCRAFT_TESSERACT`) decides alone, so an invalid one yields `None` and `search` (the PATH)
 /// is not even consulted; only when nothing is configured does `search` decide.
@@ -301,13 +311,7 @@ impl TesseractCli {
     /// The active data directory reported by the same executable used for recognition.
     pub fn data_directory(&self) -> Result<PathBuf, String> {
         let (out, err) = self.run_capture(&["--list-langs"], self.timeout, self.max_output).map_err(|e| e.to_string())?;
-        out.lines()
-            .chain(err.lines())
-            .filter_map(|line| line.strip_prefix("List of available languages in \""))
-            .filter_map(|rest| rest.rsplit_once("\" ("))
-            .map(|(dir, _)| PathBuf::from(dir))
-            .find(|p| p.is_absolute() && p.is_dir())
-            .ok_or_else(|| "Tesseract did not report an accessible tessdata directory.".into())
+        reported_data_directory(&out, &err)
     }
 
     /// The program at a user-configured `path`, if it is usable there: only an absolute path
@@ -341,6 +345,13 @@ impl TesseractCli {
     /// the PATH search.
     pub fn find() -> Option<TesseractCli> {
         TesseractCli::at(locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search)?)
+    }
+
+    /// Locate the pack directory even when no installed language can be used for recognition.
+    pub fn find_data_directory() -> Result<PathBuf, String> {
+        let program = locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search)
+            .ok_or("Install Tesseract or configure PDFCRAFT_TESSERACT to manage OCR packs.")?;
+        Self::new(program).data_directory()
     }
 
     /// Run `tesseract --list-langs` and parse it; also decides [`TesseractCli::available`].
@@ -806,6 +817,36 @@ mod tests {
         assert_eq!(version_line("tesseract 5.4.0\n leptonica-1.84\n", ""), Some("tesseract 5.4.0".into()));
         assert_eq!(version_line("", "\ntesseract 4.0.0\n"), Some("tesseract 4.0.0".into()), "older versions print it on stderr");
         assert_eq!(version_line("  \n", ""), None);
+    }
+
+    #[test]
+    fn empty_pack_directory_remains_discoverable() {
+        let dir = TempDir::create().unwrap();
+        let header = format!("List of available languages in \"{}\" (0):", dir.path.display());
+        assert!(list_langs_from(&header, "").is_empty());
+        assert_eq!(reported_data_directory(&header, "").unwrap(), dir.path);
+        assert_eq!(reported_data_directory("", &header).unwrap(), dir.path);
+    }
+
+    /// Isolate TESSDATA_PREFIX in a child test process so concurrent OCR tests keep their packs.
+    #[test]
+    fn manage_packs_with_an_empty_tessdata_directory() {
+        const FIXTURE: &str = "PDFCRAFT_TEST_EMPTY_TESSDATA";
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            assert_eq!(TesseractCli::find_data_directory().unwrap().canonicalize().unwrap(), PathBuf::from(dir).canonicalize().unwrap());
+            assert!(TesseractCli::find().is_none(), "recognition still requires an installed language");
+            return;
+        }
+        let Some(program) = locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search) else { return };
+        let dir = TempDir::create().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tesseract::tests::manage_packs_with_an_empty_tessdata_directory"])
+            .env("PDFCRAFT_TESSERACT", program)
+            .env("TESSDATA_PREFIX", &dir.path)
+            .env(FIXTURE, &dir.path)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
     }
 
     #[test]

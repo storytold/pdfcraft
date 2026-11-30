@@ -73,7 +73,7 @@ pub fn language_label(code: &str) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn refresh_ocr_language_packs() {
-    *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
 }
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
@@ -351,7 +351,22 @@ fn probe_fresh(found: bool, at: Instant, now: Instant) -> bool {
 
 /// The remembered Tesseract probe (one slot: the last location asked about).
 #[cfg(not(target_arch = "wasm32"))]
-static TESSERACT_PROBE: Mutex<Option<CachedTesseract>> = Mutex::new(None);
+static TESSERACT_PROBE: Mutex<ProbeCache> = Mutex::new(ProbeCache { generation: 0, entry: None });
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ProbeCache {
+    generation: u64,
+    entry: Option<CachedTesseract>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ProbeCache {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entry = None;
+    }
+}
 
 /// Whether a background probe, started for the UI by [`tesseract_engine_now`], is running now.
 /// At most one runs at a time.
@@ -369,17 +384,34 @@ static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// [`tesseract_engine_now`].
 #[cfg(not(target_arch = "wasm32"))]
 fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
-    if let Cached::Fresh(found) = cached_tesseract(configured) {
-        return found;
-    }
-    let key = configured.map(str::to_string);
-    // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
-    let found = match configured {
+    probe_with(&TESSERACT_PROBE, configured, || match configured {
         Some(path) => pdfcraft_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
         None => pdfcraft_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
-    };
-    *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedTesseract { key, found: found.clone(), at: Instant::now() });
-    found
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_with(
+    cache: &Mutex<ProbeCache>,
+    configured: Option<&str>,
+    mut probe: impl FnMut() -> Option<Arc<dyn Recognizer>>,
+) -> Option<Arc<dyn Recognizer>> {
+    loop {
+        let generation = {
+            let slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Cached::Fresh(found) = cache_lookup(slot.entry.as_ref(), configured, Instant::now()) {
+                return found;
+            }
+            slot.generation
+        };
+        let found = probe();
+        let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.generation == generation {
+            slot.entry = Some(CachedTesseract { key: configured.map(str::to_owned), found: found.clone(), at: Instant::now() });
+            return found;
+        }
+        // A pack changed while discovery was running. Read or probe the new generation.
+    }
 }
 
 /// What the UI may know about the Tesseract probe without waiting for it.
@@ -444,7 +476,7 @@ pub fn engine_probe_running() -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn cached_tesseract(configured: Option<&str>) -> Cached {
     let slot = TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
-    cache_lookup(slot.as_ref(), configured, Instant::now())
+    cache_lookup(slot.entry.as_ref(), configured, Instant::now())
 }
 
 /// [`cached_tesseract`] over an explicit slot and clock (so tests can pass both).
@@ -1364,6 +1396,25 @@ fn open_file(name: &str, bytes: Arc<Vec<u8>>, password: Option<&str>, javascript
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pack_refresh_during_probe_discards_the_old_result() {
+        let cache = Mutex::new(ProbeCache::default());
+        let mut calls = 0;
+        let engine = probe_with(&cache, None, || {
+            calls += 1;
+            if calls == 1 {
+                cache.lock().unwrap().invalidate();
+                None
+            } else {
+                Some(Arc::new(pdfcraft_ocr::tesseract::TesseractCli::new("test".into())))
+            }
+        });
+        assert!(engine.is_some());
+        assert_eq!(calls, 2);
+        assert!(probe_with(&cache, None, || panic!("fresh result should be cached")).is_some());
+    }
     use crate::export;
 
     /// #5080: [`recognize_file`] opens each file with the caller's JavaScript preference, so an

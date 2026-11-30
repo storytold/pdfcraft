@@ -48,10 +48,7 @@ impl Manager {
         self.confirm = None;
         if self.work.is_none() {
             self.dir = None;
-            self.start("Checking Tesseract…", || {
-                let engine = TesseractCli::find().ok_or("Install Tesseract or configure PDFCRAFT_TESSERACT to manage OCR packs.")?;
-                engine.data_directory().map(Change::Directory)
-            });
+            self.start("Checking Tesseract…", || TesseractCli::find_data_directory().map(Change::Directory));
         }
     }
 
@@ -94,16 +91,26 @@ impl Manager {
 
     fn enable(&mut self, dir: PathBuf, id: String) {
         self.start("Preparing language packs…", move || {
-            for part in id.split('+') {
-                let pack = packs::pack(part).ok_or("Unknown language")?;
-                if !packs::installed(&dir, pack) {
-                    packs::install(&dir, pack)?;
-                }
-            }
-            pdfcraft_engine::ocr::refresh_ocr_language_packs();
+            install_missing(
+                &id,
+                |pack| {
+                    if !packs::installed(&dir, pack) {
+                        packs::install(&dir, pack)?;
+                    }
+                    Ok(())
+                },
+                pdfcraft_engine::ocr::refresh_ocr_language_packs,
+            )?;
             Ok(Change::Enable(id))
         });
     }
+}
+
+/// Refresh even if installing the second pack fails after the first has reached disk.
+fn install_missing(id: &str, mut ensure: impl FnMut(&packs::Pack) -> Result<(), String>, refresh: impl FnOnce()) -> Result<(), String> {
+    let result = id.split('+').try_for_each(|part| ensure(packs::pack(part).ok_or("Unknown language")?));
+    refresh();
+    result
 }
 
 fn set_enabled(d: &mut OcrDraft, id: &str, on: bool) {
@@ -155,9 +162,10 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
             ui.horizontal(|ui| {
                 picker(ui, "Language", &mut m.selected);
             });
-            if let Some(dir) = m.dir.clone() {
+            if let Some(dir) = m.dir.clone()
+                && let Some(pack) = packs::pack(&m.selected)
+            {
                 let id = m.selected.clone();
-                let pack = packs::pack(&id).expect("catalog selection");
                 let installed = packs::installed(&dir, pack);
                 let enabled = d.languages.iter().any(|(s, on)| s == &id && *on);
                 ui.horizontal(|ui| {
@@ -244,4 +252,27 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
         ui.label(&m.message);
     }
     ui.add_enabled(!busy && m.work.is_none(), egui::Button::new(tl!("Done"))).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_pair_install_refreshes_available_languages_and_returns_error() {
+        let installed = std::cell::RefCell::new(Vec::new());
+        let mut cached = Vec::new();
+        let result = install_missing(
+            "de+fr",
+            |pack| {
+                if pack.id == "fr" {
+                    return Err("download interrupted".into());
+                }
+                installed.borrow_mut().push(pack.id);
+                Ok(())
+            },
+            || cached = installed.borrow().clone(),
+        );
+        assert_eq!(result.unwrap_err(), "download interrupted");
+        assert_eq!(cached, ["de"]);
+    }
 }

@@ -103,6 +103,7 @@ impl OcrDraft {
         if !choices.contains(&self.language) {
             self.language = choices.first().cloned().unwrap_or_else(|| "en".into());
         }
+        self.select_language_engine();
     }
 
     pub(super) fn select_language_engine(&mut self) -> bool {
@@ -148,7 +149,6 @@ impl OcrDraft {
                 self.languages = languages;
             }
         }
-        self.reconcile_language();
         if let Some(l) = v["language"].as_str().filter(|l| self.choices().iter().any(|id| id == l)) {
             self.language = l.to_string();
         }
@@ -162,6 +162,7 @@ impl OcrDraft {
             // default, not as "Primary only" (which would never bring in the second engine).
             self.strategy = self.engine.default_strategy();
         }
+        self.reconcile_language();
         if let Some(m) = v["output_mode"].as_str() {
             self.output_mode = OutputMode::parse(m);
         }
@@ -598,6 +599,10 @@ impl PdfCraftApp {
                     parent.set_field("language_choices", language_options(&self.ocr_draft));
                     if !self.ocr_draft.choices().iter().any(|code| Some(code.as_str()) == parent.fields().text("language")) {
                         parent.set_field("language", self.ocr_draft.language.clone().into());
+                        if pdfcraft_engine::ocr::needs_tesseract(&self.ocr_draft.language) {
+                            parent.set_field("engine", self.ocr_draft.engine.name().to_owned().into());
+                            parent.set_field("strategy", strategy_id(self.ocr_draft.strategy).to_owned().into());
+                        }
                     }
                 }
             }
@@ -1375,6 +1380,18 @@ mod tests {
         assert!(!restored.choices().contains(&"de+en".to_owned()));
         restored.languages.iter_mut().find(|e| e.0 == "de").unwrap().1 = true;
         assert!(restored.choices().contains(&"de+en".to_owned()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn managed_language_fallback_sets_automatic_ocr_engine_before_confirmation() {
+        let mut draft = OcrDraft::default();
+        draft.languages = vec![("en".into(), false), ("de".into(), true)];
+        draft.reconcile_language();
+        let settings = draft.settings();
+        assert_eq!(settings.language, "de");
+        assert_eq!(settings.engine, EngineChoice::Tesseract);
+        assert_eq!(settings.strategy, MergeStrategy::PrimaryOnly);
     }
 
     #[test]
