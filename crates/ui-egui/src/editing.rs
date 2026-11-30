@@ -163,6 +163,62 @@ fn form_edit_pages(
     (changed_pages, unbaked)
 }
 
+#[cfg(test)]
+mod form_edit_routing_tests {
+    use super::{form_edit_pages, is_form_edit};
+    use pdfcraft_engine::{Edit, FormField, FormFieldKind, FormWidget};
+
+    /// A text field `name` with one widget on `page`.
+    fn field(name: &str, page: usize) -> FormField {
+        FormField {
+            name: name.into(),
+            obj: pdfcraft_cos::ObjRef::new(1, 0),
+            kind: FormFieldKind::Text,
+            value: Vec::new(),
+            default: Vec::new(),
+            flags: 0,
+            max_len: None,
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: String::new(),
+            quadding: 0,
+            tooltip: None,
+            widgets: vec![FormWidget {
+                obj: pdfcraft_cos::ObjRef::new(1, 0),
+                page: Some(page),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                on_state: None,
+                state: None,
+                tab: 0,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                mouse_up_script: None,
+                mouse_down: false,
+                list: None,
+                round: false,
+            }],
+            actions: Default::default(),
+            button: None,
+        }
+    }
+
+    #[test]
+    fn copying_a_field_refreshes_only_the_page_it_is_copied_on() {
+        let copy = Edit::CopyField { name: "a".into(), widget: 0, page: 1, count: 1, offset: [12.0, -12.0] };
+        assert!(is_form_edit(&copy), "CopyField is a form edit");
+
+        let before = vec![field("a", 1), field("b", 1)];
+        let after = vec![field("a", 1), field("b", 1), field("a#1", 1)];
+        let (pages, unbaked) = form_edit_pages(&before, &after);
+        assert_eq!(pages, std::collections::BTreeSet::from([1]));
+        assert_eq!(unbaked, vec![("a#1".to_string(), 1)]);
+    }
+}
+
 impl PdfCraftApp {
     /// Apply an edit to the active document. Returns `true` on success; failures are shown.
     pub fn apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> bool {
@@ -1297,6 +1353,7 @@ fn is_form_edit(edit: &Edit) -> bool {
             | Edit::DeleteField { .. }
             | Edit::DeleteWidget { .. }
             | Edit::DuplicateField { .. }
+            | Edit::CopyField { .. }
             | Edit::SetFieldProps { .. }
             | Edit::SetFieldImage { .. }
             | Edit::SetFieldImageTarget { .. }
