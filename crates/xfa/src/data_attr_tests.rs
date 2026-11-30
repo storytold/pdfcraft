@@ -262,25 +262,29 @@ fn reopened(doc: &Document) -> Document {
     Document::open(Arc::new(write_incremental(doc, &SaveOptions::default()).unwrap())).unwrap()
 }
 
+/// What the form shows in `apt`: the field value and the laid-out widget's text.
+fn apt_shown(doc: &Document) -> (Option<FieldData>, Option<String>) {
+    (value_of(&read_values(doc, &fields("")), "apt").cloned(), widget_value(&saved(doc), "apt"))
+}
+
+/// `edit` applied to a fresh matchTemplate form, which then shows `4` in `apt` before saving
+/// and again after it is saved and reopened, keeping the field's own `apt="2"` attribute.
+fn shows_four_again(path: &str, edit: impl FnOnce(&mut Document) -> bool) {
+    let mut doc = Document::open(Arc::new(shell(&registration(r#"mergeMode="matchTemplate""#)))).unwrap();
+    assert!(edit(&mut doc), "{path}: written");
+    let before = apt_shown(&doc);
+    assert_eq!(before, (Some(FieldData::Text("4".into())), Some("4".into())), "{path}: before saving");
+    let doc = reopened(&doc);
+    assert_eq!(apt_shown(&doc), before, "{path}: after reopening: {}", saved(&doc));
+    assert!(saved(&doc).contains(r#"apt="2""#), "{path}: {}", saved(&doc));
+}
+
 #[test]
 fn in_match_template_mode_every_edit_path_shows_its_value_again_after_reopening() {
     let xdp = registration(r#"mergeMode="matchTemplate""#);
-    let apt = som_to_path("registration[0].apt[0]");
-    let set = [DataOp::Value { path: apt.clone(), text: "4".into() }];
+    let set = [DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "4".into() }];
     let tpl = crate::script::template_of(&Document::open(Arc::new(shell(&xdp))).unwrap()).unwrap();
-    type Edit<'a> = (&'a str, Box<dyn Fn(&mut Document) + 'a>);
-    let edits: [Edit; 3] = [
-        ("field save", Box::new(|d: &mut Document| assert!(write_datasets(d, &fields("4")).unwrap().written))),
-        ("script write", Box::new(|d: &mut Document| assert!(write_data_ops(d, &set, None).unwrap().written))),
-        ("script write with the template", Box::new(|d: &mut Document| assert!(write_data_ops_with(d, &tpl, &set, None).unwrap().written))),
-    ];
-    for (path, edit) in &edits {
-        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
-        edit(&mut doc);
-        let doc = reopened(&doc);
-        assert_eq!(value_of(&read_values(&doc, &fields("")), "apt"), Some(&FieldData::Text("4".into())), "{path}: {}", saved(&doc));
-        assert_eq!(widget_value(&saved(&doc), "apt").as_deref(), Some("4"), "{path}: the layout shows it");
-        // The value has a node of its own; the attribute stays as it was.
-        assert!(saved(&doc).contains(r#"apt="2""#), "{path}: {}", saved(&doc));
-    }
+    shows_four_again("field save", |d| write_datasets(d, &fields("4")).unwrap().written);
+    shows_four_again("script write", |d| write_data_ops(d, &set, None).unwrap().written);
+    shows_four_again("script write with the template", |d| write_data_ops_with(d, &tpl, &set, None).unwrap().written);
 }

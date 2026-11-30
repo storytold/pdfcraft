@@ -96,8 +96,9 @@ thread_local! {
 /// Apply `ops` to the datasets packet, in order, as one rewrite of it: everything one script
 /// event changed becomes a single new datasets stream. When the packet is already the stream
 /// `reuse` (written earlier for the same event), that stream is replaced in place instead of
-/// a new one being added. The stream written is in the report. The document's template is
-/// parsed for its merge mode when a value is set; see [`write_data_ops_with`].
+/// a new one being added. The stream written is in the report. When an op sets a value, the
+/// document's template is parsed on each call for its merge mode, and a template that doesn't
+/// parse gives the default mode; [`write_data_ops_with`] takes a template already parsed.
 pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
     let sets_value = ops.iter().any(|op| matches!(op, DataOp::Value { .. }));
     let own_node = sets_value && with_template(doc, None, |t| t.is_some_and(|t| t.match_template));
@@ -112,7 +113,7 @@ pub fn write_data_ops_with(doc: &mut Document, tpl: &Template, ops: &[DataOp], r
     write_ops(doc, ops, reuse, tpl.match_template)
 }
 
-/// [`write_data_ops`]; `own_node`: values bind in `matchTemplate` mode.
+/// [`write_data_ops`]; `own_node`: each value gets a data node of its own (`matchTemplate`).
 fn write_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, own_node: bool) -> Result<DatasetsWrite, XfaError> {
     // Runs of values (and instances) merge in one pass; a value set twice keeps the last.
     let mut steps: Vec<Vec<Want>> = Vec::new();
