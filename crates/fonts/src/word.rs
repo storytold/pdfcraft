@@ -18,6 +18,9 @@ use std::collections::BTreeMap;
 use skrifa::raw::{TableProvider, types::Tag};
 use skrifa::{FontRef, MetadataProvider};
 
+mod merge;
+pub use merge::{MAX_GLYPHS, MAX_PARTS, Mismatch, merged_word_face};
+
 /// The largest program rebuilt (the editor reads no larger one either).
 pub const MAX_PROGRAM: usize = 16 << 20;
 /// Most Unicode mappings a rebuilt `cmap` holds.
@@ -78,10 +81,15 @@ pub enum Refusal {
     NoUnicode,
     /// The family name is empty or longer than [`MAX_FAMILY`].
     BadName,
+    /// The programs of one font are not one face ([`merged_word_face`]).
+    Unmergeable(Mismatch),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Refusal::Unmergeable(why) = self {
+            return write!(f, "its programs can't be merged: {why}");
+        }
         f.write_str(match self {
             Refusal::TooLarge => "its program is too large",
             Refusal::Unreadable => "its program can't be read",
@@ -94,6 +102,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Inconsistent => "its tables disagree",
             Refusal::NoUnicode => "it maps no Unicode text to its glyphs",
             Refusal::BadName => "its name can't be a Word font name",
+            Refusal::Unmergeable(_) => "its programs can't be merged",
         })
     }
 }
@@ -340,56 +349,95 @@ fn assemble(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
 /// embedding. `subset`: the PDF says the program is a subset (its `/BaseFont` has a subset tag,
 /// ISO 32000-2 §9.6.4).
 pub fn word_face(program: &[u8], family: &str, subset: bool) -> Result<WordFace, Refusal> {
-    if program.len() > MAX_PROGRAM {
-        return Err(Refusal::TooLarge);
-    }
+    let family = named(family)?;
+    let source = Source::read(program, subset)?;
+    let tables = source.tables.iter().map(|(t, d)| (*t, d.to_vec())).collect();
+    face(tables, source.post, source.selection, &source.mappings, family)
+}
+
+/// `family` trimmed, when a Word font may be named so.
+fn named(family: &str) -> Result<&str, Refusal> {
     let family = family.trim();
     if family.is_empty() || family.chars().count() > MAX_FAMILY || family.chars().any(char::is_control) {
         return Err(Refusal::BadName);
     }
-    let font = FontRef::new(program).map_err(|_| Refusal::Unreadable)?;
-    let raw = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|d| d.as_bytes());
-    if raw(b"glyf").is_none() && (raw(b"CFF ").is_some() || raw(b"CFF2").is_some()) {
-        return Err(Refusal::NotTrueType);
-    }
-    // The permissions come first: a font that may not be embedded is not looked at further.
-    let os2 = raw(b"OS/2").filter(|t| t.len() >= 78).ok_or(Refusal::NoPermissions)?;
-    let fs_type = u16_at(os2, 8).ok_or(Refusal::NoPermissions)?;
-    permitted(fs_type, subset)?;
-    let selection = u16_at(os2, 62).ok_or(Refusal::NoPermissions)?;
-    let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
-    for tag in KEPT {
-        if let Some(data) = raw(tag) {
-            tables.insert(*tag, data);
+    Ok(family)
+}
+
+/// What a font program gives a face: its [`KEPT`] tables, found sound, its `post`, `OS/2`
+/// `fsType` and `fsSelection`, and its Unicode text mapped to the glyphs that draw it.
+struct Source<'a> {
+    tables: BTreeMap<[u8; 4], &'a [u8]>,
+    post: Option<&'a [u8]>,
+    glyphs: u16,
+    fs_type: u16,
+    selection: u16,
+    mappings: BTreeMap<u32, u16>,
+}
+
+impl<'a> Source<'a> {
+    /// `program`, read when its outlines are TrueType and its `fsType` permits editable embedding
+    /// (of a subset, when `subset`).
+    fn read(program: &'a [u8], subset: bool) -> Result<Source<'a>, Refusal> {
+        if program.len() > MAX_PROGRAM {
+            return Err(Refusal::TooLarge);
         }
-    }
-    if REQUIRED.iter().any(|t| !tables.contains_key(*t)) {
-        return Err(if raw(b"glyf").is_none() { Refusal::NotTrueType } else { Refusal::Inconsistent });
-    }
-    let glyphs = tables.get(b"maxp").and_then(|m| u16_at(m, 4)).ok_or(Refusal::Inconsistent)?;
-    consistent(&tables, usize::from(glyphs)).ok_or(Refusal::Inconsistent)?;
-    let mut mappings: BTreeMap<u32, u16> = BTreeMap::new();
-    for (cp, gid) in font.charmap().mappings() {
-        let Ok(gid) = u16::try_from(gid.to_u32()) else { continue };
-        let Some(c) = char::from_u32(cp) else { continue };
-        if gid == 0 || gid >= glyphs {
-            continue;
+        let font = FontRef::new(program).map_err(|_| Refusal::Unreadable)?;
+        let raw = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|d| d.as_bytes());
+        if raw(b"glyf").is_none() && (raw(b"CFF ").is_some() || raw(b"CFF2").is_some()) {
+            return Err(Refusal::NotTrueType);
         }
-        // A subset keeps every glyph id but empties the glyphs its text does not use, while the
-        // program's own `cmap` still maps their characters: such a character would show as
-        // nothing. Only a space may be drawn by an empty glyph.
-        if !c.is_whitespace() && !drawn(&tables, gid).ok_or(Refusal::Inconsistent)? {
-            continue;
+        // The permissions come first: a font that may not be embedded is not looked at further.
+        let os2 = raw(b"OS/2").filter(|t| t.len() >= 78).ok_or(Refusal::NoPermissions)?;
+        let fs_type = u16_at(os2, 8).ok_or(Refusal::NoPermissions)?;
+        permitted(fs_type, subset)?;
+        let selection = u16_at(os2, 62).ok_or(Refusal::NoPermissions)?;
+        let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
+        for tag in KEPT {
+            if let Some(data) = raw(tag) {
+                tables.insert(*tag, data);
+            }
         }
-        if mappings.len() >= MAX_MAPPINGS {
-            return Err(Refusal::NoUnicode);
+        if REQUIRED.iter().any(|t| !tables.contains_key(*t)) {
+            return Err(if raw(b"glyf").is_none() { Refusal::NotTrueType } else { Refusal::Inconsistent });
         }
-        mappings.entry(cp).or_insert(gid);
+        let glyphs = tables.get(b"maxp").and_then(|m| u16_at(m, 4)).ok_or(Refusal::Inconsistent)?;
+        consistent(&tables, usize::from(glyphs)).ok_or(Refusal::Inconsistent)?;
+        let mut mappings: BTreeMap<u32, u16> = BTreeMap::new();
+        for (cp, gid) in font.charmap().mappings() {
+            let Ok(gid) = u16::try_from(gid.to_u32()) else { continue };
+            let Some(c) = char::from_u32(cp) else { continue };
+            if gid == 0 || gid >= glyphs {
+                continue;
+            }
+            // A subset keeps every glyph id but empties the glyphs its text does not use, while the
+            // program's own `cmap` still maps their characters: such a character would show as
+            // nothing. Only a space may be drawn by an empty glyph.
+            if !c.is_whitespace() && !drawn(&tables, gid).ok_or(Refusal::Inconsistent)? {
+                continue;
+            }
+            if mappings.len() >= MAX_MAPPINGS {
+                return Err(Refusal::NoUnicode);
+            }
+            mappings.entry(cp).or_insert(gid);
+        }
+        Ok(Source { tables, post: raw(b"post"), glyphs, fs_type, selection, mappings })
     }
+}
+
+/// The standalone font named `family` of a program's tables `out`, `post` and `fsSelection`, its
+/// text `mappings` written as its `cmap`.
+fn face(
+    mut out: BTreeMap<[u8; 4], Vec<u8>>,
+    post_table: Option<&[u8]>,
+    selection: u16,
+    mappings: &BTreeMap<u32, u16>,
+    family: &str,
+) -> Result<WordFace, Refusal> {
     if mappings.is_empty() {
         return Err(Refusal::NoUnicode);
     }
-    let cmap = cmap(&mappings).ok_or(Refusal::NoUnicode)?;
+    let cmap = cmap(mappings).ok_or(Refusal::NoUnicode)?;
     let (bold, italic) = (selection & SEL_BOLD != 0, selection & SEL_ITALIC != 0);
     let style = match (bold, italic) {
         (false, false) => "Regular",
@@ -397,14 +445,13 @@ pub fn word_face(program: &[u8], family: &str, subset: bool) -> Result<WordFace,
         (false, true) => "Italic",
         (true, true) => "Bold Italic",
     };
-    let mut out: BTreeMap<[u8; 4], Vec<u8>> = tables.into_iter().map(|(t, d)| (t, d.to_vec())).collect();
     // checkSumAdjustment is computed over the whole font with it zero.
     if let Some(adjustment) = out.get_mut(b"head").and_then(|h| h.get_mut(8..12)) {
         adjustment.fill(0);
     }
     out.insert(*b"cmap", cmap);
     out.insert(*b"name", name(family, style));
-    out.insert(*b"post", post(raw(b"post").filter(|p| p.len() >= 32)));
+    out.insert(*b"post", post(post_table.filter(|p| p.len() >= 32)));
     let bytes = assemble(&out);
     // What is written must read back as a font that maps the same text to the same glyphs.
     let check = FontRef::new(&bytes).map_err(|_| Refusal::Inconsistent)?;
