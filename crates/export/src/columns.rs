@@ -35,8 +35,8 @@ const MAX_COLUMNS: usize = 4;
 /// upper half or more to full-width listings and captions and set only the text below them in
 /// columns; a few lines side by side under a page of one column are not columns.
 const IN_COLUMNS: f64 = 0.4;
-/// Each of two columns holds at least this share of the column characters; each of more, as
-/// much less as there are more of them.
+/// Every column but the last holds at least this share of the column characters when there are
+/// two, and as much less as there are more of them. The last holds what is left, however little.
 const PER_COLUMN: f64 = 0.15;
 /// Column text fills its column: its blocks are, weighted by characters, at least this share of
 /// the column's width. Labels and values beside each other are not.
@@ -157,7 +157,10 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     let in_columns = chars.iter().copied().fold(0usize, usize::saturating_add);
     let share = |n: usize, of: usize| n as f64 / of.max(1) as f64;
     let per_column = PER_COLUMN * 2.0 / n as f64;
-    if share(in_columns, all) < IN_COLUMNS || chars.iter().any(|c| share(*c, in_columns) < per_column) {
+    // Columns fill in order: the last holds what is left where the text ends, however little.
+    let last = chars.len().saturating_sub(1);
+    let thin = |(k, c): (usize, &usize)| if k == last { *c == 0 } else { share(*c, in_columns) < per_column };
+    if share(in_columns, all) < IN_COLUMNS || chars.iter().enumerate().any(thin) {
         return None;
     }
     let column_of = |r: &[f64; 4]| match part_of(r) {

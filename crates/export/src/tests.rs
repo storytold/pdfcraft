@@ -3908,9 +3908,9 @@ fn only_running_text_in_three_columns_is_word_columns() {
     for (k, b) in table.blocks.iter_mut().skip(1).step_by(36).enumerate() {
         b.cell = Some(CellTag { table: 1, row: 0, cell: u32::try_from(k).unwrap(), ..CellTag::default() });
     }
-    // The third column holds two lines.
+    // The second column holds two lines, though the third is full: columns fill in order.
     let mut sparse = three_column_page();
-    sparse.blocks.retain(|b| b.rect[0] < 400.0 || b.rect[3] > 680.0);
+    sparse.blocks.retain(|b| !(220.0..400.0).contains(&b.rect[0]) || b.rect[3] > 680.0);
     for (name, p) in [("across", across), ("ruled", ruled), ("pictured", pictured), ("table", table), ("sparse", sparse)] {
         assert!(columns_of(&p).is_none_or(|(n, _)| n < 3), "{name}: {:?}", columns_of(&p));
     }
@@ -5474,5 +5474,18 @@ fn a_title_over_its_rules_is_the_band_above_the_columns() {
         p.blocks.push(Block { size, bold: true, ..block("Refund Information", 42.0, 708.0, 196.0, 708.0 + 1.3 * size) });
         p.rules = rules.iter().map(|y| [42.0, *y, 570.0, *y]).collect();
         assert!(three_columns_under(p, "Refund Information"), "{size} {rules:?}");
+    }
+}
+
+/// A page in three columns whose text ends two lines into the third is three columns: columns
+/// fill in order, and the last holds what is left.
+#[test]
+fn a_short_last_column_is_a_column() {
+    for kept in [1u32, 2, 4] {
+        let mut p = three_column_page();
+        p.blocks.retain(|b| {
+            !b.text.starts_with("Column 2 line") || b.text.split(' ').nth(3).and_then(|k| k.parse::<u32>().ok()).is_some_and(|k| k < kept)
+        });
+        assert_eq!(crate::columns::columns(&p).map(|s| s.columns.len()), Some(3), "{kept}");
     }
 }
