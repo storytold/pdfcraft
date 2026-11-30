@@ -868,9 +868,12 @@ impl PdfCraftApp {
     /// the file opened, focused its tab, was handed to the background worker, or failed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_path_then(&mut self, ctx: &egui::Context, path: &str, then: Option<&'static str>) -> OpenOutcome {
+        let routed_before = self.window_open_requests.len();
         let outcome = self.open_path_request(path, then, None, None);
         // A file that was open already is focused at once, and the tool it was opened for runs on it.
-        if let (OpenOutcome::Focused, Some(command)) = (&outcome, then) {
+        if let (OpenOutcome::Focused, Some(command)) = (&outcome, then)
+            && self.window_open_requests.len() == routed_before
+        {
             self.execute(ctx, command);
         }
         outcome
@@ -918,6 +921,18 @@ impl PdfCraftApp {
                 self.apply_destination_at(i, destination);
             }
             self.attach_tab_to_target_group(i, target_group);
+            return OpenOutcome::Focused;
+        }
+        if self.managed_windows
+            && let Some(doc) = self.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|open| same_file(open, path))).map(|doc| doc.id)
+        {
+            self.startup_superseded = true;
+            self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
+                doc,
+                destination: after_open,
+                command: then,
+                display: display_override,
+            });
             return OpenOutcome::Focused;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
@@ -972,6 +987,25 @@ impl PdfCraftApp {
             pending.display_override = display_override;
         }
         OpenOutcome::Pending
+    }
+
+    /// Complete a same-file open in the window that already owns its live views.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn focus_window_document(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
+        let Some(index) = self.views.iter().position(|view| view.id == request.doc) else { return };
+        self.startup_superseded = true;
+        self.active = Some(index);
+        if let Some((layout, continuous)) = request.display {
+            let view = &mut self.views[index];
+            (view.view.display, view.view.continuous) = (layout, continuous);
+            self.launch_display_target = Some(view.id);
+        }
+        if let Some(destination) = request.destination {
+            self.apply_destination_at(index, destination);
+        }
+        if let Some(command) = request.command {
+            self.execute(ctx, command);
+        }
     }
 
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.

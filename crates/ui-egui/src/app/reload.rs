@@ -58,6 +58,11 @@ impl PdfCraftApp {
         self.watch_changes.extend(self.watch.take_changes());
         let changes = std::mem::take(&mut self.watch_changes);
         for change in changes {
+            if !self.reload_changed_files
+                || !self.session.get(change.key).and_then(|doc| doc.path.as_deref()).is_some_and(|path| Path::new(path) == change.path)
+            {
+                continue;
+            }
             if !self.views.iter().any(|view| view.id == change.key) {
                 if self.session.get(change.key).is_some() {
                     if let Some(previous) = self.watch_changes.iter_mut().find(|previous| previous.key == change.key) {
@@ -124,6 +129,7 @@ impl PdfCraftApp {
         match std::fs::read(path) {
             Ok(bytes) => {
                 self.watch.known_as(doc, path, stamp);
+                self.watch_changes.retain(|change| change.key != doc);
                 self.reload_view(ctx, i, Arc::new(bytes));
             }
             Err(e) => {
@@ -290,6 +296,23 @@ mod tests {
         r.steps(4);
         assert_eq!(r.doc().info.pages.len(), 2, "the new version was reloaded");
         assert!(!r.app().placed_signatures.contains(&id), "the reloaded document has no placed signature");
+    }
+
+    #[test]
+    fn an_explicit_reload_supersedes_a_version_retained_for_another_window() {
+        let (_dir, path) = TempDir::new("retained-reload", &fixture(1));
+        let mut r = Rig::new(&path);
+        rebuild(&path, &fixture(2), 1);
+        r.app().watch.tick();
+        r.app().watch.tick();
+        let changes = r.app().watch.take_changes();
+        assert!(!changes.is_empty());
+        r.app().watch_changes.extend(changes);
+        let latest = fixture(3);
+        rebuild(&path, &latest, 2);
+        r.app().reload_request = Some(r.doc().id);
+        r.steps(4);
+        assert_eq!(r.doc().saved_bytes().as_slice(), latest.as_slice());
     }
 
     /// #1802: the watch found version B of the file, then the user saved version C over it

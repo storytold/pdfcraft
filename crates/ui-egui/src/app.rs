@@ -341,6 +341,8 @@ impl PdfCraftApp {
             window_close_ready: false,
             detach_request: None,
             #[cfg(not(target_arch = "wasm32"))]
+            window_open_requests: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             watch_changes: Vec::new(),
             pending_lock: None,
             lock_answered: None,

@@ -15,11 +15,18 @@ edits, Undo/Redo, uncommitted view state, pinned state and recovery safeguards s
 When split view shows the same document twice, both views move together. The new window
 starts outside any tab group from the source window.
 
+Opening an already-open file again brings its owning window forward, including a minimized
+window, without opening a second copy from disk. A destination or tool requested with that
+open runs on the existing document in its window.
+
 Each window asks about its own unsaved work before closing. Closing the original window
 leaves the other windows running; the original event loop stays hidden until the last window
 closes. A subsequent file-open request can reveal the original window again. Preferences
 are shared, and reopening a session collects saved-file entries from the windows. Window
 positions and arrangements are not restored across application restarts.
+The host permits sixteen document windows, reserving the original window's slot while it is
+hidden so reopening it cannot exceed that limit. At capacity the move command is disabled
+and automation receives a refusal explaining the window limit.
 Close detached windows before checking for or installing an application update, so a restart
 cannot bypass another window's save guard.
 
