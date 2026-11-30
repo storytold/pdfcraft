@@ -65,7 +65,8 @@ curl -sSfL https://raw.githubusercontent.com/swaywm/wlr-protocols/b010a03648b88d
 wayland-scanner client-header /tmp/virtual-pointer.xml /tmp/virtual-pointer.h
 wayland-scanner private-code /tmp/virtual-pointer.xml /tmp/virtual-pointer.c
 cc -D_GNU_SOURCE -I/tmp .github/qa/clipboard-key.c /tmp/virtual-keyboard.c /tmp/virtual-pointer.c -lwayland-client -lxkbcommon -o /tmp/clipboard-key
-chord() { /tmp/clipboard-key "$1"; sleep .6; }
+coproc KEYBOARD { /tmp/clipboard-key keyboard; }
+chord() { local ack; printf '%s\n' "$1" >&"${KEYBOARD[1]}"; read -r ack <&"${KEYBOARD[0]}"; [[ "$ack" = done ]]; sleep .6; }
 /tmp/clipboard-key 700 420 1
 sleep .5
 printf 'preexisting external contents' | wl-copy

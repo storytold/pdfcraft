@@ -5,6 +5,8 @@
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <time.h>
+static uint32_t tick(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec*1000 + t.tv_nsec/1000000); }
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,10 +28,10 @@ int main(int argc,char **argv) {
     if (argc == 4) {
         if (!pm || !seat) return 4;
         struct zwlr_virtual_pointer_v1 *p=zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pm,seat);
-        zwlr_virtual_pointer_v1_motion_absolute(p,20,atoi(argv[1]),atoi(argv[2]),1280,900);
+        zwlr_virtual_pointer_v1_motion_absolute(p,tick(),atoi(argv[1]),atoi(argv[2]),1280,900);
         zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(150000);
         for(int j=0;j<atoi(argv[3]);j++) {
-            zwlr_virtual_pointer_v1_button(p,180+j*95,BTN_LEFT,1);zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(35000);
+            zwlr_virtual_pointer_v1_button(p,tick(),BTN_LEFT,1);zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(35000);
             zwlr_virtual_pointer_v1_button(p,215+j*95,BTN_LEFT,0);zwlr_virtual_pointer_v1_frame(p);wl_display_roundtrip(d);usleep(60000);
         }
         usleep(150000);zwlr_virtual_pointer_v1_destroy(p);wl_display_roundtrip(d);return 0;
@@ -45,11 +47,15 @@ int main(int argc,char **argv) {
     zwp_virtual_keyboard_v1_keymap(k,WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,fd,len);
     wl_display_roundtrip(d);usleep(200000);
     uint32_t ctrl=1u<<xkb_keymap_mod_get_index(km,XKB_MOD_NAME_CTRL);
-    int key=*argv[1]=='a'?KEY_A:*argv[1]=='c'?KEY_C:*argv[1]=='v'?KEY_V:KEY_F;
-    zwp_virtual_keyboard_v1_key(k,10,KEY_LEFTCTRL,1);
-    zwp_virtual_keyboard_v1_modifiers(k,ctrl,0,0,0);wl_display_roundtrip(d);usleep(50000);
-    zwp_virtual_keyboard_v1_key(k,70,key,1);wl_display_roundtrip(d);usleep(80000);
-    zwp_virtual_keyboard_v1_key(k,150,key,0);zwp_virtual_keyboard_v1_key(k,160,KEY_LEFTCTRL,0);
-    zwp_virtual_keyboard_v1_modifiers(k,0,0,0,0);wl_display_roundtrip(d);usleep(150000);
+    char input[16];
+    while (fgets(input,sizeof(input),stdin)) {
+        int key=input[0]=='a'?KEY_A:input[0]=='c'?KEY_C:input[0]=='v'?KEY_V:KEY_F;
+        zwp_virtual_keyboard_v1_key(k,tick(),KEY_LEFTCTRL,1);
+        zwp_virtual_keyboard_v1_modifiers(k,ctrl,0,0,0);wl_display_roundtrip(d);usleep(50000);
+        zwp_virtual_keyboard_v1_key(k,tick(),key,1);wl_display_roundtrip(d);usleep(80000);
+        zwp_virtual_keyboard_v1_key(k,tick(),key,0);zwp_virtual_keyboard_v1_key(k,tick(),KEY_LEFTCTRL,0);
+        zwp_virtual_keyboard_v1_modifiers(k,0,0,0,0);wl_display_roundtrip(d);usleep(150000);
+        puts("done");fflush(stdout);
+    }
     zwp_virtual_keyboard_v1_destroy(k);wl_display_roundtrip(d);wl_display_disconnect(d);return 0;
 }
