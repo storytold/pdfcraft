@@ -394,9 +394,11 @@ impl PdfCraftApp {
                                 content: pdfcraft_engine::AddedContent::Text(style.clone()),
                             },
                         ) {
+                            self.text_font_page = Some((id, page));
                             self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
                         }
                     } else {
+                        self.text_font_page = Some((id, page));
                         self.text_style.font_resource = Some(resource);
                         self.text_style.bold = false;
                         self.text_style.italic = false;

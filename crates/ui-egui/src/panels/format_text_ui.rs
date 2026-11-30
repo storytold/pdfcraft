@@ -124,6 +124,7 @@ fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, which: Reco
                     ctx,
                     pdfcraft_engine::Edit::UpdateContent { page, index, content: pdfcraft_engine::AddedContent::Text(style.clone()) },
                 ) {
+                    app.text_font_page = style.font_resource.as_ref().map(|_| (app.views[view].id, page));
                     app.text_style = AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
                 }
             }
@@ -786,6 +787,7 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
                 }
             }
             if style != text {
+                app.text_font_page = page.and_then(|p| style.font_resource.as_ref().map(|_| (app.views[view].id, p)));
                 app.text_style = style;
             }
             actions.finish(ctx, app, page);
