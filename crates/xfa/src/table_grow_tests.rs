@@ -1,0 +1,225 @@
+//! Table columns that fit their cells, cells spanning the rest of a row, right-to-left rows
+//! (XFA 3.3, "Tables", pp. 327-331) and fields without a width that grow with their text
+//! ("Growable Containers", pp. 275-277; "Text Layout with Growable Width", p. 278).
+
+use super::*;
+use crate::layout::Item;
+use crate::model::Rect;
+
+/// A one-page form whose flowed body (`layout="tb"`, 540pt wide) holds `body`.
+fn form(body: &str) -> String {
+    format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="body" layout="tb" w="540pt">{body}</subform>
+</subform></template>
+</xdp:xdp>"#
+    )
+}
+
+/// A `w` wide, 20pt tall text field named `name`, holding `text`.
+fn cell(name: &str, w: &str, text: &str) -> String {
+    let w = if w.is_empty() { String::new() } else { format!(r#" w="{w}""#) };
+    format!(r#"<field name="{name}"{w} h="20pt"><ui><textEdit/></ui><value><text>{text}</text></value></field>"#)
+}
+
+/// Each laid-out field's name and box.
+fn boxes(xml: &str) -> Vec<(String, Rect)> {
+    boxes_with(xml, TableOptions::default())
+}
+
+/// [`boxes`], laid out with `opts`.
+fn boxes_with(xml: &str, opts: TableOptions) -> Vec<(String, Rect)> {
+    let (tpl, _) = parse(xml).unwrap();
+    let form = layout_with_table_options(&tpl, parse_datasets(xml).as_ref(), None, opts).unwrap();
+    form.pages
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .filter_map(|it| if let Item::Widget(w) = it { Some((w.name.clone(), w.rect)) } else { None })
+        .collect()
+}
+
+fn find(all: &[(String, Rect)], name: &str) -> Rect {
+    all.iter().find(|(n, _)| n == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("{name} not laid out: {all:?}"))
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
+#[test]
+fn an_auto_width_column_takes_its_widest_cell() {
+    // The middle column is `-1`; in the second table it is not listed at all.
+    for widths in ["72pt -1 72pt", "72pt"] {
+        let rows = [
+            format!(r#"<subform layout="row">{}{}{}</subform>"#, cell("a1", "72pt", "1"), cell("b1", "100pt", "x"), cell("c1", "72pt", "1")),
+            format!(r#"<subform layout="row">{}{}{}</subform>"#, cell("a2", "72pt", "2"), cell("b2", "40pt", "y"), cell("c2", "72pt", "2")),
+        ];
+        let all = boxes(&form(&format!(r#"<subform name="t" layout="table" columnWidths="{widths}">{}{}</subform>"#, rows[0], rows[1])));
+        let (b1, b2, c1, a1) = (find(&all, "b1"), find(&all, "b2"), find(&all, "c1"), find(&all, "a1"));
+        assert!(
+            near(b1.w, 100.0) && near(b2.w, 100.0),
+            "{widths}: the column is as wide as its widest cell, every row stretched to it: {b1:?} {b2:?}"
+        );
+        assert!(near(c1.x - a1.x, 172.0), "{widths}: the next column starts after it: {a1:?} {c1:?}");
+    }
+}
+
+#[test]
+fn a_table_without_column_widths_fits_every_column() {
+    let row = format!(r#"<subform layout="row">{}{}</subform>"#, cell("a", "60pt", "1"), cell("b", "90pt", "2"));
+    let all = boxes(&form(&format!(r#"<subform name="t" layout="table">{row}</subform>"#)));
+    let (a, b) = (find(&all, "a"), find(&all, "b"));
+    assert!(near(a.w, 60.0) && near(b.w, 90.0), "each column fits its cell, not an even share of the table: {a:?} {b:?}");
+}
+
+#[test]
+fn a_rest_span_covers_the_row_and_hides_the_cells_after_it() {
+    let head = format!(r#"<subform layout="row">{}{}{}</subform>"#, cell("h1", "72pt", "1"), cell("h2", "72pt", "2"), cell("h3", "72pt", "3"));
+    let note = format!(
+        r#"<subform layout="row">{}<field name="rest" colSpan="-1" w="10pt" h="20pt"><ui><textEdit/></ui></field>{}</subform>"#,
+        cell("n1", "72pt", "1"),
+        cell("hidden", "72pt", "x")
+    );
+    let all = boxes(&form(&format!(r#"<subform name="t" layout="table" columnWidths="72pt 72pt 72pt">{head}{note}</subform>"#)));
+    let (rest, h2) = (find(&all, "rest"), find(&all, "h2"));
+    assert!(near(rest.x, h2.x) && near(rest.w, 144.0), "the cell covers the last two columns: {rest:?}");
+    assert!(all.iter().all(|(n, _)| n != "hidden"), "the cell after it is not shown: {all:?}");
+}
+
+#[test]
+fn a_right_to_left_row_starts_in_the_rightmost_column() {
+    let row = |layout: &str, p: &str| {
+        format!(r#"<subform layout="{layout}">{}{}</subform>"#, cell(&format!("{p}1"), "72pt", "1"), cell(&format!("{p}2"), "144pt", "2"))
+    };
+    let all =
+        boxes(&form(&format!(r#"<subform name="t" layout="table" columnWidths="72pt 144pt">{}{}</subform>"#, row("row", "l"), row("rl-row", "r"))));
+    let (l1, r1, r2) = (find(&all, "l1"), find(&all, "r1"), find(&all, "r2"));
+    assert!(near(r2.x, l1.x) && near(r1.x, r2.x + r2.w), "the first cell is rightmost, the second left of it: {r1:?} {r2:?}");
+    assert!(r1.y > l1.y, "the right-to-left row is a row of the table, under the first: {l1:?} {r1:?}");
+}
+
+#[test]
+fn a_short_right_to_left_row_starts_in_the_tables_rightmost_column() {
+    let full = format!(r#"<subform layout="row">{}{}{}</subform>"#, cell("l1", "72pt", "1"), cell("l2", "72pt", "2"), cell("l3", "72pt", "3"));
+    let short = format!(r#"<subform layout="rl-row">{}</subform>"#, cell("r1", "72pt", "1"));
+    let all = boxes(&form(&format!(r#"<subform name="t" layout="table" columnWidths="72pt 72pt 72pt">{full}{short}</subform>"#)));
+    let (l3, r1) = (find(&all, "l3"), find(&all, "r1"));
+    assert!(near(r1.x, l3.x), "a one-cell right-to-left row puts its cell under the last column, not the first: {l3:?} {r1:?}");
+}
+
+#[test]
+fn a_field_without_a_width_is_as_wide_as_its_text() {
+    let line = |text: &str| {
+        boxes(&form(&format!(r#"<subform name="line" layout="lr-tb" w="540pt">{}{}</subform>"#, cell("part", "", text), cell("next", "100pt", "n"))))
+    };
+    let short = line("A-12");
+    let (part, next) = (find(&short, "part"), find(&short, "next"));
+    assert!(part.w < 100.0, "a short value keeps the field short: {part:?}");
+    assert!(near(next.y, part.y) && next.x >= part.x + part.w - 0.01, "the next field sits beside it: {part:?} {next:?}");
+    let long = find(&line("A-12 with a longer part number"), "part");
+    assert!(long.w > part.w, "a longer value widens it: {part:?} {long:?}");
+}
+
+#[test]
+fn a_growing_field_stays_within_min_w_and_max_w() {
+    let one = |attrs: &str, text: &str| {
+        let value = if text.is_empty() { String::new() } else { format!("<value><text>{text}</text></value>") };
+        find(&boxes(&form(&format!(r#"<field name="f" h="20pt" {attrs}><ui><textEdit/></ui>{value}</field>"#))), "f")
+    };
+    assert!(near(one(r#"minW="36pt" maxW="216pt""#, "").w, 36.0), "an empty field starts at its minW");
+    assert!(near(one(r#"minW="36pt" maxW="72pt""#, "a part number far longer than seventy-two points").w, 72.0), "a long value stops at maxW");
+}
+
+#[test]
+fn typing_into_a_field_without_a_width_lays_the_form_out_again() {
+    let (tpl, _) = parse(&form(&format!("{}{}", cell("grows", "", "x"), cell("fixed", "100pt", "x")))).unwrap();
+    assert!(script::field_grows_with_text(&tpl, "form[0].body[0].grows[0]"));
+    assert!(!script::field_grows_with_text(&tpl, "form[0].body[0].fixed[0]"));
+}
+
+/// A table of `columnWidths="{widths}"` (no attribute when empty) whose rows are `rows`.
+fn table(widths: &str, rows: &[String]) -> String {
+    let widths = if widths.is_empty() { String::new() } else { format!(r#" columnWidths="{widths}""#) };
+    form(&format!(r#"<subform name="t" layout="table"{widths}>{}</subform>"#, rows.concat()))
+}
+
+fn row(layout: &str, cells: &[String]) -> String {
+    format!(r#"<subform layout="{layout}">{}</subform>"#, cells.concat())
+}
+
+#[test]
+fn an_empty_field_without_a_width_does_not_fill_its_column_or_line() {
+    let empty = |name: &str, attrs: &str| format!(r#"<field name="{name}" h="20pt" {attrs}><ui><textEdit/></ui></field>"#);
+    let min_w = TableOptions::default().with_empty_field_width(EmptyFieldWidth::MinW);
+    for cols in ["72pt -1 72pt", "72pt"] {
+        let three =
+            |attrs: &str, opt| boxes_with(&table(cols, &[row("row", &[cell("a", "72pt", "1"), empty("e", attrs), cell("c", "72pt", "3")])]), opt);
+        let all = three("", TableOptions::default());
+        let (a, e, c) = (find(&all, "a"), find(&all, "e"), find(&all, "c"));
+        assert!(e.w >= 1.0 && e.w < 20.0, "{cols}: an empty field keeps room for its widget, not the table: {e:?}");
+        assert!(near(c.x, a.x + 72.0 + e.w), "{cols}: its column is as wide as it: {a:?} {e:?} {c:?}");
+        let all = three("", min_w);
+        let (a, c) = (find(&all, "a"), find(&all, "c"));
+        assert!(near(c.x, a.x + 72.0), "{cols}: MinW without a minW gives the column no width: {a:?} {c:?}");
+        for opt in [TableOptions::default(), min_w] {
+            assert!(near(find(&three(r#"minW="36pt""#, opt), "e").w, 36.0), "{opt:?} {cols}: a minW holds it open");
+        }
+    }
+    let line = boxes(&form(&format!(r#"<subform name="line" layout="lr-tb" w="540pt">{}{}</subform>"#, empty("e", ""), cell("next", "100pt", "n"))));
+    let (e, next) = (find(&line, "e"), find(&line, "next"));
+    assert!(near(next.y, e.y) && e.w < 20.0, "in a flowed line the next field sits beside it: {e:?} {next:?}");
+}
+
+#[test]
+fn the_layout_reference_reading_lays_row_cells_right_to_left_too() {
+    let cells = |p: &str| [cell(&format!("{p}1"), "72pt", "1"), cell(&format!("{p}2"), "144pt", "2")];
+    let xml = table("72pt 144pt", &[row("row", &cells("l")), row("rl-row", &cells("r"))]);
+    let opt = TableOptions::default().with_row_direction(RowDirection::LayoutReference);
+    for (o, rtl_row) in [(TableOptions::default(), false), (opt, true)] {
+        let all = boxes_with(&xml, o);
+        let (l1, l2, r1, r2) = (find(&all, "l1"), find(&all, "l2"), find(&all, "r1"), find(&all, "r2"));
+        assert!(near(r1.x, r2.x + r2.w), "{o:?}: rl-row is right to left: {r1:?} {r2:?}");
+        assert_eq!(near(l1.x, l2.x + l2.w), rtl_row, "{o:?}: row's direction: {l1:?} {l2:?}");
+        assert_eq!(near(l1.x, r1.x), rtl_row, "{o:?}: the rows' first cells share a column only when both run the same way: {l1:?} {r1:?}");
+    }
+}
+
+#[test]
+fn a_spanning_cell_widens_its_columns_only_when_asked() {
+    let wide = r#"<field name="wide" colSpan="2" w="200pt" h="20pt"><ui><textEdit/></ui></field>"#.to_string();
+    let xml = table("-1 -1", &[row("row", &[cell("a", "40pt", "1"), cell("b", "40pt", "2")]), row("row", &[wide])]);
+    let all = boxes(&xml);
+    let (a, w) = (find(&all, "a"), find(&all, "wide"));
+    assert!(near(a.w, 40.0) && near(w.w, 80.0), "by default a spanning cell takes the columns it covers: {a:?} {w:?}");
+    let all = boxes_with(&xml, TableOptions::default().with_spanning_cells(SpanningCells::Widen));
+    let (a, b, w) = (find(&all, "a"), find(&all, "b"), find(&all, "wide"));
+    assert!(near(a.w, 100.0) && near(b.w, 100.0) && near(w.w, 200.0), "Widen shares what it lacks evenly: {a:?} {b:?} {w:?}");
+}
+
+#[test]
+fn hostile_spans_and_widths_lay_out_within_bounds() {
+    let span = |name: &str, v: &str| format!(r#"<field name="{name}" colSpan="{v}" w="10pt" h="20pt"><ui><textEdit/></ui></field>"#);
+    let many = vec!["5pt"; 300].join(" ");
+    for (cols, rows) in [
+        ("-5pt abc -1 72pt", vec![row("row", &[span("huge", "999999999999"), span("zero", "0")])]),
+        (many.as_str(), vec![row("row", &[span("a", "1")])]),
+        (
+            "72pt 72pt",
+            vec![row("row", &[span("z", "0"), span("n", "-3"), span("u", "two")]), row("row", &[cell("p", "72pt", "1"), cell("q", "72pt", "2")])],
+        ),
+    ] {
+        let all = boxes(&table(cols, &rows));
+        assert!(!all.is_empty(), "{cols}: laid out");
+        for (n, r) in &all {
+            assert!(r.x.is_finite() && r.w.is_finite() && r.w >= 0.0 && r.x + r.w <= 576.01, "{cols}: {n} stays on the page: {r:?}");
+        }
+    }
+    let all = boxes(&table(
+        "72pt 72pt",
+        &[row("row", &[span("z", "0"), span("n", "-3"), span("u", "two")]), row("row", &[cell("p", "72pt", "1"), cell("q", "72pt", "2")])],
+    ));
+    let (z, n, p, q) = (find(&all, "z"), find(&all, "n"), find(&all, "p"), find(&all, "q"));
+    assert!(near(z.w, 72.0) && near(z.x, p.x) && near(n.x, q.x), "an unusable colSpan covers one column: {z:?} {n:?} {p:?} {q:?}");
+}
