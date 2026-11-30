@@ -368,6 +368,57 @@ fn with_fields(file: Vec<u8>, fields: &[&[u8]]) -> Vec<u8> {
     pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap()
 }
 
+/// `file` with `field` added to the form and to `page`'s annotations.
+fn with_field_on_page(file: Vec<u8>, field: &[u8], page: pdfcraft_cos::ObjRef) -> Vec<u8> {
+    use pdfcraft_cos::{Lexer, ObjRef, Object};
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(file)).unwrap();
+    let field = doc.add(Lexer::new(field, 0).object().unwrap());
+    doc.update_dict(ObjRef::new(5, 0), |d| {
+        if let Some(Object::Array(a)) = d.get_mut(b"Fields") {
+            a.push(Object::Ref(field));
+        }
+    })
+    .unwrap();
+    doc.update_dict(page, |d| match d.get_mut(b"Annots") {
+        Some(Object::Array(a)) => a.push(Object::Ref(field)),
+        _ => {
+            d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(field)]));
+        }
+    })
+    .unwrap();
+    pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap()
+}
+
+#[test]
+fn copying_a_field_on_another_page_that_breaks_a_certification_redraws_the_signature() {
+    let _gpu = gpu();
+    // The certification on page 1 allows no changes; copying a field on page 2 invalidates it, so
+    // page 1 must redraw although the copy was elsewhere.
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let id = pdfcraft_engine::sign::pkcs12::open(&p12, "test").unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let field = b"<< /FT /Tx /T (name2) /Type /Annot /Subtype /Widget /Rect [100 40 300 70] /P 15 0 R /DA (/Helv 12 Tf 0 g) >>";
+    let bytes = sign(&id, with_field_on_page(fixture_with(2), field, pdfcraft_cos::ObjRef::new(15, 0)), |v| {
+        let reference = b"[<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 1 /V /1.2 >> >>]";
+        v.set(b"Reference".to_vec(), pdfcraft_cos::Lexer::new(reference, 0).object().unwrap());
+    });
+    let mut h = harness(bytes, "en");
+    h.state_mut().apply_trusted_certificates(vec![anchor]);
+    settle(&mut h);
+    let (green, red) = ([0x2D, 0x9D, 0x78], [0xD7, 0x37, 0x3F]);
+    let doc_id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(doc_id).unwrap().signatures[0].status, SignatureStatus::Valid);
+    assert!(in_n1_square(&mut h, green) > 100, "page 1 draws the valid state");
+
+    let ctx_h = h.ctx.clone();
+    let copy = pdfcraft_engine::Edit::CopyField { name: "name2".into(), widget: 0, page: 1, count: 1, offset: [12.0, -12.0] };
+    assert!(h.state_mut().apply_edit(&ctx_h, copy));
+    settle(&mut h);
+    assert_eq!(h.state().session.get(doc_id).unwrap().signatures[0].status, SignatureStatus::Invalid);
+    let (invalid, valid) = (in_n1_square(&mut h, red), in_n1_square(&mut h, green));
+    assert!(invalid > 100 && valid < 10, "page 1 redraws in the invalid state: {invalid} red, {valid} green pixels");
+}
+
 #[test]
 fn a_value_typed_against_a_certification_shows_while_every_page_redraws() {
     // A certification that allows no changes: filling a field breaks it, so every page redraws,
