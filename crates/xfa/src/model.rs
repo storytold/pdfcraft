@@ -301,6 +301,9 @@ pub struct ParaSpec {
     /// The margins, indent and line height written against a font size the text does not set
     /// itself; one set here wins over the length beside it.
     pub ems: Ems,
+    /// A unitless `line-height` set on an enclosing element, as a multiple of this element's own
+    /// `font-size`: the line height under [`UnitlessLineHeight::Multiple`].
+    pub line_height_rescaled: Option<f64>,
 }
 
 /// Rich-text paragraph values written against the font size (`1em`, a `line-height` of `1.5` or
@@ -369,6 +372,20 @@ impl AdjacentMargins {
     }
 }
 
+/// What a unitless rich-text `line-height` passes to an element inside that sets its own
+/// `font-size`. CSS passes the number on, so it is a multiple of the inner font size (CSS 2.1
+/// section 10.8.1); the XFA rich-text pages (XFA 3.3 pp. 1190-1196) list the property without
+/// saying how it is inherited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnitlessLineHeight {
+    /// The number, times the inner element's font size, as CSS reads it: the default.
+    #[default]
+    Multiple,
+    /// The length it came to at the font size of the element that set it.
+    Length,
+}
+
 /// Paragraph margins and first-line indent given in `%` (100 is the whole [`PercentBasis`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Percents {
@@ -416,6 +433,8 @@ pub struct Para {
     pub percent_basis: PercentBasis,
     /// How adjacent rich-text margins combine; set once for the whole layout.
     pub adjacent_margins: AdjacentMargins,
+    /// What an inherited unitless `line-height` is; set once for the whole layout.
+    pub unitless_line_height: UnitlessLineHeight,
 }
 
 impl Para {
@@ -445,19 +464,25 @@ impl Para {
     }
 
     pub fn apply(&self, spec: &ParaSpec) -> Para {
+        let rescaled = spec.line_height_rescaled.filter(|_| self.unitless_line_height == UnitlessLineHeight::Multiple);
+        let mut ems = self.ems.apply(spec);
+        if rescaled.is_some() {
+            ems.line_height = None;
+        }
         Para {
             h_align: spec.h_align.unwrap_or(self.h_align),
             v_align: spec.v_align.unwrap_or(self.v_align),
-            line_height: spec.line_height.or(self.line_height),
+            line_height: rescaled.or(spec.line_height).or(self.line_height),
             margin_left: spec.margin_left.unwrap_or(self.margin_left),
             margin_right: spec.margin_right.unwrap_or(self.margin_right),
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
             percents: self.percents.apply(spec),
-            ems: self.ems.apply(spec),
+            ems,
             percent_basis: self.percent_basis,
             adjacent_margins: self.adjacent_margins,
+            unitless_line_height: self.unitless_line_height,
         }
     }
 }

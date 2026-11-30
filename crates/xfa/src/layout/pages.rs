@@ -49,7 +49,12 @@ pub(super) enum Dest {
 impl Layouter<'_> {
     /// The paragraph defaults the template's outermost containers inherit.
     pub(super) fn root_para(&self) -> Para {
-        Para { percent_basis: self.options.percent_basis, adjacent_margins: self.options.adjacent_margins, ..Para::default() }
+        Para {
+            percent_basis: self.options.percent_basis,
+            adjacent_margins: self.options.adjacent_margins,
+            unitless_line_height: self.options.unitless_line_height,
+            ..Para::default()
+        }
     }
 
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {

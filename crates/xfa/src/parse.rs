@@ -326,6 +326,7 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         text_indent: attr_measure(n, "textIndent"),
         percents: Percents::default(),
         ems: Ems::default(),
+        line_height_rescaled: None,
     }
 }
 
@@ -657,6 +658,8 @@ struct Style {
     h_scale: Option<f64>,
     /// The `href` of the `<a>` the text is in.
     link: Option<std::sync::Arc<str>>,
+    /// The number a unitless `line-height` in effect was written as.
+    line_number: Option<f64>,
     /// The paragraph properties in effect: those that carry on (alignment, first-line
     /// indent, line height) and the margins of the `p` the text is in.
     para: ParaSpec,
@@ -686,8 +689,15 @@ fn styled(base: &Style, css: Option<&str>) -> Style {
     if let Some(v) = last_readable(css, "text-indent", |v| css_length_or_percent(v, size)) {
         (s.para.text_indent, s.para.percents.text_indent, s.para.ems.text_indent) = CssLength::split(Some(v));
     }
-    if let Some(v) = last_readable(css, "line-height", |v| css_line_height(v, size)) {
+    if let Some((v, number)) = last_readable(css, "line-height", |v| css_line_height(v, size).map(|l| (l, v.parse::<f64>().ok()))) {
         (s.para.line_height, _, s.para.ems.line_height) = CssLength::split(Some(v));
+        s.line_number = number;
+        s.para.line_height_rescaled = None;
+    } else if let (Some(n), Some(size)) = (s.line_number, size)
+        && size != base.size.unwrap_or(f64::NAN)
+    {
+        // An inherited number is of this element's font size (`UnitlessLineHeight::Multiple`).
+        s.para.line_height_rescaled = Some(n * size).filter(|h| h.is_finite() && *h > 0.0).map(|h| h.min(100_000.0));
     }
     s
 }

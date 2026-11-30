@@ -1,7 +1,7 @@
 //! Choices the XFA specification leaves open, each with the reading the layout takes by default
 //! ([`LayoutOptions`]).
 
-use crate::model::{AdjacentMargins, PercentBasis};
+use crate::model::{AdjacentMargins, PercentBasis, UnitlessLineHeight};
 
 /// Choices for readings of XFA 3.3 that the specification leaves open. The defaults are the
 /// readings the layout takes when none is given ([`crate::layout`]).
@@ -20,6 +20,8 @@ pub struct LayoutOptions {
     pub percent_basis: PercentBasis,
     /// How one rich-text paragraph's bottom margin and the next one's top margin combine.
     pub adjacent_margins: AdjacentMargins,
+    /// What a unitless rich-text `line-height` is inside an element with a font size of its own.
+    pub unitless_line_height: UnitlessLineHeight,
 }
 
 impl LayoutOptions {
@@ -62,6 +64,13 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_adjacent_margins(mut self, v: AdjacentMargins) -> Self {
         self.adjacent_margins = v;
+        self
+    }
+
+    /// Set [`Self::unitless_line_height`].
+    #[must_use]
+    pub const fn with_unitless_line_height(mut self, v: UnitlessLineHeight) -> Self {
+        self.unitless_line_height = v;
         self
     }
 }

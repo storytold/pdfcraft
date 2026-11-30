@@ -3,7 +3,7 @@
 //! pp. 1190-1196).
 
 use super::*;
-use crate::model::{AdjacentMargins, PercentBasis};
+use crate::model::{AdjacentMargins, PercentBasis, UnitlessLineHeight};
 
 /// The draw holding the rich text `body`, 200pt wide, in Arial 10pt with lines 10pt apart and
 /// `para` attributes, then a 20pt draw `MARK` under it in a top-to-bottom flow. `h` is the first
@@ -372,6 +372,34 @@ fn adjacent_paragraph_margins_can_add() {
     let body = r#"<p style="margin-bottom:12pt">A</p><p style="margin-top:6pt">B</p>"#;
     let got = lines_with(body, LayoutOptions::default().with_adjacent_margins(AdjacentMargins::Add));
     assert!(near(gaps(&got)[0], 28.0), "{got:?}");
+}
+
+/// By default a unitless `line-height` passes on as a number, as CSS reads it: inside an element
+/// with a font size of its own it is that many times the inner size. A length, `em` or `%` passes
+/// on as the length it came to.
+#[test]
+fn an_inherited_unitless_line_height_is_of_the_inner_font_size_by_default() {
+    assert_eq!(LayoutOptions::default().unitless_line_height, UnitlessLineHeight::Multiple);
+    let inner = |lh: &str| format!(r#"<div style="font-size:10pt;line-height:{lh}"><p style="font-size:20pt">A<br/>B</p></div>"#);
+    let got = lines(&inner("2"), "");
+    assert!(near(gaps(&got)[0], 40.0), "2 × 20pt: {got:?}");
+    let multiple = lines_with(&inner("2"), LayoutOptions::default().with_unitless_line_height(UnitlessLineHeight::Multiple));
+    assert_eq!(multiple, got);
+    for lh in ["20pt", "2em", "200%"] {
+        let got = lines(&inner(lh), "");
+        assert!(near(gaps(&got)[0], 20.0), "{lh} is 20pt where it is set: {got:?}");
+    }
+    let redeclared = lines(r#"<div style="font-size:10pt;line-height:2"><p style="font-size:20pt;line-height:15pt">A<br/>B</p></div>"#, "");
+    assert!(near(gaps(&redeclared)[0], 15.0), "the p's own line height wins: {redeclared:?}");
+}
+
+/// With the other reading an inherited unitless `line-height` is the length it came to where it
+/// was set.
+#[test]
+fn an_inherited_unitless_line_height_can_be_a_length() {
+    let body = r#"<div style="font-size:10pt;line-height:2"><p style="font-size:20pt">A<br/>B</p></div>"#;
+    let got = lines_with(body, LayoutOptions::default().with_unitless_line_height(UnitlessLineHeight::Length));
+    assert!(near(gaps(&got)[0], 20.0), "2 × 10pt: {got:?}");
 }
 
 /// A later `text-indent` or `line-height` that can't be read leaves the earlier one in force.
