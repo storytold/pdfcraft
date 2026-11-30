@@ -250,7 +250,10 @@ impl Automation {
                 review.len(),
                 if review.len() > MAX_TABLES_LISTED { format!(", first {MAX_TABLES_LISTED}") } else { String::new() },
             ),
-            format_args!("{} repeated text objects were marked as pagination artifacts (running_text{running_cut}). Review headings, tables, running text, and reading order manually.", running.len()),
+            format_args!(
+                "{} text objects were marked as pagination artifacts (running_text{running_cut}). Review headings, tables, running text, and reading order manually.",
+                running.len()
+            ),
         );
         let out = json!({
             "tags": tags["tags"], "count": tags["count"],
