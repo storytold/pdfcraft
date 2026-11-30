@@ -460,6 +460,24 @@ fn r12_chords_keep_the_tolerance_or_say_they_cannot() {
     assert!(entities(&file).is_empty());
 }
 
+/// A cubic whose bound is not a finite number gives no chords at all.
+#[test]
+fn a_cubic_with_no_finite_bound_gives_no_chords() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let p = |x: f64, y: f64| super::fit::Pt { x, y };
+    let ok = [p(0.0, 0.0), p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0)];
+    assert!(super::fit::flatten(ok, 0.05, 1000).is_some());
+    // One bad control point: a NaN in either second difference, alone or beside a finite one.
+    for bad in [p(nan, 0.0), p(0.0, nan), p(inf, 0.0)] {
+        for at in 0..4 {
+            let mut q = ok;
+            q[at] = bad;
+            assert!(super::fit::flatten(q, 0.05, 1000).is_none(), "{at} {bad:?}");
+        }
+    }
+}
+
 /// A segment cap counts the unpainted path a form is drawn inside, as well as the form's own.
 #[test]
 fn the_segment_cap_counts_the_path_a_form_is_drawn_inside() {

@@ -200,11 +200,16 @@ fn spline(q: [Pt; 4], s: f64) -> Spline {
 pub(crate) fn flatten(q: [Pt; 4], tol: f64, max: usize) -> Option<Vec<Pt>> {
     let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
     let dd = |a: Pt, b: Pt, c: Pt| (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y);
-    let m = dd(q[0], q[1], q[2]).max(dd(q[1], q[2], q[3]));
-    let need = (0.75 * m / tol).sqrt().ceil().max(1.0);
+    // Each bound is checked on its own: `f64::max` would hide a NaN behind the other value.
+    let (m0, m1) = (dd(q[0], q[1], q[2]), dd(q[1], q[2], q[3]));
+    let raw = (0.75 * m0.max(m1) / tol).sqrt().ceil();
+    if !(m0.is_finite() && m1.is_finite() && raw.is_finite()) {
+        return None;
+    }
+    let need = raw.max(1.0);
     let max = u32::try_from(max).unwrap_or(u32::MAX);
-    // A whole number from 1 to `max` (a NaN or infinity is refused), so the cast is exact.
-    if !need.is_finite() || need > f64::from(max) {
+    // A whole number from 1 to `max`, so the cast is exact.
+    if need > f64::from(max) {
         return None;
     }
     let n = need as u32;
