@@ -19,7 +19,7 @@ use super::cache::{grayscale, texture_image};
 pub struct PrintPage {
     /// The page, 0-based.
     pub page: usize,
-    /// Converted to luminance, as Print â–¸ Print in grayscale prints it.
+    /// Converted to luminance, as Print ▸ Print in grayscale prints it.
     pub grayscale: bool,
 }
 
