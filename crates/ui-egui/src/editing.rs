@@ -255,7 +255,13 @@ mod form_edit_routing_tests {
         // A copy that breaks an existing certification redraws every page.
         let broken = sig("Signature1", true, SignatureStatus::Invalid, true);
         assert!(signature_change_needs_refresh(&copy, &[signed.clone()], &[broken.clone()]));
-        assert!(signature_change_needs_refresh(&Edit::SetFieldValue { name: "a".into(), value: FieldValue::Text("x".into()) }, &[signed], &[broken]));
+        assert!(signature_change_needs_refresh(
+            &Edit::SetFieldValue { name: "a".into(), value: FieldValue::Text("x".into()) },
+            &[signed.clone()],
+            &[broken.clone()]
+        ));
+        // Two signature fields sharing a name: the changed one must still force the refresh.
+        assert!(signature_change_needs_refresh(&copy, &[signed.clone(), signed], &[sig("Signature1", true, SignatureStatus::Valid, true), broken]));
     }
 }
 
@@ -1307,10 +1313,17 @@ fn content_page(edit: &Edit) -> Option<usize> {
 /// other change to an existing signature, still redraws every page.
 fn signature_change_needs_refresh(edit: &Edit, before: &[pdfcraft_engine::SignatureInfo], after: &[pdfcraft_engine::SignatureInfo]) -> bool {
     if matches!(edit, Edit::CopyField { .. }) {
-        let existing_unchanged = before
-            .iter()
-            .all(|b| after.iter().find(|a| a.field == b.field).is_some_and(|a| a.status == b.status && a.verdict_shown == b.verdict_shown));
-        let added_unsigned = after.iter().filter(|a| !before.iter().any(|b| b.field == a.field)).all(|a| !a.signed);
+        // Match one after entry per before entry, so two signature fields sharing a name cannot
+        // both hide behind the same unchanged entry.
+        let mut used = vec![false; after.len()];
+        let existing_unchanged = before.iter().all(|b| match after.iter().enumerate().find(|(i, a)| !used[*i] && a.field == b.field) {
+            Some((i, a)) => {
+                used[i] = true;
+                a.status == b.status && a.verdict_shown == b.verdict_shown
+            }
+            None => false,
+        });
+        let added_unsigned = after.iter().enumerate().filter(|(i, _)| !used[*i]).all(|(_, a)| !a.signed);
         if existing_unchanged && added_unsigned {
             return false;
         }
