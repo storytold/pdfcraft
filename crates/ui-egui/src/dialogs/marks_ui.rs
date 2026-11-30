@@ -896,6 +896,20 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
     }
 }
 
+/// Where the preview draws Source ▸ File's picture: over the page; behind it, on the page's
+/// transparent sheet from `sheet`; or nowhere, when the page's own backdrop hides it after OK.
+/// `None` while the sheet renders or when it can't be, so the preview shows the file's name
+/// frame instead of nothing.
+fn file_layer(over: bool, behind: bool, sheet: impl FnOnce() -> Option<egui::TextureId>) -> Option<Layer> {
+    if over {
+        Some(Layer::Over)
+    } else if behind {
+        sheet().map(Layer::Behind)
+    } else {
+        Some(Layer::Hidden)
+    }
+}
+
 /// The marks laid out on the preview's page: what the preview closure drew over the picture.
 /// `file` is Source ▸ File's picture, once rendered, and where it goes.
 fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), file: Option<(Picture, Layer)>) -> SharedOverlay {
@@ -1154,17 +1168,13 @@ impl PdfCraftApp {
         // A background, or a watermark that appears behind the page, shows where the page paints
         // nothing, unless the page's own backdrop will hide it; a watermark on top covers the page.
         let behind = if kind == MarkKind::Background { !backdrop_hides(d, d.backdrops.found(doc, target).flatten()) } else { d.wm.behind };
-        let file = preview.file_picture(ctx, d).map(|p| {
-            let layer = if kind != MarkKind::Background && !d.wm.behind {
-                Layer::Over
-            } else if behind {
-                let replace_backdrops = kind == MarkKind::Background && d.bg.replace_backdrop;
-                preview.glass_page(ctx, doc, d.replace, replace_backdrops, target).map_or(Layer::Hidden, Layer::Behind)
-            } else {
-                Layer::Hidden
-            };
-            (p, layer)
-        });
+        let over = kind != MarkKind::Background && !d.wm.behind;
+        let replace_backdrops = kind == MarkKind::Background && d.bg.replace_backdrop;
+        // Lazy: no picture, no sheet render.
+        let file = match preview.file_picture(ctx, d) {
+            Some(p) => file_layer(over, behind, || preview.glass_page(ctx, doc, d.replace, replace_backdrops, target)).map(|layer| (p, layer)),
+            None => None,
+        };
         let overlay = size.map(|size| overlay(kind, d, size, file));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(Some(picture));
@@ -1289,6 +1299,22 @@ mod tests {
         d.bg.replace_backdrop = false;
         assert_eq!(background_tint(&d, Some(Backdrop::Fill)), Color32::WHITE, "its white backdrop stays and hides it");
         assert_eq!(background_tint(&d, None), colour, "unticked changes nothing without a backdrop");
+    }
+
+    #[test]
+    fn a_picture_behind_a_page_whose_sheet_is_missing_shows_the_file_name_frame() {
+        let sheet = egui::TextureId::Managed(7);
+        assert!(matches!(file_layer(true, true, || None), Some(Layer::Over)), "a watermark on top needs no sheet");
+        assert!(matches!(file_layer(false, true, || Some(sheet)), Some(Layer::Behind(t)) if t == sheet));
+        assert!(file_layer(false, true, || None).is_none(), "a sheet rendering, or failed, leaves the name frame");
+        let mut asked = false;
+        let hidden = file_layer(false, false, || {
+            asked = true;
+            None
+        });
+        assert!(matches!(hidden, Some(Layer::Hidden)), "the page's own backdrop still hides the picture");
+        assert!(!asked, "a hidden picture renders no sheet");
+        // With no picture to place, `overlay` takes its name-frame arm.
     }
 
     #[test]

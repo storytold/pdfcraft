@@ -75,8 +75,7 @@ impl std::hash::Hash for FileKey {
 
 /// Where the preview draws the picture: over the page; behind its content, over white paper and
 /// under the page on a transparent sheet ([`Glass`]), which covers it wherever the page paints;
-/// or not at all, because the page's own backdrop will hide it after OK, or the sheet isn't
-/// rendered yet.
+/// or not at all, because the page's own backdrop will hide it after OK.
 #[derive(Clone, Copy)]
 pub(super) enum Layer {
     Over,
