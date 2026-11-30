@@ -195,6 +195,21 @@ fn a_subform_kept_intact_but_taller_than_an_area_starts_in_an_empty_one() {
 }
 
 #[test]
+fn a_fixed_height_subform_kept_intact_with_a_page_break_inside_starts_in_an_empty_area() {
+    // A fixed height lays `s` as one block, so the break inside it is never made: it is kept
+    // intact, and, taller than the area, starts in an empty one. Its own `breakAfter` flows it
+    // as a subform, where the keep is applied.
+    let c = format!(r#"<subform name="c" layout="tb"><breakBefore targetType="pageArea"/>{}</subform>"#, field("f2", 100, ""));
+    let s = format!(
+        r#"<subform name="s" layout="tb" h="800pt"><keep intact="contentArea"/><breakAfter targetType="pageArea"/>{}{c}</subform>"#,
+        field("f1", 100, "")
+    );
+    let form = kept_form(&[field("p", 100, ""), s].concat(), false);
+    assert!(page(&form, "p[0]") < page(&form, "s[0].f1[0]"));
+    assert_eq!(page(&form, "s[0].f1[0]"), page(&form, "s[0].c[0].f2[0]"));
+}
+
+#[test]
 fn a_subform_kept_intact_to_a_page_moves_to_the_next_page_and_may_split_there() {
     let s = format!(r#"<subform name="s" layout="tb"><keep intact="pageArea"/>{}{}</subform>"#, field("f1", 200, ""), field("f2", 200, ""));
     let form = kept_form(&[field("p", 300, ""), s].concat(), true);

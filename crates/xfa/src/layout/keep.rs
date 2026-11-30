@@ -330,7 +330,8 @@ impl Layouter<'_> {
     /// Whether flowing subform `sf`, kept intact in a content area, splits at a page break asked
     /// for inside it ([`BreakInIntact`]).
     pub(super) fn breaks_intact(&self, sf: &Subform) -> Result<bool, XfaError> {
-        if self.keep_opts.break_in_intact != BreakInIntact::Break || !matches!(sf.layout, Layout::Tb | Layout::Table) {
+        // A fixed-height subform is laid as one block, so a break inside it is never made.
+        if self.keep_opts.break_in_intact != BreakInIntact::Break || !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() {
             return Ok(false);
         }
         let inside = self.breaks_inside(sf, 0);
