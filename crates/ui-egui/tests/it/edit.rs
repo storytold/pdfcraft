@@ -78,6 +78,43 @@ fn add_text_with_custom_unicode_font_succeeds_and_roundtrips() {
     assert_eq!(saved_text.font_resource.as_deref(), Some(resource.as_str()));
 }
 
+/// A selected full font must shape complex scripts, keep the logical text, and
+/// position the resulting glyphs. Always exercise a combining mark with bundled
+/// Inter. Also exercise a Bengali conjunct when the craft-fonts checkout supplies it.
+#[test]
+fn selected_font_shapes_added_text_and_preserves_its_logical_order() {
+    let _gpu = gpu();
+    let mut examples = vec![(pdfcraft_fonts::INTER_REGULAR.to_vec(), "a\u{0301}")];
+    if let Some(root) = std::env::var_os("CRAFT_FONTS_DIR")
+        && let Ok(font) = std::fs::read(std::path::Path::new(&root).join("fonts/noto-sans-bengali/NotoSansBengali.ttf"))
+    {
+        examples.push((font, "বাংলা ক্ষি"));
+    }
+    for (bytes, text) in examples {
+        let expected = pdfcraft_fonts::source_shaping::shape(&bytes, text).unwrap();
+        let mut h = harness();
+        let id = h.state().views[0].id;
+        h.state_mut().session.apply(id, Edit::RegisterTextFont { page: 0, bytes: Arc::new(bytes) }).unwrap();
+        let source = h.state().session.get(id).unwrap().text_editor_fonts(0).into_iter().find(|f| f.resource.starts_with("PCFull")).unwrap().resource;
+        let item = AddedText { rect: [20.0, 100.0, 260.0, 130.0], text: text.into(), font_resource: Some(source), ..Default::default() };
+        h.state_mut().session.apply(id, Edit::AddText { page: 0, text: item }).unwrap();
+        let bytes = h.state().session.save_bytes(id).unwrap();
+        let pdf = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        let content = pdf
+            .scan_objects()
+            .find_map(|(_, o)| {
+                let pdfcraft_cos::Object::Stream(st) = &*o else { return None };
+                let stream = st.decoded().ok()?;
+                let text = String::from_utf8(stream).ok()?;
+                text.contains("/PCArSource").then_some(text)
+            })
+            .unwrap();
+        let logical: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        assert!(content.contains(&format!("/ActualText <FEFF{logical}>")));
+        assert_eq!(content.matches(" Tj").count(), expected.glyphs.len());
+    }
+}
+
 /// Converts normalized page coordinates into screen position for page 0.
 fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> egui::Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
