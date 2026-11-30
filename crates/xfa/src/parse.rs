@@ -6,9 +6,9 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout, Margin, Node,
-    Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke, Subform,
-    Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
+    Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -923,6 +923,10 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
             })
             .take(MAX_CONTENT_AREAS + 1)
             .collect();
+        let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
+            .take(MAX_CONTENT_AREAS)
+            .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
+            .collect();
         if content.len() > MAX_CONTENT_AREAS {
             content.truncate(MAX_CONTENT_AREAS);
             // Said once however many warnings came before: other warnings fill the shared cap of
@@ -948,6 +952,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
             width,
             height,
             content,
+            content_names,
             items,
             occur_max,
             occur_min,
@@ -993,6 +998,19 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
             .find_map(|b| non_empty(b.attribute("target")))
             .or_else(|| child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))))
     };
+    // The break element the flags above read, and how it moves on.
+    let break_mode = |name: &str, legacy: &str| -> BreakMode {
+        let el = children(n, name).find(|b| match b.attribute("targetType") {
+            Some(t) => t == "pageArea" || t == "contentArea",
+            None => non_empty(b.attribute("target")).is_some(),
+        });
+        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
+        match el {
+            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
+            None => child(n, "break")
+                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
+        }
+    };
     let break_before_target = break_target("breakBefore", "before", "beforeTarget");
     let break_after_target = break_target("breakAfter", "after", "afterTarget");
     let overflow_target = child(n, "overflow")
@@ -1017,6 +1035,8 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         set: false,
         column_widths,
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
+        break_before_mode: break_mode("breakBefore", "before"),
+        break_after_mode: break_mode("breakAfter", "after"),
     }
 }
 
