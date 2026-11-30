@@ -273,6 +273,25 @@ fn autotag_review_lists_a_heading_level_capped_at_six() {
     assert!(items[0].message.contains("level 7") && items[0].message.contains("deepest"), "{}", items[0].message);
 }
 
+/// A style ranked past 6 that follows an H1 is lowered to H2 to skip no level: the message says
+/// that, not that it was capped.
+#[test]
+fn autotag_review_says_a_deep_style_after_a_top_heading_was_lowered_not_capped() {
+    let styles: String = [30, 18, 28, 26, 24, 22, 20]
+        .iter()
+        .enumerate()
+        .map(|(i, size)| format!("BT /F1 {size} Tf 72 {} Td (Heading {}) Tj ET ", 760 - 40 * i, i + 1))
+        .collect();
+    let mut doc = review_pdf(&format!("{styles}{REVIEW_BODY}"));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    let headings: Vec<_> = tags(&doc).into_iter().filter(|t| t.kind.starts_with('H')).collect();
+    assert_eq!(headings.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(), ["H1", "H2", "H2", "H3", "H4", "H5", "H6"]);
+    assert_eq!(review_kinds(&items), ["heading_level_adjusted"]);
+    assert_eq!(items[0].object, Some(headings[1].object));
+    let message = &items[0].message;
+    assert!(message.contains("level 7") && message.contains("skipped") && !message.contains("deepest"), "{message}");
+}
+
 /// Near misses: headings by size (bold or not), plain paragraphs and ruled lines need no review.
 #[test]
 fn autotag_review_is_empty_for_size_headings_paragraphs_and_ruled_lines() {
@@ -284,22 +303,47 @@ fn autotag_review_is_empty_for_size_headings_paragraphs_and_ruled_lines() {
     assert_eq!(items, []);
 }
 
-/// An image is listed once where it is drawn, through quarter and eighth turns and restored states; painted
-/// paths beside it are not.
+/// An image, drawn by name or inline, is listed once where it is drawn, through quarter and eighth
+/// turns and restored states; painted paths beside it are not.
 #[test]
 fn autotag_review_lists_images_marked_as_artifacts_where_they_are_drawn() {
     let mut doc = review_pdf(&format!(
         "0 0 100 100 re f q 20 0 0 20 80 80 cm /Im1 Do Q q 0 20 -20 0 150 150 cm /Im1 Do Q q 10 10 -10 10 100 100 cm /Im1 Do Q \
-         q 2 0 0 2 0 0 cm q 10 0 0 10 5 5 cm /Im1 Do Q /Im1 Do Q {REVIEW_BODY}"
+         q 2 0 0 2 0 0 cm q 10 0 0 10 5 5 cm /Im1 Do Q /Im1 Do Q q 4 0 0 4 300 300 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \u{0} EI Q {REVIEW_BODY}"
     ));
     let (_, items) = autotag_text_with_review(&mut doc).unwrap();
-    assert_eq!(review_kinds(&items), ["image_artifact"; 5]);
+    assert_eq!(review_kinds(&items), ["image_artifact"; 6]);
     assert!(items.iter().all(|i| i.page == 0 && i.object.is_none()));
     let bounds: Vec<[f64; 4]> = items.iter().map(|i| i.bbox.unwrap()).collect();
     assert_eq!(
         bounds,
-        [[80.0, 80.0, 100.0, 100.0], [130.0, 150.0, 150.0, 170.0], [90.0, 100.0, 110.0, 120.0], [10.0, 10.0, 30.0, 30.0], [0.0, 0.0, 2.0, 2.0]]
+        [
+            [80.0, 80.0, 100.0, 100.0],
+            [130.0, 150.0, 150.0, 170.0],
+            [90.0, 100.0, 110.0, 120.0],
+            [10.0, 10.0, 30.0, 30.0],
+            [0.0, 0.0, 2.0, 2.0],
+            [300.0, 300.0, 304.0, 304.0]
+        ]
     );
+}
+
+/// An image whose place can't be known is still listed, without bounds: a matrix whose corners
+/// are not numbers, and a `cm` inside a `q` nested past the saved-state limit, whose `Q` can't
+/// restore what it changed. After the limit's own `Q`, the place is known again.
+#[test]
+fn autotag_review_gives_no_bounds_for_an_image_it_cannot_place() {
+    let huge = format!("1{}", "0".repeat(300));
+    let deep_open = "q ".repeat(64);
+    let deep_close = "Q ".repeat(64);
+    let mut doc = review_pdf(&format!(
+        "q {huge} 0 {huge} 1 0 0 cm {huge} -{huge} 0 1 0 0 cm /Im1 Do Q \
+         {deep_open} q 8 0 0 8 0 0 cm Q q 20 0 0 20 80 80 cm /Im1 Do Q {deep_close} q 20 0 0 20 80 80 cm /Im1 Do Q {REVIEW_BODY}"
+    ));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    assert_eq!(review_kinds(&items), ["image_artifact"; 3]);
+    let bounds: Vec<Option<[f64; 4]>> = items.iter().map(|i| i.bbox).collect();
+    assert_eq!(bounds, [None, None, Some([80.0, 80.0, 100.0, 100.0])]);
 }
 
 /// Items name the page they are on, also after a page with nothing tagged (only a header).

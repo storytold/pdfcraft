@@ -59,6 +59,8 @@ pub(crate) struct Role {
     /// For a heading tagged at a shallower level than its style ranks (to skip no level, or
     /// capped at 6), the 1-based level the style ranks; can be past 6.
     pub ranked: Option<usize>,
+    /// The level was lowered to 6 because no deeper level exists, not to skip no level.
+    pub capped: bool,
 }
 
 /// The structure type for each text object, in document order: `H1`–`H6` or `P`.
@@ -70,7 +72,7 @@ pub(crate) fn roles(objects: &[Evidence]) -> Vec<&'static str> {
 /// level it gets.
 pub(crate) fn judged(objects: &[Evidence]) -> Vec<Role> {
     const HEADINGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
-    const PARAGRAPH: Role = Role { tag: "P", by_weight: false, ranked: None };
+    const PARAGRAPH: Role = Role { tag: "P", by_weight: false, ranked: None, capped: false };
     let Some((body, body_bold)) = body_style(objects) else { return vec![PARAGRAPH; objects.len()] };
     let fits = |e: &Evidence| e.lines >= 1 && e.lines <= MAX_LINES && e.chars <= MAX_CHARS && e.letters;
     let by_size = |e: &Evidence| e.size >= body * HEADING_SIZE_RATIO;
@@ -88,10 +90,11 @@ pub(crate) fn judged(objects: &[Evidence]) -> Vec<Role> {
                 return PARAGRAPH;
             }
             let rank = ranks.get(&(half_points(e.size), e.bold)).copied().unwrap_or(0).saturating_add(1);
-            let level = rank.min(previous.saturating_add(1)).min(HEADINGS.len());
+            let unskipped = rank.min(previous.saturating_add(1));
+            let level = unskipped.min(HEADINGS.len());
             previous = level;
             let Some(&tag) = HEADINGS.get(level.saturating_sub(1)) else { return PARAGRAPH };
-            Role { tag, by_weight: !by_size(e), ranked: (level < rank).then_some(rank) }
+            Role { tag, by_weight: !by_size(e), ranked: (level < rank).then_some(rank), capped: unskipped > HEADINGS.len() }
         })
         .collect()
 }

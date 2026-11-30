@@ -82,6 +82,9 @@ struct Placement {
     saved: Vec<Matrix>,
     /// `q` past [`autotag_roles::MAX_SAVED`] keeps the current matrix; its `Q` restores nothing.
     unsaved: usize,
+    /// A `cm` inside a `q` past the limit changed the matrix, which its `Q` cannot undo: the
+    /// matrix is unknown until a saved one is restored.
+    lost: bool,
 }
 
 impl Placement {
@@ -92,26 +95,31 @@ impl Placement {
             b"Q" if self.unsaved > 0 => self.unsaved -= 1,
             b"Q" => {
                 if let Some(m) = self.saved.pop() {
-                    self.ctm = m;
+                    (self.ctm, self.lost) = (m, false);
                 }
             }
             b"cm" => {
                 if let Some(m) = op.nums::<6>() {
                     self.ctm = Matrix(m).then(&self.ctm);
+                    self.lost |= self.unsaved > 0;
                 }
             }
             _ => {}
         }
     }
 
-    /// The bounds of the unit square, where an image is drawn (ISO 32000-2 §8.9.4), in user space.
+    /// The bounds of the unit square, where an image is drawn (ISO 32000-2 §8.9.4), in user space;
+    /// `None` when the matrix is unknown or a corner is not finite.
     fn image_bounds(&self) -> Option<[f64; 4]> {
         let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| self.ctm.apply(x, y));
+        if self.lost || !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            return None;
+        }
         let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for (x, y) in corners {
             bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
         }
-        bounds.iter().all(|v| v.is_finite()).then_some(bounds)
+        Some(bounds)
     }
 }
 
@@ -294,7 +302,7 @@ fn plan_page(
     }
     let xobjects = page_xobjects(doc, &page.dict);
     let (mut start, mut has_text, mut spans, mut artifacts) = (None, false, Vec::new(), HashMap::new());
-    let (mut placement, mut images) = (Placement { ctm: Matrix::IDENTITY, saved: Vec::new(), unsaved: 0 }, Vec::new());
+    let (mut placement, mut images) = (Placement { ctm: Matrix::IDENTITY, saved: Vec::new(), unsaved: 0, lost: false }, Vec::new());
     // Marked-content boundaries must enclose the whole path, not just its paint operator.
     let mut path = None;
     for (at, op) in parsed.ops.iter().enumerate() {
@@ -483,7 +491,7 @@ fn heading_review(role: Role, page: usize, object: ObjRef, bbox: Option<[f64; 4]
         ));
     }
     if let Some(ranked) = role.ranked {
-        let why = if ranked > 6 { "6 is the deepest heading level" } else { "a level may not be skipped after the heading before" };
+        let why = if role.capped { "6 is the deepest heading level" } else { "a level may not be skipped after the heading before" };
         review.push(item(
             ReviewKind::HeadingLevelAdjusted,
             format!("Its text style ranks as heading level {ranked}, but it was tagged {} because {why}; check its level.", role.tag),
@@ -519,7 +527,7 @@ fn tag_page(
             *count = count.saturating_add(1);
             continue;
         }
-        let judged = roles.next().unwrap_or(Role { tag: "P", by_weight: false, ranked: None });
+        let judged = roles.next().unwrap_or(Role { tag: "P", by_weight: false, ranked: None, capped: false });
         let role = judged.tag;
         let mcid = parents.len();
         let mut element = Dict::new();
