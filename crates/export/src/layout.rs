@@ -418,7 +418,7 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
 
 /// The widest gap (as a fraction of the font size) a justified line may stretch a word space to.
 /// A wider gap is a column's or a cell's.
-const JUSTIFIED_GAP: f64 = 1.0;
+pub(crate) const JUSTIFIED_GAP: f64 = 1.0;
 
 /// How much wider than the line's own word spaces (their median) a gap between two runs may be
 /// and still be one of them: the spaces of a justified line are stretched alike, give or take
@@ -919,27 +919,42 @@ fn ruled(blocks: &[Block], rules: &[[f64; 4]], rows: &[Vec<usize>], edges: &[f64
 /// per block, whether a table consumed it (so `items` can drop it from the paragraph flow).
 pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     // A Tagged PDF says where its tables are; guessing from the layout would only disagree.
-    if blocks.iter().any(|b| b.cell.is_some()) {
-        return tagged_tables(blocks, rules);
+    let (mut found, mut consumed) = if blocks.iter().any(|b| b.cell.is_some()) {
+        tagged_tables(blocks, rules)
+    } else {
+        // Tables whose grid is drawn come from the grid; the layout finds the others in what is left.
+        let (mut found, mut consumed) = super::lattice::tables(blocks, rules);
+        in_rest(blocks, rules, &mut found, &mut consumed, &|_| true, layout_tables);
+        (found, consumed)
+    };
+    // Tables set without rules, whose cells don't stand on shared left edges one block each (a
+    // column of figures set as one paragraph), in the text no table took. A tagged cell is in its
+    // tagged table.
+    in_rest(blocks, rules, &mut found, &mut consumed, &|b| b.cell.is_none(), super::stream::tables);
+    (found, consumed)
+}
+
+/// A table detector: the tables among a page's blocks given its rules, and per block whether one
+/// took it.
+type Detector = fn(&[Block], &[[f64; 4]]) -> (Vec<Table>, Vec<bool>);
+
+/// Runs `detect` on the blocks no table took (`consumed`) that are `eligible`, adding the tables it
+/// finds to `found` and marking the blocks they take.
+fn in_rest(blocks: &[Block], rules: &[[f64; 4]], found: &mut Vec<Table>, consumed: &mut [bool], eligible: &dyn Fn(&Block) -> bool, detect: Detector) {
+    let rest: Vec<usize> = (0..blocks.len()).filter(|&i| !consumed.get(i).copied().unwrap_or(true) && blocks.get(i).is_some_and(eligible)).collect();
+    if rest.is_empty() {
+        return;
     }
-    // Tables whose grid is drawn come from the grid; the layout finds the others in what is left.
-    let (mut grid, taken) = super::lattice::tables(blocks, rules);
-    if taken.iter().any(|t| *t) {
-        let rest: Vec<usize> = (0..blocks.len()).filter(|i| !taken.get(*i).copied().unwrap_or(false)).collect();
-        let others: Vec<Block> = rest.iter().filter_map(|&i| blocks.get(i).cloned()).collect();
-        let (more, used) = layout_tables(&others, rules);
-        let mut consumed = taken;
-        for (k, &i) in rest.iter().enumerate() {
-            if used.get(k).copied().unwrap_or(false)
-                && let Some(c) = consumed.get_mut(i)
-            {
-                *c = true;
-            }
+    let others: Vec<Block> = rest.iter().filter_map(|&i| blocks.get(i).cloned()).collect();
+    let (more, used) = detect(&others, rules);
+    for (k, &i) in rest.iter().enumerate() {
+        if used.get(k).copied().unwrap_or(false)
+            && let Some(c) = consumed.get_mut(i)
+        {
+            *c = true;
         }
-        grid.extend(more);
-        return (grid, consumed);
     }
-    layout_tables(blocks, rules)
+    found.extend(more);
 }
 
 /// [`tables`] found from the text's layout alone.

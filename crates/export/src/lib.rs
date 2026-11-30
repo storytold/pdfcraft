@@ -27,6 +27,7 @@ mod columns;
 mod flow;
 mod lattice;
 mod layout;
+mod stream;
 mod typo;
 
 #[cfg(test)]
