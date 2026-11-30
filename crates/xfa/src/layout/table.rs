@@ -106,15 +106,28 @@ fn row_columns(row: &Subform) -> usize {
     spans(row, 0).iter().map(|&(_, _, n)| n).fold(0usize, usize::saturating_add)
 }
 
-/// The rows of table `sf`.
-fn rows(sf: &Subform) -> impl Iterator<Item = (usize, &Subform)> {
+/// The rows of table `sf`: each one's index among `sf`'s children, its node and its subform.
+fn rows(sf: &Subform) -> impl Iterator<Item = (usize, &Node, &Subform)> {
     sf.children.iter().enumerate().filter_map(|(i, c)| match c {
-        Node::Subform(r) if r.layout.is_row() && r.common.presence.occupies() => Some((i, r.as_ref())),
+        Node::Subform(r) if r.layout.is_row() && r.common.presence.occupies() => Some((i, c, r.as_ref())),
         _ => None,
     })
 }
 
 impl Layouter<'_> {
+    /// Every instance of table `sf`'s rows, in order, each with its own context: as many as are
+    /// drawn, so a value in any of them can widen its column. `ctx` is the table's own.
+    fn row_instances<'s>(&self, sf: &'s Subform, ctx: &Ctx) -> Vec<(&'s Subform, Ctx)> {
+        let sibs = SomIndices::of(&sf.children);
+        let mut out = Vec::new();
+        for (ri, node, row) in rows(sf) {
+            for n in 0..self.instances(node, &ctx.som) {
+                out.push((row, ctx.with_som(&row.common, sibs.at(ri).saturating_add(n))));
+            }
+        }
+        out
+    }
+
     /// The widths of table `sf`'s columns within `inner_w`; `ctx` is the table's own. There are
     /// as many columns as `columnWidths` lists or the longest row's cells cover, whichever is
     /// more. A listed width is kept; a column listed as `-1`, or not listed at all, is as wide as
@@ -124,16 +137,13 @@ impl Layouter<'_> {
         if sf.layout.is_row() {
             return vec![inner_w];
         }
-        let ncols = rows(sf).map(|(_, r)| row_columns(r)).fold(sf.column_widths.len(), usize::max).min(MAX_COLUMNS);
+        let ncols = rows(sf).map(|(_, _, r)| row_columns(r)).fold(sf.column_widths.len(), usize::max).min(MAX_COLUMNS);
         let mut widths: Vec<Option<f64>> = (0..ncols).map(|c| sf.column_widths.get(c).copied().flatten()).collect();
         if widths.iter().all(Option::is_some) {
             return widths.into_iter().flatten().collect();
         }
         let mut fitted = vec![0.0f64; ncols];
-        let sibs = SomIndices::of(&sf.children);
-        for (ri, row) in rows(sf) {
-            // The row's first instance stands for them all.
-            let rctx = ctx.with_som(&row.common, sibs.at(ri));
+        for (row, rctx) in self.row_instances(sf, ctx) {
             let cell_sibs = SomIndices::of(&row.children);
             let avail = (inner_w - row.common.margin.horizontal()).max(1.0);
             for (i, col, n) in spans(row, ncols) {
@@ -158,10 +168,8 @@ impl Layouter<'_> {
     /// [`SpanningCells::Widen`]: a cell covering several columns, some of them open, that is wider
     /// than its columns adds what it lacks evenly to its open ones, rows taken in order.
     fn widen_for_spans(&self, sf: &Subform, widths: &[Option<f64>], fitted: &mut [f64], inner_w: f64, ctx: &Ctx, depth: usize) {
-        let sibs = SomIndices::of(&sf.children);
         let is_open = |c: usize| widths.get(c).is_some_and(Option::is_none);
-        for (ri, row) in rows(sf) {
-            let rctx = ctx.with_som(&row.common, sibs.at(ri));
+        for (row, rctx) in self.row_instances(sf, ctx) {
             let cell_sibs = SomIndices::of(&row.children);
             let avail = (inner_w - row.common.margin.horizontal()).max(1.0);
             for (i, col, n) in spans(row, widths.len()) {

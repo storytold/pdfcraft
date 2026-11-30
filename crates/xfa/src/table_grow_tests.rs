@@ -223,3 +223,43 @@ fn hostile_spans_and_widths_lay_out_within_bounds() {
     let (z, n, p, q) = (find(&all, "z"), find(&all, "n"), find(&all, "p"), find(&all, "q"));
     assert!(near(z.w, 72.0) && near(z.x, p.x) && near(n.x, q.x), "an unusable colSpan covers one column: {z:?} {n:?} {p:?} {q:?}");
 }
+
+#[test]
+fn a_later_instance_of_a_repeating_row_widens_its_column() {
+    let long = "A-12 with a far longer part number";
+    let item = format!(r#"<subform name="item" layout="row"><occur max="-1"/>{}{}</subform>"#, cell("part", "", ""), cell("next", "100pt", "n"));
+    let widths = ["-1 100pt", ""];
+    for w in widths {
+        let tpl = table(w, std::slice::from_ref(&item));
+        let data = format!(
+            r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><body><t><item><part>A</part></item><item><part>{long}</part></item></t></body></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+        );
+        let xml = tpl.replace("</xdp:xdp>", &data);
+        let all = boxes(&xml);
+        let parts: Vec<Rect> = all.iter().filter(|(n, _)| n.starts_with("part")).map(|(_, r)| *r).collect();
+        let nexts: Vec<Rect> = all.iter().filter(|(n, _)| n.starts_with("next")).map(|(_, r)| *r).collect();
+        let alone = find(&boxes(&form(&cell("part", "", long))), "part");
+        assert_eq!((parts.len(), nexts.len()), (2, 2), "{w:?}: both instances laid out: {all:?}");
+        for (p, n) in parts.iter().zip(&nexts) {
+            assert!(p.w >= alone.w - 0.01, "{w:?}: the column fits the second instance's value: {p:?} vs {alone:?}");
+            assert!(n.x >= p.x + alone.w - 0.01, "{w:?}: the next column starts past it: {p:?} {n:?}");
+        }
+    }
+}
+
+#[test]
+fn a_later_instance_of_a_repeating_row_widens_the_columns_its_spanning_cell_covers() {
+    let long = "A-12 with a far longer part number";
+    let wide = r#"<field name="wide" colSpan="2" h="20pt"><ui><textEdit/></ui></field>"#;
+    let item = format!(r#"<subform name="item" layout="row"><occur max="-1"/>{wide}</subform>"#);
+    let tpl = table("-1 -1", &[row("row", &[cell("a", "40pt", "1"), cell("b", "40pt", "2")]), item]);
+    let data = format!(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><body><t><item><wide>A</wide></item><item><wide>{long}</wide></item></t></body></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+    );
+    let all = boxes_with(&tpl.replace("</xdp:xdp>", &data), TableOptions::default().with_spanning_cells(SpanningCells::Widen));
+    let alone = find(&boxes(&form(&cell("wide", "", long))), "wide");
+    let (a, b) = (find(&all, "a"), find(&all, "b"));
+    assert!(a.w + b.w >= alone.w - 0.01, "the columns fit the second instance's value: {a:?} {b:?} vs {alone:?}");
+}
