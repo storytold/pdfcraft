@@ -51,6 +51,8 @@ mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
+#[cfg(target_os = "windows")]
+mod window_placement;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
@@ -658,6 +660,7 @@ fn app_creator<'a>(
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
+            window_placement::restore(window);
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
