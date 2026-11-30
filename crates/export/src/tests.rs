@@ -3857,6 +3857,28 @@ fn a_figure_label_in_the_band_above_is_no_column_paragraph() {
     }
 }
 
+/// A title and a line of introduction set over the first column, above a rule across both, are
+/// the band above when the second column starts under the rule: columns start together, so the
+/// rule is the band's foot, not a rule between a table's cells.
+#[test]
+fn a_rule_the_later_columns_start_under_ends_the_band_above() {
+    for size in [10.0, 12.0] {
+        let mut page = two_column_page();
+        page.blocks.remove(0);
+        for b in &mut page.blocks {
+            b.size = size;
+        }
+        page.blocks.push(Block { size: 2.0 * size, ..block("Topics", 72.0, 740.0, 160.0, 740.0 + 2.0 * size) });
+        page.blocks.push(Block { size, ..block("You can read these topics online.", 72.0, 715.0, 280.0, 715.0 + size) });
+        page.rules = vec![[72.0, 708.0, 540.0, 708.5]];
+        let split = crate::columns::columns(&page);
+        assert!(split.as_ref().is_some_and(|s| s.columns.len() == 2 && s.top.blocks.len() == 2), "{size}: {split:?}");
+        // The same rule with the second column's text reaching above it joins the two sides.
+        page.blocks.push(Block { size, ..block("Right paragraph above the rule, set beside the introduction.", 315.0, 712.0, 540.0, 712.0 + size) });
+        assert!(crate::columns::columns(&page).is_none_or(|s| s.top.blocks.len() != 2), "{size}");
+    }
+}
+
 /// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
 /// column's text before the right's with no forced break between them, and the title above them
 /// in a section of one column.
