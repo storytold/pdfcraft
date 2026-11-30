@@ -14,10 +14,12 @@ pub struct LayoutOptions {
     pub break_leaders: BreakLeaders,
     /// Whether moving a subform on whole, before any of it is placed, splits its container.
     pub moved_whole: MovedWhole,
-    /// Which page areas get the pages their `occur min` still asks for once the body is laid out.
+    /// Which page areas get the pages short of their `occur min` once the body is laid out.
     pub page_minimums: PageMinimums,
     /// How many instances of the first member a `choice` set keeps when the form has no data.
     pub choice_initial: ChoiceInitial,
+    /// How many instances of the member a `choice` set keeps when the data picks it.
+    pub choice_instances: ChoiceInstances,
 }
 
 impl LayoutOptions {
@@ -60,6 +62,13 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_choice_initial(mut self, v: ChoiceInitial) -> Self {
         self.choice_initial = v;
+        self
+    }
+
+    /// Set [`Self::choice_instances`].
+    #[must_use]
+    pub const fn with_choice_instances(mut self, v: ChoiceInstances) -> Self {
+        self.choice_instances = v;
         self
     }
 }
@@ -119,7 +128,7 @@ pub enum BreakLeaders {
     LeaderThenTrailer,
 }
 
-/// Which page areas get the pages their `occur min` still asks for once the body is laid out.
+/// Which page areas get the pages short of their `occur min` once the body is laid out.
 /// XFA 3.3 p. 300 adds those pages as layout descends into a page area. It does not say what a
 /// page area owes when the body never descends into it: one a break passes over, or one behind
 /// the walk when the body ends.
@@ -127,7 +136,7 @@ pub enum BreakLeaders {
 #[non_exhaustive]
 pub enum PageMinimums {
     /// The page area the body ends on, less the pages it made in this run, then each page area
-    /// left in that run, innermost page set first: the ones layout would still descend into.
+    /// left in that run, innermost page set first: the ones layout would descend into next.
     #[default]
     RestOfRun,
     /// Every page area short of its minimum over the whole layout, in template order.
@@ -145,5 +154,20 @@ pub enum ChoiceInitial {
     #[default]
     MemberInitial,
     /// p. 340: one instance, whatever the member's `initial`.
+    One,
+}
+
+/// When the data picks a `choice` set's member (XFA 3.3 p. 349), the specification does not say
+/// how many instances of it are made: p. 852 limits a `choice` set to one member, which counts
+/// members rather than instances, while p. 349 speaks of one being copied. Its `min` and
+/// `initial` don't count either way (pp. 340, 344).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChoiceInstances {
+    /// p. 852: as many as the data holds, up to the member's maximum, as for any repeating
+    /// subform; the choice picks which member, not how many of it.
+    #[default]
+    AsData,
+    /// p. 349: one instance, whatever the data holds.
     One,
 }

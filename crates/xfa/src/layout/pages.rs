@@ -296,7 +296,7 @@ impl Layouter<'_> {
     }
 
     /// Once the body has been laid out, give the page area it ended on, then each one after it
-    /// in the current run of the page sets, the pages its `occur min` still asks for, in
+    /// in the current run of the page sets, the pages short of its `occur min`, in
     /// document order (XFA 3.3 p. 301). Nothing is added once the page sets ran out.
     pub(super) fn satisfy_page_area_minimums(&mut self) -> Result<(), XfaError> {
         if self.kept.is_some() {

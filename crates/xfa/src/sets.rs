@@ -60,7 +60,7 @@ pub(crate) fn mark_choice(children: &mut [Node]) {
 
 /// Whether `data` holds anything to merge: a merge with no data keeps a `choice` set's first
 /// member and leaves an `unordered` set in template order.
-fn merged(data: Option<&DataNode>) -> Option<&DataNode> {
+pub(crate) fn merged(data: Option<&DataNode>) -> Option<&DataNode> {
     data.filter(|d| !d.children.is_empty())
 }
 

@@ -38,7 +38,7 @@ pub use common::formatted_value;
 use common::{clamp_opt, collect_names, collect_values};
 pub(crate) use items::UNDERLINE_DROP;
 pub use items::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetBorder, WidgetKind};
-pub use options::{BreakLeaders, ChoiceInitial, LayoutOptions, LeaderWithoutOccur, MovedWhole, NestedOverflow, PageMinimums};
+pub use options::{BreakLeaders, ChoiceInitial, ChoiceInstances, LayoutOptions, LeaderWithoutOccur, MovedWhole, NestedOverflow, PageMinimums};
 
 /// Most pages a form may lay out to.
 pub const MAX_PAGES: usize = 500;
@@ -278,9 +278,11 @@ pub fn instance_count(occur: &Occur, from_data: usize) -> usize {
 
 /// How many instances of `sf` the layout makes under the container at `parent_som`: its `occur`
 /// and the instances `data` holds ([`instance_count`]), none for a member of a `choice` set the
-/// data doesn't pick; with no data, the member a `choice` set keeps takes `choice_initial`. The
-/// traversal counts them the same way.
-pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str, choice_initial: ChoiceInitial) -> usize {
+/// data doesn't pick; the member a `choice` set keeps takes `options.choice_initial` with no data
+/// and `options.choice_instances` with data. An empty `xfa:data` is no data. The traversal counts
+/// them the same way.
+pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str, options: LayoutOptions) -> usize {
+    let data = crate::sets::merged(data);
     if let Some(c) = &sf.choice
         && !crate::sets::chosen(tpl, data, c, parent_som)
     {
@@ -290,10 +292,11 @@ pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Su
         (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(tpl, parent_som), name),
         _ => 0,
     };
-    // The member a `choice` set keeps is there as often as the data has it up to its maximum, or
-    // with no data as `choice_initial` says; its minimum doesn't count (XFA 3.3 p. 344).
-    let occur = match (sf.choice.is_some(), data, choice_initial) {
+    // The member a `choice` set keeps: with data as `choice_instances` says, with no data as
+    // `choice_initial` says; its minimum doesn't count (XFA 3.3 p. 344).
+    let occur = match (sf.choice.is_some(), data, options.choice_initial) {
         (false, ..) => sf.occur,
+        (true, Some(_), _) if options.choice_instances == ChoiceInstances::One => return 1,
         (true, None, ChoiceInitial::MemberInitial) => Occur { min: 0, ..sf.occur },
         (true, ..) => Occur { min: 0, initial: 1, ..sf.occur },
     };
@@ -347,7 +350,7 @@ fn layout_inner(
         fill_page_count(&mut p.items, &count);
     }
     // Tab goes the way the template's traversal says.
-    crate::traverse::order_widgets(&root_node, tpl, data, options.choice_initial, &mut l.pages);
+    crate::traverse::order_widgets(&root_node, tpl, data, options, &mut l.pages);
     #[cfg(test)]
     LAID_OUT_ITEMS.with(|c| c.set(l.items));
     Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings })

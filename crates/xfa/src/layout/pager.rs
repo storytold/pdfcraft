@@ -169,7 +169,7 @@ impl Pager {
         self.used = self.used.saturating_sub(1);
     }
 
-    /// The page areas still ahead in the current run of each open page set, innermost first,
+    /// The page areas ahead in the current run of each open page set, innermost first,
     /// without starting another run: the ones whose `occur min` a layout that ends here owes.
     pub(super) fn rest_of_pass(&self) -> Vec<usize> {
         let mut out = Vec::new();

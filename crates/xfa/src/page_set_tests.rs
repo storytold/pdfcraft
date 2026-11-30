@@ -109,7 +109,7 @@ fn minimums_are_padded_from_the_last_page_area_on_in_document_order() {
         area("B", r#"<occur min="3"/>"#),
         area("C", r#"<occur min="1" max="1"/>"#)
     );
-    // The body ends on B after one page of A: B gets the two pages its minimum still asks for,
+    // The body ends on B after one page of A: B gets the two pages short of its minimum,
     // then C its one; A, behind the walk, gets none.
     let form = layout_xml(&xdp(&ps, &(section(0, false) + &section_on(1, "B")), "")).unwrap();
     assert_eq!(areas_of(&form), ["A", "B", "B", "B", "C"]);
@@ -338,6 +338,32 @@ fn with_no_data_a_choice_set_makes_its_first_member_as_often_as_its_initial_unle
     let d = data(&[("pepperoni", "p")]);
     let form = layout_xml(&xdp("", &toppings("choice", r#"<occur initial="3" max="-1"/>"#), &d)).unwrap();
     assert_eq!(members(&form), ["pepperoni"]);
+}
+
+#[test]
+fn an_empty_data_element_is_no_data_for_a_choice_set() {
+    let xml = xdp("", &toppings("choice", r#"<occur initial="3" max="-1"/>"#), "EMPTY").replace("<xfa:data>EMPTY</xfa:data>", "<xfa:data/>");
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let data = crate::parse_datasets(&xml);
+    assert!(data.is_some(), "an empty xfa:data parses as data");
+    let form = layout_with_options(&tpl, data.as_ref(), LayoutOptions::default()).unwrap();
+    assert_eq!(members(&form), ["pepperoni", "pepperoni", "pepperoni"], "the member's own initial (pp. 350-351)");
+    let one = LayoutOptions::default().with_choice_initial(ChoiceInitial::One);
+    let form = layout_with_options(&tpl, data.as_ref(), one).unwrap();
+    assert_eq!(members(&form), ["pepperoni"], "initial set aside (p. 340)");
+}
+
+#[test]
+fn a_choice_member_the_data_picks_is_made_as_often_as_the_data_has_it_unless_one_is_picked() {
+    let d = data(&[("pepperoni", "a"), ("pepperoni", "b"), ("olives", "o")]);
+    let xml = xdp("", &toppings("choice", r#"<occur max="-1"/>"#), &d);
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let data = crate::parse_datasets(&xml);
+    let form = layout_with_options(&tpl, data.as_ref(), LayoutOptions::default()).unwrap();
+    assert_eq!(members(&form), ["pepperoni", "pepperoni"], "as the data holds (p. 852)");
+    let one = LayoutOptions::default().with_choice_instances(ChoiceInstances::One);
+    let form = layout_with_options(&tpl, data.as_ref(), one).unwrap();
+    assert_eq!(members(&form), ["pepperoni"], "one copied (p. 349)");
 }
 
 #[test]
