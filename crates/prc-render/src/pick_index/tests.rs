@@ -3,7 +3,7 @@
 use super::*;
 use crate::pick;
 use crate::vec3::{normalize, sub};
-use pdfcraft_prc::TriangleMesh;
+use craft_prc::TriangleMesh;
 
 /// A deterministic scatter of `n` small triangles in a 10-unit cube.
 fn scatter(n: usize, seed: u64) -> WorldMesh {
