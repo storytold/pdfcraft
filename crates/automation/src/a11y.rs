@@ -206,6 +206,8 @@ fn review_html(record: &Value) -> Result<String> {
     Ok(html)
 }
 
+/// Running headers and footers listed by `accessibility_autotag_apply`, at most.
+const MAX_RUNNING_LISTED: usize = 200;
 /// Table candidates listed by `accessibility_autotag_apply`, at most.
 const MAX_TABLES_LISTED: usize = 200;
 
@@ -218,7 +220,7 @@ impl Automation {
         let doc = self.doc(a)?;
         let id = doc.id;
         // Read before applying: once tagged, the document is refused. A refusal here is Apply's too.
-        let candidates = doc.autotag_tables().unwrap_or_default();
+        let (running, candidates) = doc.autotag_details().unwrap_or_default();
         let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
         let tags = self.accessibility_tags(a)?;
         let (tables, review): (Vec<_>, Vec<_>) = candidates.iter().partition(|c| c.not_a_table.is_none());
@@ -233,6 +235,9 @@ impl Automation {
                 })
                 .collect()
         };
+        let running_text: Vec<Value> =
+            running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
+        let running_cut = if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() };
         let note = format!(
             "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. {} {} {}",
             format_args!(
@@ -245,11 +250,12 @@ impl Automation {
                 review.len(),
                 if review.len() > MAX_TABLES_LISTED { format!(", first {MAX_TABLES_LISTED}") } else { String::new() },
             ),
-            "Review heading roles, table cells and headers, reading order and remaining accessibility findings manually.",
+            format_args!("{} repeated text objects were marked as pagination artifacts (running_text{running_cut}). Review headings, tables, running text, and reading order manually.", running.len()),
         );
         let out = json!({
             "tags": tags["tags"], "count": tags["count"],
-            "tables": listed(&tables), "tables_to_review": listed(&review), "note": note,
+            "tables": listed(&tables), "tables_to_review": listed(&review),
+            "running_text": running_text, "running_count": running.len(), "note": note,
         });
         Ok(with_warnings(out, warnings))
     }

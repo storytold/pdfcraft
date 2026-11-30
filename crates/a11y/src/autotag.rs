@@ -2,10 +2,10 @@
 //!
 //! Each text object becomes a paragraph, or a heading when its size or weight sets it apart from
 //! the body text ([`crate::autotag_roles`]); either can be retagged with the existing tag-property
-//! tool after human review. Rows of single-line text objects that line up in columns become
-//! `Table` › `TR` › `TH`/`TD` ([`crate::autotag_tables`]). Painted paths, shadings and images
-//! outside text objects are wrapped in `/Artifact BMC … EMC` so the resulting page passes the
-//! tagged-content check.
+//! tool after human review. Running headers, footers and page numbers become pagination
+//! artifacts ([`crate::autotag_running`]); remaining rows of single-line text objects that line
+//! up in columns become `Table` › `TR` › `TH`/`TD` ([`crate::autotag_tables`]).
+//! Painted paths, shadings and images outside text objects are wrapped in `/Artifact BMC … EMC`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +13,7 @@ use pdfcraft_content::{Op, Pieces, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use crate::autotag_roles::{self, Evidence};
+use crate::autotag_running::{self, Edge, Frame, PageText};
 use crate::autotag_tables::{self, Candidate};
 
 const MAX_PAGES: usize = 1_000;
@@ -29,6 +30,21 @@ pub struct AutoTagResult {
     pub pages: usize,
     pub paragraphs: usize,
     pub headings: usize,
+    /// Text objects marked as running header artifacts.
+    pub headers: usize,
+    /// Text objects marked as running footer artifacts, page numbers included.
+    pub footers: usize,
+}
+
+/// A text object auto-tag marks as a running header or footer instead of tagging it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunningText {
+    /// 0-based page index.
+    pub page: usize,
+    /// `"Header"` or `"Footer"`, the artifact subtype written.
+    pub subtype: &'static str,
+    /// The text shown, at most 256 characters.
+    pub text: String,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -53,7 +69,14 @@ struct Plan {
     spans: Vec<(usize, usize)>,
     evidence: Vec<Evidence>,
     artifacts: HashMap<usize, usize>,
-    tables: Vec<Candidate>,
+    frame: Frame,
+}
+
+/// What a text object's span is wrapped in.
+#[derive(Clone, Copy)]
+enum Mark {
+    Tag(usize, &'static str),
+    Running(Edge),
 }
 
 fn unsupported(page: usize, reason: impl Into<String>) -> AutoTagError {
@@ -273,9 +296,8 @@ fn plan_page(
     }
     let resources = page_fonts(doc, &page.dict);
     let evidence = autotag_roles::evidence(doc, fonts, &resources, &parsed.ops, &spans);
-    // Rows are read along user-space x, which a rotated page does not display as rows.
-    let tables = if page.rotation(doc) == 0 { autotag_tables::find(&evidence) } else { Vec::new() };
-    Ok(Plan { page: page.obj, ops: parsed.ops, spans, evidence, artifacts, tables })
+    let frame = Frame { rotation: page.rotation(doc), crop: page.crop(doc) };
+    Ok(Plan { page: page.obj, ops: parsed.ops, spans, evidence, artifacts, frame })
 }
 
 fn plan(doc: &Document) -> Result<Vec<Plan>, AutoTagError> {
@@ -307,21 +329,26 @@ fn plan(doc: &Document) -> Result<Vec<Plan>, AutoTagError> {
     Ok(out)
 }
 
-fn mark_ops(
-    ops: Vec<Op>,
-    starts: &HashMap<usize, (usize, &'static str)>,
-    ends: &HashSet<usize>,
-    artifacts: &HashMap<usize, usize>,
-) -> Result<Vec<Op>, AutoTagError> {
+fn mark_ops(ops: Vec<Op>, starts: &HashMap<usize, Mark>, ends: &HashSet<usize>, artifacts: &HashMap<usize, usize>) -> Result<Vec<Op>, AutoTagError> {
     let artifact_ends: HashSet<usize> = artifacts.values().copied().collect();
     let extra = starts.len().saturating_add(artifacts.len()).saturating_mul(2);
     let mut marked = Vec::with_capacity(ops.len().saturating_add(extra));
     for (at, op) in ops.into_iter().enumerate() {
         let is_artifact = artifacts.contains_key(&at);
-        if let Some(&(mcid, role)) = starts.get(&at) {
+        if let Some(&mark) = starts.get(&at) {
             let mut properties = Dict::new();
-            properties.set(b"MCID".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
-            marked.push(Op::new("BDC", vec![Object::name(role), Object::Dict(properties)]));
+            let tag = match mark {
+                Mark::Tag(mcid, role) => {
+                    properties.set(b"MCID".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
+                    role
+                }
+                Mark::Running(edge) => {
+                    properties.set(b"Type".to_vec(), Object::name("Pagination"));
+                    properties.set(b"Subtype".to_vec(), Object::name(edge.subtype()));
+                    "Artifact"
+                }
+            };
+            marked.push(Op::new("BDC", vec![Object::name(tag), Object::Dict(properties)]));
         } else if is_artifact {
             marked.push(Op::new("BMC", vec![Object::name("Artifact")]));
         }
@@ -383,88 +410,159 @@ pub struct TableCandidate {
     pub not_a_table: Option<&'static str>,
 }
 
-/// The blocks of aligned rows [`autotag_text`] would tag as tables, and those it leaves as
-/// paragraphs for review, in page order. Refuses what `autotag_text` refuses, and changes nothing.
-pub fn table_candidates(doc: &Document) -> Result<Vec<TableCandidate>, AutoTagError> {
+/// The edge each planned text object repeats at, for running text, per page and span.
+fn running(plans: &[Plan]) -> Vec<Vec<Option<Edge>>> {
+    let pages: Vec<PageText<'_>> = plans.iter().map(|p| PageText { frame: p.frame, objects: &p.evidence }).collect();
+    autotag_running::find(&pages, autotag_roles::body_size(plans.iter().flat_map(|p| &p.evidence)))
+}
+
+/// Text that will receive MCIDs, in the same dense order as their parent-tree entries.
+fn non_running<'a>(page: &'a Plan, edges: &'a [Option<Edge>]) -> impl Iterator<Item = &'a Evidence> {
+    page.evidence.iter().zip(edges).filter_map(|(e, edge)| edge.is_none().then_some(e))
+}
+
+fn tabled(page: &Plan, edges: &[Option<Edge>]) -> Vec<Candidate> {
+    // Rows are read along user-space x, which a rotated page does not display as rows.
+    if page.frame.rotation == 0 { autotag_tables::find(non_running(page, edges)) } else { Vec::new() }
+}
+
+/// The pagination artifacts and aligned-text table candidates for Apply, in page order.
+/// This uses the same artifact-first classification and never changes the PDF.
+pub fn autotag_details(doc: &Document) -> Result<(Vec<RunningText>, Vec<TableCandidate>), AutoTagError> {
+    let plans = plan(doc)?;
+    let mut running_out = Vec::new();
+    let mut tables_out = Vec::new();
+    for (page, (p, edges)) in plans.iter().zip(running(&plans)).enumerate() {
+        for (evidence, edge) in p.evidence.iter().zip(&edges) {
+            if let Some(edge) = edge {
+                running_out.push(RunningText { page, subtype: edge.subtype(), text: evidence.text.clone() });
+            }
+        }
+        tables_out.extend(tabled(p, &edges).into_iter().map(|c| {
+            let (columns, header) = c.outcome.as_ref().map_or((0, false), |g| (g.rows.first().map_or(0, Vec::len), g.header));
+            TableCandidate { page, rect: c.rect, rows: c.rows, columns, header, not_a_table: c.outcome.err() }
+        }));
+    }
+    Ok((running_out, tables_out))
+}
+
+/// Running headers, footers and page numbers Apply will mark as artifacts.
+pub fn running_text(doc: &Document) -> Result<Vec<RunningText>, AutoTagError> {
     let plans = plan(doc)?;
     let mut out = Vec::new();
-    for (page, plan) in plans.iter().enumerate() {
-        out.extend(plan.tables.iter().map(|c| {
-            let (columns, header) = c.outcome.as_ref().map_or((0, false), |g| (g.rows.first().map_or(0, Vec::len), g.header));
-            TableCandidate { page, rect: c.rect, rows: c.rows, columns, header, not_a_table: c.outcome.as_ref().err().copied() }
-        }));
+    for (page, (p, edges)) in plans.iter().zip(running(&plans)).enumerate() {
+        for (evidence, edge) in p.evidence.iter().zip(edges) {
+            if let Some(edge) = edge {
+                out.push(RunningText { page, subtype: edge.subtype(), text: evidence.text.clone() });
+            }
+        }
     }
     Ok(out)
 }
 
-/// Tag every text object in an untagged PDF as a paragraph or a heading and mark painted paths, shadings and
+/// Aligned-text blocks Apply will tag as tables or leave as paragraphs.
+pub fn table_candidates(doc: &Document) -> Result<Vec<TableCandidate>, AutoTagError> {
+    autotag_details(doc).map(|(_, tables)| tables)
+}
+
+/// What [`autotag_text`] has written so far.
+struct Written {
+    children: Vec<Object>,
+    numbers: Vec<Object>,
+    result: AutoTagResult,
+}
+
+/// Tag or mark one page's text objects, and write its marked content.
+fn tag_page(
+    next: &mut Document,
+    document: ObjRef,
+    page: Plan,
+    edges: &[Option<Edge>],
+    candidates: &[Candidate],
+    roles: &mut impl Iterator<Item = &'static str>,
+    written: &mut Written,
+) -> Result<(), AutoTagError> {
+    let (mut starts, mut ends, mut parents) = (HashMap::new(), HashSet::new(), Vec::new());
+    let key = i64::try_from(written.result.pages).map_err(|_| AutoTagError::TooManyPages)?;
+    let grids: Vec<_> = candidates.iter().filter_map(|t| t.outcome.as_ref().ok()).collect();
+    let first_cells = autotag_tables::first_cells(&grids);
+    let mut owners = HashMap::new();
+    for (at, &(first, last)) in page.spans.iter().enumerate() {
+        ends.insert(last);
+        if let Some(edge) = edges.get(at).copied().flatten() {
+            starts.insert(first, Mark::Running(edge));
+            let count = if edge == Edge::Top { &mut written.result.headers } else { &mut written.result.footers };
+            *count = count.saturating_add(1);
+            continue;
+        }
+        // Table cells refer to the dense non-artifact index, which is also the next MCID.
+        let mcid = parents.len();
+        if let Some(grid) = first_cells.get(&mcid) {
+            let table = autotag_tables::write(next, document, page.page, grid)?;
+            written.children.push(Object::Ref(table.table));
+            owners.extend(table.cells.into_iter().map(|(i, cell, kind)| (i, (cell, kind))));
+        }
+        if let Some(&(cell, kind)) = owners.get(&mcid) {
+            parents.push(Object::Ref(cell));
+            starts.insert(first, Mark::Tag(mcid, kind));
+            continue;
+        }
+        let role = roles.next().unwrap_or("P");
+        let mut element = Dict::new();
+        element.set(b"Type".to_vec(), Object::name("StructElem"));
+        element.set(b"S".to_vec(), Object::name(role));
+        element.set(b"P".to_vec(), Object::Ref(document));
+        element.set(b"Pg".to_vec(), Object::Ref(page.page));
+        element.set(b"K".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
+        let reference = next.add(element);
+        parents.push(Object::Ref(reference));
+        written.children.push(Object::Ref(reference));
+        starts.insert(first, Mark::Tag(mcid, role));
+        let count = if role == "P" { &mut written.result.paragraphs } else { &mut written.result.headings };
+        *count = count.saturating_add(1);
+    }
+    if !parents.is_empty() {
+        next.update_dict(page.page, |d| d.set(b"StructParents".to_vec(), Object::Int(key)))?;
+        written.numbers.extend([Object::Int(key), Object::Array(parents)]);
+        written.result.pages = written.result.pages.saturating_add(1);
+    }
+    let marked = mark_ops(page.ops, &starts, &ends, &page.artifacts)?;
+    let stream = next.add(Stream::flate(Dict::new(), &serialize_ops(&marked)));
+    next.update_dict(page.page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream)))?;
+    Ok(())
+}
+
+/// Tag every text object in an untagged PDF as a paragraph, heading or table cell, mark running headers,
+/// footers and page numbers as pagination artifacts, and mark painted paths, shadings and
 /// images outside text objects as artifacts. The full structure tree, parent tree and
 /// marked-content IDs are written together. Unsupported operators are refused before any
 /// mutation. On success the caller can use tag-property edits to correct the roles after review.
 pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
     let plans = plan(doc)?;
-    // Table cells are left out of the body style and the heading levels, as they are out of the roles.
-    let in_tables: Vec<HashSet<usize>> = plans.iter().map(|p| autotag_tables::tabled(&p.tables)).collect();
-    let all: Vec<Evidence> = plans
+    let running = running(&plans);
+    let tables: Vec<_> = plans.iter().zip(&running).map(|(p, edges)| tabled(p, edges)).collect();
+    let cells: Vec<_> = tables.iter().map(|candidates| autotag_tables::tabled(candidates)).collect();
+    // Neither pagination artifacts nor table cells contribute to body style or heading levels.
+    let tagged: Vec<Evidence> = plans
         .iter()
-        .zip(&in_tables)
-        .flat_map(|(p, cells)| p.evidence.iter().enumerate().filter(|(i, _)| !cells.contains(i)).map(|(_, e)| *e))
+        .zip(&running)
+        .zip(&cells)
+        .flat_map(|((p, edges), cells)| non_running(p, edges).enumerate().filter(move |(i, _)| !cells.contains(i)).map(|(_, e)| e.clone()))
         .collect();
-    let mut roles = autotag_roles::roles(&all).into_iter();
+    let mut roles = autotag_roles::roles(&tagged).into_iter();
     let mut next = doc.clone();
     let catalog = next.root().ok_or(AutoTagError::NoCatalog)?;
     let (root, document) = (next.add(Object::Null), next.add(Object::Null));
-    let (mut children, mut numbers, mut tagged_pages, mut paragraphs, mut headings) = (Vec::new(), Vec::new(), 0usize, 0usize, 0usize);
-    for page in plans {
-        let tables: Vec<_> = page.tables.iter().filter_map(|t| t.outcome.as_ref().ok()).collect();
+    let result = AutoTagResult { pages: 0, paragraphs: 0, headings: 0, headers: 0, footers: 0 };
+    let mut written = Written { children: Vec::new(), numbers: Vec::new(), result };
+    for ((page, edges), candidates) in plans.into_iter().zip(running).zip(tables) {
         if page.spans.is_empty() && page.artifacts.is_empty() {
             continue;
         }
-        let (mut starts, mut ends) = (HashMap::new(), HashSet::new());
-        if !page.spans.is_empty() {
-            let key = i64::try_from(tagged_pages).map_err(|_| AutoTagError::TooManyPages)?;
-            let mut parents = Vec::with_capacity(page.spans.len());
-            let cells = autotag_tables::first_cells(&tables);
-            let mut owners = HashMap::new();
-            for (mcid, (first, last)) in page.spans.iter().enumerate() {
-                if let Some(grid) = cells.get(&mcid) {
-                    let written = autotag_tables::write(&mut next, document, page.page, grid)?;
-                    children.push(Object::Ref(written.table));
-                    owners.extend(written.cells.into_iter().map(|(i, cell, kind)| (i, (cell, kind))));
-                }
-                if let Some(&(cell, kind)) = owners.get(&mcid) {
-                    parents.push(Object::Ref(cell));
-                    starts.insert(*first, (mcid, kind));
-                    ends.insert(*last);
-                    continue;
-                }
-                let role = roles.next().unwrap_or("P");
-                let mut element = Dict::new();
-                element.set(b"Type".to_vec(), Object::name("StructElem"));
-                element.set(b"S".to_vec(), Object::name(role));
-                element.set(b"P".to_vec(), Object::Ref(document));
-                element.set(b"Pg".to_vec(), Object::Ref(page.page));
-                element.set(b"K".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
-                let reference = next.add(element);
-                parents.push(Object::Ref(reference));
-                children.push(Object::Ref(reference));
-                starts.insert(*first, (mcid, role));
-                ends.insert(*last);
-                if role == "P" {
-                    paragraphs = paragraphs.saturating_add(1);
-                } else {
-                    headings = headings.saturating_add(1);
-                }
-            }
-            next.update_dict(page.page, |d| d.set(b"StructParents".to_vec(), Object::Int(key)))?;
-            numbers.extend([Object::Int(key), Object::Array(parents)]);
-            tagged_pages += 1;
-        }
-        let marked = mark_ops(page.ops, &starts, &ends, &page.artifacts)?;
-        let stream = next.add(Stream::flate(Dict::new(), &serialize_ops(&marked)));
-        next.update_dict(page.page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream)))?;
+        tag_page(&mut next, document, page, &edges, &candidates, &mut roles, &mut written)?;
     }
-    write_structure(&mut next, catalog, root, document, children, numbers, tagged_pages)?;
+    let Written { children, numbers, result } = written;
+    write_structure(&mut next, catalog, root, document, children, numbers, result.pages)?;
     *doc = next;
-    Ok(AutoTagResult { pages: tagged_pages, paragraphs, headings })
+    Ok(result)
 }

@@ -15,7 +15,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_fonts::pdf::Metrics;
 
 /// A line this much larger than body text reads as a heading.
-const HEADING_SIZE_RATIO: f64 = 1.15;
+pub(crate) const HEADING_SIZE_RATIO: f64 = 1.15;
 /// Bold text this much of the body size or more can be a heading by weight.
 const WEIGHT_SIZE_RATIO: f64 = 0.9;
 const MAX_LINES: usize = 3;
@@ -25,9 +25,12 @@ const MAX_CHARS: usize = 200;
 const MAX_SAVED: usize = 64;
 /// Distinct fonts measured per document; text in any further font counts as unstyled.
 const MAX_FONTS: usize = 256;
+/// Characters of an object's text kept for finding running headers and footers; longer text is
+/// body text.
+pub(crate) const MAX_KEPT_CHARS: usize = 256;
 
 /// What one text object shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Evidence {
     /// The size, in user space, carrying the most of the object's characters.
     pub size: f64,
@@ -37,6 +40,13 @@ pub(crate) struct Evidence {
     /// Characters shown, whitespace excluded.
     pub chars: usize,
     pub letters: bool,
+    /// The text shown, at most [`MAX_KEPT_CHARS`] characters, with a space at each line move.
+    pub text: String,
+    /// `[x0, y0, x1, y1]` in user space around each shown string's run from its origin to where
+    /// it advances to, and from its baseline to one font size above. `None` when any of it is in
+    /// glyphs whose widths the font does not declare ([`Metrics::width_declared`]) or that have no
+    /// Unicode mapping, or in a font that writes vertically.
+    pub extent: Option<[f64; 4]>,
     /// `[x0, y0, x1, y1]` in user space: the left and right ends of the text's advance and the
     /// lowest and highest baseline. `None` unless all of it runs left to right along the x axis
     /// in glyphs whose widths the font declares ([`Metrics::width_declared`]) and that have a
@@ -80,10 +90,15 @@ fn half_points(size: f64) -> i64 {
     (size * 2.0).round() as i64
 }
 
+/// The body text size: the size carrying the most characters.
+pub(crate) fn body_size<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Option<f64> {
+    body_style(objects).map(|(size, _)| size)
+}
+
 /// The size carrying the most characters, and whether most of them are bold.
-fn body_style(objects: &[Evidence]) -> Option<(f64, bool)> {
+fn body_style<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Option<(f64, bool)> {
     let mut by_size: HashMap<i64, (usize, usize)> = HashMap::new();
-    for e in objects.iter().filter(|e| e.chars > 0) {
+    for e in objects.into_iter().filter(|e| e.chars > 0) {
         let entry = by_size.entry(half_points(e.size)).or_default();
         entry.0 = entry.0.saturating_add(e.chars);
         if e.bold {
@@ -101,13 +116,15 @@ struct State {
     tlm: Matrix,
     size: f64,
     leading: f64,
+    /// `Ts`, in unscaled text space units.
+    rise: f64,
     /// `Tc`, `Tw` and `Tz` / 100.
     spacing: [f64; 3],
     /// Text render mode 3 or 7: shown text that paints nothing, such as an OCR layer or a
     /// clip-only object.
     invisible: bool,
     metrics: Option<Rc<Metrics>>,
-    /// The font writes vertically, which the places do not measure.
+    /// The font writes vertically, which the extents do not measure.
     vertical: bool,
 }
 
@@ -147,6 +164,12 @@ struct Shown {
     shown: bool,
     moved: bool,
     letters: bool,
+    text: String,
+    kept: usize,
+    extent: Option<[f64; 4]>,
+    /// Text shown whose run is not known: in glyphs without a declared width or a Unicode mapping,
+    /// in a vertical font, or out of range.
+    unbounded: bool,
     place: Option<[f64; 4]>,
     /// Text shown other than left to right along the x axis, in glyphs without a declared width
     /// or a Unicode mapping, or in a vertical font.
@@ -156,14 +179,19 @@ struct Shown {
 
 impl Shown {
     fn show(&mut self, state: &State, bytes: &[u8]) {
+        // A vertical font's glyphs advance down the page, invisible or not, so the text after
+        // them is placed where the extents do not follow.
+        self.unbounded |= state.vertical;
+        self.unplaced |= state.vertical;
         let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible) else {
+            self.unbounded |= state.metrics.is_none();
             self.unplaced |= state.metrics.is_none();
             return;
         };
-        // Codes without a Unicode mapping still paint glyphs, and a vertical font's glyphs
-        // advance down the page: either way the text's place is not known.
+        // Codes without a Unicode mapping still paint glyphs: the text's extent is not known.
         let unmapped = metrics.codes(bytes).iter().any(|&(code, _)| metrics.text_of(code).is_none());
-        self.unplaced |= state.vertical || unmapped;
+        self.unbounded |= unmapped;
+        self.unplaced |= unmapped;
         self.unmapped |= unmapped;
         let text = metrics.decode(bytes);
         let chars = text.chars().filter(|c| !c.is_whitespace()).count();
@@ -175,6 +203,7 @@ impl Shown {
             (self.shown, self.lines) = (true, 1);
         } else if self.moved {
             self.lines = self.lines.saturating_add(1);
+            self.keep(" ");
         }
         self.moved = false;
         let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
@@ -182,21 +211,45 @@ impl Shown {
         if !size.is_finite() || size <= 0.0 || size > 1e6 {
             return;
         }
-        let (run, declared) = advance(state, metrics, bytes);
-        let end = e + run * a;
+        self.keep(&text);
+        let run = advance(state, metrics, bytes);
+        self.unbounded |= !run.declared;
+        let end = e + run.width * a;
         // A negative `Tz` mirrors the glyphs and runs the text right to left.
         let level = a > 0.0 && d > 0.0 && b.abs() <= a * 1e-3 && c.abs() <= d * 1e-3 && state.spacing[2] > 0.0;
-        if level && declared && end.is_finite() && f.is_finite() {
+        if level && run.declared && state.rise == 0.0 && end.is_finite() && f.is_finite() {
             let [x0, y0, x1, y1] = self.place.unwrap_or([e, f, e, f]);
             self.place = Some([x0.min(e).min(end), y0.min(f), x1.max(e).max(end), y1.max(f)]);
         } else {
             self.unplaced = true;
+        }
+        let (low, high) = (state.rise, state.rise + state.size);
+        for along in run.span {
+            let (x, y) = (e + along * a, f + along * b);
+            self.reach(x + low * c, y + low * d);
+            self.reach(x + high * c, y + high * d);
         }
         let entry = self.by_size.entry(half_points(size)).or_default();
         entry.0 = entry.0.saturating_add(chars);
         if metrics.bold {
             entry.1 = entry.1.saturating_add(chars);
         }
+    }
+
+    fn keep(&mut self, text: &str) {
+        for ch in text.chars().take(MAX_KEPT_CHARS.saturating_sub(self.kept)) {
+            self.text.push(ch);
+            self.kept = self.kept.saturating_add(1);
+        }
+    }
+
+    fn reach(&mut self, x: f64, y: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            self.unbounded = true;
+            return;
+        }
+        let [x0, y0, x1, y1] = self.extent.unwrap_or([x, y, x, y]);
+        self.extent = Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)]);
     }
 
     /// A line move counts once text is shown after it, so blank lines and trailing moves do not.
@@ -209,21 +262,60 @@ impl Shown {
         let Some((size, (count, bold))) = self.by_size.into_iter().max_by_key(|&(s, (n, _))| (n, s)) else {
             return Evidence { unmapped: self.unmapped, ..Evidence::default() };
         };
-        let place = self.place.filter(|_| !self.unplaced);
-        let (lines, letters, unmapped) = (self.lines, self.letters, self.unmapped);
-        Evidence { size: size as f64 / 2.0, bold: bold.saturating_mul(2) > count, lines, chars, letters, place, unmapped }
+        Evidence {
+            size: size as f64 / 2.0,
+            bold: bold.saturating_mul(2) > count,
+            lines: self.lines,
+            chars,
+            letters: self.letters,
+            text: self.text,
+            extent: self.extent.filter(|_| !self.unbounded),
+            place: self.place.filter(|_| !self.unplaced),
+            unmapped: self.unmapped,
+        }
     }
 }
 
-/// The text width `bytes` advances by, in unscaled text space (§9.4.4), and whether the font
-/// declares every glyph's width.
-fn advance(state: &State, metrics: &Metrics, bytes: &[u8]) -> (f64, bool) {
+/// How far a string's glyphs move and reach along the text line, in unscaled text space (§9.4.4).
+struct Run {
+    /// The advance past the string.
+    width: f64,
+    /// The lowest and highest points any glyph or the advance reaches: negative spacing can
+    /// pull glyphs back over each other, so the ends of the run alone do not bound them.
+    /// Non-finite when the spacing or size is.
+    span: [f64; 2],
+    /// Whether the font declares every glyph's width.
+    declared: bool,
+}
+
+fn advance(state: &State, metrics: &Metrics, bytes: &[u8]) -> Run {
     let [char_spacing, word_spacing, scale] = state.spacing;
-    let (width, declared) = metrics.codes(bytes).into_iter().fold((0.0, true), |(sum, declared), (code, len)| {
+    let (mut at, mut low, mut high, mut declared) = (0.0f64, 0.0f64, 0.0f64, true);
+    for (code, len) in metrics.codes(bytes) {
+        let glyph = metrics.width(code) * state.size;
+        (low, high) = (low.min(at).min(at + glyph), high.max(at).max(at + glyph));
         let word = if metrics.is_space(code, len) { word_spacing } else { 0.0 };
-        (sum + metrics.width(code) * state.size + char_spacing + word, declared && metrics.width_declared(code))
-    });
-    (width * scale, declared)
+        at += glyph + char_spacing + word;
+        declared &= metrics.width_declared(code);
+    }
+    // `min` and `max` drop a NaN, but once `at` is not finite it stays so: pass it on instead.
+    let span = if at.is_finite() { [low.min(at), high.max(at)] } else { [at, at] };
+    Run { width: at * scale, span: span.map(|v| v * scale), declared }
+}
+
+/// Whether `font` writes vertically: a Type 0 font whose `/Encoding` is a predefined CMap name
+/// ending in `-V`, or an embedded CMap whose `/WMode` is 1 (§9.7.5).
+fn vertical(doc: &Document, font: &Object) -> bool {
+    let font = doc.resolve(font);
+    let Some(font) = font.as_dict() else { return false };
+    if font.get(b"Subtype").map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name) != Some(b"Type0".as_slice()) {
+        return false;
+    }
+    match font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref() {
+        Some(Object::Name(n)) => n.ends_with(b"-V"),
+        Some(Object::Stream(s)) => s.dict.int(b"WMode") == Some(1),
+        _ => false,
+    }
 }
 
 /// Shows `bytes` in `object`, if any, then moves the text matrix past them.
@@ -231,7 +323,7 @@ fn show(state: &mut State, object: Option<&mut Shown>, bytes: &[u8]) {
     if let Some(o) = object {
         o.show(state, bytes);
     }
-    let moved = state.metrics.as_ref().map_or(0.0, |m| advance(state, m, bytes).0);
+    let moved = state.metrics.as_ref().map_or(0.0, |m| advance(state, m, bytes).width);
     state.tm = Matrix::translate(moved, 0.0).then(&state.tm);
 }
 
@@ -239,6 +331,7 @@ fn show(state: &mut State, object: Option<&mut Shown>, bytes: &[u8]) {
 fn text_op(state: &mut State, object: Option<&mut Shown>, op: &Op) {
     match op.op.as_slice() {
         b"TL" => state.leading = op.num(0).unwrap_or(state.leading),
+        b"Ts" => state.rise = op.num(0).unwrap_or(state.rise),
         b"Tr" => state.invisible = matches!(op.num(0), Some(m) if m == 3.0 || m == 7.0),
         b"Tc" => state.spacing[0] = op.num(0).unwrap_or(state.spacing[0]),
         b"Tw" => state.spacing[1] = op.num(0).unwrap_or(state.spacing[1]),
@@ -308,21 +401,6 @@ fn text_op(state: &mut State, object: Option<&mut Shown>, op: &Op) {
     }
 }
 
-/// Whether `font` writes vertically: a Type 0 font whose `/Encoding` is a predefined CMap name
-/// ending in `-V`, or an embedded CMap whose `/WMode` is 1 (§9.7.5).
-fn vertical(doc: &Document, font: &Object) -> bool {
-    let font = doc.resolve(font);
-    let Some(font) = font.as_dict() else { return false };
-    if font.get(b"Subtype").map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name) != Some(b"Type0".as_slice()) {
-        return false;
-    }
-    match font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref() {
-        Some(Object::Name(n)) => n.ends_with(b"-V"),
-        Some(Object::Stream(s)) => s.dict.int(b"WMode") == Some(1),
-        _ => false,
-    }
-}
-
 /// The evidence for each `(BT, ET)` operator span of a page, in order. `resources` is the page's
 /// `/Font` resource dictionary; `fonts` is shared by the document's pages.
 pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops: &[Op], spans: &[(usize, usize)]) -> Vec<Evidence> {
@@ -333,6 +411,7 @@ pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops:
         tlm: Matrix::IDENTITY,
         size: 0.0,
         leading: 0.0,
+        rise: 0.0,
         spacing: [0.0, 0.0, 1.0],
         invisible: false,
         metrics: None,
@@ -389,7 +468,7 @@ mod tests {
     use super::*;
 
     fn text(size: f64, chars: usize) -> Evidence {
-        Evidence { size, bold: false, lines: 1, chars, letters: true, place: None, unmapped: false }
+        Evidence { size, bold: false, lines: 1, chars, letters: true, ..Evidence::default() }
     }
 
     fn bold(e: Evidence) -> Evidence {
@@ -477,24 +556,16 @@ mod tests {
         let found = walk(
             b"q 2 0 0 2 0 0 cm BT /F1 1 Tf 9 0 0 9 10 10 Tm (Title) Tj ET Q BT /F1 12 Tf 10 50 Td (one) Tj T* (two) ' 0 -14 Td (three) Tj ET BT ET",
         );
-        assert_eq!(
-            Evidence { place: None, ..found[0] },
-            Evidence { size: 18.0, bold: true, lines: 1, chars: 5, letters: true, place: None, unmapped: false }
-        );
-        assert_eq!(
-            Evidence { place: None, ..found[1] },
-            Evidence { size: 12.0, bold: true, lines: 3, chars: 11, letters: true, place: None, unmapped: false }
-        );
+        assert_eq!(found[0], Evidence { size: 18.0, bold: true, lines: 1, chars: 5, letters: true, ..found[0].clone() });
+        assert_eq!(found[1], Evidence { size: 12.0, bold: true, lines: 3, chars: 11, letters: true, ..found[1].clone() });
+        assert_eq!(found[0].text, "Title");
         // "Title" is 2.056 em wide in Helvetica-Bold, at 18 units from x 20.
+        assert_eq!(rounded(found[0].extent), Some([20.0, 20.0, 57.008, 38.0]), "the run and one font size above it, through Tm and cm");
+        assert_eq!(found[1].text, "one two three");
         assert_eq!(rounded(found[0].place), Some([20.0, 20.0, 57.008, 20.0]));
-        // The longest line is "three", 2.445 em at 12 from x 10; the baselines run from 50 to 36.
         assert_eq!(rounded(found[1].place), Some([10.0, 36.0, 39.34, 50.0]));
         assert_eq!(found[2], Evidence::default());
         assert_eq!(found.len(), 3);
-    }
-
-    fn rounded(place: Option<[f64; 4]>) -> Option<[f64; 4]> {
-        place.map(|p| p.map(|v| (v * 1000.0).round() / 1000.0))
     }
 
     #[test]
@@ -522,6 +593,46 @@ mod tests {
         assert_eq!(found[1].place, None, "no /Widths, and Helvetica only a guess");
         assert_eq!(found[2].place, None, "b is past /Widths");
         assert_eq!(rounded(found[3].place), Some([0.0, 0.0, 5.0, 0.0]), "a is in /Widths");
+    }
+
+    #[test]
+    fn text_rise_moves_the_extent() {
+        // Ts is text space, so a 2x Tm doubles it; it outlives BT and is undone by Q.
+        let found = walk(b"q BT /F1 10 Tf 2 0 0 2 72 760 Tm -180 Ts (Body) Tj ET BT /F1 10 Tf 1 0 0 1 72 760 Tm (Still) Tj ET Q BT /F1 10 Tf 1 0 0 1 72 760 Tm (Back) Tj ET");
+        // Body, Still and Back are 2.5, 1.834 and 2.39 em wide in Helvetica-Bold.
+        assert_eq!(rounded(found[0].extent), Some([72.0, 400.0, 122.0, 420.0]));
+        assert_eq!(rounded(found[1].extent), Some([72.0, 580.0, 90.34, 590.0]));
+        assert_eq!(rounded(found[2].extent), Some([72.0, 760.0, 95.9, 770.0]));
+    }
+
+    fn rounded(extent: Option<[f64; 4]>) -> Option<[f64; 4]> {
+        extent.map(|p| p.map(|v| (v * 1000.0).round() / 1000.0))
+    }
+
+    #[test]
+    fn the_extent_follows_the_run_in_any_direction_with_spacing() {
+        // Turned to run down the page, "Body" reaches 30 units below its origin; one font size
+        // up is to the right. Tc 1 adds 4, TJ -500 adds 6, and Tz 50 halves the whole run.
+        let found = walk(b"q BT /F1 12 Tf 0 -1 1 0 72 760 Tm (Body) Tj ET BT /F1 12 Tf 1 Tc 50 Tz 1 0 0 1 72 700 Tm [(Bo) -500 (dy)] TJ ET Q");
+        assert_eq!(rounded(found[0].extent), Some([72.0, 730.0, 84.0, 760.0]));
+        assert_eq!(rounded(found[1].extent), Some([72.0, 700.0, 92.0, 712.0]));
+    }
+
+    #[test]
+    fn text_in_widths_the_font_does_not_declare_has_no_extent() {
+        let found = walk(b"BT /F2 10 Tf (a) Tj ET BT /F3 10 Tf (ab) Tj ET BT /F3 10 Tf (a) Tj ET BT /F1 10 Tf (a) Tj /F9 10 Tf (b) Tj ET");
+        assert_eq!(found[0].extent, None, "no /Widths, and Helvetica only a guess");
+        assert_eq!(found[1].extent, None, "b is past /Widths");
+        assert_eq!(rounded(found[2].extent), Some([0.0, 0.0, 5.0, 10.0]), "a is in /Widths");
+        assert_eq!(found[3].extent, None, "part of it has no font");
+    }
+
+    #[test]
+    fn an_origin_past_f64_leaves_no_extent() {
+        // Two translations near f64::MAX add up to infinity; the text is kept, its position is not.
+        let far = format!("{}.0", "9".repeat(308));
+        let found = walk(format!("q 1 0 0 1 {far} 0 cm BT /F1 10 Tf 1 0 0 1 {far} 0 Tm (far) Tj ET Q").as_bytes());
+        assert_eq!((found[0].text.as_str(), found[0].extent), ("far", None));
     }
 
     #[test]
@@ -578,5 +689,41 @@ mod tests {
         let found = walk_type0(b"BT /V 12 Tf 72 760 Td <00410042> Tj ET BT /H 12 Tf 72 760 Td <00410042> Tj ET");
         assert_eq!((found[0].chars, found[0].place), (2, None));
         assert_eq!(rounded(found[1].place), Some([72.0, 760.0, 96.0, 760.0]));
+    }
+
+    #[test]
+    fn text_in_glyphs_without_a_unicode_mapping_has_no_extent() {
+        // A mapped header and, in the same object, unmapped glyphs further down the page: the
+        // object reaches the body, though its text is only the header's.
+        let found = walk_type0(b"BT /F1 12 Tf 72 760 Td (Header) Tj /U 12 Tf 0 -360 Td <00410042> Tj ET BT /H 12 Tf 72 760 Td <00410042> Tj ET");
+        assert_eq!((found[0].text.as_str(), found[0].extent), ("Header", None));
+        assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 96.0, 772.0]), "mapped Type 0 text keeps its extent");
+    }
+
+    #[test]
+    fn text_after_invisible_vertical_text_has_no_extent() {
+        // The invisible glyph moves the text 360 units down the page before "Body" is shown.
+        let found = walk_type0(b"BT /V 360 Tf 3 Tr 72 760 Td <0041> Tj /F1 12 Tf 0 Tr (Body) Tj ET BT /F1 12 Tf 72 760 Td (Body) Tj ET");
+        assert_eq!((found[0].text.as_str(), found[0].extent), ("Body", None));
+        assert!(found[1].extent.is_some());
+    }
+
+    #[test]
+    fn spacing_past_f64_leaves_no_extent() {
+        // Tc and Tw near f64::MAX each overflow to infinity and cancel to NaN on the first space.
+        let big = format!("1.0e{}", 999);
+        let found =
+            walk(format!("BT /F1 10 Tf {big} Tc -{big} Tw 72 760 Td ( Body) Tj ET BT /F1 10 Tf 0 Tc 0 Tw 72 760 Td ( Body) Tj ET").as_bytes());
+        assert_eq!((found[0].text.as_str(), found[0].extent), (" Body", None));
+        assert!(found[1].extent.is_some());
+    }
+
+    #[test]
+    fn text_in_a_vertical_font_has_no_extent() {
+        // Thirty glyphs at 12 run 360 units down the page in a vertical font, not along x.
+        let glyphs = format!("<{}>", "0041".repeat(30));
+        let found = walk_type0(format!("BT /V 12 Tf 72 760 Td {glyphs} Tj ET BT /H 12 Tf 72 760 Td {glyphs} Tj ET").as_bytes());
+        assert_eq!((found[0].chars, found[0].extent), (30, None));
+        assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 432.0, 772.0]));
     }
 }

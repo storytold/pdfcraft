@@ -84,9 +84,9 @@ impl Row {
 }
 
 /// The table candidates among one page's text objects, top to bottom.
-pub(crate) fn find(objects: &[Evidence]) -> Vec<Candidate> {
+pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<Candidate> {
     let (mut items, mut others) = (Vec::new(), Vec::new());
-    for (index, e) in objects.iter().enumerate().filter(|(_, e)| e.chars > 0 || e.unmapped) {
+    for (index, e) in objects.into_iter().enumerate().filter(|(_, e)| e.chars > 0 || e.unmapped) {
         match e.place.filter(|_| e.lines == 1 && e.size > 0.0) {
             Some([x0, y, x1, _]) => items.push(Item { index, x0, x1, y, size: e.size, chars: e.chars, bold: e.bold }),
             None => others.push((index, e.place)),
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].rows, found[0].columns, found[0].header, found[0].not_a_table), (3, 3, false, None));
         let mut doc = page(&content, "");
-        assert_eq!(autotag_text(&mut doc).unwrap(), AutoTagResult { pages: 1, paragraphs: 0, headings: 0 });
+        assert_eq!(autotag_text(&mut doc).unwrap(), AutoTagResult { pages: 1, paragraphs: 0, headings: 0, headers: 0, footers: 0 });
         assert_eq!(kinds(&doc), table(&["TD"; 9]));
         // Without a header row the table fails only the header rule.
         assert_eq!(not_passed(&doc), [(Rule::TableHeaders, Status::Failed)]);
@@ -545,7 +545,7 @@ mod tests {
         ]
         .concat();
         let mut doc = page(&content, "");
-        assert_eq!(autotag_text(&mut doc).unwrap(), AutoTagResult { pages: 1, paragraphs: 1, headings: 0 });
+        assert_eq!(autotag_text(&mut doc).unwrap(), AutoTagResult { pages: 1, paragraphs: 1, headings: 0, headers: 0, footers: 0 });
         assert_eq!(kinds(&doc)[..3], ["Document", "P", "Table"]);
     }
 
