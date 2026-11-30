@@ -59,7 +59,7 @@ impl PdfCraftApp {
         let changes = std::mem::take(&mut self.watch_changes);
         for change in changes {
             if !self.reload_changed_files
-                || !self.session.get(change.key).and_then(|doc| doc.path.as_deref()).is_some_and(|path| Path::new(path) == change.path)
+                || self.session.get(change.key).and_then(|doc| doc.path.as_deref()).is_none_or(|path| Path::new(path) != change.path)
             {
                 continue;
             }
