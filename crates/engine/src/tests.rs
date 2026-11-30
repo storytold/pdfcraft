@@ -13511,6 +13511,25 @@ fn a_static_xfa_forms_script_values_are_not_held_to_max_len() {
     assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].total[0]")), Some("init"));
 }
 
+/// Importing data into a static form whose template has scripts replaces every value too: a field the file doesn't name
+/// is emptied, and its scripts don't read the old value back from the field.
+#[test]
+fn xfa_data_import_on_a_static_scripted_form_empties_the_fields_it_lacks() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("")), None).expect("opens");
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_default();
+    let (name, inner) = ("form1[0].page1[0].name[0]", "form1[0].page1[0].#subform[0].inner[0]");
+    s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("Ada".into()) }).expect("fills it");
+    assert_eq!(value(&s, inner), vec!["calc:Ada".to_string()], "{:?}", s.take_js_output(id));
+    let file = b"<form1><page1><total>t</total></page1></form1>".to_vec();
+    s.apply(id, Edit::ImportData { name: "d.xml".into(), bytes: Arc::new(file) }).expect("imports");
+    assert!(value(&s, name).iter().all(String::is_empty), "{:?}: {:?}", value(&s, name), s.take_js_output(id));
+    assert_eq!(value(&s, inner), vec!["inner".to_string()], "the calculation reads no name");
+    let cos = pdfcraft_cos::Document::open(s.save_bytes(id).expect("saves")).expect("reopens");
+    let data = pdfcraft_xfa::data_of(&cos).expect("the data");
+    assert!(data.text_at(&pdfcraft_xfa::som_to_path(name)).is_none_or(str::is_empty));
+}
+
 /// A laid-out XFA form's `/MaxLen` comes from its template's `maxChars`, which holds its scripts' values too: only a
 /// static form's script values pass it.
 #[test]
