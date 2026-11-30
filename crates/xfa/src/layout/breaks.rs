@@ -26,8 +26,8 @@ impl Layouter<'_> {
     }
 
     /// One break. A page or content area the flow has placed nothing in yet is the new one
-    /// already, so the flow stays there, unless `startNew` asks for a fresh one after the layout
-    /// has started. A target the flow is already in is kept unless `startNew` is set. `after`: a
+    /// already, so the flow stays there, unless `startNew` asks for a fresh one, on the first page
+    /// too (p. 362). A target the flow is already in is kept unless `startNew` is set. `after`: a
     /// `breakAfter`, which leaves what was just laid out behind whether or not it placed anything.
     fn apply_break(&mut self, target: Option<&str>, mode: BreakMode, after: bool) -> Result<(), XfaError> {
         if mode.content_area {
@@ -44,11 +44,10 @@ impl Layouter<'_> {
             self.select_break_area(idx);
         }
         let on_target = target.is_some_and(|t| self.on_page_area(t));
-        let fresh = mode.start_new && self.flow_started();
         if on_target && !mode.start_new {
             return Ok(());
         }
-        if after || fresh || self.page_has_flow() {
+        if after || mode.start_new || self.page_has_flow() {
             return self.break_frames_to(0.0, true, idx);
         }
         if let Some(idx) = idx
@@ -73,7 +72,7 @@ impl Layouter<'_> {
         }
         let (Some(keys), Some((idx, i))) = (keys, named) else {
             let placed = self.cur.as_ref().is_some_and(|c| c.placed);
-            if after || placed || (start_new && self.flow_started()) {
+            if after || placed || start_new {
                 return self.break_frames(0.0, false);
             }
             return Ok(());
