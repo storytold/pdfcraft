@@ -106,7 +106,8 @@ fn rgb(c: [f64; 3]) -> Rgb {
 fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
     let mut seen: Vec<*const crate::layout::Block> = Vec::new();
     let mut need: Option<fit::Condense> = None;
-    for r in runs {
+    // A run Word sets as space alone (a leader its tab stop draws) has no glyphs to keep.
+    for r in runs.iter().filter(|r| !r.text.trim().is_empty()) {
         let b = r.block;
         let ptr: *const crate::layout::Block = b;
         if seen.contains(&ptr) || seen.len() >= MAX_CONDENSED_BLOCKS || b.rotation.abs() > 0.1 {
@@ -126,6 +127,84 @@ fn condensed(runs: &[crate::layout::Run]) -> Option<fit::Condense> {
         };
     }
     need
+}
+
+/// Where (points, x) the text of `run` reaches at byte `at` of it: the share of its characters
+/// before `at`, of its block's first row.
+fn x_at(run: &crate::layout::Run, at: usize) -> f64 {
+    let row = crate::layout::first_row(run.block);
+    let chars = run.text.chars().count();
+    let before = run.text.get(..at).map_or(chars, |t| t.chars().count());
+    if chars == 0 {
+        return row[0];
+    }
+    row[0] + (row[2] - row[0]).max(0.0) * before as f64 / chars as f64
+}
+
+/// The leaders of a paragraph's `runs` ([`crate::flow::leaders`]) as tab stops of a column that
+/// starts at `left` and is `width` wide: each leader that leads to text on its line becomes a
+/// tab, and its stop a right-aligned one with the leader's dot where the text after it ends (at
+/// the next leader, or at the line's end), as a table of contents sets an entry's number flush
+/// right after the dots. Word then draws the dots across whatever room its own fonts leave,
+/// where the dots as text would set wider or narrower than the PDF's and wrap the line.
+fn leader_tabs(runs: &mut [crate::layout::Run], left: f64, width: f64) -> Vec<TabStop> {
+    use crate::layout::first_row;
+    if !(left.is_finite() && width.is_finite() && width > 0.0) {
+        return Vec::new();
+    }
+    let found: Vec<(usize, crate::flow::Leader)> =
+        runs.iter().enumerate().flat_map(|(i, r)| crate::flow::leaders(&r.text).into_iter().map(move |l| (i, l))).collect();
+    let mut stops: Vec<TabStop> = Vec::new();
+    let mut taken: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+    for (n, (i, l)) in found.iter().enumerate() {
+        let Some(run) = runs.get(*i) else { continue };
+        let row = first_row(run.block);
+        // The text after the leader up to the next leader on the line, or to the line's end.
+        let next = found.get(n + 1).filter(|(j, _)| runs.get(*j).is_some_and(|r| same_line(first_row(r.block), row)));
+        let mut end = f64::NEG_INFINITY;
+        for (j, r) in runs.iter().enumerate().skip(*i) {
+            if !same_line(first_row(r.block), row) {
+                break;
+            }
+            let from = if j == *i { l.span.end } else { 0 };
+            let to = next.filter(|(k, _)| *k == j).map_or(r.text.len(), |(_, m)| m.span.start);
+            if r.text.get(from..to).is_some_and(|t| !t.trim().is_empty()) {
+                end = end.max(if to < r.text.len() { x_at(r, to) } else { first_row(r.block)[2] });
+            }
+            if next.is_some_and(|(k, _)| *k == j) {
+                break;
+            }
+        }
+        if !end.is_finite() {
+            continue;
+        }
+        let leader = if l.dot == '\u{00B7}' { TabLeader::MiddleDot } else { TabLeader::Dot };
+        stops.push(TabStop { pos: layout_number((end - left).clamp(0.0, width)) as f32, align: TabAlign::Right, leader });
+        taken.push((*i, l.span.clone()));
+    }
+    // Each taken leader becomes a tab, last first, so the spans before it stay where they are.
+    for (i, span) in taken.into_iter().rev() {
+        if let Some(r) = runs.get_mut(i)
+            && r.text.get(span.clone()).is_some()
+        {
+            r.text.replace_range(span, "\t");
+        }
+    }
+    stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    // Word keeps a stop's position in twentieths of a point: closer stops are one.
+    stops.dedup_by(|a, b| (a.pos - b.pos).abs() < 0.05);
+    stops
+}
+
+/// Sets the leaders of paragraph `p`'s `runs` as tabs and their stops ([`leader_tabs`]) in the
+/// column `(left, right)`; whether it has any.
+fn leader_stops(p: &mut Paragraph, runs: &mut [crate::layout::Run], (left, right): (f64, f64)) -> bool {
+    let stops = leader_tabs(runs, left, right - left);
+    if stops.is_empty() {
+        return false;
+    }
+    p.props.tabs.get_or_insert_with(Vec::new).extend(stops);
+    true
 }
 
 /// A row's text as the PDF sets it: the text its width covers, that width (points), and what the
@@ -1194,6 +1273,8 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
+                // A line with a leader runs from its start to its tab stop: it is set from the left.
+                let led = word && leader_stops(&mut p, &mut runs, column(sec));
                 if word && let Some(first) = runs.first() {
                     let bbox = runs.iter().fold(first.block.rect, |a, r| {
                         [a[0].min(r.block.rect[0]), a[1].min(r.block.rect[1]), a[2].max(r.block.rect[2]), a[3].max(r.block.rect[3])]
@@ -1205,7 +1286,7 @@ impl<'a> Builder<'a> {
                     // box is its longest line, only centring can be told: a ragged-right paragraph
                     // would read as right-aligned.
                     let one_line = bbox[3] - bbox[1] <= size * 1.7;
-                    if p.props.numbering.is_none() {
+                    if p.props.numbering.is_none() && !led {
                         p.props.align = geometry::align(bbox, column(sec)).filter(|a| one_line || *a == Align::Center);
                     }
                     let band = p.props.shading.and_then(|_| self.lone_band(bbox));

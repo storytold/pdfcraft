@@ -5190,3 +5190,33 @@ fn a_leader_is_a_row_of_one_dot_longer_than_an_ellipsis() {
     assert_eq!(crate::flow::leaders(&long).len(), 1);
     assert_eq!(crate::flow::leaders(&format!("{long}x{long}")).len(), 2);
 }
+
+/// The body paragraphs Word reads back from the docx of `pages`.
+fn read_paragraphs(pages: &[Page]) -> Vec<craft_wordmodel::Paragraph> {
+    let doc = craft_docx::read(&docx(pages, "Contents")).unwrap();
+    doc.body.iter().filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p.clone()) } else { None }).collect()
+}
+
+/// A leader becomes a tab, and its stop a right-aligned one with the leader's dot where the
+/// number ends: Word draws the dots across the room its own fonts leave. An ellipsis stays text.
+#[test]
+fn a_leader_is_a_right_tab_stop_that_draws_its_dots() {
+    use craft_wordmodel::props::{TabAlign, TabLeader};
+    for (size, dot, leader) in [(10.0, '.', TabLeader::Dot), (8.0, '.', TabLeader::Dot), (12.0, '\u{00B7}', TabLeader::MiddleDot)] {
+        let mut page = contents_page(&CONTENTS, size, 1.2, dot, false);
+        page.blocks.push(Block { size, ..block("Wait . . . and see", 72.0, 300.0, 200.0, 300.0 + 1.3 * size) });
+        let paras = read_paragraphs(&[page]);
+        for (k, title) in CONTENTS.iter().enumerate() {
+            let p = paras.iter().find(|p| p.plain_text().contains(title)).unwrap();
+            assert_eq!(p.plain_text().trim_end(), format!("{title}\t{}", 11 + 7 * k), "{size}");
+            let tabs = p.props.tabs.clone().unwrap_or_default();
+            // The number ends at 540 pt, 468 pt into the column that starts at 72 pt.
+            assert!(
+                tabs.iter().any(|t| t.align == TabAlign::Right && t.leader == leader && (f64::from(t.pos) - 468.0).abs() < 1.0),
+                "{size}: {tabs:?}"
+            );
+        }
+        let prose = paras.iter().find(|p| p.plain_text().contains("Wait")).unwrap();
+        assert!(prose.plain_text().contains(". . .") && prose.props.tabs.is_none(), "{:?}", prose.plain_text());
+    }
+}
