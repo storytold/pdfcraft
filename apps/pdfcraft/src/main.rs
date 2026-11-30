@@ -645,6 +645,13 @@ fn app_creator<'a>(
         #[cfg(target_os = "macos")]
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        #[cfg(target_os = "linux")]
+        if let Some(window) = cc.winit_window() {
+            use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+            if window.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_))) {
+                app.use_wayland_clipboard(&cc.egui_ctx);
+            }
+        }
         let exit_watch = nightly_watch.clone();
         app.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, true)));
         #[cfg(target_os = "macos")]
