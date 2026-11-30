@@ -7107,6 +7107,23 @@ fn form_javascript_validates_calculates_and_formats() {
 }
 
 #[test]
+fn copying_a_field_on_the_same_page_is_one_undo_step_and_persists() {
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let before = s.get(id).unwrap().form.len();
+    s.apply(id, Edit::CopyField { name: "go".into(), widget: 0, page: 0, count: 1, offset: [12.0, -12.0] }).unwrap();
+    assert_eq!(s.get(id).unwrap().form.len(), before + 1);
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Copy field"));
+    assert_eq!(s.get(id).unwrap().form.iter().filter(|f| f.name == "go#1").count(), 1);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().form.len(), before);
+    s.redo(id).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let reopened = s.open("form.pdf", None, saved, None).unwrap();
+    assert_eq!(s.get(reopened).unwrap().form.iter().filter(|f| f.name == "go#1").count(), 1);
+}
+
+#[test]
 fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_properties() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
