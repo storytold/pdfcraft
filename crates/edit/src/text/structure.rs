@@ -7,6 +7,7 @@
 //! and lines of two elements never are, whatever their geometry suggests.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
@@ -85,11 +86,113 @@ const STANDARD: &[&[u8]] = &[
     b"Artifact",
 ];
 
-/// For each MCID on the page's own content, the object number of the block-level structure
-/// element it belongs to. Empty for an untagged page, a broken tree, or content in forms (whose
-/// MCIDs belong to the form's own `/StructParents`).
+/// Most structure objects one [`StructureCache`] keeps; past them, objects are read from the
+/// document each time they are needed, as without a cache.
+const MAX_CACHED_OBJECTS: usize = 1 << 16;
+
+/// The structure tree of one document as a run of its pages reads it: each object the walks
+/// resolve (number-tree nodes, structure elements) read from the document once, and the last
+/// page's walk, which reading a page's lines and then its blocks both ask for.
+///
+/// Every page's walk reads the parent-tree leaf that holds its MCIDs, which in a long document
+/// holds hundreds of kilobytes of direct arrays, and the elements up from its content, which
+/// share their ancestors with every other page's. The document's own object cache is bounded and
+/// a large tree outgrows it, so without this each page would read those again, and reading a
+/// document's pages would take time in its page count times the size of its tree.
+///
+/// It borrows the document, so the document can't change while it holds what it read.
+pub struct StructureCache<'d> {
+    doc: &'d Document,
+    objects: HashMap<ObjRef, Arc<Object>>,
+    last: Option<(i64, Structure)>,
+    /// Objects read from the document (tests only).
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl<'d> StructureCache<'d> {
+    /// An empty cache for `doc`.
+    pub fn new(doc: &'d Document) -> Self {
+        Self {
+            doc,
+            objects: HashMap::new(),
+            last: None,
+            #[cfg(test)]
+            reads: 0,
+        }
+    }
+
+    /// The document it reads.
+    pub fn document(&self) -> &'d Document {
+        self.doc
+    }
+
+    /// `o` resolved ([`Document::resolve`]), an indirect object read from the document only the
+    /// first time.
+    fn resolve(&mut self, o: &Object) -> Arc<Object> {
+        let Object::Ref(r) = o else { return Arc::new(o.clone()) };
+        if let Some(held) = self.objects.get(r) {
+            return held.clone();
+        }
+        #[cfg(test)]
+        {
+            self.reads = self.reads.saturating_add(1);
+        }
+        let held = self.doc.resolve(o);
+        if self.objects.len() < MAX_CACHED_OBJECTS {
+            self.objects.insert(*r, held.clone());
+        }
+        held
+    }
+
+    /// `f` of `o` resolved: a direct object is borrowed as it is, not copied (a number-tree
+    /// leaf's direct `/Nums` can be very large).
+    fn with<R>(&mut self, o: &Object, f: impl FnOnce(&Object) -> R) -> R {
+        match o {
+            Object::Ref(_) => f(&self.resolve(o)),
+            direct => f(direct),
+        }
+    }
+
+    /// The dictionary `o` resolves to.
+    fn dict(&mut self, o: &Object) -> Option<Dict> {
+        self.with(o, |o| o.as_dict().cloned())
+    }
+
+    /// [`page_structure`] of `page`, the last page's walk again when `page` is keyed as it was.
+    fn page_structure(&mut self, page: &Dict) -> Structure {
+        let key = page.get(b"StructParents").and_then(|k| self.with(k, Object::as_int));
+        if let (Some(key), Some((last, structure))) = (key, &self.last)
+            && key == *last
+        {
+            return structure.clone();
+        }
+        let structure = page_structure(self, page);
+        if let Some(key) = key {
+            self.last = Some((key, structure.clone()));
+        }
+        structure
+    }
+
+    /// For each MCID on the page's own content, the object number of the block-level structure
+    /// element it belongs to. Empty for an untagged page, a broken tree, or content in forms
+    /// (whose MCIDs belong to the form's own `/StructParents`).
+    pub(crate) fn page_elements(&mut self, page: &Dict) -> HashMap<i64, u32> {
+        self.page_structure(page).0
+    }
+
+    /// For each block-level element on the page that is in a table cell, that cell; and for
+    /// each block-level element the heading level its type gives it (0 for a paragraph, a cell
+    /// or any other type that is not a heading).
+    pub(crate) fn page_cells_and_levels(&mut self, page: &Dict) -> (HashMap<u32, TableCell>, HashMap<u32, u8>) {
+        let (_, cells, levels) = self.page_structure(page);
+        (cells, levels)
+    }
+}
+
+/// [`StructureCache::page_elements`] of `page`, read afresh.
 pub(crate) fn page_elements(doc: &Document, page: &Dict) -> HashMap<i64, u32> {
-    page_structure(doc, page).0
+    StructureCache::new(doc).page_elements(page)
 }
 
 /// Where a block-level element sits in a table (ISO 32000-2 §14.8.4.8.2: `Table` > `TR` >
@@ -127,12 +230,10 @@ fn table_span(doc: &Document, dict: &Dict, key: &[u8]) -> u32 {
     found.filter(|n| *n >= 1).map_or(1, |n| u32::try_from(n).unwrap_or(MAX_SPAN).min(MAX_SPAN))
 }
 
-/// For each block-level element on the page that is in a table cell, that cell; and for each
-/// block-level element the heading level its type gives it (0 for a paragraph, a cell or any
-/// other type that is not a heading).
+/// [`StructureCache::page_cells_and_levels`] of `page`, read afresh.
+#[cfg(test)]
 pub(crate) fn page_cells_and_levels(doc: &Document, page: &Dict) -> (HashMap<u32, TableCell>, HashMap<u32, u8>) {
-    let (_, cells, levels) = page_structure(doc, page);
-    (cells, levels)
+    StructureCache::new(doc).page_cells_and_levels(page)
 }
 
 /// The heading level a block-level element's type gives it: 1 to 6 for `H1` to `H6`, 1 for `H`,
@@ -150,29 +251,35 @@ fn heading_level(kind: &[u8]) -> u8 {
 type Structure = (HashMap<i64, u32>, HashMap<u32, TableCell>, HashMap<u32, u8>);
 
 /// [`page_elements`], the elements' table cells and their heading levels in one walk.
-fn page_structure(doc: &Document, page: &Dict) -> Structure {
+fn page_structure(cache: &mut StructureCache, page: &Dict) -> Structure {
     let (mut out, mut cells, mut levels) = (HashMap::new(), HashMap::new(), HashMap::new());
-    let Some(key) = page.get(b"StructParents").and_then(|k| doc.resolve(k).as_int()) else { return (out, cells, levels) };
-    let Some(root) = doc.trailer().get(b"Root").and_then(|r| doc.dict(r)) else { return (out, cells, levels) };
-    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| doc.dict(t)) else { return (out, cells, levels) };
-    let roles = tree.get(b"RoleMap").and_then(|m| doc.dict(m)).unwrap_or_default();
-    let Some(parents) = tree.get(b"ParentTree").and_then(|p| doc.dict(p)) else { return (out, cells, levels) };
-    let Some(array) = number_tree_get(doc, &parents, key) else { return (out, cells, levels) };
-    let Some(array) = doc.resolve(&array).as_array().cloned() else { return (out, cells, levels) };
+    let doc = cache.doc;
+    let Some(key) = page.get(b"StructParents").and_then(|k| cache.with(k, Object::as_int)) else { return (out, cells, levels) };
+    let Some(root) = doc.trailer().get(b"Root").and_then(|r| cache.dict(r)) else { return (out, cells, levels) };
+    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| cache.dict(t)) else { return (out, cells, levels) };
+    let roles = tree.get(b"RoleMap").and_then(|m| cache.dict(m)).unwrap_or_default();
+    let Some(parents) = tree.get(b"ParentTree").and_then(|p| cache.dict(p)) else { return (out, cells, levels) };
+    let Some(array) = number_tree_get(cache, &parents, key) else { return (out, cells, levels) };
+    let Some(array) = cache.with(&array, |a| a.as_array().cloned()) else { return (out, cells, levels) };
     let mut blocks: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
     for (mcid, entry) in array.iter().enumerate().take(MAX_MCIDS) {
         let Some(element) = entry.as_ref() else { continue };
-        let block = *blocks.entry(element).or_insert_with(|| {
-            let block = block_of(doc, &roles, element);
-            if let Some(b) = block {
-                if let Some(cell) = cell_of(doc, &roles, b) {
-                    cells.insert(b.num, cell);
+        let block = match blocks.get(&element) {
+            Some(block) => *block,
+            None => {
+                let block = block_of(cache, &roles, element);
+                if let Some(b) = block {
+                    if let Some(cell) = cell_of(cache, &roles, b) {
+                        cells.insert(b.num, cell);
+                    }
+                    let held = cache.resolve(&Object::Ref(b));
+                    let kind = held.as_dict().and_then(|d| d.get(b"S").and_then(Object::as_name).map(|s| role(&roles, s))).unwrap_or_default();
+                    levels.insert(b.num, heading_level(&kind));
                 }
-                let kind = doc.dict(&Object::Ref(b)).and_then(|d| d.get(b"S").and_then(Object::as_name).map(|s| role(&roles, s))).unwrap_or_default();
-                levels.insert(b.num, heading_level(&kind));
+                blocks.insert(element, block);
+                block
             }
-            block
-        });
+        };
         if let (Some(block), Ok(mcid)) = (block, i64::try_from(mcid)) {
             out.insert(mcid, block.num);
         }
@@ -183,18 +290,19 @@ fn page_structure(doc: &Document, page: &Dict) -> Structure {
 /// The table cell `block` is in: the nearest `TH`/`TD` up its `/P` chain (the block itself
 /// included), then that cell's `TR` and the row's `Table`. `None` outside a table, or when the
 /// chain does not reach a row and a table within the step budget.
-fn cell_of(doc: &Document, roles: &Dict, block: ObjRef) -> Option<TableCell> {
+fn cell_of(cache: &mut StructureCache, roles: &Dict, block: ObjRef) -> Option<TableCell> {
     let mut at = Some(block);
     // The cell found so far, its row and table filled in on the way up.
     let (mut cell, mut row): (Option<TableCell>, Option<u32>) = (None, None);
     for _ in 0..MAX_PARENT_STEPS {
         let r = at?;
-        let dict = doc.dict(&Object::Ref(r))?;
+        let held = cache.resolve(&Object::Ref(r));
+        let dict = held.as_dict()?;
         let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
         match (kind.as_slice(), cell, row) {
             (b"TD" | b"TH", None, _) => {
                 let header = kind.as_slice() == b"TH";
-                let (row_span, col_span) = (table_span(doc, &dict, b"RowSpan"), table_span(doc, &dict, b"ColSpan"));
+                let (row_span, col_span) = (table_span(cache.doc, dict, b"RowSpan"), table_span(cache.doc, dict, b"ColSpan"));
                 cell = Some(TableCell { table: 0, row: 0, cell: r.num, header, row_span, col_span });
             }
             (b"TR", Some(_), None) => row = Some(r.num),
@@ -209,35 +317,48 @@ fn cell_of(doc: &Document, roles: &Dict, block: ObjRef) -> Option<TableCell> {
 }
 
 /// The value a number tree (§7.9.7) holds for `key`, within the node and depth budgets.
-fn number_tree_get(doc: &Document, root: &Dict, key: i64) -> Option<Object> {
-    let mut stack: Vec<(Dict, usize)> = vec![(root.clone(), 0)];
+///
+/// Nodes are borrowed as the document holds them, never copied: a leaf's `/Nums` is commonly
+/// hundreds of kilobytes of direct arrays (an MCID array per page), and the tree is looked up for
+/// every page.
+fn number_tree_get(cache: &mut StructureCache, root: &Dict, key: i64) -> Option<Object> {
+    let mut stack: Vec<(Arc<Object>, usize)> = vec![(Arc::new(Object::Dict(root.clone())), 0)];
     let mut visited = 0usize;
     while let Some((node, depth)) = stack.pop() {
         visited += 1;
         if visited > MAX_TREE_NODES {
             return None;
         }
-        if let Some(limits) = node.get(b"Limits").map(|l| doc.resolve(l)).and_then(|l| l.as_array().cloned()) {
-            let bound = |i: usize| limits.get(i).and_then(Object::as_int);
-            if let (Some(lo), Some(hi)) = (bound(0), bound(1))
-                && (key < lo || key > hi)
-            {
+        let Some(node) = node.as_dict() else { continue };
+        if let Some(limits) = node.get(b"Limits") {
+            let outside = cache.with(limits, |limits| {
+                let limits = limits.as_array().map_or(&[][..], Vec::as_slice);
+                let bound = |i: usize| limits.get(i).and_then(Object::as_int);
+                matches!((bound(0), bound(1)), (Some(lo), Some(hi)) if key < lo || key > hi)
+            });
+            if outside {
                 continue;
             }
         }
-        if let Some(nums) = node.get(b"Nums").map(|n| doc.resolve(n)).and_then(|n| n.as_array().cloned()) {
-            for pair in nums.chunks(2) {
-                if let [k, v] = pair
-                    && doc.resolve(k).as_int() == Some(key)
-                {
-                    return Some(v.clone());
-                }
+        if let Some(nums) = node.get(b"Nums") {
+            let doc = cache.doc;
+            let found = cache.with(nums, |nums| {
+                let nums = nums.as_array().map_or(&[][..], Vec::as_slice);
+                // Keys are commonly direct numbers; an indirect one is resolved.
+                nums.chunks(2).find_map(|pair| match pair {
+                    [k, v] if k.as_int().or_else(|| k.as_ref().and_then(|_| doc.resolve(k).as_int())) == Some(key) => Some(v.clone()),
+                    _ => None,
+                })
+            });
+            if found.is_some() {
+                return found;
             }
         }
         if depth < MAX_TREE_DEPTH
-            && let Some(kids) = node.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned())
+            && let Some(kids) = node.get(b"Kids")
         {
-            stack.extend(kids.iter().filter_map(|kid| doc.dict(kid)).map(|kid| (kid, depth + 1)));
+            let kids = cache.with(kids, |kids| kids.as_array().cloned()).unwrap_or_default();
+            stack.extend(kids.iter().map(|kid| cache.resolve(kid)).filter(|kid| kid.as_dict().is_some()).map(|kid| (kid, depth + 1)));
         }
     }
     None
@@ -260,13 +381,14 @@ fn role(roles: &Dict, name: &[u8]) -> Vec<u8> {
 
 /// The block-level element `element` is in: the nearest of [`BLOCKS`] up its `/P` chain, or the
 /// list item a little further up (a label and a paragraph of one item are one paragraph).
-fn block_of(doc: &Document, roles: &Dict, element: ObjRef) -> Option<ObjRef> {
+fn block_of(cache: &mut StructureCache, roles: &Dict, element: ObjRef) -> Option<ObjRef> {
     let mut at = Some(element);
     let mut found: Option<ObjRef> = None;
     let mut since_found = 0usize;
     for _ in 0..MAX_PARENT_STEPS {
         let Some(r) = at else { break };
-        let Some(dict) = doc.dict(&Object::Ref(r)) else { break };
+        let held = cache.resolve(&Object::Ref(r));
+        let Some(dict) = held.as_dict() else { break };
         let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
         if kind.as_slice() == b"LI" {
             return Some(r);
@@ -356,7 +478,7 @@ mod tests {
         let b = doc.add(Object::Dict(dict(vec![("S", name("X")), ("P", Object::Ref(a))])));
         doc.set(a, Object::Dict(dict(vec![("S", name("Y")), ("P", Object::Ref(b))])));
         let roles = dict(vec![("X", name("Y")), ("Y", name("X"))]);
-        assert_eq!(block_of(&doc, &roles, a), None);
+        assert_eq!(block_of(&mut StructureCache::new(&doc), &roles, a), None);
         assert_eq!(role(&roles, b"X").len(), 1);
     }
 
@@ -406,5 +528,48 @@ mod tests {
         assert_eq!(cells.get(&outside.num), None);
         assert_eq!(cells.get(&stray.num), None, "a row in no table");
         assert_eq!(page_elements(&doc, &page).len(), 4);
+    }
+
+    /// A long document's pages share their structure: each page's paragraph is under the same
+    /// deep chain of sections, and its MCIDs are in one of a few parent-tree leaves. Reading every
+    /// page through one cache reads each object once, however many pages there are; reading each
+    /// page afresh reads the leaves and the chain again for every page.
+    #[test]
+    fn reading_every_page_reads_each_structure_object_once() {
+        const PAGES: i64 = 96;
+        const PER_LEAF: i64 = 8;
+        const DEPTH: usize = 12;
+        let mut doc = Document::new_empty();
+        let root = doc.add(Object::Null);
+        let el = |doc: &mut Document, s: &str, parent: ObjRef| doc.add(Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(parent))])));
+        let mut parent = el(&mut doc, "Document", root);
+        for _ in 0..DEPTH {
+            parent = el(&mut doc, "Div", parent);
+        }
+        let paragraphs: Vec<ObjRef> = (0..PAGES).map(|_| el(&mut doc, "P", parent)).collect();
+        let leaves: Vec<Object> = paragraphs
+            .chunks(PER_LEAF as usize)
+            .zip((0..).step_by(PER_LEAF as usize))
+            .map(|(chunk, first): (&[ObjRef], i64)| {
+                let nums = chunk.iter().zip(first..).flat_map(|(p, key)| [Object::Int(key), Object::Array(vec![Object::Ref(*p); 4])]).collect();
+                let limits = Object::Array(vec![Object::Int(first), Object::Int(first + PER_LEAF - 1)]);
+                Object::Ref(doc.add(Object::Dict(dict(vec![("Limits", limits), ("Nums", Object::Array(nums))]))))
+            })
+            .collect();
+        let tree = doc.add(Object::Dict(dict(vec![("Kids", Object::Array(leaves))])));
+        doc.set(root, Object::Dict(dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Ref(tree))])));
+        let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        let objects = PAGES as usize + DEPTH + 4 + (PAGES / PER_LEAF) as usize;
+
+        let mut cache = StructureCache::new(&doc);
+        for (key, paragraph) in (0..PAGES).zip(&paragraphs) {
+            let page = dict(vec![("StructParents", Object::Int(key))]);
+            let elements = cache.page_elements(&page);
+            assert_eq!(elements, page_elements(&doc, &page), "page {key} reads as it does alone");
+            assert_eq!(elements.get(&3), Some(&paragraph.num));
+            assert_eq!(cache.page_cells_and_levels(&page), page_cells_and_levels(&doc, &page));
+        }
+        assert!(cache.reads <= objects, "{} objects read for {objects} in the document", cache.reads);
     }
 }

@@ -362,6 +362,8 @@ impl crate::Document {
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
         let mut image_bytes = image_budget;
+        // What the pages read of the document's structure tree, read once for all of them.
+        let mut structure = pdfcraft_edit::StructureCache::new(cos);
         let pages = self
             .info
             .pages
@@ -372,7 +374,7 @@ impl crate::Document {
                 // CropBox offsets and precede /Rotate and /UserUnit.
                 let visible_rect = |r: [f64; 4]| view_rect(info, r);
                 let unit = display_unit(info);
-                let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
+                let reading = pdfcraft_edit::reading_blocks_within(&mut structure, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
                 let cells = reading.cells;
                 let elements = reading.elements;

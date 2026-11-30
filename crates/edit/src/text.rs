@@ -42,13 +42,13 @@ mod interp;
 mod lines;
 mod rewrite;
 mod structure;
-pub use structure::TableCell;
+pub use structure::{StructureCache, TableCell};
 
 #[cfg(test)]
 use blocks::wrap;
 pub use blocks::{
     BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RowBreak, RunSources, TextBlock, block_overlapping, clear_block, reading_blocks,
-    reading_blocks_checked, replace_block, text_blocks,
+    reading_blocks_checked, reading_blocks_within, replace_block, text_blocks,
 };
 use blocks::{kept_words, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};

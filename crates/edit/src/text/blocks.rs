@@ -1,6 +1,7 @@
 use super::interp::{Carry, interpret};
 use super::lines::{content_streams, joined, page_dict, reading_lines, rewritten_contents, show_side_effects, splice, text_lines};
 use super::rewrite::{LineEdit, coincident_ops, rewrite_block};
+use super::structure::StructureCache;
 use super::{Document, EditError, HashMap, Natural, Object, Op, TextLine, group_blocks, regions};
 
 /// An editable text region: adjacent runs on visual rows, followed by aligned rows.
@@ -456,10 +457,18 @@ pub struct ReadingBlocks {
 /// whose `/Contents` alone runs past its decode budget is an [`EditError::Invalid`], not a
 /// truncated result.
 pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBlocks, EditError> {
-    let (lines, truncated) = reading_lines(doc, page)?;
+    reading_blocks_within(&mut StructureCache::new(doc), page)
+}
+
+/// [`reading_blocks_checked`] for one of a run of pages of a document, which share what
+/// `structure` reads of its structure tree: reading every page of a long Tagged PDF reads each
+/// part of its tree once rather than once for every page.
+pub fn reading_blocks_within(structure: &mut StructureCache, page: usize) -> Result<ReadingBlocks, EditError> {
+    let doc = structure.document();
+    let (lines, truncated) = reading_lines(structure, page)?;
     let blocks = regions::group_reading_blocks(&lines);
     let tagged = lines.iter().any(|l| l.element.is_some());
-    let (in_table, levels_of) = if tagged { super::structure::page_cells_and_levels(doc, &page_dict(doc, page)?.dict) } else { Default::default() };
+    let (in_table, levels_of) = if tagged { structure.page_cells_and_levels(&page_dict(doc, page)?.dict) } else { Default::default() };
     let elements: Vec<Option<u32>> = blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element)).collect();
     let cells = elements.iter().map(|e| e.and_then(|e| in_table.get(&e).copied())).collect();
     let levels = elements.iter().map(|e| e.and_then(|e| levels_of.get(&e).copied())).collect();

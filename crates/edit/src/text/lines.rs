@@ -849,8 +849,10 @@ pub(crate) fn form_call(
 /// The lines a page shows as it reads, including text drawn by form XObjects (which
 /// [`text_lines`] leaves out because it can only rewrite the page's own streams). Lines from a
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
-/// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
-pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+/// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread. The page's
+/// structure is read through `structure`, which a run of pages shares.
+pub(super) fn reading_lines(structure: &mut super::structure::StructureCache, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+    let doc = structure.document();
     struct Walk<'a> {
         doc: &'a Document,
         lines: Vec<TextLine>,
@@ -948,7 +950,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let ops = pieces.parse().ops;
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
-    carry.elements = std::rc::Rc::new(super::structure::page_elements(doc, &p.dict));
+    carry.elements = std::rc::Rc::new(structure.page_elements(&p.dict));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
     // A visual-order Indic font draws pre-base vowel signs before their consonant.
