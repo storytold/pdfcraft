@@ -10,13 +10,14 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::automation::dock as dock_rpc;
 use craft::behavior::dock::{
-    Action, Column, DockEdge, DockError, DockPlacement, Floating, Group, Layout, Node, PanelState, Permissions, SplitSize, Target, Workspace,
+    Action, Column, DockEdge, DockError, DockPlacement, Floating, Group, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target,
+    Workspace, node_at,
 };
 use craft::behavior::{Axis, DockSide, IconId};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _};
-use craft::ui::docking::{DockConfig, DockPanels, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
+use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, SizeLimits};
+use craft::ui::docking::{DockConfig, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
@@ -370,6 +371,8 @@ pub(crate) struct DockSpecs {
     toolbar_title: String,
     /// The number of cells of the toolbar's rail.
     toolbar_cells: usize,
+    /// Maximum body height for a toolbar docked across the page. The dock adds its strip allowance.
+    toolbar_body_height: Option<f32>,
     /// The page area's title.
     document_title: String,
 }
@@ -397,6 +400,7 @@ impl DockSpecs {
             tools_footer: !calc_order && super::tools::has_footer(app),
             toolbar_title: tl!("Toolbar").to_string(),
             toolbar_cells: crate::hotbar::rail_cells(app),
+            toolbar_body_height: None,
             document_title: crate::i18n::t("Document").to_owned(),
         }
     }
@@ -406,7 +410,13 @@ impl PanelSpecs<PanelId> for DockSpecs {
     fn spec(&self, panel: &PanelId) -> PanelSpec {
         let command = CommandRef::with_params("view.panel", json!({ "panel": panel.name() }));
         match panel {
-            PanelId::Toolbar => crate::hotbar::panel_spec(&self.toolbar_title, self.toolbar_cells),
+            PanelId::Toolbar => {
+                let spec = crate::hotbar::panel_spec(&self.toolbar_title, self.toolbar_cells);
+                match self.toolbar_body_height {
+                    Some(height) => spec.limits(SizeLimits::at_most(egui::vec2(SizeLimits::BOUND, height))),
+                    None => spec,
+                }
+            }
             PanelId::Document => PanelSpec::new(self.document_title.clone()).canvas(),
             PanelId::Tools => {
                 let spec = PanelSpec::new(self.tools_title.clone()).command(command);
@@ -435,8 +445,20 @@ impl PanelSpecs<PanelId> for DockSpecs {
 }
 
 /// Reads the specs' inputs from the app, moving the specs' revision only when one changed.
-fn refresh_specs(app: &mut PdfCraftApp) {
-    let specs = DockSpecs::of(app);
+fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui) {
+    let mut specs = DockSpecs::of(app);
+    let layout = app.dock.layout();
+    if let Some(PanelPlace::Node(path)) = layout.place(&PanelId::Toolbar)
+        && let Some((_, parent)) = path.split_last()
+        && let Some(Node::Split { axis: Axis::Y, .. }) = layout.root.as_ref().and_then(|root| node_at(root, parent))
+    {
+        // A top/bottom edge drop starts with a quarter of the page. Cap that frame at the
+        // height of the wrapped tools, footer and grip, including for already saved layouts.
+        let width = app.hotbar.layout_width.unwrap_or(ui.available_width()).max(1.0);
+        let sizes = DockSizes::of_scope(ui);
+        let measured = crate::hotbar::measure_rail(app, ui, width);
+        specs.toolbar_body_height = Some((measured + sizes.grip - sizes.strip).max(0.0));
+    }
     if *app.dock_specs != specs {
         *app.dock_specs = specs;
     }
@@ -475,6 +497,10 @@ impl DockPanels<PanelId> for Panels<'_> {
         match at {
             GroupAt::Measure(width) if panels.contains(&PanelId::Toolbar) => Some(crate::hotbar::measure_rail(self.app, ui, width)),
             GroupAt::Show(rect) if panels.contains(&PanelId::Toolbar) => {
+                if self.app.hotbar.layout_width != Some(rect.width()) {
+                    self.app.hotbar.layout_width = Some(rect.width());
+                    ui.ctx().request_repaint();
+                }
                 crate::hotbar::show_rail(self.app, ui);
                 Some(rect.height())
             }
@@ -590,7 +616,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let anchor = rail_anchor(app);
     keep_toolbar_in_the_margin(app);
     fit_tools_to_window(app, ui);
-    refresh_specs(app);
+    refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
     // they show; their commands open them.
