@@ -26,7 +26,7 @@ fn an_app_ron_from_the_last_release_imports_every_family_once() {
         "last_session": { "files": [{ "path": "/tmp/a.pdf" }], "active": 0 },
     })
     .to_string();
-    let first_ron = format!("{{\"printcraft\": {}}}", ron_string(&printcraft));
+    let first_ron = format!(r#"{{"pdfcraft": "broken JSON", "printcraft": {}}}"#, ron_string(&printcraft));
     let second_ron = format!("{{\"pdfcraft\": {}}}", ron_string(r#"{"author":"Stale"}"#));
     std::fs::write(first.join("app.ron"), &first_ron).unwrap();
     std::fs::write(second.join("app.ron"), &second_ron).unwrap();

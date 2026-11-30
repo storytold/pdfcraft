@@ -336,7 +336,14 @@ pub fn dictionary_dir() -> Option<PathBuf> {
 fn legacy_folders() -> Vec<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut folders = Vec::new();
+        // A portable 0.22 installation kept app.ron alongside its own data. Importing
+        // a desktop profile here would both lose that installation's preferences and
+        // expose unrelated recent documents in a portable copy.
+        let resolved = resolution();
+        if matches!(resolved.rule, craft::settings::Rule::Portable | craft::settings::Rule::EnvVar(_) | craft::settings::Rule::Isolated(_)) {
+            return resolved.dir.iter().cloned().collect();
+        }
+        let mut folders: Vec<_> = resolved.dir.iter().cloned().collect();
         #[cfg(not(any(windows, target_os = "macos")))]
         {
             let config = std::env::var_os("XDG_CONFIG_HOME")
@@ -387,7 +394,13 @@ fn parse_app_ron_printcraft(bytes: &[u8]) -> Parsed {
 fn parse_app_ron(bytes: &[u8], key: &str) -> Parsed {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let json = craft::window::restore::legacy::eframe_app_ron_entry(text, key).ok_or_else(|| format!("no `{key}` entry"))?;
-    Ok(import_json(&json))
+    // An eframe file may contain an empty, damaged or older app entry. Returning a
+    // successful all-default profile would suppress the next usable migration source.
+    let parsed = import_json(&json);
+    if let Some(error) = parsed.1.iter().find(|error| error.section.is_empty()) {
+        return Err(error.message.clone());
+    }
+    Ok(parsed)
 }
 
 /// The web has no `app.ron` (its [`legacy_folders`] are none), and the framework's reader of one is native.
