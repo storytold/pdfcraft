@@ -554,6 +554,34 @@ fn autotag_apply_tags_headings_by_size_across_pages() {
     assert_eq!(nesting["status"], "passed", "{check}");
 }
 
+/// #8840: Apply lists what to check where `accessibility_check` would put a finding, keeps its
+/// other keys, and lists only its own call's items after an undo and a second Apply.
+#[test]
+fn autotag_apply_lists_review_items_for_its_own_call() {
+    let dir = workdir("autotag-review");
+    let body = "BT /FR 11 Tf 72 670 Td (Body text that runs long enough to be the most common style) Tj ET";
+    let page1 = format!("BT /FB 11 Tf 72 700 Td (Overview) Tj ET {body}");
+    std::fs::write(dir.join("review.pdf"), bold_and_regular_pdf(&page1, body)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "review.pdf" }))["doc"].as_u64().unwrap();
+    let applied = ok(&mut a, "accessibility_autotag_apply", json!({ "doc": doc }));
+    for key in ["tags", "count", "running_text", "running_count", "note"] {
+        assert!(applied.get(key).is_some(), "{key} kept: {applied}");
+    }
+    let items = applied["review_items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{applied}");
+    let item = &items[0];
+    assert_eq!((item["kind"].as_str(), item["page"].as_u64()), (Some("heading_by_weight"), Some(1)));
+    let heading = applied["tags"].as_array().unwrap().iter().find(|t| t["type"] == "H1").unwrap();
+    assert_eq!((&item["object"], &item["object_generation"]), (&heading["object"], &heading["generation"]));
+    assert_eq!(item["bbox_user_space"].as_array().map(Vec::len), Some(4));
+    assert!(!item["message"].as_str().unwrap().is_empty());
+
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    let again = ok(&mut a, "accessibility_autotag_apply", json!({ "doc": doc }));
+    assert_eq!(again["review_items"].as_array().map(Vec::len), Some(1), "{again}");
+}
+
 /// #7065: Apply marks a running header and a numbered footer as pagination artifacts and lists
 /// them, and tags a body line that repeats mid-page like any other text.
 #[test]

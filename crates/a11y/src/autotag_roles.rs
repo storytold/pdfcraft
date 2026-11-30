@@ -22,7 +22,7 @@ const MAX_LINES: usize = 3;
 const MAX_WEIGHT_LINES: usize = 2;
 const MAX_CHARS: usize = 200;
 /// Saved graphics states followed; deeper `q` nesting keeps the current state.
-const MAX_SAVED: usize = 64;
+pub(crate) const MAX_SAVED: usize = 64;
 /// Distinct fonts measured per document; text in any further font counts as unstyled.
 const MAX_FONTS: usize = 256;
 /// Characters of an object's text kept for finding running headers and footers; longer text is
@@ -49,16 +49,33 @@ pub(crate) struct Evidence {
     pub extent: Option<[f64; 4]>,
 }
 
+/// How a text object is tagged, and why, for what a person should review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Role {
+    /// `H1`–`H6` or `P`.
+    pub tag: &'static str,
+    /// A heading only because it is bold: it is not [`HEADING_SIZE_RATIO`] times the body size.
+    pub by_weight: bool,
+    /// For a heading tagged at a shallower level than its style ranks (to skip no level, or
+    /// capped at 6), the 1-based level the style ranks; can be past 6.
+    pub ranked: Option<usize>,
+}
+
 /// The structure type for each text object, in document order: `H1`–`H6` or `P`.
 pub(crate) fn roles(objects: &[Evidence]) -> Vec<&'static str> {
+    judged(objects).into_iter().map(|r| r.tag).collect()
+}
+
+/// [`roles`], with why each heading is one and the level its style ranks where that is not the
+/// level it gets.
+pub(crate) fn judged(objects: &[Evidence]) -> Vec<Role> {
     const HEADINGS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
-    let Some((body, body_bold)) = body_style(objects) else { return vec!["P"; objects.len()] };
-    let candidate = |e: &Evidence| {
-        let fits = e.lines >= 1 && e.lines <= MAX_LINES && e.chars <= MAX_CHARS && e.letters;
-        let by_size = e.size >= body * HEADING_SIZE_RATIO;
-        let by_weight = e.bold && !body_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= body * WEIGHT_SIZE_RATIO;
-        fits && (by_size || by_weight)
-    };
+    const PARAGRAPH: Role = Role { tag: "P", by_weight: false, ranked: None };
+    let Some((body, body_bold)) = body_style(objects) else { return vec![PARAGRAPH; objects.len()] };
+    let fits = |e: &Evidence| e.lines >= 1 && e.lines <= MAX_LINES && e.chars <= MAX_CHARS && e.letters;
+    let by_size = |e: &Evidence| e.size >= body * HEADING_SIZE_RATIO;
+    let by_weight = |e: &Evidence| e.bold && !body_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= body * WEIGHT_SIZE_RATIO;
+    let candidate = |e: &Evidence| fits(e) && (by_size(e) || by_weight(e));
     let mut styles: Vec<(i64, bool)> = objects.iter().filter(|e| candidate(e)).map(|e| (half_points(e.size), e.bold)).collect();
     styles.sort_by(|a, b| b.cmp(a));
     styles.dedup();
@@ -68,12 +85,13 @@ pub(crate) fn roles(objects: &[Evidence]) -> Vec<&'static str> {
         .iter()
         .map(|e| {
             if !candidate(e) {
-                return "P";
+                return PARAGRAPH;
             }
-            let rank = ranks.get(&(half_points(e.size), e.bold)).copied().unwrap_or(0);
-            let level = rank.saturating_add(1).min(previous.saturating_add(1)).min(HEADINGS.len());
+            let rank = ranks.get(&(half_points(e.size), e.bold)).copied().unwrap_or(0).saturating_add(1);
+            let level = rank.min(previous.saturating_add(1)).min(HEADINGS.len());
             previous = level;
-            HEADINGS.get(level.saturating_sub(1)).copied().unwrap_or("P")
+            let Some(&tag) = HEADINGS.get(level.saturating_sub(1)) else { return PARAGRAPH };
+            Role { tag, by_weight: !by_size(e), ranked: (level < rank).then_some(rank) }
         })
         .collect()
 }

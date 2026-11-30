@@ -219,8 +219,23 @@ impl Automation {
         let id = doc.id;
         // Read before applying: once tagged, the document is refused. A refusal here is Apply's too.
         let running = doc.autotag_running_text().unwrap_or_default();
-        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
+        let (review, out) = self.session.with_own_js_output(id, |s| s.autotag_text(id)).map_err(failed)?;
+        let warnings = out.errors;
         let tags = self.accessibility_tags(a)?;
+        // Named as `accessibility_check` names a finding's place, so a caller reads both alike.
+        let review_items: Vec<Value> = review
+            .iter()
+            .map(|r| {
+                json!({
+                    "kind": r.kind.id(),
+                    "page": r.page + 1,
+                    "object": r.object.map(|o| o.num),
+                    "object_generation": r.object.map(|o| o.generation),
+                    "bbox_user_space": r.bbox,
+                    "message": r.message,
+                })
+            })
+            .collect();
         let listed: Vec<Value> =
             running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
         let note = format!(
@@ -230,7 +245,10 @@ impl Automation {
             running.len(),
             if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() },
         );
-        let out = json!({ "tags": tags["tags"], "count": tags["count"], "running_text": listed, "running_count": running.len(), "note": note });
+        let out = json!({
+            "tags": tags["tags"], "count": tags["count"], "running_text": listed, "running_count": running.len(), "note": note,
+            "review_items": review_items,
+        });
         Ok(with_warnings(out, warnings))
     }
 
