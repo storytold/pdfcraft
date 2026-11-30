@@ -1016,6 +1016,16 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("function,function"), "{o:?}");
     }
 
+    /// A stand-in is an object to `typeof`, as the node it stands for would be; only the methods read on it are functions.
+    #[test]
+    fn stand_ins_are_objects_and_their_methods_functions() {
+        let src = "[typeof xfa.template, typeof xfa.template.ui, typeof this.border.fill, typeof xfa.datasets.nodes, \
+                   typeof xfa.template.ui.resolveNode, typeof xfa.template.ui.resolveNode('#text'), \
+                   typeof xfa.datasets.createNode('dataGroup', 'LOV').loadXML].join()";
+        let o = go(src, "form1[0].page1[0].total[0]", "calculate");
+        assert_eq!(o.result.as_deref(), Some("object,object,object,object,function,object,function"), "{o:?}");
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]
