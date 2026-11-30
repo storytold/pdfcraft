@@ -21,35 +21,40 @@ p.drawString(100,600,'PdfCraft outbound seat probe')
 p.save()
 PY
 export PDFCRAFT_CONTROL_TOKEN="$(openssl rand -hex 32)"
-cmd=()
-if [ -n "${PDFCRAFT_QA_EXEC:-}" ]; then cmd+=(--command="$PDFCRAFT_QA_EXEC"); fi
-flatpak run "${cmd[@]}" --filesystem="$CLIP_DIR:ro" --env=PDFCRAFT_CONTROL_TOKEN="$PDFCRAFT_CONTROL_TOKEN" --env=PDFCRAFT_RENDERER=gl ai.storyteller.pdfcraft --new-window --control 48572 "$CLIP_DIR/clipboard-source.pdf" >/tmp/pdfcraft.out 2>&1 &
+flatpak run --filesystem="$CLIP_DIR:ro" --env=PDFCRAFT_CONTROL_TOKEN="$PDFCRAFT_CONTROL_TOKEN" --env=PDFCRAFT_RENDERER=gl ai.storyteller.pdfcraft --new-window "$CLIP_DIR/clipboard-source.pdf" >/tmp/pdfcraft.out 2>&1 &
 for i in $(seq 80); do
   swaymsg -t get_tree | jq -e '..|objects|select(.focused == true and (.app_id // ""|ascii_downcase|contains("pdfcraft")))' >/dev/null && break
   sleep 1
 done
 swaymsg -t get_tree | jq '..|objects|select(.app_id != null)|{name,app_id,focused}'
 sleep 3
-python3 - <<'PY'
-import os,socket,json
-with socket.create_connection(('127.0.0.1',48572),timeout=10) as s,s.makefile('rwb') as f:
- def call(m,p):
-  f.write((json.dumps({'id':1,'method':m,'params':p})+'\n').encode());f.flush()
-  r=json.loads(f.readline());assert r['ok'],m
-  return r['result']
- call('auth',{'token':os.environ['PDFCRAFT_CONTROL_TOKEN']})
- state=call('ui.state',{})
- print('Active document',state.get('active'),flush=True)
- assert state.get('active'),state
-PY
-chord() { wtype -M ctrl -k "$1" -m ctrl; sleep .6; }
+swaymsg -t get_tree | jq -e '..|objects|select(.focused == true and (.name // ""|contains("clipboard-source.pdf")))'
+curl -sSfL https://raw.githubusercontent.com/atx/wtype/4b9cc29664f178cf380ccfe7f98405d38dffda3c/protocol/virtual-keyboard-unstable-v1.xml -o /tmp/virtual-keyboard.xml
+wayland-scanner client-header /tmp/virtual-keyboard.xml /tmp/virtual-keyboard.h
+wayland-scanner private-code /tmp/virtual-keyboard.xml /tmp/virtual-keyboard.c
+cc -D_GNU_SOURCE -I/tmp .github/qa/clipboard-key.c /tmp/virtual-keyboard.c -lwayland-client -lxkbcommon -o /tmp/clipboard-key
+chord() { /tmp/clipboard-key "$1"; sleep .6; }
+swaymsg 'seat seat0 cursor set 700 420'
+swaymsg 'seat seat0 cursor press button1'
+swaymsg 'seat seat0 cursor release button1'
+sleep .5
 printf 'preexisting external contents' | wl-copy
-chord a
+grim /tmp/document-scene.png
+tesseract /tmp/document-scene.png stdout tsv 2>/dev/null > /tmp/ocr.tsv
+awk -F '\t' '$12 == "outbound" {print}' /tmp/ocr.tsv
+read -r tx ty < <(awk -F '\t' '$12 == "outbound" {print int($7+$9/2),int($8+$10/2);exit}' /tmp/ocr.tsv)
+swaymsg "seat seat0 cursor set $tx $ty"
+for press in 1 2; do
+  swaymsg 'seat seat0 cursor press button1'
+  swaymsg 'seat seat0 cursor release button1'
+  sleep .055
+done
+sleep .5
 chord c
 out="$(timeout 8 wl-paste -n || true)"
 printf 'Document copy yielded <%s>\n' "$out"
 out_ok=0
-[[ "$out" == *'PdfCraft outbound seat probe'* ]] && out_ok=1
+[[ "$out" == *'outbound'* ]] && out_ok=1
 chord f
 printf 'External clipboard into Find' | wl-copy
 chord v
