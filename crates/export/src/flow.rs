@@ -335,9 +335,11 @@ pub(crate) fn ends_sentence(text: &str) -> bool {
 }
 
 /// Whether a line's text ends in a page reference: its last word is a number, a range of numbers
-/// ("28-30") or a list of them ("8, 13"), as an index entry's locators are.
+/// ("28-30") or a list of them ("8, 13"), as an index entry's locators are. A leader ([`leaders`])
+/// set close up to the number ends the word before it, as a space does.
 pub(crate) fn ends_in_reference(text: &str) -> bool {
     let word = text.trim_end().rsplit(char::is_whitespace).next().unwrap_or_default();
+    let word = leaders(word).last().map_or(word, |l| word.get(l.span.end..).unwrap_or_default());
     word.chars().any(|c| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | ','))
 }
 

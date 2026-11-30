@@ -5380,3 +5380,19 @@ fn a_tagged_row_is_across_the_gutter_only_beside_itself() {
         assert!(crate::columns::columns(&p).is_none(), "{row}: a row across the gutter");
     }
 }
+
+/// A page reference set close up to the leader before it ("What's New.....6") ends its line as
+/// one set after a space does; a leader alone, a year in a sentence or a word does not.
+#[test]
+fn a_reference_set_close_to_its_leader_ends_its_line() {
+    for dot in ['.', '\u{2026}', '\u{00B7}'] {
+        let leader: String = std::iter::repeat_n(dot, 12).collect();
+        for reference in ["6", "12", "28-30"] {
+            assert!(crate::flow::ends_in_reference(&format!("What's New{leader}{reference}")), "{dot:?} {reference}");
+            assert!(crate::flow::ends_in_reference(&format!("Refund {leader} {reference}")), "{dot:?} {reference}");
+        }
+        assert!(!crate::flow::ends_in_reference(&format!("Contents{leader}")), "{dot:?}");
+        assert!(!crate::flow::ends_in_reference(&format!("Page{leader}Index")), "{dot:?}");
+    }
+    assert!(!crate::flow::ends_in_reference("The law took effect in 2025."));
+}
