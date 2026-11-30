@@ -6,7 +6,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Document, ObjRef};
 
 use super::*;
-use crate::data::{FieldData, FieldDatum, parse_datasets, read_values, som_to_path, write_datasets};
+use crate::data::{DataOp, FieldData, FieldDatum, parse_datasets, read_values, som_to_path, write_data_ops, write_datasets};
 use crate::fixtures::shell;
 use crate::layout::Item;
 
@@ -98,4 +98,98 @@ fn match_template_gives_a_field_with_no_data_a_node_of_its_own_and_binds_no_attr
     let _ = write_datasets(&mut doc, &fields("2")).unwrap();
     let p = read_packets(&doc).unwrap().unwrap();
     assert!(parse_datasets(&p.xdp).unwrap().get(&som_to_path("registration[0].code[0]")).is_none(), "{}", p.xdp);
+}
+
+/// The registration form with its data's `<street …>…</street>` element replaced by `street`.
+fn with_street(street: &str) -> String {
+    registration("").replace(r#"<street apt="2" note='kept'>99 Candlestick Lane</street>"#, street)
+}
+
+fn saved(doc: &Document) -> String {
+    read_packets(doc).unwrap().unwrap().xdp
+}
+
+#[test]
+fn a_written_attribute_changes_only_its_value_in_the_packet() {
+    let mut doc = Document::open(Arc::new(shell(&registration("")))).unwrap();
+    let before = saved(&doc);
+    let w = write_datasets(&mut doc, &fields("3")).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    assert_eq!(saved(&doc), before.replacen(r#"apt="2""#, r#"apt="3""#, 1));
+}
+
+#[test]
+fn a_written_attribute_is_escaped_for_its_quotes_and_keeps_line_breaks_and_tabs() {
+    let text = "a\nb\tc<\"&'";
+    let escaped = "a&#xA;b&#x9;c&lt;&quot;&amp;&apos;";
+    let mut doc = Document::open(Arc::new(shell(&registration("")))).unwrap();
+    let ops = [
+        DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: text.into() },
+        DataOp::Value { path: som_to_path("registration[0].note[0]"), text: text.into() },
+    ];
+    let w = write_data_ops(&mut doc, &ops, None).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let xdp = saved(&doc);
+    // Each attribute keeps the quote it was written with.
+    assert!(xdp.contains(&format!(r#"apt="{escaped}""#)), "{xdp}");
+    assert!(xdp.contains(&format!("note='{escaped}'")), "{xdp}");
+    let d = parse_datasets(&xdp).unwrap();
+    for name in ["apt", "note"] {
+        assert_eq!(d.text_at(&som_to_path(&format!("registration[0].{name}[0]"))), Some(text), "{name}");
+    }
+}
+
+#[test]
+fn an_element_named_after_the_field_wins_over_an_attribute() {
+    // A second `street` with an `apt` too: without the element, `apt[1]` would bind its attribute.
+    let xdp = registration("").replace("<city>", r#"<street apt="5">1 Other Road</street><apt>7</apt><city>"#);
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    assert_eq!(value_of(&read_values(&doc, &fields("")), "apt"), Some(&FieldData::Text("7".into())));
+    let w = write_datasets(&mut doc, &fields("8")).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let xdp = saved(&doc);
+    assert!(xdp.contains("<apt>8</apt>") && xdp.contains(r#"apt="2""#), "{xdp}");
+    // Past the last `apt` element, the attribute still does not bind: a second instance is a
+    // new element.
+    assert_eq!(parse_datasets(&xdp).unwrap().text_at(&som_to_path("registration[0].apt[1]")), None);
+    let ops = [DataOp::Value { path: som_to_path("registration[0].apt[1]"), text: "9".into() }];
+    let w = write_data_ops(&mut doc, &ops, None).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let xdp = saved(&doc);
+    assert!(xdp.contains("<apt>8</apt>") && xdp.contains("<apt>9</apt>"), "{xdp}");
+    assert!(xdp.contains(r#"apt="2""#) && xdp.contains(r#"apt="5""#), "{xdp}");
+}
+
+#[test]
+fn the_nth_attribute_so_named_binds_the_nth_instance() {
+    let xdp = with_street(r#"<street apt="2">99 Candlestick Lane</street><street apt="5">1 Other Road</street>"#);
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let d = parse_datasets(&saved(&doc)).unwrap();
+    assert_eq!(d.text_at(&som_to_path("registration[0].apt[1]")), Some("5"));
+    // A script's write in the default mode goes into the attribute too.
+    let ops = [DataOp::Value { path: som_to_path("registration[0].apt[1]"), text: "6".into() }];
+    let w = write_data_ops(&mut doc, &ops, None).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let xdp = saved(&doc);
+    assert!(xdp.contains(r#"<street apt="2">"#) && xdp.contains(r#"<street apt="6">"#), "{xdp}");
+}
+
+#[test]
+fn a_self_closing_data_value_has_its_attribute_read_and_written() {
+    let mut doc = Document::open(Arc::new(shell(&with_street(r#"<street apt="2"/>"#)))).unwrap();
+    assert_eq!(value_of(&read_values(&doc, &fields("")), "apt"), Some(&FieldData::Text("2".into())));
+    let mut f = fields("3");
+    f[0].data = FieldData::Text(String::new());
+    let w = write_datasets(&mut doc, &f).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    assert!(saved(&doc).contains(r#"<street apt="3"/>"#), "{}", saved(&doc));
+}
+
+#[test]
+fn a_control_character_left_out_of_an_attribute_is_reported() {
+    let mut doc = Document::open(Arc::new(shell(&registration("")))).unwrap();
+    let w = write_datasets(&mut doc, &fields("3\u{1}")).unwrap();
+    assert!(w.written, "{w:?}");
+    assert!(saved(&doc).contains(r#"apt="3""#), "{}", saved(&doc));
+    assert!(w.warnings.iter().any(|m| m.contains("apt[0]") && m.contains("left out")), "{w:?}");
 }
