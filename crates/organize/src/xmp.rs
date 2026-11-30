@@ -15,6 +15,10 @@
 //! (other schemas, padding, unknown properties) stays byte for byte. A file without XMP gets
 //! none, and a packet this can't edit safely (not UTF-8, no `rdf:RDF`, too large to decode) is
 //! left as it was.
+//!
+//! An XFA form carries another copy in its XDP, the `xmpmeta` packet, which tools that read the
+//! XDP take as the form's metadata. It gets the same edit (#8328): see
+//! [`pdfcraft_xfa::edit_xmp_packet`] for which packet that is and when it is left as it was.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
@@ -151,9 +155,17 @@ fn remove_all(xmp: &str, names: &[impl AsRef<str>]) -> Option<String> {
     out
 }
 
-/// Rewrite the catalog's XMP packet with `edit` (`None`: unchanged); whether it changed. Files
-/// without XMP and packets that can't be edited safely are left alone.
-fn edit_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, OrganizeError> {
+/// Rewrite the document's XMP packets with `edit` (`None`: unchanged), the catalog's and an XFA
+/// form's own, so the two keep agreeing; whether either changed. Files without XMP and packets
+/// that can't be edited safely are left alone.
+fn edit_packet(doc: &mut Document, edit: impl Fn(&str) -> Option<String>) -> Result<bool, OrganizeError> {
+    let catalog = edit_catalog_packet(doc, &edit)?;
+    let form = pdfcraft_xfa::edit_xmp_packet(doc, &edit);
+    Ok(catalog || form)
+}
+
+/// Rewrite the catalog's XMP packet with `edit` (`None`: unchanged); whether it changed.
+fn edit_catalog_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, OrganizeError> {
     let Some(root) = doc.root() else { return Ok(false) };
     // A metadata stream is always indirect (§7.3.8); anything else is left alone.
     let Some(r) = doc.get(root).as_dict().and_then(|c| c.reference(b"Metadata")) else { return Ok(false) };

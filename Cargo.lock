@@ -6525,6 +6525,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-model",
  "pdfcraft-oracle",
+ "pdfcraft-xfa",
  "thiserror 2.0.21",
 ]
 

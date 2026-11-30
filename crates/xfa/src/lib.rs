@@ -22,6 +22,7 @@ pub mod script;
 pub mod text;
 mod traverse;
 mod xml;
+pub mod xmp;
 
 use pdfcraft_cos::Document;
 
@@ -111,6 +112,7 @@ pub use script::{
     field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_focus_scripts, has_scripts,
     overrides, page_area_uses, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_of,
 };
+pub use xmp::edit_xmp_packet;
 
 #[derive(Debug, thiserror::Error)]
 pub enum XfaError {
