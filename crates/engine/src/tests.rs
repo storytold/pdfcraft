@@ -7111,8 +7111,8 @@ fn copying_a_field_on_the_same_page_is_one_undo_step_and_persists() {
     let mut s = Session::new();
     let id = s.open("form.pdf", None, Arc::new(scripted_form()), None).unwrap();
     let before = s.get(id).unwrap().form.len();
-    s.apply(id, Edit::CopyField { name: "go".into(), widget: 0, page: 0, count: 1, offset: [12.0, -12.0] }).unwrap();
-    assert_eq!(s.get(id).unwrap().form.len(), before + 1);
+    s.apply(id, Edit::CopyField { name: "go".into(), widget: 0, page: 0, count: 2, offset: [12.0, -12.0] }).unwrap();
+    assert_eq!(s.get(id).unwrap().form.len(), before + 2);
     assert_eq!(s.get(id).unwrap().can_undo(), Some("Copy field"));
     assert_eq!(s.get(id).unwrap().form.iter().filter(|f| f.name == "go#1").count(), 1);
     s.undo(id).unwrap();
@@ -7120,7 +7120,8 @@ fn copying_a_field_on_the_same_page_is_one_undo_step_and_persists() {
     s.redo(id).unwrap();
     let saved = s.save_bytes(id).unwrap();
     let reopened = s.open("form.pdf", None, saved, None).unwrap();
-    assert_eq!(s.get(reopened).unwrap().form.iter().filter(|f| f.name == "go#1").count(), 1);
+    let copies: Vec<_> = s.get(reopened).unwrap().form.iter().filter(|f| f.name.starts_with("go#")).map(|f| f.name.clone()).collect();
+    assert_eq!(copies, ["go#1", "go#2"]);
 }
 
 #[test]
