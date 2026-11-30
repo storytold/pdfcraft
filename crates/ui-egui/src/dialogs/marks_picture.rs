@@ -195,7 +195,7 @@ impl Glass {
             self.failed = None;
             self.pages = Some((version, doc.pages_on_glass(without, replace_backdrops).ok().map(|p| Arc::new(Mutex::new(p)))));
         }
-        let want = (version.0, version.1, version.2, version.3, page, (scale * 1000.0) as u32);
+        let want = (version.0, version.1, version.2, version.3, page, glass_scale(scale)?);
         while let Some(done) = self.renders.try_recv() {
             match done.result {
                 Ok(image) if done.key == want => {
@@ -225,5 +225,22 @@ impl Glass {
         #[cfg(target_arch = "wasm32")]
         self.renders.run_inline(1);
         None
+    }
+}
+
+/// `scale` ×1000 for a [`GlassKey`], or `None` when it is not a positive, finite size a page
+/// can be rendered at.
+fn glass_scale(scale: f32) -> Option<u32> {
+    (scale.is_finite() && scale > 0.0).then_some((scale * 1000.0) as u32).filter(|k| *k > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_sheet_is_rendered_only_at_a_positive_finite_scale() {
+        assert_eq!(super::glass_scale(1.5), Some(1500));
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e-6] {
+            assert_eq!(super::glass_scale(bad), None, "{bad}");
+        }
     }
 }

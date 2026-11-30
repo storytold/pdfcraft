@@ -4558,6 +4558,25 @@ fn the_pages_on_glass_are_clear_only_where_they_paint_nothing() {
     assert_eq!(page.rgba[(((300 - 5) * page.width + 5) * 4) as usize..][..4], [255, 255, 0, 255], "kept, the background paints the page");
 }
 
+/// With the white backdrops a background replaces taken away, a page's own white fill goes
+/// clear on the sheet, so the picture behind shows where OK shows it; kept, the fill stays.
+#[test]
+fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let at = |p: &pdfcraft_render::RenderedPage, x: u32, y: u32| {
+        let i = (((p.height - 1 - y) * p.width + x) * 4) as usize;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+    };
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), true).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(at(&page, 5, 5)[3], 0, "the white backdrop is taken away: bare paper is clear");
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(at(&page, 5, 5), [255, 255, 255, 255], "kept, the white backdrop paints the page");
+}
+
 #[test]
 fn marker_indexes_match_after_open_and_save_when_requested() {
     let (mut source, source_id) = session_with(1);
