@@ -40,16 +40,26 @@ use pdfcraft_ui_egui::PdfCraftApp;
 
 #[cfg(target_os = "macos")]
 mod apple_events;
+#[cfg(test)]
+mod build_channel;
+mod build_flavor;
 mod compositor_gpu;
+mod launch_profile;
+mod nightly_session;
+mod process_identity;
+mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
+#[cfg(target_os = "windows")]
+mod window_placement;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
 
 /// Freedesktop app id: the `.desktop` file name and the hicolor icon name.
 const APP_ID: &str = "ai.storyteller.pdfcraft";
+const NIGHTLY_APP_ID: &str = "ai.storyteller.pdfcraft.nightly";
 
 /// The app icon (assets/app-icon/README.md). macOS gets the version on Apple's icon grid, with a
 /// transparent margin; Windows and Linux get the full-bleed tile.
@@ -57,6 +67,91 @@ const APP_ID: &str = "ai.storyteller.pdfcraft";
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/pdfcraft-1024.png");
 #[cfg(not(target_os = "macos"))]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.pdfcraft.png");
+
+#[cfg(target_os = "macos")]
+const NIGHTLY_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/pdfcraft-nightly-1024.png");
+#[cfg(not(target_os = "macos"))]
+const NIGHTLY_APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/pdfcraft-nightly.png");
+
+fn is_nightly() -> bool {
+    launch_profile::current().is_nightly()
+}
+
+fn app_id() -> &'static str {
+    if is_nightly() { NIGHTLY_APP_ID } else { APP_ID }
+}
+
+fn app_title() -> &'static str {
+    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft" }
+}
+
+fn app_icon_png() -> &'static [u8] {
+    if is_nightly() { NIGHTLY_APP_ICON_PNG } else { APP_ICON_PNG }
+}
+
+fn built_version() -> &'static str {
+    env!("PDFCRAFT_BUILT_VERSION")
+}
+
+fn nightly_version_line() -> String {
+    format!("PdfCraft {} (nightly-v1)", built_version())
+}
+
+fn initialize_nightly_process_identity() -> Result<(), String> {
+    process_identity::initialize(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, NIGHTLY_APP_ID)
+}
+
+fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, macos: bool) -> bool {
+    build_flavor::needs_native_error(flavor, desktop_session) && !macos
+}
+
+fn report_launch_profile_error(error: &str) {
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {error}\n"));
+    let desktop_session = cfg!(windows)
+        || cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
+    if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
+        if let Err(err) = initialize_nightly_process_identity() {
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {err}\n"));
+            return;
+        }
+        let _ = rfd::MessageDialog::new()
+            .set_title("PdfCraft Nightly")
+            .set_description(error)
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+}
+
+/// Select the immutable launch profile before logging, updates, fonts or saved state, and answer
+/// the version query before any of that: `None` means the query has been answered.
+fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
+        return None;
+    }
+    let early = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && early.is_version_query() {
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error);
+        std::process::exit(2);
+    }
+    if let Some(root) = early.profile.root()
+        && let Err(error) = pdfcraft_ui_egui::settings::install_nightly_profile_root(root.to_path_buf())
+    {
+        report_launch_profile_error(&error);
+        std::process::exit(2);
+    }
+    Some(early.passthrough_args)
+}
 
 /// What `-h` / `--help` prints (#4076): a hint, not the full option list (that is this file's
 /// doc comment and the README). Scripts want `pdfcraft-cli`, which never opens a window.
@@ -104,7 +199,7 @@ fn portable() -> bool {
 /// folder is left alone when the new one already exists or the move fails. A portable copy leaves
 /// the per-user folders alone.
 fn migrate_legacy_folders() {
-    if portable() {
+    if is_nightly() || portable() {
         return;
     }
     let mut moves = vec![(eframe::storage_dir("PrintCraft"), eframe::storage_dir("PdfCraft"))];
@@ -165,9 +260,12 @@ fn main() -> eframe::Result {
     }
     // aws-lc detects the CPU's features here, where it used to before `main` (`init_crypto`).
     pdfcraft_engine::sign::init_crypto();
+    let Some(raw_args) = prepare_launch() else { return Ok(()) };
     // Windows: the update helper is a copy of this program started with `--finish-update`.
     #[cfg(windows)]
-    if let Some(result) = craft_update::self_update::finish(&pdfcraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
+    if !is_nightly()
+        && let Some(result) = craft_update::self_update::finish(&pdfcraft_ui_egui::UPDATE_APP, &raw_args)
+    {
         std::process::exit(i32::from(result.is_err()));
     }
     // First, so the panic hook and every start-up warning are recorded.
@@ -193,7 +291,7 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
-    let mut startup = startup::Arguments::parse(std::env::args().skip(1));
+    let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
@@ -204,18 +302,29 @@ fn main() -> eframe::Result {
     let may_hand_off = startup.may_hand_off();
     let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, .. } = startup;
     // A bad control configuration stops the launch before any window opens.
-    let control = match control_options(control_port, control_token, control_token_file) {
-        Ok(control) => control,
-        Err(message) => usage_error(&message),
+    // Nightly disables the control server so inherited stable env vars cannot open one.
+    let control = if is_nightly() {
+        None
+    } else {
+        match control_options(control_port, control_token, control_token_file) {
+            Ok(control) => control,
+            Err(message) => usage_error(&message),
+        }
     };
     migrate_legacy_folders();
     // The log file stays in the data folder; opened after the arguments (so `--version` leaves
     // no file behind) and after the PrintCraft migration (which a fresh folder would block).
     // Records logged until now are written to it first.
-    let data_dir = if portable() { settings_dir() } else { eframe::storage_dir("PdfCraft") };
+    let data_dir = if let Some(root) = launch_profile::current().root() {
+        Some(root.to_path_buf())
+    } else if portable() {
+        settings_dir()
+    } else {
+        eframe::storage_dir("PdfCraft")
+    };
     if let (Some(logger), Some(dir)) = (logger, data_dir) {
         match logger.attach_dir(&dir.join("logs")) {
-            Ok(path) => log::info!("PdfCraft {}, log file {}", pdfcraft_engine::build_info::version(), path.display()),
+            Ok(path) => log::info!("{} {}, log file {}", app_title(), built_version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
             Err(e) => log::warn!("no log file: {e}"),
         }
@@ -227,11 +336,28 @@ fn main() -> eframe::Result {
     // Absolute for this instance too: links relative to a document resolve against its folder,
     // never the working directory.
     let files = single_instance::absolute(&files);
-    let instance = match single_instance::claim(&files, may_hand_off, combine) {
+    let instance = match single_instance::claim(&files, may_hand_off, combine, launch_profile::current().root()) {
         single_instance::Claim::HandedOff => return Ok(()),
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
+    let (nightly_watch, previous_unclean) =
+        match nightly_session::Session::begin_with_health(launch_profile::current().root(), built_version(), option_env!("PDFCRAFT_BUILD_SHA")) {
+            Ok((watch, unavailable)) => {
+                if unavailable {
+                    log::warn!("another PdfCraft Nightly holds this profile's session lease; this window keeps no health record");
+                }
+                let unclean = watch.as_ref().is_some_and(nightly_session::Session::previous_unclean);
+                (std::sync::Arc::new(std::sync::Mutex::new(watch)), unclean)
+            }
+            Err(error) => {
+                log::warn!("Nightly session state: {error}");
+                (std::sync::Arc::new(std::sync::Mutex::new(None)), false)
+            }
+        };
+    if previous_unclean {
+        log::warn!("the previous PdfCraft Nightly ended without finishing its session record");
+    }
     // Who draws the window frame: the platform and Preferences ▸ Use system title bar decide,
     // unless `PDFCRAFT_TITLEBAR` overrides them. The store is read here and opened again by the
     // app (each window attempt opens its own: the OpenGL retry runs the creator again).
@@ -247,7 +373,7 @@ fn main() -> eframe::Result {
     let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch = Launch { files, options, control, create_images, combine, frame, lang, two_paged };
+    let launch = Launch { files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -256,7 +382,7 @@ fn main() -> eframe::Result {
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     let result = eframe::run_native(
-        "PdfCraft",
+        app_title(),
         native_options(launch.integrated(), first),
         app_creator(
             launch.clone(),
@@ -266,7 +392,7 @@ fn main() -> eframe::Result {
             &apple_events,
         ),
     );
-    match result {
+    let final_result = match result {
         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't
         // help either, and winit's own error says more.
         Err(e @ eframe::Error::Wgpu(_)) if retry_with_gl(choice, started.get()) => {
@@ -274,11 +400,11 @@ fn main() -> eframe::Result {
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
             eframe::run_native(
-                "PdfCraft",
+                app_title(),
                 native_options(launch.integrated(), eframe::Renderer::Glow),
                 app_creator(
                     launch,
-                    started,
+                    Rc::clone(&started),
                     instance.as_ref(),
                     #[cfg(target_os = "macos")]
                     &apple_events,
@@ -286,7 +412,9 @@ fn main() -> eframe::Result {
             )
         }
         other => other,
-    }
+    };
+    nightly_session::finish_once(&nightly_watch, started.get());
+    final_result
 }
 
 /// Which renderer to start with, from `PDFCRAFT_RENDERER`.
@@ -358,12 +486,12 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
 /// The window and renderer settings for one run.
 fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("PdfCraft")
+        .with_title(app_title())
         .with_inner_size([1440.0, 920.0])
         .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
-        // Wayland app id: matches packaging/linux/ai.storyteller.pdfcraft.desktop.
-        .with_app_id(APP_ID);
+        // Wayland app id: matches packaging/linux/ai.storyteller.pdfcraft.desktop (or .nightly).
+        .with_app_id(app_id());
     // eframe replaces ICON_BIG with a system-sized icon on its first active frame.
     // An explicitly empty icon disables that setter (None selects eframe's default).
     // Windows installs both sizes directly through winit in app_creator instead.
@@ -373,7 +501,7 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
     }
     // Dock, taskbar, Alt-Tab and launcher icon when running unbundled.
     #[cfg(not(target_os = "windows"))]
-    match eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+    match eframe::icon_data::from_png_bytes(app_icon_png()) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => log::warn!("app icon: {e}"),
     }
@@ -413,6 +541,7 @@ struct Launch {
     /// The language the interface starts in, whose fonts are installed with the runtime.
     lang: pdfcraft_ui_egui::i18n::Lang,
     two_paged: bool,
+    nightly_watch: nightly_session::Shared,
 }
 
 impl Launch {
@@ -444,7 +573,7 @@ fn install_runtime(
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), std::sync::Arc::new(SystemWindows))
         .system(system)
-        .app_id(APP_ID)
+        .app_id(app_id())
         .frame(frame);
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
@@ -483,7 +612,7 @@ fn install_taskbar_icon(png: &[u8], set: impl FnOnce(winit::window::Icon)) {
 #[cfg(target_os = "windows")]
 fn set_taskbar_icon(window: &winit::window::Window) {
     use winit::platform::windows::{IconExtWindows as _, WindowExtWindows as _};
-    install_taskbar_icon(APP_ICON_PNG, |icon| window.set_taskbar_icon(Some(icon)));
+    install_taskbar_icon(app_icon_png(), |icon| window.set_taskbar_icon(Some(icon)));
     // The title bar's icon: the small image drawn for this scale in the exe's own icon (build.rs).
     let side = (16.0 * window.scale_factor()).round().clamp(16.0, 256.0) as u32;
     match winit::window::Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(side, side))) {
@@ -499,7 +628,7 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { files, options, control, create_images, combine, frame, lang, two_paged } = launch;
+    let Launch { files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
     Box::new(move |cc| {
         started.set(true);
         install_runtime(cc, frame, lang)?;
@@ -511,10 +640,17 @@ fn app_creator<'a>(
             Some(server) => server.connect(&cc.egui_ctx),
             None => craft::platform::open::FileIntake::new(wake).0,
         };
-        // Finder, Open With and the Dock deliver files as Apple events, not arguments.
+        // Finder, Open With and the Dock deliver files as Apple events, not arguments; each frame
+        // drains them into the intake.
         #[cfg(target_os = "macos")]
-        apple_events.connect(intake.sender(), &cc.egui_ctx);
+        let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        let exit_watch = nightly_watch.clone();
+        app.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, true)));
+        #[cfg(target_os = "macos")]
+        {
+            app.os_events = Some(apple_events_poll);
+        }
         // First start (or settings from before Units existed): the region's unit.
         app.units = pdfcraft_ui_egui::units::Unit::system();
         // The system's reopen-windows choice (macOS) starts the preference; a saved choice replaces it.
@@ -524,9 +660,10 @@ fn app_creator<'a>(
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
+            window_placement::restore(window);
             set_taskbar_icon(window);
         }
-        app.set_startup_update_check(true);
+        app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
@@ -834,3 +971,31 @@ fn pick_adapter(adapters: &[(u32, u32, eframe::wgpu::DeviceType)], displays: &[D
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nightly_bootstrap_tests {
+    use super::{
+        APP_ICON_PNG, APP_ID, app_icon_png, app_id, app_title, built_version, initialize_nightly_process_identity, is_nightly, nightly_version_line,
+        refusal_dialog,
+    };
+    use crate::build_flavor::BuildFlavor;
+
+    #[test]
+    fn stable_defaults_and_nightly_version_line() {
+        assert!(!is_nightly());
+        assert_eq!(app_id(), APP_ID);
+        assert_eq!(app_title(), "PdfCraft");
+        assert_eq!(app_icon_png(), APP_ICON_PNG);
+        assert!(!built_version().is_empty());
+        assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));
+        assert!(initialize_nightly_process_identity().is_ok());
+    }
+
+    #[test]
+    fn refusal_dialog_never_blocks_macos_or_headless_or_stable() {
+        assert!(refusal_dialog(BuildFlavor::NightlyV1, true, false));
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true));
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false));
+        assert!(!refusal_dialog(BuildFlavor::Stable, true, false));
+    }
+}
