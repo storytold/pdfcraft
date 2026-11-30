@@ -118,6 +118,27 @@ pub(crate) fn selected_index(h: &mut XHost, node: usize) -> Option<i64> {
     Some(at.map_or(-1, |i| i as i64))
 }
 
+/// `selectedIndex = i`: the field's value becomes what entry `i` saves, or nothing for -1; an index no entry has changes
+/// nothing. Whether the node is a choice list.
+pub(crate) fn set_selected_index(h: &mut XHost, node: usize, i: f64) -> bool {
+    if !is_choice_list(h, node) {
+        return false;
+    }
+    settle(h, node);
+    let (shown, saved) = which(h, node);
+    let value = if i == -1.0 {
+        Some(String::new())
+    } else if i.is_finite() && i >= 0.0 && i.fract() == 0.0 && (i as usize) < list_len(h, node, shown) {
+        list_text(h, node, saved.unwrap_or(shown), i as usize).or_else(|| list_text(h, node, shown, i as usize))
+    } else {
+        None
+    };
+    if let Some(v) = value {
+        h.set_value(node, v);
+    }
+    true
+}
+
 /// The node a list method is called on.
 fn target(r: &JsObject, ctx: &mut Context) -> JsResult<usize> {
     Ok(prop_ref(r, ctx)?.0)

@@ -505,6 +505,23 @@ fn choice_form() -> XfaNode {
     XfaNode { name: "form1".into(), som: "form1[0]".into(), kind: Some(XfaKind::Subform), children: vec![list, plain, text], ..Default::default() }
 }
 
+/// Writing `selectedIndex` selects that entry: the value becomes what it saves, -1 clears it, and an index no entry has
+/// changes nothing.
+#[test]
+fn writing_selected_index_selects_the_entry() {
+    let root = choice_form();
+    let cases = [
+        ("this.selectedIndex = 0; this.rawValue + ',' + this.selectedIndex", "CA,0"),
+        ("this.selectedIndex = -1; this.selectedIndex + ',' + (this.rawValue === null || this.rawValue === '')", "-1,true"),
+        ("this.selectedIndex = 7; this.selectedIndex = 0.5; this.rawValue + ',' + this.selectedIndex", "FR,1"),
+        ("this.setItems('a,1,b,2', 2); this.selectedIndex = 1; this.rawValue", "2"),
+        ("var s = xfa.resolveNode('size'); s.selectedIndex = 1; s.rawValue + ',' + s.selectedIndex", "M,1"),
+    ];
+    for (script, want) in cases {
+        assert_eq!(eval_on(&root, script, "country"), want, "{script}");
+    }
+}
+
 /// `setItems` takes one column or two (the shown text and the saved value): any other count is refused, the list left as
 /// it was.
 #[test]
