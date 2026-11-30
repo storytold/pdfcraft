@@ -452,7 +452,7 @@ impl Layouter<'_> {
         vec![inner_w / cells as f64; cells]
     }
 
-    fn flow_table(&mut self, sf: &Subform, x: f64, inner_w: f64, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
+    fn flow_table(&mut self, sf: &Subform, mut x: f64, mut inner_w: f64, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
         let cols = self.columns(sf, inner_w);
         let leader =
             sf.overflow_leader.as_ref().and_then(|name| sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c)));
@@ -480,6 +480,10 @@ impl Layouter<'_> {
                     let led = lead.filter(|(li, _)| *li != ci);
                     scope.head = led.map_or(0.0, |_| lead_h);
                     let kept = self.keep_run(&scope, ci, inst, inner_w)?;
+                    // A run that moved on is drawn where the table's part in the new area is.
+                    if kept && let Some(f) = self.frames.last() {
+                        (x, inner_w) = f.inner_width();
+                    }
                     if (self.make_room(h, led.map_or(0.0, |_| lead_h))? || kept)
                         && let Some((li, l)) = led
                     {
@@ -491,6 +495,7 @@ impl Layouter<'_> {
                     self.draw_row(row, &cols, Rect::new(x, y, inner_w, h), ctx, depth + 1, csib + inst)?;
                     self.place(h);
                 }
+                scope.head = 0.0;
                 continue;
             }
             if flows_as_subform(child) {

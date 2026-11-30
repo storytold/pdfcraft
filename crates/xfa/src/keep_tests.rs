@@ -227,5 +227,36 @@ fn a_run_measured_through_nested_empty_sets_stops_quickly() {
         let _ = tx.send(layout_xml(&xml).is_ok());
     });
     // A billion visits take minutes; the bounded walk takes well under a second.
-    assert!(rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok(), "the layout didn't finish");
+    // A hang guard, so the one timing this crate's tests assert: it fails only on a hang.
+    if let Err(e) = rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        panic!("the layout didn't finish: {e:?}");
+    }
+}
+
+#[test]
+fn a_tie_stops_at_a_page_break_after_a_set() {
+    let next = r#"<keep next="contentArea"/>"#;
+    let set = format!(
+        r#"<subformSet name="set" relation="ordered"><breakAfter targetType="pageArea"/><subform name="s" layout="tb">{next}{}</subform></subformSet>"#,
+        field("a2", 100, "")
+    );
+    let body = [field("p", 100, ""), field("a1", 300, next), set, field("a3", 250, "")].concat();
+    let form = kept_form(&body, false);
+    // The run is a1 and the set (400pt), which fits after p: the field after the break isn't in it.
+    assert_eq!(page(&form, "p[0]"), page(&form, "a1[0]"));
+}
+
+#[test]
+fn a_table_row_run_that_moves_on_is_drawn_where_the_next_area_starts() {
+    let areas = r#"<contentArea x="36pt" y="36pt" w="540pt" h="340pt"/><contentArea x="300pt" y="400pt" w="276pt" h="340pt"/>"#;
+    let row = |name: &str, h: u32, keep: &str| format!(r#"<subform name="{name}" layout="row">{keep}{}</subform>"#, field("c", h, ""));
+    let table = format!(
+        r#"<subform name="t" layout="table" columnWidths="200pt">{}{}{}</subform>"#,
+        row("r0", 200, ""),
+        row("r1", 100, r#"<keep next="contentArea"/>"#),
+        row("r2", 100, "")
+    );
+    let form = form_in(areas, &table);
+    let ((_, r1), (_, r2)) = (at(&form, "t[0].r1[0].c[0]"), at(&form, "t[0].r2[0].c[0]"));
+    assert!((r1.x - 300.0).abs() < 0.01 && (r2.x - 300.0).abs() < 0.01, "{r1:?} {r2:?}");
 }
