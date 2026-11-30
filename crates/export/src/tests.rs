@@ -4003,6 +4003,28 @@ fn a_rule_the_later_columns_start_under_ends_the_band_above() {
     }
 }
 
+/// The band above may stand over any one column: a title and its introduction set over the second
+/// column (as right-to-left text sets them over its first, rightmost column), above a rule across
+/// both, are the band above when the first column starts under the rule.
+#[test]
+fn a_rule_under_a_title_over_any_one_column_ends_the_band_above() {
+    for size in [10.0, 12.0] {
+        let mut page = two_column_page();
+        page.blocks.remove(0);
+        for b in &mut page.blocks {
+            b.size = size;
+        }
+        page.blocks.push(Block { size: 2.0 * size, ..block("Topics", 315.0, 740.0, 403.0, 740.0 + 2.0 * size) });
+        page.blocks.push(Block { size, ..block("You can read these topics online.", 315.0, 715.0, 523.0, 715.0 + size) });
+        page.rules = vec![[72.0, 708.0, 540.0, 708.5]];
+        let split = crate::columns::columns(&page);
+        assert!(split.as_ref().is_some_and(|s| s.columns.len() == 2 && s.top.blocks.len() == 2), "{size}: {split:?}");
+        // The same rule with the first column's text reaching above it too joins the two sides.
+        page.blocks.push(Block { size, ..block("Left paragraph above the rule, set beside the introduction.", 72.0, 712.0, 297.0, 712.0 + size) });
+        assert!(crate::columns::columns(&page).is_none_or(|s| s.top.blocks.len() != 2), "{size}");
+    }
+}
+
 /// Columns the PDF balanced above its page's foot end with a continuous section break, so Word
 /// balances them too (ECMA-376 §17.18.77) and no column is broken; columns Word fills one after
 /// another keep the PDF's division: a first column ended short of the foot, beside a longer

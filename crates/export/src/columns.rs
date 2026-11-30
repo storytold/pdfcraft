@@ -235,10 +235,10 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
         .map(|b| b.rect[3])
         .fold(f64::NEG_INFINITY, f64::max);
     let over_body = |r: &[f64; 4]| body_top.is_finite() && r[1] >= body_top - 0.5;
-    // Columns start together, under what stands above them: a rule across every gutter that
-    // every column but the first starts under (all its text below the rule) is the foot of the
-    // band above, though the first column's text goes on above it (a title and an introduction
-    // set over the first column, as an index's title is).
+    // Columns start together, under what stands above them: a rule across every gutter with the
+    // columns' text above it in at most one column, whichever it is, is the foot of the band
+    // above, though that column's text goes on above it (a title and an introduction set over
+    // one column, as an index's title is over the first, or over the last in right-to-left text).
     let mut column_tops = vec![f64::NEG_INFINITY; n];
     for b in text {
         if let Some(Part::Column(k)) = part_of(&b.rect)
@@ -247,7 +247,7 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
             *t = t.max(b.rect[3]);
         }
     }
-    let heads_columns = |r: &[f64; 4]| n > 1 && column_tops.iter().skip(1).all(|t| t.is_finite() && *t <= r[1] + 0.5);
+    let heads_columns = |r: &[f64; 4]| n > 1 && column_tops.iter().filter(|t| t.is_finite() && **t > r[1] + 0.5).count() <= 1;
     let first_gutter = edges.first().map_or(f64::INFINITY, |e| e[0]);
     let last_gutter = edges.last().map_or(f64::NEG_INFINITY, |e| e[1]);
     let across = |r: &&[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= RULE_THICK && r[0] < first_gutter && r[2] > last_gutter;
@@ -276,8 +276,8 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
         text.iter().filter(|b| entries && matches!(part_of(&b.rect), Some(Part::Column(_)))).map(|b| b.rect[1]).fold(f64::NEG_INFINITY, f64::max);
     let title_rule = page.rules.iter().filter(|_| entries).filter(across).map(|r| r[1]).filter(|y| *y <= highest_bottom).reduce(f64::max);
     // Any page's title over its columns, above a rule across all of them and the columns' running
-    // text, or above one that the columns but the first start under, is the band above: the
-    // lowest such rule ends it.
+    // text, or above one that all the columns but one start under, is the band above: the lowest
+    // such rule ends it.
     let title_rule =
         title_rule.or_else(|| page.rules.iter().filter(across).filter(|r| over_body(r) || heads_columns(r)).map(|r| r[1]).reduce(f64::min));
     let place = |r: &[f64; 4]| if title_rule.is_some_and(|y| r[1] >= y - 0.5) { Some(Part::Top) } else { part_of(r) };
