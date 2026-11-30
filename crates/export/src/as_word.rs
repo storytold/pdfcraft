@@ -1724,7 +1724,11 @@ fn flow_doc_with_budget(pages: &[Page], meta: &Meta, budget: pictures::Budget) -
 
 /// A header or footer part built from `only`, the running items in `band` of page `i` (0-based)
 /// `source`: the part's id, and its distance from the page's top (header) or bottom (footer) edge.
-fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page, margins: Option<[f64; 4]>, band: Band) -> (u32, f64) {
+///
+/// A `framed` part keeps its items where the page has them, in a frame anchored to the page
+/// (`w:framePr`, ECMA-376 Part 1 §17.3.1.11): a footer's text otherwise takes its height from the
+/// bottom of the body's room, and pushes up body text the page sets beside or below it.
+fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page, margins: Option<[f64; 4]>, band: Band, framed: bool) -> (u32, f64) {
     let edges = only.blocks.iter().map(|x| x.rect).chain(only.images.iter().map(|x| x.rect));
     let distance = match band {
         Band::Header => source.height - edges.map(|r| r[3]).fold(f64::NEG_INFINITY, f64::max),
@@ -1753,14 +1757,33 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     b.picture_row = None;
     b.page_number = None;
     let mut blocks = std::mem::replace(&mut b.body, saved);
+    // Where the part's items are on the page, for a frame: its left edge and its top.
+    let frame = framed.then(|| items_box(only)).flatten().map(|r| craft_wordmodel::props::TextFrame {
+        x: layout_number(r[0]) as f32,
+        y: layout_number(source.height - r[3]) as f32,
+        h_anchor: "page".into(),
+        v_anchor: "page".into(),
+        wrap: "around".into(),
+        ..Default::default()
+    });
     // A part's paragraphs keep together: no space after them.
     for block in &mut blocks {
         if let Block::Para(p) = block {
             p.props.space_after = Some(0.0);
+            // Paragraphs with the same frame properties share one frame (§17.3.1.11).
+            if let Some(f) = &frame {
+                p.props.frame = Some(f.clone());
+            }
         }
     }
     let kind = if band == Band::Header { PartKind::Header } else { PartKind::Footer };
     (b.doc.add_part(kind, blocks.into_iter().map(std::sync::Arc::new).collect()), distance)
+}
+
+/// The box [x0, y0, x1, y1] of `page`'s blocks and images together; `None` without any.
+fn items_box(page: &Page) -> Option<[f64; 4]> {
+    let boxes = page.blocks.iter().map(|x| x.rect).chain(page.images.iter().map(|x| x.rect));
+    boxes.filter(|r| r.iter().all(|v| v.is_finite())).reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])
 }
 
 /// Pages with rotated text, text that actually overlaps an image or an oversized
@@ -2738,6 +2761,8 @@ struct PartSet {
     /// The top of each part's items (points from the page's bottom edge).
     tops: Vec<Option<f64>>,
     of_page: Vec<Option<usize>>,
+    /// Which parts are set in a frame anchored to the page ([`running_part`]).
+    framed: Vec<bool>,
     /// The empty part a page without running items shows, when the document has parts.
     empty: Option<u32>,
     mirrored: bool,
@@ -2753,6 +2778,11 @@ impl PartSet {
     /// Page `i`'s part's distance from the page's edge.
     fn distance(&self, i: usize) -> Option<f64> {
         self.of_page.get(i).copied().flatten().and_then(|g| self.built.get(g)).map(|p| p.1)
+    }
+
+    /// Whether page `i`'s part is set in a frame anchored to the page.
+    fn framed(&self, i: usize) -> bool {
+        self.of_page.get(i).copied().flatten().and_then(|g| self.framed.get(g)).copied().unwrap_or(false)
     }
 
     /// The top of page `i`'s footer.
@@ -2784,8 +2814,20 @@ impl PartSet {
 }
 
 /// The parts of `band` built from `src` (each part's page and its items alone) into `b`.
-fn part_set<'a>(b: &mut Builder<'a>, src: &'a [(usize, &Page, Page)], parts: &running::Parts, margins: Option<[f64; 4]>, band: Band) -> PartSet {
-    let built: Vec<(u32, f64)> = src.iter().map(|(i, page, only)| running_part(b, *i, page, only, margins, band)).collect();
+/// `framed` says which of them go in a frame anchored to the page ([`running_part`]).
+fn part_set<'a>(
+    b: &mut Builder<'a>,
+    src: &'a [(usize, &Page, Page)],
+    parts: &running::Parts,
+    margins: Option<[f64; 4]>,
+    band: Band,
+    framed: &[bool],
+) -> PartSet {
+    let built: Vec<(u32, f64)> = src
+        .iter()
+        .enumerate()
+        .map(|(k, (i, page, only))| running_part(b, *i, page, only, margins, band, framed.get(k).copied().unwrap_or(false)))
+        .collect();
     // The top of each footer part (points from the page's bottom edge): each page is a section of
     // its own, so the body may run down to just above its footer without taking a later page's
     // text, and a line Word sets a little lower than the PDF still fits instead of spilling onto a
@@ -2801,7 +2843,7 @@ fn part_set<'a>(b: &mut Builder<'a>, src: &'a [(usize, &Page, Page)], parts: &ru
     // would show the previous section's (ECMA-376 §17.10.5).
     let kind = if band == Band::Header { PartKind::Header } else { PartKind::Footer };
     let empty = (!built.is_empty()).then(|| b.doc.add_part(kind, Vec::new()));
-    PartSet { built, tops, of_page: parts.of_page.clone(), empty, mirrored: parts.mirrored }
+    PartSet { built, tops, of_page: parts.of_page.clone(), framed: framed.to_vec(), empty, mirrored: parts.mirrored }
 }
 
 /// The pages as a Word document: a page that can't flow ([`positioned`]) keeps its layout as
@@ -2830,9 +2872,23 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     let splits: Vec<Option<columns::Split>> = body.iter().zip(&flows).map(|(p, f)| if positioned(p) { None } else { columns::columns(f) }).collect();
     let margins = geometry::margins(&flowing);
 
+    // The lowest body item of each flowing page (points from its bottom edge).
+    let lowest: Vec<Option<f64>> = body.iter().zip(&flows).map(|(p, f)| (!positioned(p)).then(|| items_box(f).map(|r| r[1])).flatten()).collect();
+    // A footer goes in a frame anchored to the page when a page that shows it sets body text
+    // lower than the footer's top, beside or below it: in the body's flow it would push that text
+    // up, past the page's end.
+    let footer_parts = running.parts(Band::Footer);
+    let framed: Vec<bool> = footer_src
+        .iter()
+        .enumerate()
+        .map(|(g, (_, _, only))| {
+            let Some(top) = items_box(only).map(|r| r[3]) else { return false };
+            footer_parts.of_page.iter().zip(&lowest).any(|(part, low)| *part == Some(g) && low.is_some_and(|low| low < top))
+        })
+        .collect();
     let mut b = Builder::new(pages, meta, None);
-    let header = part_set(&mut b, &header_src, running.parts(Band::Header), margins, Band::Header);
-    let footer = part_set(&mut b, &footer_src, running.parts(Band::Footer), margins, Band::Footer);
+    let header = part_set(&mut b, &header_src, running.parts(Band::Header), margins, Band::Header, &[]);
+    let footer = part_set(&mut b, &footer_src, footer_parts, margins, Band::Footer, &framed);
     // Word tells left-hand pages from right-hand ones by their page numbers (ECMA-376 §17.10.1),
     // which are the PDF's while Word sets each of its pages on one page.
     let even_and_odd = header.mirrored || footer.mirrored;
@@ -2841,7 +2897,7 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     for (i, page) in body.iter().enumerate() {
         b.page = i;
         let mut sec = measured_section(page, margins, header.distance(i), footer.distance(i));
-        if let Some(top) = footer.top(i) {
+        if let Some(top) = footer.top(i).filter(|_| !footer.framed(i)) {
             let room = (top + FOOTER_GAP).clamp(geometry::MIN_MARGIN, f64::from(sec.margin_bottom)) as f32;
             sec.margin_bottom = sec.margin_bottom.min(room);
         } else if margins.is_some_and(|m| m[2] <= f64::from(sec.margin_bottom) + 0.01) {
@@ -2849,6 +2905,12 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
             // Word's line box reaches a little below them, and a column that holds exactly the
             // PDF's lines would push its last one onto the next column or page.
             sec.margin_bottom = (sec.margin_bottom - BOTTOM_SLACK as f32).max(sec.margin_bottom.min(geometry::MIN_MARGIN as f32));
+        }
+        // A page that sets its own text lower than the margin keeps it there: the bottom margin
+        // (`w:pgMar`, ECMA-376 Part 1 §17.6.11) may be any distance, [`geometry::MIN_MARGIN`] is
+        // only what the document's pages are given by default. The same slack as above.
+        if let Some(low) = lowest.get(i).copied().flatten().filter(|l| l.is_finite() && *l < f64::from(sec.margin_bottom)) {
+            sec.margin_bottom = (low - BOTTOM_SLACK).max(0.0) as f32;
         }
         match pages.get(i) {
             // A positioned page keeps every item where the PDF has it, running ones included.

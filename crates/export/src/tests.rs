@@ -3360,6 +3360,50 @@ fn a_footer_on_a_coloured_band_keeps_its_colour() {
     }
 }
 
+/// A page that sets a note lower than the margins Word is given by default, beside and below its
+/// page number, keeps it there: its section's bottom margin reaches down to the note, and its
+/// footer, which in the body's flow would push the note up past the page's end, is set in a
+/// frame anchored to the page where the PDF has it. Without the note, the footer stays in the
+/// flow and the margins keep their default.
+#[test]
+fn a_note_set_below_the_footer_keeps_its_place() {
+    for (size, note_bottom) in [(7.0, 5.0), (8.0, 9.0), (6.0, 12.0)] {
+        for with_note in [true, false] {
+            let pages: Vec<Page> = (1..=4usize)
+                .map(|n| {
+                    let mut blocks: Vec<Block> =
+                        (0..30).map(|k| line(&format!("Body text of page {n}, line {k}."), 72.0, 540.0, 700.0 - 13.0 * k as f64)).collect();
+                    // The page number, at the foot of every page.
+                    blocks.push(Block { size, ..block(&n.to_string(), 560.0, 17.0, 566.0, 17.0 + 1.3 * size) });
+                    if n == 4 && with_note {
+                        // The last page's note runs to the edge, under and beside the number.
+                        blocks.push(Block {
+                            size,
+                            ..block("All rights reserved by the publisher.", 72.0, note_bottom, 300.0, note_bottom + 1.3 * size)
+                        });
+                    }
+                    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+                })
+                .collect();
+            let doc = craft_docx::read(&docx(&pages, "Note")).unwrap();
+            let sections: Vec<&craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s).collect();
+            assert_eq!(sections.len(), pages.len());
+            let framed = |id: Option<u32>| {
+                doc.parts.get(&id.unwrap_or(u32::MAX)).is_some_and(|p| {
+                    p.blocks
+                        .iter()
+                        .any(|b| matches!(&**b, craft_wordmodel::Block::Para(p) if p.props.frame.as_ref().is_some_and(|f| f.v_anchor == "page")))
+                })
+            };
+            let last = sections[3];
+            assert!(last.footers.default.is_some(), "{size}: the page number is a footer");
+            assert_eq!(framed(last.footers.default), with_note, "{size} {with_note}");
+            assert_eq!(f64::from(last.margin_bottom) < note_bottom, with_note, "{size} {with_note}: {}", last.margin_bottom);
+            assert!(f64::from(sections[0].margin_bottom) > note_bottom, "{size}: {}", sections[0].margin_bottom);
+        }
+    }
+}
+
 /// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
 /// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
 /// spanning two columns over its sub-headers, and a header whose words the tags put in a
