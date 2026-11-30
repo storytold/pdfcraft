@@ -2,6 +2,9 @@ use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
 use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 
+#[cfg(target_os = "linux")]
+mod wayland;
+
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
@@ -60,6 +63,12 @@ fn color_image(image: &ClipboardImage) -> Option<egui::ColorImage> {
 }
 
 impl PdfCraftApp {
+    /// Use the window's selection seat for regular clipboard transfers under Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn use_wayland_clipboard(&mut self, ctx: &egui::Context) {
+        self.clipboard = wayland::clipboard(ctx);
+    }
+
     /// Whether text and images may be copied out of document `id`; says why not when they may
     /// not. Reading aloud and accessibility tools don't ask (assistive technology may read
     /// anything, §7.6.4.2).
@@ -204,9 +213,11 @@ impl PdfCraftApp {
             rgba.extend(img.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied));
             Some(ClipboardImage { width, height, rgba })
         });
-        let text = delivered_text
-            .or_else(|| if self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None });
-        let image = delivered_image.or_else(|| self.clipboard.read_image().ok().flatten());
+        let received = delivered_text.is_some() || delivered_image.is_some();
+        let text = delivered_text.or_else(|| {
+            if !received && self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None }
+        });
+        let image = delivered_image.or_else(|| if received { None } else { self.clipboard.read_image().ok().flatten() });
         if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
             self.paste_objects(ctx, i);
             return;
