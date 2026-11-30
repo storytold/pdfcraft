@@ -14,6 +14,10 @@ pub struct LayoutOptions {
     pub break_leaders: BreakLeaders,
     /// Whether moving a subform on whole, before any of it is placed, splits its container.
     pub moved_whole: MovedWhole,
+    /// Which page areas get the pages their `occur min` still asks for once the body is laid out.
+    pub page_minimums: PageMinimums,
+    /// How many instances of the first member a `choice` set keeps when the form has no data.
+    pub choice_initial: ChoiceInitial,
 }
 
 impl LayoutOptions {
@@ -42,6 +46,20 @@ impl LayoutOptions {
     #[must_use]
     pub const fn with_moved_whole(mut self, v: MovedWhole) -> Self {
         self.moved_whole = v;
+        self
+    }
+
+    /// Set [`Self::page_minimums`].
+    #[must_use]
+    pub const fn with_page_minimums(mut self, v: PageMinimums) -> Self {
+        self.page_minimums = v;
+        self
+    }
+
+    /// Set [`Self::choice_initial`].
+    #[must_use]
+    pub const fn with_choice_initial(mut self, v: ChoiceInitial) -> Self {
+        self.choice_initial = v;
         self
     }
 }
@@ -99,4 +117,33 @@ pub enum BreakLeaders {
     TrailerThenLeader,
     /// pp. 314-317: the leader before the move, the trailer after it.
     LeaderThenTrailer,
+}
+
+/// Which page areas get the pages their `occur min` still asks for once the body is laid out.
+/// XFA 3.3 p. 300 adds those pages as layout descends into a page area. It does not say what a
+/// page area owes when the body never descends into it: one a break passes over, or one behind
+/// the walk when the body ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageMinimums {
+    /// The page area the body ends on, less the pages it made in this run, then each page area
+    /// left in that run, innermost page set first: the ones layout would still descend into.
+    #[default]
+    RestOfRun,
+    /// Every page area short of its minimum over the whole layout, in template order.
+    EveryArea,
+}
+
+/// With no data, a `choice` set keeps its first member (XFA 3.3 p. 349). The worked example and
+/// its figure (pp. 350-351) make that member as many times as its own `initial` asks, while
+/// p. 340 says `initial` is ignored for the children of a `choice` set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChoiceInitial {
+    /// pp. 349-351: the first member's own `initial`. The worked example is the one place the
+    /// specification shows the result, and p. 349 sets aside only the other members' counts.
+    #[default]
+    MemberInitial,
+    /// p. 340: one instance, whatever the member's `initial`.
+    One,
 }

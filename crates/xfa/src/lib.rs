@@ -19,6 +19,7 @@ pub mod pdf;
 pub mod picture;
 mod proto;
 pub mod script;
+mod sets;
 pub mod text;
 mod traverse;
 mod xml;
@@ -102,8 +103,8 @@ pub use data::{
     remove_data_instance, som_to_path, write_data_ops, write_data_value, write_datasets, write_datasets_reusing, write_datasets_with,
 };
 pub use layout::{
-    Action, BorderShape, BreakLeaders, Form, Item, LayoutOptions, LeaderWithoutOccur, MAX_PAGES, MovedWhole, NestedOverflow, Page, Widget,
-    WidgetKind, formatted_value, layout, layout_with_options,
+    Action, BorderShape, BreakLeaders, ChoiceInitial, Form, Item, LayoutOptions, LeaderWithoutOccur, MAX_PAGES, MovedWhole, NestedOverflow, Page,
+    PageMinimums, Widget, WidgetKind, formatted_value, layout, layout_with_options,
 };
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
 pub use parse::{measure, numbers_pages, parse};
@@ -197,6 +198,9 @@ mod break_tests;
 
 #[cfg(test)]
 mod leader_tests;
+
+#[cfg(test)]
+mod page_set_tests;
 
 #[cfg(test)]
 mod repeat_tests;

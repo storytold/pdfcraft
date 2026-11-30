@@ -7,12 +7,14 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Margin, Node, Occur, PageArea, PageEntry, PageRole, PageSequence, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText,
+    Run, Script, Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
 const MAX_DEPTH: usize = 64;
+/// Most runs of one page set's sequence.
+const MAX_PAGE_SET_RUNS: i64 = 1000;
 /// Most XML nodes a template may have.
 const MAX_NODES: u32 = 2_000_000;
 /// Largest decoded inline image.
@@ -907,64 +909,82 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
 
 fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
     let mut areas = Vec::new();
-    for pa in children(n, "pageArea") {
-        let medium = child(pa, "medium");
-        let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
-        let long = medium.and_then(|m| attr_measure(m, "long")).unwrap_or(792.0).clamp(1.0, 14_400.0);
-        let (width, height) = if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) };
-        let mut content: Vec<Rect> = children(pa, "contentArea")
-            .map(|c| {
-                Rect::new(
-                    attr_measure(c, "x").unwrap_or(0.0),
-                    attr_measure(c, "y").unwrap_or(0.0),
-                    attr_measure(c, "w").unwrap_or(width).clamp(1.0, width),
-                    attr_measure(c, "h").unwrap_or(height).clamp(1.0, height),
-                )
-            })
-            .take(MAX_CONTENT_AREAS + 1)
-            .collect();
-        let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
-            .take(MAX_CONTENT_AREAS)
-            .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
-            .collect();
-        if content.len() > MAX_CONTENT_AREAS {
-            content.truncate(MAX_CONTENT_AREAS);
-            // Said once however many warnings came before: other warnings fill the shared cap of
-            // 100 without limit of their own, and this one must not go silent behind them. It is
-            // kept first, so whether it was said is one comparison, not a scan of every warning
-            // for every page area (nothing else is put first).
-            let said = format!("a page area has more than {MAX_CONTENT_AREAS} content areas; the rest are left out");
-            if warnings.first() != Some(&said) {
-                warnings.insert(0, said);
+    let sequence = parse_page_sequence(n, warnings, depth, &mut areas);
+    PageSet { areas, sequence }
+}
+
+/// A `pageSet`'s page areas and nested page sets in document order, its page areas appended to
+/// `areas`. Its `occur max` defaults to unbounded, as a page area's does (XFA 3.3 p. 300).
+fn parse_page_sequence(n: XmlNode, warnings: &mut Vec<String>, depth: usize, areas: &mut Vec<PageArea>) -> PageSequence {
+    // A negative `max` is unbounded; a larger one than `MAX_PAGE_SET_RUNS` is taken as that.
+    let max = child(n, "occur").and_then(|o| o.attribute("max")).and_then(|v| v.trim().parse::<i64>().ok());
+    if max.is_some_and(|m| m > MAX_PAGE_SET_RUNS) && warnings.len() < 100 {
+        warnings.push(format!("a page set's occur max above {MAX_PAGE_SET_RUNS} is taken as {MAX_PAGE_SET_RUNS}"));
+    }
+    let occur_max = max.and_then(|m| usize::try_from(m.min(MAX_PAGE_SET_RUNS)).ok());
+    let mut entries = Vec::new();
+    for c in n.children().filter(|c| c.is_element()) {
+        match c.tag_name().name() {
+            "pageArea" => {
+                entries.push(PageEntry::Area(areas.len()));
+                areas.push(parse_page_area(c, warnings, depth));
             }
-        }
-        if content.is_empty() {
-            content.push(Rect::new(0.0, 0.0, width, height));
-        }
-        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
-        // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
-        // would exhaust it, and demand a page for every master).
-        let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
-        let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
-        areas.push(PageArea {
-            name: pa.attribute("name").map(str::to_string),
-            id: pa.attribute("id").map(str::to_string),
-            width,
-            height,
-            content,
-            content_names,
-            items,
-            occur_max,
-            occur_min,
-        });
-    }
-    // Nested page sets: take their areas too.
-    for ps in children(n, "pageSet") {
-        if depth < MAX_DEPTH {
-            areas.extend(parse_page_set(ps, warnings, depth + 1).areas);
+            "pageSet" if depth < MAX_DEPTH => entries.push(PageEntry::Set(parse_page_sequence(c, warnings, depth + 1, areas))),
+            _ => {}
         }
     }
-    PageSet { areas }
+    PageSequence { occur_max, entries }
+}
+
+/// A `pageArea`: its medium, content areas (none for a page of master content only), master
+/// content and `occur` limits.
+fn parse_page_area(pa: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageArea {
+    let medium = child(pa, "medium");
+    let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
+    let long = medium.and_then(|m| attr_measure(m, "long")).unwrap_or(792.0).clamp(1.0, 14_400.0);
+    let (width, height) = if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) };
+    let mut content: Vec<Rect> = children(pa, "contentArea")
+        .map(|c| {
+            Rect::new(
+                attr_measure(c, "x").unwrap_or(0.0),
+                attr_measure(c, "y").unwrap_or(0.0),
+                attr_measure(c, "w").unwrap_or(width).clamp(1.0, width),
+                attr_measure(c, "h").unwrap_or(height).clamp(1.0, height),
+            )
+        })
+        .take(MAX_CONTENT_AREAS + 1)
+        .collect();
+    let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
+        .take(MAX_CONTENT_AREAS)
+        .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
+        .collect();
+    if content.len() > MAX_CONTENT_AREAS {
+        content.truncate(MAX_CONTENT_AREAS);
+        // Said once however many warnings came before: other warnings fill the shared cap of
+        // 100 without limit of their own, and this one must not go silent behind them. It is
+        // kept first, so whether it was said is one comparison, not a scan of every warning
+        // for every page area (nothing else is put first).
+        let said = format!("a page area has more than {MAX_CONTENT_AREAS} content areas; the rest are left out");
+        if warnings.first() != Some(&said) {
+            warnings.insert(0, said);
+        }
+    }
+    let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+    // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
+    // would exhaust it, and demand a page for every master).
+    let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
+    let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
+    PageArea {
+        name: pa.attribute("name").map(str::to_string),
+        id: pa.attribute("id").map(str::to_string),
+        width,
+        height,
+        content,
+        content_names,
+        items,
+        occur_max,
+        occur_min,
+    }
 }
 
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
@@ -994,6 +1014,8 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         break_after_target,
         overflow_target,
         set: false,
+        relation: crate::model::SetRelation::Ordered,
+        choice: None,
         column_widths,
         overflow_leader: asserted(n, "overflow", "leader", "overflowLeader"),
         overflow_trailer: asserted(n, "overflow", "trailer", "overflowTrailer"),
@@ -1102,6 +1124,14 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             let layout = if matches!(parent, Layout::Table | Layout::Row) { Layout::Tb } else { parent };
             let mut set = parse_subform(c, warnings, depth, Some(layout));
             set.set = true;
+            set.relation = match c.attribute("relation") {
+                Some("unordered") => crate::model::SetRelation::Unordered,
+                Some("choice") => crate::model::SetRelation::Choice,
+                _ => crate::model::SetRelation::Ordered,
+            };
+            if set.relation == crate::model::SetRelation::Choice {
+                crate::sets::mark_choice(&mut set.children);
+            }
             Node::Subform(Box::new(set))
         }
         "area" => Node::Area(Box::new(Area {

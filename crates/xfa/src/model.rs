@@ -543,6 +543,11 @@ pub struct Subform {
     /// Parsed from a `subformSet`: transparent to layout (XFA 3.3 p. 357), so in a flowing
     /// container its members are laid out among their parent's other children.
     pub set: bool,
+    /// A `subformSet`'s `relation`: how its members come into the form from the data.
+    pub relation: SetRelation,
+    /// On a member of a `subformSet relation="choice"`: which member of the set it is, and the
+    /// data names each member binds by ([`Choice`]).
+    pub choice: Option<Choice>,
     /// Tables: the width of each column.
     pub column_widths: Vec<f64>,
     /// `<overflow leader="…">` / `<break overflowLeader="…">`: the subforms (by name or `#id`,
@@ -583,6 +588,30 @@ pub struct BreakMode {
     pub leader: Option<String>,
     /// `trailer="…"`.
     pub trailer: Option<String>,
+}
+
+/// A `subformSet`'s `relation` (XFA 3.3 pp. 349-353).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SetRelation {
+    /// Every member, in template order.
+    #[default]
+    Ordered,
+    /// Every member: those the data matches first, in the data's order, then the rest.
+    Unordered,
+    /// One member: the first the data matches; none when it matches none, the first on a merge
+    /// with no data.
+    Choice,
+}
+
+/// A member of a `choice` subform set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    /// Its place among the set's members.
+    pub index: usize,
+    /// For each member of the set, the data names it binds by in the set's data scope: its own
+    /// name, or for an unnamed one the names of what it holds.
+    pub binds: std::sync::Arc<Vec<Vec<String>>>,
 }
 
 /// A positioned group without a box of its own.
@@ -884,7 +913,29 @@ impl Rect {
 /// The master pages.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageSet {
+    /// Every page area of this page set and of the page sets nested in it, in document order.
     pub areas: Vec<PageArea>,
+    /// The order pages are taken from [`Self::areas`] in (XFA 3.3 pp. 298-302). Empty: each of
+    /// `areas` in turn, the sequence repeating without limit.
+    pub sequence: PageSequence,
+}
+
+/// A `pageSet`'s page areas and nested page sets, in document order, and how many times it runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageSequence {
+    /// The `pageSet`'s `occur max`: how many times its sequence runs (`None`: unbounded, as
+    /// without an `<occur>`).
+    pub occur_max: Option<usize>,
+    pub entries: Vec<PageEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PageEntry {
+    /// A page area, by its index in [`PageSet::areas`].
+    Area(usize),
+    /// A nested `pageSet`.
+    Set(PageSequence),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -900,10 +951,10 @@ pub struct PageArea {
     pub content_names: Vec<(Option<String>, Option<String>)>,
     /// Draws and fields printed on every page that uses this master.
     pub items: Vec<Node>,
-    /// How many pages may use this master (`None`: unbounded).
+    /// How many pages may use this master in each run of its page set (`None`: unbounded).
     pub occur_max: Option<usize>,
-    /// How many pages must use this master: a layout that ends with fewer adds pages for it.
-    /// Zero without an `<occur>`.
+    /// How many pages must use this master in each run of its page set: a layout that ends
+    /// before giving it them adds them. Zero without an `<occur>`.
     pub occur_min: usize,
 }
 

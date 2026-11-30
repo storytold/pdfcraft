@@ -4,7 +4,7 @@ use super::items::{Item, Page, UNDERLINE_DROP};
 use super::leaders::BreakExtras;
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
-    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
+    PageMinimums, PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
 
 /// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
@@ -45,6 +45,9 @@ pub(super) enum Dest {
     /// Content area `1` of page area `0`: later on this page when it is one, else a new page.
     Content(usize, usize),
 }
+
+/// Most pages of master content only made in a row while looking for one to flow onto.
+const MAX_MASTER_ONLY_RUN: usize = 64;
 
 impl Layouter<'_> {
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
@@ -177,16 +180,72 @@ impl Layouter<'_> {
         self.preferred_epoch = self.preferred_epoch.saturating_add(1);
     }
 
+    /// Start a page for the flow: of the area a break selected while it has pages left, else
+    /// the next the page sets give ([`super::pager::Pager`]).
     pub(super) fn new_page(&mut self) -> Result<(), XfaError> {
-        let idx = self
-            .preferred_area
-            .filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            .or_else(|| {
-                (0..self.areas.len())
-                    .find(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            })
-            .unwrap_or(self.areas.len().saturating_sub(1));
-        self.new_page_of(idx)
+        let preferred =
+            self.preferred_area.filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))));
+        match preferred {
+            Some(i) => self.open_area(i),
+            None => self.next_pager_page(),
+        }
+    }
+
+    fn has_content(&self, idx: usize) -> bool {
+        self.areas.get(idx).is_some_and(|a| !a.content.is_empty())
+    }
+
+    /// Start a page of area `idx`, which a break names; a page of master content only is made
+    /// and passed for the next one the page sets give.
+    pub(super) fn open_area(&mut self, idx: usize) -> Result<(), XfaError> {
+        if self.kept.is_some() {
+            return self.exhaust();
+        }
+        self.pager.enter(idx);
+        self.new_page_of(idx)?;
+        if self.has_content(idx) { Ok(()) } else { self.next_pager_page() }
+    }
+
+    /// Start the next page the page sets give, making and passing those of master content only
+    /// (a cover, say) on the way.
+    fn next_pager_page(&mut self) -> Result<(), XfaError> {
+        if self.kept.is_some() {
+            return self.exhaust();
+        }
+        // Page sets that give only master pages, run after run, give none to flow onto.
+        for _ in 0..MAX_MASTER_ONLY_RUN {
+            let Some(idx) = self.pager.advance(&self.limits) else { break };
+            self.new_page_of(idx)?;
+            if self.has_content(idx) {
+                return Ok(());
+            }
+        }
+        self.exhaust()
+    }
+
+    /// The page sets have no page left: keep the pages made so far, say the rest is left out, and
+    /// lay it out on one scratch page, dropped at the end. With no page at all yet, the last area
+    /// serves.
+    fn exhaust(&mut self) -> Result<(), XfaError> {
+        let last = self.areas.len().saturating_sub(1);
+        if self.pages.is_empty() {
+            return self.new_page_of(last);
+        }
+        match self.kept {
+            None => {
+                self.warn_once("the form's page sets have no more pages to give; the content that doesn't fit the pages they give is left out");
+                self.kept = Some((self.pages.len(), self.fields));
+            }
+            Some((kept, _)) if self.pages.len() > kept => {
+                if let Some(old) = self.pages.pop() {
+                    self.items = self.items.saturating_sub(old.items.len());
+                }
+            }
+            Some(_) => {}
+        }
+        let scratch =
+            self.cur.as_ref().map(|c| c.area).filter(|&i| self.has_content(i)).or_else(|| (0..self.areas.len()).find(|&i| self.has_content(i)));
+        self.new_page_of(scratch.unwrap_or(last))
     }
 
     /// Replace the current page when nothing from the flow has been placed on it yet and a
@@ -199,6 +258,7 @@ impl Layouter<'_> {
         {
             *u = u.saturating_sub(1);
         }
+        self.pager.undo();
         if let Some(old) = self.pages.pop() {
             self.items = self.items.saturating_sub(old.items.len());
         }
@@ -213,7 +273,7 @@ impl Layouter<'_> {
                 self.names.remove(&name);
             }
         }
-        self.new_page_of(idx)?;
+        self.open_area(idx)?;
         if content > 0 {
             self.enter_content(content);
         }
@@ -235,12 +295,33 @@ impl Layouter<'_> {
         }
     }
 
-    /// Once the body has been laid out, give every page area that has been used fewer times than
-    /// its `occur min` the pages it still needs, in template order, after the body's pages.
+    /// Once the body has been laid out, give the page area it ended on, then each one after it
+    /// in the current run of the page sets, the pages its `occur min` still asks for, in
+    /// document order (XFA 3.3 p. 301). Nothing is added once the page sets ran out.
     pub(super) fn satisfy_page_area_minimums(&mut self) -> Result<(), XfaError> {
-        let areas = Rc::clone(&self.areas);
-        for (idx, area) in areas.iter().enumerate() {
-            while self.uses.get(idx).is_some_and(|u| *u < area.occur_min) {
+        if self.kept.is_some() {
+            return Ok(());
+        }
+        let min = |l: &Self, idx: usize| l.areas.get(idx).map_or(0, |a| a.occur_min);
+        let mut owed = Vec::new();
+        match self.options.page_minimums {
+            PageMinimums::RestOfRun => {
+                if let Some((idx, used)) = self.pager.current() {
+                    owed.push((idx, min(self, idx).saturating_sub(used)));
+                }
+                for idx in self.pager.rest_of_pass() {
+                    owed.push((idx, min(self, idx)));
+                }
+            }
+            PageMinimums::EveryArea => {
+                for idx in 0..self.areas.len() {
+                    owed.push((idx, min(self, idx).saturating_sub(self.uses.get(idx).copied().unwrap_or(0))));
+                }
+            }
+        }
+        // No more than a run allows: `occur` parsing raises a max below its min to the min.
+        for (idx, n) in owed {
+            for _ in 0..n {
                 self.new_page_of(idx)?;
             }
         }
@@ -447,11 +528,11 @@ impl Layouter<'_> {
         match dest {
             Dest::Next => self.next_area(),
             Dest::Page => self.new_page(),
-            Dest::PageOf(idx) => self.new_page_of(idx),
+            Dest::PageOf(idx) => self.open_area(idx),
             Dest::Content(idx, i) => {
                 let later_here = self.cur.as_ref().is_some_and(|c| c.area == idx && i > c.content);
                 if !(later_here && self.enter_content(i)) {
-                    self.new_page_of(idx)?;
+                    self.open_area(idx)?;
                     // A page area's first content area is where a new page starts already.
                     if i > 0 {
                         self.enter_content(i);

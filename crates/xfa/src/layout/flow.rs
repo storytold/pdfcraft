@@ -1,5 +1,6 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
+use super::pager::Pager;
 use super::{
     Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
@@ -338,15 +339,9 @@ impl Layouter<'_> {
             // break off this master. A descendant's explicit break bumps `preferred_epoch` and
             // stays.
             let overflow_area = sf.overflow_target.as_deref().and_then(|t| self.find_page_area(t));
-            let preferred_before_overflow = self.preferred_area;
-            let epoch_at_overflow = self.preferred_epoch;
-            if let Some(idx) = overflow_area {
-                self.preferred_area = Some(idx);
-            }
+            let before_overflow = self.begin_overflow(overflow_area);
             self.flow_instance(node, sf, (avail, prev_rect), ctx_parent, depth, sib + i)?;
-            if overflow_area.is_some() && self.preferred_epoch == epoch_at_overflow {
-                self.preferred_area = preferred_before_overflow;
-            }
+            self.end_overflow(overflow_area, before_overflow);
             self.break_after(sf, ctx_parent, depth)?;
         }
         Ok(())
@@ -532,7 +527,7 @@ impl Layouter<'_> {
     /// repeating subform's `occur` and data instances ([`instance_count`]); one for anything else.
     pub(super) fn instances(&self, node: &Node, parent_som: &str) -> usize {
         let Node::Subform(sf) = node else { return 1 };
-        subform_instances(self.tpl, self.data, sf, parent_som)
+        subform_instances(self.tpl, self.data, sf, parent_som, self.options.choice_initial)
     }
 
     /// [`Self::instances`] for laying `node` out: the count every layout that repeats a subform
@@ -595,4 +590,43 @@ fn lowest_break(solid: impl Iterator<Item = (f64, f64)>, limit: f64, seg_top: f6
 /// (`flow_table`).
 pub(super) fn table_leader(sf: &Subform, name: &str) -> Option<usize> {
     sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c))
+}
+
+/// What an overflow target replaces while its subform flows, put back after it.
+struct BeforeOverflow {
+    preferred: Option<usize>,
+    epoch: u64,
+    pager: Option<Pager>,
+}
+
+impl Layouter<'_> {
+    /// Make `overflow_area` the page area of the pages the subform overflows onto.
+    fn begin_overflow(&mut self, overflow_area: Option<usize>) -> BeforeOverflow {
+        let before = BeforeOverflow {
+            preferred: self.preferred_area,
+            epoch: self.preferred_epoch,
+            // Pages of the overflow target don't move the page sets on: the walk resumes where it was.
+            pager: overflow_area.map(|_| self.pager.clone()),
+        };
+        if let Some(idx) = overflow_area {
+            self.preferred_area = Some(idx);
+        }
+        before
+    }
+
+    /// Undo [`Self::begin_overflow`], unless a break chose another page area meanwhile. The walk
+    /// goes back only if the overflow target moved it there.
+    fn end_overflow(&mut self, overflow_area: Option<usize>, before: BeforeOverflow) {
+        let Some(idx) = overflow_area else { return };
+        if self.preferred_epoch != before.epoch {
+            return;
+        }
+        self.preferred_area = before.preferred;
+        if let Some(pager) = before.pager
+            && self.pager.current().map(|(a, _)| a) == Some(idx)
+            && pager.current().map(|(a, _)| a) != Some(idx)
+        {
+            self.pager = pager;
+        }
+    }
 }
