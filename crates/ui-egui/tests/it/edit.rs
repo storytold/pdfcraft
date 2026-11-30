@@ -80,14 +80,13 @@ fn add_text_with_custom_unicode_font_succeeds_and_roundtrips() {
 
 /// A selected full font must shape complex scripts, keep the logical text, and
 /// position the resulting glyphs. Always exercise a combining mark with bundled
-/// Inter. Also exercise a Bengali conjunct when the craft-fonts checkout supplies it.
+/// Inter. Also exercise a Bengali conjunct when a static document face is supplied for the test.
 #[test]
 fn selected_font_shapes_added_text_and_preserves_its_logical_order() {
     let _gpu = gpu();
     let mut examples = vec![(pdfcraft_fonts::INTER_REGULAR.to_vec(), "a\u{0301}")];
-    if let Some(root) = std::env::var_os("CRAFT_FONTS_DIR")
-        && let Ok(font) = std::fs::read(std::path::Path::new(&root).join("fonts/noto-sans-bengali/NotoSansBengali.ttf"))
-    {
+    if let Some(path) = std::env::var_os("PDFCRAFT_TEST_BENGALI_FONT") {
+        let font = std::fs::read(path).expect("read the explicitly supplied static Bengali font");
         examples.push((font, "বাংলা ক্ষি"));
     }
     for (bytes, text) in examples {
