@@ -253,7 +253,8 @@ update the numbers.
   files of text, paths, shadings and images, tagging headings by size and weight and marking
   running headers and footers as pagination artifacts, and lists where a person should check
   headings chosen by weight, adjusted heading levels, and images and running text marked as
-  artifacts; it refuses form XObjects, annotations, forms and existing tags;
+  artifacts; it refuses form XObjects and other unsupported operators, annotations, forms,
+  existing tags and malformed or oversized content;
   `a11y.keyboard-only` (P0) planned, `a11y.app-screen-reader` partial.
 - **Impact:** most untagged files still need another editor to build their structure; PdfCraft itself is
   not yet usable without a mouse.
