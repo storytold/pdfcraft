@@ -5449,3 +5449,17 @@ fn a_table_of_contents_in_two_columns_is_entries_in_columns() {
         assert!(split.as_ref().is_some_and(|s| s.columns.len() == 2), "{size}: {:?}", split.map(|s| s.gutters));
     }
 }
+
+/// A table of contents in two columns that ends halfway down its page ends its first column where
+/// the PDF does, with a column break before the second column, whose head and entries Word would
+/// otherwise pull up under the first column's last entry. Running text in columns has none.
+#[test]
+fn a_short_column_of_entries_ends_with_a_column_break() {
+    for size in [9.0, 10.0, 12.0] {
+        let xml = part(&docx(&[contents_in_two_columns(size)], "Contents"), "word/document.xml");
+        assert_eq!(xml.matches("w:type=\"column\"").count(), 1, "{size}: {xml}");
+        let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
+        let column_break = at("w:type=\"column\"");
+        assert!(at("Entry 0-13") < column_break && column_break < at("Entry 1-0"), "{size}: {xml}");
+    }
+}

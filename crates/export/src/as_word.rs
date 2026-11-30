@@ -1676,12 +1676,24 @@ impl<'a> Builder<'a> {
         for (k, (column, [from, to])) in split.columns.iter().zip(&bounds).enumerate() {
             let margin_left = if k == 0 { sec.margin_left } else { *from as f32 };
             let margin_right = if k == last { sec.margin_right } else { sec.page_w - *to as f32 };
-            let start = self.body.len();
-            self.flow_page(column, &SectionProps { margin_left, margin_right, ..sec.clone() });
             // A paragraph the column before ends and this one goes on with is one paragraph,
             // which Word runs on into this column.
-            if let Some(Some(font)) = runs_on.get(k) {
-                join_paragraph_at(&mut self.body, start, font);
+            let joined = runs_on.get(k).cloned().flatten();
+            // A list of entries divided across columns (an index, a table of contents) ends a
+            // column where its setter divided it: when the column before ends short of the page's
+            // foot, Word would fill it with this column's entries, which start at the head of
+            // their own column. Running text that ends a column short ends it where what follows
+            // would not fit, which Word decides again by its own measure.
+            if split.entries && joined.is_none() && k > 0 && split.columns.get(k - 1).is_some_and(|c| ends_short(c, f64::from(sec.margin_bottom))) {
+                let mut p = Paragraph::new();
+                p.props = exact_1pt();
+                p.push_text(&craft_wordmodel::para::COLUMN_BREAK.to_string(), &CharProps::default());
+                self.body.push(Block::Para(p));
+            }
+            let start = self.body.len();
+            self.flow_page(column, &SectionProps { margin_left, margin_right, ..sec.clone() });
+            if let Some(font) = joined {
+                join_paragraph_at(&mut self.body, start, &font);
             }
         }
         self.draw_gutter_rules(split, at);
@@ -1708,6 +1720,18 @@ impl<'a> Builder<'a> {
         self.doc.ensure_nonempty();
         self.doc
     }
+}
+
+/// Whether the text of `column` ends more than a line ([`ONE_LINE`](crate::typo::ONE_LINE) of
+/// its last text's size) above `foot`, the bottom margin of its page (points from the bottom):
+/// the column was ended there, not filled.
+fn ends_short(column: &Page, foot: f64) -> bool {
+    let lowest = column
+        .blocks
+        .iter()
+        .filter(|b| b.rect.iter().all(|v| v.is_finite()) && !b.text.trim().is_empty())
+        .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    lowest.is_some_and(|b| b.rect[1] - foot > crate::typo::ONE_LINE * b.size)
 }
 
 /// Per column of `split`, whether its first paragraph goes on with the paragraph the column

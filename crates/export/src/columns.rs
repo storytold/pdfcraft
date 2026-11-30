@@ -21,6 +21,9 @@ pub(crate) struct Split {
     /// Between each column and the next, where the one's text ends and the next's begins (points
     /// from the left): one fewer than the columns.
     pub(crate) gutters: Vec<[f64; 2]>,
+    /// The columns are a list of entries (an index, a table of contents), each column ended where
+    /// the list's setter divided it, not filled as running text is.
+    pub(crate) entries: bool,
 }
 
 /// For two columns the gutter is looked for in this middle share of the text's width; for more,
@@ -246,7 +249,7 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
             run_on_entries(&mut column.blocks, em);
         }
     }
-    Some(Split { top: part(Part::Top), columns, bottom: part(Part::Bottom), gutters: edges })
+    Some(Split { top: part(Part::Top), columns, bottom: part(Part::Bottom), gutters: edges, entries })
 }
 
 /// An index or a list of short entries in columns has at least this many lines in each column.
