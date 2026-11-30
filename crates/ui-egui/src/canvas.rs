@@ -287,6 +287,20 @@ pub struct DocView {
     pub(crate) lock_offer_dismissed: bool,
 }
 
+/// A click on grouped artwork with text, waiting for its page's [`Edit::PrepareText`] to apply.
+pub(crate) struct GroupedTextClick {
+    /// The page clicked.
+    pub(crate) page: usize,
+    /// The point clicked (user space): the paragraph there opens once the page is prepared.
+    pub(crate) at: [f64; 2],
+    /// The tool clicked with. The click is dropped once another tool is picked.
+    pub(crate) tool: QuickTool,
+    /// Add text: the box the press would have started, started instead when the prepared page
+    /// has no paragraph at `at` (the press was on the group's artwork, a scan's paper say, or
+    /// the preparation failed).
+    pub(crate) new_box: Option<crate::content_ui::TextDraft>,
+}
+
 /// What the page body works on: the pages placed this pass, the text selection, and the state of every tool,
 /// editor and overlay drawn over the pages. The page body's functions take `&mut PageSession`, never the whole
 /// [`DocView`], so the page view can hold the view state while they run.
@@ -349,10 +363,10 @@ pub struct PageSession {
     /// Edit text: the lines per page (with the document generation they were read at), and the
     /// line being edited.
     pub(crate) edit_lines: HashMap<usize, (u64, Vec<pdfcraft_engine::TextBlock>)>,
-    /// Edit text: a click on grouped artwork with text queued [`Edit::PrepareText`] for its page:
-    /// the page and the point clicked (user space), whose paragraph opens once the page is
-    /// prepared, so one click on grouped text starts editing it.
-    pub(crate) grouped_text_click: Option<(usize, [f64; 2])>,
+    /// Edit text and Add text: a click on grouped artwork with text that queued
+    /// [`Edit::PrepareText`] for its page, whose paragraph opens once the page is prepared, so
+    /// one click on grouped text starts editing it.
+    pub(crate) grouped_text_click: Option<GroupedTextClick>,
     pub line_editor: Option<crate::edit_text_ui::LineEditor>,
     /// The paragraph editor whose edit was just queued. It opens again with its typing if the
     /// edit fails, as a refused form field does.
@@ -1703,6 +1717,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
     let chosen = app.quick_tool;
+    // A grouped-text click outlives no tool switch: its point and box were the other tool's.
+    if app.views[index].session.grouped_text_click.as_ref().is_some_and(|click| click.tool != chosen) {
+        app.views[index].session.grouped_text_click = None;
+    }
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
     let allowed = doc.allows_annotation();

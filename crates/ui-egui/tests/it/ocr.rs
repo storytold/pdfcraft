@@ -485,3 +485,114 @@ fn ocr_verify_screen_empty_walk() {
     h.run_steps(2);
     assert_eq!(h.state().ocr_verify.selected, None);
 }
+
+/// A 612 × 792 pt scan as some scanners save a searchable PDF: one Form XObject draws the page
+/// picture (paper with a dark bar where the word is) and the word recognized there, "Recognized"
+/// as invisible text at 12 pt from (72, 700). `with_words: false` leaves the word out; `note`
+/// adds a visible page paragraph, "Typed note" at 12 pt from (72, 400), outside the group.
+fn grouped_scan(with_words: bool, note: bool) -> Vec<u8> {
+    let (w, h) = (153usize, 198usize);
+    let mut paper = vec![235u8; w * h];
+    for row in &mut paper.chunks_mut(w).skip(20).take(3) {
+        row[18..38].fill(30);
+    }
+    let words = if with_words { "BT 3 Tr /F1 12 Tf 72 700 Td (Recognized) Tj ET\n" } else { "" };
+    let note = if note { "BT /F1 12 Tf 72 400 Td (Typed note) Tj ET\n" } else { "" };
+    pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm0 5 0 R >> /Font << /F1 7 0 R >> >> >>")
+        .stream("", format!("/Fm0 Do\n{note}"))
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /Im0 6 0 R >> /Font << /F1 7 0 R >> >>",
+            format!("q 612 0 0 792 0 0 cm /Im0 Do Q\n{words}"),
+        )
+        .stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8"), paper)
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+        .build()
+}
+
+/// Where the word and the paper of [`grouped_scan`] are, and its note: page points from the top left.
+const WORD: egui::Vec2 = egui::vec2(100.0, 88.0);
+const PAPER: egui::Vec2 = egui::vec2(300.0, 500.0);
+const NOTE: egui::Vec2 = egui::vec2(90.0, 388.0);
+
+/// The app on `pdf` with Add text picked.
+fn add_text_on(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = edit_harness(pdf);
+    h.set_option("zoom", "100").unwrap();
+    h.set_option("quick", "add-text").unwrap();
+    crate::support::settle(&mut h);
+    h
+}
+
+/// A click at `at` (page points from the top left).
+fn click_page(h: &mut Harness<'static, PdfCraftApp>, at: egui::Vec2) {
+    let p = {
+        let app = h.state();
+        let r = app.views[0].page_screen_rect(0).unwrap();
+        r.min + at * (r.width() / app.session.get(app.views[0].id).unwrap().info.pages[0].width)
+    };
+    h.hover_at(p);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+    }
+    h.run_steps(6);
+}
+
+fn opened(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+    h.state().views[0].session.line_editor.as_ref().map(|e| e.text.clone())
+}
+
+/// Add text on a recognized word of a scan grouped with its words opens the word for editing,
+/// as it does where the words are not grouped, instead of starting a new box over it. The page
+/// is prepared in one undoable step.
+#[test]
+fn add_text_opens_a_recognized_word_grouped_with_its_scan() {
+    let mut h = add_text_on(grouped_scan(true, false));
+    click_page(&mut h, WORD);
+    assert_eq!(opened(&h).as_deref(), Some("Recognized"));
+    let app = h.state();
+    assert!(app.views[0].session.content.draft.is_none(), "no new box over the word");
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_eq!((doc.can_undo(), doc.undo_depth()), (Some("Prepare grouped text"), 1));
+}
+
+/// Add text on the paper of that scan prepares the page (a click anywhere on the group does)
+/// and starts a new box where it was clicked.
+#[test]
+fn add_text_on_the_paper_of_a_grouped_scan_starts_a_box_there() {
+    let mut h = add_text_on(grouped_scan(true, false));
+    click_page(&mut h, PAPER);
+    let app = h.state();
+    assert!(app.views[0].session.line_editor.is_none());
+    let draft = app.views[0].session.content.draft.as_ref().expect("a new box");
+    // 500 pt from the top is 292 pt from the bottom: the box's baseline is at the click.
+    assert!((draft.rect[0] - 300.0).abs() < 1.0 && (draft.rect[3] - 292.0).abs() < 1.0, "{:?}", draft.rect);
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Prepare grouped text"));
+}
+
+/// Add text on grouped artwork without text starts a box and prepares nothing.
+#[test]
+fn add_text_on_a_group_without_text_starts_a_box_and_changes_nothing() {
+    let mut h = add_text_on(grouped_scan(false, false));
+    click_page(&mut h, WORD);
+    let app = h.state();
+    assert!(app.views[0].session.content.draft.is_some(), "a new box");
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), None, "nothing was prepared");
+}
+
+/// With a paragraph open, Add text's first click on grouped text closes it and starts no box over
+/// the word; the next click opens the word.
+#[test]
+fn add_text_on_grouped_text_with_a_paragraph_open_closes_it_first() {
+    let mut h = add_text_on(grouped_scan(true, true));
+    click_page(&mut h, NOTE);
+    assert_eq!(opened(&h).as_deref(), Some("Typed note"));
+    click_page(&mut h, WORD);
+    assert_eq!(opened(&h), None, "the paragraph closed");
+    assert!(h.state().views[0].session.content.draft.is_none(), "no box over the word");
+    click_page(&mut h, WORD);
+    assert_eq!(opened(&h).as_deref(), Some("Recognized"));
+}

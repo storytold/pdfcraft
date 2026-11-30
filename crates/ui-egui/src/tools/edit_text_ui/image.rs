@@ -657,11 +657,26 @@ pub(crate) fn picture_press(session: &mut PageSession, doc: &pdfcraft_engine::Do
     if grouped && let Some(xf) = session.page_xform(page, geo) {
         let (x, y) = screen_to_user(&xf, &doc.info, page, start.origin);
         session.image_selection = None;
-        session.grouped_text_click = Some((page, [x, y]));
+        session.grouped_text_click = Some(crate::canvas::GroupedTextClick { page, at: [x, y], tool: crate::QuickTool::EditText, new_box: None });
         return Some(Edit::PrepareText { page });
     }
     session.image_selection = Some(ImageSelection::at(page, index));
     None
+}
+
+/// Whether the topmost grouped artwork under user-space point `at` on `page` shows text that
+/// [`Edit::PrepareText`] would make editable: the text of a scan and its recognized words drawn
+/// inside one Form XObject, as some scanners write them. Add text opens such text instead of
+/// starting a new box over it, as a click opens a paragraph that isn't grouped.
+pub(crate) fn grouped_text_under(doc: &pdfcraft_engine::Document, page: usize, at: [f64; 2]) -> bool {
+    // `contains` keeps to what is painted: a fully clipped group, or a hole in its clip, takes no press.
+    // The topmost image painted at the point decides, so a picture drawn over the group covers it.
+    doc.page_images(page)
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, image)| image.contains(at))
+        .is_some_and(|(index, image)| image.is_form && doc.grouped_text_at(page, index))
 }
 
 /// Delete or Backspace on the selected picture, while its page is shown and it is not being cropped
