@@ -2911,3 +2911,31 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     assert_eq!(unchanged(&h), before, "Escape cancels without writing");
     assert_eq!(items(&h), [("FreeText".to_owned(), Some(text.to_owned()))]);
 }
+
+/// #7812: Fill & Sign text takes `Ø` (WinAnsi 0xD8) and refuses the mathematical diameter sign
+/// (U+2300) with a notice that names the supported character, adding nothing.
+#[test]
+fn fill_sign_refuses_the_math_diameter_sign_with_advice() {
+    let _gpu = gpu();
+    let mut h = harness();
+    // The interface fonts have no U+2300 glyph; production draws tofu and lets the on-demand
+    // fallback load a face, so allow tofu here instead of skipping the refusal.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    assert!(h.execute("sign.fill.text"));
+    click(&mut h, 50.0, 280.0);
+    h.event(egui::Event::Text("⌀6.01".into()));
+    h.run_steps(1);
+    commit_typed_text(&mut h);
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).expect("the refusal is shown");
+    assert!(notice.contains("U+2300") && notice.contains("Ø"), "{notice}");
+    assert!(items(&h).is_empty(), "the refused text adds no annotation");
+    assert!(matches!(h.state().quick_tool, QuickTool::Fill(FillTool::Text)), "the tool stays for the next box");
+    // The supported character is added as typed.
+    click(&mut h, 50.0, 180.0);
+    h.event(egui::Event::Text("Ø6.01".into()));
+    h.run_steps(1);
+    commit_typed_text(&mut h);
+    h.run_steps(4);
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("Ø6.01".to_owned()))]);
+}

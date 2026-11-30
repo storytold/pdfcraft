@@ -830,6 +830,40 @@ fn text_box_text_and_colour_changes_are_drawn() {
     assert!(rc.starts_with("<?xml") && rc.contains("<p dir=\"ltr\">Caf\u{e9} (draft) \u{2014} 100%</p>") && rc.contains("color:#FF0000"), "{rc}");
 }
 
+/// #7812: a new text box takes `Ø` (drawn as WinAnsi 0xD8) and refuses the mathematical diameter
+/// sign (U+2300) with advice that names the supported character, before anything is added. A callout
+/// and Fill & Sign's typewriter text are FreeText too, and refuse it the same way.
+#[test]
+fn a_new_text_box_refuses_the_math_diameter_sign_and_draws_the_supported_one() {
+    let mut doc = fixture();
+    let mut ann = new(0, Shape::TextBox { rect: [50.0, 700.0, 300.0, 740.0], font_size: 12.0 });
+    ann.contents = "Ø6.01".into();
+    add_annotation(&mut doc, &ann, &meta("diameter")).unwrap();
+    let d = list(&doc, 0).pop().expect("the text box is added");
+    // `ap_content` is lossy UTF-8, so compare the raw appearance bytes as `text_box_text_and_colour_changes_are_drawn` does.
+    let n = d.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let raw = s.decoded().unwrap();
+    let needle = b"(\xD86.01";
+    assert!(raw.windows(needle.len()).any(|w| w == needle), "Ø is drawn as WinAnsi 0xD8: {}", String::from_utf8_lossy(&raw));
+    assert!(!raw.contains(&b'?'), "no question mark");
+
+    let before = list(&doc, 0).len();
+    ann.contents = "⌀6.01".into();
+    let err = add_annotation(&mut doc, &ann, &meta("math-diameter")).unwrap_err();
+    assert!(matches!(&err, AnnotError::Undrawable(m) if m.contains("U+2300") && m.contains("Ø")), "{err:?}");
+    assert_eq!(list(&doc, 0).len(), before, "nothing was added");
+    for shape in [
+        Shape::Typewriter { rect: [50.0, 640.0, 300.0, 680.0], font_size: 12.0 },
+        Shape::Callout { rect: [50.0, 580.0, 300.0, 620.0], knee: [40.0, 570.0], point: [30.0, 560.0], font_size: 12.0, ending: LineEnding::None },
+    ] {
+        ann.shape = shape;
+        let err = add_annotation(&mut doc, &ann, &meta("math-diameter")).unwrap_err();
+        assert!(matches!(&err, AnnotError::Undrawable(m) if m.contains("U+2300") && m.contains("Ø")), "{err:?}");
+    }
+    assert_eq!(list(&doc, 0).len(), before, "nothing was added");
+}
+
 /// The rectangle a text box needs for `text` (the appearance's padding plus the 2 pt slack):
 /// the wrap width and top edge stay, the height fits the wrapped lines.
 fn expected_box(top: f64, w: f64, text: &str, size: f64, border: f64) -> [f64; 4] {
