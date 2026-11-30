@@ -86,7 +86,10 @@ fn removing_bates_numbers_keeps_the_other_header_and_survives_a_save() {
         assert!(!page.contains("ABC-"), "the Bates number is gone: {page:?}");
         assert!(page.contains("CONFIDENTIAL") && page.contains("Body"), "the header and page stay: {page:?}");
     }
-    assert!(matches!(remove_bates(&mut a, doc), Err(ToolError::Failed(_))), "nothing left to remove");
+    match remove_bates(&mut a, doc) {
+        Err(ToolError::Failed(why)) => assert!(why.contains("marked Bates numbers") && why.contains("Remove header & footer"), "{why}"),
+        other => panic!("nothing left to remove: {other:?}"),
+    }
 
     // Undo brings the numbers back; once saved, the reopened file still tells them apart.
     ok(&mut a, "edit_undo", json!({ "doc": doc }));

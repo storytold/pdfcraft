@@ -995,7 +995,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::RemoveBates => {
             let n = pdfcraft_model::pages(doc).len();
             if pdfcraft_edit::remove_bates(doc, &(0..n).collect::<Vec<_>>())? == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there are no Bates numbers to remove".into())));
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
+                    "there are no marked Bates numbers to remove (Bates numbers added without the Bates marker come off with Remove header & footer)"
+                        .into(),
+                )));
             }
         }
         Edit::AddText { page, text } => {
