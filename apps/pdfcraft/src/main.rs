@@ -44,6 +44,8 @@ mod apple_events;
 mod build_channel;
 mod build_flavor;
 mod compositor_gpu;
+#[cfg(target_os = "windows")]
+mod desktop_monitors;
 mod launch_profile;
 mod nightly_session;
 mod process_identity;
@@ -579,13 +581,13 @@ fn install_runtime(
 ) -> Result<(), String> {
     use craft::host::target::{Backend, ShellInfo};
     use craft::ui::InstallSpec;
-    use craft::window::system::SystemWindows;
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), std::sync::Arc::new(SystemWindows))
-        .system(system)
-        .app_id(app_id())
-        .frame(frame);
+    #[cfg(target_os = "windows")]
+    let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
+    #[cfg(not(target_os = "windows"))]
+    let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
+    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
