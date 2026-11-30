@@ -115,4 +115,34 @@ mod tests {
         let _ = clipboard.write_text("injected").unwrap();
         assert!(ctx.output(|out| !out.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == "injected"))));
     }
+
+    #[test]
+    fn window_image_offers_keep_the_pixels_and_respect_read_limits() {
+        let ctx = egui::Context::default();
+        let mut clipboard = backend(&ctx, true);
+        let image = ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
+        clipboard.write_image(&image).unwrap();
+        assert!(ctx.output(|out| out.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyImage(v) if v.size == [2, 1]))));
+        let backend = clipboard.backend_mut();
+        backend.offer(vec![Flavor::rgba8(&image)]);
+        assert!(backend.has(&[RGBA8]));
+        assert!(!backend.has(&[TEXT]));
+        assert_eq!(backend.formats(), [RGBA8]);
+        assert!(matches!(backend.read_image(4), Err(ClipboardError::TooLarge { limit: 4 })));
+        assert_eq!(backend.read_image(8).unwrap(), Some(image));
+        assert!(backend.read_files(1).unwrap().is_none());
+        assert_eq!(backend.owns(), None);
+    }
+
+    #[test]
+    fn unsupported_window_offers_preserve_the_clipboard_until_a_valid_copy_or_clear() {
+        let ctx = egui::Context::default();
+        let mut clipboard = backend(&ctx, true);
+        let backend = clipboard.backend_mut();
+        assert!(matches!(backend.write(&[Flavor::new(TEXT, vec![0xff]), Flavor::new(RGBA8, vec![0])]), Err(ClipboardError::NoFormat)));
+        assert!(ctx.output(|out| out.commands.is_empty()));
+        assert_eq!(backend.write(&[Flavor::new("application/x-unsupported", vec![1]), Flavor::text("fallback")]).unwrap(), 1);
+        assert_eq!(backend.write(&[]).unwrap(), 0);
+        assert!(ctx.output(|out| matches!(out.commands.last(), Some(egui::OutputCommand::CopyText(s)) if s.is_empty())));
+    }
 }
