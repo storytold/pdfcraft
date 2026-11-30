@@ -1,5 +1,7 @@
 use super::ocr_ui::OcrDraft;
-use crate::{Dialog, PdfCraftApp};
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::pickers::Select;
 use pdfcraft_ocr::{language_packs as packs, tesseract::TesseractCli};
 use std::{
     path::PathBuf,
@@ -112,46 +114,37 @@ fn set_enabled(d: &mut OcrDraft, id: &str, on: bool) {
     }
 }
 
-fn picker(ui: &mut egui::Ui, key: &str, id: &mut String) {
-    let filter_id = ui.make_persistent_id((key, "filter"));
-    let previous = ui.data(|data| data.get_temp::<String>(filter_id));
-    let opening = previous.is_none();
-    let mut filter = previous.unwrap_or_default();
-    let popup = craft_ui::ComboBox::from_id_salt(key)
-        .width(220.)
-        .selected_text(packs::label(id))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui_with_header(
-            ui,
-            |ui| {
-                let field = ui.add(egui::TextEdit::singleline(&mut filter).hint_text(tl!("Find a language")));
-                if opening {
-                    field.request_focus();
-                }
-                filter.trim().to_lowercase()
-            },
-            |ui, query| {
-                for p in packs::catalog().iter().filter(|p| p.name.to_lowercase().contains(&query) || p.id.to_lowercase().contains(&query)) {
-                    if ui.selectable_value(id, p.id.into(), p.name).clicked() {
-                        ui.close();
-                    }
-                }
-            },
-        );
-    ui.data_mut(|data| {
-        if popup.inner.is_some() {
-            data.insert_temp(filter_id, filter);
-        } else {
-            data.remove::<String>(filter_id);
-        }
-    });
+fn picker(ui: &mut egui::Ui, label: &str, id: &mut String) {
+    let entries: Vec<_> = packs::catalog().iter().map(|p| Entry::new(p.id.to_owned(), p.name)).collect();
+    Select::new(tl!(label), Bind::bound(id), &entries).searchable().show(ui);
 }
 
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
-    let m = &mut app.ocr_languages;
-    let d = &mut app.ocr_draft;
+pub(super) struct LanguageDialog {
+    manager: Manager,
+    draft: OcrDraft,
+}
+impl LanguageDialog {
+    pub(super) fn new(draft: OcrDraft) -> Self {
+        let mut manager = Manager::default();
+        manager.open();
+        Self { manager, draft }
+    }
+}
+impl StackDialog for LanguageDialog {
+    type Result = OcrDraft;
+    fn id(&self) -> DialogId {
+        dialog_id("ocr.languages")
+    }
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<OcrDraft>> {
+        let mut done = false;
+        let shown = Dialog::new(tl!("Manage Languages")).show(ui, |ui, _| {
+            done = body(ui, &mut self.manager, &mut self.draft);
+        });
+        if !self.manager.busy() && (done || shown.output.result(|| ()).is_some()) { Some(DialogResult::Ok(self.draft.clone())) } else { None }
+    }
+}
+fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
     m.poll(d);
-    ui.heading(tl!("Manage Languages"));
     ui.label("Choose a language to use on its own or as the first language in a pair.");
     let busy = m.work.is_some();
     if busy {
@@ -160,8 +153,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
     egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 180.).max(80.)).show(ui, |ui| {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
-                ui.label(tl!("Language"));
-                picker(ui, "managed-language", &mut m.selected);
+                picker(ui, "Language", &mut m.selected);
             });
             if let Some(dir) = m.dir.clone() {
                 let id = m.selected.clone();
@@ -219,8 +211,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
                 ui.separator();
                 ui.label(tl!("Language pairs"));
                 ui.horizontal(|ui| {
-                    ui.label(tl!("Second language"));
-                    picker(ui, "pair-second", &mut m.second);
+                    picker(ui, "Second language", &mut m.second);
                 });
                 let pair = format!("{}+{}", m.selected, m.second);
                 ui.label(format!("{} + {}. Adding a pair downloads any missing packs.", pack.name, packs::label(&m.second)));
@@ -252,7 +243,5 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
     if !m.message.is_empty() {
         ui.label(&m.message);
     }
-    if ui.add_enabled(!busy && m.work.is_none(), egui::Button::new(tl!("Done"))).clicked() {
-        app.dialog = Some(Dialog::RecognizeText);
-    }
+    ui.add_enabled(!busy && m.work.is_none(), egui::Button::new(tl!("Done"))).clicked()
 }
