@@ -171,17 +171,12 @@ const PAGE_SHARE: f32 = 0.8;
 
 /// The Tools pane's default width: production's 272 points at every window width (the framework's Format text row keeps the
 /// size field readable in it).
-const TOOLS_WIDTH: f32 = 272.0;
-/// The Tools pane's width in a narrow window, as production opened it.
-const TOOLS_WIDTH_NARROW: f32 = 272.0;
+pub(crate) const TOOLS_WIDTH: f32 = 272.0;
 /// How far past the Tools pane the floating toolbar starts. Production's quick bar stood 14 points into a narrow margin
 /// and was 46 points wide, so its page-side edge was 60 points into the page area (which starts 3 points past the pane,
 /// after the splitter); the rail is 52 points wide, so it starts 10 points past the pane to end just inside that edge
 /// and leave the page's margin beyond it to the page.
 const TOOLBAR_INSET: f32 = 10.0;
-
-/// Windows narrower than this keep the Tools pane at [`TOOLS_WIDTH_NARROW`]: a wider pane would leave the page area too little.
-pub(crate) const NARROW_WINDOW: f32 = 900.0;
 
 /// The arrangement of a new install: Tools at the start edge, the side-panel rail at the window edge,
 /// and the toolbar floating at the start of the page area. The side panels form one collapsed group.
@@ -210,7 +205,11 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     app.toolbar_tools_open = open;
     let Some(rect) = toolbar_rect(&app.dock) else { return };
     let x = rect.min.x;
-    let target = if open { (x < TOOLS_WIDTH).then_some(x + TOOLS_WIDTH) } else { (x >= TOOLS_WIDTH).then_some((x - TOOLS_WIDTH).max(0.0)) };
+    let target = if open {
+        (x < app.default_tools_width).then_some(x + app.default_tools_width)
+    } else {
+        (x >= app.default_tools_width).then_some((x - app.default_tools_width).max(0.0))
+    };
     if let Some(x) = target.filter(|x| x.is_finite()) {
         move_toolbar(app, rect.translate(egui::vec2(x - rect.min.x, 0.0)));
     }
@@ -226,29 +225,26 @@ fn move_toolbar(app: &mut PdfCraftApp, rect: egui::Rect) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::move_floating(PanelId::Toolbar, rect), false, permissions));
 }
 
-/// The Tools pane's width follows the window across [`NARROW_WINDOW`]: production's narrower pane in a small window, the
-/// wider default in a large one. Only the crossing changes it, so a width the user dragged to is kept.
-fn fit_tools_to_window(app: &mut PdfCraftApp, window_width: f32) {
-    let narrow = window_width.is_finite() && window_width < NARROW_WINDOW;
-    if narrow == app.window_narrow {
+/// Size an untouched dock to the tool list or the active tool's controls. Respect a width the user dragged to.
+fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
+    let width = if app.left == LeftPanel::AllTools { super::tools::all_tools_width(ui) } else { TOOLS_WIDTH };
+    let previous = app.default_tools_width;
+    if (width - previous).abs() < 1.0 {
         return;
     }
-    app.window_narrow = narrow;
-    if !app.dock.layout().contains(&PanelId::Tools) {
+    let Some(edge) = edge_of(&app.dock, PanelId::Tools) else { return };
+    let column_width = dock_columns(&app.dock, edge).iter().find(|col| col.panels().any(|p| *p == PanelId::Tools)).and_then(|col| col.width);
+    if column_width.is_some_and(|current| (current - previous).abs() >= 1.0) {
         return;
     }
-    let width = if narrow { TOOLS_WIDTH_NARROW } else { TOOLS_WIDTH };
-    // A refused resize (a locked layout) leaves the width as it is.
-    if Arc::make_mut(&mut app.dock).apply(Action::resize_column(PanelId::Tools, width), false, permissions).is_err() {
-        return;
-    }
-    // The floating toolbar sits in the page area's margin, which moved with the pane's edge.
-    let shift = if narrow { TOOLS_WIDTH_NARROW - TOOLS_WIDTH } else { TOOLS_WIDTH - TOOLS_WIDTH_NARROW };
-    if app.toolbar_tools_open
-        && let Some(rect) = toolbar_rect(&app.dock)
-        && rect.min.x >= TOOLS_WIDTH_NARROW
-    {
-        move_toolbar(app, rect.translate(egui::vec2(shift, 0.0)));
+    if Arc::make_mut(&mut app.dock).apply(Action::resize_column(PanelId::Tools, width), false, permissions).is_ok() {
+        app.default_tools_width = width;
+        if app.toolbar_tools_open
+            && let Some(rect) = toolbar_rect(&app.dock)
+            && (rect.left() - previous - TOOLBAR_INSET).abs() <= 1.0
+        {
+            move_toolbar(app, rect.translate(egui::vec2(width - previous, 0.0)));
+        }
     }
 }
 
@@ -587,7 +583,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let toolbar = active && !app.hotbar_hidden() && !organizing && !expanded;
     let anchor = rail_anchor(app);
     keep_toolbar_in_the_margin(app);
-    fit_tools_to_window(app, ui.ctx().content_rect().width());
+    fit_tools_to_window(app, ui);
     refresh_specs(app);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
