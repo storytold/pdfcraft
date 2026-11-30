@@ -5975,3 +5975,87 @@ fn a_leader_may_space_its_dots_widely() {
     // An ellipsis stays one, however widely it is spaced.
     assert!(crate::flow::leaders("Wait .    .    .    . and see").is_empty());
 }
+
+/// The text of each body paragraph Word reads back for a page of `blocks`, tabs as `\t`.
+fn plain_texts(blocks: Vec<Block>) -> Vec<String> {
+    read_paragraphs(&[Page { width: 612.0, height: 792.0, blocks, ..Page::default() }]).iter().map(|p| p.plain_text()).collect()
+}
+
+/// One line of a worksheet at `size` pt whose top is at `top`, as a form sets it: its number
+/// label, its text a tab after it over `rows` rows that hang at the text's start, a leader of dots
+/// `spaces` apart from just after the text's end towards the right, its box holding the spaces
+/// after its last dot, and the line number, which starts inside those spaces. Positions scale with
+/// the size.
+fn worksheet_line(label: &str, text: &str, rows: usize, number: &str, size: f64, top: f64, spaces: usize) -> Vec<Block> {
+    let em = |x: f64| x * size;
+    let (label_x, text_x, char_w) = (em(6.4), em(8.0), 0.5 * size);
+    let pitch = 1.3 * size;
+    let row = |k: usize, x1: f64| [text_x, top - em(1.15) - pitch * k as f64, x1, top - pitch * k as f64];
+    let last = row(rows.saturating_sub(1), text_x + em(15.0));
+    // The leader starts on its dots' grid, less than one pitch after the text's end.
+    let dot_pitch = char_w * (spaces + 1) as f64;
+    let lead_x = last[2] + 0.9 * dot_pitch;
+    let dots = ((em(45.0) - lead_x) / dot_pitch).floor().max(5.0) as usize;
+    let leader = vec!["."; dots].join(&" ".repeat(spaces));
+    let ink_end = lead_x + leader.chars().count() as f64 * char_w;
+    let number_x = ink_end + 0.5 * char_w;
+    let mut out = vec![Block { size, ..block(label, label_x, top - em(1.15), label_x + em(0.75), top) }];
+    let text_rows: Vec<[f64; 4]> =
+        if rows > 1 { (0..rows).map(|k| if k + 1 == rows { last } else { row(k, em(42.0)) }).collect() } else { Vec::new() };
+    let right = if rows > 1 { em(42.0) } else { last[2] };
+    out.push(Block { size, row_boxes: text_rows, ..block(text, text_x, last[1], right, top) });
+    out.push(Block { size, ..block(&format!("{leader}     "), lead_x, last[1], ink_end + 5.0 * char_w, last[3]) });
+    out.push(Block { size, ..block(number, number_x, last[1], number_x + em(0.75), last[3]) });
+    out
+}
+
+/// A leader set as a block of its own leads from the text it starts just after, on the dots' grid,
+/// to the line number it ends at: the three are one paragraph, the leader a tab to a stop that
+/// draws its dots, at any size and over one row or several. A leader set further from the text
+/// than its dots' pitch is no leader of that text.
+#[test]
+fn a_leader_joins_its_text_and_its_number() {
+    // The lines' texts, leaders and numbers, without their labels.
+    let unlabelled = |size: f64, shift: f64| worksheet(size, 1, shift).into_iter().filter(|b| b.rect[0] > 7.0 * size).collect::<Vec<_>>();
+    for size in [8.3, 10.0, 12.0] {
+        let texts = plain_texts(unlabelled(size, 0.0));
+        for (label, text, _) in WORKSHEET {
+            assert!(texts.iter().any(|t| t.contains(text) && t.trim_end().ends_with(&format!("\t{label}"))), "{size}: {texts:?}");
+        }
+        // The same leaders three pitches after the texts stand apart from them.
+        let texts = plain_texts(unlabelled(size, 3.0 * size));
+        assert!(!texts.iter().any(|t| WORKSHEET.iter().any(|(_, text, _)| t.contains(text)) && t.contains('\t')), "{size}: {texts:?}");
+    }
+}
+
+/// A worksheet's lines (label, text, rows): items of one row and of two.
+const WORKSHEET: [(&str, &str, usize); 5] = [
+    ("4.", "Divide line 2 by the number on line 3", 1),
+    ("5.", "Multiply line 4 by the number of months for which payments were made", 2),
+    ("6.", "Enter the amount, if any, recovered tax free in years after 1986", 2),
+    ("7.", "Subtract line 6 from line 2", 1),
+    ("10.", "Add lines 6 and 8", 1),
+];
+
+/// [`WORKSHEET`] at `size` pt ([`worksheet_line`]), its leaders' dots `spaces` apart and its
+/// leaders and line numbers moved `shift` points right; "10." set flush right under "7.".
+fn worksheet(size: f64, spaces: usize, shift: f64) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut top = 700.0;
+    for (label, text, rows) in WORKSHEET {
+        let mut line = worksheet_line(label, text, rows, label, size, top, spaces);
+        // A label of two digits starts a digit further left, so the labels end together.
+        if label.len() > 2
+            && let Some(b) = line.first_mut()
+        {
+            b.rect[0] -= 0.5 * size;
+        }
+        for b in line.iter_mut().skip(2) {
+            b.rect[0] += shift;
+            b.rect[2] += shift;
+        }
+        blocks.extend(line);
+        top -= 1.3 * size * rows as f64 + 0.4 * size;
+    }
+    blocks
+}

@@ -404,6 +404,28 @@ pub(crate) fn leaders(text: &str) -> Vec<Leader> {
     out
 }
 
+/// How far apart (points) the dots are set of the leader `b` opens with ([`leaders`]): the width
+/// of its row, shared out by its characters, that the leader's characters take, over its dots.
+/// `None` when `b` is more than one row, opens with no leader, or is not measured.
+pub(crate) fn opening_leader_pitch(b: &Block) -> Option<f64> {
+    if b.row_boxes.len() > 1 {
+        return None;
+    }
+    let l = leaders(&b.text).into_iter().next()?;
+    if !b.text.get(..l.span.start)?.trim().is_empty() {
+        return None;
+    }
+    let span = b.text.get(l.span.clone())?;
+    let dots = span.chars().filter(|c| *c == l.dot).count();
+    let chars = b.text.chars().count();
+    let row = first_row(b);
+    let width = row[2] - row[0];
+    if dots == 0 || chars == 0 || !(width.is_finite() && width > 0.0) {
+        return None;
+    }
+    Some(width * span.chars().count() as f64 / chars as f64 / dots as f64)
+}
+
 /// Whether a leader on `line` (its runs, left to right) leads to text after it: the line is an
 /// entry, which ends where its number does by design, so it is no wrap.
 pub(crate) fn leads_to_text(line: &[&Run]) -> bool {

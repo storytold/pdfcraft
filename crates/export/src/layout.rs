@@ -408,6 +408,7 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
         })
         .collect();
     justified_runs(blocks, &mut from);
+    leader_runs(blocks, &mut from);
     for (bullet, text) in super::flow::bullet_items(blocks).into_iter().chain(super::flow::wrapped_label_items(blocks)) {
         if let Some(slot @ None) = from.get_mut(text) {
             *slot = Some(bullet);
@@ -586,6 +587,68 @@ fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
             && let Some(slot) = from.get_mut(bi)
         {
             *slot = Some(ai);
+        }
+    }
+}
+
+/// Joins a leader set as a block of its own to the text it leads from ([`continued_from`]'s third
+/// pass). A leader carries the eye from an entry to its number (a table of contents, a worksheet's
+/// line), and its dots are set on a grid of their own pitch, as a tab leader or TeX's `\leaders`
+/// fills the room after the entry with whole dots: the first dot stands less than one pitch after
+/// where the entry ends, however wide that leaves the gap. A block no run continues yet that opens
+/// with a leader ([`super::flow::opening_leader_pitch`]) continues the block ending nearest before
+/// it on its line, no more than one of its dots' pitch before. The number the leader leads to
+/// continues it the same way: the block no run continues that starts nearest after its last dot
+/// on its line, no more than one pitch after it (the box of a leader can hold the spaces after its
+/// last dot, which the number may start inside).
+fn leader_runs(blocks: &[Block], from: &mut [Option<usize>]) {
+    let first: Vec<Option<usize>> = from.to_vec();
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (last_row(b)[2], i)).collect();
+    by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (first_row(b)[0], i)).collect();
+    by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let turned_alike = |a: &Block, b: &Block| (a.rotation - b.rotation).abs() <= 0.1;
+    for (bi, b) in blocks.iter().enumerate() {
+        if b.rotation.abs() > 0.1 || !(b.size.is_finite() && b.size > 0.0) {
+            continue;
+        }
+        let Some(pitch) = super::flow::opening_leader_pitch(b) else { continue };
+        let start = first_row(b);
+        if first.get(bi).is_some_and(Option::is_none) {
+            let (lo, hi) = (start[0] - pitch, start[0] + overhang(b.size));
+            let k = by_end.partition_point(|(end, _)| end.total_cmp(&lo).is_lt());
+            let j = by_end.partition_point(|(end, _)| end.total_cmp(&hi).is_le());
+            let near = by_end
+                .get(k..j)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take(CONTINUATION_PROBE)
+                .filter(|(_, ai)| *ai != bi)
+                .find(|(_, ai)| blocks.get(*ai).is_some_and(|a| turned_alike(a, b) && same_line(last_row(a), start)));
+            if let (Some(&(_, ai)), Some(slot)) = (near, from.get_mut(bi)) {
+                *slot = Some(ai);
+            }
+        }
+        // Where the leader's text ends: its box, less the share of it the spaces after it take.
+        let chars = b.text.chars().count();
+        let kept = b.text.trim_end().chars().count();
+        if chars == 0 {
+            continue;
+        }
+        let end = start[0] + (start[2] - start[0]).max(0.0) * kept as f64 / chars as f64;
+        let (lo, hi) = (end - overhang(b.size), end + pitch);
+        let k = by_start.partition_point(|(x, _)| x.total_cmp(&lo).is_lt());
+        let j = by_start.partition_point(|(x, _)| x.total_cmp(&hi).is_le());
+        let next = by_start.get(k..j).unwrap_or_default().iter().take(CONTINUATION_PROBE).find(|(_, ni)| {
+            *ni != bi
+                && first.get(*ni).is_some_and(Option::is_none)
+                && blocks.get(*ni).is_some_and(|n| turned_alike(n, b) && same_line(first_row(n), start))
+        });
+        if let Some(&(_, ni)) = next
+            && let Some(slot @ None) = from.get_mut(ni)
+        {
+            *slot = Some(bi);
         }
     }
 }
