@@ -5311,3 +5311,53 @@ fn a_cell_keeps_the_faces_of_its_runs() {
         assert_ne!(lead.map(|r| r.2), after.map(|r| r.2), "{size}: {runs:?}");
     }
 }
+
+/// A flow chart in two columns at `size`: in each column, questions that wrap across it, each
+/// followed by its answers, short pieces side by side ("Yes." and "Continue", a narrow answer
+/// that wraps at half the column), and the right column's rows `offset` points below the left's.
+fn flow_chart_page(size: f64, offset: f64) -> Page {
+    let pitch = 1.2 * size;
+    let wrapped = |t: &str, x0: f64, x1: f64, top: f64, rows: u32| {
+        let row_boxes: Vec<[f64; 4]> = (0..rows).map(|r| [x0, top - pitch * f64::from(r + 1), x1, top - pitch * f64::from(r + 1) + size]).collect();
+        Block {
+            size,
+            row_boxes,
+            ..block(t, x0, top - pitch * f64::from(rows), x1, top - pitch * f64::from(rows) + size + pitch * f64::from(rows - 1))
+        }
+    };
+    let short = |t: &str, x0: f64, top: f64| {
+        let w = 0.5 * size * t.chars().count() as f64;
+        Block { size, ..block(t, x0, top - pitch, x0 + w, top - pitch + size) }
+    };
+    let mut blocks = Vec::new();
+    for (c, [x0, x1]) in [[72.0, 297.0], [315.0, 540.0]].into_iter().enumerate() {
+        let mut top = 720.0 - if c == 1 { offset } else { 0.0 };
+        while top > 120.0 {
+            let question = "Was the child under age seventeen at the end of the year, and did the child live with you?";
+            blocks.push(short("1.", x0, top));
+            blocks.push(wrapped(question, x0 + 1.5 * size, x1, top, 3));
+            top -= 3.0 * pitch + 0.5 * size;
+            let mid = (x0 + x1) / 2.0;
+            for (t, x) in [("Yes.", x0 + 2.0 * size), ("Continue", x0 + 5.0 * size), ("No.", mid), ("STOP", mid + 3.0 * size)] {
+                blocks.push(short(t, x, top));
+            }
+            blocks.push(short("Go to the next step.", x0 + 2.0 * size, top - pitch));
+            let answer = "You can't claim the credit for this child. Check the box in the section that discusses the special rule on page one.";
+            blocks.push(wrapped(answer, mid, x1 - 0.1 * (x1 - x0), top - pitch, 5));
+            top -= 6.0 * pitch + size;
+        }
+    }
+    Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+}
+
+/// A flow chart in two columns, whose answers are short pieces beside the questions that wrap
+/// across each column, is two columns. The same pieces with every row on a baseline of the other
+/// column are a table's rows, and the page is not columns.
+#[test]
+fn a_flow_chart_in_two_columns_is_two_columns() {
+    for size in [8.0, 10.0, 12.0] {
+        let columns = |p: &Page| crate::columns::columns(p).map(|s| s.columns.len());
+        assert_eq!(columns(&flow_chart_page(size, 0.5 * size)), Some(2), "{size}");
+        assert_eq!(columns(&flow_chart_page(size, 0.0)), None, "{size}");
+    }
+}

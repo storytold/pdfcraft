@@ -114,6 +114,8 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     // Column text: its characters and fill in each column, and its extent: `edges[j]` is where
     // the text of column `j` ends and that of column `j + 1` begins.
     let (mut chars, mut fill) = (vec![0usize; n], vec![0f64; n]);
+    // The same for the paragraphs that wrap, which are set to the column's measure.
+    let (mut wrapped_chars, mut wrapped_fill) = (vec![0usize; n], vec![0f64; n]);
     let mut edges = gutters.clone();
     for b in text {
         let count = b.text.chars().count();
@@ -129,8 +131,17 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
         if let Some(c) = chars.get_mut(k) {
             *c = c.saturating_add(count);
         }
+        let filled = count as f64 * ((b.rect[2] - b.rect[0]) / span(k).max(1.0)).min(1.0);
         if let Some(f) = fill.get_mut(k) {
-            *f += count as f64 * ((b.rect[2] - b.rect[0]) / span(k).max(1.0)).min(1.0);
+            *f += filled;
+        }
+        if b.row_boxes.len() > 1 {
+            if let Some(c) = wrapped_chars.get_mut(k) {
+                *c = c.saturating_add(count);
+            }
+            if let Some(f) = wrapped_fill.get_mut(k) {
+                *f += filled;
+            }
         }
         if let Some(e) = edges.get_mut(k) {
             e[0] = e[0].max(b.rect[2]);
@@ -151,9 +162,14 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
         _ => None,
     };
     // Lines that don't fill their columns are a table's cells, or the entries of an index.
-    let short_lines = fill.iter().zip(&chars).any(|(f, c)| f / (*c).max(1) as f64 <= FILLS_COLUMN - f64::EPSILON);
+    let fills = |f: &[f64], c: &[usize]| f.iter().zip(c).all(|(f, c)| *c > 0 && f / *c as f64 > FILLS_COLUMN - f64::EPSILON);
+    let short_lines = !fills(&fill, &chars);
     let entries = short_lines && entries_in_columns(text, &column_of, n, em);
-    if short_lines && !entries {
+    // Short pieces beside paragraphs that wrap at the column's measure (a flow chart's answers
+    // beside its questions) are the column's own, unless the rows pair across the gutter as a
+    // table's cells do.
+    let own_pieces = short_lines && !entries && fills(&wrapped_fill, &wrapped_chars) && aligned_rows(text, &column_of, em) <= PAIRED;
+    if short_lines && !entries && !own_pieces {
         return None;
     }
     // A tagged table with cells in columns on both sides of a gutter is a table, not columns. One
@@ -352,6 +368,45 @@ fn run_on_entries(blocks: &mut [Block], em: f64) {
 /// The first row of block `i` of `blocks` ([`first_row`]); nowhere when there is no such block.
 fn first_row_of(blocks: &[Block], i: usize) -> [f64; 4] {
     blocks.get(i).map_or([f64::NAN; 4], first_row)
+}
+
+/// Rows on two sides of a gutter whose bottoms are at most this many ems apart stand on one
+/// baseline, as the cells of a table's row do. The bottom of a row's box is its baseline less the
+/// descent of its face, 0.2 to 0.3 em in text faces (ISO 32000-2 §9.8.1, `Descent`), so rows on
+/// one baseline in two faces differ by a tenth of an em or less, and the lines of a paragraph
+/// are a pitch, an em or more, apart.
+const ON_BASELINE: f64 = 0.15;
+
+/// A table pairs most of its rows across a gutter: more than this share of them
+/// ([`aligned_rows`]). Columns set each on its own pair a row only where their lines happen to
+/// meet, about twice [`ON_BASELINE`] in a pitch, a quarter of their rows; on a page set to one
+/// baseline grid, more, which leaves such pages to the other tests.
+const PAIRED: f64 = 0.5;
+
+/// The share of the rows of the column text of `text` (`column_of` gives a block's column, `None`
+/// for a band's) that stand on one baseline ([`ON_BASELINE`]) with a row in another column.
+fn aligned_rows(text: &[&Block], column_of: &dyn Fn(&[f64; 4]) -> Option<usize>, em: f64) -> f64 {
+    let mut rows: Vec<(f64, usize)> = Vec::new();
+    for b in text {
+        let Some(k) = column_of(&b.rect) else { continue };
+        if b.row_boxes.is_empty() {
+            rows.push((b.rect[1], k));
+        } else {
+            rows.extend(b.row_boxes.iter().map(|r| (r[1], k)));
+        }
+    }
+    rows.retain(|(y, _)| y.is_finite());
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let tol = ON_BASELINE * em;
+    // Rows are sorted by their bottoms: those within the tolerance of row `i` are its neighbours.
+    let paired = (0..rows.len())
+        .filter(|&i| {
+            let Some(&(y, k)) = rows.get(i) else { return false };
+            let from = rows.partition_point(|(z, _)| *z < y - tol);
+            rows.iter().skip(from).take_while(|(z, _)| *z <= y + tol).any(|(_, c)| *c != k)
+        })
+        .count();
+    paired as f64 / rows.len().max(1) as f64
 }
 
 /// The most pairs of a band split and a column block weighed in choosing the bands; past it the
