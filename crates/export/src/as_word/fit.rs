@@ -99,7 +99,7 @@ const WORD_SHIPS: &[&str] = &[
 
 /// Whether Word has `family` wherever it runs ([`WORD_SHIPS`]).
 fn word_ships(family: &str) -> bool {
-    let key: String = family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let key = crate::clip::family_key(family);
     WORD_SHIPS.contains(&key.as_str())
 }
 

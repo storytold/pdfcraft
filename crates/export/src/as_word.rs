@@ -262,7 +262,7 @@ const WORD_FAMILIES: &[(&str, &str)] = &[
 /// The Word family that stands in for `family`, a PDF font's family ([`WORD_FAMILIES`]); `None`
 /// when the family is to be used as it is.
 fn word_family(family: &str) -> Option<&'static str> {
-    let key: String = family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let key = crate::clip::family_key(family);
     WORD_FAMILIES.iter().find(|(start, _)| key.starts_with(start)).map(|(_, word)| *word)
 }
 

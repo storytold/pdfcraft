@@ -140,6 +140,12 @@ pub(crate) fn without_subset_tag(base_font: &str) -> &str {
     }
 }
 
+/// A family's name as the font lists key it: in lower case, without spaces, so that
+/// `Times New Roman`, `TimesNewRoman` and `timesnewroman` are one family.
+pub(crate) fn family_key(family: &str) -> String {
+    family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
 /// The family names to try for a font's `/BaseFont`, best first: subset tag and style suffix
 /// removed, `PSMT`/`MT`/`PS` dropped. The first has camel case and hyphens spaced
 /// (`ABCDEF+TimesNewRomanPSMT` → `Times New Roman`, `MS-Gothic` → `MS Gothic`); the second,

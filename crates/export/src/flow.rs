@@ -482,7 +482,7 @@ const MONOSPACE_WORDS: [&str; 3] = ["mono", "typewriter", "consol"];
 /// Whether the PDF font `base_font` is a monospace (typewriter) face, by its family's name.
 pub(crate) fn monospace(base_font: &str) -> bool {
     let Some(family) = super::clip::font_family(base_font).into_iter().next() else { return false };
-    let key: String = family.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let key = super::clip::family_key(&family);
     MONOSPACE_STARTS.iter().any(|s| key.starts_with(s)) || MONOSPACE_WORDS.iter().any(|w| key.contains(w) && !key.contains("monotype"))
 }
 
