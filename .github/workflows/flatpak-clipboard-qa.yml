@@ -25,3 +25,12 @@ jobs:
           flatpak --user install -y "$RUNNER_TEMP"/bundle/*.flatpak
       - name: Copy document text to another app and paste into Find
         run: dbus-run-session -- bash .github/qa/flatpak-clipboard.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-and-ocr
+          path: |
+            /tmp/document-scene.png
+            /tmp/ocr.tsv
+          if-no-files-found: ignore
