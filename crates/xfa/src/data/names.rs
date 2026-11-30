@@ -10,6 +10,8 @@ pub(super) struct Names {
     children: HashMap<String, Names>,
     // None when two canonical names have the same old spelling.
     aliases: HashMap<String, Option<String>>,
+    // The old spelling shared by every template binding for this canonical name.
+    pub(super) legacy: Option<String>,
     occurrences: usize,
 }
 
@@ -28,9 +30,10 @@ impl Names {
     fn add(&mut self, name: Option<&String>, occurrences: usize) -> &mut Self {
         let Some(raw) = name else { return self };
         let name = xml_name(raw);
-        if let Some(old) = legacy_name(&name, Some(raw)) {
+        let legacy = legacy_name(&name, Some(raw));
+        if let Some(old) = &legacy {
             self.aliases
-                .entry(old)
+                .entry(old.clone())
                 .and_modify(|owner| {
                     if owner.as_ref() != Some(&name) {
                         *owner = None;
@@ -38,7 +41,15 @@ impl Names {
                 })
                 .or_insert_with(|| Some(name.clone()));
         }
-        let node = self.children.entry(name).or_default();
+        let node = self
+            .children
+            .entry(name)
+            .and_modify(|node| {
+                if node.legacy != legacy {
+                    node.legacy = None;
+                }
+            })
+            .or_insert_with(|| Self { legacy, ..Self::default() });
         node.occurrences = node.occurrences.saturating_add(occurrences);
         node
     }
@@ -90,6 +101,7 @@ impl Names {
             if let Some(Some(name)) = self.aliases.get(&child.name)
                 && !self.children.contains_key(&child.name)
                 && let Some(scope) = self.child(name)
+                && scope.legacy.as_ref() == Some(&child.name)
             {
                 let (have, last) = groups.entry(name.clone()).or_insert((0, 0));
                 if *have == 0 || (*have < scope.occurrences && first_legacy.get(&child.name).is_some_and(|first| *last <= *first)) {

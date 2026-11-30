@@ -8316,3 +8316,40 @@ fn removing_a_legacy_spelled_row_preserves_the_other_row_after_reopen() {
     let mut doc = Document::open(Arc::new(shell(&ambiguous))).unwrap();
     assert!(!remove_data_instance(&mut doc, &som_to_path("form[0].Grüppe[0]")).unwrap().written);
 }
+
+#[test]
+fn removing_a_row_recovers_the_template_spelling_of_a_leading_mark() {
+    let raw = "\u{301}row";
+    let canonical = format!("_{raw}");
+    let form = |sibling: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+        <subform name="form"><subform name="{raw}"><occur min="1" max="-1"/><field name="item"><ui><textEdit/></ui></field></subform>{sibling}</subform>
+        </template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+        <_row><item>first</item></_row><_row><item>second</item></_row>
+        </form></xfa:data></xfa:datasets></xdp:xdp>"#
+        )
+    };
+    let mut doc = Document::open(Arc::new(shell(&form("")))).unwrap();
+    let path = som_to_path(&format!("form[0].{raw}[0]"));
+    assert!(remove_data_instance(&mut doc, &path).unwrap().written);
+    let reopened = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let data = parse_datasets(&read_packets(&reopened).unwrap().unwrap().xdp).unwrap();
+    let parent = som_to_path("form[0]");
+    assert_eq!(data.count(&parent, &canonical), 1);
+    assert_eq!(data.count(&parent, "_row"), 0);
+    assert_eq!(data.text_at(&som_to_path(&format!("form[0].{raw}[0].item[0]"))), Some("second"));
+
+    // Either an ASCII owner of the legacy name or two template spellings of the
+    // same canonical path leave the old data untouched.
+    for sibling in ["_row", &canonical] {
+        let xml = form(&format!(r#"<subform name="{sibling}"/>"#));
+        let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+        let tpl = parse(&xml).unwrap().0;
+        assert_eq!(crate::data::template_data(&xml, &tpl).unwrap().count(&parent, &canonical), 0);
+        assert!(!remove_data_instance(&mut doc, &path).unwrap().written);
+    }
+    let unbound = form("").replace(&format!(r#"name="{raw}""#), r#"name="other""#);
+    let mut doc = Document::open(Arc::new(shell(&unbound))).unwrap();
+    assert!(!remove_data_instance(&mut doc, &path).unwrap().written);
+}

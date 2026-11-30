@@ -15790,3 +15790,21 @@ fn dynamic_legacy_unicode_data_reaches_widgets_scripts_and_repeated_rows() {
     let saved = reopened.open("saved.pdf", None, session.save_bytes(id).unwrap(), None).unwrap();
     assert_eq!(field_text(&reopened, saved, "Straße"), expected);
 }
+
+#[test]
+fn instance_scripts_count_template_rows_before_they_have_data() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"name="row" layout="row"><occur min="1""#, r#"name="1Row" layout="row"><occur initial="3" min="1""#)
+        .replace("table._row", "table._1Row")
+        .replace("table.row[*]", "table.1Row[*]");
+    let mut session = Session::new();
+    let id = session.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let count = |s: &Session, id| s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("amount")).count();
+    assert_eq!(count(&session, id), 3);
+    session.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(count(&session, id), 2);
+    session.run_javascript(id, "", Some("addRow")).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let reopened = session.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(count(&session, reopened), 3);
+}

@@ -368,7 +368,11 @@ fn rename_legacy(src: &str, root: crate::xml::Node, paths: &[(&DataPath, &[Strin
                 return;
             }
             let mut child = current.and_then(|group| group.get(*idx));
-            if let Some(old) = legacy_name(name, raw_names.get(depth))
+            let old = match (raw_names.get(depth), scope.and_then(|s| s.child(name))) {
+                (None, Some(binding)) => binding.legacy.clone(),
+                (raw, _) => legacy_name(name, raw),
+            };
+            if let Some(old) = old
                 && scope.is_none_or(|s| s.allows(&old, name))
                 && let Some(group) = children.get(&old)
             {

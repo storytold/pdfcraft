@@ -318,13 +318,17 @@ fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
     parent.map_or(0, |p| p.children.iter().filter(|c| c.name == name).count())
 }
 
-/// An instance SOM (`…table[0].row[2]`) split into its parent's data path (areas left out,
-/// see [`pdfcraft_xfa::data_path`]) and SOM, its name and its index.
-fn split_instance(tpl: &Template, som: &str) -> Option<(pdfcraft_xfa::DataPath, String, String, usize)> {
+/// Instance counts belong to the live template, whose names can differ from XML data names.
+fn instance_key(som: &str) -> (&str, &str) {
+    let (parent, tail) = som.rsplit_once('.').unwrap_or(("", som));
+    (parent, indexed_som_tail(tail).map_or(tail, |(name, _)| name))
+}
+
+/// The data parent, canonical name and bound index targeted by an instance edit.
+fn split_instance(tpl: &Template, som: &str) -> Option<(pdfcraft_xfa::DataPath, String, usize)> {
     let mut path = pdfcraft_xfa::data_path(tpl, som);
     let (name, index) = path.pop()?;
-    let parent_som = som.rsplit_once('.').map(|(p, _)| p).unwrap_or("").to_string();
-    Some((path, parent_som, name, index))
+    Some((path, name, index))
 }
 
 /// The final layout index, which can differ from the index of the bound data node.
@@ -863,17 +867,13 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn apply_effects(&mut self, ev: &ScriptEvent, effects: &[XfaEffect]) -> Result<bool, String> {
         let mut relayout = false;
         // Instances of each repeating subform before the script ran, as the effects leave them.
-        let mut counts: HashMap<(String, String), usize> = HashMap::new();
+        let mut counts = HashMap::new();
         {
-            // A copy of the shared reference: `live()` borrows `self` mutably.
-            let tpl = self.tpl;
             let live = self.live();
             for e in effects {
-                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e
-                    && let Some((_, parent_som, name, _)) = split_instance(tpl, som)
-                {
-                    let have = count_instances(&live.root, &parent_som, &name);
-                    counts.entry((parent_som, name)).or_insert(have);
+                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e {
+                    let (parent, name) = instance_key(som);
+                    counts.entry((parent, name)).or_insert_with(|| count_instances(&live.root, parent, name));
                 }
             }
         }
@@ -912,8 +912,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => {
-                    let Some((parent, parent_som, name, index)) = split_instance(self.tpl, som) else { continue };
-                    let key = (parent_som, name.clone());
+                    let Some((parent, name, index)) = split_instance(self.tpl, som) else { continue };
+                    let key = instance_key(som);
                     let have = counts.get(&key).copied().unwrap_or(0);
                     if matches!(e, XfaEffect::AddInstance { .. }) {
                         counts.insert(key, have + 1);
@@ -1499,7 +1499,7 @@ mod tests {
         )
         .unwrap();
         let removed = "form[0].row[1]";
-        assert_eq!(split_instance(&tpl, removed).unwrap().3, 0);
+        assert_eq!(split_instance(&tpl, removed).unwrap().2, 0);
         let (prefix, index) = indexed_som_tail(removed).unwrap();
         for (before, after) in [
             ("form[0].row[0].amount[0]", Some("form[0].row[0].amount[0]")),
@@ -1529,10 +1529,8 @@ mod tests {
         assert!(!ResetTargets::new(&[]).matches("form[0].qty[0]"));
         let many = ResetTargets::new(&["price".into(), "page1.qty".into()]);
         assert!(many.matches("form[0].page1[0].qty[0]") && many.matches("form[0].page2[0].price[0]"));
-        assert_eq!(
-            split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
-            Some((2, "form[0].table[0]".into(), "row".into(), 2))
-        );
+        assert_eq!(instance_key("form[0].table[0].row[2]"), ("form[0].table[0]", "row"));
+        assert_eq!(split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, n, i)| (p.len(), n, i)), Some((2, "row".into(), 2)));
     }
 
     /// The scripts' snapshot shares the template's property trees: the next script's, and the
