@@ -487,14 +487,15 @@ fn heading_review(role: Role, page: usize, object: ObjRef, bbox: Option<[f64; 4]
     if role.by_weight {
         review.push(item(
             ReviewKind::HeadingByWeight,
-            format!("Tagged {} because it is bold, not because its size sets it apart from the body text; check that it is a heading.", role.tag),
+            format!("Tagged {} because it is bold, not because its size sets it apart from the body text; check that it is a heading.", role.tag)
+                .into(),
         ));
     }
     if let Some(ranked) = role.ranked {
         let why = if role.capped { "6 is the deepest heading level" } else { "a level may not be skipped after the heading before" };
         review.push(item(
             ReviewKind::HeadingLevelAdjusted,
-            format!("Its text style ranks as heading level {ranked}, but it was tagged {} because {why}; check its level.", role.tag),
+            format!("Its text style ranks as heading level {ranked}, but it was tagged {} because {why}; check its level.", role.tag).into(),
         ));
     }
 }
@@ -515,14 +516,15 @@ fn tag_page(
         let bbox = page.evidence.get(at).and_then(|e| e.extent);
         if let Some(edge) = edges.get(at).copied().flatten() {
             starts.insert(first, Mark::Running(edge));
-            let (kind, place) = if edge == Edge::Top { ("header", "top") } else { ("footer", "bottom") };
-            written.review.push(ReviewItem {
-                kind: ReviewKind::PaginationGuess,
-                page: index,
-                object: None,
-                bbox,
-                message: format!("Marked as a running {kind} artifact, not tagged, because the same text repeats at the {place} of the pages; check that it is not content."),
-            });
+            let message = match edge {
+                Edge::Top => {
+                    "Marked as a running header artifact, not tagged, because the same text repeats at the top of the pages; check that it is not content."
+                }
+                Edge::Bottom => {
+                    "Marked as a running footer artifact, not tagged, because the same text repeats at the bottom of the pages; check that it is not content."
+                }
+            };
+            written.review.push(ReviewItem { kind: ReviewKind::PaginationGuess, page: index, object: None, bbox, message: message.into() });
             let count = if edge == Edge::Top { &mut written.result.headers } else { &mut written.result.footers };
             *count = count.saturating_add(1);
             continue;

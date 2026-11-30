@@ -6,6 +6,8 @@
 //! item has the place an accessibility check finding has: the page, the structure element (when
 //! there is one) and the bounds in user space.
 
+use std::borrow::Cow;
+
 use pdfcraft_cos::ObjRef;
 
 /// Why a person should check part of an auto-tag result.
@@ -44,6 +46,7 @@ pub struct ReviewItem {
     pub object: Option<ObjRef>,
     /// `[x0, y0, x1, y1]` in the page's user space, when known.
     pub bbox: Option<[f64; 4]>,
-    /// One plain sentence saying why it needs checking.
-    pub message: String,
+    /// One plain sentence saying why it needs checking; the same text is shared by the items
+    /// whose message never varies.
+    pub message: Cow<'static, str>,
 }

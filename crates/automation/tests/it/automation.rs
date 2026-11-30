@@ -555,7 +555,7 @@ fn autotag_apply_tags_headings_by_size_across_pages() {
 }
 
 /// #8840: Apply lists what to check where `accessibility_check` would put a finding, keeps its
-/// other keys, and lists only its own call's items after an undo and a second Apply.
+/// other keys, and lists only its own call's items after an undo, a page delete and a second Apply.
 #[test]
 fn autotag_apply_lists_review_items_for_its_own_call() {
     let dir = workdir("autotag-review");
@@ -577,9 +577,11 @@ fn autotag_apply_lists_review_items_for_its_own_call() {
     assert_eq!(item["bbox_user_space"].as_array().map(Vec::len), Some(4));
     assert!(!item["message"].as_str().unwrap().is_empty());
 
+    // Without the bold heading's page, nothing is left to review.
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    ok(&mut a, "page_delete", json!({ "doc": doc, "pages": [1] }));
     let again = ok(&mut a, "accessibility_autotag_apply", json!({ "doc": doc }));
-    assert_eq!(again["review_items"].as_array().map(Vec::len), Some(1), "{again}");
+    assert_eq!(again["review_items"], json!([]), "{again}");
 }
 
 /// #7065: Apply marks a running header and a numbered footer as pagination artifacts and lists
