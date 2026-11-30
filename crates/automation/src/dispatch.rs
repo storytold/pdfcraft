@@ -736,6 +736,7 @@ impl Automation {
             "form_add_field_table" => self.form_add_field_table(&a)?,
             "form_set_props" => self.form_set_props(&a)?,
             "form_delete_field" => self.form_delete_field(&a)?,
+            "form_copy_field" => self.form_copy_field(&a)?,
             "form_tab_order" => self.form_tab_order(&a)?,
             "form_calculation_order" => self.form_calculation_order(&a)?,
             "doc_export_data" => self.doc_export_data(&a)?,

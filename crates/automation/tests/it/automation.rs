@@ -5911,6 +5911,21 @@ fn preparing_a_form_through_tools() {
 }
 
 #[test]
+fn copying_a_field_on_the_same_page_through_tools() {
+    let dir = workdir("copy-field");
+    std::fs::write(dir.join("form.pdf"), form_pdf("name")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let out = ok(&mut a, "form_copy_field", json!({ "doc": doc, "field": "name", "count": 2 }));
+    assert_eq!(out["fields"], json!(["name#1", "name#2"]));
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    assert_eq!(fields["fields"].as_array().unwrap().iter().filter(|f| f["name"].as_str().unwrap().starts_with("name#")).count(), 2);
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    assert!(fields["fields"].as_array().unwrap().iter().all(|f| !f["name"].as_str().unwrap().starts_with("name#")));
+}
+
+#[test]
 fn renaming_a_radio_button_to_a_groups_name_joins_the_group_through_tools() {
     // #4949: two buttons placed separately are two groups; naming one after the other makes
     // them one group, and a clashing export value is renamed instead of shared.

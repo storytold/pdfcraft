@@ -876,6 +876,40 @@ impl Automation {
         self.apply(a, Edit::DeleteWidget { name, widget })
     }
 
+    pub(crate) fn form_copy_field(&mut self, a: &Args) -> Result<Value> {
+        let name = a.str("field")?.to_owned();
+        let doc = self.doc(a)?;
+        let field = doc.form.iter().find(|f| f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
+        let widgets = field.widgets.len();
+        let widget = a.opt_int("widget")?.map_or(Ok(0), |w| {
+            usize::try_from(w)
+                .ok()
+                .and_then(|w| w.checked_sub(1))
+                .filter(|w| *w < widgets)
+                .ok_or_else(|| bad(format!("widget must be 1 to {widgets}: {name} has {widgets} widgets")))
+        })?;
+        let page = a.opt_int("page")?.map_or_else(
+            || Ok(field.widgets.get(widget).and_then(|w| w.page).unwrap_or(0)),
+            |p| usize::try_from(p).ok().and_then(|p| p.checked_sub(1)).ok_or_else(|| bad("page must be 1 or more")),
+        )?;
+        let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
+        let count = a.opt_int("count")?.unwrap_or(1);
+        let count = usize::try_from(count).ok().filter(|c| (1..=100).contains(c)).ok_or_else(|| bad("count must be 1 to 100"))?;
+        let offset = match a.get("offset") {
+            Some(v) => {
+                let v = v.as_array().ok_or_else(|| bad("offset must be [dx, dy]"))?;
+                let n = |i: usize| v.get(i).and_then(Value::as_f64).ok_or_else(|| bad("offset must be [dx, dy]"));
+                [n(0)?, n(1)?]
+            }
+            None => [12.0, -12.0],
+        };
+        let mut out = self.apply(a, Edit::CopyField { name, widget, page, count, offset })?;
+        let doc = self.doc(a)?;
+        let copied: Vec<String> = doc.form.iter().map(|f| f.name.clone()).filter(|n| !before.contains(n)).collect();
+        out["fields"] = json!(copied);
+        Ok(out)
+    }
+
     pub(crate) fn doc_export_data(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
         let path = self.resolve(a.str("path")?, true)?;
