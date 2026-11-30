@@ -214,7 +214,7 @@ fn show_strip_row<'a>(
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
         let open = ui
             .scope_builder(builder, |ui| {
-                Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response().rect
+                Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
             })
             .inner;
         let drawn = open.width();
