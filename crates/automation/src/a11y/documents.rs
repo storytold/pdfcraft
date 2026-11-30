@@ -19,6 +19,17 @@ impl Automation {
         let truncated: Vec<usize> = export.truncated_pages.iter().map(|p| p.saturating_add(1)).collect();
         let mut out = json!({ "path": path.to_string_lossy(), "bytes": export.bytes.len(), "format": format.extension(),
             "truncated": !truncated.is_empty(), "truncated_pages": truncated });
+        // Word: each font Word lacks, embedded or set in a substitute, and why.
+        if !export.fonts.is_empty() {
+            out["fonts"] = export
+                .fonts
+                .iter()
+                .map(|f| match &f.embedded {
+                    Some(name) => json!({ "font": f.font, "embedded": true, "name": name }),
+                    None => json!({ "font": f.font, "embedded": false, "reason": f.reason }),
+                })
+                .collect();
+        }
         if !export.truncated_pages.is_empty() {
             use pdfcraft_engine::compare::{MAX_FORM_DEPTH, MAX_FORM_VISITS};
             out["warnings"] = json!([format!(

@@ -10287,6 +10287,69 @@ fn print_readiness_through_tools() {
     assert!(pdfcraft_automation::tools().iter().any(|t| t.name == "print_readiness" && t.read_only));
 }
 
+/// A Word export says, font by font, which programs it embeds and why it sets the others in a
+/// substitute.
+#[test]
+fn a_word_export_lists_the_fonts_it_embeds_and_those_it_cannot() {
+    let inter = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let mut restricted = inter.clone();
+    // OS/2 fsType = Restricted License (OpenType, "OS/2" table).
+    let tables = usize::from(u16::from_be_bytes([restricted[4], restricted[5]]));
+    let os2 = (0..tables).map(|i| 12 + 16 * i).find(|&at| &restricted[at..at + 4] == b"OS/2").unwrap();
+    let os2 = u32::from_be_bytes(restricted[os2 + 8..os2 + 12].try_into().unwrap()) as usize;
+    restricted[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
+    let font = |base: &str, descriptor: usize| {
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar 32 /LastChar 126 /Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>").into_bytes()
+    };
+    let descriptor = |base: &str, program: usize| {
+        format!("<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 {program} 0 R >>").into_bytes()
+    };
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 12 Tf 20 200 Td (Hello world) Tj /F2 12 Tf 0 -40 Td (Kept apart) Tj ET"),
+        font("ABCDEF+Inter-Regular", 7),
+        font("ABCDEF+Restricted-Regular", 8),
+        descriptor("ABCDEF+Inter-Regular", 9),
+        descriptor("ABCDEF+Restricted-Regular", 10),
+        stream(&format!("/Length1 {}", inter.len()), &inter),
+        stream(&format!("/Length1 {}", restricted.len()), &restricted),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let dir = workdir("office-fonts");
+    std::fs::write(dir.join("fonts.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "fonts.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "fonts.docx" }));
+    let fonts = r["fonts"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let of = |f: &str| fonts.iter().find(|n| n["font"] == f).unwrap_or_else(|| panic!("{f}: {r}"));
+    assert_eq!(of("ABCDEF+Inter-Regular"), &json!({ "font": "ABCDEF+Inter-Regular", "embedded": true, "name": "Inter" }));
+    assert_eq!(of("ABCDEF+Restricted-Regular")["embedded"], false);
+    assert!(of("ABCDEF+Restricted-Regular")["reason"].as_str().unwrap().contains("restricts embedding"), "{r}");
+    // Other formats embed nothing and say nothing about fonts.
+    assert!(ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "fonts.html" })).get("fonts").is_none());
+}
+
 #[test]
 fn exporting_to_word_html_and_rtf() {
     let dir = workdir("office");
