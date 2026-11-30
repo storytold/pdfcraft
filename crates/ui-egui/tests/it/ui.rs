@@ -2202,3 +2202,51 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
     assert_eq!(h.state().recent[1].path, expected);
     assert!(!posted_notices(&h).is_empty(), "the selected path is checked and the reveal error is shown");
 }
+
+fn tool_detail_for_hover(tool: &str, language: &str) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.set_option("language", language).unwrap();
+    h.set_option("mode", "all").unwrap();
+    h.set_option("left", "open").unwrap();
+    h.set_option("tool", tool).unwrap();
+    h.run_steps(6);
+    h
+}
+
+fn hover_tool_detail_row(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    let row = h.get_by_role_and_label(egui::accesskit::Role::ListItem, label).rect();
+    h.hover_at(row.center());
+    h.run_steps(55);
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, label);
+}
+
+#[test]
+fn tool_detail_hover_fitting_labels_have_no_tooltip() {
+    for (tool, label, command) in [("create", "Single file", "create.file"), ("export", "Image (PNG)", "export.image")] {
+        let mut h = tool_detail_for_hover(tool, "en");
+        assert!(painted_text(&h).iter().any(|(text, elided, _)| text == label && !elided), "the visible row label fits");
+        hover_tool_detail_row(&mut h, label);
+        let text = painted_text(&h);
+        assert!(!text.iter().any(|(text, _, _)| text.contains(command)), "{tool} hover shows the row's internal command ID");
+        assert_eq!(text.iter().filter(|(text, _, _)| text == label).count(), 1, "hovering adds no redundant label");
+    }
+}
+
+#[test]
+fn tool_detail_hover_cut_label_shows_no_command_id_and_keeps_the_full_accessible_name() {
+    if support::skip_without_catalogs("cut tool detail label hover") {
+        return;
+    }
+    let mut h = tool_detail_for_hover("protect", "de");
+    let label = "Ausgeblendete Informationen entfernen";
+    let row = h.get_by_role_and_label(egui::accesskit::Role::ListItem, label).rect();
+    assert!(
+        painted_text(&h).iter().any(|(text, _, bounds)| {
+            text.strip_suffix('…').is_some_and(|prefix| !prefix.is_empty() && label.starts_with(prefix)) && row.contains(bounds.center())
+        }),
+        "the long German label is cut in its row"
+    );
+    hover_tool_detail_row(&mut h, label);
+    let text = painted_text(&h);
+    assert!(!text.iter().any(|(text, _, _)| text.contains("protect.remove_hidden")), "the cut label's hover shows an internal command ID");
+}

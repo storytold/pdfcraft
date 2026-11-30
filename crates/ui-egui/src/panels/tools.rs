@@ -150,11 +150,7 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
     };
     let badge = Badge::new(tl!(chip).to_owned()).variant(Variant::look(Emphasis::Soft, if ready { Tone::Good } else { Tone::Neutral }));
     let row = ListRow::new(tl!(item.label).to_owned()).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
-    if ready {
-        row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
-    } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
-    }
+    if ready { row.hue(data_hue(g), HueTarget::Icon) } else { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) }
 }
 
 /// The detail view for one tool group, dispatching its commands and tool-specific panels. Its Back and Close belong
