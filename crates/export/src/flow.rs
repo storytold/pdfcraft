@@ -354,9 +354,9 @@ const LEADER_DOTS: [char; 5] = ['.', '\u{2024}', '\u{2025}', '\u{2026}', '\u{00B
 /// are a leader.
 const MAX_ELLIPSIS: usize = 4;
 
-/// A leader in a run's text: a row of one dot ([`LEADER_DOTS`]), close or spaced, longer than an
-/// ellipsis ([`MAX_ELLIPSIS`]), which carries the eye from an entry to its number (a table of
-/// contents, an index, a price list). `span` is the bytes of the run's text it takes, with the
+/// A leader in a run's text: a row of one dot ([`LEADER_DOTS`]), close or spaced by one or more
+/// spaces, longer than an ellipsis ([`MAX_ELLIPSIS`]), which carries the eye from an entry to its
+/// number (a table of contents, an index, a price list, a worksheet's line). `span` is the bytes of the run's text it takes, with the
 /// spaces around it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Leader {
@@ -375,17 +375,15 @@ pub(crate) fn leaders(text: &str) -> Vec<Leader> {
             k += 1;
             continue;
         }
-        // The dots go on while the next character is the dot, or one space and then the dot.
+        // The dots go on while the next character is the dot, or spaces and then the dot: a
+        // leader's dots are set close or spaced, as widely as its pitch puts them.
         let (mut last, mut dots) = (k, 1);
         loop {
-            let next = chars.get(last + 1).map(|&(_, c)| c);
-            if next == Some(dot) {
-                last += 1;
-            } else if next == Some(' ') && chars.get(last + 2).map(|&(_, c)| c) == Some(dot) {
-                last += 2;
-            } else {
+            let spaces = chars.get(last + 1..).unwrap_or_default().iter().take_while(|&&(_, c)| c == ' ').count();
+            if chars.get(last + 1 + spaces).map(|&(_, c)| c) != Some(dot) {
                 break;
             }
+            last += 1 + spaces;
             dots += 1;
         }
         if dots > MAX_ELLIPSIS {

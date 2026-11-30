@@ -5961,3 +5961,17 @@ fn spaced_one_line_entries_keep_their_leading() {
         }
     }
 }
+
+/// A leader whose dots stand several spaces apart, as forms space theirs, is a leader too.
+#[test]
+fn a_leader_may_space_its_dots_widely() {
+    for gap in [2, 4, 7] {
+        let spaced = ["."; 12].join(&" ".repeat(gap));
+        let line = format!("Divide line 2 by the number on line 3 {spaced} 4.");
+        let found = crate::flow::leaders(&line);
+        assert_eq!(found.len(), 1, "{gap}: {found:?}");
+        assert_eq!(line.get(found[0].span.clone()).map(str::trim), Some(spaced.as_str()), "{gap}");
+    }
+    // An ellipsis stays one, however widely it is spaced.
+    assert!(crate::flow::leaders("Wait .    .    .    . and see").is_empty());
+}
