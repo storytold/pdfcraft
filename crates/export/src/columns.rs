@@ -204,10 +204,20 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
         .iter()
         .filter(|b| matches!(part_of(&b.rect), Some(Part::Column(_))))
         .fold(None, |acc: Option<[f64; 2]>, b| Some(acc.map_or([b.rect[1], b.rect[3]], |[l, h]| [l.min(b.rect[1]), h.max(b.rect[3])])));
+    // The top of the columns' running text: the highest of their blocks that is no heading (by
+    // the rule the export sets headings with, `layout::level`). A rule or a box above it, with at
+    // most a heading over it, is a title's (its underline, its band) over the columns.
+    let body_top = text
+        .iter()
+        .filter(|b| matches!(part_of(&b.rect), Some(Part::Column(_))) && level(b, em, false) == 0)
+        .map(|b| b.rect[3])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let over_body = |r: &[f64; 4]| body_top.is_finite() && r[1] >= body_top - 0.5;
     let joins = |r: &[f64; 4]| {
         r.iter().all(|v| v.is_finite())
             && edges.iter().any(|e| r[0] < e[0] && r[2] > e[1])
             && column_y.is_some_and(|[l, h]| r[3] >= l - 0.5 && r[1] <= h + 0.5)
+            && !over_body(r)
     };
     // A rule across an index's columns (under its title, set among the first entries) parts
     // nothing.
@@ -228,14 +238,11 @@ fn split(page: &Page, text: &[&Block], n: usize) -> Option<Split> {
     // over the page.
     let highest_bottom =
         text.iter().filter(|b| entries && matches!(part_of(&b.rect), Some(Part::Column(_)))).map(|b| b.rect[1]).fold(f64::NEG_INFINITY, f64::max);
-    let title_rule = page
-        .rules
-        .iter()
-        .filter(|_| entries)
-        .filter(|r| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= RULE_THICK && r[0] < first_gutter && r[2] > last_gutter)
-        .map(|r| r[1])
-        .filter(|y| *y <= highest_bottom)
-        .reduce(f64::max);
+    let across = |r: &&[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= RULE_THICK && r[0] < first_gutter && r[2] > last_gutter;
+    let title_rule = page.rules.iter().filter(|_| entries).filter(across).map(|r| r[1]).filter(|y| *y <= highest_bottom).reduce(f64::max);
+    // Any page's title over its columns, above a rule across all of them and the columns' running
+    // text, is the band above: the lowest such rule ends it.
+    let title_rule = title_rule.or_else(|| page.rules.iter().filter(across).filter(|r| over_body(r)).map(|r| r[1]).reduce(f64::min));
     let place = |r: &[f64; 4]| if title_rule.is_some_and(|y| r[1] >= y - 0.5) { Some(Part::Top) } else { part_of(r) };
     let part = |want: Part| Page {
         // Blocks with no text or no place go with the top band, where they do no harm.

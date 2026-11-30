@@ -5463,3 +5463,16 @@ fn a_short_column_of_entries_ends_with_a_column_break() {
         assert!(at("Entry 0-13") < column_break && column_break < at("Entry 1-0"), "{size}: {xml}");
     }
 }
+
+/// A page's title set over its first column only, between rules drawn across all three columns
+/// above their text, is the band above them: the rules underline the title and part no columns.
+#[test]
+fn a_title_over_its_rules_is_the_band_above_the_columns() {
+    for (size, rules) in [(16.0, vec![706.0]), (18.0, vec![741.0, 738.5, 706.0]), (22.0, vec![704.0])] {
+        let mut p = three_column_page();
+        p.blocks.retain(|b| b.rect[3] < 710.0);
+        p.blocks.push(Block { size, bold: true, ..block("Refund Information", 42.0, 708.0, 196.0, 708.0 + 1.3 * size) });
+        p.rules = rules.iter().map(|y| [42.0, *y, 570.0, *y]).collect();
+        assert!(three_columns_under(p, "Refund Information"), "{size} {rules:?}");
+    }
+}
