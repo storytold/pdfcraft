@@ -99,7 +99,7 @@ fn selected_font_shapes_added_text_and_preserves_its_logical_order() {
         let item = AddedText { rect: [20.0, 100.0, 260.0, 130.0], text: text.into(), font_resource: Some(source), ..Default::default() };
         h.state_mut().session.apply(id, Edit::AddText { page: 0, text: item }).unwrap();
         let bytes = h.state().session.save_bytes(id).unwrap();
-        let pdf = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        let pdf = pdfcraft_cos::Document::open(bytes).unwrap();
         let content = pdf
             .scan_objects()
             .find_map(|(_, o)| {
