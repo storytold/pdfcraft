@@ -50,7 +50,7 @@ with s,s.makefile('rwb') as f:
  call('ui.quit',{})
 PY
 sleep 1
-flatpak run --filesystem="$CLIP_DIR:ro" --env=PDFCRAFT_CONTROL_TOKEN="$PDFCRAFT_CONTROL_TOKEN" --env=PDFCRAFT_RENDERER=gl ai.storyteller.pdfcraft --new-window "$CLIP_DIR/clipboard-source.pdf" >/tmp/pdfcraft.out 2>&1 &
+flatpak run --filesystem="$CLIP_DIR:ro" --env=PDFCRAFT_CONTROL_TOKEN="$PDFCRAFT_CONTROL_TOKEN" --env=PDFCRAFT_RENDERER=gl ai.storyteller.pdfcraft --new-window --control 48573 "$CLIP_DIR/clipboard-source.pdf" >/tmp/pdfcraft.out 2>&1 &
 for i in $(seq 80); do
   swaymsg -t get_tree | jq -e '..|objects|select(.focused == true and (.app_id // ""|ascii_downcase|contains("pdfcraft")))' >/dev/null && break
   sleep 1
@@ -83,12 +83,32 @@ out="$(timeout 8 wl-paste -n || true)"
 printf 'Document copy yielded <%s>\n' "$out"
 out_ok=0
 [[ "$out" == *'seat'* ]] && out_ok=1
+cat > /tmp/find-state.py <<'PY'
+import json,os,socket,sys
+with socket.create_connection(('127.0.0.1',48573),timeout=5) as sock,sock.makefile('rwb') as f:
+ def call(method,params):
+  f.write((json.dumps(dict(id=1,method=method,params=params))+'\n').encode());f.flush()
+  r=json.loads(f.readline());assert r['ok'],r;return r['result']
+ call('auth',{'token':os.environ['PDFCRAFT_CONTROL_TOKEN']})
+ active=call('ui.state',{})['active']
+ print(sys.argv[1], 'find_open',active.get('find_open'))
+ nodes=call('ui.inspect',{'limit':2000})['widgets']
+ for n in nodes:
+  role=str(n.get('role','')).lower()
+  if any(r in role for r in ['text_input','textbox','text_edit','textinput','textedit','search','entry']) or n.get('focused') or 'Find' in str(n.get('label','')):
+   print(str(n)[:700])
+PY
 chord f
+python3 /tmp/find-state.py after-open
+grim /tmp/find-open.png
 printf 'External clipboard into Find' | wl-copy
 chord v
+python3 /tmp/find-state.py after-paste
+grim /tmp/find-pasted.png
 chord a
 printf 'replacement clipboard owner' | wl-copy
 chord c
 incoming="$(timeout 8 wl-paste -n || true)"
+python3 /tmp/find-state.py after-copy
 printf 'Find contained <%s>\n' "$incoming"
 [[ "$out_ok" = 1 && "$incoming" = 'External clipboard into Find' ]]

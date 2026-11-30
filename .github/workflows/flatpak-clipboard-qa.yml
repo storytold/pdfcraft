@@ -41,4 +41,5 @@ jobs:
           path: |
             /tmp/sharpness-*.png
             /tmp/document-scene.png
+            /tmp/find-*.png
           if-no-files-found: ignore
