@@ -728,6 +728,8 @@ pub struct PdfCraftApp {
     pub print_draft: PrintDraft,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
+    /// PDF font resource names are local to a document and page.
+    pub(crate) text_font_page: Option<(DocId, usize)>,
     /// Edit a PDF shows its More tools.
     pub(crate) edit_more: bool,
     /// The file Replace pages takes its pages from, once picked.
