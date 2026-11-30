@@ -195,7 +195,8 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     font_node.click();
     h.run_steps(2);
-    h.query_all_by_label(&face).next().expect("document font row should appear in Format text").click();
+    // The document row precedes installed faces. Its preview cell also carries the label.
+    h.query_all_by_role_and_label(Role::ListBoxOption, &face).next().expect("document font row should appear in Format text").click_accesskit();
     h.run_steps(4);
 
     let added = h.state().session.get(id).unwrap().added().to_vec();

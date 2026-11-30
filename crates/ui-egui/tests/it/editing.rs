@@ -913,9 +913,8 @@ fn opening_a_missing_file_fails_and_tells_the_user() {
     let missing = std::env::temp_dir().join(format!("pdfcraft-no-such-file-{}.pdf", std::process::id()));
     // The open is queued; its failure is reported once the read fails.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
-    h.run_steps(4);
+    assert!(support::step_until(&mut h, |h| support::shown_notice(h).is_some()), "the failure is still reported to the user");
     assert!(h.state().views.is_empty());
-    assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
 
 #[test]
