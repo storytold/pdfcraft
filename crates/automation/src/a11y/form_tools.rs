@@ -27,6 +27,10 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
         R::Zoom(z) => json!({"zoom":z}),
         R::Beep => json!({ "beep": true }),
         R::Highlight(on) => json!({ "highlight": on }),
+        R::ExtractPages { start, end } => json!({ "extract_pages": { "start": start + 1, "end": end + 1 } }),
+        R::ImportDataObject { name } => json!({ "import_data_object": name }),
+        R::RemoveScript(name) => json!({ "remove_script": name }),
+        R::SetInfo { key, .. } => json!({ "set_info": key }),
         R::SaveAs => json!({ "save_as": true }),
         R::OpenDoc(path) => json!({ "open_doc": path }),
         R::OpenAttachment { name, open } => json!({ "attachment": name, "open": open }),
@@ -143,6 +147,10 @@ impl Automation {
     /// messages, console lines, requests, error, the failing document scripts' errors and result.
     pub(crate) fn js_run(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
+        if let Some(out) = a.opt_str("out")? {
+            self.resolve(out, true)?;
+        }
+        let attachment_input = a.opt_str("attachment_input")?.map(|input| self.resolve(input, false)).transpose()?;
         let answers = answers(self, a, true)?;
         let identity = field_id(a)?;
         let (script, field) = (a.str("script")?, a.opt_str("field")?);
@@ -151,10 +159,36 @@ impl Automation {
         o.alerts.extend(edit.alerts);
         o.console.extend(edit.console);
         o.requests.extend(edit.requests);
+        let mut standalone = Vec::new();
+        let operations = o.requests.iter().filter(|request| {
+            matches!(request, pdfcraft_engine::js::Request::ExtractPages { .. } | pdfcraft_engine::js::Request::ImportDataObject { .. })
+        });
+        for request in operations {
+            let outcome = match request {
+                pdfcraft_engine::js::Request::ExtractPages { start, end } => {
+                    let bytes = self.session.extract_script_pages(id, *start, *end).map_err(failed)?;
+                    self.deliver(a, "Extracted pages.pdf", bytes)?
+                }
+                pdfcraft_engine::js::Request::ImportDataObject { name } => match &attachment_input {
+                    Some(path) => {
+                        if !path.is_file() {
+                            return Err(failed("the selected attachment must be a regular file"));
+                        }
+                        let bytes = crate::paths::read_input(path)?;
+                        let mime = pdfcraft_engine::mime_for_name(name).map(str::to_string);
+                        self.apply(a, pdfcraft_engine::Edit::AddAttachment { name: name.clone(), bytes, description: None, mime })?;
+                        json!({ "attachment": name })
+                    }
+                    None => json!({ "cancelled": true }),
+                },
+                _ => continue,
+            };
+            standalone.push(outcome);
+        }
         let reqs: Vec<Value> = o.requests.iter().map(request_json).collect();
         let alerts: Vec<Value> = o.alerts.iter().map(alert_json).collect();
         Ok(with_warnings(
-            json!({ "alerts": alerts, "console": o.console, "requests": reqs, "error": o.error, "document_errors": o.doc_errors, "result": o.result }),
+            json!({ "alerts": alerts, "console": o.console, "requests": reqs, "error": o.error, "document_errors": o.doc_errors, "result": o.result, "standalone": standalone }),
             edit.errors,
         ))
     }

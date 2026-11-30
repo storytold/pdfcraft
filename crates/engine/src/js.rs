@@ -169,6 +169,9 @@ impl JsOutput {
                 Request::Print | Request::PrintWithSettings(_) => notes
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
+                Request::ExtractPages { .. } | Request::ImportDataObject { .. } | Request::RemoveScript(_) | Request::SetInfo { .. } => {
+                    notes.push("A file operation requested by an automatic field script was ignored".to_string());
+                }
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),
                 Request::OpenAttachment { name, .. } => {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
@@ -661,6 +664,12 @@ pub(crate) fn apply_page_changes(doc: &mut pdfcraft_cos::Document, changes: &[pd
             Change::Hidden { name, hidden } => pdfcraft_organize::set_template_hidden(doc, name, *hidden)?,
             Change::Create { name, page } => pdfcraft_organize::create_template(doc, name, *page)?,
             Change::Remove { name } => pdfcraft_organize::remove_template(doc, name)?,
+            Change::RemoveFields { name } => {
+                let prefix = format!("{name}.");
+                for field in pdfcraft_forms::fields(doc).into_iter().filter(|f| f.name == *name || f.name.starts_with(&prefix)) {
+                    pdfcraft_forms::delete_field_object(doc, field.obj)?;
+                }
+            }
             Change::Delete { start, end } => {
                 end.checked_sub(*start)
                     .and_then(|n| n.checked_add(1))
@@ -1541,6 +1550,22 @@ impl Session {
             self.field_highlight = on;
         }
         let mut edits = Vec::new();
+        o.requests.retain(|request| match request {
+            Request::RemoveScript(name) => {
+                if o.error.is_none() {
+                    edits.push(Edit::SetDocumentScript { name: name.clone(), script: None });
+                }
+                false
+            }
+            Request::SetInfo { key, value } => {
+                if o.error.is_none() {
+                    edits.push(Edit::SetInfo { key: key.clone(), value: value.clone() });
+                }
+                false
+            }
+            Request::ExtractPages { .. } | Request::ImportDataObject { .. } => o.error.is_none(),
+            _ => true,
+        });
         if !o.page_changes.is_empty() {
             edits.push(Edit::ScriptPages { changes: o.page_changes.clone() });
         }
@@ -1988,6 +2013,16 @@ impl Session {
         let pdfcraft_render::LinkTarget::JavaScript(script) = &link.target else {
             return Err(EditError::Invalid("the link has no JavaScript action".into()));
         };
+        self.navigation_script_job(doc, page, script, "Link")
+    }
+
+    fn navigation_script_job(
+        &self,
+        doc: &crate::Document,
+        page: usize,
+        script: &str,
+        kind: &str,
+    ) -> Result<(pdfcraft_js::session::Job, std::sync::Arc<Vec<pdfcraft_js::FieldState>>), EditError> {
         // A read-only document's links run too (#2081): a script that changes a field then fails
         // to commit, as an edit there does, while its requests (go to a page, say) still apply.
         let cos = match &doc.editor {
@@ -2005,8 +2040,8 @@ impl Session {
         let fields = pdfcraft_forms::fields(cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
-            script: script.clone(),
-            event: pdfcraft_js::Event { kind: "Link".into(), ..pdfcraft_js::Event::doc("Mouse Up") },
+            script: script.into(),
+            event: pdfcraft_js::Event { kind: kind.into(), ..pdfcraft_js::Event::doc("Mouse Up") },
             doc: runner.doc,
             fields: states.clone(),
             doc_scripts: runner.doc_scripts,
@@ -2120,6 +2155,25 @@ impl Session {
     /// blocking on its prompts; [`Session::finish_javascript`] commits nothing if it failed.
     pub fn start_link_javascript(&mut self, id: DocId, page: usize, index: usize) -> Result<PendingScript, EditError> {
         let (job, states) = self.link_job(id, page, index)?;
+        self.start_navigation_javascript(id, job, states)
+    }
+
+    /// Run a clicked bookmark in the document realm with navigation-action permissions.
+    pub fn start_bookmark_javascript(&mut self, id: DocId, script: &str) -> Result<PendingScript, EditError> {
+        if self.js_off {
+            return Err(EditError::Invalid("JavaScript is disabled".into()));
+        }
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let (job, states) = self.navigation_script_job(doc, doc.js_page, script, "Bookmark")?;
+        self.start_navigation_javascript(id, job, states)
+    }
+
+    fn start_navigation_javascript(
+        &self,
+        id: DocId,
+        job: pdfcraft_js::session::Job,
+        states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
+    ) -> Result<PendingScript, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let timeout =
             pdfcraft_js::session::execution_budget(job.fields.len(), job.doc_scripts.iter().map(String::len).fold(0usize, usize::saturating_add));
@@ -2668,15 +2722,22 @@ pub(crate) fn apply_bookmark_changes(doc: &mut pdfcraft_cos::Document, changes: 
     if changes.len() > 1024 {
         return Err(EditError::Invalid("too many bookmark changes".into()));
     }
-    let bookmarks = pdfcraft_organize::bookmarks(doc);
+    use pdfcraft_js::bookmarks::{Property, shift_for_insertion};
+    let mut paths: std::collections::HashMap<_, _> =
+        pdfcraft_organize::bookmarks(doc).into_iter().map(|b| (field_object_id(b.obj), b.path)).collect();
+    paths.insert(0, Vec::new());
     for change in changes {
-        let path = &bookmarks
-            .iter()
-            .find(|b| crate::js::field_object_id(b.obj) == change.object_id)
-            .ok_or_else(|| EditError::Invalid("the script's bookmark no longer exists".into()))?
-            .path;
-        use pdfcraft_js::bookmarks::Property;
+        let path = paths.get(&change.object_id).ok_or_else(|| EditError::Invalid("the script's bookmark no longer exists".into()))?;
         match &change.property {
+            Property::CreateChild { child, index, name, script } => {
+                let parent = path.clone();
+                let inserted = pdfcraft_organize::add_script_bookmark(doc, &parent, *index, name, script)?;
+                let at = inserted.last().copied().ok_or_else(|| EditError::Invalid("the script's bookmark was not inserted".into()))?;
+                for path in paths.values_mut() {
+                    shift_for_insertion(path, &parent, at);
+                }
+                paths.insert(*child, inserted);
+            }
             Property::Name(name) => pdfcraft_organize::rename_bookmark(doc, path, name)?,
             Property::Open(open) => pdfcraft_organize::set_bookmark_open(doc, path, *open)?,
             Property::Style(style) => pdfcraft_organize::set_bookmark_style(doc, path, Some(style & 2 != 0), Some(style & 1 != 0))?,

@@ -9,6 +9,17 @@ use pdfcraft_content::Matrix;
 /// Whether the opening password allows an edit (§7.6.4.2, Table 22).
 pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Result<(), EditError> {
     match edit {
+        Edit::ScriptPages { changes }
+            if changes.iter().any(|change| matches!(change, pdfcraft_js::templates::Change::RemoveFields { .. })) =>
+        {
+            if !p.modify() {
+                Err(EditError::NotPermitted("removing form fields"))
+            } else if !p.assemble() && changes.iter().any(|change| !matches!(change, pdfcraft_js::templates::Change::RemoveFields { .. })) {
+                Err(EditError::NotPermitted("page changes"))
+            } else {
+                Ok(())
+            }
+        }
         Edit::RotatePages { .. }
         | Edit::DeletePages { .. }
         | Edit::MovePages { .. }

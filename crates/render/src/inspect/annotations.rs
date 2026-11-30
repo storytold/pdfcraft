@@ -463,7 +463,7 @@ impl<'a> Inspector<'a> {
     /// past what is left of the document's 4 MiB is `None` (the link stays
     /// `Other("JavaScript")`); a stream is decoded once, its source or failure remembered for
     /// links sharing it. An action's `/Next` chain is not followed.
-    fn link_script(&self, a: &Dictionary, scripts: &mut LinkScripts) -> Option<String> {
+    pub(super) fn link_script(&self, a: &Dictionary, scripts: &mut LinkScripts) -> Option<String> {
         if scripts.remaining == 0 {
             return None;
         }

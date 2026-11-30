@@ -140,6 +140,28 @@ a page action or timer is one undoable edit.
 `this.getOCGs()` lists the document's layers (`name`, `state`, `initState`); setting
 `ocg.state` turns a layer as the Layers panel does.
 
+## Standalone documents
+
+The standalone spell sheet and adventure log use a console handoff. The source runs
+`extractPages({nStart: 0, nEnd: 4})` for the spell sheet or ends at index 3 for the adventure
+log. The viewer opens the inclusive range in a new unsaved tab with its fields and document
+libraries. The next console script runs against that tab's own document, where it can remove
+unused libraries, set document information, turn pages into hidden templates, and fill fields.
+
+`importDataObject({cName: "Guide.pdf", cDIPath: ...})` asks the viewer to select the file to
+embed under the supplied attachment name. The picker owns the path. Cancelling skips the
+attachment, and the generated tab remains available. Use Save As on that tab after the follow-up.
+Both calls return JavaScript `undefined`. The host carries out the requested file operation
+after the console invocation. Source preparation can remove fields by name or
+group with `removeField`. The follow-up can add JavaScript bookmarks with
+`bookmarkRoot.createChild`, including nested children and their styles.
+
+With `js_run`, the extraction result is in `standalone[0].document`. Pass its document ID to
+the follow-up invocation. Supply `attachment_input` on that call to select a file under the read
+root, or omit it to cancel the import. Save the finished document with `doc_save` under the write
+root. When a call only needs the extracted pages, `out` writes the extract directly under the
+write root and `open: true` also opens it for further editing.
+
 ## Automation
 
 `js_page` reads the document at a page and runs its page actions as the viewer does, and

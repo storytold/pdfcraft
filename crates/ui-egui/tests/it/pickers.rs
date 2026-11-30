@@ -1070,3 +1070,46 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         std::fs::remove_dir_all(dir.0.join("a")).unwrap();
     }
 }
+
+// The picker host and both PDFs are synthetic.
+#[test]
+fn standalone_console_uses_the_file_pickers_for_its_attachment_and_save() {
+    let dir = scratch("standalone-console");
+    let out = dir.join("generated.pdf");
+    let denied = dir.join("denied.pdf");
+    let mut h = rig(&[6], ScriptedFiles::held().failing_writes(&denied));
+    let ctx = h.ctx.clone();
+    h.state_mut().js_console.input = "this.extractPages({nStart:0,nEnd:4});".into();
+    h.state_mut().run_console(&ctx);
+    assert_eq!(h.state().active, Some(1));
+    assert_eq!(pages(h.state(), 0), 6);
+    assert_eq!(pages(h.state(), 1), 5);
+
+    let command = "this.importDataObject({cName:'Guide.pdf',cDIPath:'unselected.pdf'});";
+    let generated = h.state().views[1].id;
+    h.state_mut().js_console.input = command.into();
+    h.state_mut().run_console(&ctx);
+    assert_eq!(h.files.requests().last().unwrap().kind, PickKind::Open);
+    h.answer(Picked::Cancelled);
+    assert!(h.state().session.get(generated).unwrap().info.attachments.is_empty());
+    h.state_mut().run_console(&ctx);
+    let payload = fixture(2);
+    h.answer(Picked::Contents(vec![("selected.pdf".into(), payload.clone())]));
+    assert_eq!(h.state().session.get(generated).unwrap().info.attachments[0].name, "Guide.pdf");
+
+    assert!(h.execute("file.save_as"));
+    h.answer(Picked::Cancelled);
+    assert!(h.state().session.get(generated).unwrap().path.is_none());
+    assert!(h.files.file(&out).is_none());
+    assert!(h.execute("file.save_as"));
+    h.answer(Picked::Paths(vec![denied.clone()]));
+    assert!(h.files.file(&denied).is_none());
+    assert!(h.state().session.get(generated).unwrap().path.is_none());
+    assert!(dirty(h.state(), 1));
+    assert!(h.execute("file.save_as"));
+    h.answer(Picked::Paths(vec![out.clone()]));
+    let bytes = Arc::new(h.files.file(&out).unwrap());
+    assert_eq!(page_count(bytes.as_ref().clone()), 5);
+    let info = pdfcraft_render::inspect(bytes.clone(), None).unwrap();
+    assert_eq!(pdfcraft_render::attachment_data(&bytes, None, &info.attachments[0]).unwrap(), payload);
+}

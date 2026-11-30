@@ -348,6 +348,22 @@ pub enum Request {
     Highlight(bool),
     /// `app.execMenuItem("SaveAs")` (XFA forms' Save buttons).
     SaveAs,
+    /// Open a new document with an inclusive, zero-based page range.
+    ExtractPages {
+        start: usize,
+        end: usize,
+    },
+    /// Ask the host to select a file to embed under this name.
+    ImportDataObject {
+        name: String,
+    },
+    /// Remove a named document library on commit.
+    RemoveScript(String),
+    /// Set document metadata on commit.
+    SetInfo {
+        key: String,
+        value: String,
+    },
     /// `app.openDoc(cPath)`: the path as the script gave it (relative to this document's
     /// folder). A request only: the viewer asks the user before opening any file.
     OpenDoc(String),

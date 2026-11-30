@@ -40,6 +40,7 @@ pub enum Change {
     Create { name: String, page: usize },
     Remove { name: String },
     Delete { start: usize, end: usize },
+    RemoveFields { name: String },
 }
 
 fn guard(h: &mut crate::host::Host) -> bool {

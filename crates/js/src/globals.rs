@@ -1,6 +1,6 @@
 use super::document::{get_field, get_nth_field_name, noop, num_fields, page_num_get, page_num_set, print, reset_form, submit_form};
 use super::format::{printd, printf, printx, scand};
-use super::host::{arg, error, function, host, s, strings, text, text_line};
+use super::host::{arg, error, function, host, s, strings, text, text_line, text_with_budget};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
 use super::{
     Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
@@ -540,15 +540,121 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     let info = host(ctx)?.borrow().doc.info.clone();
     let mut object = ObjectInitializer::new(ctx);
     for (key, value) in info {
+        if let Some(title_case) = match key.as_str() {
+            "title" => Some("Title"),
+            "author" => Some("Author"),
+            "subject" => Some("Subject"),
+            "keywords" => Some("Keywords"),
+            "creator" => Some("Creator"),
+            "producer" => Some("Producer"),
+            _ => None,
+        } {
+            object.property(js_string!(title_case), s(&value), Attribute::all());
+        }
         object.property(JsString::from(key.as_str()), s(&value), Attribute::all());
     }
-    Ok(object.build().into())
+    let object = object.build();
+    if standalone_command(ctx).is_ok() {
+        Ok(boa_engine::object::builtins::JsProxy::builder(object).set(set_document_info).build(ctx)?.into())
+    } else {
+        Ok(object.into())
+    }
+}
+
+fn set_document_info(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    standalone_command(ctx)?;
+    let key = arg(args, 1).as_string().ok_or_else(|| error("document info requires a text property name"))?.to_std_string_escaped();
+    let value = text_with_budget(&arg(args, 2), ctx, 64 * 1024, "document info value is too long")?;
+    let canonical = ["Title", "Author", "Subject", "Keywords", "Creator", "Producer"].into_iter().find(|standard| key.eq_ignore_ascii_case(standard));
+    let stored = canonical.unwrap_or(&key);
+    if stored.is_empty() || stored.len() > 128 {
+        return Err(error("invalid document info property name"));
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    if !h.request(Request::SetInfo { key: stored.to_owned(), value: value.clone() }) {
+        return Err(error("script request limit exceeded"));
+    }
+    let display = canonical.map_or(key.clone(), str::to_ascii_lowercase);
+    h.doc.info.retain(|(key, _)| key != &display && key != stored);
+    if !value.is_empty() {
+        h.doc.info.push((display, value));
+    }
+    drop(h);
+    let target = arg(args, 0).as_object().ok_or_else(|| error("document info is unavailable"))?;
+    target.set(JsString::from(key), arg(args, 2), true, ctx)?;
+    Ok(true.into())
+}
+
+pub(crate) fn standalone_command(ctx: &Context) -> JsResult<()> {
+    let shared = host(ctx)?;
+    let h = shared.borrow();
+    if !crate::selected_pdf::primary(ctx) || h.calculate_depth != 0 || h.event_name != "Console" {
+        return Err(error("this document operation requires the active document console"));
+    }
+    Ok(())
+}
+
+fn standalone_parameter(args: &[JsValue], index: usize, key: &'static str, ctx: &mut Context) -> JsResult<JsValue> {
+    match arg(args, 0).as_object() {
+        Some(options) => options.get(js_string!(key), ctx),
+        None => Ok(arg(args, index)),
+    }
+}
+
+fn extract_pages(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    standalone_command(ctx)?;
+    let path = standalone_parameter(args, 2, "cPath", ctx)?;
+    if !path.is_null_or_undefined() && !text_with_budget(&path, ctx, 4096, "file path is too long")?.is_empty() {
+        return Err(error("extractPages opens a new document; use Save As to choose its destination"));
+    }
+    let count = host(ctx)?.borrow().doc.num_pages;
+    let mut page = |index, key, default| {
+        let value = standalone_parameter(args, index, key, ctx)?;
+        if value.is_undefined() {
+            return Ok(default);
+        }
+        let n = value.to_number(ctx)?;
+        if n.fract() != 0.0 || n < 0.0 || n >= count as f64 {
+            return Err(error("extractPages requires valid zero-based page indices"));
+        }
+        Ok(n as usize)
+    };
+    let start = page(0, "nStart", 0)?;
+    let end = page(1, "nEnd", start)?;
+    if count == 0 || end < start {
+        return Err(error("extractPages requires a nonempty ascending page range"));
+    }
+    queue_standalone(ctx, Request::ExtractPages { start, end })?;
+    Ok(JsValue::undefined())
+}
+
+fn queue_standalone(ctx: &Context, request: Request) -> JsResult<()> {
+    let mut h = host(ctx)?.borrow_mut();
+    if h.requests.iter().any(|r| matches!(r, Request::ExtractPages { .. } | Request::ImportDataObject { .. })) {
+        return Err(error("run each standalone file operation separately"));
+    }
+    if !h.request(request) {
+        return Err(error("script request limit exceeded"));
+    }
+    Ok(())
+}
+
+fn import_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    standalone_command(ctx)?;
+    let value = standalone_parameter(args, 0, "cName", ctx)?;
+    let name = text_with_budget(&value, ctx, 1024, "attachment name is too long")?;
+    if name.trim().is_empty() || name.contains(['/', '\\', '\0']) {
+        return Err(error("importDataObject requires a plain attachment name"));
+    }
+    // The viewer or automation caller selects the file. A script-supplied cDIPath is never used.
+    queue_standalone(ctx, Request::ImportDataObject { name })?;
+    Ok(JsValue::undefined())
 }
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     crate::selected_pdf::install(ctx)?;
-    let globals: [(&str, usize, NativeFunction); 19] = [
+    let globals: [(&str, usize, NativeFunction); 21] = [
         ("bringToFront", 0, NativeFunction::from_fn_ptr(noop)),
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
@@ -566,6 +672,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
+        ("extractPages", 3, NativeFunction::from_fn_ptr(extract_pages)),
+        ("importDataObject", 2, NativeFunction::from_fn_ptr(import_data_object)),
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
         ("getOCGs", 1, NativeFunction::from_fn_ptr(crate::ocg::get_ocgs)),
     ];

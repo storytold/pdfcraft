@@ -682,7 +682,7 @@ impl PdfCraftApp {
     pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
         self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
     }
-    fn start_script_with(
+    pub(crate) fn start_script_with(
         &mut self,
         id: DocId,
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,

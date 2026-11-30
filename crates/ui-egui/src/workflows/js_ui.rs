@@ -110,6 +110,15 @@ impl PdfCraftApp {
                         self.save_view(ctx, i, crate::SaveTarget::As);
                     }
                 }
+                Request::ExtractPages { start, end } => match self.session.extract_script_pages(id, start, end) {
+                    Ok(bytes) => {
+                        let name = self.session.get(id).map(|doc| super::files::strip_pdf(&doc.name)).unwrap_or("Document");
+                        self.open_created(&format!("{name} (extract).pdf"), bytes, "Opened extracted pages");
+                    }
+                    Err(e) => self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e.to_string())]),
+                },
+                Request::ImportDataObject { name } => self.pick_script_attachment(id, name),
+                Request::RemoveScript(_) | Request::SetInfo { .. } => {}
                 Request::OpenAttachment { name, open } => self.open_script_attachment(ctx, id, &name, open),
                 Request::ShowPanel(p) => {
                     let panel = match p {
@@ -136,6 +145,21 @@ impl PdfCraftApp {
             }
         }
         self.show_script_messages(out.alerts);
+    }
+
+    fn pick_script_attachment(&mut self, id: DocId, name: String) {
+        use craft::host::PickRequest;
+        let target = self.pick_target(Some(id));
+        let title = crate::i18n::fmt(tl!("Select a file to embed as {name}"), &[("name", &crate::dialogs::shorten_middle(&name, 80))]);
+        self.pick_file(PickRequest::open("script.attachment").title(title), target, move |app, ctx, picked| match app.read_picked(picked) {
+            Ok(files) => {
+                if let Some((_, bytes)) = files.into_iter().next() {
+                    let mime = pdfcraft_engine::mime_for_name(&name).map(str::to_string);
+                    app.apply_edit(ctx, pdfcraft_engine::Edit::AddAttachment { name, bytes, description: None, mime });
+                }
+            }
+            Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+        });
     }
 
     fn focus_script_field(&mut self, id: DocId, view: Option<usize>, name: &str, object_id: Option<u64>) {

@@ -313,19 +313,38 @@ fn append_fields(h: &mut crate::host::Host, fields: impl IntoIterator<Item = Fie
 }
 
 fn remove_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    source_host(ctx)?;
+    let document = primary(ctx);
+    if document {
+        crate::globals::standalone_command(ctx)?;
+    } else {
+        source_host(ctx)?;
+    }
     let name = bounded_text(&arg(args, 0), ctx)?;
     let prefix = format!("{name}.");
-    let mut h = source_host(ctx)?.borrow_mut();
+    let mut h = if document { host(ctx)? } else { source_host(ctx)? }.borrow_mut();
     let matches = |f: &FieldState| f.name == name || f.name.starts_with(&prefix);
     if h.fields.iter().any(matches) {
+        if document {
+            if h.page_changes.len() >= 100 {
+                return Err(error("too many structural changes in one script"));
+            }
+            h.page_changes.push(crate::templates::Change::RemoveFields { name: name.clone() });
+        }
         let fields = h.fields.iter().filter(|f| !matches(f)).cloned().collect();
         crate::templates::fields(&mut h, fields, &Default::default());
     }
     Ok(JsValue::undefined())
 }
 
-fn remove_script(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+fn remove_script(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if primary(ctx) {
+        crate::globals::standalone_command(ctx)?;
+        let name = bounded_text(&arg(args, 0), ctx)?;
+        if !host(ctx)?.borrow_mut().request(crate::Request::RemoveScript(name)) {
+            return Err(error("script request limit exceeded"));
+        }
+        return Ok(JsValue::undefined());
+    }
     source_host(ctx)?;
     // The selected realm has already evaluated its libraries. The icon handoff only
     // reads its temporary buttons, so there is no script tree to strip before transfer.

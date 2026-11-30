@@ -18,6 +18,7 @@ pub enum Property {
     Open(bool),
     Style(i32),
     Color([f64; 3]),
+    CreateChild { child: u64, index: usize, name: String, script: String },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -35,14 +36,15 @@ fn get(_: &JsValue, _: &[JsValue], key: &(u64, crate::JsString), ctx: &mut Conte
     match prop.as_str() {
         "children" => {
             let parent = bookmark.map_or_else(Vec::new, |b| b.path);
-            let children: Vec<_> =
-                bookmarks.iter().filter(|b| b.path.len() == parent.len() + 1 && b.path.starts_with(&parent)).map(|b| b.object_id).collect();
+            let mut children: Vec<_> = bookmarks.iter().filter(|b| b.path.len() == parent.len() + 1 && b.path.starts_with(&parent)).collect();
+            children.sort_by_key(|b| b.path.last().copied());
+
             if children.is_empty() {
                 return Ok(JsValue::null());
             }
             let mut values = Vec::new();
             for id in children {
-                values.push(object(ctx, id)?.into());
+                values.push(object(ctx, id.object_id)?.into());
             }
             Ok(JsArray::from_iter(values, ctx).into())
         }
@@ -123,10 +125,64 @@ fn set(_: &JsValue, args: &[JsValue], key: &(u64, crate::JsString), ctx: &mut Co
         Property::Open(v) => b.open = *v,
         Property::Style(v) => b.style = *v,
         Property::Color(v) => b.color = *v,
+        Property::CreateChild { .. } => return Err(error("invalid bookmark property")),
     }
     h.document_changes.push(Change { object_id: key.0, property });
     Ok(JsValue::undefined())
 }
+/// Advance the affected sibling index in a path after inserting a child.
+pub fn shift_for_insertion(path: &mut [usize], parent: &[usize], index: usize) {
+    if path.starts_with(parent)
+        && let Some(child) = path.get_mut(parent.len())
+        && *child >= index
+    {
+        *child += 1;
+    }
+}
+
+fn create_child(_: &JsValue, args: &[JsValue], parent: &u64, ctx: &mut Context) -> JsResult<JsValue> {
+    crate::globals::standalone_command(ctx)?;
+    let first = arg(args, 0);
+    let (name, script, index) = if let Some(options) = first.as_object() {
+        (options.get(js_string!("cName"), ctx)?, options.get(js_string!("cExpr"), ctx)?, options.get(js_string!("nIndex"), ctx)?)
+    } else {
+        (first, arg(args, 1), arg(args, 2))
+    };
+    let name = text_with_budget(&name, ctx, 4096, "bookmark name is too long")?;
+    let script = text_with_budget(&script, ctx, 64 * 1024, "bookmark expression is too long")?;
+    if name.trim().is_empty() || script.trim().is_empty() {
+        return Err(error("a scripted bookmark requires a name and an expression"));
+    }
+    let requested = if index.is_undefined() { 0.0 } else { index.to_number(ctx)? };
+    if !requested.is_finite() || requested < 0.0 || requested.fract() != 0.0 {
+        return Err(error("bookmark index must be a nonnegative integer"));
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    if h.document_changes.len() >= 1024 || !h.room(name.len() + script.len()) {
+        return Err(error("too many bookmark changes in one script"));
+    }
+    let parent_path = if *parent == 0 {
+        Vec::new()
+    } else {
+        h.doc.bookmarks.iter().find(|b| b.object_id == *parent).ok_or_else(|| error("this bookmark no longer exists"))?.path.clone()
+    };
+    if parent_path.len() >= 31 {
+        return Err(error("scripted bookmark nesting is too deep"));
+    }
+    let siblings = h.doc.bookmarks.iter().filter(|b| b.path.len() == parent_path.len() + 1 && b.path.starts_with(&parent_path)).count();
+    let index = (requested as usize).min(siblings);
+    // PDF objects use at most 48 bits. Temporary identities last only for this outcome.
+    let child = (1 << 63) | h.document_changes.len() as u64;
+    for bookmark in &mut h.doc.bookmarks {
+        shift_for_insertion(&mut bookmark.path, &parent_path, index);
+    }
+    let mut path = parent_path;
+    path.push(index);
+    h.doc.bookmarks.push(Bookmark { object_id: child, path, name: name.clone(), open: false, style: 0, color: [0.0; 3], page: None });
+    h.document_changes.push(Change { object_id: *parent, property: Property::CreateChild { child, index, name, script } });
+    Ok(JsValue::undefined())
+}
+
 fn execute(_: &JsValue, _: &[JsValue], id: &u64, ctx: &mut Context) -> JsResult<JsValue> {
     let h = host(ctx)?;
     let page = h.borrow().doc.bookmarks.iter().find(|b| b.object_id == *id).and_then(|b| b.page);
@@ -149,6 +205,8 @@ fn object(ctx: &mut Context, id: u64) -> JsResult<JsObject> {
             ctx,
         )?;
     }
+    let create = function(ctx, NativeFunction::from_copy_closure_with_captures(create_child, id));
+    object.create_data_property_or_throw(js_string!("createChild"), create, ctx)?;
     let execute = function(ctx, NativeFunction::from_copy_closure_with_captures(execute, id));
     object.create_data_property_or_throw(js_string!("execute"), execute, ctx)?;
     Ok(object)

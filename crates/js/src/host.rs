@@ -50,7 +50,7 @@ pub(crate) struct Host {
 
 impl Host {
     /// Room for `bytes` more bytes of kept text: charged when there is, a drop counted when not.
-    fn room(&mut self, bytes: usize) -> bool {
+    pub(crate) fn room(&mut self, bytes: usize) -> bool {
         match self.kept.checked_add(bytes).filter(|k| *k <= xfa::MAX_PAYLOAD) {
             Some(k) => {
                 self.kept = k;
@@ -100,7 +100,8 @@ impl Host {
         let bytes = match &r {
             Request::Reset(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
             Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
-            Request::OpenAttachment { name, .. } => name.len(),
+            Request::OpenAttachment { name, .. } | Request::ImportDataObject { name } | Request::RemoveScript(name) => name.len(),
+            Request::SetInfo { key, value } => key.len() + value.len(),
             Request::PrintWithSettings(settings) => settings.pages.as_ref().map_or(0, |p| std::mem::size_of_val(p.as_slice())),
             Request::FocusField { name, .. } => name.len(),
             _ => 0,
