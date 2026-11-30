@@ -427,7 +427,9 @@ pub(crate) fn marks_checked(doc: &Document) -> (Vec<Mark>, Vec<usize>) {
             // keeping everything past its strips: apply refuses it instead.
             let keep = match d.get(pdfcraft_annot::REDACT_KEEP_KEY).filter(|k| !matches!(*doc.resolve(k), Object::Null)) {
                 None => None,
-                Some(k) => match rect_of(doc, Some(k)) {
+                // A box reaching the outside areas' far edge would leave content crossing it
+                // clear of those areas ([`apply_rects`]): refused like an unreadable one.
+                Some(k) => match rect_of(doc, Some(k)).filter(|r| r.iter().all(|v| v.abs() < KEEP_LIMIT)) {
                     Some(r) => Some(r),
                     None => {
                         unreadable.push(pi);
@@ -617,9 +619,13 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
 /// box, or with no finite place, is counted outside it too ([`interp::Scope::outside`]).
 const UNBOUNDED: f64 = 1e100;
 
+/// The largest coordinate a kept box may have: well inside [`UNBOUNDED`], so the areas outside
+/// the box reach past every edge of it.
+const KEEP_LIMIT: f64 = UNBOUNDED / 1e6;
+
 /// The areas content is removed from for `m`: its rects, and for a mark with a kept box,
 /// everything outside that box.
-fn apply_rects(m: &Mark) -> impl Iterator<Item = [f64; 4]> + '_ {
+pub(crate) fn apply_rects(m: &Mark) -> impl Iterator<Item = [f64; 4]> + '_ {
     let open = m.keep.map(|keep| {
         let [kx0, ky0, kx1, ky1] = keep;
         let u = UNBOUNDED;
@@ -630,7 +636,7 @@ fn apply_rects(m: &Mark) -> impl Iterator<Item = [f64; 4]> + '_ {
 
 /// For each of `marks` with a kept box: the box, and the index of the first area outside it in
 /// the areas [`apply_rects`] gives for `marks` in order ([`interp::Scope::outside`]).
-fn outside_areas(marks: &[&Mark]) -> Vec<(usize, [f64; 4])> {
+pub(crate) fn outside_areas(marks: &[&Mark]) -> Vec<(usize, [f64; 4])> {
     let mut at = 0;
     let mut out = Vec::new();
     for m in marks {

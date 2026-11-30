@@ -7529,6 +7529,40 @@ fn an_unreadable_kept_box_refuses_the_apply() {
     apply(&mut doc, None).unwrap();
 }
 
+/// A kept box reaching past the far edge of the areas outside it is refused: text crossing its
+/// lower edge out there would be clear of every one of those areas, and kept.
+#[test]
+fn a_kept_box_past_the_outside_areas_refuses_the_apply() {
+    let page = b"BT /F1 10 Tf 100 100 Td (KEPT) Tj ET q 1 0 0 1 2.0e100 85 cm BT /F1 10 Tf 0 0 Td (CROSSING) Tj ET Q";
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let keep = [1.5e100, 90.0, 3.5e100, 130.0];
+    let obj = marks(&doc)[0].obj;
+    doc.update_dict(obj, |d| d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Array(keep.iter().map(|v| Object::Real(*v)).collect())))
+        .unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(apply(&mut doc, None), Err(RedactError::UnreadableMark(1)));
+    assert!(content(&doc, 0).contains("CROSSING"), "nothing changed");
+}
+
+/// The proof's snapshot records what a mark over everything outside a box takes there, under
+/// that mark, and the proof passes once it is applied.
+#[test]
+fn the_proof_records_what_an_outside_mark_takes_outside_its_box() {
+    let page = b"BT /F1 10 Tf 100 100 Td (KEPT) Tj ET BT /F1 10 Tf 2000000 100 Td (FARTEXT) Tj ET";
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    let mut snap = Snapshot::capture(&doc, None).unwrap();
+    let report = apply(&mut doc, None).unwrap();
+    snap.set_overlay_streams(&doc, &report.overlays).unwrap();
+    let proof = snap.prove(&doc, None, &ProofOptions { include_plaintext: true });
+    let taken: Vec<&String> = proof.entries.iter().flat_map(|e| e.removed_text.iter().flatten()).collect();
+    assert!(taken.iter().any(|t| t.contains("FARTEXT")), "{taken:?}");
+    assert!(!taken.iter().any(|t| t.contains("KEPT")), "{taken:?}");
+    assert!(proof.failures.is_empty(), "{:?}", proof.failures);
+}
+
 /// Whether the even-odd clips written before `sh` show the point `p`: inside every clip's outer
 /// ring and outside its inner one.
 fn shading_clip_shows(content: &str, p: (f64, f64)) -> bool {

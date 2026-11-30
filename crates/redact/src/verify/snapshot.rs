@@ -85,7 +85,9 @@ impl Snapshot {
         for &pi in &by_page {
             let page = page_list.get(pi).ok_or(RedactError::Unreadable(pi + 1))?;
             let page_marks: Vec<&&Mark> = chosen.iter().filter(|m| m.page == pi).collect();
-            let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
+            // The areas and kept boxes Apply uses, so what an outside mark removes is recorded too.
+            let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| crate::apply_rects(m)).collect();
+            let outside = crate::outside_areas(&page_marks.iter().map(|m| **m).collect::<Vec<&Mark>>());
             let (_, data) = page_streams(doc, &page.dict, pi)?;
             let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
             // The interpreter's own removal path, on a scratch copy: what it takes out is what
@@ -93,7 +95,7 @@ impl Snapshot {
             let mut scratch = doc.clone();
             let mut sink = Report::default();
             let removed: Vec<Removed> = {
-                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images);
+                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images).with_outside(outside);
                 scope.removed = Some(Vec::new());
                 process(&mut scratch, &mut scope, &data, &resources, Matrix::IDENTITY);
                 scope.removed.take().unwrap_or_default()
@@ -117,12 +119,12 @@ impl Snapshot {
             );
             let mut k = 0;
             for m in &page_marks {
-                for r in &m.rects {
+                for r in crate::apply_rects(m) {
                     let hits: Vec<&Removed> = removed.iter().filter(|x| x.rect == k).collect();
                     let runs = hits.iter().map(|x| (x.raw.clone(), x.text.clone())).collect();
                     let codes = hits.iter().map(|x| x.codes).sum();
                     let joined = lines.iter().filter(|l| l.rect == k && l.pieces > 1).map(|l| (l.raw.clone(), l.text.clone())).collect();
-                    regions.push(RegionSnap { page: pi, region: *r, mark: m.obj, runs, joined, codes });
+                    regions.push(RegionSnap { page: pi, region: r, mark: m.obj, runs, joined, codes });
                     k += 1;
                 }
             }
