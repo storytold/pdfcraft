@@ -72,6 +72,8 @@ pub struct Document {
     /// run away: the next edit turns the form's scripts off, as it would have had the click been
     /// kept (it may have been dropped: the document changed, or the app stopped waiting).
     pub(crate) xfa_ran_away: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The working file's [`xfa::ScriptIndex`], with the edit generation and template it was built for.
+    pub(crate) xfa_index: std::sync::Mutex<Option<(u64, usize, Arc<crate::xfa::ScriptIndex>)>>,
     /// A content-only refresh keeps `info` from before the edit; an edit may have added or
     /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
@@ -272,6 +274,24 @@ pub(crate) fn undrawn_notices(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos
 }
 
 impl Document {
+    /// The [`crate::xfa::ScriptIndex`] of `cos`, the working file, for its template `tpl`: built once per edit generation
+    /// and template, so focus and clicks that change nothing reuse it.
+    pub(crate) fn xfa_script_index(&self, cos: &pdfcraft_cos::Document, tpl: &Arc<pdfcraft_xfa::model::Template>) -> Arc<crate::xfa::ScriptIndex> {
+        let key = (self.generation, Arc::as_ptr(tpl) as usize);
+        // A poisoned lock only costs the cache: the index is built again.
+        if let Ok(cache) = self.xfa_index.lock()
+            && let Some((generation, template, index)) = cache.as_ref()
+            && (*generation, *template) == key
+        {
+            return index.clone();
+        }
+        let index = Arc::new(crate::xfa::script_index(cos, tpl));
+        if let Ok(mut cache) = self.xfa_index.lock() {
+            *cache = Some((key.0, key.1, index.clone()));
+        }
+        index
+    }
+
     /// The places the last edit's applied redactions left that still hold the removed text
     /// ([`EditNotice::RedactionElsewhere`]), or `None` when there are none or the last edit
     /// applied none.

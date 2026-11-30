@@ -13511,6 +13511,33 @@ fn a_static_xfa_forms_script_values_are_not_held_to_max_len() {
     assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].total[0]")), Some("init"));
 }
 
+/// Moving the focus around a static form whose fields have no SOM key builds its script index once, not on every focus
+/// change; an edit builds it again for the new file.
+#[test]
+fn a_static_forms_focus_reuses_its_script_index_until_an_edit() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("")), None).expect("opens");
+    let (name, total) = ("form1[0].page1[0].name[0]", "form1[0].page1[0].total[0]");
+    crate::test_hooks::take_script_indexes();
+    for field in [name, total, name, total] {
+        assert!(!s.field_focus(id, field, 0, crate::js::FieldFocus::Enter).expect("focuses"), "no enter scripts");
+    }
+    assert_eq!(crate::test_hooks::take_script_indexes(), 1, "one build for the four focus changes");
+    s.apply(id, Edit::SetFieldValue { name: total.into(), value: FieldValue::Text("x".into()) }).expect("fills it");
+    for field in [name, total] {
+        s.field_focus(id, field, 0, crate::js::FieldFocus::Enter).expect("focuses");
+    }
+    assert_eq!(crate::test_hooks::take_script_indexes(), 1, "built again once after the edit");
+    // The index still finds the field's scripts: leaving `name` runs its exit script.
+    s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("Ada".into()) }).expect("fills it");
+    s.field_focus(id, name, 0, crate::js::FieldFocus::Enter).expect("focuses");
+    let value = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == total).map(|f| f.value.clone()).unwrap_or_default();
+    assert_eq!(value(&s), vec!["exit:Ada".to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: total.into(), value: FieldValue::Text("y".into()) }).expect("fills it");
+    assert!(s.field_focus(id, name, 0, crate::js::FieldFocus::Exit).expect("leaves it"), "the exit script runs");
+    assert_eq!(value(&s), vec!["exit:Ada".to_string()]);
+}
+
 /// Opening a static form whose scripts change it keeps the note that its values were taken from its XFA data, beside
 /// the note on what the scripts changed.
 #[test]

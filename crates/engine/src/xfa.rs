@@ -1906,21 +1906,44 @@ fn static_fields(doc: &pdfcraft_cos::Document, tpl: &Template, live: &LiveForm) 
     out
 }
 
-/// The SOM path of a static form's field `field` for its widgets' focus scripts: a radio group's buttons share the
-/// group's (see [`static_fields`]).
-pub(crate) fn static_widget_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field) -> Option<String> {
-    static_som(doc, tpl, field)
+/// What focus and click handling asks of a form's scripts, from one build of its live form: the activities each object
+/// has scripts for, and a static form's fields' SOM paths by field object ([`static_fields`]). Kept per edit generation
+/// ([`crate::Document::xfa_script_index`]), so moving the focus doesn't rebuild the form.
+#[derive(Default)]
+pub(crate) struct ScriptIndex {
+    events: HashSet<(String, String)>,
+    statics: HashMap<pdfcraft_cos::ObjRef, String>,
+}
+
+impl ScriptIndex {
+    /// Does the live form give SOM path `som` an `activity` script?
+    pub(crate) fn has_event(&self, som: &str, activity: &str) -> bool {
+        self.events.contains(&(som.to_string(), activity.to_string()))
+    }
+
+    /// The SOM path a static form's field `field` stands for, which its widgets' focus scripts run under: a radio
+    /// group's buttons share the group's. `None` on a laid-out form.
+    pub(crate) fn static_som(&self, field: &pdfcraft_forms::Field) -> Option<String> {
+        self.statics.get(&field.obj).cloned()
+    }
+}
+
+/// [`ScriptIndex`] of `doc`, built as the runner builds its live form, so the paths are the ones its scripts run under
+/// (page-master copies have a SOM path of their own on each page, `master[1]…`).
+pub(crate) fn script_index(doc: &pdfcraft_cos::Document, tpl: &Template) -> ScriptIndex {
+    #[cfg(test)]
+    crate::test_hooks::record_script_index();
+    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
+    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
+    let events = live.events.iter().map(|e| (e.som.clone(), e.activity.clone())).collect();
+    let statics = if is_static(doc) { static_fields(doc, tpl, &live).into_iter().map(|(som, _, obj)| (obj, som)).collect() } else { HashMap::new() };
+    ScriptIndex { events, statics }
 }
 
 /// The SOM path a static form's field `field` stands for (see [`static_fields`]).
+#[cfg(test)]
 fn static_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field) -> Option<String> {
-    if !is_static(doc) {
-        return None;
-    }
-    // built as the runner builds it, so the paths are the ones its scripts run under
-    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
-    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    static_fields(doc, tpl, &live).into_iter().find(|(_, _, obj)| *obj == field.obj).map(|(som, _, _)| som)
+    script_index(doc, tpl).static_som(field)
 }
 
 /// The SOM path of widget `widget` of field `field`: each radio button of a group has its own,
@@ -1936,32 +1959,22 @@ pub(crate) fn widget_som(doc: &pdfcraft_cos::Document, field: &pdfcraft_forms::F
     som_of(w.obj).or_else(|| som_of(field.obj))
 }
 
-/// Does the live form give SOM path `som` an `activity` script?
-pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str) -> bool {
-    // Page-master copies have a SOM path of their own on each page (`master[1]…`).
-    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
-    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity)
-}
-
 /// The SOM path of a generated field whose template has a click script.
-pub(crate) fn clickable_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field) -> Option<String> {
-    scripted_som(doc, tpl, field, "click")
+pub(crate) fn clickable_som(doc: &pdfcraft_cos::Document, index: &ScriptIndex, field: &pdfcraft_forms::Field) -> Option<String> {
+    scripted_som(doc, index, field, "click")
 }
 
 /// The SOM path of a generated field whose template has an `activity` script.
-pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field, activity: &str) -> Option<String> {
+pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, index: &ScriptIndex, field: &pdfcraft_forms::Field, activity: &str) -> Option<String> {
     // The field's own SOM path: each page-master copy has one of its own (`master[1]…`); a static form's field is named
     // by its template's.
     let object = doc.get(field.obj);
     let marked = object.as_dict().and_then(|d| d.get(pdfcraft_xfa::SOM_KEY)).map(|s| doc.resolve(s)).and_then(|s| s.as_string().map(|s| s.to_text()));
     let som = match marked {
         Some(som) => som,
-        None => static_som(doc, tpl, field)?,
+        None => index.static_som(field)?,
     };
-    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
-    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
+    index.has_event(&som, activity).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has
