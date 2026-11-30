@@ -59,6 +59,11 @@ pub(crate) type UndrawableMemo = std::cell::RefCell<Option<(AddedText, Option<ch
 
 /// The warning shown for text with `c` in it.
 pub(crate) fn undrawable_message(c: char) -> String {
+    if c == '\u{2300}' {
+        // The UI fonts have no U+2300 face, so the message names the code point rather than
+        // drawing a tofu box for the sign it is refusing.
+        return tl!("The PDF text fonts can't draw the diameter sign (U+2300). Use Ø (U+00D8) instead.").to_string();
+    }
     crate::i18n::fmt(
         tl!("The PDF text fonts can't draw “{c}” ({code}). Choose supported text."),
         &[("c", &c.to_string()), ("code", &format!("U+{:04X}", u32::from(c)))],
