@@ -8003,12 +8003,9 @@ fn a_copied_signature_and_password_field_carry_no_secret() {
     assert!(field(&all, &password).value.is_empty(), "a password copy stores no value");
     let object = doc.get(field(&all, &password).obj);
     let d = object.as_dict().unwrap();
-    assert!(!d.contains(b"V"), "a password copy has no /V");
-    assert_eq!(
-        d.get(b"DV").and_then(Object::as_string).map(|s| s.bytes.clone()),
-        Some(PdfString::text("default").bytes),
-        "a password copy keeps the source's /DV"
-    );
+    for key in [&b"V"[..], b"DV", b"RV"] {
+        assert!(!d.contains(key), "a password copy holds no /{}", String::from_utf8_lossy(key));
+    }
 }
 
 /// A field tree whose leaf inherits its kind, flags, value, default, appearance, alignment and

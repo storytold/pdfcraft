@@ -26,9 +26,10 @@ set_props(&mut doc, "email", &FieldProps {
     appearance: Some(LookPatch { width: Some(3.0), fill: Some(None), ..Default::default() }),
     ..Default::default()
 })?;
-delete_field(&mut doc, "email")?;
-// One independent copy of the widget on the same page, named "email#1":
+// One independent copy of the widget on the same page, named "email#1".
+// The offset is user-space points: +x right, +y up.
 let names = copy_field_on_page(&mut doc, "email", 0, 0, 1, [12.0, -12.0])?;
+delete_field(&mut doc, "email")?;
 
 // A table of text fields (view space, y down), laid out and named before any of it is added:
 // refused whole for a cell under MIN_FIELD_SIDE or a name with a period, repeated or taken.

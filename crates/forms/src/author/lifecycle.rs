@@ -441,7 +441,8 @@ fn copy_actions(doc: &mut Document, sources: &[Dict]) -> Dict {
 
 /// Copy a field on its page as independent fields (Acrobat: right-click a field ▸ Create multiple
 /// copies): each copy has its own name, value and appearance, placed `offset` times its 1-based
-/// copy number from widget `widget` of `name` on `page` (0-based). Returns the copies' names in
+/// copy number from widget `widget` of `name` on `page` (0-based); `offset` is user-space points
+/// (+x right, +y up). Returns the copies' names in
 /// order. `#` is part of a field name, so a copy is `Test#1` beside `Test` and `Test#2`, and a
 /// copy of `Test#2` continues the series.
 pub fn copy_field_on_page(
@@ -520,7 +521,10 @@ pub fn copy_field_on_page(
                 }
             }
             FieldKind::Text if password => {
-                d.remove(b"V");
+                // The typed value and the default Reset would restore are both passwords.
+                for k in [&b"V"[..], b"DV", b"RV"] {
+                    d.remove(k);
+                }
             }
             FieldKind::CheckBox | FieldKind::Radio => {
                 let state = Object::Name(crate::name_bytes(&state));
