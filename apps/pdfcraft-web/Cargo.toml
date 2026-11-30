@@ -15,8 +15,8 @@ pdfcraft-ui-egui = { workspace = true }
 craft = { workspace = true, features = ["automation", "platform-browser", "ui", "window"] }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
 # The page command API (storytold/craft-libs#413): window.pdfcraft over the UI control channel.
-craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "df68acad0db75ed977b43f1b2fb4620d8363d3f4", version = "0.1.0" }
-craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "df68acad0db75ed977b43f1b2fb4620d8363d3f4", version = "0.1.0" }
+craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "cadefc0d1891a08b9774761c520b9503e3fe1cf7", version = "0.1.0" }
+craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "cadefc0d1891a08b9774761c520b9503e3fe1cf7", version = "0.1.0" }
 eframe = { workspace = true, features = ["default_fonts", "glow", "persistence", "accesskit"] }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 serde_json = { workspace = true }
