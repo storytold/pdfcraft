@@ -3912,6 +3912,58 @@ fn a_rule_the_later_columns_start_under_ends_the_band_above() {
     }
 }
 
+/// Columns the PDF balanced above its page's foot end with a continuous section break, so Word
+/// balances them too (ECMA-376 §17.18.77) and no column is broken; columns Word fills one after
+/// another keep the PDF's division: a first column ended short of the foot, beside a longer
+/// second, ends with a column break, and one that runs to the foot needs none.
+#[test]
+fn balanced_columns_end_on_their_page_and_others_keep_their_division() {
+    use craft_wordmodel::section::SectionStart;
+    for size in [10.0, 12.0] {
+        let pitch = 2.6 * size;
+        let columns = |left: u32, right: u32| {
+            let mut blocks = Vec::new();
+            for (x0, x1, rows, name) in [(72.0, 297.0, left, "Left"), (315.0, 540.0, right, "Right")] {
+                for k in 0..rows {
+                    let y = 700.0 - pitch * f64::from(k);
+                    blocks.push(Block {
+                        size,
+                        ..block(&format!("{name} paragraph {k} runs across the whole of its column and wraps."), x0, y - 2.2 * size, x1, y)
+                    });
+                }
+            }
+            Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+        };
+        // A page of one column that runs to the foot, below an inch from the bottom, where a first
+        // column of `to_foot` rows ends: it sets the margins.
+        let to_foot = ((640.0 - 2.2 * size) / pitch).ceil() as u32 + 1;
+        let foot = 700.0 - pitch * f64::from(to_foot - 1) - 2.2 * size;
+        let line_at = |k: u32| foot + size + (700.0 - foot - size) * f64::from(k) / 23.0;
+        let full = Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: (0..24)
+                .map(|k| Block { size, ..block(&format!("Line {k} of a page set in one column."), 72.0, line_at(k) - size, 540.0, line_at(k)) })
+                .collect(),
+            ..Page::default()
+        };
+        // Per section, its columns and how the section after it starts.
+        let sections = |left: u32, right: u32| {
+            let doc = craft_docx::read(&docx(&[columns(left, right), full.clone()], "Columns")).unwrap();
+            let mut secs: Vec<(u32, SectionStart)> =
+                body_paragraphs(&doc).iter().filter_map(|p| p.section.as_ref()).map(|s| (s.columns.count, s.start)).collect();
+            secs.push((doc.last_section.columns.count, doc.last_section.start));
+            let breaks = body_paragraphs(&doc).iter().filter(|p| p.plain_text().contains(craft_wordmodel::para::COLUMN_BREAK)).count();
+            let after = secs.windows(2).find(|w| w[0].0 == 2).map(|w| w[1].1);
+            (after, breaks)
+        };
+        assert_eq!(sections(10, 10), (Some(SectionStart::Continuous), 0), "{size}: balanced");
+        assert_eq!(sections(6, 10), (Some(SectionStart::NextPage), 1), "{size}: the first ended short");
+        assert_eq!(sections(10, 6), (Some(SectionStart::NextPage), 1), "{size}: the last ended well short of the first");
+        assert_eq!(sections(to_foot, 10), (Some(SectionStart::NextPage), 0), "{size}: the first runs to the foot");
+    }
+}
+
 /// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
 /// column's text before the right's with no forced break between them, and the title above them
 /// in a section of one column.

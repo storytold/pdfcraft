@@ -1664,9 +1664,15 @@ impl<'a> Builder<'a> {
     /// Flows the columns of `split` (and what spans the page above and below them) in `sec`: the
     /// band above in one column, then a section of as many columns as the PDF's, each as wide,
     /// each column's text after the one before it, then the band below in one column again.
-    /// Returns the section the page ends with. No column break: Word sets text a little taller or
-    /// shorter than the PDF, and a forced break then leaves a gap or pushes the next column to the
-    /// next page, where letting the text run on keeps it together, as an edit would.
+    /// Returns the section the page ends with.
+    ///
+    /// Word balances a section's columns when the section after it starts on the same page (a
+    /// continuous section break, ECMA-376 Part 1 §17.18.77), and otherwise fills each column to
+    /// the page's foot before the next. Columns the PDF balanced ([`balanced`]) end with such a
+    /// break even with nothing below them; a band below ends them with one anyway. Columns Word
+    /// fills one after another keep the PDF's division: a column that ends short of the foot
+    /// ([`ends_short`]) was ended there by its setter (a heading kept with its text, a list
+    /// divided), so the next one starts with a column break.
     fn flow_columns(&mut self, split: &'a columns::Split, sec: SectionProps) -> SectionProps {
         let has = |p: &Page| !p.blocks.is_empty() || !p.images.is_empty();
         let mut start = sec.start;
@@ -1694,6 +1700,10 @@ impl<'a> Builder<'a> {
         let cols = SectionProps { start, columns: Columns { count, space, separator: false, widths }, ..sec.clone() };
         let at = self.body.len();
         let runs_on = runs_on_columns(split);
+        // Whether Word balances the columns: a band below them, or a continuous break after
+        // columns the PDF balanced, ends their section on the page.
+        let even = !split.entries && balanced(&split.columns, f64::from(sec.margin_bottom));
+        let balances = has(&split.bottom) || even;
         // Each column flows as a page with that column's margins, so its text is measured from
         // the column's own left edge.
         for (k, (column, [from, to])) in split.columns.iter().zip(&bounds).enumerate() {
@@ -1702,12 +1712,12 @@ impl<'a> Builder<'a> {
             // A paragraph the column before ends and this one goes on with is one paragraph,
             // which Word runs on into this column.
             let joined = runs_on.get(k).cloned().flatten();
-            // A list of entries divided across columns (an index, a table of contents) ends a
-            // column where its setter divided it: when the column before ends short of the page's
-            // foot, Word would fill it with this column's entries, which start at the head of
-            // their own column. Running text that ends a column short ends it where what follows
-            // would not fit, which Word decides again by its own measure.
-            if split.entries && joined.is_none() && k > 0 && split.columns.get(k - 1).is_some_and(|c| ends_short(c, f64::from(sec.margin_bottom))) {
+            // A column that ends short of the page's foot in columns Word fills one after another
+            // ends with a break: Word would fill it with this column's text, which starts at the
+            // head of its own column. A list of entries divided across columns (an index, a table
+            // of contents) is divided where its setter divided it, balanced or not.
+            let fills_in_turn = split.entries || !balances;
+            if fills_in_turn && joined.is_none() && k > 0 && split.columns.get(k - 1).is_some_and(|c| ends_short(c, f64::from(sec.margin_bottom))) {
                 let mut p = Paragraph::new();
                 p.props = exact_1pt();
                 p.push_text(&craft_wordmodel::para::COLUMN_BREAK.to_string(), &CharProps::default());
@@ -1720,7 +1730,7 @@ impl<'a> Builder<'a> {
             }
         }
         self.draw_gutter_rules(split, at);
-        if !has(&split.bottom) {
+        if !has(&split.bottom) && !even {
             return cols;
         }
         self.end_page(cols);
@@ -1745,16 +1755,27 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The lowest text of `column`: the block whose box reaches lowest.
+fn lowest_text(column: &Page) -> Option<&crate::layout::Block> {
+    column.blocks.iter().filter(|b| b.rect.iter().all(|v| v.is_finite()) && !b.text.trim().is_empty()).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+}
+
 /// Whether the text of `column` ends more than a line ([`ONE_LINE`](crate::typo::ONE_LINE) of
 /// its last text's size) above `foot`, the bottom margin of its page (points from the bottom):
 /// the column was ended there, not filled.
 fn ends_short(column: &Page, foot: f64) -> bool {
-    let lowest = column
-        .blocks
-        .iter()
-        .filter(|b| b.rect.iter().all(|v| v.is_finite()) && !b.text.trim().is_empty())
-        .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
-    lowest.is_some_and(|b| b.rect[1] - foot > crate::typo::ONE_LINE * b.size)
+    lowest_text(column).is_some_and(|b| b.rect[1] - foot > crate::typo::ONE_LINE * b.size)
+}
+
+/// Whether `columns` were balanced: the first ends short of `foot` ([`ends_short`]) and every
+/// other ends within a line of it ([`ONE_LINE`](crate::typo::ONE_LINE) of the first's last
+/// text): columns of one height above the page's foot, as a setter balances the columns of a
+/// section that ends on its page. Columns of which one ends lower or higher were filled in turn.
+fn balanced(columns: &[Page], foot: f64) -> bool {
+    let Some((first, rest)) = columns.split_first() else { return false };
+    let Some(head) = lowest_text(first) else { return false };
+    let line = crate::typo::ONE_LINE * head.size;
+    ends_short(first, foot) && !rest.is_empty() && rest.iter().all(|c| lowest_text(c).is_some_and(|b| (b.rect[1] - head.rect[1]).abs() <= line))
 }
 
 /// Per column of `split`, whether its first paragraph goes on with the paragraph the column
