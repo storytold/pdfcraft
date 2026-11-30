@@ -18,7 +18,7 @@ jobs:
           RELEASE_TAG: v0.22.0
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y flatpak sway wtype wl-clipboard python3-reportlab
+          sudo apt-get install -y flatpak sway wtype libwayland-dev libwayland-bin libxkbcommon-dev wl-clipboard python3-reportlab
           gh release download "$RELEASE_TAG" --pattern '*linux-x86_64.flatpak' --dir "$RUNNER_TEMP/bundle"
           flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak --user install -y flathub org.freedesktop.Platform//25.08

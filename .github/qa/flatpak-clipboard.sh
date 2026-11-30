@@ -29,7 +29,15 @@ done
 swaymsg -t get_tree | jq '..|objects|select(.app_id != null)|{name,app_id,focused}'
 sleep 3
 swaymsg -t get_tree | jq -e '..|objects|select(.focused == true and (.name // ""|contains("clipboard-source.pdf")))'
-chord() { wtype -M ctrl -k "$1" -m ctrl; sleep .6; }
+curl -sSfL https://raw.githubusercontent.com/atx/wtype/4b9cc29664f178cf380ccfe7f98405d38dffda3c/protocol/virtual-keyboard-unstable-v1.xml -o /tmp/virtual-keyboard.xml
+wayland-scanner client-header /tmp/virtual-keyboard.xml /tmp/virtual-keyboard.h
+wayland-scanner private-code /tmp/virtual-keyboard.xml /tmp/virtual-keyboard.c
+cc -D_GNU_SOURCE -I/tmp .github/qa/clipboard-key.c /tmp/virtual-keyboard.c -lwayland-client -lxkbcommon -o /tmp/clipboard-key
+chord() { /tmp/clipboard-key "$1"; sleep .6; }
+swaymsg 'seat seat0 cursor set 700 420'
+swaymsg 'seat seat0 cursor press button1'
+swaymsg 'seat seat0 cursor release button1'
+sleep .5
 printf 'preexisting external contents' | wl-copy
 chord a
 chord c
