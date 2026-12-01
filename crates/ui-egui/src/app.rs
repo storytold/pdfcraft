@@ -316,6 +316,7 @@ impl PdfCraftApp {
             ctx: None,
             dragged_out: None,
             drag_root_override: None,
+            drag_result_override: None,
             #[cfg(not(target_arch = "wasm32"))]
             window_state: Default::default(),
             styled: false,

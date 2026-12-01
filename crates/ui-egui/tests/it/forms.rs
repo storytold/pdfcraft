@@ -1955,6 +1955,7 @@ fn a_page_dragged_out_while_typing_in_a_combo_box_takes_the_typed_value() {
     let dir = scratch("drag-out-typing");
     let mut h = combo_harness();
     h.state_mut().drag_root_override = Some(dir.clone());
+    h.state_mut().drag_result_override = Some(true);
     click_field(&mut h, "fruit", 0);
     h.event(egui::Event::Text("Cherry".into()));
     h.run_steps(2);

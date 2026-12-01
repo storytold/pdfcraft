@@ -82,15 +82,13 @@ fn wide_len(path: &Path) -> usize {
 /// that is a link or junction (to somewhere a drag didn't make) is left alone, and so is
 /// anything in it that isn't a drag's own folder, whatever its name.
 fn remove_old(root: &Path, now: SystemTime) {
-    let real_folder = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
     if !real_folder(root) {
         return;
     }
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        let marked = std::fs::symlink_metadata(path.join(MARK)).is_ok_and(|m| m.is_file());
-        if !is_drag_folder_name(&entry.file_name().to_string_lossy()) || !real_folder(&path) || !marked {
+        if !is_drag_folder(&path) {
             continue;
         }
         let changed = entry.metadata().and_then(|m| m.modified()).ok();
@@ -98,6 +96,39 @@ fn remove_old(root: &Path, now: SystemTime) {
             let _ = std::fs::remove_dir_all(path);
         }
     }
+}
+
+/// Remove at once the folder under `root` of the drag that offered `path`: a drag that was
+/// cancelled or failed leaves nobody to copy its file. Only a drag's own folder goes, with the
+/// checks of [`remove_old`].
+fn remove_offer(root: &Path, path: &Path) {
+    let Some(dir) = path.parent() else { return };
+    if dir.parent() == Some(root) && real_folder(root) && is_drag_folder(dir) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Remove the folders of drags older than [`KEEP`] from the system's temporary folder, on a
+/// thread: called when the app starts, so files offered before the last quit don't wait for the
+/// next drag.
+pub fn remove_old_offers() {
+    let spawned = std::thread::Builder::new().name("drag-cleanup".into()).spawn(|| remove_old(&offered_root(), SystemTime::now()));
+    if let Err(e) = spawned {
+        log::warn!("couldn't start removing old dragged files: {e}");
+    }
+}
+
+/// Whether `path` is a folder itself, not a link or junction to one.
+fn real_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// Whether `path` is a drag's own folder: named `<process>-<time>`, a real folder, and holding
+/// [`MARK`].
+fn is_drag_folder(path: &Path) -> bool {
+    let named = path.file_name().is_some_and(|n| is_drag_folder_name(&n.to_string_lossy()));
+    let marked = std::fs::symlink_metadata(path.join(MARK)).is_ok_and(|m| m.is_file());
+    named && real_folder(path) && marked
 }
 
 /// Whether `name` is a drag's folder name: digits, a hyphen, digits.
@@ -112,11 +143,20 @@ pub(crate) fn offered_root() -> PathBuf {
 }
 
 /// Hand `path` to the system's drag loop, which returns once it is dropped or the drag is
-/// cancelled.
+/// cancelled. `Ok(true)` when it was dropped.
 #[cfg(windows)]
-fn start_system_drag(window: &eframe::Frame, path: PathBuf) -> Result<(), String> {
-    drag::start_drag(window, drag::DragItem::Files(vec![path]), drag::Image::Raw(Vec::new()), |_, _| {}, drag::Options::default())
-        .map_err(|e| e.to_string())
+fn start_system_drag(window: &eframe::Frame, path: PathBuf) -> Result<bool, String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // On Windows the loop calls back with the result before it returns.
+    let dropped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&dropped);
+    let on_drop = move |result: drag::DragResult, _: drag::CursorPosition| {
+        seen.store(matches!(result, drag::DragResult::Dropped), Ordering::Relaxed);
+    };
+    drag::start_drag(window, drag::DragItem::Files(vec![path]), drag::Image::Raw(Vec::new()), on_drop, drag::Options::default())
+        .map_err(|e| e.to_string())?;
+    Ok(dropped.load(Ordering::Relaxed))
 }
 
 #[cfg(windows)]
@@ -156,9 +196,20 @@ impl crate::PdfCraftApp {
             }
         };
         self.dragged_out = Some(path.clone());
-        if let Err(e) = start_system_drag(window, path) {
-            // The file is written by now: what failed is the system's drag.
-            self.notify_fmt("Couldn't drag the pages out: {e}", &[("e", &e)]);
+        let dropped = match self.drag_result_override {
+            Some(dropped) => Ok(dropped),
+            None => start_system_drag(window, path.clone()),
+        };
+        // A dropped file stays until `remove_old` takes it: the place it was dropped may still
+        // be copying it.
+        match dropped {
+            Ok(true) => {}
+            Ok(false) => remove_offer(&root, &path),
+            Err(e) => {
+                // The file is written by now: what failed is the system's drag.
+                remove_offer(&root, &path);
+                self.notify_fmt("Couldn't drag the pages out: {e}", &[("e", &e)]);
+            }
         }
     }
 }
@@ -205,6 +256,30 @@ mod tests {
         remove_old(&root, SystemTime::now() + KEEP * 2);
         assert!(!dir.exists(), "an old drag's folder is removed");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_drag_that_was_not_dropped_removes_its_own_folder_only() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-drag-test-offer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cancelled = write_offered(&root, "a", &[0], b"%PDF").unwrap();
+        let earlier = write_offered(&root, "b", &[0], b"%PDF").unwrap();
+        remove_offer(&root, &cancelled);
+        assert!(!cancelled.parent().unwrap().exists(), "the cancelled drag's folder goes at once");
+        assert!(earlier.exists(), "another drag's file stays: it may still be copied");
+        // A file in a folder only named like a drag's, or not directly under the root, stays.
+        let lookalike = root.join("1234-5678");
+        std::fs::create_dir_all(&lookalike).unwrap();
+        std::fs::write(lookalike.join("x.pdf"), b"keep").unwrap();
+        remove_offer(&root, &lookalike.join("x.pdf"));
+        assert!(lookalike.exists(), "an unmarked folder stays");
+        let elsewhere = std::env::temp_dir().join(format!("pdfcraft-drag-test-offer-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        let outside = write_offered(&elsewhere, "c", &[0], b"%PDF").unwrap();
+        remove_offer(&root, &outside);
+        assert!(outside.exists(), "a drag's folder under another root stays");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&elsewhere);
     }
 
     #[test]

@@ -199,6 +199,7 @@ fn a_page_dragged_out_of_the_window_is_offered_as_a_file_and_stays_put() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-organize-drag-out-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     h.state_mut().drag_root_override = Some(dir.clone());
+    h.state_mut().drag_result_override = Some(true);
     let from = h.get_by_label("Page 2").rect().center();
     h.hover_at(from);
     h.run_steps(1);
@@ -218,4 +219,34 @@ fn a_page_dragged_out_of_the_window_is_offered_as_a_file_and_stays_put() {
     assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3", "Page 4"], "nothing moved");
     assert!(h.state().views[0].org_drag.is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drag out that is cancelled, or that the system can't start (the test harness has no
+/// window), removes the file it offered at once rather than leaving it in the temporary folder.
+#[cfg(windows)]
+#[test]
+fn a_drag_out_that_is_not_dropped_removes_its_file() {
+    for (result, failed) in [(Some(false), false), (None, true)] {
+        let mut h = organize();
+        let dir = std::env::temp_dir().join(format!("pdfcraft-organize-drag-out-undropped-{}-{failed}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        h.state_mut().drag_root_override = Some(dir.clone());
+        h.state_mut().drag_result_override = result;
+        let from = h.get_by_label("Page 2").rect().center();
+        h.hover_at(from);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        for step in 1..=5 {
+            h.hover_at(from - egui::vec2(step as f32 * 400.0, 0.0));
+            h.run_steps(1);
+        }
+        let offered = h.state().dragged_out.clone().expect("the drag out offered a file");
+        assert!(offered.starts_with(&dir), "under the test's own folder");
+        assert!(!offered.exists() && !offered.parent().unwrap().exists(), "failed: {failed}; the offered file and its folder are gone");
+        assert_eq!(h.state().toast.is_some(), failed, "only a drag that couldn't start says so");
+        release(&mut h, from - egui::vec2(2000.0, 0.0), Modifiers::NONE);
+        assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3", "Page 4"], "nothing moved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

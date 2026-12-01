@@ -85,6 +85,8 @@ pub use editing::{CloseRequest, SaveTarget};
 pub use files::{ExtractDraft, FilePurpose, FileRequest, RotateDraft, SplitDraft, SplitMode, SplitPlan};
 pub use recovery::{AUTOSAVE_SECS, RecoveryMeta, RecoveryStore, default_dictionary_dir};
 use theme::{ThemeKind, ThemePreference};
+#[cfg(windows)]
+pub use workflows::drag_out::remove_old_offers as remove_old_drag_files;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
 mod app;
@@ -311,6 +313,9 @@ pub struct PdfCraftApp {
     /// The folder drags of pages out of the window write their files under, in place of the
     /// system's temporary folder (tests).
     pub drag_root_override: Option<std::path::PathBuf>,
+    /// Whether the system's drag loop dropped the offered file, used in place of running it
+    /// (tests: the test harness has no window to drag from).
+    pub drag_result_override: Option<bool>,
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
     /// Tools side and pane widths; which panes are open is `left_open` and `right`.

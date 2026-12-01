@@ -511,6 +511,9 @@ fn app_creator<'a>(
         }
         // The OCR Verify screen stores its per-language dictionary beside recovery data.
         app.ocr_verify.dictionary_dir = pdfcraft_ui_egui::default_dictionary_dir();
+        // Old files that drags of pages out of the window offered, also from before the last quit.
+        #[cfg(target_os = "windows")]
+        pdfcraft_ui_egui::remove_old_drag_files();
         if let Some(state) = &cc.wgpu_render_state {
             let adapter = state.adapter.get_info();
             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;
