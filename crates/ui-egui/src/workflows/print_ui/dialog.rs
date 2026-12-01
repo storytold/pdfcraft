@@ -92,6 +92,11 @@ impl PdfCraftApp {
             custom_grid: fresh.custom_grid,
             cols: fresh.cols,
             rows: fresh.rows,
+            repeat_cols: fresh.repeat_cols,
+            repeat_rows: fresh.repeat_rows,
+            repeat_gap_x: fresh.repeat_gap_x,
+            repeat_gap_y: fresh.repeat_gap_y,
+            repeat_margin: fresh.repeat_margin,
             order: fresh.order,
             border: fresh.border,
             auto_rotate: fresh.auto_rotate,
@@ -265,6 +270,12 @@ impl PdfCraftApp {
         let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
+        // Step and Repeat can exceed its placement limits or leave no printable area. Show the
+        // engine's reason in the preview and do not offer Print for a layout that cannot be made.
+        let settings_result = match (&laid, d.handling) {
+            (Some(Err(e)), Handling::StepAndRepeat) => Err(e.said(&crate::i18n::words)),
+            _ => settings_result,
+        };
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
 

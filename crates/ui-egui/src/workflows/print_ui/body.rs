@@ -19,10 +19,11 @@ use crate::units::Unit;
 
 const WHICH: [(Which, &str); 5] =
     [(Which::All, "all"), (Which::Current, "current"), (Which::Range, "range"), (Which::Area, "area"), (Which::Selected, "selected")];
-const HANDLING: [(Handling, &str); 5] = [
+const HANDLING: [(Handling, &str); 6] = [
     (Handling::Size, "size"),
     (Handling::Poster, "poster"),
     (Handling::Multiple, "multiple"),
+    (Handling::StepAndRepeat, "step_and_repeat"),
     (Handling::Booklet, "booklet"),
     (Handling::Label, "label"),
 ];
@@ -137,21 +138,29 @@ fn handling_tabs(d: &PrintDraft) -> Param {
         (Handling::Size, lbl(tl!("Size"))),
         (Handling::Poster, lbl(tl!("Poster"))),
         (Handling::Multiple, lbl(tl!("Multiple"))),
+        (Handling::StepAndRepeat, lbl(tl!("Step and Repeat"))),
         (Handling::Booklet, lbl(tl!("Booklet"))),
         (Handling::Label, lbl(tl!("Label"))),
     ];
     let name = lbl(tl!("Page Sizing & Handling"));
     Param::custom("handling", name.clone(), move |ui, fields, _| {
         let now = fields.text("handling").unwrap_or("size").to_owned();
-        let entries: Vec<Entry<String>> =
-            tabs.iter().map(|(h, text)| Entry::new(id_of(&HANDLING, *h).to_owned(), text.clone()).enabled(!area || *h == Handling::Size)).collect();
-        let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).show(ui);
-        if let Some(picked) = shown.value().cloned()
-            && picked != now
-        {
-            fields.set("handling", picked);
-        }
-        shown.response
+        // Two short rows keep all modes reachable in narrow dialogs and at larger text sizes.
+        ui.vertical(|ui| {
+            for row in tabs.chunks(3) {
+                let entries: Vec<Entry<String>> = row
+                    .iter()
+                    .map(|(h, text)| Entry::new(id_of(&HANDLING, *h).to_owned(), text.clone()).enabled(!area || *h == Handling::Size))
+                    .collect();
+                let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).show(ui);
+                if let Some(picked) = shown.value().cloned()
+                    && picked != now
+                {
+                    fields.set("handling", picked);
+                }
+            }
+        })
+        .response
     })
     .full_width()
 }
@@ -341,7 +350,8 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
 
 fn sizing_section(d: &PrintDraft) -> PrintSection {
     let on = |tab: &'static str| move |p: Param| p.visible_when("handling", tab);
-    let (size, poster, multiple, booklet, label) = (on("size"), on("poster"), on("multiple"), on("booklet"), on("label"));
+    let (size, poster, multiple, repeat, booklet, label) =
+        (on("size"), on("poster"), on("multiple"), on("step_and_repeat"), on("booklet"), on("label"));
     let mut params = vec![handling_tabs(d)];
 
     let sizing = vec![
@@ -393,6 +403,14 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
         ))
         .visible_when("order", "cut_stack"),
     );
+
+    params.push(repeat(note("note.repeat", tl!("Repeats each selected page on its own sheet. Pages print at actual size when they fit, or shrink to fit. Up to 256 copies per sheet and 100,000 placements per job."))));
+    params.push(repeat(number("repeat_cols", lbl(tl!("Columns")), grid, d.repeat_cols as f64, 1.0, 0, UnitKind::Columns)));
+    params.push(repeat(number("repeat_rows", lbl(tl!("Rows")), grid, d.repeat_rows as f64, 1.0, 0, UnitKind::Columns)));
+    let distance = (0.0, crate::print_paper::MAX_SIDE);
+    params.push(repeat(number("repeat_gap_x", lbl(tl!("Horizontal spacing")), distance, d.repeat_gap_x, 1.0, 2, UnitKind::Points)));
+    params.push(repeat(number("repeat_gap_y", lbl(tl!("Vertical spacing")), distance, d.repeat_gap_y, 1.0, 2, UnitKind::Points)));
+    params.push(repeat(number("repeat_margin", lbl(tl!("Minimum margin")), distance, d.repeat_margin, 1.0, 2, UnitKind::Points)));
 
     let subset = options(
         &BOOKLET,
@@ -452,6 +470,11 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("per_sheet", if d.custom_grid { CUSTOM_GRID.to_owned() } else { d.per_sheet.to_string() });
     f.set("cols", d.cols as f64);
     f.set("rows", d.rows as f64);
+    f.set("repeat_cols", d.repeat_cols as f64);
+    f.set("repeat_rows", d.repeat_rows as f64);
+    f.set("repeat_gap_x", d.repeat_gap_x);
+    f.set("repeat_gap_y", d.repeat_gap_y);
+    f.set("repeat_margin", d.repeat_margin);
     f.set("order", id_of(&ORDER, d.order));
     f.set("border", d.border);
     f.set("auto_rotate", d.auto_rotate);
@@ -566,6 +589,31 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = num("rows")
     {
         d.rows = grid(v);
+    }
+    if on("repeat_cols")
+        && let Some(v) = num("repeat_cols")
+    {
+        d.repeat_cols = grid(v);
+    }
+    if on("repeat_rows")
+        && let Some(v) = num("repeat_rows")
+    {
+        d.repeat_rows = grid(v);
+    }
+    if on("repeat_gap_x")
+        && let Some(v) = num("repeat_gap_x")
+    {
+        d.repeat_gap_x = v.clamp(0.0, crate::print_paper::MAX_SIDE);
+    }
+    if on("repeat_gap_y")
+        && let Some(v) = num("repeat_gap_y")
+    {
+        d.repeat_gap_y = v.clamp(0.0, crate::print_paper::MAX_SIDE);
+    }
+    if on("repeat_margin")
+        && let Some(v) = num("repeat_margin")
+    {
+        d.repeat_margin = v.clamp(0.0, crate::print_paper::MAX_SIDE);
     }
     if on("order")
         && let Some(v) = text("order").and_then(|t| value_of(&ORDER, t))

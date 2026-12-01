@@ -480,6 +480,57 @@ fn custom_pages_per_sheet_takes_columns_by_rows() {
     assert!(h.state().print_draft.settings(4, &[]).is_err());
 }
 
+/// The print dialog sends the repeated layout to preview and Save as PDF, one sheet per selected page.
+#[test]
+fn step_and_repeat_settings_reach_preview_and_save() {
+    use pdfcraft_engine::print::Layout;
+    use pdfcraft_ui_egui::PrintHandling;
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(200.0, 300.0, 3).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "repeat.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.open();
+    h.set("handling", json!("step_and_repeat"));
+    assert_eq!(h.state().print_draft.handling, PrintHandling::StepAndRepeat);
+    h.set("repeat_cols", json!(3));
+    h.set("repeat_rows", json!(2));
+    h.set("repeat_gap_x", json!(8.0));
+    h.set("repeat_gap_y", json!(9.0));
+    h.set("repeat_margin", json!(20.0));
+    let draft = &h.state().print_draft;
+    assert_eq!(draft.settings(3, &[]).unwrap().layout, Layout::StepAndRepeat { cols: 3, rows: 2, gap_x: 8.0, gap_y: 9.0, margin: 20.0 });
+    assert_eq!(h.pager(), (1, 3), "each selected page gets a separate sheet");
+    h.pick(None);
+    h.ok();
+    assert!(!h.is_open());
+    let saved = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&saved).len(), 3);
+}
+
+/// A grid above the engine's per-sheet limit is not printable.
+#[test]
+fn step_and_repeat_refuses_a_grid_above_the_sheet_limit() {
+    let mut h = harness();
+    h.open();
+    h.set("handling", json!("step_and_repeat"));
+    h.set("repeat_cols", json!(17));
+    h.set("repeat_rows", json!(16));
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().print_now(&ctx).is_err());
+}
+
+/// Snapshot printing keeps its established Size layout instead of applying a grid to the selected area.
+#[test]
+fn step_and_repeat_never_overrides_the_selected_area_layout() {
+    use pdfcraft_engine::print::{Layout, SizeMode};
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling, PrintWhich};
+    let mut draft = PrintDraft::default();
+    draft.which = PrintWhich::Area;
+    draft.area = Some((0, [0.0, 0.0, 40.0, 50.0]));
+    draft.handling = PrintHandling::StepAndRepeat;
+    assert_eq!(draft.settings(1, &[]).unwrap().layout, Layout::Size(SizeMode::Fit));
+}
+
 /// A Save as PDF whose pick or write fails leaves the dialog open with its settings, and the held OK refused.
 fn refused_save_keeps_the_dialog(files: ScriptedFiles) {
     let mut h = rig_on(files, |app| {

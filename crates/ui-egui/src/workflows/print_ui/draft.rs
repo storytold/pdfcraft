@@ -18,6 +18,8 @@ pub enum Handling {
     Size,
     Poster,
     Multiple,
+    /// Repeat each selected page in a grid on its own sheet.
+    StepAndRepeat,
     Booklet,
     /// Shipping label: cut to the printed area, turned upright, one per sheet.
     Label,
@@ -58,6 +60,12 @@ pub struct PrintDraft {
     pub custom_grid: bool,
     pub cols: usize,
     pub rows: usize,
+    /// Step and Repeat grid and spacing, in points.
+    pub repeat_cols: usize,
+    pub repeat_rows: usize,
+    pub repeat_gap_x: f64,
+    pub repeat_gap_y: f64,
+    pub repeat_margin: f64,
     pub order: PageOrder,
     pub border: bool,
     pub auto_rotate: bool,
@@ -138,6 +146,11 @@ impl Default for PrintDraft {
             custom_grid: false,
             cols: 2,
             rows: 1,
+            repeat_cols: 2,
+            repeat_rows: 2,
+            repeat_gap_x: 6.0,
+            repeat_gap_y: 6.0,
+            repeat_margin: 18.0,
             order: PageOrder::Horizontal,
             border: false,
             auto_rotate: true,
@@ -480,6 +493,25 @@ impl PrintDraft {
                     other => other,
                 }
             }
+            Handling::StepAndRepeat => {
+                if !(1..=print::MAX_GRID).contains(&self.repeat_cols) || !(1..=print::MAX_GRID).contains(&self.repeat_rows) {
+                    return Err(tl!("Columns and rows must each be 1 to 99.").to_string());
+                }
+                if [self.repeat_gap_x, self.repeat_gap_y, self.repeat_margin]
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0.0..=crate::print_paper::MAX_SIDE).contains(v))
+                {
+                    return Err(tl!("Spacing and margin must be non-negative lengths.").to_string());
+                }
+                Layout::StepAndRepeat {
+                    cols: self.repeat_cols,
+                    rows: self.repeat_rows,
+                    gap_x: self.repeat_gap_x,
+                    gap_y: self.repeat_gap_y,
+                    margin: self.repeat_margin,
+                }
+            }
+
             Handling::Booklet => Layout::Booklet { subset: self.booklet_subset, binding: self.binding, creep: self.creep },
             Handling::Poster => Layout::Poster { scale: self.poster_scale, overlap: self.overlap, cut_marks: self.cut_marks },
             Handling::Label => Layout::Label { flip: self.label_flip },
