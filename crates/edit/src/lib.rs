@@ -327,11 +327,11 @@ fn add_resources(doc: &mut Document, page: &pdfcraft_model::Page, opacity: Optio
     Ok(())
 }
 
-const WRAP_OPEN: &[u8] = b"q %PdfCraft\n";
+const WRAP_OPEN: &[u8] = b"q %BoldPDF\n";
 /// Starts with an end of line, so a comment left open at the end of the content before it
 /// can't swallow the `Q`. Older files have the close without it.
-const WRAP_CLOSE: &[u8] = b"\nQ %PdfCraft\n";
-const OLD_WRAP_CLOSE: &[u8] = b"Q %PdfCraft\n";
+const WRAP_CLOSE: &[u8] = b"\nQ %BoldPDF\n";
+const OLD_WRAP_CLOSE: &[u8] = b"Q %BoldPDF\n";
 
 /// Whether `bytes` are a wrapper's close: canonical `EMC` closures, then the existing
 /// graphics closures. Legacy closes without the leading newline remain valid on their own.

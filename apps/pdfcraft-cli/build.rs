@@ -13,9 +13,9 @@ fn main() {
         return;
     }
     let mut res = winresource::WindowsResource::new();
-    res.set("ProductName", "PdfCraft")
-        .set("FileDescription", "PdfCraft command-line tool")
-        .set("LegalCopyright", "Copyright (c) the PdfCraft contributors. MIT OR Apache-2.0.")
+    res.set("ProductName", "BoldPDF")
+        .set("FileDescription", "BoldPDF command-line tool")
+        .set("LegalCopyright", "Copyright (c) 2026 Bold Mechanical & Controls Enterprise, Inc. Based on PdfCraft, copyright (c) 2026 ArtCraft Team and the PdfCraft contributors (MIT OR Apache-2.0).")
         .set("OriginalFilename", "pdfcraft-cli.exe")
         .set("InternalName", "pdfcraft-cli");
     if let Err(e) = res.compile() {

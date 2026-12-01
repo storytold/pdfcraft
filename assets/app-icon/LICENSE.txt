@@ -1,12 +1,9 @@
-PdfCraft app icon (pdfcraft.svg, pdfcraft-small.svg and every file derived from them in this
+BoldPDF app icon (pdfcraft.svg, pdfcraft-small.svg and every file derived from them in this
 directory: pdfcraft-1024.png, pdfcraft.icns, pdfcraft.ico, hicolor/).
 
-Original artwork made for this project by the project owner, drawn in ArtCraft and vectorised for
-PdfCraft (no third-party material). Licensed like the rest of PdfCraft, under either of
+Made from the BOLD logo of Bold Mechanical & Controls Enterprise, Inc. (docs/brand/bold-logo.png)
+by packaging/icons.py. A BMCE trademark, not open source and not covered by the repository's
+MIT OR Apache-2.0 license: see docs/brand/LICENSE-brand.txt.
 
-  * Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
-  * MIT license (https://opensource.org/licenses/MIT)
-
-at your option.
-
-Regenerate the derived files with packaging/icons.sh.
+The Windows PDF document icon (pdfcraft-document.svg / .ico) is not part of this; its terms are in
+LICENSE-document.txt.

@@ -1,11 +1,15 @@
-PdfCraft
+BoldPDF
+Copyright (c) 2026 Bold Mechanical & Controls Enterprise, Inc.
+
+BoldPDF is based on PdfCraft (https://github.com/storytold/pdfcraft) by the ArtCraft team and
+community:
 Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
-(LICENSE-MIT, LICENSE-APACHE).
+(LICENSE-MIT, LICENSE-APACHE). BoldPDF is not made, sponsored or endorsed by the ArtCraft Team.
 
-The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
-not open source and are not covered by the license above; their terms are in
-docs/brand/LICENSE-brand.txt.
+The BOLD name and logo, and the BoldPDF app icon made from it (docs/brand/ and assets/app-icon/),
+are trademarks of Bold Mechanical & Controls Enterprise, Inc. They are not open source and are not
+covered by the license above; their terms are in docs/brand/LICENSE-brand.txt.
 
 Third-party material
 

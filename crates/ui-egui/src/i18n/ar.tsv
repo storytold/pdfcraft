@@ -96,7 +96,6 @@
 	Side panels	اللوحات الجانبية
 	Enable Acrobat JavaScript	تفعيل Acrobat JavaScript
 	OK	موافق
-	Join our Discord	انضم إلى خادمنا على Discord
 	Close	إغلاق
 	Next / previous match	التطابق التالي / السابق
 	Copy selected text	نسخ النص المحدد
@@ -163,17 +162,15 @@
 	Previous page	الصفحة السابقة
 	Current page — type a page number or label (such as iv) and press Enter	الصفحة الحالية — اكتب رقم صفحة أو تسميتها (مثل iv) ثم اضغط Enter
 	Zoom — type a percentage and press Enter	التكبير — اكتب نسبة مئوية واضغط Enter
-	Welcome to PdfCraft	مرحبًا بك في PdfCraft
+	Welcome to BoldPDF	مرحبًا بك في BoldPDF
 	An open-source PDF workbench — local, private, and scriptable.	منضدة عمل مفتوحة المصدر لملفات PDF — محلية وخاصة وقابلة للبرمجة.
-	Join the ArtCraft community	انضم إلى مجتمع ArtCraft
-	Get help, share feedback and follow development on Discord.	احصل على المساعدة وشارك ملاحظاتك وتابع التطوير على Discord.
 	Recommended tools	أدوات مقترحة
 	Use now	استخدم الآن
 	Open file	فتح ملف
 	Recent	الأخيرة
-	Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.	الملفات التي تفتحها في PdfCraft تظهر هنا. أفلت ملف PDF في أي مكان لفتحه.
+	Files you open in BoldPDF appear here. Drop a PDF anywhere to open it.	الملفات التي تفتحها في BoldPDF تظهر هنا. أفلت ملف PDF في أي مكان لفتحه.
 	Privacy	الخصوصية
-	PdfCraft works offline. No telemetry, no account, and no cloud processing unless you add a provider.	يعمل PdfCraft دون اتصال. لا قياس عن بُعد ولا حساب ولا معالجة سحابية إلا إذا أضفت مزوّدًا.
+	BoldPDF works offline. No telemetry, no account, and no cloud processing unless you add a provider.	يعمل BoldPDF دون اتصال. لا قياس عن بُعد ولا حساب ولا معالجة سحابية إلا إذا أضفت مزوّدًا.
 	Scripts run in a sandbox without file or network access. With JavaScript off, Acrobat's standard format, validate and calculate functions still work.	تعمل السكربتات في بيئة معزولة دون وصول إلى الملفات أو الشبكة. عند إيقاف JavaScript تبقى دوال Acrobat القياسية للتنسيق والتحقق والحساب تعمل.
 	Back to all tools	العودة إلى كل الأدوات
 	Close panel	إغلاق اللوحة
@@ -311,12 +308,8 @@
 	Split document…	تقسيم المستند…
 	Number pages…	ترقيم الصفحات…
 	Keyboard shortcuts	اختصارات لوحة المفاتيح
-	Join the ArtCraft Discord	انضم إلى خادم ArtCraft على Discord
-	PdfCraft web page	صفحة PdfCraft على الويب
-	PdfCraft on GitHub	PdfCraft على GitHub
-	ArtCraft website	موقع ArtCraft
 	Check for updates…	التحقق من التحديثات…
-	About PdfCraft	حول PdfCraft
+	About BoldPDF	حول BoldPDF
 	Export a PDF	تصدير ملف PDF
 	Export to	تصدير إلى
 	Microsoft Word (.docx)	Microsoft Word (.docx)
@@ -775,9 +768,9 @@
 	Check for updates	التحقق من التحديثات
 	No check has run yet.	لم يُجرَ أي تحقق بعد.
 	Checking for a newer version…	جارٍ التحقق من وجود إصدار أحدث…
-	PdfCraft {v} is available.	PdfCraft {v} متاح.
+	BoldPDF {v} is available.	BoldPDF {v} متاح.
 	You have version {c}. Download the new version from its release page.	لديك الإصدار {c}. نزّل الإصدار الجديد من صفحة إصداره.
-	PdfCraft {c} is up to date.	PdfCraft {c} محدَّث.
+	BoldPDF {c} is up to date.	BoldPDF {c} محدَّث.
 	Couldn't check for updates: {e}	تعذّر التحقق من التحديثات: {e}
 	You have version {c}. All releases are listed at {page}.	لديك الإصدار {c}. كل الإصدارات مدرجة في {page}.
 	Asks GitHub for the latest release. Nothing is downloaded or installed automatically.	يسأل GitHub عن أحدث إصدار. لا يُنزَّل أو يُثبَّت شيء تلقائيًا.
@@ -897,8 +890,8 @@
 	No changes allowed	لا يُسمح بأي تغييرات
 	Annotations, form fill-in, and digital signatures	التعليقات وتعبئة النماذج والتوقيعات الرقمية
 	Form fill-in and digital signatures	تعبئة النماذج والتوقيعات الرقمية
-	The key is in the macOS Keychain, which may ask to allow PdfCraft to use it.	المفتاح موجود في سلسلة مفاتيح macOS، وقد تطلب الإذن لـ PdfCraft باستخدامه.
-	The key is in the Windows certificate store, which may ask to allow PdfCraft to use it.	المفتاح موجود في مخزن شهادات Windows، وقد يطلب الإذن لـ PdfCraft باستخدامه.
+	The key is in the macOS Keychain, which may ask to allow BoldPDF to use it.	المفتاح موجود في سلسلة مفاتيح macOS، وقد تطلب الإذن لـ BoldPDF باستخدامه.
+	The key is in the Windows certificate store, which may ask to allow BoldPDF to use it.	المفتاح موجود في مخزن شهادات Windows، وقد يطلب الإذن لـ BoldPDF باستخدامه.
 	Digital ID password	كلمة مرور المعرّف الرقمي
 	Back	رجوع
 	Validate all	التحقق من الكل
@@ -1258,7 +1251,7 @@
 	Downsample to	تقليل العينات إلى
 	Also recognize pages that already have text	التعرف على الصفحات التي تحتوي على نص أيضًا
 	Pictures on those pages are recognized too; words already in the page's text are not added again	يُتعرَّف على الصور في هذه الصفحات أيضًا، ولا تُضاف مرة أخرى الكلمات الموجودة بالفعل في نص الصفحة
-	Text recognition isn't installed: its model files are missing. Reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them.	التعرف على النص غير مثبت: ملفات نماذجه مفقودة. أعد تثبيت PdfCraft، أو اضبط PDFCRAFT_MODELS على المجلد الذي يحتويها.
+	Text recognition isn't installed: its model files are missing. Reinstall BoldPDF, or set PDFCRAFT_MODELS to the folder that holds them.	التعرف على النص غير مثبت: ملفات نماذجه مفقودة. أعد تثبيت BoldPDF، أو اضبط PDFCRAFT_MODELS على المجلد الذي يحتويها.
 	Settings	الإعدادات
 	Optional	اختياري
 	Planned · {m}	مخطط له · {m}
@@ -1403,7 +1396,7 @@
 	Anyone opening the document will need this password. It's applied when you save.	كل من يفتح المستند سيحتاج إلى كلمة المرور هذه. تُطبَّق عند الحفظ.
 	The document opens without a password; this password is needed to change the restrictions. It's applied when you save.	يُفتح المستند دون كلمة مرور؛ كلمة المرور هذه لازمة لتغيير القيود. تُطبَّق عند الحفظ.
 	Recover unsaved documents?	استعادة المستندات غير المحفوظة؟
-	PdfCraft didn't shut down normally. These documents had changes that were autosaved:	لم يُغلق PdfCraft بشكل طبيعي. هذه المستندات فيها تغييرات حُفظت تلقائيًا:
+	BoldPDF didn't shut down normally. These documents had changes that were autosaved:	لم يُغلق BoldPDF بشكل طبيعي. هذه المستندات فيها تغييرات حُفظت تلقائيًا:
 	just now	الآن
 	{n} min ago	قبل {n} دقيقة
 	{n} h ago	قبل {n} ساعة
@@ -1412,7 +1405,6 @@
 	Discard	تجاهل
 	Version {v}	الإصدار {v}
 	A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0.	تطبيق PDF مفتوح المصدر مكتوب بلغة Rust بأسلوب الغرفة النظيفة. MIT OR Apache-2.0.
-	Part of	جزء من
 	Summarize Options	خيارات التلخيص
 	Choose a layout:	اختر تخطيطًا:
 	Comments only	التعليقات فقط
@@ -1564,10 +1556,10 @@
 	On the web, open or drop an image to convert it	على الويب، افتح صورة أو أفلتها لتحويلها
 	Couldn't optimize the file: {e}	تعذّر تحسين الملف: {e}
 	Couldn't write {path}: {e}	تعذّرت الكتابة في {path}: {e}
-	The form asks to be submitted to {u}; PdfCraft doesn't send form data. Save the document to keep your entries.	النموذج يطلب إرساله إلى {u}؛ PdfCraft لا يرسل بيانات النماذج. احفظ المستند للاحتفاظ بما أدخلته.
+	The form asks to be submitted to {u}; BoldPDF doesn't send form data. Save the document to keep your entries.	النموذج يطلب إرساله إلى {u}؛ BoldPDF لا يرسل بيانات النماذج. احفظ المستند للاحتفاظ بما أدخلته.
 	This PDF uses the unsupported {s} action.	يستخدم هذا الملف إجراء {s} غير مدعوم.
 	{name}: the {other} action isn't supported yet	{name}: الإجراء {other} غير مدعوم بعد
-	{name} submits the form to {url}; PdfCraft doesn't send form data. Save the document to keep your entries.	{name} يرسل النموذج إلى {url}؛ PdfCraft لا يرسل بيانات النماذج. احفظ المستند للاحتفاظ بما أدخلته.
+	{name} submits the form to {url}; BoldPDF doesn't send form data. Save the document to keep your entries.	{name} يرسل النموذج إلى {url}؛ BoldPDF لا يرسل بيانات النماذج. احفظ المستند للاحتفاظ بما أدخلته.
 	Export stopped: {e}	توقف التصدير: {e}
 	Exported 1 image	صُدِّرت صورة واحدة
 	Exported {n} images	صُدِّرت {n} صور
@@ -1795,8 +1787,8 @@
 	Signed and all signatures are valid.	موقَّع وكل التوقيعات صالحة.
 	At least one signature has problems.	توقيع واحد على الأقل فيه مشكلات.
 	This document is secured. Some changes are restricted by its security settings.	هذا المستند مؤمَّن. بعض التغييرات مقيدة بإعدادات أمانه.
-	This is a dynamic XFA form, which PdfCraft can't display yet. What you see is the file's placeholder page.	هذا نموذج XFA ديناميكي، لا يستطيع PdfCraft عرضه بعد. ما تراه هو الصفحة البديلة للملف.
-	This form also contains XFA data, which PdfCraft doesn't read yet. You can fill its fields, but Acrobat may show the XFA values instead.	هذا النموذج يحتوي أيضًا على بيانات XFA، لا يقرؤها PdfCraft بعد. يمكنك تعبئة حقوله، لكن Acrobat قد يعرض قيم XFA بدلًا منها.
+	This is a dynamic XFA form, which BoldPDF can't display yet. What you see is the file's placeholder page.	هذا نموذج XFA ديناميكي، لا يستطيع BoldPDF عرضه بعد. ما تراه هو الصفحة البديلة للملف.
+	This form also contains XFA data, which BoldPDF doesn't read yet. You can fill its fields, but Acrobat may show the XFA values instead.	هذا النموذج يحتوي أيضًا على بيانات XFA، لا يقرؤها BoldPDF بعد. يمكنك تعبئة حقوله، لكن Acrobat قد يعرض قيم XFA بدلًا منها.
 	This document contains {n} interactive form fields.	هذا المستند يحتوي على {n} حقول نموذج تفاعلية.
 	This file was damaged and has been repaired. Saving keeps the repaired version.	هذا الملف كان تالفًا وأُصلح. الحفظ يُبقي النسخة المُصلَحة.
 	Dismiss	تجاهل
@@ -1845,7 +1837,7 @@
 	there are no pages to print	لا توجد صفحات للطباعة
 	the document has no tags	المستند لا يحتوي على وسوم
 	{0}: {1}	{0}: {1}
-	the text recognition models are not installed (reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them)	نماذج التعرف على النص غير مثبتة (أعد تثبيت PdfCraft، أو اضبط PDFCRAFT_MODELS على المجلد الذي يحتويها)
+	the text recognition models are not installed (reinstall BoldPDF, or set PDFCRAFT_MODELS to the folder that holds them)	نماذج التعرف على النص غير مثبتة (أعد تثبيت BoldPDF، أو اضبط PDFCRAFT_MODELS على المجلد الذي يحتويها)
 	the image is empty	الصورة فارغة
 	this file isn't XFDF, FDF, XML or text form data	هذا الملف ليس بيانات نموذج بصيغة XFDF أو FDF أو XML أو نص
 	nothing in the file matches this document	لا شيء في الملف يطابق هذا المستند
@@ -2095,7 +2087,7 @@
 	Couldn't optimize the file	تعذّر تحسين الملف
 	Files are combined in this order. Leave Pages empty to take every page.	تُدمج الملفات بهذا الترتيب. اترك «الصفحات» فارغًا لأخذ كل الصفحات.
 	Portable mode is off: {folder} can't be written ({error}). Settings are kept in your user folder instead.	الوضع المحمول متوقف: تتعذر الكتابة في {folder} ({error}). تُحفظ الإعدادات في مجلد المستخدم بدلًا منه.
-	PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.	يرسم PdfCraft دون معالج رسوميات، لذا قد يكون بطيئًا. تحديث تعريف بطاقة الرسوميات قد يفيد.
+	BoldPDF is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.	يرسم BoldPDF دون معالج رسوميات، لذا قد يكون بطيئًا. تحديث تعريف بطاقة الرسوميات قد يفيد.
 	Show	إظهار
 	Sort	فرز
 	Reverse the order	عكس الترتيب
@@ -2153,7 +2145,7 @@ calendar date	September	سبتمبر
 calendar date	October	أكتوبر
 calendar date	November	نوفمبر
 calendar date	December	ديسمبر
-	Reopen the files that were open when PdfCraft last closed	إعادة فتح الملفات التي كانت مفتوحة عند آخر إغلاق لـ PdfCraft
+	Reopen the files that were open when BoldPDF last closed	إعادة فتح الملفات التي كانت مفتوحة عند آخر إغلاق لـ BoldPDF
 	Clear Recent Files	مسح الملفات الأخيرة
 	Remove from Recent	إزالة من الأخيرة
 	Remove {name} from Recent	إزالة {name} من الأخيرة
@@ -2165,8 +2157,8 @@ calendar date	December	ديسمبر
 	A link	رابط
 	A button	زر
 	A script	سكربت
-	{who} in this document tried to open an address PdfCraft won't open: {e}.	{who} في هذا المستند حاول فتح عنوان لن يفتحه PdfCraft: {e}.
-	{who} in this document tried to open an address PdfCraft won't open: {e}. Only web (http, https) and email (mailto) links open from documents.	{who} في هذا المستند حاول فتح عنوان لن يفتحه PdfCraft: {e}. روابط الويب (http, https) والبريد (mailto) وحدها تُفتح من المستندات.
+	{who} in this document tried to open an address BoldPDF won't open: {e}.	{who} في هذا المستند حاول فتح عنوان لن يفتحه BoldPDF: {e}.
+	{who} in this document tried to open an address BoldPDF won't open: {e}. Only web (http, https) and email (mailto) links open from documents.	{who} في هذا المستند حاول فتح عنوان لن يفتحه BoldPDF: {e}. روابط الويب (http, https) والبريد (mailto) وحدها تُفتح من المستندات.
 	Another file dialog is still open. Finish with it first.	يوجد حوار ملفات آخر ما زال مفتوحًا. أنهِ العمل فيه أولًا.
 	Couldn't show the file picker. Please try again.	تعذّر إظهار منتقي الملفات. حاول مجددًا.
 	The document changed while you were choosing a file, so nothing was changed.	تغيّر المستند أثناء اختيارك ملفًا، فلم يُغيَّر شيء.
@@ -2202,8 +2194,8 @@ calendar date	December	ديسمبر
 	Slash	شرطة مائلة
 	The PDF text fonts can't draw “{c}” ({code}). Choose supported text.	لا تستطيع خطوط نص PDF عرض «{c}» ({code}). اختر نصًا مدعومًا.
 	The standard fonts can't draw “{c}” ({code}). Only Western European characters can be added as text for now.	الخطوط القياسية لا تستطيع رسم «{c}» ({code}). حاليًا يمكن إضافة محارف أوروبا الغربية فقط كنص.
-	This field's font can't draw “{c}” ({code}), so PdfCraft shows ? in its place. The value is saved, and other PDF viewers redraw the field from it.	خط هذا الحقل لا يستطيع رسم «{c}» ({code})، لذا يعرض PdfCraft علامة ? مكانه. القيمة محفوظة، وتعيد برامج عرض PDF الأخرى رسم الحقل منها.
-	The fonts PdfCraft writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.	الخطوط التي يكتب بها PdfCraft لا تستطيع رسم «{c}» ({code})، لذا يظهر بشكل ? في كل برامج عرض PDF. النص محفوظ.
+	This field's font can't draw “{c}” ({code}), so BoldPDF shows ? in its place. The value is saved, and other PDF viewers redraw the field from it.	خط هذا الحقل لا يستطيع رسم «{c}» ({code})، لذا يعرض BoldPDF علامة ? مكانه. القيمة محفوظة، وتعيد برامج عرض PDF الأخرى رسم الحقل منها.
+	The fonts BoldPDF writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.	الخطوط التي يكتب بها BoldPDF لا تستطيع رسم «{c}» ({code})، لذا يظهر بشكل ? في كل برامج عرض PDF. النص محفوظ.
 	Larger pages	صفحات أكبر
 	Smaller pages	صفحات أصغر
 	Reset page size	إعادة ضبط حجم الصفحة
@@ -2363,7 +2355,7 @@ animation effects	Off	معطّلة
 	no output folder was chosen	لم يتم اختيار مجلد للإخراج
 @plural	Downloaded {n} PDF|Downloaded {n} PDFs	تم تنزيل {n} من ملفات PDF|تم تنزيل ملف PDF واحد ({n})|تم تنزيل ملفي PDF ({n})|تم تنزيل {n} ملفات PDF|تم تنزيل {n} ملف PDF|تم تنزيل {n} من ملفات PDF
 	Scan	مسح ضوئي
-	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PdfCraft finds the signature and removes the paper.	وقّع على ورقة بيضاء والتقط لها صورة في إضاءة ساطعة ومتساوية (استخدم الفلاش). اختر الصورة أو أفلتها هنا: يعثر PdfCraft على التوقيع ويزيل الورق.
+	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: BoldPDF finds the signature and removes the paper.	وقّع على ورقة بيضاء والتقط لها صورة في إضاءة ساطعة ومتساوية (استخدم الفلاش). اختر الصورة أو أفلتها هنا: يعثر BoldPDF على التوقيع ويزيل الورق.
 	Choose photo…	اختيار صورة…
 	No photo chosen	لم تُختر صورة
 	Photo	صورة
@@ -2500,7 +2492,7 @@ animation effects	Off	معطّلة
 	Panel layout could not be restored: {error}	تعذرت استعادة تخطيط اللوحات: {error}
 	Panel move was not applied: {error}	لم يُطبَّق نقل اللوحة: {error}
 	Paste	لصق
-	PdfCraft can't check this signature yet: {}.	لا يستطيع PdfCraft التحقق من هذا التوقيع بعد: {}.
+	BoldPDF can't check this signature yet: {}.	لا يستطيع BoldPDF التحقق من هذا التوقيع بعد: {}.
 	Previous	السابق
 	Previous (⇧⌘G)	السابق (⇧⌘G)
 	Print (⌘P)	طباعة (⌘P)
@@ -2571,7 +2563,7 @@ animation effects	Off	معطّلة
 	The signed content is a constructed (segmented) OCTET STRING, as BER allows; it was read anyway.	المحتوى الموقّع OCTET STRING مركّب (مقسم) كما يسمح BER؛ قُرئ مع ذلك.
 	The signer's certificate does not allow digital signatures (its key usage has neither digital signature nor non-repudiation).	شهادة الموقّع لا تسمح بالتواقيع الرقمية (استخدام مفتاحها لا يضم توقيعاً رقمياً ولا عدم جحود).
 	The signer's certificate has been revoked ({}).	أُلغيت شهادة الموقّع ({}).
-	The signer's certificate has critical extensions PdfCraft does not recognize ({}).	لشهادة الموقّع امتدادات حرجة لا يتعرّف عليها PdfCraft ({}).
+	The signer's certificate has critical extensions BoldPDF does not recognize ({}).	لشهادة الموقّع امتدادات حرجة لا يتعرّف عليها BoldPDF ({}).
 	The signer's certificate is not in the signature.	شهادة الموقّع ليست في التوقيع.
 	The signer's certificate is not issued for signing documents (its extended key usage has no document-signing purpose).	شهادة الموقّع لم تُصدر لتوقيع المستندات (استخدامها الممتد للمفتاح لا يضم غرض توقيع مستندات).
 	The signer's certificate was not valid at the time of signing.	شهادة الموقّع لم تكن صالحة وقت التوقيع.

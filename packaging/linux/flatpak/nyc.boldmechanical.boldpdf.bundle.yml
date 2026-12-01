@@ -9,9 +9,9 @@
 # at runtime; the freedesktop runtime has all of them, and the GPU driver comes from its
 # org.freedesktop.Platform.GL extension.
 #
-# ai.storyteller.pdfcraft.yml (same directory) is the from-source manifest for Flathub. Keep
+# nyc.boldmechanical.boldpdf.yml (same directory) is the from-source manifest for Flathub. Keep
 # runtime-version and finish-args identical in both (packaging-lint checks this).
-id: ai.storyteller.pdfcraft
+id: nyc.boldmechanical.boldpdf
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
@@ -41,10 +41,10 @@ modules:
     build-commands:
       - install -Dm755 bin/pdfcraft /app/bin/pdfcraft
       - install -Dm755 bin/pdfcraft-cli /app/bin/pdfcraft-cli
-      - install -Dm644 share/applications/ai.storyteller.pdfcraft.desktop /app/share/applications/ai.storyteller.pdfcraft.desktop
-      - install -Dm644 share/mime/packages/ai.storyteller.pdfcraft.xml /app/share/mime/packages/ai.storyteller.pdfcraft.xml
+      - install -Dm644 share/applications/nyc.boldmechanical.boldpdf.desktop /app/share/applications/nyc.boldmechanical.boldpdf.desktop
+      - install -Dm644 share/mime/packages/nyc.boldmechanical.boldpdf.xml /app/share/mime/packages/nyc.boldmechanical.boldpdf.xml
       # Already has the release's version and date substituted by package.sh.
-      - install -Dm644 share/metainfo/ai.storyteller.pdfcraft.metainfo.xml /app/share/metainfo/ai.storyteller.pdfcraft.metainfo.xml
+      - install -Dm644 share/metainfo/nyc.boldmechanical.boldpdf.metainfo.xml /app/share/metainfo/nyc.boldmechanical.boldpdf.metainfo.xml
       # OCR models (with their licences), found at /app/bin/../share/pdfcraft/models.
       - mkdir -p /app/share/pdfcraft && cp -R share/pdfcraft/models /app/share/pdfcraft/
       # Licences, including the embedded craft-fonts' OFL texts.
