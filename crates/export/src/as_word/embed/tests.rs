@@ -343,7 +343,7 @@ fn rtf_writes_the_word_exports_substitute_with_its_family_and_pitch() {
     assert_eq!(entry("Times New Roman").as_deref(), Some(r"\froman\fcharset0\fprq2 Times New Roman;}"), "{table}");
     assert_eq!(entry("Courier New").as_deref(), Some(r"\fmodern\fcharset0\fprq1 Courier New;}"), "{table}");
     assert_eq!(entry("Arial").as_deref(), Some(r"\fswiss\fcharset0\fprq2 Arial;}"), "{table}");
-    assert_eq!(entry("Helvetica").as_deref(), Some(r"\fswiss\fcharset0\fprq2 Helvetica;}"), "the body's font, by its name: {table}");
+    assert!(entry("Helvetica").is_none(), "the body's font is the Word export's: {table}");
     // A face Word has whose name tells no family is the one its flags give.
     assert_eq!(entry("Lucida Console").as_deref(), Some(r"\fmodern\fcharset0\fprq1 Lucida Console;}"), "{table}");
     for gone in ["Synthetic", "Typewriter", "Minion", "Unflagged"] {
@@ -356,4 +356,23 @@ fn rtf_writes_the_word_exports_substitute_with_its_family_and_pitch() {
     word.sort_unstable();
     word.dedup();
     assert_eq!(word, ["Arial", "Courier New", "Lucida Console", "Times New Roman"]);
+}
+
+/// The header's default font (`\deffN`) is the entry of the body's font, whatever number the
+/// table gives it, replaced where the header has one and added where it has none; `\deflang` is
+/// not a default font.
+#[test]
+fn the_rtf_default_font_is_the_body_fonts_entry() {
+    let faces = HashMap::from([("Arial".to_string(), TableFace::named("Arial", false))]);
+    let table = r"{\fonttbl{\f0\fswiss\fcharset0 Helvetica;}{\f1\fswiss\fcharset0 Arial;}}";
+    let with = rewrite_rtf_fonts(&format!(r"{{\rtf1\ansi\deff0\deflang1033\uc1{table}}}"), &faces, "Arial").unwrap_or_default();
+    assert!(
+        with.starts_with(r"{\rtf1\ansi\deff1\deflang1033\uc1{\fonttbl{\f0\fswiss\fcharset0 Helvetica;}{\f1\fswiss\fcharset0\fprq2 Arial;}}"),
+        "{with}"
+    );
+    let without = rewrite_rtf_fonts(&format!(r"{{\rtf1\ansi\deflang1033{table}}}"), &faces, "Arial").unwrap_or_default();
+    assert!(without.starts_with(r"{\rtf1\ansi\deflang1033\deff1{\fonttbl"), "{without}");
+    // A body font the table doesn't hold leaves the header as it is.
+    let none = rewrite_rtf_fonts(&format!(r"{{\rtf1\ansi\deff0{table}}}"), &faces, "Calibri").unwrap_or_default();
+    assert!(none.starts_with(r"{\rtf1\ansi\deff0{\fonttbl"), "{none}");
 }

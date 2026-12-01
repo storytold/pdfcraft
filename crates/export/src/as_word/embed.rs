@@ -398,16 +398,16 @@ impl Plan {
     /// `doc` names its face ([`Self::table_face`]): craft-rtf writes every font `\fswiss` or
     /// `\fmodern` by its name, with no pitch. The RTF embeds no fonts, so the text set in a font
     /// Word lacks is written in its substitute ([`Self::rename`]), and the table gives the
-    /// substitute's family and pitch. The table is left as it is when it isn't as craft-rtf
-    /// writes it.
+    /// substitute's family and pitch. The default font (`\deff`) is the entry of the body's font,
+    /// `doc`'s default, which the body text, naming none, is set in. The table is left as it is
+    /// when it isn't as craft-rtf writes it.
     pub(crate) fn rtf_font_table(&self, doc: &Document, rtf: String) -> String {
         let roman = |name: &str| doc.settings.roman_fonts.iter().any(|r| r.eq_ignore_ascii_case(name));
+        let body = doc.styles.default_chr.font.as_deref().unwrap_or(craft_wordmodel::styles::BODY_FONT);
         let mut names = used_fonts(doc);
-        if doc.styles.default_chr.font.is_none() {
-            names.insert(craft_wordmodel::styles::BODY_FONT);
-        }
+        names.insert(body);
         let faces: HashMap<String, TableFace> = names.into_iter().map(|n| (craft_rtf::esc_font(n), self.table_face(n, roman(n)))).collect();
-        rewrite_rtf_fonts(&rtf, &faces).unwrap_or(rtf)
+        rewrite_rtf_fonts(&rtf, &faces, &craft_rtf::esc_font(body)).unwrap_or(rtf)
     }
 
     /// The names of the embedded fonts.
@@ -509,12 +509,15 @@ const CHARSET: &str = r"\fcharset0";
 /// `rtf` with each entry of its font table as craft-rtf writes it (`{\fN\fswiss\fcharset0
 /// Name;}`, the name escaped by [`craft_rtf::esc_font`], so the first `;` ends it) given the
 /// face `faces` holds for its escaped name ([`TableFace::rtf`]); an entry of another name is
-/// kept. `None` when the table isn't as craft-rtf writes it.
-fn rewrite_rtf_fonts(rtf: &str, faces: &HashMap<String, TableFace>) -> Option<String> {
-    let start = rtf.find(FONTTBL)?.checked_add(FONTTBL.len())?;
+/// kept. The header's default font (`\deffN`, RTF 1.9.1: the font number a run that names none
+/// takes) is the entry named `body`, when there is one. `None` when the table isn't as craft-rtf
+/// writes it.
+fn rewrite_rtf_fonts(rtf: &str, faces: &HashMap<String, TableFace>, body: &str) -> Option<String> {
+    let at = rtf.find(FONTTBL)?;
+    let start = at.checked_add(FONTTBL.len())?;
     let mut out = String::with_capacity(rtf.len().saturating_add(faces.len().saturating_mul(8)));
-    out.push_str(rtf.get(..start)?);
     let mut rest = rtf.get(start..)?;
+    let mut deff = None;
     while let Some(entry) = rest.strip_prefix(r"{\f") {
         let digits = entry.find(|c: char| !c.is_ascii_digit())?;
         let (number, after) = entry.split_at(digits);
@@ -523,6 +526,9 @@ fn rewrite_rtf_fonts(rtf: &str, faces: &HashMap<String, TableFace>) -> Option<St
         let end = after.find(';')?;
         let name = after.get(..end)?;
         let next = after.get(end..)?.strip_prefix(";}")?;
+        if name == body && deff.is_none() {
+            deff = Some(number);
+        }
         match faces.get(name) {
             Some(face) => out.push_str(&format!(r"{{\f{number}{} {name};}}", face.rtf(CHARSET))),
             None => out.push_str(rest.get(..rest.len().checked_sub(next.len())?)?),
@@ -532,8 +538,33 @@ fn rewrite_rtf_fonts(rtf: &str, faces: &HashMap<String, TableFace>) -> Option<St
     if !rest.starts_with('}') {
         return None;
     }
+    let mut head = rtf.get(..at)?.to_string();
+    if let Some(number) = deff {
+        head = with_deff(&head, number);
+    }
+    head.push_str(FONTTBL);
+    out.insert_str(0, &head);
     out.push_str(rest);
     Some(out)
+}
+
+/// The RTF header `head` (everything before the font table) with its default font `\deffN` set to
+/// `number`: the one it has replaced, else added at its end (RTF 1.9.1 puts `\deff` after the
+/// character set, before the font table).
+fn with_deff(head: &str, number: &str) -> String {
+    const DEFF: &str = r"\deff";
+    let found = head.match_indices(DEFF).find_map(|(i, _)| {
+        let from = i.checked_add(DEFF.len())?;
+        let digits = head.get(from..)?.find(|c: char| !c.is_ascii_digit()).unwrap_or(head.len().saturating_sub(from));
+        (digits > 0).then(|| (from, from.saturating_add(digits)))
+    });
+    match found {
+        Some((from, to)) => format!("{}{number}{}", head.get(..from).unwrap_or(head), head.get(to..).unwrap_or_default()),
+        None => {
+            let trimmed = head.trim_end();
+            format!("{trimmed}{DEFF}{number}{}", head.get(trimmed.len()..).unwrap_or_default())
+        }
+    }
 }
 
 /// XML text with `&`, `<`, `>` and `"` escaped.

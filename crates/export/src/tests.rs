@@ -62,6 +62,26 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
     assert!(out.contains("\\cf3000 ") || out.contains("\\cf3000\\"), "the last colour has the last slot");
 }
 
+/// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
+/// that is the Word export's body face, the font its `w:docDefaults` give the text.
+#[test]
+fn rtf_body_text_is_set_in_the_word_exports_body_face() {
+    let pages = [page()];
+    let styles = part(&docx(&pages, "Body"), "word/styles.xml");
+    let defaults = styles.split("<w:docDefaults>").nth(1).and_then(|d| d.split("</w:docDefaults>").next()).unwrap_or_default();
+    let word = defaults.split("w:ascii=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default();
+    assert!(!word.is_empty(), "{styles}");
+    let out = rtf(&pages);
+    let (head, table) = out.split_once(r"{\fonttbl").unwrap_or_default();
+    let deff: String = head.split(r"\deff").nth(1).map(|d| d.chars().take_while(char::is_ascii_digit).collect()).unwrap_or_default();
+    let named = table.split(&format!(r"{{\f{deff}\")).nth(1).and_then(|e| e.split_once(' ')).and_then(|(_, n)| n.split(';').next());
+    assert_eq!(named, Some(word), r"\deff{deff}: {out}");
+    // The body text names no font of its own.
+    let at = out.find("Body text after the picture").unwrap_or_default();
+    let para = out.get(..at).and_then(|p| p.rsplit(r"\pard").next()).unwrap_or_default();
+    assert!(!para.split(r"\f").skip(1).any(|c| c.starts_with(|c: char| c.is_ascii_digit())), "{para}");
+}
+
 fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
         row_boxes: Vec::new(),

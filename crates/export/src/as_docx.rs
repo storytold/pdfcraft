@@ -41,9 +41,11 @@ pub(crate) fn room_for(media: &[(String, &Image)], im: &Image) -> bool {
         && media.iter().map(|(_, m)| m.bytes.len()).fold(im.bytes.len(), usize::saturating_add) <= MAX_MEDIA_BYTES
 }
 
-/// The body text's font. A reader without Arial draws it in a sans-serif: the font table says
-/// it is one (Word and LibreOffice substitute their own sans, LibreOffice Liberation Sans).
-const FONT: &str = "Arial";
+/// The body text's font, the document default (`w:docDefaults`), which the RTF export's body
+/// text takes too ([`super::as_rtf`]). A reader without Arial draws it in a sans-serif: the font
+/// table says it is one (Word and LibreOffice substitute their own sans, LibreOffice Liberation
+/// Sans).
+pub(crate) const BODY_FONT: &str = "Arial";
 
 /// The application `docProps/app.xml` names.
 const APPLICATION: &str = "PdfCraft";
@@ -78,7 +80,7 @@ pub fn docx_with_fonts(
     let families = plan.families();
     let renamed = plan.rename(pages);
     let pages = renamed.as_deref().unwrap_or(pages);
-    let mut doc = word_doc(pages, &Meta { title, language, font: FONT, embedded: &families });
+    let mut doc = word_doc(pages, &Meta { title, language, font: BODY_FONT, embedded: &families });
     plan.apply(&mut doc);
     // Writing a document built here fails only on a hostile size the mapping already bounds; an
     // empty result is what the export returned for a package it couldn't finish.

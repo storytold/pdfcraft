@@ -1,12 +1,9 @@
 //! Rich Text Format through craft-rtf's full writer (storytold/craft-libs#793): the pages are
 //! mapped onto a `craft_wordmodel::Document` ([`super::as_word`]), every page flowing.
 
+use super::as_docx::BODY_FONT;
 use super::as_word::{FontDescriptor, Meta, Plan, flow_doc};
 use super::layout::Page;
-
-/// The body text's font, as PdfCraft's RTF has always named it (a reader without Helvetica draws
-/// it in its sans-serif, which the font table's `\fswiss` asks for).
-const FONT: &str = "Helvetica";
 
 /// The application the RTF names as its writer (`{\*\generator}`).
 pub(crate) const GENERATOR: &str = "PdfCraft";
@@ -32,10 +29,12 @@ pub fn rtf_with_title_checked(pages: &[Page], title: &str) -> (String, Vec<usize
 /// The RTF embeds no fonts: the text set in a font Word lacks is written in the substitute the
 /// Word export chooses for it ([`super::docx_with_fonts`]), the one its lines are measured in,
 /// and the font table gives each font the family and pitch its descriptor gives (else its name).
+/// The body text names no font: it is set in the Word export's body face, the default font
+/// (`\deff`).
 pub fn rtf_with_fonts(pages: &[Page], title: &str, descriptors: &[FontDescriptor]) -> (String, Vec<usize>) {
     let plan = Plan::new(pages, &[], descriptors);
     let renamed = plan.rename(pages);
     let pages = renamed.as_deref().unwrap_or(pages);
-    let (doc, omitted) = flow_doc(pages, &Meta { title, language: None, font: FONT, embedded: &[] });
+    let (doc, omitted) = flow_doc(pages, &Meta { title, language: None, font: BODY_FONT, embedded: &[] });
     (plan.rtf_font_table(&doc, craft_rtf::doc::export_with_generator(&doc, GENERATOR)), omitted)
 }
