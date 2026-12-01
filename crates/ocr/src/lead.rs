@@ -47,9 +47,12 @@ pub(crate) fn widen_to_lead(words: &mut [RotatedRect], pixels: &[u8], width: u32
             // The detector's boxes face any of four ways: grow whichever side runs across the page.
             // The centre moves straight across, so the ends of a box a few degrees askew move up
             // or down by up to grow / 2 · sin: within REACH and the 0.1 sin `upright_bounds`
-            // allows, 0.06 of the box's upright height, which is no more than the 0.12 word
-            // heights the line is padded by above and below (`LINE_PAD_ACROSS`) for any word up to
-            // ten heights long, and far less for most. Growing
+            // allows, 0.06 of the box's upright height. `pad_line` pads each box above and below
+            // by 0.12 of the line's median word height (`LINE_PAD_ACROSS`), so that covers the
+            // drift while the box stands no more than twice the median tall, as a word on its own
+            // line or among words of its size does; most widened boxes are tilted far less than
+            // the limit and drift far less. Past twice the median, a tilted box can lose a sliver
+            // of ink at an end. Growing
             // along the box's own axis instead doubles that at the new end, and a small word's
             // box is often askew on a level line: it put that end over the next line on dense
             // pages, which were then read twice.
