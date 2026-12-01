@@ -565,7 +565,14 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
+        let doc_info = XfaDoc {
+            file_name: String::new(),
+            page: 0,
+            page_count: self.run.page_count,
+            highlight: self.run.highlight,
+            connections: self.tpl.connections.clone(),
+            sources: self.tpl.sources.clone(),
+        };
         let scale = self.run.time_scale;
         self.session.get_or_insert_with(|| XfaSession::new(doc_info).with_time_scale(scale))
     }

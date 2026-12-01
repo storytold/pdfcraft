@@ -24,6 +24,52 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     Some(to_node(data, 0))
 }
 
+/// Warnings for features the datasets packet uses that PdfCraft does not run: encrypted data
+/// (`xenc:EncryptedData`, which can't be shown) and XSLT pre- and post-processing
+/// (`xsl`/`outputXSL`, which load or save the data untransformed).
+pub fn datasets_warnings(xdp: &str) -> Vec<String> {
+    if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
+        return Vec::new();
+    }
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let doc = match crate::xml::Document::parse_with_options(xdp, opts) {
+        Ok(doc) => doc,
+        Err(_) => return Vec::new(),
+    };
+    let Some(datasets) = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets") else {
+        return Vec::new();
+    };
+    let Some(data) = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data") else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    // Encrypted data: a descendant in the xmlenc namespace.
+    if data
+        .descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "EncryptedData" && n.tag_name().namespace().is_some_and(|ns| ns.contains("xmlenc")))
+    {
+        warnings
+            .push("part of the form's data is encrypted (xenc:EncryptedData) and can't be shown; fields bound under it show as empty".to_string());
+    }
+    // XSLT pre- and post-processing: the data element's xsl and outputXSL attributes (in the
+    // xfa-data namespace, or without one).
+    let ns = data.tag_name().namespace();
+    let xsl = data.attribute("xsl").or_else(|| ns.and_then(|ns| data.attribute((ns, "xsl"))));
+    if let Some(xsl) = xsl
+        && !xsl.trim().is_empty()
+    {
+        warnings.push(format!("the form's data is loaded with an XSLT transform ({xsl}) that PdfCraft does not run; it is loaded untransformed"));
+    }
+    let output_xsl = data.attribute("outputXSL").or_else(|| ns.and_then(|ns| data.attribute((ns, "outputXSL"))));
+    if let Some(output_xsl) = output_xsl
+        && !output_xsl.trim().is_empty()
+    {
+        warnings
+            .push(format!("the form's data is saved with an XSLT transform ({output_xsl}) that PdfCraft does not run; it is saved untransformed"));
+    }
+    warnings
+}
+
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:
 /// a packet of an array may use the `xfa` and `xdp` prefixes its XDP envelope declares, so it is
 /// read inside an element declaring them when it doesn't parse alone, and the datasets element in
