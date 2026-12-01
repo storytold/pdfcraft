@@ -156,7 +156,7 @@ pub fn font_family(base_font: &str) -> Vec<String> {
     let name = without_subset_tag(base_font);
     let name = name.split_once(',').map_or(name, |(family, _)| family);
     let family = match name.rsplit_once('-') {
-        Some((family, style)) if STYLE_WORDS.iter().any(|w| style.starts_with(w)) => family,
+        Some((family, style)) if SLOT_STYLES.iter().chain(WEIGHT_WIDTH_WORDS).chain(PRODUCER_WORDS).any(|w| style.starts_with(w)) => family,
         _ => name,
     };
     let family = family.strip_suffix("PSMT").or_else(|| family.strip_suffix("MT")).or_else(|| family.strip_suffix("PS")).unwrap_or(family);
@@ -179,11 +179,32 @@ pub fn font_family(base_font: &str) -> Vec<String> {
     out
 }
 
-/// What may follow a hyphen in a `/BaseFont` when the rest names the style, not the family.
-const STYLE_WORDS: &[&str] = &[
-    "Bold", "Italic", "Oblique", "Regular", "Roman", "Light", "Medium", "Semi", "Demi", "Black", "Heavy", "Thin", "Book", "Cond", "Extra", "Ultra",
-    "Narrow", "Plain", "Normal", "It", "Bd", "Lt", "Md", "Blk", "MT", "PS",
-];
+/// The style words of the four faces a family's slots hold, as a `/BaseFont` spells them after
+/// the family's last hyphen (`Arial-BoldItalic`): regular, bold, italic and bold italic, the faces
+/// a font table embeds a family's programs as (ECMA-376 Part 1 §17.8.3, `w:embedRegular`,
+/// `w:embedBold`, `w:embedItalic`, `w:embedBoldItalic`).
+const SLOT_STYLES: &[&str] =
+    &["Regular", "Roman", "Normal", "Plain", "Bold", "Bd", "Italic", "Oblique", "It", "BoldItalic", "BoldOblique", "BoldIt", "BdIt"];
+
+/// Words that follow a family's last hyphen to name a face of another weight or width
+/// (`Myriad-LightCond`). No slot holds such a face: it is a family of its own in a font table.
+const WEIGHT_WIDTH_WORDS: &[&str] =
+    &["Light", "Medium", "Semi", "Demi", "Black", "Heavy", "Thin", "Book", "Cond", "Extra", "Ultra", "Narrow", "Lt", "Md", "Blk"];
+
+/// What a producer adds after a hyphen (`Arial-BoldMT`, `-PS`), which names no face.
+const PRODUCER_WORDS: &[&str] = &["MT", "PS"];
+
+/// Whether `style`, what follows the last hyphen in a `/BaseFont`, names one of the four faces a
+/// family's slots hold ([`SLOT_STYLES`]), in any case, and nothing else: no weight or width. A
+/// producer's `MT` after it (`BoldMT`) or on its own names the regular face.
+pub(crate) fn slot_style(style: &str) -> bool {
+    let style = style.to_ascii_lowercase();
+    match style.strip_suffix("mt") {
+        Some("") => true,
+        Some(core) => SLOT_STYLES.iter().any(|w| w.eq_ignore_ascii_case(core)),
+        None => SLOT_STYLES.iter().any(|w| w.eq_ignore_ascii_case(&style)),
+    }
+}
 
 /// `family` with only letters, digits, spaces, `-`, `_` and `.`, so it cannot leave a CSS
 /// string; `None` when nothing is left.
@@ -367,6 +388,18 @@ mod tests {
         let mut b = ClipBuilder::new();
         b.push("x", &st);
         assert_eq!(clip_html(&b.finish()).0, "<p style=\"margin:0\"><span style=\"font-family:'Sim Sun','SimSun'\">x</span></p>\n");
+    }
+
+    /// A slot holds the regular, bold, italic or bold italic face, however a producer spells or
+    /// suffixes it, and no face of another weight or width.
+    #[test]
+    fn slot_styles_are_the_four_faces_of_a_family() {
+        for s in ["Regular", "Bold", "bd", "Italic", "It", "Oblique", "BoldItalic", "BdIt", "BoldMT", "ItalicMT", "BoldItalicMT", "MT"] {
+            assert!(slot_style(s), "{s}");
+        }
+        for s in ["", "Light", "BoldCond", "SemiBold", "Black", "PS", "BoldPS"] {
+            assert!(!slot_style(s), "{s}");
+        }
     }
 
     #[test]

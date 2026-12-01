@@ -91,28 +91,6 @@ pub(crate) struct Plan {
     pub notes: Vec<FontNote>,
 }
 
-/// Style words that follow a family in a `/BaseFont` and that a font table slot says: dropped
-/// from the name, which then names the family the slots share (`Arial-BoldMT` → `Arial`).
-const SLOT_WORDS: &[&str] = &[
-    "regular",
-    "roman",
-    "normal",
-    "plain",
-    "bold",
-    "italic",
-    "oblique",
-    "it",
-    "bolditalic",
-    "boldoblique",
-    "boldit",
-    "bdit",
-    "bd",
-    "mt",
-    "boldmt",
-    "italicmt",
-    "bolditalicmt",
-];
-
 /// The name an embedded font gets in the document for the face `base_font`: the face's name
 /// without its subset tag and without a style its slot says, as the export names fonts (`with_font`):
 /// one that names itself again, so that the text set in it asks for it. `None` when there is no
@@ -121,7 +99,7 @@ fn family(base_font: &str) -> Option<String> {
     let face = without_subset_tag(base_font);
     let face = face.split_once(',').map_or(face, |(f, _)| f);
     let face = match face.rsplit_once('-') {
-        Some((family, style)) if SLOT_WORDS.contains(&style.to_ascii_lowercase().as_str()) => family,
+        Some((family, style)) if crate::clip::slot_style(style) => family,
         _ => face,
     };
     let mut name = face.replace('-', " ");
