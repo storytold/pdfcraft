@@ -56,8 +56,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
-        // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
-        let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        // A tab shows its tools panel. With the panel closed, no tab is selected, so the
+        // framework can select the same workspace again by pointer, keyboard, or accessibility.
+        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -87,17 +88,6 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 };
                 let out = strip
                     .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
-                // A click on the workspace's own tab changes no selection, so the strip reports none. With the
-                // Tools panel closed by its ×, that click opens the panel again, as choosing the workspace does
-                // (#8526); with the panel open it changes nothing, as before.
-                let clicked_shown = shown.is_some_and(|at| {
-                    ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten()).is_some_and(|pos| {
-                        ui.ctx().layer_id_at(pos) == Some(ui.layer_id()) && out.tab_rects.iter().any(|(key, rect)| *key == at && rect.contains(pos))
-                    })
-                });
-                if clicked_shown && !app.left_open() {
-                    app.switch_mode(ui.ctx(), app.mode, true);
-                }
                 for event in out.response.events {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))

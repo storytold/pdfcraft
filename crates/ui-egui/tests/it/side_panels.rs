@@ -146,3 +146,28 @@ fn the_current_mode_tab_reopens_its_closed_tool_panel() {
     click_mode_tab(&mut h, "Edit");
     h.get_by_label("Close Edit a PDF");
 }
+
+#[test]
+fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
+    let mut h = harness(|_| {});
+    click_mode_tab(&mut h, "Edit");
+    for key in [Some(egui::Key::Enter), Some(egui::Key::Space), None] {
+        h.get_by_label("Close Edit a PDF").click();
+        h.run_steps(4);
+        assert!(!h.state().left_open());
+        let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
+        assert_ne!(tab.accesskit_node().is_selected(), Some(true));
+        if let Some(key) = key {
+            tab.focus();
+            h.run_steps(2);
+            h.key_press(key);
+        } else {
+            tab.click_accesskit();
+        }
+        h.run_steps(4);
+        h.get_by_label("Close Edit a PDF");
+        assert!(h.state().left_open());
+        let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
+        assert_eq!(tab.accesskit_node().is_selected(), Some(true));
+    }
+}
