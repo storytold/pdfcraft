@@ -991,14 +991,13 @@ fn german_preferences_and_search_keep_command_ids() {
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
-    // Preferences is staged: the pick waits for OK. The selector names each language in that language.
+    // Preferences is staged: the pick waits for OK, and OK saves it.
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de", "the pick waits for OK");
-    let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "English" }));
-    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
-    click_center(&mut h, &c, combo);
-    ok(&mut h, &c, "ui.click", json!({ "label": "Deutsch" }));
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "en", "OK saves the pick");
+    // Back to German for the palette checks below.
+    ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "de" }));
+    h.run_steps(2);
     for query in ["Dokument teilen", "Split document", "page.split"] {
         ok(&mut h, &c, "ui.command", json!({ "id": "view.palette" }));
         ok(&mut h, &c, "ui.type", json!({ "text": query }));
