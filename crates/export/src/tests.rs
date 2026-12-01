@@ -2866,6 +2866,40 @@ fn a_one_line_cell_beside_a_wrapped_one_keeps_a_lines_spacing() {
     }
 }
 
+/// A cell's lines keep the pitch the page sets them at, not the page's paragraphs': a flow
+/// chart's boxes set their small text tighter than the body, and at the body's pitch each box,
+/// and the table, would be taller than the PDF's. A cell of one line has no pitch of its own and
+/// takes the page's.
+#[test]
+fn a_cells_lines_keep_their_own_pitch() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    // The body: 10 pt lines 12 pt apart.
+    let row = |k: f64, top: f64, size: f64, pitch: f64| [72.0, top - k * pitch - size, 400.0, top - k * pitch];
+    let body = Block {
+        size: 10.0,
+        row_boxes: (0..3).map(|k| row(f64::from(k), 740.0, 10.0, 12.0)).collect(),
+        ..block("A body paragraph of three lines set at twelve points from one baseline to the next.", 72.0, 706.0, 400.0, 740.0)
+    };
+    // A cell of three 9 pt lines 9.5 pt apart, beside a cell of one line.
+    let boxed = Block {
+        size: 9.0,
+        cell: tag(0, 1),
+        row_boxes: (0..3).map(|k| [300.0, 600.0 - f64::from(k) * 9.5 - 9.0, 450.0, 600.0 - f64::from(k) * 9.5]).collect(),
+        ..block("Did you receive a notice from the agency about this?", 300.0, 572.0, 450.0, 600.0)
+    };
+    let label = Block { size: 9.0, cell: tag(0, 0), ..block("Step 1", 72.0, 591.0, 120.0, 600.0) };
+    let below = |c: u32, x0: f64| Block { size: 9.0, cell: tag(1, c), ..block("Yes", x0, 550.0, x0 + 20.0, 559.0) };
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![body, label, boxed, below(0, 72.0), below(1, 300.0)], ..Page::default() };
+    let xml = part(&docx(&[p], "Cells"), "word/document.xml");
+    let spacing = |start: &str| {
+        let p = xml.split("<w:p>").find(|p| p.contains(start)).unwrap_or_default();
+        p.split("w:line=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string()
+    };
+    assert_eq!(spacing("A body paragraph"), "240", "{xml}");
+    assert_eq!(spacing("Did you receive"), "190", "9.5 pt, its own: {xml}");
+    assert_eq!(spacing("Step 1"), "216", "the page's 1.2 times its size: {xml}");
+}
+
 /// A link set inside a cell's paragraph splits it into the part before, which ends on the link's
 /// line, and the part after, which starts there though its box reaches back to the cell's edge
 /// on the rows below: the cell reads in the order of those rows, the links where they stand.

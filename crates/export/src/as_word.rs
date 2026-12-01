@@ -360,7 +360,8 @@ pub(crate) fn shaded_table(t: &Table, fills: &[Fill], rules: &[[f64; 4]], page: 
 }
 
 /// [`shaded_table`], its borders in the colour its rules are painted in (`colors`, by index of
-/// `rules`), its cells' lines `line_ratio` times their size apart (the page's pitch).
+/// `rules`), its cells' lines as far apart as the page sets them, or else `line_ratio` times their
+/// size (the page's pitch).
 fn shaded_table_painted(
     t: &Table,
     fills: &[Fill],
@@ -449,7 +450,7 @@ fn shaded_table_painted(
                 let empty = c.text.trim().is_empty();
                 let size = if empty { row_size.unwrap_or(c.size) } else { c.size };
                 let mut p = Paragraph::new();
-                p.props = cell_spacing(size, line_ratio);
+                p.props = cell_spacing(size, c.pitch, line_ratio);
                 // A paragraph with no text is a line of its mark's size (ECMA-376 §17.3.1.29).
                 if empty {
                     p.mark.size = Some(layout_number(size) as f32);
@@ -494,7 +495,7 @@ fn shaded_table_painted(
             for w in widths.iter().skip(column) {
                 let mut p = Paragraph::new();
                 if let Some(size) = row_size {
-                    p.props = cell_spacing(size, line_ratio);
+                    p.props = cell_spacing(size, None, line_ratio);
                     p.mark.size = Some(layout_number(size) as f32);
                     if let Some(pitch) = tight.filter(|p| *p >= MIN_PITCH * size) {
                         p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
@@ -768,11 +769,14 @@ fn tight_rows(t: &Table) -> Vec<Option<f64>> {
 const MAX_ROW: f64 = 1584.0;
 
 /// The spacing of a cell's paragraph of text `size`: none before or after, as the cell's padding
-/// and the row's rules make the room around it in the PDF, and its lines `line_ratio` times their
-/// size apart, as the page's paragraphs are, or single without a ratio. Normal's space after and
-/// line spacing would make every row taller than the PDF's.
-fn cell_spacing(size: f64, line_ratio: Option<f64>) -> ParaProps {
-    let pitch = line_ratio.map(|r| r * size).filter(|p| p.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(p) && size > 0.0);
+/// and the row's rules make the room around it in the PDF, and its lines as far apart as the PDF
+/// sets them (`own`, [`crate::layout::Cell::pitch`]); a cell of one line, which has no pitch of
+/// its own, `line_ratio` times its size apart, as the page's paragraphs are, or single without a
+/// ratio. Normal's space after and line spacing would make every row taller than the PDF's, and
+/// the page's pitch a cell set tighter than the page's paragraphs (a flow chart's boxes).
+fn cell_spacing(size: f64, own: Option<f64>, line_ratio: Option<f64>) -> ParaProps {
+    let fits = |p: &f64| p.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(p) && size > 0.0;
+    let pitch = own.filter(fits).or_else(|| line_ratio.map(|r| r * size).filter(fits));
     let line_spacing = match pitch {
         Some(p) => LineSpacing::Exactly(layout_number(p) as f32),
         None => LineSpacing::Multiple(1.0),

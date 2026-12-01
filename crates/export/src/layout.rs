@@ -172,6 +172,9 @@ pub struct Cell {
     /// label before a sentence in the body face): their texts join to `text`. Empty when one
     /// style, the fields above, sets the whole cell.
     pub runs: Vec<CellRun>,
+    /// The leading of the cell's lines (points), as the page sets them ([`cell_pitches`]); `None`
+    /// for a cell of one line or whose lines are not known.
+    pub pitch: Option<f64>,
 }
 
 /// A stretch of a cell's text in one font and style ([`Cell::runs`]).
@@ -1816,6 +1819,7 @@ fn header_cells(blocks: &[Block], boxes: &[HeaderBox], xs: &[f64], ys: &[f64], n
                     rows_below: rs - 1,
                     merged: false,
                     font: first.font.clone(),
+                    pitch: None,
                 },
                 _ => Cell { size: 11.0, span: *span, rect, merged: true, ..Cell::default() },
             });
@@ -1907,7 +1911,7 @@ fn spanned(
                 let (size, bold, italic, color) = (first.size, first.bold, first.italic, first.color);
                 let font = first.font.clone();
                 let (text, runs) = cell_content(paras);
-                row.push(Cell { text, size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false, font, runs });
+                row.push(Cell { text, size, bold, italic, color, span: cs, rect: *rect, rows_below: rs - 1, merged: false, font, runs, pitch: None });
                 sources.extend(ps.iter().copied());
                 c += cs;
             } else if let Some(&(_, _, k, _, cs)) = placed.iter().find(|p| p.0 < r && r < p.0 + p.3 && p.1 == c) {
@@ -2292,6 +2296,49 @@ fn split_at_strays(t: Table, strays: &[([f64; 4], bool)]) -> Vec<Table> {
     out
 }
 
+/// Most rows of a page's text one table's cells are measured over.
+const MAX_CELL_ROWS: usize = 10_000;
+
+/// Sets each cell's [`Cell::pitch`] of `tables`: the leading ([`crate::typo::leading`]) of the
+/// rows of the blocks the tables took (`consumed`, by index of `blocks`) whose first row lies in
+/// the cell's box, rows set side by side on one line joined, as a paragraph's lines are measured.
+/// A block whose rows are not known counts only when it is one line.
+fn cell_pitches(tables: &mut [Table], blocks: &[Block], consumed: &[bool]) {
+    let taken: Vec<&Block> = blocks.iter().zip(consumed).filter(|(_, used)| **used).map(|(b, _)| b).collect();
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] >= r[1];
+    for cell in tables.iter_mut().flat_map(|t| t.rows.iter_mut().flatten()) {
+        let r = cell.rect;
+        if cell.merged || !finite(&r) || r == [0.0; 4] {
+            continue;
+        }
+        let inside = |b: &&Block| {
+            let f = first_row(b);
+            let (x, y) = ((f[0] + f[2]) / 2.0, (f[1] + f[3]) / 2.0);
+            r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3]
+        };
+        let mut rows: Vec<[f64; 4]> = Vec::new();
+        for b in taken.iter().copied().filter(inside) {
+            if !b.row_boxes.is_empty() {
+                rows.extend(b.row_boxes.iter().filter(|r| finite(r)));
+            } else if finite(&b.rect) && super::typo::one_line(b.rect[3] - b.rect[1], b.size.max(1.0)) {
+                rows.push(b.rect);
+            }
+            if rows.len() > MAX_CELL_ROWS {
+                break;
+            }
+        }
+        rows.sort_by(|a, b| b[3].total_cmp(&a[3]));
+        let mut lines: Vec<[f64; 4]> = Vec::with_capacity(rows.len());
+        for row in rows {
+            match lines.last_mut() {
+                Some(l) if same_line(*l, row) => *l = [l[0].min(row[0]), l[1].min(row[1]), l[2].max(row[2]), l[3].max(row[3])],
+                _ => lines.push(row),
+            }
+        }
+        cell.pitch = super::typo::leading(lines.windows(2).map(|w| w[0][1] - w[1][1]), cell.size);
+    }
+}
+
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
     let body = body_size(pages);
     let mut out = Vec::new();
@@ -2299,7 +2346,8 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         if i > 0 {
             out.push(Item::PageBreak);
         }
-        let (tables, consumed) = tables(&p.blocks, &p.rules);
+        let (mut tables, consumed) = tables(&p.blocks, &p.rules);
+        cell_pitches(&mut tables, &p.blocks, &consumed);
         let tags = heading_tags(&p.blocks);
         // A paragraph starts where its first run does: its other runs follow along its line and the
         // lines it wraps onto, down to the lowest of them, so what follows it in its column is read
