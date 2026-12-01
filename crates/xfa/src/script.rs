@@ -1434,18 +1434,6 @@ pub fn field_now(tpl: &Template, ov: &Overrides, som: &str) -> Option<Field> {
     })
 }
 
-/// Whether the calculation of the field at `som` is overridden (its value says so,
-/// `value@override`, XFA 3.3 p. 883, as the template or a script set it), so that calculations
-/// leave it alone. Only a change to the value's `override` can change what the template says,
-/// so the field is restyled ([`field_now`]) only when one is kept.
-pub fn value_overridden(tpl: &Template, ov: &Overrides, som: &str) -> bool {
-    let key = crate::restyle::prop_key("value#0", Some("override"));
-    if ov.props().get(som).is_some_and(|sets| sets.contains_key(&key)) {
-        return field_now(tpl, ov, som).is_some_and(|f| f.value_override);
-    }
-    crate::data::template_field(tpl, som).is_some_and(|f| f.value_override)
-}
-
 /// Notes for the layout's warnings: property changes the file held that weren't kept
 /// ([`Overrides::dropped`], not applied), objects some of whose changes don't reach the page
 /// ([`Applied::cut`]) and kept changes whose object the template doesn't make once

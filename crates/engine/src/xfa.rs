@@ -11,7 +11,6 @@ use std::sync::Arc;
 use pdfcraft_js::xfa::{UnkeptSoms, XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps};
 use pdfcraft_js::xfa_session::{Script, XfaSession};
 use pdfcraft_xfa::model::{Prop, Props, Template};
-use pdfcraft_xfa::validation_rules as rules;
 use pdfcraft_xfa::{FormNode, LiveForm, NodeKind, ScriptEvent};
 
 use crate::js::JsOutput;
@@ -1254,10 +1253,6 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn calculates(&mut self) -> Result<(), String> {
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
-            // A field whose value is marked an override (`value@override`) keeps its value.
-            if pdfcraft_xfa::value_overridden(self.tpl, &self.ov, &ev.som) {
-                continue;
-            }
             let Some(o) = self.run(ev, "")? else { continue };
             if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
                 continue;
@@ -1693,19 +1688,13 @@ pub(crate) fn on_changes(
         if ran_exit {
             exited.push(som.clone());
         }
-        // The format test, then the script test (XFA 3.3 p. 382), when the user leaves the
-        // field (p. 396); the value stays as typed. The field as its change and exit scripts
-        // left it: one may have set the test, its picture or its message.
+        // The script test when the user leaves the field (XFA 3.3 p. 396); the value stays as
+        // typed. The field as its change and exit scripts left it: one may have set its message.
         let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
         let field = pdfcraft_xfa::field_now(r.tpl, &r.ov, &som);
-        let format_failed = field.as_ref().filter(|f| rules::format_fails(f.format_test, f.format_picture.as_deref(), &value));
-        if let Some(f) = format_failed {
-            r.alert(crate::js::Message::plain(rules::format_message(f.format_message.as_deref(), name)));
-        }
-        let skip_script_message = format_failed.is_some_and(|f| rules::later_tests_skipped(f.format_test));
         for ev in r.events_of(&som, "validate") {
             let Some(o) = r.run(&ev, &value)? else { continue };
-            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() && !skip_script_message {
+            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
                 // The script test's message as those scripts left it too: the live form's events
                 // carry the one it was built with, which a message change alone doesn't rebuild.
                 let message = match &field {
@@ -2119,6 +2108,25 @@ mod tests {
     /// The colour a click script gives a field's fill, as page content (0.2 0.4 0.6 is
     /// 51,102,153).
     const FILL: &str = "0.2 0.4 0.6 rg";
+
+    /// `execValidate()` reports no success it didn't check (review of #7063, point 2): a
+    /// field whose validation script fails (`qty` must be 100 or less) and a click that submits
+    /// only when `execValidate()` says the form passes. The method runs neither the node's
+    /// validation scripts nor its format tests, so it answers nothing (as before this series)
+    /// and the guarded submit doesn't go ahead.
+    #[test]
+    fn exec_validate_never_answers_a_success_it_did_not_check() {
+        let bytes = with_scripts(
+            r#"qty.rawValue = 500; if (form.execValidate()) xfa.host.messageBox("submitted"); if (xfa.form.execValidate()) xfa.host.messageBox("submitted");"#,
+            r#"$host.messageBox("FormCalc")"#,
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("validate.pdf", None, Arc::new(bytes), None).unwrap();
+        let _ = s.take_js_output(id);
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        assert!(!out.alerts.iter().any(|m| m.text == "submitted"), "{:?}", out.alerts);
+    }
 
     /// A click script's property changes take effect: the field it fills is drawn filled, the
     /// field it makes mandatory is Required, a tooltip is set; a later event's script reads them
@@ -2781,37 +2789,6 @@ $host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row
         assert!(relayout_changed_text(&mut doc, None, &before).is_err());
     }
 
-    /// A form whose opening script gives a field a format test (picture, `error`, message), and
-    /// four calculated fields: two whose calculation the user may override with a warning,
-    /// one that says `disabled` and one that keeps the default; and a warning over an empty
-    /// calculation script.
-    fn checks_form() -> Vec<u8> {
-        pdfcraft_xfa::fixtures::shell(&checks_template())
-    }
-
-    fn checks_template() -> String {
-        let template = r##"<?xml version="1.0" encoding="UTF-8"?>
-<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
-<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-<subform name="form" layout="tb">
- <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
- <subform name="s" layout="tb">
-  <event activity="initialize"><script contentType="application/x-javascript">V2.validate.picture.value = "text{9999}"; V2.validate.formatTest = "error"; V2.formatMessage = "Custom format message";</script></event>
-  <field name="V2" w="2in" h="0.3in"><ui><textEdit/></ui></field>
-  <field name="V3" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture><message><text name="formatTest">Two digits</text></message></validate></field>
-  <field name="V4" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture><message><text name="formatTest">Two digits</text></message></validate><event activity="exit"><script contentType="application/x-javascript">this.validate.formatTest = "disabled";</script></event></field>
-  <field name="V5" w="2in" h="0.3in"><ui><textEdit/></ui><event activity="change"><script contentType="application/x-javascript">this.validate.picture.value = "text{99}"; this.validate.formatTest = "error"; this.formatMessage = "Set on change";</script></event></field>
-  <field name="K1" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal>1</decimal></value></field>
-  <field name="K2" w="2in" h="0.3in"><ui><numericEdit/></ui><value override="1"><decimal>5</decimal></value><calculate><script contentType="application/x-javascript">K1.rawValue * 10</script></calculate></field>
-  <field name="K4" w="2in" h="0.3in"><ui><numericEdit/></ui><calculate><script contentType="application/x-javascript">K1.rawValue * 1000</script></calculate></field>
- </subform>
-</subform>
-</template>
-</xdp:xdp>
-"##;
-        template.to_string()
-    }
-
     fn type_into(s: &mut crate::Session, id: crate::DocId, field: &str, value: &str) {
         let name = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(field)).unwrap().name.clone();
         s.apply(id, crate::Edit::SetFieldValue { name, value: pdfcraft_forms::FieldValue::Text(value.into()) }).unwrap();
@@ -2819,53 +2796,6 @@ $host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row
 
     fn value_of(s: &crate::Session, id: crate::DocId, field: &str) -> String {
         s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(field)).unwrap().value.join("\n")
-    }
-
-    /// A value that fails its validation's format test says the validation's message when the
-    /// user leaves the field, and stays as typed (XFA 3.3 p. 880, p. 396); one that passes, or
-    /// an empty one, says nothing. The opening script's test and message count as the
-    /// template's do.
-    #[test]
-    fn a_value_failing_its_format_test_says_the_message_and_stays() {
-        let mut s = crate::Session::new();
-        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
-        let _ = s.take_js_output(id);
-        type_into(&mut s, id, "V2", "abc");
-        assert_eq!(s.take_js_output(id).alerts.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Custom format message"]);
-        assert_eq!(value_of(&s, id, "V2"), "abc");
-        type_into(&mut s, id, "V2", "1234");
-        assert!(s.take_js_output(id).alerts.is_empty());
-        type_into(&mut s, id, "V3", "123");
-        assert_eq!(s.take_js_output(id).alerts.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Two digits"]);
-        type_into(&mut s, id, "V3", "");
-        assert!(s.take_js_output(id).alerts.is_empty());
-    }
-
-    /// The format test the user's entry is checked by is the one the field's change and exit
-    /// scripts leave: one turned off as the field is left says nothing, and one set as the value
-    /// changes says its message.
-    #[test]
-    fn the_format_test_is_the_one_the_fields_scripts_leave() {
-        let mut s = crate::Session::new();
-        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
-        let _ = s.take_js_output(id);
-        type_into(&mut s, id, "V4", "123");
-        assert!(s.take_js_output(id).alerts.is_empty(), "the exit script turned the test off");
-        type_into(&mut s, id, "V5", "abc");
-        assert_eq!(s.take_js_output(id).alerts.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Set on change"]);
-    }
-
-    /// A field whose value the template marks an override (`value@override`, XFA 3.3 p. 883)
-    /// keeps its value when the form calculates, on opening and after an entry; a field without
-    /// the mark takes its calculation's result.
-    #[test]
-    fn a_value_marked_an_override_is_left_out_of_calculations() {
-        let mut s = crate::Session::new();
-        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
-        let now = |s: &crate::Session| ["K2", "K4"].map(|k| value_of(s, id, k));
-        assert_eq!(now(&s), ["5", "1000"]);
-        type_into(&mut s, id, "K1", "2");
-        assert_eq!(now(&s), ["5", "2000"]);
     }
 
     /// The script test's message is the one the field's exit script leaves, from the first

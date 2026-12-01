@@ -26,9 +26,7 @@ that warning and keeps the existing layout and accepted widget values.
   rich text (`exData` XHTML: paragraphs, `br`, bold/italic/underline/size spans, embedded fields),
   text-field limits (`text/maxChars` and `exData/maxLength`, carried into AcroForm `/MaxLen`),
   required fields and exclusion groups (`<validate nullTest="error">`), inline JPEG, PNG and GIF images, lines, rectangles, occurrences, `breakBefore`/`breakAfter`, overflow
-  leaders, `columnWidths` and `colSpan`. Fills draw their pattern (hatching), linear or radial
-  gradient or stipple over the fill colour (a widget's on the page under it); `lineThrough` strikes draw text
-  and, through `/PCXfaLineThrough` on the widget, a field's value; `tabDefault` sets tab stops.
+  leaders, `columnWidths` and `colSpan`.
 - **Prototypes** (`proto`, XFA 3.3 chapter 6, "Prototypes"): before parsing, every `use` and
   `usehref` reference into the same template is resolved and the template is written again
   with it merged in, so Designer style sheets (`usehref=".#som($template.#subform.styles.X)"`)
@@ -163,7 +161,7 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   (`parse::restyle_from`), so the border, fill, edges and corners, font, paragraph, margins,
   the widget's border, multi-line, scrolling and check box shape, a choice list taking typed
   text, caption (font, reserve, label), item lists, the Required flag, tooltip, maxChars,
-  pictures, validation and format tests and page breaks follow
+  pictures, the validation script's message and page breaks follow
   it. The rules a change must meet (paths, colours,
   measurements, whole numbers, sizes) are one crate, `pdfcraft-xfa-rules` (re-exported here as
   `prop_rules`), that this crate and `pdfcraft-js` both depend on, so a script never reads back a
@@ -190,8 +188,7 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   template. Numbering starts again in a named area while what the area holds binds under the
   area's container (an area is no data scope), so a field in a named area and a same-named
   field beside the area have paths of their own and one data value. An unnamed exclusion group's buttons are named under `group[n]` by the layout and
-  the Tab order, as scripts name them. `execValidate()` runs the null test on every
-  required object under the node and lists the empty ones in one message. An event's work
+  the Tab order, as scripts name them. An event's work
   doesn't grow with the changes the form already keeps: the template keeps (`memo`) the changes
   last read, with the object they came from, the property tree each changed object was given,
   and each field whose changes reach more than its tree (its validation, pictures or items), so
@@ -206,11 +203,7 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   writes), a node's `value` as its value element, `traversal` and `overflow`, `execEvent`, or
   the change event per keystroke. Kept but not drawn: `assist.speak` (only the tooltip maps to
   `/TU`), barcode `dataLength` (barcodes are drawn as text), `keep` on a subform.
-  Validate failures show their message and keep the value, as Acrobat does for scripts. A value
-  its validation picture doesn't describe (`formatTest`, XFA 3.3 p. 880) shows the format message
-  when the user leaves the field, and stays. A field whose value says it overrides its
-  calculation (`value override="1"`, p. 883, in the template) is left alone
-  by the calculations. These choices live in `validation_rules`.
+  Validate failures show their message and keep the value, as Acrobat does for scripts.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
   `initial` count, and never fewer than one (`occur min="0"` still shows one row).
