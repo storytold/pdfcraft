@@ -44,6 +44,39 @@ fn home_shows_welcome_and_tools() {
     assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
 }
 
+#[test]
+fn tool_details_return_to_all_tools_by_keyboard_and_accessibility() {
+    use pdfcraft_ui_egui::{LeftPanel, Mode};
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    for accessibility in [false, true] {
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s == "Add a stamp" || s.starts_with("Add a stamp,")))
+            .click();
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::Tool("stamp")));
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+        let back = h.get_by_label("Back to all tools");
+        if accessibility {
+            back.click_accesskit();
+        } else {
+            back.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::AllTools));
+    }
+    h.set_option("tool", "edit").unwrap();
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_label("Back to all tools").count(), 1, "Edit keeps its own Back");
+    for mode in ["edit", "convert", "sign"] {
+        h.set_option("mode", mode).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 0, "{mode} workspace");
+    }
+}
+
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
 #[test]
 fn app_start_registers_its_icons() {
