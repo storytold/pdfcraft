@@ -337,6 +337,39 @@ fn typing_into_a_text_field_and_tabbing_on() {
     assert!(h.state().views[0].session.forms.focus.is_none());
 }
 
+/// A dirty editor must give the keyboard to the next text field in the same document.
+#[test]
+fn moving_from_dirty_text_to_another_text_field_keeps_keyboard_focus() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 550] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (first) /Rect [70 425 330 460] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (second) /Rect [70 345 330 380] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]);
+    for via_tab in [false, true] {
+        let mut h = harness_with_bytes("two-fields.pdf", bytes.clone());
+        click_field(&mut h, "first", 0);
+        h.event(egui::Event::Text("alpha".into()));
+        h.run_steps(1);
+        if via_tab {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(4);
+        } else {
+            click_field(&mut h, "second", 0);
+        }
+        assert_eq!(focused(&h), Some(("second".into(), 0)), "via_tab={via_tab}");
+        assert!(h.ctx.egui_wants_keyboard_input(), "second field owns keyboard; via_tab={via_tab}");
+        h.event(egui::Event::Text("beta".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(value(&h, "first"), ["alpha"], "via_tab={via_tab}");
+        assert_eq!(value(&h, "second"), ["beta"], "via_tab={via_tab}");
+    }
+}
+
 /// One step of a row of `field_keys_and_clicks_set_field_values`.
 #[derive(Clone, Copy)]
 enum Act {

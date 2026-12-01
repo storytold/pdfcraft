@@ -951,6 +951,20 @@ impl PdfCraftApp {
             _ => false,
         };
         if self.apply_edit(ctx, edit) {
+            // Committing a dirty text field can rebuild its page while a click or Tab has
+            // already opened another field. Give that field's part the focus again after
+            // the edit so its newly drawn editor receives the keyboard.
+            if typed
+                && let (Some(view), Some(previous)) = (self.views.get_mut(i), committed.as_ref())
+                && view
+                    .session
+                    .forms
+                    .focus
+                    .as_ref()
+                    .is_some_and(|next| (next.name.as_str(), next.obj, next.widget) != (previous.name.as_str(), previous.obj, previous.widget))
+            {
+                view.session.forms.refocus = true;
+            }
             if signature_page.is_some()
                 && let Some(id) = doc_id
             {
