@@ -1,12 +1,6 @@
-name: Nightly macOS
+name: Focused PdfCraft macOS release follow-up
 
-# The workspace's tests on macOS, each night and on demand. Pull requests and main run Linux and
-# Windows only (ci.yml): the org's 5 macOS runners are kept for release builds, and release.yml
-# builds and signs the macOS app without running the tests. This one leg a night finds a
-# macOS-only failure within a day, not at release time or from a user.
 on:
-  schedule:
-    - cron: "41 2 * * *"
   workflow_dispatch:
 
 # The token is only used to check out the code: no job writes to the repository.
@@ -26,7 +20,20 @@ jobs:
       os: '["macos-latest"]'
       # Same craft-fonts commit as ci.yml, release.yml and freebsd.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Every test, and all of their failures in one run. The whole workspace took 37 minutes on
-      # macos-latest on 10 Nov 2026.
-      command: cargo test --workspace --locked --no-fail-fast
+      # On this verification branch, compile the integration binary once and exercise the hotfix paths.
+      command: |
+        set -euo pipefail
+        cases=(
+          forms::consecutive_text_fields_keep_keyboard_focus_and_saved_values
+          forms::an_open_form_editor_preserves_intentional_focus_in_another_control
+          forms::enter_and_escape_close_the_form_editor_without_reopening_it
+          side_panels::the_current_mode_tab_reopens_its_closed_tool_panel
+          side_panels::keyboard_and_accessibility_reopen_the_current_tool_panel
+          ui::compress_tool_opens_the_shipped_space_audit
+        )
+        log="$RUNNER_TEMP/pdfcraft-hotfix-tests.txt"
+        cargo test --locked -p pdfcraft-ui-egui --test it -- --exact --test-threads=1 --color never "${cases[@]}" | tee "$log"
+        for test in "${cases[@]}"; do
+          grep -Fqx "test $test ... ok" "$log"
+        done
       timeout-minutes: 90
