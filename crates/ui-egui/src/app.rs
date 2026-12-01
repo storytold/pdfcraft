@@ -373,6 +373,7 @@ impl PdfCraftApp {
             startup_time: None,
             show_secured_notice: true,
             text_links: true,
+            link_previews: true,
             always_default_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,

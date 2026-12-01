@@ -82,6 +82,7 @@ struct PrefsDraft {
     highlight_fields: bool,
     always_default_view: bool,
     text_links: bool,
+    link_previews: bool,
     units: Unit,
     scroll_speed: ScrollSpeed,
     invert_middle_drag: bool,
@@ -119,6 +120,7 @@ impl PrefsDraft {
             highlight_fields: app.highlight_fields,
             always_default_view: app.always_default_view,
             text_links: app.text_links,
+            link_previews: app.link_previews,
             units: app.units,
             scroll_speed: app.scroll_speed,
             invert_middle_drag: app.invert_middle_drag,
@@ -161,6 +163,7 @@ impl PrefsDraft {
             highlight_fields: true,
             always_default_view: false,
             text_links: true,
+            link_previews: true,
             units: Unit::default(),
             scroll_speed: ScrollSpeed::default(),
             invert_middle_drag: false,
@@ -482,6 +485,7 @@ impl PreferencesModel for Prefs<'_> {
             }
             ("view.always", PrefValue::Bool(v)) => d.always_default_view = v,
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
+            ("view.link_previews", PrefValue::Bool(v)) => d.link_previews = v,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
@@ -574,6 +578,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.full_screen_escape_exits = fresh.full_screen_escape_exits;
                 d.always_default_view = fresh.always_default_view;
                 d.text_links = fresh.text_links;
+                d.link_previews = fresh.link_previews;
                 d.units = fresh.units;
                 d.scroll_speed = fresh.scroll_speed;
                 d.invert_middle_drag = fresh.invert_middle_drag;
@@ -655,6 +660,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.highlight_fields = d.highlight_fields;
         self.app.always_default_view = d.always_default_view;
         self.app.text_links = d.text_links;
+        self.app.link_previews = d.link_previews;
         self.app.units = d.units;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
@@ -791,6 +797,8 @@ impl Prefs<'_> {
             RowSpec::new("view.always", tl!("Always use my default zoom and page layout"), RowKind::Bool(d.always_default_view)),
             RowSpec::new("view.text_links", tl!("Open web and email addresses written in the page text"), RowKind::Bool(d.text_links))
                 .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
+            RowSpec::new("view.link_previews", tl!("Preview where a link goes when the pointer rests on it"), RowKind::Bool(d.link_previews))
+                .help(tl!("For links to a place in the same document, such as citations and equation references.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))

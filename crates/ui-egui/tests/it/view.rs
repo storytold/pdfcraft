@@ -957,6 +957,31 @@ fn clicking_a_link_goes_to_its_destination() {
     assert!((target.min.y - vp.min.y).abs() < 40.0, "page 3 is scrolled to the top: {target:?} in {vp:?}");
 }
 
+/// With link previews on (the default), a link to a page shows that page's picture rather than a "Go to page" tip;
+/// turning them off in Preferences brings the tip back.
+#[test]
+fn link_previews_replace_the_go_to_page_tip_until_turned_off() {
+    let mut h = harness(&[]);
+    h.run_steps(4);
+    assert!(h.state().link_previews, "on by default");
+    let r = rect(&h, 0).expect("page 1");
+    // The link spans x 50..250, y 300..350 in PDF space (y up) on a 300×400 page, and goes to page 3.
+    let at = egui::pos2(r.min.x + r.width() * (150.0 / 300.0), r.min.y + r.height() * (1.0 - 325.0 / 400.0));
+    h.hover_at(at);
+    h.run_steps(4);
+    assert!(h.query_by_label("Go to page 3").is_none(), "the preview stands in for the tip");
+
+    h.hover_at(egui::pos2(r.min.x + 5.0, r.min.y + 5.0));
+    h.run_steps(2);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    choose_in_documents_preferences(&mut h, "Preview where a link goes when the pointer rests on it");
+    assert!(!h.state().link_previews, "turned off");
+    h.hover_at(at);
+    h.run_steps(4);
+    assert!(h.query_by_label("Go to page 3").is_some(), "the tip is back");
+}
+
 /// Bookmarks and a link with positioned destinations (ISO 32000-2 §12.3.2.2). Page 2's crop box
 /// is away from the origin (x 50..350, y 100..500), so its user-space y 420 is 20% down the page.
 const DESTS: &[u8] = b"%PDF-1.7

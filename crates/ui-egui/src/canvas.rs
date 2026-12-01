@@ -908,6 +908,7 @@ struct PageBodyCx<'a> {
     can_copy: bool,
     comments_hidden: bool,
     text_links: bool,
+    link_previews: bool,
     /// No dialog, close prompt or palette over the pages.
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
@@ -1061,7 +1062,10 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
 /// The links of the pages: followed under Select, edited under the Link tool.
 fn links_of<'a>(session: &'a PageSession, cx: &'a PageBodyCx<'_>, body: &'a PageBody<'_>) -> PageLinks<'a> {
     let mode = if cx.tool == QuickTool::Link { LinkMode::Edit } else { LinkMode::Follow };
-    PageLinks::new(mode, session, cx.info, cx.doc.links(), body.pages, cx.rotation, cx.sizes).text_links(cx.text_links).tips(cx.unobstructed)
+    PageLinks::new(mode, session, cx.info, cx.doc.links(), body.pages, cx.rotation, cx.sizes)
+        .text_links(cx.text_links)
+        .previews(cx.link_previews)
+        .tips(cx.unobstructed)
 }
 
 /// Whether `phase` is a phase of a press of `button`: a press and release in one pass report only the release.
@@ -1312,7 +1316,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         _ => None,
     };
     out.hovered_link = match parts_out.hovered {
-        Some((Owner::Link { index }, page)) if cx.unobstructed && cx.tool != QuickTool::Link => Some((page, index)),
+        Some((Owner::Link { index }, page)) if cx.link_previews && cx.unobstructed && cx.tool != QuickTool::Link => Some((page, index)),
         _ => None,
     };
     out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. }));
@@ -1841,6 +1845,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         can_copy: doc.allows_copying(),
         comments_hidden: doc.comments_hidden(),
         text_links: app.text_links,
+        link_previews: app.link_previews,
         unobstructed,
         prefs: &app.comment_prefs,
         redact_hover: (app.redact_prefs.hover_fill, app.redact_prefs.opacity),

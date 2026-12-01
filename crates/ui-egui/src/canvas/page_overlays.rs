@@ -86,6 +86,7 @@ pub(crate) struct PageLinks<'a> {
     rotation: u16,
     sizes: &'a [(f32, f32)],
     text_links: bool,
+    previews: bool,
     unobstructed: bool,
 }
 
@@ -96,6 +97,7 @@ struct LinksOnPage<'a> {
     info: &'a DocInfo,
     engine: &'a [LinkItem],
     text_links: bool,
+    previews: bool,
     unobstructed: bool,
     /// The page's place on screen.
     xf: PageXform,
@@ -115,12 +117,18 @@ impl<'a> PageLinks<'a> {
         rotation: u16,
         sizes: &'a [(f32, f32)],
     ) -> Self {
-        Self { mode, session, info, engine, pages, rotation, sizes, text_links: false, unobstructed: false }
+        Self { mode, session, info, engine, pages, rotation, sizes, text_links: false, previews: false, unobstructed: false }
     }
 
     /// Whether addresses written as page text open too (Preferences).
     pub(crate) fn text_links(mut self, on: bool) -> Self {
         self.text_links = on;
+        self
+    }
+
+    /// Whether links to a place in the document show its picture (`link_preview`) instead of a tip (Preferences).
+    pub(crate) fn previews(mut self, on: bool) -> Self {
+        self.previews = on;
         self
     }
 
@@ -138,6 +146,7 @@ impl<'a> PageLinks<'a> {
             info: self.info,
             engine: self.engine,
             text_links: self.text_links,
+            previews: self.previews,
             unobstructed: self.unobstructed,
             xf: PageXform::of(placed, self.rotation, size),
             page: placed.page,
@@ -169,8 +178,9 @@ impl LinksOnPage<'_> {
 
     fn follow_parts(&self, out: &mut Vec<PagePart>) {
         for link in self.info.links.iter().filter(|l| l.page == self.page) {
-            // A link to a place in this document shows its destination's picture instead (`link_preview`).
-            let tip = (self.unobstructed && !matches!(link.target, LinkTarget::Page(..))).then(|| target_label(self.info, &link.target));
+            // With previews on, a link to a place in this document shows its destination's picture instead (`link_preview`).
+            let tip =
+                (self.unobstructed && !(self.previews && matches!(link.target, LinkTarget::Page(..)))).then(|| target_label(self.info, &link.target));
             for shape in self.link_shapes(link) {
                 out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()));
             }
