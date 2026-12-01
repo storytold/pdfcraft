@@ -980,12 +980,22 @@ fn checks_after_an_entry_restyle_only_the_field() {
     assert_eq!(take_restyled(), 200, "the one field, read again once a look-up");
 }
 
-/// Review: changes the pages don't show (a screen-reader text, metadata, named values) are kept
-/// in the property tree without reading the object again or laying the form out; the others
-/// are read again.
+/// Review: changes the pages don't show (a screen-reader text, metadata, named values, a
+/// calculation, an event, a traversal) are kept in the property tree without reading the object
+/// again or laying the form out; the others are read again.
 #[test]
 fn changes_the_pages_dont_show_need_no_restyle() {
-    for key in ["assist#0/speak#0", "assist#0/speak#0@disable", "desc#0/text#1", "extras#0@x", "=desc#0/text#0"] {
+    for key in [
+        "assist#0/speak#0",
+        "assist#0/speak#0@disable",
+        "desc#0/text#1",
+        "extras#0@x",
+        "=desc#0/text#0",
+        "calculate#0@override",
+        "calculate#0/script#0",
+        "event#0/script#0",
+        "traversal#0/traverse#0@ref",
+    ] {
         assert!(!draws(key), "{key}");
     }
     for key in ["assist#0/toolTip#0", "border#0/fill#0/color#0@value", "caption#0/font#0@weight", "=border#0/edge#1@thickness"] {
@@ -1267,4 +1277,44 @@ fn changes_named_by_reference_are_not_followed() {
     doc.set(value, tip("Changed"));
     assert_eq!(crate::script::overrides_of(&doc, &tpl), read);
     assert_eq!(crate::script::overrides(&doc), read);
+}
+
+/// Review: `draws` names exactly the property elements `restyle_from` reads again, so a change it
+/// lets through is one the object is read again for, and one it holds back changes nothing
+/// `restyle_from` would read: every name `restyle_from` asks about, for a field with a caption,
+/// a subform and an exclusion group, is in [`crate::parse::RESTYLED`], and each of those is asked.
+#[test]
+fn draws_names_the_property_elements_restyle_from_reads() {
+    let t = crate::parse(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
+<field name="f"><caption><value><text>Label</text></value></caption><ui><textEdit/></ui></field>
+<subform name="s"/>
+<exclGroup name="g"><field name="r"><ui><checkButton/></ui></field></exclGroup>
+</subform></template>"#,
+    )
+    .unwrap()
+    .0;
+    let doc = crate::xml::Document::parse_with_options(
+        "<object><caption><value><text>New</text></value></caption></object>",
+        crate::xml::ParsingOptions::default(),
+    )
+    .unwrap();
+    let asked = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    // Answered yes, then no: each name it can ask about is asked one way or the other.
+    for answer in [true, false] {
+        for mut node in t.root.children.clone() {
+            crate::parse::restyle_from(&mut node, doc.root_element(), &|name| {
+                asked.borrow_mut().insert(name.to_string());
+                answer
+            });
+        }
+    }
+    let mut asked = asked.into_inner();
+    assert!(asked.remove("caption.value"), "a caption's label is asked about too");
+    let listed: std::collections::BTreeSet<String> = crate::parse::RESTYLED.iter().map(|s| s.to_string()).collect();
+    assert_eq!(asked, listed);
+    for name in crate::parse::RESTYLED {
+        let key = if name == "assist" { "assist#0/toolTip#0".to_string() } else { format!("{name}#0@x") };
+        assert!(draws(&key), "{key}");
+    }
 }

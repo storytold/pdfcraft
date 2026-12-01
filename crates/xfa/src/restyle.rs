@@ -300,12 +300,14 @@ fn props_xml(props: &Props) -> String {
 }
 
 /// Whether the change kept under `key` ([`prop_key`]) can change how the object is laid out or
-/// what its field is: not one to a screen-reader text (`assist.speak`), the object's metadata
-/// (`desc`) or its named values (`extras`), which only scripts read. Changes that can't are put
-/// in the property tree without reading the object again.
+/// what its field is: one under a property element [`crate::parse::restyle_from`] reads again
+/// ([`crate::parse::RESTYLED`]), and of `assist` only the tool tip. Others (a screen-reader text,
+/// metadata, named values, a calculation, an event, a traversal) only scripts read; they are put
+/// in the property tree without reading the object again or laying the form out.
 pub fn draws(key: &str) -> bool {
     let key = key.trim_start_matches('=');
-    !(key.starts_with("assist#0/speak#") || key.starts_with("desc#") || key.starts_with("extras#"))
+    let root = key.split(['#', '@', '/']).next().unwrap_or("");
+    crate::parse::RESTYLED.contains(&root) && (root != "assist" || key.starts_with("assist#0/toolTip#"))
 }
 
 /// Whether a change at `path` changes a field's value as the live form gives it to scripts:

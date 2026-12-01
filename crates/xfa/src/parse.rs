@@ -866,6 +866,28 @@ fn widget_flags(ui_el: Option<XmlNode<'_>>) -> (bool, bool, bool) {
     (multiline, no_scroll, check_round)
 }
 
+/// The property elements [`restyle_from`] reads again, by name: a change under any other
+/// (`calculate`, `event`, `traversal`, `desc`, `extras`, …) changes nothing it lays out or
+/// draws. Of `assist` it reads only the tool tip.
+pub(crate) const RESTYLED: [&str; 16] = [
+    "border",
+    "margin",
+    "font",
+    "para",
+    "ui",
+    "caption",
+    "items",
+    "keep",
+    "value",
+    "assist",
+    "bind",
+    "format",
+    "validate",
+    "break",
+    "breakBefore",
+    "breakAfter",
+];
+
 /// Read again what a script's property changes affect: `x` is an element holding the object's
 /// property elements as they now are (see [`crate::restyle`]), and `touched` says which property
 /// elements the changes were under (`border`, `ui`, `caption`, …; `caption.value` when a change
