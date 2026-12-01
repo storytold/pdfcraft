@@ -59,6 +59,60 @@ pub struct FontProgram {
     pub program: Vec<u8>,
 }
 
+/// What a PDF font's descriptor says of its face (ISO 32000-1 §9.8): its `/Flags` and the
+/// PANOSE classification its `/Style` gives (§9.8.3.2), by the `/BaseFont` its text names it with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontDescriptor {
+    /// `/BaseFont`, subset tag and all, as [`crate::Block::font`] has it.
+    pub base_font: String,
+    /// `/Flags` (§9.8.2, Table 123).
+    pub flags: Option<u32>,
+    /// The 10-byte PANOSE number: the last ten bytes of `/Style`'s 12-byte `/Panose` string,
+    /// whose first two are the font's sFamilyClass.
+    pub panose: Option<[u8; 10]>,
+}
+
+/// `/Flags` bits (ISO 32000-1 §9.8.2, Table 123, bit 1 the lowest): FixedPitch, Serif, Script
+/// and Nonsymbolic.
+const FIXED_PITCH: u32 = 1;
+const SERIF: u32 = 1 << 1;
+const SCRIPT: u32 = 1 << 3;
+const NONSYMBOLIC: u32 = 1 << 5;
+
+impl FontDescriptor {
+    /// The generic family the flags give the face: fixed pitch is modern, serifs roman, and a
+    /// face set in the standard Latin character set (Nonsymbolic) without serifs swiss. A
+    /// symbolic face's flags say nothing of its letters (pdfTeX writes 4, Symbolic alone, for
+    /// every face, serif or not): `None`.
+    fn generic(&self) -> Option<GenericFamily> {
+        let flags = self.flags?;
+        if flags & FIXED_PITCH != 0 {
+            Some(GenericFamily::Modern)
+        } else if flags & SERIF != 0 {
+            Some(GenericFamily::Roman)
+        } else if flags & NONSYMBOLIC != 0 {
+            Some(GenericFamily::Swiss)
+        } else {
+            None
+        }
+    }
+
+    /// The face's font table entry before its embedded programs, in the order CT_Font takes
+    /// them (ECMA-376 Part 1 §17.8.3): its PANOSE number (`w:panose1`), its generic family
+    /// (`w:family`, §17.18.30; a script face's is `script`) and its pitch (`w:pitch`). `None`
+    /// when the flags don't tell the family.
+    fn table_entry(&self) -> Option<String> {
+        let flags = self.flags?;
+        let family = if flags & SCRIPT != 0 { "script" } else { self.generic()?.name() };
+        let pitch = if flags & FIXED_PITCH != 0 { "fixed" } else { "variable" };
+        let panose = self.panose.map_or_else(String::new, |p| {
+            let hex: String = p.iter().map(|b| format!("{b:02X}")).collect();
+            format!(r#"<w:panose1 w:val="{hex}"/>"#)
+        });
+        Some(format!(r#"{panose}<w:family w:val="{family}"/><w:pitch w:val="{pitch}"/>"#))
+    }
+}
+
 /// What the Word export did with a font Word lacks: embedded it, or set it in a substitute and
 /// why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +145,9 @@ pub(crate) struct Plan {
     /// `/BaseFont` → the family Word has that the text set in it is written in, for each font Word
     /// lacks that the document doesn't embed ([`substitute`]).
     substitutes: HashMap<String, &'static str>,
+    /// Each embedded family's font table entry before its programs, from its descriptor
+    /// ([`FontDescriptor::table_entry`]).
+    entries: HashMap<String, String>,
     pub notes: Vec<FontNote>,
 }
 
@@ -105,15 +162,17 @@ const MAX_NAME_STEPS: usize = 4;
 /// family ([`super::fit::standard_family`]), the face [`super::fit`] measures the text in. A
 /// reader without the font draws a substitute of its own choosing, which need not be the one the
 /// export measured with (WordCraft draws a roman face it lacks in Cambria, 5% wider than Times
-/// New Roman, and ignores the font table's `w:altName`, ECMA-376 Part 1 §17.8.3.1): written in
-/// the substitute, the text is drawn in the widths its lines were fitted to. `None` for a font
-/// Word has, or one whose family can't be told.
-fn substitute(base_font: &str) -> Option<&'static str> {
+/// New Roman, and ignores the font table's `w:altName`, ECMA-376 Part 1 §17.8.3): written in
+/// the substitute, the text is drawn in the widths its lines were fitted to. The generic family
+/// is the one the font's `descriptor` gives ([`FontDescriptor::generic`]), else the one its name
+/// tells. `None` for a font Word has, or one whose family can't be told.
+fn substitute(base_font: &str, descriptor: Option<&FontDescriptor>) -> Option<&'static str> {
     let word = super::word_font(base_font)?;
     if super::fit::word_ships(&word) {
         return None;
     }
-    Some(super::fit::standard_family(GenericFamily::of(&word)))
+    let generic = descriptor.and_then(FontDescriptor::generic).unwrap_or_else(|| GenericFamily::of(&word));
+    Some(super::fit::standard_family(generic))
 }
 
 /// The name an embedded font gets in the document for the face `base_font`: the face's name
@@ -152,7 +211,7 @@ fn needed(text: &str) -> String {
 impl Plan {
     /// The fonts to embed for `pages`, from the PDF's `programs`: each font their text is set in
     /// that Word lacks, when it may and can be embedded.
-    pub(crate) fn new(pages: &[Page], programs: &[FontProgram]) -> Plan {
+    pub(crate) fn new(pages: &[Page], programs: &[FontProgram], descriptors: &[FontDescriptor]) -> Plan {
         let mut plan = Plan::default();
         let mut texts: BTreeMap<&str, String> = BTreeMap::new();
         for b in pages.iter().flat_map(|p| &p.blocks) {
@@ -161,11 +220,19 @@ impl Plan {
             }
         }
         plan.embed(&texts, programs);
+        let descriptor = |base: &str| descriptors.iter().find(|d| d.base_font == base);
         for base in texts.keys() {
-            if !plan.fonts.contains_key(*base)
-                && let Some(family) = substitute(base)
-            {
-                plan.substitutes.insert(base.to_string(), family);
+            match plan.fonts.get(*base).and_then(|&k| plan.faces.get(k)) {
+                Some(face) => {
+                    if let Some(entry) = descriptor(base).and_then(FontDescriptor::table_entry) {
+                        plan.entries.entry(face.family.clone()).or_insert(entry);
+                    }
+                }
+                None => {
+                    if let Some(family) = substitute(base, descriptor(base)) {
+                        plan.substitutes.insert(base.to_string(), family);
+                    }
+                }
             }
         }
         plan
@@ -353,7 +420,7 @@ impl Plan {
             embeds.entry(face.family.as_str()).or_default().push((slot.to_string(), element, face.bold));
         }
         manifest.push_str(&rels);
-        doc.passthrough.insert(FONT_TABLE.into(), Arc::new(font_table(doc, &embeds).into_bytes()));
+        doc.passthrough.insert(FONT_TABLE.into(), Arc::new(font_table(doc, &embeds, &self.entries).into_bytes()));
         doc.passthrough.insert(MANIFEST.into(), Arc::new(manifest.into_bytes()));
         let settings = format!(r#"<w:settings xmlns:w="{W}" xmlns:r="{R}" xmlns:m="{M}"><w:embedTrueTypeFonts/><w:saveSubsetFonts/></w:settings>"#);
         doc.passthrough.insert(SETTINGS.into(), Arc::new(settings.into_bytes()));
@@ -398,9 +465,10 @@ fn used_fonts(doc: &Document) -> BTreeSet<&str> {
 }
 
 /// `word/fontTable.xml` (§17.8.3): each font `doc` names with its generic family and pitch, as
-/// craft-docx writes it for a document without a table of its own, and the embedded ones with
-/// their parts, `embeds` (slot, element, bold) by name, in the order of CT_Font's slots.
-fn font_table(doc: &Document, embeds: &HashMap<&str, Vec<(String, String, bool)>>) -> String {
+/// craft-docx writes it for a document without a table of its own, or as its descriptor gives
+/// them (`entries`, by name), and the embedded ones with their parts, `embeds` (slot, element,
+/// bold) by name, in the order of CT_Font's slots.
+fn font_table(doc: &Document, embeds: &HashMap<&str, Vec<(String, String, bool)>>, entries: &HashMap<String, String>) -> String {
     let mut out = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:fonts xmlns:w="{W}" xmlns:r="{R}">"#);
     let mut names = used_fonts(doc);
     names.extend(embeds.keys().copied());
@@ -408,6 +476,8 @@ fn font_table(doc: &Document, embeds: &HashMap<&str, Vec<(String, String, bool)>
         out.push_str(&format!(r#"<w:font w:name="{}">"#, esc(name)));
         if is_symbol_font(name) {
             out.push_str(r#"<w:charset w:val="02"/><w:family w:val="auto"/><w:pitch w:val="variable"/>"#);
+        } else if let Some(entry) = entries.get(name) {
+            out.push_str(entry);
         } else {
             let family =
                 if doc.settings.roman_fonts.iter().any(|r| r.eq_ignore_ascii_case(name)) { GenericFamily::Roman } else { GenericFamily::of(name) };

@@ -2,7 +2,7 @@
 //! `craft_wordmodel::Document` ([`super::as_word`]); pages that can't flow keep their layout as
 //! positioned text boxes and pictures.
 
-use super::as_word::{FontNote, FontProgram, Meta, Plan, word_doc};
+use super::as_word::{FontDescriptor, FontNote, FontProgram, Meta, Plan, word_doc};
 use super::layout::{Image, Page};
 pub(crate) fn image_mime(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
@@ -58,15 +58,23 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
 /// it): the default language of its text, so Word checks the spelling in that language rather
 /// than in its own. A language that is not a well formed tag is left out.
 pub fn docx_with_language(pages: &[Page], title: &str, language: Option<&str>) -> Vec<u8> {
-    docx_with_fonts(pages, title, language, &[]).0
+    docx_with_fonts(pages, title, language, &[], &[]).0
 }
 
 /// [`docx_with_language`], embedding the PDF's own fonts where Word lacks them (`programs`, by
-/// `/BaseFont`): the text keeps the widths the PDF sets it in. With each font Word lacks, what was
-/// done with it: embedded, or set in a substitute and why ([`FontNote`]).
-pub fn docx_with_fonts(pages: &[Page], title: &str, language: Option<&str>, programs: &[FontProgram]) -> (Vec<u8>, Vec<FontNote>) {
+/// `/BaseFont`): the text keeps the widths the PDF sets it in. What the fonts' `descriptors` say of
+/// their faces chooses the substitute of one that isn't embedded and the generic family the font
+/// table gives one that is. With each font Word lacks, what was done with it: embedded, or set in
+/// a substitute and why ([`FontNote`]).
+pub fn docx_with_fonts(
+    pages: &[Page],
+    title: &str,
+    language: Option<&str>,
+    programs: &[FontProgram],
+    descriptors: &[FontDescriptor],
+) -> (Vec<u8>, Vec<FontNote>) {
     craft_docx::set_application_name(APPLICATION);
-    let plan = Plan::new(pages, programs);
+    let plan = Plan::new(pages, programs, descriptors);
     let families = plan.families();
     let renamed = plan.rename(pages);
     let pages = renamed.as_deref().unwrap_or(pages);

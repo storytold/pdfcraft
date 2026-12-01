@@ -88,7 +88,7 @@ fn part_names(zip: &[u8]) -> Vec<String> {
 fn a_font_word_lacks_is_embedded_under_its_face_name() {
     let pages = [page(vec![block("Health plan.", "ABCDEF+Synthetic-Light", 700.0)])];
     let programs = [font("ABCDEF+Synthetic-Light", program("Health plan.", 0, 0x0040))];
-    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     assert_eq!(notes, [FontNote { font: "ABCDEF+Synthetic-Light".into(), embedded: Some("Synthetic Light".into()), reason: String::new() }]);
     let table = part(&zip, "word/fontTable.xml");
     let entry = table.split("<w:font ").find(|f| f.starts_with(r#"w:name="Synthetic Light""#)).unwrap_or_default();
@@ -138,7 +138,7 @@ fn a_font_that_may_not_be_embedded_is_set_in_a_substitute_and_said_why() {
     let pages = [page(vec![block("Restricted text", "ABCDEF+Synthetic-Light", 700.0)])];
     for (fs_type, why) in [(0x0002, "restricts"), (0x0004, "preview and print"), (0x0200, "bitmaps"), (0x0100, "subsetting")] {
         let programs = [font("ABCDEF+Synthetic-Light", program("Restricted text", fs_type, 0x0040))];
-        let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+        let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].embedded, None);
         assert!(notes[0].reason.contains(why), "{fs_type:#x}: {}", notes[0].reason);
@@ -154,7 +154,7 @@ fn every_font_word_lacks_and_does_not_get_is_listed() {
         block("Arial text", "ABCDEF+Arial-BoldMT", 660.0),
     ])];
     let programs = [font("ABCDEF+Short-Regular", program("Shor", 0, 0x0040)), font("ABCDEF+Arial-BoldMT", program("Arial text", 0, 0x0020))];
-    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     let reason = |f: &str| notes.iter().find(|n| n.font == f).map(|n| n.reason.as_str());
     assert_eq!(
         reason("ABCDEF+Missing-Regular"),
@@ -170,7 +170,7 @@ fn of_the_programs_a_font_name_holds_the_one_that_draws_its_text_is_embedded() {
     // A PDF may set one subset name in a simple and a composite font, each with its own glyphs.
     let pages = [page(vec![block("Split text", "ABCDEF+Split-Regular", 700.0)])];
     let programs = [font("ABCDEF+Split-Regular", program("plit", 0, 0x0040)), font("ABCDEF+Split-Regular", program("Split tex", 0, 0x0040))];
-    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     let note = notes.iter().find(|n| n.font == "ABCDEF+Split-Regular").unwrap();
     assert_eq!(note.embedded.as_deref(), Some("Split"), "{}", note.reason);
     let fonts = craft_docx::embedded_fonts(&craft_docx::read(&zip).unwrap());
@@ -184,7 +184,7 @@ fn a_font_split_across_programs_none_of_which_draws_its_text_is_embedded_merged(
     // One face split across a simple and a composite font, each drawing part of the text.
     let pages = [page(vec![block("Split text", "ABCDEF+Split-Regular", 700.0)])];
     let programs = [font("ABCDEF+Split-Regular", program("Spl", 0, 0x0040)), font("ABCDEF+Split-Regular", program("it tex", 0, 0x0040))];
-    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     let note = notes.iter().find(|n| n.font == "ABCDEF+Split-Regular").unwrap();
     assert_eq!(note.embedded.as_deref(), Some("Split"), "{}", note.reason);
     let fonts = craft_docx::embedded_fonts(&craft_docx::read(&zip).unwrap());
@@ -194,7 +194,7 @@ fn a_font_split_across_programs_none_of_which_draws_its_text_is_embedded_merged(
     assert!(pdfcraft_fonts::embedding::covers(&fonts[0].data, "Splittext"));
     // Programs that are not one face are not merged, and the note says why.
     let programs = [font("ABCDEF+Split-Regular", program("Spl", 0, 0x0040)), font("ABCDEF+Split-Regular", program("it tex", 8, 0x0040))];
-    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     let note = notes.iter().find(|n| n.font == "ABCDEF+Split-Regular").unwrap();
     assert_eq!(note.embedded, None);
     assert_eq!(
@@ -210,16 +210,16 @@ fn a_run_asks_for_the_style_of_the_face_embedded_for_it() {
     // thicken it again.
     let semibold = Block { bold: true, ..block("Semibold heading", "ABCDEF+Synthetic-SemiBold", 700.0) };
     let programs = [font("ABCDEF+Synthetic-SemiBold", program("Semibold heading", 8, 0x0040))];
-    let (zip, notes) = docx_with_fonts(&[page(vec![semibold.clone()])], "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&[page(vec![semibold.clone()])], "Plan", None, &programs, &[]);
     assert_eq!(notes[0].embedded.as_deref(), Some("Synthetic Semi Bold"));
     let xml = part(&zip, "word/document.xml");
     assert!(xml.contains(r#"w:ascii="Synthetic Semi Bold""#), "{xml}");
     assert!(!xml.contains("<w:b/>"), "{xml}");
-    let (plain, _) = docx_with_fonts(&[page(vec![semibold])], "Plan", None, &[]);
+    let (plain, _) = docx_with_fonts(&[page(vec![semibold])], "Plan", None, &[], &[]);
     assert!(part(&plain, "word/document.xml").contains("<w:b/>"), "without the font the run is bold");
     // A bold face fills the bold slot, and its runs stay bold.
     let bold = Block { bold: true, ..block("Bold text", "ABCDEF+Synthetic-Bold", 700.0) };
-    let (zip, _) = docx_with_fonts(&[page(vec![bold])], "Plan", None, &[font("ABCDEF+Synthetic-Bold", program("Bold text", 0, 0x0020))]);
+    let (zip, _) = docx_with_fonts(&[page(vec![bold])], "Plan", None, &[font("ABCDEF+Synthetic-Bold", program("Bold text", 0, 0x0020))], &[]);
     assert!(
         part(&zip, "word/fontTable.xml").contains(r#"<w:font w:name="Synthetic"><w:family w:val="swiss"/><w:pitch w:val="variable"/><w:embedBold "#)
     );
@@ -239,7 +239,7 @@ fn two_subsets_of_a_face_share_its_name_and_another_face_does_not_take_it() {
         // Named Regular, so in the regular slot of "Synthetic", which no other face fills.
         font("CCCCCC+Synthetic-Regular", program("Other face", 0, 0x0040)),
     ];
-    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     let embedded = |f: &str| notes.iter().find(|n| n.font == f).and_then(|n| n.embedded.clone());
     assert_eq!(embedded("AAAAAA+Synthetic-Light").as_deref(), Some("Synthetic Light"));
     assert_eq!(embedded("BBBBBB+Synthetic-Light").as_deref(), Some("Synthetic Light"), "the first subset has its glyphs");
@@ -248,7 +248,7 @@ fn two_subsets_of_a_face_share_its_name_and_another_face_does_not_take_it() {
     // A face of another name that would fill a slot taken already is not embedded.
     let pages = [page(vec![block("Face one", "AAAAAA+Synthetic-Regular", 700.0), block("Face two", "BBBBBB+Synthetic", 680.0)])];
     let programs = [font("AAAAAA+Synthetic-Regular", program("Face one", 0, 0x0040)), font("BBBBBB+Synthetic", program("Face two", 0, 0x0040))];
-    let (_, notes) = docx_with_fonts(&pages, "Plan", None, &programs);
+    let (_, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
     let note = notes.iter().find(|n| n.font == "BBBBBB+Synthetic").unwrap();
     assert_eq!((note.embedded.as_deref(), note.reason.as_str()), (None, "another program is embedded as Synthetic"));
 }
@@ -259,12 +259,58 @@ fn hostile_programs_never_panic_the_export() {
     let good = program("Text", 0, 0x0040);
     for len in (0..good.len()).step_by(7) {
         let programs = [font("ABCDEF+Synthetic-Light", good[..len].to_vec())];
-        assert!(std::panic::catch_unwind(|| docx_with_fonts(&pages, "Plan", None, &programs)).is_ok(), "{len} bytes");
+        assert!(std::panic::catch_unwind(|| docx_with_fonts(&pages, "Plan", None, &programs, &[])).is_ok(), "{len} bytes");
     }
     for at in (0..good.len()).step_by(3) {
         let mut bad = good.clone();
         bad[at] ^= 0xA5;
         let programs = [font("ABCDEF+Synthetic-Light", bad)];
-        assert!(std::panic::catch_unwind(|| docx_with_fonts(&pages, "Plan", None, &programs)).is_ok(), "byte {at}");
+        assert!(std::panic::catch_unwind(|| docx_with_fonts(&pages, "Plan", None, &programs, &[])).is_ok(), "byte {at}");
     }
+}
+
+fn descriptor(base_font: &str, flags: u32, panose: Option<[u8; 10]>) -> FontDescriptor {
+    FontDescriptor { base_font: base_font.into(), flags: Some(flags), panose }
+}
+
+/// A face Word lacks and the document doesn't embed is written in the substitute of the generic
+/// family its descriptor's flags give: fixed pitch is Courier New, serifs Times New Roman, and a
+/// Latin face without serifs Arial, whatever its name suggests. Flags that say Symbolic alone say
+/// nothing of the face: its name decides.
+#[test]
+fn a_substitute_follows_the_descriptors_flags() {
+    let written = |base: &str, flags: u32| {
+        let (zip, _) = docx_with_fonts(&[page(vec![block("Some text", base, 700.0)])], "Plan", None, &[], &[descriptor(base, flags, None)]);
+        let xml = part(&zip, "word/document.xml");
+        xml.split(r#"w:ascii=""#).nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string()
+    };
+    assert_eq!(written("ABCDEF+Synthetic-Regular", SERIF | NONSYMBOLIC), "Times New Roman");
+    assert_eq!(written("ABCDEF+Synthetic-Regular", FIXED_PITCH | NONSYMBOLIC), "Courier New");
+    assert_eq!(written("ABCDEF+MinionPro-Regular", NONSYMBOLIC), "Arial");
+    assert_eq!(written("ABCDEF+MinionPro-Regular", 4), "Times New Roman");
+    assert_eq!(written("ABCDEF+Synthetic-Regular", 4), "Arial");
+}
+
+/// An embedded face's font table entry takes its generic family, pitch and PANOSE number from
+/// its descriptor: a reader that can't use the embedded program picks its substitute by them.
+#[test]
+fn an_embedded_faces_table_entry_follows_its_descriptor() {
+    let table = |flags: u32, panose: Option<[u8; 10]>| {
+        let pages = [page(vec![block("Health plan.", "ABCDEF+Synthetic-Light", 700.0)])];
+        let programs = [font("ABCDEF+Synthetic-Light", program("Health plan.", 0, 0x0040))];
+        let (zip, _) = docx_with_fonts(&pages, "Plan", None, &programs, &[descriptor("ABCDEF+Synthetic-Light", flags, panose)]);
+        let table = part(&zip, "word/fontTable.xml");
+        table.split("<w:font ").find(|f| f.starts_with(r#"w:name="Synthetic Light""#)).unwrap_or_default().to_string()
+    };
+    let slab = table(SERIF | NONSYMBOLIC, Some([2, 0, 5, 3, 0, 0, 0, 2, 0, 4]));
+    assert!(
+        slab.contains(r#"<w:panose1 w:val="02000503000000020004"/><w:family w:val="roman"/><w:pitch w:val="variable"/><w:embedRegular "#),
+        "{slab}"
+    );
+    let mono = table(FIXED_PITCH | NONSYMBOLIC, None);
+    assert!(mono.contains(r#""><w:family w:val="modern"/><w:pitch w:val="fixed"/><w:embedRegular "#), "{mono}");
+    let script = table(SCRIPT | NONSYMBOLIC, None);
+    assert!(script.contains(r#"<w:family w:val="script"/>"#), "{script}");
+    // Symbolic alone says nothing: the name decides, as before.
+    assert!(table(4, None).contains(r#"<w:family w:val="swiss"/>"#));
 }

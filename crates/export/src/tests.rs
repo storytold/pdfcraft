@@ -4591,6 +4591,9 @@ fn standard_fonts_are_set_in_their_word_families() {
     assert_eq!(family("DAAAAA+Carlito-Bold"), "Calibri");
     assert_eq!(family("Caladea-Regular"), "Cambria");
     assert_eq!(family("ABCDEF+Calibri-Bold"), "Calibri");
+    // Computer Modern's math italic and symbols are serif faces.
+    assert_eq!(family("LNDLDG+CMMI6"), "Times New Roman");
+    assert_eq!(family("NXYQZX+CMSY9"), "Times New Roman");
 }
 
 /// Text in a face Word lacks that the document doesn't embed is written in the family whose

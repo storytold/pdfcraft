@@ -8190,12 +8190,40 @@ fn a_word_export_reads_shared_page_fonts_once() {
         vec![pdfcraft_export::Page { blocks: vec![block("ABCDEF+Inter-Regular"), block("GHIJKL+Late-Regular")], ..pdfcraft_export::Page::default() }];
     let total = 64 << 20;
     let mut budget = pdfcraft_cos::DecodeBudget::new(total, 0);
-    let programs = compare::font_programs_within(&cos, &pages, &mut budget);
+    let (programs, descriptors) = compare::font_programs_within(&cos, &pages, &mut budget);
     let found: Vec<&str> = programs.iter().map(|p| p.base_font.as_str()).collect();
     assert!(found.contains(&"ABCDEF+Inter-Regular") && found.contains(&"GHIJKL+Late-Regular"), "{found:?}");
+    // Each font's descriptor is read with it: Nonsymbolic, and no PANOSE number.
+    let mut flags: Vec<(&str, Option<u32>)> = descriptors.iter().map(|d| (d.base_font.as_str(), d.flags)).collect();
+    flags.sort_unstable();
+    assert_eq!(flags, [("ABCDEF+Inter-Regular", Some(32)), ("GHIJKL+Late-Regular", Some(32))]);
+    assert!(descriptors.iter().all(|d| d.panose.is_none()));
     // Each of the two fonts decodes its program once.
     let spent = total - budget.remaining();
     assert!(spent <= 2 * inter.len(), "decoded {spent} bytes of a {}-byte program", inter.len());
+}
+
+/// A Word export reads what a composite font's descriptor, its descendant's, says of its face:
+/// its flags and the PANOSE number of its style, the last ten bytes of the 12-byte string.
+#[test]
+fn a_word_export_reads_a_composite_fonts_descriptor() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F 4 0 R >> >> >>")
+        .obj("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Slab-Regular /Encoding /Identity-H /DescendantFonts [5 0 R] >>")
+        .obj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Slab-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R >>")
+        .obj("<< /Type /FontDescriptor /FontName /ABCDEF+Slab-Regular /Flags 34 /Style << /Panose <0801020005030000000200 04> >> /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>")
+        .build();
+    let cos = pdfcraft_cos::Document::open(Arc::new(pdf)).unwrap();
+    let block = pdfcraft_export::Block { text: "Text".into(), font: "ABCDEF+Slab-Regular".into(), ..pdfcraft_export::Block::default() };
+    let pages = vec![pdfcraft_export::Page { blocks: vec![block], ..pdfcraft_export::Page::default() }];
+    let mut budget = pdfcraft_cos::DecodeBudget::new(64 << 20, 0);
+    let (_, descriptors) = compare::font_programs_within(&cos, &pages, &mut budget);
+    assert_eq!(
+        descriptors,
+        [pdfcraft_export::FontDescriptor { base_font: "ABCDEF+Slab-Regular".into(), flags: Some(34), panose: Some([2, 0, 5, 3, 0, 0, 0, 2, 0, 4]) }]
+    );
 }
 
 #[test]

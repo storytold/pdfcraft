@@ -229,12 +229,33 @@ const MAX_EXPORT_FONT_DICTS: usize = 4096;
 const MAX_PROGRAMS_PER_FONT: usize = pdfcraft_fonts::word::MAX_PARTS;
 
 /// The programs of the fonts `pages`' text is set in (by `/BaseFont`), as the editor reads them
-/// ([`pdfcraft_fonts::pdf::embedded_sfnt_within`]): from each page's fonts and those of the forms
-/// it draws, forms read once each and at most [`MAX_FORM_DEPTH`] deep, within
-/// [`MAX_EXPORT_FONT_DICTS`] dictionaries and [`MAX_EXPORT_FONT_BYTES`] decoded.
-fn font_programs(cos: &pdfcraft_cos::Document, pages: &[pdfcraft_export::Page]) -> Vec<pdfcraft_export::FontProgram> {
+/// ([`pdfcraft_fonts::pdf::embedded_sfnt_within`]), and what their descriptors say of their faces
+/// ([`font_descriptor`]): from each page's fonts and those of the forms it draws, forms read once
+/// each and at most [`MAX_FORM_DEPTH`] deep, within [`MAX_EXPORT_FONT_DICTS`] dictionaries and
+/// [`MAX_EXPORT_FONT_BYTES`] decoded.
+fn font_programs(cos: &pdfcraft_cos::Document, pages: &[pdfcraft_export::Page]) -> FontFacts {
     let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_EXPORT_FONT_BYTES, 0);
     font_programs_within(cos, pages, &mut budget)
+}
+
+/// The fonts' programs and descriptors a Word export reads ([`font_programs`]).
+pub(crate) type FontFacts = (Vec<pdfcraft_export::FontProgram>, Vec<pdfcraft_export::FontDescriptor>);
+
+/// What the descriptor of the font dictionary `font` (a composite font's, its descendant's) says
+/// of the face its text names `base`: its `/Flags` (ISO 32000-1 §9.8.2) and the PANOSE number of
+/// its `/Style` (§9.8.3.2), a 12-byte string whose last ten bytes are the number.
+fn font_descriptor(cos: &pdfcraft_cos::Document, font: &pdfcraft_cos::Dict, base: &str) -> pdfcraft_export::FontDescriptor {
+    let first = |o: &pdfcraft_cos::Object| cos.resolve(o).as_array().and_then(|a| a.first().cloned());
+    let descendant = font.get(b"DescendantFonts").and_then(first).and_then(|d| cos.dict(&d));
+    let descriptor = descendant.as_ref().unwrap_or(font).get(b"FontDescriptor").and_then(|d| cos.dict(d));
+    let flags = descriptor.as_ref().and_then(|d| d.get(b"Flags")).and_then(|f| cos.resolve(f).as_int()).and_then(|f| u32::try_from(f).ok());
+    let style = descriptor.as_ref().and_then(|d| d.get(b"Style")).and_then(|s| cos.dict(s));
+    let panose = style.as_ref().and_then(|s| s.get(b"Panose")).and_then(|p| {
+        let p = cos.resolve(p);
+        let bytes = &p.as_string()?.bytes;
+        <[u8; 10]>::try_from(bytes.get(2..12)?).ok().filter(|_| bytes.len() == 12)
+    });
+    pdfcraft_export::FontDescriptor { base_font: base.to_string(), flags, panose }
 }
 
 /// [`font_programs`], decoding within `budget`. Pages and forms share resource dictionaries and
@@ -244,12 +265,13 @@ pub(crate) fn font_programs_within(
     cos: &pdfcraft_cos::Document,
     pages: &[pdfcraft_export::Page],
     budget: &mut pdfcraft_cos::DecodeBudget,
-) -> Vec<pdfcraft_export::FontProgram> {
+) -> FontFacts {
     use pdfcraft_cos::Object;
     let wanted: std::collections::BTreeSet<&str> = pages.iter().flat_map(|p| &p.blocks).map(|b| b.font.as_str()).filter(|f| !f.is_empty()).collect();
     let mut out = Vec::new();
+    let mut descriptors: Vec<pdfcraft_export::FontDescriptor> = Vec::new();
     if wanted.is_empty() {
-        return out;
+        return (out, descriptors);
     }
     let mut seen: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
     let mut seen_resources: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
@@ -274,10 +296,14 @@ pub(crate) fn font_programs_within(
             }
             looked += 1;
             if looked > MAX_EXPORT_FONT_DICTS {
-                return out;
+                return (out, descriptors);
             }
             let Some(font) = cos.dict(font) else { continue };
             let base = pdfcraft_fonts::pdf::base_font_name(cos, &font);
+            // The first font of a name that its text is set in describes its face.
+            if wanted.contains(base.as_str()) && !descriptors.iter().any(|d| d.base_font == base) {
+                descriptors.push(font_descriptor(cos, &font, &base));
+            }
             // One name may stand for several programs (a simple and a composite font of one subset).
             if !wanted.contains(base.as_str())
                 || out.iter().filter(|p: &&pdfcraft_export::FontProgram| p.base_font == base).count() >= MAX_PROGRAMS_PER_FONT
@@ -310,7 +336,7 @@ pub(crate) fn font_programs_within(
             }
         }
     }
-    out
+    (out, descriptors)
 }
 
 /// An image object prepared for Office export: its file extension and encoded bytes, or why it is
@@ -725,8 +751,8 @@ impl crate::Document {
         let mut fonts = Vec::new();
         let bytes = match format {
             OfficeFormat::Docx => {
-                let programs = self.editor.as_ref().map(|e| font_programs(&e.cos, &pages)).unwrap_or_default();
-                let (bytes, notes) = pdfcraft_export::docx_with_fonts(&pages, &title, language.as_deref(), &programs);
+                let (programs, descriptors) = self.editor.as_ref().map(|e| font_programs(&e.cos, &pages)).unwrap_or_default();
+                let (bytes, notes) = pdfcraft_export::docx_with_fonts(&pages, &title, language.as_deref(), &programs, &descriptors);
                 fonts = notes;
                 bytes
             }

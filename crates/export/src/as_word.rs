@@ -6,7 +6,7 @@
 
 mod embed;
 pub(crate) use embed::Plan;
-pub use embed::{FontNote, FontProgram};
+pub use embed::{FontDescriptor, FontNote, FontProgram};
 mod fit;
 mod form;
 mod geometry;
@@ -252,7 +252,9 @@ fn word_font(base_font: &str) -> Option<String> {
 /// The families Word ships that set the same widths as a PDF's standard fonts and their clones
 /// (ISO 32000-2 §9.6.2.2 names the standard 14): by the start of the family's name in lower case
 /// without spaces. Carlito and Caladea set the widths of Calibri and Cambria, which Word ships
-/// and where they are seldom installed. Computer Modern has no metric twin; the closest common face stands in.
+/// and where they are seldom installed. Computer Modern has no metric twin; the closest common face stands in,
+/// a serif one for its roman faces and for its math italic and symbols (CMMI, CMSY), whose
+/// descriptors pdfTeX marks Symbolic alone, which says nothing of serifs.
 const WORD_FAMILIES: &[(&str, &str)] = &[
     ("carlito", "Calibri"),
     ("caladea", "Cambria"),
@@ -277,6 +279,8 @@ const WORD_FAMILIES: &[(&str, &str)] = &[
     ("cmbx", "Times New Roman"),
     ("cmti", "Times New Roman"),
     ("cmsl", "Times New Roman"),
+    ("cmmi", "Times New Roman"),
+    ("cmsy", "Times New Roman"),
     ("lmroman", "Times New Roman"),
     ("cmss", "Arial"),
     ("lmsans", "Arial"),
