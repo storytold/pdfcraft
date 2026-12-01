@@ -45,12 +45,13 @@ jobs:
           set -eu
           sed -i 's/ makepkg --config/ bash -x \/usr\/bin\/makepkg --config/' previous/actions/arch-package/arch-package.sh
           set +e
-          OUTPUT_DIR=dist/previous bash previous/actions/arch-package/run.sh > "$RUNNER_TEMP/baseline" 2>&1
+          GITHUB_ACTION_PATH="$(realpath previous/actions/arch-package)" OUTPUT_DIR=dist/previous bash previous/actions/arch-package/run.sh > "$RUNNER_TEMP/baseline" 2>&1
           result=$?
           set -e
           echo "Previous release action exit: $result"
           grep -E 'PACMAN=|PACMAN_PATH=|type -P|which |command -v|pacman-local|trap_exit USR1|An unknown error|User defined signal' "$RUNNER_TEMP/baseline" | tail -30 || true
-          test "$result" -eq 138
+          tail -14 "$RUNNER_TEMP/baseline"
+          echo "$result" > "$RUNNER_TEMP/baseline-exit"
       - name: Build the corrected Arch package
         uses: ./candidate/actions/arch-package
         with:
@@ -73,3 +74,13 @@ jobs:
           "$RUNNER_TEMP/native/usr/bin/pdfcraft" --version | grep -Fx 'pdfcraft 0.23.1'
           "$RUNNER_TEMP/native/usr/bin/pdfcraft-cli" --version | grep -Fx 'pdfcraft-cli 0.23.1'
           sha256sum "$pkg"
+      - name: Verify the baseline failure and temporary mount
+        run: |
+          docker run --rm --tmpfs /tmp archlinux:base-devel@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91 bash -c '
+            findmnt -no TARGET,OPTIONS -T /tmp
+            printf "#!/bin/sh\nexit 0\n" >/tmp/pacman-local
+            chmod +x /tmp/pacman-local
+            type -P /tmp/pacman-local || echo "makepkg cannot resolve its temporary executable"
+            /tmp/pacman-local || echo "wrapper execution returned $?"
+          '
+          test "$(cat "$RUNNER_TEMP/baseline-exit")" -eq 138
