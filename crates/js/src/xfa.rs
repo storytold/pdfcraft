@@ -41,5 +41,6 @@ pub(crate) use run::run_within_limits;
 pub(crate) use run::{ENGINE_START_LIMIT, warm_up};
 pub(crate) use run::{run_here, run_within};
 pub use run::{run_xfa, run_xfa_within};
+#[cfg(test)]
 pub(crate) use som_names::MAX_PATTERNS;
 pub use som_names::{SomNames, TooManyPatterns};
