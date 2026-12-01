@@ -4037,6 +4037,28 @@ fn columns_are_as_wide_as_their_text() {
     assert!(xml.contains("<w:col w:w=\"4500\" w:space=\"360\"/><w:col w:w=\"4500\" w:space=\"0\"/>"), "{xml}");
 }
 
+/// A line that sticks out past the measure most of a column's wrapped lines end at (TeX's
+/// overfull box, a line it could not break within the measure) does not widen the column: the
+/// column is as wide as its text block, 225 pt, not as its widest line.
+#[test]
+fn an_overfull_line_does_not_widen_its_column() {
+    let mut page = two_column_page();
+    for b in page.blocks.iter_mut().skip(1) {
+        let [x0, y0, x1, y1] = b.rect;
+        b.row_boxes = vec![[x0, y1 - 12.0, x1, y1], [x0, y0, x0 + 100.0, y0 + 12.0]];
+    }
+    // One paragraph of the left column has its first line run 5 pt past the others.
+    if let Some(b) = page.blocks.get_mut(3) {
+        b.rect[2] = 302.0;
+        if let Some(row) = b.row_boxes.first_mut() {
+            row[2] = 302.0;
+        }
+    }
+    page.blocks.push(block("3", 572.0, 30.0, 580.0, 40.0));
+    let xml = part(&docx(&[page], "Overfull"), "word/document.xml");
+    assert!(xml.contains("<w:col w:w=\"4500\" w:space=\"360\"/><w:col w:w=\"4500\" w:space=\"0\"/>"), "{xml}");
+}
+
 /// A table ruled as a grid above the columns is one object across them, though its cells stand
 /// each on one side of the gutter or reach into it from both sides: its text is the band above,
 /// and the gutter is found in the columns' text below it. Without the grid, the cells that stand

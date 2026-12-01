@@ -1935,15 +1935,22 @@ impl<'a> Builder<'a> {
 /// edge): its blocks' and pictures' left edge, and the right edge of its text block. That is
 /// where its wrapped lines end ([`measure::text_edge`]), or further right where a line or a
 /// picture that starts inside the block runs on past it; a mark that lies wholly past that edge
-/// (a page number set at the page's margin) is not the column's text. Without a wrapped line,
-/// where its blocks and pictures end. `None` for a column with nothing in it.
+/// (a page number set at the page's margin) is not the column's text, and neither is a line of a
+/// paragraph that wraps, which the edge measures: one that runs past it is a line the setter
+/// could not break within the measure. Without a wrapped line, where its blocks and pictures end.
+/// `None` for a column with nothing in it.
 fn column_extent(column: &Page) -> Option<[f64; 2]> {
     let all = items_box(column)?;
     // Where its lines end, not what they read: no words are needed to join them.
-    let paras = items(std::slice::from_ref(column), &super::flow::Words::default());
-    let edge = measure::text_edge(paras.iter().filter_map(|it| if let Item::Para(runs, _) = it { Some(runs.as_slice()) } else { None }));
+    let items = items(std::slice::from_ref(column), &super::flow::Words::default());
+    let paras: Vec<&[crate::layout::Run]> =
+        items.iter().filter_map(|it| if let Item::Para(runs, _) = it { Some(runs.as_slice()) } else { None }).collect();
+    let edge = measure::text_edge(paras.iter().copied());
+    let wrapping: Vec<*const crate::layout::Block> =
+        paras.iter().filter(|runs| measure::wraps(runs)).flat_map(|runs| runs.iter().map(|r| std::ptr::from_ref(r.block))).collect();
     let right = edge.map_or(all[2], |edge| {
-        let boxes = column.blocks.iter().map(|b| b.rect).chain(column.images.iter().map(|im| im.rect));
+        let text = column.blocks.iter().filter(|b| !wrapping.contains(&std::ptr::from_ref(*b))).map(|b| b.rect);
+        let boxes = text.chain(column.images.iter().map(|im| im.rect));
         boxes.filter(|r| r.iter().all(|v| v.is_finite()) && r[0] < edge).map(|r| r[2]).fold(edge, f64::max)
     });
     (all[0] < right).then_some([all[0], right])
