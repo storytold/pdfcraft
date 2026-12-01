@@ -412,6 +412,7 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            host_save: None,
             host_dirty: None,
             os_events: None,
             close_guard: None,
