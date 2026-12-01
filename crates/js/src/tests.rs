@@ -956,8 +956,6 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
-    /// A calculate script finds its siblings by name and yields its last expression, and a
-    /// value it sets comes back as an effect.
     /// The script's node is in scope: `parent`, `rawValue` and `caption` without `this.` are its own, unless a nearer name or the
     /// script's own variable takes them.
     #[test]
@@ -985,6 +983,8 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("hidden,form1[0].page1[0].caption[0]"), "{o:?}");
     }
 
+    /// A calculate script finds its siblings by name and yields its last expression, and a
+    /// value it sets comes back as an effect.
     #[test]
     fn calculate_scripts_see_siblings_by_name_and_yield_their_last_expression() {
         let o = go("qty.rawValue * price.rawValue", "form1[0].page1[0].total[0]", "calculate");
