@@ -179,6 +179,13 @@ impl Automation {
         // A save that adds or removes encryption, or must not keep the old revision (Sanitize,
         // redaction), is rewritten in full even when an incremental save was asked for.
         let incremental = !full && bytes.starts_with(&self.doc(a)?.saved_bytes());
+        // A file that can't be replaced in place (read-only, extended attributes it can't keep, a
+        // folder that refuses the new file) stays as it was, and so does the unsaved edit: say how
+        // to keep the work, as 0.22.0 did before the writer moved into the framework.
+        let write = |path: &Path, bytes: &[u8]| match write(path, bytes) {
+            Err(ToolError::Failed(m)) if same_file => Err(failed(format!("{m}; save a copy with Save As (doc_save with a new path)"))),
+            other => other,
+        };
         let mut out = self.publish_save(id, &target, bytes, incremental, write)?;
         if !scripts.is_empty()
             && let Some(o) = out.as_object_mut()
