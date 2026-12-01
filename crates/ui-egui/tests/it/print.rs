@@ -1348,6 +1348,67 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 }
 
 #[test]
+fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+    let mut h = harness();
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source =
+        Some(Arc::new(|p| if p == "Printer A" { vec![("A form".into(), (300.0, 500.0))] } else { vec![("B form".into(), (350.0, 550.0))] }));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    h.open();
+    h.settle();
+    h.set("paper", json!("A form"));
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None }));
+    h.state_mut().print_draft.driver_settings_error = Some("A driver error".into());
+    h.pick(Some("Printer B"));
+    assert_ne!(h.state().print_draft.paper_name(), "A form");
+    assert!(!h.state().print_draft.papers.iter().any(|(name, _)| name == "A form"));
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+    assert!(h.state().print_draft.papers_loading());
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "B form");
+
+    // A standard override survives a switch to an unremembered destination; app-added paper does too.
+    h.state_mut().print_draft.setups.clear();
+    h.set("paper", json!("A4"));
+    h.pick(Some("Printer A"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    h.action("custom");
+    let unit = h.state().print_draft.units.per_point();
+    h.add_custom("Shared custom", 320.0 * unit, 520.0 * unit);
+    h.pick(Some("Printer B"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "Shared custom");
+
+    // The user's later choice wins even while the remembered form's refresh is pending.
+    h.pick(Some("Printer A"));
+    h.settle();
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None }));
+    h.pick(Some("Printer B"));
+    h.set("paper", json!("A4"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+
+    // Page Setup's nonstandard form belongs to its driver, including under Label stock.
+    let d = &mut h.state_mut().print_draft;
+    d.apply_driver_paper("A setup form".into(), (330.0, 530.0));
+    d.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
+    d.change_printer_papers();
+    assert_eq!(d.paper, pdfcraft_engine::print::LABEL_PAPER);
+    d.set_handling(pdfcraft_ui_egui::PrintHandling::Size);
+    assert_ne!(d.paper_name(), "A setup form");
+}
+
+#[test]
 fn printer_list_refresh_resets_unoverridden_custom_paper_when_default_printer_changes() {
     let mut h = harness();
     let initial_printers = vec![printer("Label Printer", true), printer("Laser Printer", false)];
