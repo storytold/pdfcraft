@@ -170,7 +170,22 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize, tagged: &[[
             e[1] = e[1].min(b.rect[0]);
         }
     }
-    let all = text.iter().map(|b| b.text.chars().count()).fold(0usize, usize::saturating_add);
+    // A table across a gutter in a band (a ruled one, or a tagged one with a row whose cells
+    // stand on both sides of one) is one object across the columns, as a picture is: its cells'
+    // text is neither a column's nor running text set across the page, and says nothing about
+    // whether the page's text is set in columns. The share is of the rest.
+    let rows = tagged_rows(text);
+    let tables: std::collections::BTreeSet<u32> =
+        rows.iter().filter(|(_, r)| r.3 && gutters.iter().any(|e| r.0 < e[0] && r.1 > e[1])).map(|((t, _), _)| *t).collect();
+    let in_table = |b: &Block| match b.cell {
+        Some(c) => tables.contains(&c.table),
+        None => centred_in(&b.rect, &across),
+    };
+    let all = text
+        .iter()
+        .filter(|b| !(matches!(part_of(&b.rect), Some(Part::Top | Part::Bottom)) && in_table(b)))
+        .map(|b| b.text.chars().count())
+        .fold(0usize, usize::saturating_add);
     let in_columns = chars.iter().copied().fold(0usize, usize::saturating_add);
     let share = |n: usize, of: usize| n as f64 / of.max(1) as f64;
     let per_column = PER_COLUMN * 2.0 / n as f64;
@@ -656,10 +671,12 @@ fn centred_in(r: &[f64; 4], grids: &[&[f64; 4]]) -> bool {
 /// of them doesn't tell where a gutter is; one that reaches only part of the way across, as a
 /// listing set full width above the columns does, would hide the gutter between columns set below
 /// it. A block in the cells of a ruled table (`grids`) that spans them all is part of one object
-/// across them, as a block that spans them is.
-fn slab<'a>(text: &[&'a Block], grids: &[[f64; 4]], left: f64, width: f64, n: usize) -> Vec<&'a Block> {
+/// across them, as a block that spans them is, and so, with `tagged`, is one in a tagged table
+/// whose row stands across them all ([`tagged_spanning`]).
+fn slab<'a>(text: &[&'a Block], grids: &[[f64; 4]], left: f64, width: f64, n: usize, tagged: bool) -> Vec<&'a Block> {
     let (from, to) = (left + window(0, n)[0] * width, left + window(n.saturating_sub(2), n)[1] * width);
-    let wide: Vec<&[f64; 4]> = grids.iter().filter(|g| g[0] <= from && g[2] >= to).collect();
+    let tagged = if tagged { tagged_spanning(text, from, to) } else { Vec::new() };
+    let wide: Vec<&[f64; 4]> = grids.iter().chain(&tagged).filter(|g| g[0] <= from && g[2] >= to).collect();
     let spans = |b: &Block| (b.rect[0] <= from && b.rect[2] >= to) || centred_in(&b.rect, &wide);
     let centre = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
     let mut across: Vec<f64> = text.iter().filter(|b| spans(b)).map(|b| centre(b)).collect();
@@ -678,6 +695,35 @@ fn slab<'a>(text: &[&'a Block], grids: &[[f64; 4]], left: f64, width: f64, n: us
     }
     let best = chars.iter().enumerate().max_by_key(|(k, c)| (**c, std::cmp::Reverse(*k))).map_or(0, |(k, _)| k);
     text.iter().copied().filter(|b| !spans(b) && stretch(b) == best).collect()
+}
+
+/// The boxes ([`tagged_tables`]) of the tagged tables of `text` with a row (ISO 32000-2
+/// §14.8.4.8.2, `TR`) whose cells stand side by side from `from` or before it to `to` or past it:
+/// a table across every place a gutter may be, one object, as a ruled table across them is. A
+/// table whose rows each stand in one column (an index's entries, a column's own table) is not.
+fn tagged_spanning(text: &[&Block], from: f64, to: f64) -> Vec<[f64; 4]> {
+    let rows = tagged_rows(text);
+    let mut spanning: Vec<u32> = rows.iter().filter(|(_, r)| r.3 && r.0 <= from && r.1 >= to).map(|((t, _), _)| *t).collect();
+    spanning.dedup();
+    let boxes = tagged_tables(text);
+    spanning.iter().filter_map(|t| boxes.get(t).copied()).collect()
+}
+
+/// The rows of the tagged tables of `text`, by table and row number: how far left and right their
+/// cells' text reaches, the first cell's number, and whether the row has another cell (side by
+/// side with it, or under it).
+type TaggedRows = std::collections::BTreeMap<(u32, u32), (f64, f64, u32, bool)>;
+
+/// The [`TaggedRows`] of `text`.
+fn tagged_rows(text: &[&Block]) -> TaggedRows {
+    let mut rows = TaggedRows::new();
+    for b in text {
+        let Some(c) = b.cell else { continue };
+        rows.entry((c.table, c.row))
+            .and_modify(|r| *r = (r.0.min(b.rect[0]), r.1.max(b.rect[2]), r.2, r.3 || r.2 != c.cell))
+            .or_insert((b.rect[0], b.rect[2], c.cell, false));
+    }
+    rows
 }
 
 /// The page's natural word space (points): the median gap between the words of the last rows of
@@ -717,7 +763,19 @@ fn word_space(text: &[&Block]) -> Option<f64> {
 /// cross, at least [`GUTTER_SPACES`] of the page's word spaces wide (and [`MIN_GUTTER`] `em`, or
 /// [`UNMEASURED_GUTTER`] `em` when the spaces are not known). `None` when one has no such strip
 /// or two strips meet. The text of ruled tables (`grids`) is weighed as [`slab`] says.
+///
+/// Where the text shows no gutters, they are looked for again with each tagged table whose row
+/// stands across every place a gutter may be taken as one object, as a ruled table is: its cells,
+/// set where the table's columns fall, cover the gutters of the page's columns beside it (a
+/// booklet's table under the last lines of a chapter). A table whose rows' cells each stand in
+/// one column hides no gutter; it is looked past only when there is none to find otherwise, as
+/// the tags may set an index's lines across its columns as rows of one table.
 fn gutters(text: &[&Block], grids: &[[f64; 4]], left: f64, width: f64, em: f64, n: usize) -> Option<Vec<[f64; 2]>> {
+    gutters_in(text, grids, left, width, em, n, false).or_else(|| gutters_in(text, grids, left, width, em, n, true))
+}
+
+/// The gutters of [`gutters`], looked for past the tagged tables across the page when `tagged`.
+fn gutters_in(text: &[&Block], grids: &[[f64; 4]], left: f64, width: f64, em: f64, n: usize, tagged: bool) -> Option<Vec<[f64; 2]>> {
     let narrowest = word_space(text).map_or(UNMEASURED_GUTTER * em, |s| (GUTTER_SPACES * s).max(MIN_GUTTER * em));
     let bins = (width.ceil() as usize).clamp(1, MAX_BINS);
     let step = width / bins as f64;
@@ -726,7 +784,7 @@ fn gutters(text: &[&Block], grids: &[[f64; 4]], left: f64, width: f64, em: f64, 
     let end_bin = |x: f64| (((x - left) / step).ceil().max(0.0) as usize).min(bins);
     // Characters over each bin, by a difference array.
     let mut diff = vec![0i64; bins + 1];
-    for b in slab(text, grids, left, width, n) {
+    for b in slab(text, grids, left, width, n, tagged) {
         let count = i64::try_from(b.text.chars().count()).unwrap_or(i64::MAX / 4);
         let (a, z) = (bin(b.rect[0]), end_bin(b.rect[2]));
         if let Some(d) = diff.get_mut(a) {

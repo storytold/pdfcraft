@@ -4667,6 +4667,84 @@ fn a_tagged_table_under_the_columns_is_in_the_band_below() {
     assert!(crate::columns::columns(&p).is_none_or(|s| s.columns.len() < 3));
 }
 
+/// The end of a chapter in three columns over a burden table set across the page, as a booklet's
+/// last page sets it: a few lines in each column, a title, a tagged table whose header cells and
+/// figures stand across both gutters, and footnotes. The table is one object across the columns,
+/// as a ruled table is: the gutters are looked for beside it, not through its cells, and its text
+/// is not the page's running text when the share in columns is weighed. The page is three
+/// columns over the band; without its table the band's text alone weighs as before.
+#[test]
+fn a_tagged_table_across_the_page_under_short_columns_is_in_the_band() {
+    // Text of `n` characters.
+    let text = |n: usize| "lorem ipsum dolor sit amet ".chars().cycle().take(n).collect::<String>();
+    let at = |n: usize, r: [f64; 4]| Block { size: 10.0, ..block(&text(n), r[0], r[1], r[2], r[3]) };
+    let mut blocks = vec![
+        at(198, [42.0, 702.3, 213.9, 759.3]),
+        at(44, [221.3, 736.8, 390.7, 759.3]),
+        at(73, [221.3, 704.8, 390.9, 727.3]),
+        at(115, [400.6, 725.3, 572.5, 759.3]),
+        at(28, [400.6, 713.8, 572.5, 736.3]),
+        Block { size: 12.0, bold: true, ..block("Estimated Average Burden for Each Kind of Filer, by Activity", 42.0, 688.0, 399.2, 705.2) },
+    ];
+    let cell = |table: u32, row: u32, cell: u32, n: usize, r: [f64; 4]| Block {
+        size: 8.5,
+        cell: Some(CellTag { table, row, cell, ..CellTag::default() }),
+        ..at(n, r)
+    };
+    let header = [
+        (0, 14, [362.7, 671.4, 428.1, 683.5]),
+        (1, 20, [325.4, 656.3, 414.4, 668.4]),
+        (2, 24, [520.8, 635.3, 562.7, 668.4]),
+        (3, 16, [46.2, 609.7, 114.3, 621.8]),
+        (4, 21, [170.5, 609.7, 216.6, 632.3]),
+        (5, 11, [241.7, 609.7, 264.9, 632.3]),
+        (6, 14, [295.9, 609.7, 328.3, 632.3]),
+        (7, 13, [350.5, 609.7, 388.8, 632.3]),
+        (8, 30, [403.3, 609.7, 452.6, 653.3]),
+        (9, 9, [474.2, 609.7, 497.0, 632.3]),
+    ];
+    for (k, n, r) in header {
+        let row = match k {
+            0 => 0,
+            1 | 2 => 1,
+            _ => 2,
+        };
+        blocks.push(cell(1, row, k, n, r));
+    }
+    for (row, y) in [595.3, 583.7, 572.1, 560.5].into_iter().enumerate() {
+        let row = u32::try_from(row).unwrap() + 3;
+        let figures = [
+            (14, 46.2, 125.0),
+            (4, 165.1, 184.9),
+            (2, 254.0, 262.5),
+            (1, 315.0, 319.3),
+            (1, 372.5, 376.7),
+            (1, 431.1, 435.4),
+            (1, 490.0, 494.2),
+            (4, 531.6, 548.6),
+        ];
+        for (k, (n, x0, x1)) in figures.into_iter().enumerate() {
+            blocks.push(cell(1, row, u32::try_from(k).unwrap(), n, [x0, y, x1, y + 9.4]));
+        }
+    }
+    for (n, r) in [(52, [46.0, 537.2, 212.5, 546.1]), (37, [46.0, 526.2, 167.9, 535.1]), (261, [46.0, 504.2, 546.7, 524.1])] {
+        blocks.push(cell(2, 0, 0, n, r));
+    }
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let split = crate::columns::columns(&p).expect("three columns");
+    assert_eq!(split.columns.len(), 3, "{:?}", split.gutters);
+    assert_eq!(split.bottom.blocks.iter().filter(|b| b.cell.is_some_and(|c| c.table == 1)).count(), 42, "{:?}", split.bottom.blocks);
+    assert!(split.columns.iter().all(|c| c.blocks.iter().all(|b| b.cell.is_none())));
+    // The same page with as much text set across it in the band below, but no table: a few lines
+    // side by side over a page of one column, not columns.
+    let mut plain = p.clone();
+    for b in plain.blocks.iter_mut().filter(|b| b.cell.is_some_and(|c| c.table == 1)) {
+        b.cell = None;
+        b.rect = [46.0, b.rect[1], 546.7, b.rect[3]];
+    }
+    assert!(crate::columns::columns(&plain).is_none_or(|s| s.columns.len() < 3));
+}
+
 /// A heading set at the foot of the first column, under all the columns' text and nearer the
 /// band below than that text, heads the band (a chart's title over the chart across the page): it
 /// is the band's, not the first column's last paragraph. One nearer the column text stays there.
