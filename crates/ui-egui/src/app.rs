@@ -336,6 +336,8 @@ impl PdfCraftApp {
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
             managed_windows: false,
+            #[cfg(target_os = "linux")]
+            document_windows_blocked: false,
             document_window_count: 1,
             window_close_requested: false,
             window_close_ready: false,
@@ -480,6 +482,8 @@ impl PdfCraftApp {
             last_copied_image: None,
             last_copied_file: None,
             clipboard,
+            #[cfg(target_os = "linux")]
+            wayland_clipboard: false,
             page_props_draft: None,
             delete_pages_draft: None,
             form_preview: false,

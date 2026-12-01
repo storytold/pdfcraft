@@ -1,4 +1,4 @@
-# Moving a PDF tab to a window on Windows
+# Moving a PDF tab to a window on Windows and Linux
 
 Drag a document tab out of the window and release it to move the document into a native
 PdfCraft window. Horizontal drags still reorder tabs; Escape cancels a drag. A small vertical
@@ -22,9 +22,13 @@ Requests for the same file while it is still loading, including a pending passwo
 join the existing open across windows instead of starting another read. The requested
 destination, display settings and tool stay with the owning window.
 
-Each window asks about its own unsaved work before closing. Closing the original window
-leaves the other windows running; the original event loop stays hidden until the last window
-closes. A subsequent file-open request can reveal the original window again. Preferences
+Each window asks about its own unsaved work before closing. On Linux, **Quit** asks each
+window in turn and exits the application only after all save guards finish; Cancel stops
+the remaining quit. The OS close button still closes only its own document window. Closing the original window
+leaves the other documents running. On Windows and X11 the original event loop stays hidden
+until the last window closes; a subsequent file-open request can reveal it again. Wayland
+cannot hide that window, so a remaining document window moves into it instead, retaining
+its live document, view, dialogs and work in progress. Preferences
 are shared, and reopening a session collects saved-file entries from the windows. Window
 positions and arrangements are not restored across application restarts.
 The host permits sixteen document windows, reserving the original window's slot while it is
@@ -33,8 +37,22 @@ and automation receives a refusal explaining the window limit.
 Close detached windows before checking for or installing an application update, so a restart
 cannot bypass another window's save guard.
 
-This change enables native document windows on Windows. macOS, Linux and the browser keep
-their current lifecycle. Moving tabs between existing windows is not part of this change.
+Linux uses the same shared-engine document windows as Windows, including on X11 and Wayland.
+The Wayland compositor chooses a new window's position; desktop drop coordinates are not
+invented or sent as placement requests. Each detached Wayland window uses its own event-based
+clipboard backend, following the backend selected for the running application.
+
+On Linux, restore the main window from full screen before moving a tab; on Wayland also restore it
+from maximized. Those states make the framework embed a document window instead of opening
+a native one, so the move command refuses them and keeps the document in its source window.
+If the main window enters one of those states while other document windows exist, PdfCraft
+restores it and announces why. The document windows resume when the window system confirms
+the restored state; their native windows may be recreated during this transition, while
+their documents and edits remain in memory. An integration without native viewport support
+also refuses the move instead of reporting an embedded layer as a new document window.
+
+macOS and the browser keep their current lifecycle. Moving tabs between existing windows is
+not part of this change.
 
 ## Implementation and accessibility
 
@@ -47,13 +65,20 @@ histories stay in memory. Watch notifications wait for the window that owns the 
 The menu alternative provides the action without dragging. Standard menu items expose their
 names, roles and enabled state through AccessKit. Each native window exposes its document
 title. Automated tests cover the keyboard menu, drag cancellation, reordering, document
-ownership, split views and close guards. Native Windows pointer capture, multi-monitor DPI
-placement and screen-reader output still require a test on Windows.
+ownership, split views and close guards. Linux-specific tests cover compositor placement,
+native-window refusal and restoration, clipboard transfers, and moving a remaining window
+into the root while keeping its work and file intake. Native pointer capture, multi-monitor
+DPI, Wayland compositor behavior and screen-reader output require tests on the actual platforms.
 
 ## Sources and scope
 
 Behavior follows the operator's requested workflow and the existing PdfCraft request
-[#1683](https://github.com/storytold/pdfcraft/issues/1683). The earlier Windows proposal
+[#1683](https://github.com/storytold/pdfcraft/issues/1683) and
+[#8889](https://github.com/storytold/pdfcraft/issues/8889). Linux support extends the live-document
+window host proposed in [#8747](https://github.com/storytold/pdfcraft/pull/8747), which it depends on.
+The general viewport proposal [#5357](https://github.com/storytold/pdfcraft/pull/5357) is separate;
+this extension keeps the existing shared engine and unsaved in-memory documents.
+The earlier Windows proposal
 [#3753](https://github.com/storytold/pdfcraft/pull/3753) by durtyrobbin informed the lifecycle
 requirements. This implementation uses the current shared framework and retains one engine;
 it does not import that proposal's obsolete UI. The operator requested an upstream pull

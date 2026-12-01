@@ -1,4 +1,4 @@
-//! Windows document tear-off, using the framework's tab gesture and native document windows.
+//! Windows and Linux document tear-off, using the framework's tab gesture and native document windows.
 //!
 //! All windows use one engine, file watch and autosave timer. A window borrows those services
 //! for its pass; moving a tab never serializes or reopens the PDF, including unsaved documents.
@@ -6,6 +6,14 @@
 use crate::PdfCraftApp;
 
 pub(crate) const MAX_DOCUMENT_WINDOWS: usize = 16;
+
+/// Ask the native host to quit every document window through its save guard.
+/// Apple Quit events and the macOS menu use the same request, independent of OS window close.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub fn request_application_quit(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("pdfcraft-application-quit"), true));
+    ctx.request_repaint();
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Default)]
@@ -42,6 +50,17 @@ pub(crate) struct WindowOpenRequest {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn document_windows_blocked(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.document_windows_blocked
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     /// Whether this view can move without leaving a dialog or background edit behind.
     pub fn can_detach_tab(&self, key: u64) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +71,7 @@ impl PdfCraftApp {
             return false;
         }
         self.managed_windows
+            && !self.document_windows_blocked()
             && self.document_window_count < MAX_DOCUMENT_WINDOWS
             && !self.window_close_requested
             && !self.window_close_ready
@@ -97,6 +117,14 @@ mod native {
         root_hidden: bool,
         command_window: Option<u64>,
         closing_settings: Option<crate::settings::PdfCraftSettings>,
+        #[cfg(target_os = "linux")]
+        restoring_root: bool,
+        #[cfg(target_os = "linux")]
+        require_native: bool,
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+        quitting: bool,
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+        quit_window: Option<u64>,
     }
 
     struct Window {
@@ -105,6 +133,8 @@ mod native {
         initial_rect: Option<Rect>,
         focus_requested: bool,
         viewport: Option<ViewportId>,
+        #[cfg(target_os = "linux")]
+        clipboard_ready: bool,
     }
 
     /// Only the active pass holds the engine and its monitoring services. Restore them even
@@ -130,9 +160,32 @@ mod native {
         /// Opt in only from a desktop host that renders and retains every detached window.
         pub fn new(mut root: PdfCraftApp) -> Self {
             root.managed_windows = true;
-            let host = Self { root, windows: Vec::new(), next: 0, root_hidden: false, command_window: None, closing_settings: None };
+            let host = Self {
+                root,
+                windows: Vec::new(),
+                next: 0,
+                root_hidden: false,
+                command_window: None,
+                closing_settings: None,
+                #[cfg(target_os = "linux")]
+                restoring_root: false,
+                #[cfg(target_os = "linux")]
+                require_native: false,
+                #[cfg(any(target_os = "macos", target_os = "linux", test))]
+                quitting: false,
+                #[cfg(any(target_os = "macos", target_os = "linux", test))]
+                quit_window: None,
+            };
             host.sync_pending_paths();
             host
+        }
+
+        /// Require actual OS viewports instead of the framework's embedded fallback.
+        /// The Linux desktop host opts in; modeled hosts may still render embedded windows.
+        #[cfg(target_os = "linux")]
+        pub fn require_native_windows(mut self) -> Self {
+            self.require_native = true;
+            self
         }
 
         /// The original window, for a host that configures or drives it after construction.
@@ -141,6 +194,8 @@ mod native {
         }
 
         fn collect(&mut self, ctx: &egui::Context) {
+            #[cfg(target_os = "linux")]
+            self.update_native_window_availability(ctx);
             let mut arrivals = Vec::new();
             // Reserve the original window's slot while hidden: a later file-open can reveal
             // it without exceeding the same limit used when admitting a detach command.
@@ -148,6 +203,10 @@ mod native {
             for index in 0..=self.windows.len() {
                 let source = if index == 0 { &mut self.root } else { &mut self.windows[index - 1].app };
                 let Some((key, position)) = source.detach_request.take() else { continue };
+                if source.document_windows_blocked() {
+                    source.notify_tr("This window cannot open another native document window");
+                    continue;
+                }
                 if room == 0 {
                     source.notify_tr("Close a window before opening another document window");
                     continue;
@@ -166,7 +225,10 @@ mod native {
             for (app, position) in arrivals {
                 self.next = self.next.saturating_add(1);
                 let size = Vec2::new(1100.0, 760.0);
-                let position = position.or_else(|| ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.min + Vec2::splat(32.0))));
+                let position = WindowHost::of(ctx)
+                    .positions_reported()
+                    .then(|| position.or_else(|| ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.min + Vec2::splat(32.0)))))
+                    .flatten();
                 let initial_rect = position.map(|position| {
                     let monitors = WindowHost::of(ctx).monitors();
                     let scale = ctx.pixels_per_point();
@@ -178,7 +240,15 @@ mod native {
                     // a drop near the taskbar or on a screen to the left of the primary one.
                     DocumentWindow::cascade_in(rect, size, &monitors, scale, 0.0)
                 });
-                self.windows.push(Window { key: self.next, app, initial_rect, focus_requested: false, viewport: None });
+                self.windows.push(Window {
+                    key: self.next,
+                    app,
+                    initial_rect,
+                    focus_requested: false,
+                    viewport: None,
+                    #[cfg(target_os = "linux")]
+                    clipboard_ready: false,
+                });
                 ctx.request_repaint();
             }
             self.update_window_count();
@@ -189,6 +259,128 @@ mod native {
             for window in &mut self.windows {
                 window.app.document_window_count = self.root.document_window_count;
             }
+        }
+
+        /// Ask one window at a time: Cancel stops the application quit before another
+        /// window is touched, while each existing guard still owns its Save As and drafts.
+        #[cfg(any(target_os = "macos", target_os = "linux", test))]
+        fn advance_application_quit(&mut self, ctx: &egui::Context) {
+            let requested = ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::new("pdfcraft-application-quit"))).unwrap_or(false);
+            if requested && !self.quitting {
+                self.closing_settings = Some(self.combined_settings());
+                self.quitting = true;
+            }
+            if !self.quitting {
+                return;
+            }
+            if let Some(key) = self.quit_window {
+                let app = if key == 0 { Some(&self.root) } else { self.windows.iter().find(|window| window.key == key).map(|window| &window.app) };
+                if let Some(app) = app {
+                    if !app.window_close_ready {
+                        if !app.window_close_requested && !app.quitting() {
+                            // A cancelled or failed save, or an unfinished OCR review, holds
+                            // this window and calls off the rest of the application quit.
+                            self.quitting = false;
+                            self.quit_window = None;
+                            self.closing_settings = None;
+                        }
+                        return;
+                    }
+                }
+                self.quit_window = None;
+            }
+            let next = if !self.root_hidden && !self.root.window_close_ready {
+                self.root.window_close_requested = true;
+                Some(0)
+            } else {
+                self.windows.iter_mut().find(|window| !window.app.window_close_ready).map(|window| {
+                    window.app.window_close_requested = true;
+                    window.focus_requested = true;
+                    window.key
+                })
+            };
+            self.quit_window = next;
+            if next == Some(0) {
+                for command in [egui::ViewportCommand::Visible(true), egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        #[cfg(target_os = "linux")]
+        fn update_native_window_availability(&mut self, ctx: &egui::Context) {
+            let host = WindowHost::of(ctx);
+            let blocked = self.require_native && !host.opens_windows();
+            self.root.document_windows_blocked = blocked;
+            for window in &mut self.windows {
+                window.app.document_windows_blocked = blocked;
+            }
+        }
+
+        /// A full-screen root (or maximized Wayland root) would make DocumentWindow
+        /// embed every child. Restore it and wait for confirmation instead.
+        #[cfg(target_os = "linux")]
+        fn prepare_native_windows(&mut self, ctx: &egui::Context) -> bool {
+            let host = WindowHost::of(ctx);
+            let restoring = self.require_native && !host.opens_windows() && !self.windows.is_empty();
+            if restoring {
+                self.root.set_screen_mode(craft::ui::shell::ScreenMode::Standard);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                if !self.restoring_root {
+                    self.root.notify_tr("The main window was restored to keep the other document windows separate");
+                }
+                ctx.request_repaint();
+            }
+            self.restoring_root = restoring;
+            !restoring
+        }
+
+        /// Wayland cannot hide the event-loop window. Keep a remaining document in that
+        /// window instead, retaining its drafts and pending work as well as its views.
+        #[cfg(target_os = "linux")]
+        fn rehome_to_root(&mut self, ctx: &egui::Context) {
+            if self.windows.is_empty() {
+                return;
+            }
+            let mut window = self.windows.remove(0);
+            std::mem::swap(&mut self.root, &mut window.app);
+            // These services belong to the process, while the rest of the app follows
+            // the document window being moved into the original OS viewport.
+            std::mem::swap(&mut self.root.session, &mut window.app.session);
+            std::mem::swap(&mut self.root.watch, &mut window.app.watch);
+            std::mem::swap(&mut self.root.watch_changes, &mut window.app.watch_changes);
+            std::mem::swap(&mut self.root.autosave, &mut window.app.autosave);
+            std::mem::swap(&mut self.root.intake, &mut window.app.intake);
+            std::mem::swap(&mut self.root.settings, &mut window.app.settings);
+            std::mem::swap(&mut self.root.updater, &mut window.app.updater);
+            std::mem::swap(&mut self.root.control, &mut window.app.control);
+            std::mem::swap(&mut self.root.control_server, &mut window.app.control_server);
+            std::mem::swap(&mut self.root.os_events, &mut window.app.os_events);
+            std::mem::swap(&mut self.root.at_exit, &mut window.app.at_exit);
+            self.root.window_title.clear();
+            self.root.page_title.clear();
+            if self.root.wayland_clipboard && !window.clipboard_ready {
+                self.root.use_wayland_clipboard(ctx);
+            }
+            self.root_hidden = false;
+            if !self.quitting {
+                self.closing_settings = None;
+            }
+            if self.quit_window == Some(0) {
+                self.quit_window = None;
+            } else if self.quit_window == Some(window.key) {
+                self.quit_window = Some(0);
+            }
+            if self.command_window == Some(window.key) {
+                self.command_window = None;
+            }
+            self.update_window_count();
+            self.sync_pending_paths();
+            self.root.notify_tr("The remaining document window moved into this window");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
         }
 
         fn sync_pending_paths(&self) {
@@ -325,6 +517,10 @@ mod native {
             child.printer_source.clone_from(&self.printer_source);
             child.two_sided_source.clone_from(&self.two_sided_source);
             child.os_key_store_ids = self.os_key_store_ids;
+            #[cfg(target_os = "linux")]
+            {
+                child.wayland_clipboard = self.wayland_clipboard;
+            }
             child.ocr_verify.dictionary_dir.clone_from(&self.ocr_verify.dictionary_dir);
             // Move every view of this document together: split-view typing stays with its
             // document and cannot be lost by closing a view left in another window.
@@ -390,6 +586,10 @@ mod native {
         }
 
         fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            #[cfg(target_os = "linux")]
+            self.update_native_window_availability(ctx);
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
+            self.advance_application_quit(ctx);
             if self.root_hidden {
                 self.root.window_close_ready = false;
             }
@@ -410,14 +610,24 @@ mod native {
 
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
             let ctx = ui.ctx().clone();
+            #[cfg(target_os = "linux")]
+            let native_windows_ready = self.prepare_native_windows(&ctx);
             if !self.root_hidden {
                 self.root.ui(ui, frame);
             }
             for window in &mut self.windows {
+                // Until the compositor confirms the restored root, do not let the
+                // framework replace a native document window with an embedded layer.
+                #[cfg(target_os = "linux")]
+                if !native_windows_ready {
+                    continue;
+                }
                 let mut settings = shared_settings(&self.root);
                 let title = window.app.window_title.clone();
                 let focus = std::mem::take(&mut window.focus_requested);
                 let mut viewport = window.viewport;
+                #[cfg(target_os = "linux")]
+                let mut clipboard_ready = window.clipboard_ready;
                 with_shared(&mut self.root, &mut window.app, |app| {
                     if shared_settings(app) != settings {
                         app.apply_settings(&settings);
@@ -432,6 +642,13 @@ mod native {
                     let shown = document.show(ui, |ui, _| {
                         let ctx = ui.ctx().clone();
                         viewport = Some(ctx.viewport_id());
+                        #[cfg(target_os = "linux")]
+                        if !clipboard_ready {
+                            if app.wayland_clipboard {
+                                app.use_wayland_clipboard(&ctx);
+                            }
+                            clipboard_ready = true;
+                        }
                         if focus {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -447,6 +664,10 @@ mod native {
                     settings = shared_settings(app);
                 });
                 window.viewport = viewport;
+                #[cfg(target_os = "linux")]
+                {
+                    window.clipboard_ready = clipboard_ready;
+                }
                 if shared_settings(&self.root) != settings {
                     self.root.apply_settings(&settings);
                     self.root.set_reading_colors(self.root.reading_colors);
@@ -455,9 +676,14 @@ mod native {
             self.route_opens(&ctx);
             self.collect(&ctx);
             self.recheck_closes(&ctx);
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
+            self.advance_application_quit(&ctx);
             // Save while closed windows still hold their quit-time session snapshots.
             if self.root.window_close_ready || self.windows.iter().any(|window| window.app.window_close_ready) {
-                if (self.root_hidden || self.root.window_close_ready) && self.windows.iter().all(|window| window.app.window_close_ready) {
+                if self.closing_settings.is_none()
+                    && (self.root_hidden || self.root.window_close_ready)
+                    && self.windows.iter().all(|window| window.app.window_close_ready)
+                {
                     self.closing_settings = Some(self.combined_settings());
                 }
                 self.save_all();
@@ -478,6 +704,11 @@ mod native {
                 } else if !self.root_hidden {
                     for index in (0..self.root.views.len()).rev() {
                         self.root.close_tab(index);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if self.require_native && !WindowHost::of(&ctx).positions_reported() {
+                        self.rehome_to_root(&ctx);
+                        return;
                     }
                     self.root_hidden = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -561,6 +792,249 @@ mod native {
                 assert!(child.session.get(id).unwrap().dirty);
             }));
             assert!(host.root.session.get(id).is_some());
+        }
+
+        #[test]
+        fn application_quit_reaches_a_dirty_detached_document_and_cancel_stops_other_windows() {
+            for dirty_root in [false, true] {
+                let ctx = egui::Context::default();
+                let mut host = NativeWindows::new(app());
+                let child_id = host.root.views[0].id;
+                let key = host.root.views[0].view_key();
+                assert!(host.root.request_detach_tab(key, None));
+                host.collect(&ctx);
+                let root_id = host.root.views[0].id;
+                host.root.session.apply(child_id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                if dirty_root {
+                    host.root.session.apply(root_id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                }
+                super::super::request_application_quit(&ctx);
+                host.advance_application_quit(&ctx);
+                host.root.run_close_path(&ctx);
+                host.advance_application_quit(&ctx);
+                if dirty_root {
+                    assert!(host.root.quitting());
+                    assert!(!host.windows[0].app.window_close_requested, "another window waits until the current guard finishes");
+                    let dialog = host.root.close_guard_dialog.unwrap();
+                    assert!(host.root.dialogs.cancel_by_id(&ctx, dialog));
+                    host.root.close_guard_pass(&ctx);
+                } else {
+                    assert!(host.root.window_close_ready);
+                    assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                        child.run_close_path(&ctx);
+                        assert!(child.quitting(), "Quit reached the detached window's save guard");
+                        let dialog = child.close_guard_dialog.unwrap();
+                        assert!(child.dialogs.cancel_by_id(&ctx, dialog));
+                        child.close_guard_pass(&ctx);
+                    }));
+                }
+                host.advance_application_quit(&ctx);
+                assert!(!host.quitting);
+                assert!(!host.windows[0].app.window_close_ready);
+                assert!(host.root.session.get(child_id).unwrap().dirty);
+                assert!(host.windows[0].app.views.iter().any(|view| view.id == child_id));
+                if dirty_root {
+                    assert!(host.root.session.get(root_id).unwrap().dirty);
+                }
+            }
+        }
+
+        #[test]
+        fn application_quit_waits_for_each_window_and_snapshots_the_whole_session_first() {
+            let ctx = egui::Context::default();
+            let mut root = PdfCraftApp::for_unit_tests();
+            let bytes = root.session.create_blank(300.0, 400.0, 3).unwrap();
+            for name in ["first.pdf", "second.pdf"] {
+                root.open_bytes(&ctx, name, Some(format!("/tmp/{name}")), bytes.as_ref().clone()).unwrap();
+            }
+            root.reopen_last_session = true;
+            let mut host = NativeWindows::new(root);
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            super::super::request_application_quit(&ctx);
+            host.advance_application_quit(&ctx);
+            let snapshot = host.closing_settings.as_ref().unwrap().session.last_session.clone();
+            assert!(snapshot.as_deref().is_some_and(|session| session.contains("first.pdf") && session.contains("second.pdf")));
+            assert!(!host.windows[0].app.window_close_requested);
+            host.root.run_close_path(&ctx);
+            host.advance_application_quit(&ctx);
+            assert!(host.windows[0].app.window_close_requested);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| child.run_close_path(&ctx)));
+            host.advance_application_quit(&ctx);
+            assert!(host.root.window_close_ready);
+            assert!(host.windows[0].app.window_close_ready);
+            assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, snapshot);
+        }
+
+        #[cfg(target_os = "linux")]
+        fn native_context(backend: craft::host::target::Backend, state: craft::host::target::WindowState) -> egui::Context {
+            let ctx = egui::Context::default();
+            let mut shell = craft::host::target::ShellInfo::default().backend(backend);
+            std::sync::Arc::make_mut(&mut shell.window).state = state;
+            let spec = craft::ui::InstallSpec::new(shell, std::sync::Arc::new(craft::window::system::NoWindows));
+            craft::ui::shell::embed::install(&ctx, spec, &crate::fonts::ui_fonts(crate::i18n::Lang::EN)).unwrap();
+            ctx.set_embed_viewports(false);
+            ctx
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn wayland_leaves_placement_to_the_compositor_and_refuses_a_native_fallback() {
+            use craft::host::target::{Backend, WindowState};
+            let ctx = native_context(Backend::Wayland, WindowState::Normal);
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, Some(egui::pos2(1500.0, 1000.0))));
+            host.collect(&ctx);
+            assert_eq!(host.windows.len(), 1);
+            assert!(host.windows[0].initial_rect.is_none(), "Wayland receives no invented desktop position");
+            for (backend, state) in
+                [(Backend::Wayland, WindowState::Maximized), (Backend::Wayland, WindowState::Fullscreen), (Backend::X11, WindowState::Fullscreen)]
+            {
+                let ctx = native_context(backend, state);
+                let mut host = NativeWindows::new(app()).require_native_windows();
+                let key = host.root.views[0].view_key();
+                assert!(host.root.request_detach_tab(key, None));
+                host.collect(&ctx);
+                assert!(host.windows.is_empty(), "the document stays in the source instead of an embedded window");
+                assert!(host.root.tab_with_key(key).is_some());
+                assert!(!host.root.request_detach_tab(key, None));
+                assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("native document window"));
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_linux_host_that_requires_native_windows_refuses_an_embedded_integration() {
+            let ctx = egui::Context::default();
+            PdfCraftApp::install_runtime(&ctx);
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            host.update_native_window_availability(&ctx);
+            let key = host.root.views[0].view_key();
+            assert!(!host.root.request_detach_tab(key, None));
+            assert!(host.root.tab_with_key(key).is_some());
+            assert!(host.windows.is_empty());
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn linux_restores_a_covering_root_before_mounting_its_existing_documents() {
+            use craft::host::target::{Backend, WindowState};
+            for (backend, state) in
+                [(Backend::Wayland, WindowState::Maximized), (Backend::Wayland, WindowState::Fullscreen), (Backend::X11, WindowState::Fullscreen)]
+            {
+                let ctx = native_context(backend, WindowState::Normal);
+                let mut host = NativeWindows::new(app()).require_native_windows();
+                let (id, key) = (host.root.views[0].id, host.root.views[0].view_key());
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                assert!(host.root.request_detach_tab(key, None));
+                host.collect(&ctx);
+                let covering = native_context(backend, state);
+                let output = covering.run_logic(&egui::RawInput::default(), |ctx| assert!(!host.prepare_native_windows(ctx)));
+                assert!(
+                    output.viewport_commands[&ViewportId::ROOT].iter().any(|command| { matches!(command, egui::ViewportCommand::Fullscreen(false)) })
+                );
+                assert!(
+                    output.viewport_commands[&ViewportId::ROOT].iter().any(|command| { matches!(command, egui::ViewportCommand::Maximized(false)) })
+                );
+                assert!(host.root.session.get(id).unwrap().dirty);
+                assert!(host.windows[0].app.tab_with_key(key).is_some());
+                assert!(!host.windows[0].app.window_close_requested, "restoring the root does not close the child");
+                assert!(host.prepare_native_windows(&ctx), "native mounts resume once the root reports its restored state");
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn wayland_rehomes_a_remaining_window_with_its_live_work_and_file_intake() {
+            let ctx = native_context(craft::host::target::Backend::Wayland, craft::host::target::WindowState::Normal);
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::none());
+            host.root.intake = intake;
+            let (id, key) = (host.root.views[0].id, host.root.views[0].view_key());
+            host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            let bytes = host.root.session.get(id).unwrap().saved_bytes();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                child.views[0].go_to_page(1);
+                child.views[0].view.zoom = 2.25;
+                child.views[0].view.fit = crate::canvas::Fit::None;
+                child.set_option(&ctx, "dialog", "properties").unwrap();
+            });
+            assert!(host.windows[0].app.props_session.is_some());
+            for index in (0..host.root.views.len()).rev() {
+                host.root.close_tab(index);
+            }
+            host.root.window_close_ready = true;
+            host.rehome_to_root(&ctx);
+            assert!(host.windows.is_empty());
+            assert!(!host.root_hidden);
+            assert!(!host.root.window_close_ready);
+            assert!(host.root.props_session.is_some(), "the remaining window's dialog stays open");
+            assert_eq!(host.root.views[0].view_key(), key);
+            assert_eq!(host.root.views[0].current(), 1);
+            assert_eq!(host.root.views[0].view.zoom, 2.25);
+            assert!(host.root.session.get(id).unwrap().dirty);
+            host.root.set_option(&ctx, "dialog", "none").unwrap();
+            host.root.session.undo(id).unwrap();
+            assert!(!host.root.session.get(id).unwrap().dirty);
+            sender.open_bytes("after-close.pdf".to_owned(), bytes.as_ref().clone().into());
+            host.root.open_intake(&ctx);
+            assert!(host.root.views.iter().any(|view| host.root.session.get(view.id).unwrap().name == "after-close.pdf"));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn wayland_application_quit_keeps_asking_after_a_remaining_window_moves_to_the_root() {
+            let ctx = native_context(craft::host::target::Backend::Wayland, craft::host::target::WindowState::Normal);
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            let id = host.root.views[0].id;
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            super::super::request_application_quit(&ctx);
+            host.advance_application_quit(&ctx);
+            host.root.run_close_path(&ctx);
+            host.advance_application_quit(&ctx);
+            for index in (0..host.root.views.len()).rev() {
+                host.root.close_tab(index);
+            }
+            host.rehome_to_root(&ctx);
+            host.root.run_close_path(&ctx);
+            assert!(host.root.quitting(), "the remaining document still receives the save question");
+            let dialog = host.root.close_guard_dialog.unwrap();
+            assert!(host.root.dialogs.cancel_by_id(&ctx, dialog));
+            host.root.close_guard_pass(&ctx);
+            host.advance_application_quit(&ctx);
+            assert!(!host.quitting);
+            assert!(!host.root.window_close_ready);
+            assert!(host.root.session.get(id).unwrap().dirty);
+            assert_eq!(host.root.views[0].view_key(), key);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_detached_wayland_window_uses_its_own_event_clipboard() {
+            let mut harness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+                PdfCraftApp::install_runtime(&cc.egui_ctx);
+                let mut root = app();
+                root.use_wayland_clipboard(&cc.egui_ctx);
+                NativeWindows::new(root)
+            });
+            harness.run_steps(4);
+            let key = harness.state().root.views[0].view_key();
+            assert!(harness.state_mut().root.request_detach_tab(key, None));
+            harness.run_steps(5);
+            let child = &mut harness.state_mut().windows[0].app;
+            child.clipboard.offer_paste(vec![craft::platform::clipboard::Flavor::text("paste in child")]);
+            assert_eq!(child.clipboard.read_text().unwrap().as_deref(), Some("paste in child"));
+            assert!(child.put_text("copy from child"));
+            assert!(harness.ctx.output(|output| {
+                output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "copy from child"))
+            }));
         }
 
         #[test]

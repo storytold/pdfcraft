@@ -164,6 +164,11 @@ impl PdfCraftApp {
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.managed_windows {
+            crate::tab_windows::request_application_quit(ctx);
+            return false;
+        }
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;

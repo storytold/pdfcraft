@@ -657,6 +657,9 @@ pub struct PdfCraftApp {
     pub last_copied_file: Option<(String, Vec<u8>)>,
     /// The clipboard every copy and paste goes through.
     pub(crate) clipboard: craft::platform::clipboard::Clipboard,
+    /// The active native backend uses the focused Wayland seat for clipboard transfers.
+    #[cfg(target_os = "linux")]
+    pub(crate) wayland_clipboard: bool,
     /// Page Properties: which pages, and the tab order they have.
     pub page_props_draft: Option<PagePropsDraft>,
     /// Delete pages: the document and pages the confirmation dialog would delete.
@@ -672,6 +675,9 @@ pub struct PdfCraftApp {
     pub(crate) autosave: craft::platform::autosave::Autosave,
     /// A native host keeps the shared engine alive while document windows come and go.
     pub(crate) managed_windows: bool,
+    /// The compositor cannot currently create a native document window over the root.
+    #[cfg(target_os = "linux")]
+    pub(crate) document_windows_blocked: bool,
     pub(crate) document_window_count: usize,
     pub(crate) window_close_requested: bool,
     pub(crate) window_close_ready: bool,
