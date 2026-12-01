@@ -470,6 +470,38 @@ fn command_click_toggles_and_rotation_applies_to_selection() {
     assert_eq!(rot, [90, 0, 90]);
 }
 
+/// #8983: each Organize delete path removes the intended original pages, not merely the
+/// thumbnail that happens to occupy their old positions after the page tree changes.
+#[test]
+fn organize_delete_targets_selected_range_and_the_clicked_tile() {
+    let expected =
+        |deleted: &[usize]| -> Vec<String> { (1..=28).filter(|page| !deleted.contains(page)).map(|page| format!("Page {page}")).collect() };
+
+    let mut range = organize(28);
+    type_selection(&mut range, "19-23");
+    range.key_press(Key::Enter);
+    range.run_steps(2);
+    assert_eq!(range.state().views[0].target_pages(), [18, 19, 20, 21, 22]);
+    range.get_by_label("Delete pages (Delete)").click();
+    range.run_steps(3);
+    assert_eq!(page_texts(range.state()), expected(&[19, 20, 21, 22, 23]), "sidebar deletes the selected originals in order");
+
+    // Open the grid on page 20 so its virtualized tile is already in view; a different
+    // selection must not redirect that tile's own delete action.
+    let mut tile = harness(28, |app| {
+        app.views[0].go_to_page(19);
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+    });
+    tile.state_mut().views[0].select_pages(&[0, 1]);
+    tile.run_steps(2);
+    assert_eq!(tile.state().views[0].target_pages(), [0, 1]);
+    tile.get_by_label("Page 20").hover();
+    tile.run_steps(2);
+    tile.get_by_label("Delete page 20").click();
+    tile.run_steps(3);
+    assert_eq!(page_texts(tile.state()), expected(&[20]), "tile deletes its own original, not the selection");
+}
+
 #[test]
 fn delete_is_refused_when_it_would_remove_every_page() {
     let mut h = organize(2);
