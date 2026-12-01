@@ -1898,6 +1898,33 @@ fn a_group_in_the_long_data_format_writes_each_unchosen_buttons_off_value() {
     assert_eq!((at("yes").as_deref(), at("no").as_deref()), (Some("off"), Some("N")));
 }
 
+/// A button with no element in the long-format data, whose name the packet writer can't keep
+/// (it writes only ASCII in element names, so `nié` would be added as `ni_`), can't be given a
+/// value that reads back: choosing it is reported and the old choice is kept. Writing nothing
+/// into it (it is not chosen and has no off value) still goes ahead.
+#[test]
+fn a_long_format_choice_for_a_button_whose_element_would_be_renamed_keeps_the_old_choice() {
+    let tpl = template_with_data(1, "<form><head><answer><yes>Y</yes></answer></head></form>").replace("<field name=\"no\"", "<field name=\"nié\"");
+    assert!(tpl.contains("name=\"nié\""), "the fixture was reshaped");
+    let mut doc = Document::open(Arc::new(shell(&tpl))).unwrap();
+    render_into(&mut doc).unwrap();
+    let choose = |doc: &mut Document, v: &str| {
+        let mut fields = field_data(doc);
+        let answer = fields.iter_mut().find(|f| f.name == "answer").expect("the group's field");
+        assert_eq!(answer.data, FieldData::Radio(Some("Y".into())), "the old choice is read");
+        answer.data = FieldData::Radio(Some(v.into()));
+        write_datasets(doc, &fields).unwrap()
+    };
+    let w = choose(&mut doc, "N");
+    assert!(w.warnings.iter().any(|w| w.contains("answer")), "{w:?}");
+    let xdp = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(xdp.contains("<answer><yes>Y</yes></answer>"), "{xdp}");
+    let w = choose(&mut doc, "Y");
+    assert!(w.warnings.is_empty(), "{w:?}");
+    let xdp = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(xdp.contains("<answer><yes>Y</yes></answer>"), "{xdp}");
+}
+
 /// The AcroForm's terminal fields as the engine would hand them over.
 fn field_data(doc: &Document) -> Vec<FieldDatum> {
     let root = doc.get(doc.root().unwrap());

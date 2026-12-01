@@ -79,6 +79,23 @@ pub(crate) struct LongButton<'a> {
     /// data group (`xfa:dataNode="dataGroup"`), which the packet writer fills with `value`
     /// elements rather than text.
     pub structured: bool,
+    /// Whether the data has no element for it and the packet writer would add one under another
+    /// name (it keeps only ASCII in element names: `français` becomes `fran_ais`), which reads
+    /// back as no element: a value for it can't be written.
+    pub renamed: bool,
+}
+
+impl LongButton<'_> {
+    /// What its element gets when the group's choice is written: its on value if it is the
+    /// chosen one, else its off value.
+    pub fn value(&self, chosen: bool) -> &str {
+        if chosen { &self.on } else { &self.off }
+    }
+
+    /// Whether its element can be given [`Self::value`] so that it reads back.
+    pub fn takes(&self, chosen: bool) -> bool {
+        !self.structured && !(self.renamed && !self.value(chosen).is_empty())
+    }
 }
 
 /// The on value of the first of `buttons` whose element holds it: their group's choice.
@@ -117,6 +134,7 @@ impl DataNode {
                 off,
                 text: element.map(|e| e.text.as_str()),
                 structured: element.is_some_and(|e| e.group || !e.children.is_empty()),
+                renamed: element.is_none() && build::xml_name(name) != name,
             });
         }
         any.then_some(buttons)

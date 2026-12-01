@@ -225,24 +225,25 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 // A group kept in the long format is written in it: the first button whose on
                 // value is the choice gets it in its element, and the others their off values
                 // (each button binds to its own element). The write is all or nothing: a choice
-                // no button has, or a group with a button whose element can't take a value (the
-                // merger would skip that button alone, and could clear the old choice without
-                // writing the new), leaves every button as it was, and is reported unless the
-                // group already holds that choice.
+                // no button has, or one a button can't take (its element holds elements, or is
+                // missing and would be added under another name: the merger would skip or misplace
+                // that button alone, and could clear the old choice without writing the new),
+                // leaves every button as it was, and is reported unless the group already holds
+                // that choice.
                 let long = group_at(tpl, &som).and_then(|g| {
                     let node = data.get_or_insert_with(|| datasets_of(doc)).as_ref()?.get(&path)?;
                     node.long_group(g)
                 });
                 if let Some(buttons) = long {
                     let chosen = if text.is_empty() { Some(None) } else { buttons.iter().position(|b| b.on == text).map(Some) };
-                    match chosen.filter(|_| !buttons.iter().any(|b| b.structured)) {
+                    match chosen.filter(|&c| buttons.iter().enumerate().all(|(i, b)| b.takes(Some(i) == c))) {
                         Some(chosen) => {
-                            for (i, b) in buttons.into_iter().enumerate() {
+                            for (i, b) in buttons.iter().enumerate() {
                                 let mut at = path.clone();
                                 at.push((b.name.to_string(), b.index));
-                                let value = if Some(i) == chosen { b.on } else { b.off };
+                                let text = b.value(Some(i) == chosen).to_string();
                                 let som = format!("{som}.{}[{}]", b.name, b.index);
-                                out.push(Want { som, path: at, text: value, ensure: false, in_place: InPlace::Write });
+                                out.push(Want { som, path: at, text, ensure: false, in_place: InPlace::Write });
                             }
                             continue;
                         }
