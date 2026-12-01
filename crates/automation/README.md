@@ -7,6 +7,14 @@ Agent control for PdfCraft: a headless tool table over the engine, and an opt-in
 
 `fill_sign_add` text accepts line breaks, including blank lines. Its typewriter box grows to hold all wrapped rows, and saving/reopening preserves the contents and appearance.
 
+`doc_print` with `layout: "step-and-repeat"` repeats each selected page on a sheet of
+its own. In the app, choose **Step and Repeat** in the Print dialog and check the
+preview before printing or choosing **Save as PDF**. Set `cols`, `rows`, `gap_x`,
+`gap_y` and `margin` to control the grid. The gaps and minimum sheet margin are
+in points. The layout preserves the source page size if the grid fits, shrinks
+proportionally if needed, and centres the copies. Each grid supports up to 256
+copies. Use `paper` to select the output sheet size.
+
 ## API
 
 ```rust

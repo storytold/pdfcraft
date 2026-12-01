@@ -8320,6 +8320,18 @@ evidence = ["crates/print/src/tests.rs::multiple_pages_per_sheet", "crates/autom
 notes = "2/4/6/9/16 (the sheet turns to suit the grid with Auto orientation) or Custom columns by rows, 1-99 each, laid out across and down the sheet as oriented (Auto prints portrait; doc_print cols/rows); four sequential orders, borders, auto-rotate; also single-sided cut-and-stack order with aligned gutter cut marks, blank padding and range/reverse support (an extension, not an Acrobat parity claim). Duplex cut-and-stack is refused."
 
 [[feature]]
+id = "print.step-and-repeat"
+title = "Step and repeat a page across a sheet"
+area = "L"
+tier = "P1"
+milestone = "M10"
+status = "shipped"
+commands = ["print.dialog"]
+tools = ["doc_print"]
+evidence = ["crates/print/src/tests.rs::step_and_repeat_keeps_size_or_shrinks_and_centres_fixed_gaps", "crates/print/src/tests.rs::step_and_repeat_imposes_reused_vector_page_forms", "crates/automation/tests/it/automation.rs::doc_print_step_and_repeat_through_tools"]
+notes = "One sheet per selected page. Choose columns, rows, separate horizontal and vertical gaps, and one minimum sheet edge margin. The original size is kept if it fits. Otherwise the layout shrinks the design proportionally, then centres the grid. The same layout drives preview, printing, and print-ready PDF export."
+
+[[feature]]
 id = "print.booklet"
 title = "Booklet printing"
 area = "L"

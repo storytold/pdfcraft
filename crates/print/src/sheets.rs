@@ -180,23 +180,27 @@ fn step_and_repeat(
     pages: &[usize],
     paper: (f64, f64),
     orientation: Orientation,
-    cols: usize,
-    rows: usize,
-    gap_x: f64,
-    gap_y: f64,
+    (cols, rows): (usize, usize),
+    (gap_x, gap_y): (f64, f64),
     margin: f64,
 ) -> Result<Vec<Sheet>, PrintError> {
-    let invalid = || PrintError::Invalid("invalid step and repeat grid or page size".into());
-    let cells = cols.checked_mul(rows).filter(|&n| n > 0 && n <= MAX_REPEAT_CELLS).ok_or_else(invalid)?;
-    if pages.len().checked_mul(cells).is_none_or(|n| n > MAX_REPEAT_PLACEMENTS) || [gap_x, gap_y, margin].iter().any(|v| !v.is_finite() || *v < 0.0) {
-        return Err(invalid());
+    let cells = cols
+        .checked_mul(rows)
+        .filter(|&n| n > 0 && n <= MAX_REPEAT_CELLS && cols <= crate::MAX_GRID && rows <= crate::MAX_GRID)
+        .ok_or_else(|| PrintError::Invalid("step and repeat supports up to 256 copies per sheet, with 1 to 99 rows and columns".into()))?;
+    if pages.len().checked_mul(cells).is_none_or(|n| n > MAX_REPEAT_PLACEMENTS) {
+        return Err(PrintError::Invalid("step and repeat supports up to 100,000 copies per job".into()));
+    }
+    if [gap_x, gap_y, margin].iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return Err(PrintError::Invalid("spacing and margin must be nonnegative lengths".into()));
     }
     // Auto follows the explicitly specified grid orientation, not individual page shape.
     let size = oriented(paper, orientation, cols > rows);
     let available = (size.0 - 2.0 * margin - (cols - 1) as f64 * gap_x, size.1 - 2.0 * margin - (rows - 1) as f64 * gap_y);
     if !available.0.is_finite() || !available.1.is_finite() || available.0 <= 0.0 || available.1 <= 0.0 {
-        return Err(invalid());
+        return Err(PrintError::Invalid("the spacing and margin leave no room on the paper".into()));
     }
+    let invalid = || PrintError::Invalid("invalid page size for step and repeat".into());
     let mut sheets = Vec::with_capacity(pages.len());
     for &page in pages {
         let d = sizes[page];
@@ -313,7 +317,7 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
             sheets.extend(layout_labels(sizes, &pages, paper, settings.orientation, settings, flip));
         }
         Layout::StepAndRepeat { cols, rows, gap_x, gap_y, margin } => {
-            sheets = step_and_repeat(sizes, &pages, paper, settings.orientation, cols, rows, gap_x, gap_y, margin)?;
+            sheets = step_and_repeat(sizes, &pages, paper, settings.orientation, (cols, rows), (gap_x, gap_y), margin)?;
         }
         Layout::Multiple { cols, rows, per_sheet, order, border, auto_rotate, custom } => {
             // A predefined count has at most 16 × 16 cells; a custom grid up to 99 each way.
