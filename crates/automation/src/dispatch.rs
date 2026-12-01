@@ -957,7 +957,7 @@ impl Automation {
     /// of its editor text, written as `text_edit` writes the paragraph: a raised or lowered run
     /// (`mode` "rise", the default) or the Unicode forms of its characters ("characters").
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Runs, Script, ScriptRatios, toggle};
+        use pdfcraft_engine::text_script::{MIN_SCRIPT_SHIFT, Runs, Script, ScriptRatios, toggle};
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
@@ -977,9 +977,11 @@ impl Automation {
         )
         .ok_or_else(|| ToolError::InvalidArgs("size_ratio must be in (0, 1], superscript_rise and subscript_drop in [0, 1]".into()))?;
         // A run drawn smaller on the baseline reads as plain text, so the next call would shrink it again.
-        if !characters && ratios.rise(script) == 0.0 {
+        if !characters && ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
             let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
-            return Err(ToolError::InvalidArgs(format!("{key} must be above 0 for {name}: a run on the baseline does not read as {name}")));
+            return Err(ToolError::InvalidArgs(format!(
+                "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a run on the baseline does not read as {name}"
+            )));
         }
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
@@ -1015,12 +1017,16 @@ impl Automation {
                 .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
             json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
         } else {
-            let ranges: Vec<Value> = Runs::of(&block, &lines)
-                .with_ratios(ratios)
-                .rise_ranges(range.as_ref(), script)
-                .into_iter()
-                .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
-                .collect();
+            let runs = Runs::of(&block, &lines).with_ratios(ratios);
+            let styles = runs.rise_ranges(range.as_ref(), script);
+            let clearing = runs.script(range.as_ref()) == Some(script);
+            if !clearing && styles.iter().any(|r| r.rise.map(Script::of_rise) != Some(Some(script))) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
+                )));
+            }
+            let ranges: Vec<Value> =
+                styles.into_iter().map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise })).collect();
             if ranges.is_empty() {
                 return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
             }

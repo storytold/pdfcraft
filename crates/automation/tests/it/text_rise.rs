@@ -240,10 +240,12 @@ fn a_zero_distance_for_the_script_asked_for_is_refused() {
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     for (name, key, range) in [("superscript", "superscript_rise", [1, 2]), ("subscript", "subscript_drop", [8, 9])] {
-        let mut args = script(doc, name, range);
-        args[key] = json!(0.0);
-        let error = a.call("text_script", &args).map(|_| ()).unwrap_err().to_string();
-        assert!(error.contains(key), "{name}: {error}");
+        for distance in [0.0, 1e-8, 0.009] {
+            let mut args = script(doc, name, range);
+            args[key] = json!(distance);
+            let error = a.call("text_script", &args).map(|_| ()).unwrap_err().to_string();
+            assert!(error.contains(key) && error.contains("at least 0.01"), "{name} {distance}: {error}");
+        }
     }
     let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
     assert!(lines.iter().all(|l| l.rise().abs() < 1e-9 && (l.size - 12.0).abs() < 1e-9), "unchanged: {lines:?}");
@@ -255,4 +257,20 @@ fn a_zero_distance_for_the_script_asked_for_is_refused() {
     ok(&mut a, "text_script", sub);
     let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
     assert!(lines.iter().all(|l| l.rise().abs() < 1e-9 && (l.size - 12.0).abs() < 1e-9), "back on the baseline: {lines:?}");
+}
+
+#[test]
+fn text_too_small_to_move_off_the_baseline_is_refused() {
+    let dir = workdir("tiny-size");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 0.00005 Tf 72 700 Td (x2) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (name, key) in [("superscript", "superscript_rise"), ("subscript", "subscript_drop")] {
+        let mut args = script(doc, name, [1, 2]);
+        args[key] = json!(0.01);
+        let error = a.call("text_script", &args).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("too small"), "{name}: {error}");
+    }
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
+    assert!(lines.iter().all(|l| l.rise() == 0.0 && l.size == 0.00005), "unchanged: {lines:?}");
 }
