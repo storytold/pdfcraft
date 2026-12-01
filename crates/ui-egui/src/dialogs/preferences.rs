@@ -1,4 +1,7 @@
-//! Preferences: the draft the window edits and the model that applies each change to the app.
+//! Preferences: the draft the window edits and the model that applies it to the app.
+//!
+//! The window is staged: edits stay in the draft until OK or Apply, and Cancel or Escape drops them. The
+//! interface language is the one edit shown at once, as a preview; `cancel` installs the saved language again.
 
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +59,7 @@ impl PreferencesSession {
     }
 }
 
-/// Every setting the window edits, copied from the app when the window opens and applied as it changes.
+/// Every setting the window edits, copied from the app when the window opens and applied on OK or Apply.
 #[derive(Clone, PartialEq)]
 struct PrefsDraft {
     language: String,
@@ -215,10 +218,11 @@ impl PdfCraftApp {
         let output = {
             let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
             PreferencesWindow::new(Bind::bound(state))
-                .mode(PreferencesMode::Live)
-                .layout(PreferencesLayout::Cards)
-                // Production applies each row as it changes, and Escape closes the window with the typing kept.
-                .escape_keeps_typing()
+                // OK, Apply and Cancel: edits wait in the draft, so Cancel and Escape leave the app as it was. Escape
+                // closes the window with a field's typing dropped, which is what a staged window wants.
+                .mode(PreferencesMode::Staged)
+                // A page list beside the shown page, as in the other Craft apps.
+                .layout(PreferencesLayout::Paged)
                 .remember(SaveKey::new("pdfcraft.preferences"))
                 .show(ui, &mut prefs)
         };

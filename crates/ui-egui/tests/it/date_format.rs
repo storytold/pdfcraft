@@ -58,7 +58,7 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
     });
     h.run_steps(4);
     assert_eq!(h.state().session.date_format(), "m/d/yyyy");
-    // The window applies valid changes live and opens again for the next step.
+    // The window applies valid changes on OK and opens again for the next step.
     fn reopen(h: &mut Harness<'static, PdfCraftApp>) {
         h.state_mut().open_preferences();
         h.run_steps(4);
@@ -69,9 +69,9 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
         h.run_steps(3);
     }
     preferences_page(&mut h, "Fill & Sign");
-    // A valid pattern shows a preview of today and applies while it is typed.
+    // A valid pattern shows a preview of today and waits for OK.
     retype(&mut h, "d \\de mmmm yyyy");
-    assert_eq!(h.state().session.date_format(), "d \\de mmmm yyyy", "typing applies the pattern");
+    assert_eq!(h.state().session.date_format(), "m/d/yyyy", "typing alone leaves the pattern in use");
     h.get_by_label_contains("Today: ");
     ok(&mut h);
     assert_eq!(h.state().session.date_format(), "d \\de mmmm yyyy");

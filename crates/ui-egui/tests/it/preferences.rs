@@ -1,4 +1,4 @@
-//! Preferences rows apply as they change and persist when the window closes.
+//! Preferences rows wait in the window's draft: OK applies them, Escape drops them.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -11,7 +11,7 @@ const PDF: &[u8] = include_bytes!("../data/form.pdf");
 
 type H = Harness<'static, PdfCraftApp>;
 
-/// One row edit and the app state it must produce immediately.
+/// One row edit and the app state it must produce once applied.
 struct Case {
     name: &'static str,
     page: &'static str,
@@ -45,7 +45,7 @@ fn preferences_shown(h: &H) -> bool {
 }
 
 fn click(h: &mut H, label: &str) {
-    // Preferences is one scrolling page: bring the row into view first.
+    // The shown page scrolls: bring the row into view first.
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).scroll_to_me();
     h.run_steps(3);
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).click();
@@ -159,15 +159,16 @@ fn edited(case: &Case) -> H {
     let mut h = harness();
     h.state_mut().open_preferences();
     h.run_steps(4);
+    crate::support::preferences_page(&mut h, case.page);
     (case.edit)(&mut h);
     h
 }
 
 #[test]
-fn preference_rows_apply_live_and_survive_closing() {
+fn preference_rows_apply_on_ok_and_escape_drops_them() {
     for case in cases() {
         let mut h = edited(&case);
-        assert!((case.applied)(h.state()), "{} ({}): a row applies immediately", case.name, case.page);
+        assert!(!(case.applied)(h.state()), "{} ({}): a row waits for OK", case.name, case.page);
         click(&mut h, "OK");
         h.run_steps(3);
         assert!(!preferences_shown(&h), "{}: OK closes the window", case.name);
@@ -177,6 +178,6 @@ fn preference_rows_apply_live_and_survive_closing() {
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert!(!preferences_shown(&h), "{}: Escape closes the window", case.name);
-        assert!((case.applied)(h.state()), "{}: Escape keeps the change", case.name);
+        assert!(!(case.applied)(h.state()), "{}: Escape drops the change", case.name);
     }
 }
