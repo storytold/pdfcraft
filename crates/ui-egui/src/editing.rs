@@ -818,7 +818,7 @@ impl PdfCraftApp {
         use pdfcraft_engine::js::FieldFocus;
         // From one radio button of a group to another, the focus stays in the group: its own enter
         // and exit scripts don't run.
-        let crossing = !matches!((&left, &now), (Some((a, ..)), Some((b, ..))) if a == b);
+        let crossing = crosses_group(left.as_ref(), now.as_ref());
         for ((name, obj, widget), focus) in [left.map(|l| (l, FieldFocus::Exit)), now.map(|n| (n, FieldFocus::Enter))].into_iter().flatten() {
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
@@ -1386,6 +1386,13 @@ impl PdfCraftApp {
     }
 }
 
+/// Does a focus move from `left` to `now` (name, field object, widget) cross a radio group?
+/// Only a move between two buttons of one group, the same name *and* the same field object,
+/// stays inside it: groups sharing a name but not an object are different groups.
+fn crosses_group(left: Option<&(String, Option<pdfcraft_cos::ObjRef>, usize)>, now: Option<&(String, Option<pdfcraft_cos::ObjRef>, usize)>) -> bool {
+    !matches!((left, now), (Some((a, ao, _)), Some((b, bo, _))) if a == b && ao == bo)
+}
+
 /// The open box's own Undo or Redo, as its keys do it: the box's text, selection and line
 /// alignments one step back (or forward) in its typing history. False when the history has no
 /// such step, and then nothing changes.
@@ -1454,6 +1461,19 @@ mod revert_draft_tests {
         assert_eq!(log(&app), "grp enter|r1 enter|r1 exit|r2 enter", "between its buttons the group's scripts don't run");
         focus_on(&mut app, None);
         assert_eq!(log(&app), "grp enter|r1 enter|r1 exit|r2 enter|r2 exit|grp exit");
+    }
+
+    /// Two radio groups sharing a name but not a field object are two groups: a move from one to
+    /// the other crosses both (the first's exit and the second's enter run), while a move between
+    /// two buttons of one group does not.
+    #[test]
+    fn a_move_between_same_named_groups_crosses_them() {
+        let one = Some(("grp".to_string(), Some(pdfcraft_cos::ObjRef::new(10, 0)), 0));
+        let other = Some(("grp".to_string(), Some(pdfcraft_cos::ObjRef::new(11, 0)), 0));
+        let one_second = Some(("grp".to_string(), Some(pdfcraft_cos::ObjRef::new(10, 0)), 1));
+        assert!(super::crosses_group(one.as_ref(), other.as_ref()), "two groups, one name");
+        assert!(!super::crosses_group(one.as_ref(), one_second.as_ref()), "two buttons of one group");
+        assert!(super::crosses_group(one.as_ref(), None) && super::crosses_group(None, one.as_ref()));
     }
 
     fn app() -> PdfCraftApp {
