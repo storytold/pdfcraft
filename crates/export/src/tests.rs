@@ -2769,8 +2769,8 @@ fn a_picture_behind_a_table_leaves_it_whole() {
 }
 
 /// Two tables one under the other stay two tables, kept apart by a paragraph with no text,
-/// which takes the least room Word sets a line in rather than a line of body text the page does
-/// not have between them.
+/// which takes next to no room (a line exactly 1 pt tall) rather than a line of body text the page
+/// does not have between them.
 #[test]
 fn the_paragraph_between_two_tables_takes_no_room() {
     use craft_wordmodel::props::LineSpacing;

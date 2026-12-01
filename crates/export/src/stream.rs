@@ -17,8 +17,11 @@ use super::flow::{is_bullet, is_item_label, is_note_mark};
 use super::layout::{Block, Cell, JUSTIFIED_GAP, MAX_COLS, Table, join_cell};
 use super::typo::{ALIGN, MAX_PITCH, UPRIGHT, WORD_GAP, first_word_width, one_line, same_line, would_fit_next_word};
 
-/// The fewest rows a table without rules has. Two rows of two cells side by side are as often a
-/// pair of labels and values as a table; a third row in the same columns is a grid by design.
+/// The fewest rows a table without rules has, and the fewest cells each of its columns lines up on
+/// one edge. Two rows of two cells side by side are as often a pair of labels and values, or two
+/// lines that happen to share a gap, as a table; a third row whose cells keep the same columns
+/// and line up with the two above is a grid set by design. Without rules, the rows are all the
+/// evidence there is, so it takes three.
 const MIN_ROWS: usize = 3;
 /// The fewest columns: one column of lines is a list.
 const MIN_COLS: usize = 2;
@@ -47,7 +50,11 @@ struct LineCell {
     pieces: Vec<usize>,
 }
 
-/// The tables set without rules among `blocks`, and per block whether a table took it.
+/// The tables set without rules among `blocks`, and per block whether a table took it. The page's
+/// rules (`_rules`) come with the call, as every table detector takes them (`layout::in_rest`),
+/// and are not read: the ruled tables were found before this runs, and these are found by their
+/// text alone, whatever lines a page draws near them (a rule under a header row, a box around
+/// the page).
 pub(crate) fn tables(blocks: &[Block], _rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     let mut consumed = vec![false; blocks.len()];
     let Some((pieces, obstacles)) = pieces(blocks) else { return (Vec::new(), consumed) };

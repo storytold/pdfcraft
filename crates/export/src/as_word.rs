@@ -1400,8 +1400,8 @@ impl<'a> Builder<'a> {
                     return;
                 }
                 // Tables that touch become one table: a paragraph keeps them apart. It holds no
-                // text, so it takes the least room Word sets a line in (1 pt, exactly), not a line
-                // of the body's size that the PDF does not have between the tables.
+                // text, so it takes next to no room (a line of 1 pt, exactly: [`exact_1pt`]), not a
+                // line of the body's size that the PDF does not have between the tables.
                 if matches!(self.body.last(), Some(Block::Table(_))) {
                     let mut p = Paragraph::new();
                     p.props = exact_1pt();
@@ -1903,7 +1903,9 @@ fn push_with_page_field(p: &mut Paragraph, text: &str, page: &str, props: CharPr
     push_text(p, text.get(i + page.len()..).unwrap_or_default(), props);
 }
 
-/// A paragraph that takes no room: no space around it and a 1 pt line.
+/// A paragraph that takes next to no room: no space around it and a line exactly 1 pt tall
+/// (`w:lineRule="exact"`, ECMA-376 Part 1 §17.3.1.33). The standard sets no least height for an
+/// exact line; a point leaves no gap one sees, and the empty paragraph still holds its place.
 fn exact_1pt() -> ParaProps {
     ParaProps { space_before: Some(0.0), space_after: Some(0.0), line_spacing: Some(LineSpacing::Exactly(1.0)), ..ParaProps::default() }
 }
