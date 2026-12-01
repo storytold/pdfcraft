@@ -1612,9 +1612,10 @@ pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: 
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has
-/// scripts to run (`None` otherwise: nothing about the form is scripted).
+/// scripts to run or a format test to check when the user leaves a field (`None` otherwise:
+/// nothing about the form runs when its values change).
 pub(crate) fn template(doc: &pdfcraft_cos::Document) -> Option<Arc<Template>> {
-    pdfcraft_xfa::template_of(doc).ok().filter(pdfcraft_xfa::has_scripts).map(Arc::new)
+    pdfcraft_xfa::template_of(doc).ok().filter(|t| pdfcraft_xfa::has_scripts(t) || pdfcraft_xfa::has_format_tests(t)).map(Arc::new)
 }
 
 /// Push buttons PdfCraft generated for XFA click scripts carry no PDF action (the script is
@@ -2005,6 +2006,7 @@ mod tests {
   <field name="V4" w="2in" h="0.3in"><ui><textEdit/></ui><validate formatTest="disabled"><picture>text{99}</picture><message><text name="formatTest">Two digits</text></message></validate></field>
   <field name="V5" w="2in" h="0.3in"><ui><textEdit/></ui><validate formatTest="error"><picture>text{99}</picture><script contentType="application/x-javascript">this.rawValue != "abc"</script><message><text name="formatTest">Not two digits</text><text name="scriptTest">Not abc</text></message></validate></field>
   <field name="V6" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture><script contentType="application/x-javascript">this.rawValue != "abc"</script><message><text name="formatTest">Not two digits</text><text name="scriptTest">Not abc</text></message></validate></field>
+  <field name="V7" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture><script contentType="application/x-javascript">this.rawValue != "abc"</script><message><text name="formatTest">Two digits</text></message></validate></field>
   <field name="K1" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal>1</decimal></value></field>
   <field name="K2" w="2in" h="0.3in"><ui><numericEdit/></ui><value override="1"><decimal>5</decimal></value><calculate><script contentType="application/x-javascript">K1.rawValue * 10</script></calculate></field>
   <field name="K4" w="2in" h="0.3in"><ui><numericEdit/></ui><calculate><script contentType="application/x-javascript">K1.rawValue * 1000</script></calculate></field>
@@ -2065,6 +2067,52 @@ mod tests {
         assert_eq!(said(&mut s, id), ["Not two digits", "Not abc"]);
         type_into(&mut s, id, "V6", "12");
         assert!(said(&mut s, id).is_empty());
+    }
+
+    /// A message with only a text named for the format test is not the script test's message:
+    /// a value failing both tests says the format message once, then the script test's own.
+    #[test]
+    fn the_format_message_is_not_the_script_message() {
+        let mut s = crate::Session::new();
+        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
+        let _ = s.take_js_output(id);
+        type_into(&mut s, id, "V7", "abc");
+        let said = said(&mut s, id);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], "Two digits");
+        assert!(said[1].ends_with("the value is not valid"), "{said:?}");
+    }
+
+    /// A form with no scripts at all still runs a field's format test when the user leaves it
+    /// (XFA 3.3 p. 880, p. 396), and opening it changes nothing.
+    #[test]
+    fn a_form_without_scripts_runs_its_format_tests() {
+        let template = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="s" layout="tb">
+  <field name="P1" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture></validate></field>
+  <field name="P2" w="2in" h="0.3in"><ui><textEdit/></ui><validate formatTest="disabled"><picture>text{99}</picture></validate></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+        let mut s = crate::Session::new();
+        let id = s.open("plain.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(template)), None).unwrap();
+        assert!(s.take_js_output(id).alerts.is_empty());
+        assert!(!s.get(id).unwrap().info.warnings.iter().any(|w| w.contains("scripts changed it")));
+        type_into(&mut s, id, "P1", "abc");
+        let said = said(&mut s, id);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].ends_with("the value is not in the expected format."), "{said:?}");
+        assert_eq!(value_of(&s, id, "P1"), "abc");
+        type_into(&mut s, id, "P1", "12");
+        assert!(s.take_js_output(id).alerts.is_empty());
+        type_into(&mut s, id, "P2", "abc");
+        assert!(s.take_js_output(id).alerts.is_empty(), "a disabled format test");
     }
 
     /// A field whose value the template marks an override (`value@override`, XFA 3.3 p. 883)

@@ -230,8 +230,12 @@ fn num_conforms(symbols: &[Sym], value: &str, work: &mut usize) -> Option<bool> 
 /// A date pattern with numeric fields only: `D`/`DD` a day, `M`/`MM` a month, `YY`/`YYYY` a
 /// year (one or two digits for the single letters, exactly as many for the repeated ones; a
 /// day is 1 to 31 and a month 1 to 12, whatever the month and year), anything else itself;
-/// `None` for names (`MMM`, `EEE`), Julian days and other letters.
+/// `None` for names (`MMM`, `EEE`), Julian days and other letters, wherever they are in the
+/// pattern ([`date_pattern_read`]), so a value is never failed before such a symbol is reached.
 fn date_conforms(symbols: &[Sym], value: &str) -> Option<bool> {
+    if !date_pattern_read(symbols) {
+        return None;
+    }
     let v: Vec<char> = value.chars().collect();
     let mut i = 0usize;
     let mut k = 0usize;
@@ -291,6 +295,30 @@ fn date_conforms(symbols: &[Sym], value: &str) -> Option<bool> {
         }
     }
     Some(i == v.len())
+}
+
+/// Whether every symbol of date pattern `symbols` is one [`date_conforms`] reads: runs of one
+/// or two `D` or `M`, runs of two or four `Y`, and no other letter.
+fn date_pattern_read(symbols: &[Sym]) -> bool {
+    let mut k = 0usize;
+    while let Some(s) = symbols.get(k) {
+        let mut run = 1usize;
+        if let Sym::Char(c) = s {
+            while symbols.get(k.saturating_add(run)) == Some(&Sym::Char(*c)) {
+                run = run.saturating_add(1);
+            }
+            let read = match c {
+                'D' | 'M' => run <= 2,
+                'Y' => run == 2 || run == 4,
+                c => !c.is_ascii_alphabetic(),
+            };
+            if !read {
+                return false;
+            }
+        }
+        k = k.saturating_add(run);
+    }
+    true
 }
 
 /// Whether a failed format test of setting `t` leaves the field's script test unreported: an
@@ -370,6 +398,13 @@ mod tests {
             ("date{D/M/YY}", "32/1/26", Some(false)),
             ("date{D/M/YY}", "0/1/26", Some(false)),
             ("time{HH}|date{EEE}", "x", None),
+            // A symbol this can't read anywhere in the pattern: no failure is said, even when
+            // the value already fails a symbol before it.
+            ("date{YYYY-MMM-DD}", "abc", None),
+            ("date{YYYY-MM-DD EEE}", "abc", None),
+            ("date{YYY-MM-DD}", "abc", None),
+            ("date{DD/MM/YYYY J}", "x", None),
+            ("date{DD/MM/YYYY}", "x", Some(false)),
         ];
         for (picture, value, want) in cases {
             assert_eq!(conforms(picture, value), *want, "{picture} {value}");

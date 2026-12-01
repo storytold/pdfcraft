@@ -824,12 +824,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     };
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
-    let validate_message = validate_el
-        .and_then(|v| child(v, "message"))
-        .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
-        .map(text_of)
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+    let validate_message = test_message_of(validate_el, "scriptTest");
     let (format_test, format_picture, format_message) = format_test_of(validate_el);
     Field {
         common: parse_common(n, warnings),
