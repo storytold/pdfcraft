@@ -2410,6 +2410,24 @@ fn a_list_item_that_wraps_back_under_its_label_indents_its_first_line() {
     }
 }
 
+/// A list item whose label and text the PDF writes in one run, its lines wrapping back to the
+/// label, keeps them there: the label on the first line, a tab stop taking the text past it, and
+/// the other lines at the label's edge, not hung at the text, which would set each of them
+/// narrower than the PDF does.
+#[test]
+fn a_list_item_whose_lines_wrap_back_to_its_label_keeps_them_there() {
+    let rows = vec![[85.0, 689.0, 380.0, 700.0], [85.0, 677.0, 380.0, 688.0], [85.0, 665.0, 200.0, 676.0]];
+    let text =
+        "a)  sixty years of age and thirty-five years of contribution, if a man, and fifty-five years of age and thirty of contribution, if a woman;";
+    let item = Block { size: 11.0, row_boxes: rows, ..block(text, 85.0, 665.0, 380.0, 700.0) };
+    let intro = Block { size: 11.0, ..block("The servant retires:", 85.0, 703.0, 190.0, 714.0) };
+    let p = Page { width: 612.0, height: 792.0, blocks: vec![intro, item], ..Page::default() };
+    let xml = part(&docx(&[p], "Lines"), "word/document.xml");
+    let item = xml.split("<w:p>").find(|p| p.contains("<w:numPr>")).unwrap_or_default();
+    assert!(!item.contains("w:hanging"), "{item}");
+    assert!(item.contains("<w:tab "), "a tab takes the text past the label: {item}");
+}
+
 /// The texts of the Word list items `blocks` export to, in order.
 fn word_list_items(blocks: Vec<Block>) -> Vec<String> {
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
