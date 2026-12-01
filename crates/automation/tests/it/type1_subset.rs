@@ -95,8 +95,7 @@ fn fixture(remap: bool) -> Vec<u8> {
         (b"BaseFont".to_vec(), Object::name("Helvetica")),
     ])));
     // Mixed styles take the same per-character source/fallback path as the reported region.
-    let contents =
-        doc.add(Object::Stream(Stream::flate(Dict::new(), b"BT /F2 20 Tf 20 125 Td (Guide) Tj ET BT /F1 20 Tf 20 100 Td (Choice Questions) Tj ET")));
+    let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), b"BT /F2 20 Tf 20 100 Td (Guide ) Tj /F1 20 Tf (Choice Questions) Tj ET")));
     let page = doc.add(Object::Dict(Dict::from_iter([
         (b"Type".to_vec(), Object::name("Page")),
         (b"Parent".to_vec(), Object::Ref(pages)),
@@ -163,8 +162,9 @@ fn typed_letters_absent_from_a_type1_subset_survive_commit_history_and_save() {
     let mut a = Automation::new().with_root(&dir).unwrap();
     let id = call(&mut a, "doc_open", json!({"path": "source.pdf"}))["doc"].as_u64().unwrap();
     let before = render(&mut a, id);
-    call(&mut a, "text_paragraphs", json!({"doc": id, "page": 1}));
-    call(&mut a, "text_edit", json!({"doc": id, "page": 1, "paragraph": 1, "text": "Guide\nChoice Problems"}));
+    let listed = call(&mut a, "text_paragraphs", json!({"doc": id, "page": 1}));
+    assert_eq!(listed["count"], 1, "the fixture exposes one mixed-style paragraph: {listed}");
+    call(&mut a, "text_edit", json!({"doc": id, "page": 1, "paragraph": 1, "text": "Guide Choice Problems"}));
     let after = check_replacement(&mut a, id);
     assert_ne!(after, before);
     call(&mut a, "edit_undo", json!({"doc": id}));
@@ -184,8 +184,9 @@ fn type1_charset_respects_custom_builtin_glyph_names() {
     std::fs::write(dir.join("source.pdf"), fixture(true)).unwrap();
     let mut a = Automation::new().with_root(&dir).unwrap();
     let id = call(&mut a, "doc_open", json!({"path": "source.pdf"}))["doc"].as_u64().unwrap();
-    call(&mut a, "text_paragraphs", json!({"doc": id, "page": 1}));
-    call(&mut a, "text_edit", json!({"doc": id, "page": 1, "paragraph": 1, "text": "Guide\nChoice P"}));
+    let listed = call(&mut a, "text_paragraphs", json!({"doc": id, "page": 1}));
+    assert_eq!(listed["count"], 1, "the fixture exposes one mixed-style paragraph: {listed}");
+    call(&mut a, "text_edit", json!({"doc": id, "page": 1, "paragraph": 1, "text": "Guide Choice P"}));
     let lines = a.session().get(DocId(id)).unwrap().text_lines(0);
     assert_eq!(lines.iter().flat_map(|l| l.text.chars()).filter(|ch| !ch.is_whitespace()).collect::<String>(), "GuideChoiceP");
     let line = lines.iter().find(|l| l.text.contains('P')).unwrap();
