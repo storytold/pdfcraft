@@ -272,17 +272,17 @@ mod native {
             }
             if let Some(key) = self.quit_window {
                 let app = if key == 0 { Some(&self.root) } else { self.windows.iter().find(|window| window.key == key).map(|window| &window.app) };
-                if let Some(app) = app {
-                    if !app.window_close_ready {
-                        if !app.window_close_requested && !app.quitting() {
-                            // A cancelled or failed save, or an unfinished OCR review, holds
-                            // this window and calls off the rest of the application quit.
-                            self.quitting = false;
-                            self.quit_window = None;
-                            self.closing_settings = None;
-                        }
-                        return;
+                if let Some(app) = app
+                    && !app.window_close_ready
+                {
+                    if !app.window_close_requested && !app.quitting() {
+                        // A cancelled or failed save, or an unfinished OCR review, holds
+                        // this window and calls off the rest of the application quit.
+                        self.quitting = false;
+                        self.quit_window = None;
+                        self.closing_settings = None;
                     }
+                    return;
                 }
                 self.quit_window = None;
             }
