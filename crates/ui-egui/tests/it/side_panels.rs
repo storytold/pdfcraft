@@ -137,14 +137,14 @@ fn the_current_mode_tab_reopens_its_closed_tool_panel() {
     click_mode_tab(&mut h, "All tools");
     h.get_by_label("Expand all tools");
     click_mode_tab(&mut h, "Edit");
-    h.get_by_label("Close Edit a PDF").click();
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF").click();
     h.run_steps(4);
     assert!(!h.state().left_open(), "the × closes the Edit a PDF panel");
     click_mode_tab(&mut h, "Edit");
     assert!(h.state().left_open(), "the Edit tab opens the closed panel again");
-    h.get_by_label("Close Edit a PDF");
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
     click_mode_tab(&mut h, "Edit");
-    h.get_by_label("Close Edit a PDF");
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
     let mut h = harness(|_| {});
     click_mode_tab(&mut h, "Edit");
     for key in [Some(egui::Key::Enter), Some(egui::Key::Space), None] {
-        h.get_by_label("Close Edit a PDF").click();
+        h.get_by_role_and_label(Role::Button, "Close Edit a PDF").click();
         h.run_steps(4);
         assert!(!h.state().left_open());
         let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
@@ -165,7 +165,7 @@ fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
             tab.click_accesskit();
         }
         h.run_steps(4);
-        h.get_by_label("Close Edit a PDF");
+        h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
         assert!(h.state().left_open());
         let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
