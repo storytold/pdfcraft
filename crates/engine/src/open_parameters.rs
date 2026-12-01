@@ -5,7 +5,7 @@
 //! PDF viewers do, a fragment without `=` as a destination name. Other parameters (`zoom`, `view`,
 //! `pagemode`, `search`, …) are ignored, and the file still opens.
 
-use pdfcraft_render::{DestView, RemoteDestination};
+use pdfcraft_render::RemoteDestination;
 
 /// How many `#` of one path are tried as the end of its file name.
 const MAX_CANDIDATES: usize = 32;
@@ -28,25 +28,13 @@ pub fn split(path: &str, is_file: impl Fn(&str) -> bool) -> Option<(String, Remo
 /// The destination of a fragment's parameters; the last `page` or `nameddest` wins, as each
 /// parameter is applied in turn. A page before the first, or one that isn't a number, is ignored.
 fn destination(fragment: &str) -> RemoteDestination {
-    if !fragment.contains('=') {
-        return if fragment.is_empty() { RemoteDestination::Default } else { RemoteDestination::Named(fragment.to_string()) };
-    }
-    let mut destination = RemoteDestination::Default;
-    for (key, value) in fragment.split(['&', '#']).filter_map(|p| p.split_once('=')) {
-        if key.eq_ignore_ascii_case("page") {
-            if let Some(page) = value.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
-                destination = RemoteDestination::Page { page, view: DestView::Top };
-            }
-        } else if key.eq_ignore_ascii_case("nameddest") && !value.is_empty() {
-            destination = RemoteDestination::Named(value.to_string());
-        }
-    }
-    destination
+    pdfcraft_render::pdf_open_destination(fragment)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pdfcraft_render::DestView;
 
     fn files(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
         move |p| names.contains(&p)

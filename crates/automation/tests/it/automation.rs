@@ -7520,15 +7520,40 @@ fn a_relative_uri_link_to_a_pdf_opens_the_file_beside_the_document() {
     std::fs::write(root.join("01_Contratto locazione.pdf"), fixture(2)).unwrap();
     // The helper writes a GoToR; the action is renamed (the parser rebuilds the shifted offsets).
     let uri = |address: &str| String::from_utf8(remote_link_pdf(address, None)).unwrap().replace("/S /GoToR /F", "/S /URI /URI").into_bytes();
-    std::fs::write(root.join("brief.pdf"), uri("01_Contratto%20locazione.pdf")).unwrap();
+    std::fs::write(root.join("brief.pdf"), uri("01_Contratto%20locazione.pdf#page=2")).unwrap();
+    std::fs::write(root.join("manual.pdf"), fixture_with(3, NAMED_DESTS)).unwrap();
+    std::fs::write(root.join("named-brief.pdf"), uri("manual.pdf#nameddest=Load%20Flow")).unwrap();
     std::fs::write(root.join("photo.pdf"), uri("01_foto.jpg")).unwrap();
     let mut a = auto(&root);
     let brief = ok(&mut a, "doc_open", json!({ "path": "brief.pdf" }))["doc"].as_u64().unwrap();
     let info = ok(&mut a, "doc_info", json!({ "doc": brief }));
     assert_eq!(info["links"][0]["target"]["remote_document"].as_str(), Some("01_Contratto locazione.pdf"), "{info}");
+    assert_eq!(
+        (info["links"][0]["target"]["destination"]["kind"].as_str(), info["links"][0]["target"]["destination"]["page"].as_u64()),
+        (Some("page"), Some(2)),
+        "the URI fragment is the remote PDF destination: {info}"
+    );
     let opened = ok(&mut a, "link_open", json!({ "doc": brief, "page": 1, "index": 1 }));
     assert_eq!(opened["path"].as_str(), Some("01_Contratto locazione.pdf"), "{opened}");
     assert_eq!(opened["document"]["pages"], 2);
+    assert_eq!(
+        (opened["destination_applied"].as_bool(), opened["destination"]["kind"].as_str(), opened["destination"]["page"].as_u64()),
+        (Some(true), Some("page"), Some(2)),
+        "link_open applies the URI's PDF destination: {opened}"
+    );
+    let named = ok(&mut a, "doc_open", json!({ "path": "named-brief.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": named }));
+    assert_eq!(
+        (info["links"][0]["target"]["destination"]["kind"].as_str(), info["links"][0]["target"]["destination"]["name"].as_str()),
+        (Some("named"), Some("Load Flow")),
+        "the URI fragment's named destination is decoded: {info}"
+    );
+    let opened = ok(&mut a, "link_open", json!({ "doc": named, "page": 1, "index": 1 }));
+    assert_eq!(
+        (opened["destination_applied"].as_bool(), opened["destination"]["kind"].as_str(), opened["destination"]["page"].as_u64()),
+        (Some(true), Some("named"), Some(3)),
+        "link_open applies the decoded named destination: {opened}"
+    );
     let photo = ok(&mut a, "doc_open", json!({ "path": "photo.pdf" }))["doc"].as_u64().unwrap();
     let info = ok(&mut a, "doc_info", json!({ "doc": photo }));
     assert_eq!(info["links"][0]["target"]["uri"].as_str(), Some("01_foto.jpg"), "{info}");

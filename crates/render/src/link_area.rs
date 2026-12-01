@@ -140,26 +140,59 @@ pub fn resolve_uri(base: Option<&str>, raw: &str) -> Option<String> {
     (resolved.scheme() == base.scheme() && resolved.host().is_some()).then(|| resolved.to_string())
 }
 
-/// The PDF file a URI action names with a relative reference when the document gives no
-/// `/URI /Base` (#7955): `01_Contract%20lease.pdf`, as Word's Save as PDF writes a link to an
-/// exhibit beside the brief. ISO 32000-2 §12.6.4.8 (Table 211, `Base`) reads such a reference
-/// relative to the document itself, so it is the remote Go-To to that file that it amounts to,
-/// opened in PdfCraft through the same checks as one, never by the operating system. The path is
-/// percent-decoded, without its query or fragment. `None` for anything else: an address with a
-/// scheme (`C:` included), an absolute or network path (`/x.pdf`, `//host/x.pdf`), one whose
-/// decoded path holds a colon or a control character, and a file that isn't a `.pdf`.
-pub fn relative_pdf_uri(raw: &str) -> Option<String> {
+/// The destination in PDF open parameters after a file name (#3425): `page` (1-based),
+/// `nameddest`, or a bare named destination. The last supported parameter wins; unsupported or
+/// unusable parameters leave the default view.
+pub fn pdf_open_destination(fragment: &str) -> crate::RemoteDestination {
+    pdf_open_destination_with(fragment, str::to_string)
+}
+
+/// The same parameters in a URI fragment. Split the literal separators first, then percent-decode
+/// each value: `%26`, `%23` and `%3D` belong to a destination name rather than separating it.
+fn uri_pdf_open_destination(fragment: &str) -> crate::RemoteDestination {
+    pdf_open_destination_with(fragment, |value| String::from_utf8(percent_decode(value.as_bytes())).unwrap_or_else(|_| value.to_string()))
+}
+
+fn pdf_open_destination_with(fragment: &str, decode: impl Fn(&str) -> String) -> crate::RemoteDestination {
+    if !fragment.contains('=') {
+        return if fragment.is_empty() { crate::RemoteDestination::Default } else { crate::RemoteDestination::Named(decode(fragment)) };
+    }
+    let mut destination = crate::RemoteDestination::Default;
+    for (key, value) in fragment.split(['&', '#']).filter_map(|p| p.split_once('=')) {
+        let value = decode(value);
+        if key.eq_ignore_ascii_case("page") {
+            if let Some(page) = value.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
+                destination = crate::RemoteDestination::Page { page, view: crate::DestView::Top };
+            }
+        } else if key.eq_ignore_ascii_case("nameddest") && !value.is_empty() {
+            destination = crate::RemoteDestination::Named(value);
+        }
+    }
+    destination
+}
+
+/// The PDF file and destination a URI action names with a relative reference when the document
+/// gives no `/URI /Base` (#7955): `01_Contract%20lease.pdf#page=12`, as Word's Save as PDF writes
+/// a link to an exhibit beside the brief. ISO 32000-2 §12.6.4.8 (Table 211, `Base`) reads such a
+/// reference relative to the document itself, so it is the remote Go-To to that file that it
+/// amounts to, opened in PdfCraft through the same checks as one, never by the operating system.
+/// The path is percent-decoded and its query is left out; the fragment keeps PdfCraft's supported
+/// PDF open parameters. `None` for anything else: an address with a scheme (`C:` included), an
+/// absolute or network path (`/x.pdf`, `//host/x.pdf`), one whose decoded path holds a colon or a
+/// control character, and a file that isn't a `.pdf`.
+pub fn relative_pdf_uri(raw: &str) -> Option<(String, crate::RemoteDestination)> {
     let reference = raw.trim();
     if has_scheme(reference) || reference.starts_with(['/', '\\']) {
         return None;
     }
-    let path = reference.split(['?', '#']).next()?;
+    let (before_fragment, fragment) = reference.split_once('#').map_or((reference, ""), |(path, fragment)| (path, fragment));
+    let path = before_fragment.split('?').next()?;
     let file = String::from_utf8(percent_decode(path.as_bytes())).ok()?;
     if file.starts_with(['/', '\\']) || file.contains(':') || file.chars().any(char::is_control) {
         return None;
     }
     let name = file.rsplit(['/', '\\']).next()?;
-    (name.len() > 4 && name.to_ascii_lowercase().ends_with(".pdf")).then_some(file)
+    (name.len() > 4 && name.to_ascii_lowercase().ends_with(".pdf")).then(|| (file, uri_pdf_open_destination(fragment)))
 }
 
 /// Decode `%XX` escapes. A `%` not followed by two hex digits is kept as it is.
@@ -217,9 +250,20 @@ mod tests {
     #[test]
     fn a_relative_reference_to_a_pdf_names_that_file() {
         let r = relative_pdf_uri;
-        assert_eq!(r("01_Contratto%20locazione.pdf").as_deref(), Some("01_Contratto locazione.pdf"));
-        assert_eq!(r(" docs/02%C3%A8.PDF#page=2 ").as_deref(), Some("docs/02è.PDF"), "trimmed, UTF-8, no fragment");
-        assert_eq!(r("../exhibits/03.pdf?x=1").as_deref(), Some("../exhibits/03.pdf"), "no query; the resolver checks the climb");
+        let default = crate::RemoteDestination::Default;
+        assert_eq!(r("01_Contratto%20locazione.pdf"), Some(("01_Contratto locazione.pdf".into(), default.clone())));
+        assert_eq!(
+            r(" docs/02%C3%A8.PDF#page=2 "),
+            Some(("docs/02è.PDF".into(), crate::RemoteDestination::Page { page: 1, view: crate::DestView::Top })),
+            "trimmed, UTF-8, and the page destination kept"
+        );
+        assert_eq!(
+            r("../exhibits/03.pdf?x=1#nameddest=Details%20%26%20Notes%23A%3D1"),
+            Some(("../exhibits/03.pdf".into(), crate::RemoteDestination::Named("Details & Notes#A=1".into()))),
+            "no query; the resolver checks the climb; decode after splitting the named destination"
+        );
+        assert_eq!(r("appendix.pdf#Section%201"), Some(("appendix.pdf".into(), crate::RemoteDestination::Named("Section 1".into()))));
+        assert_eq!(r("appendix.pdf#page=%32"), Some(("appendix.pdf".into(), crate::RemoteDestination::Page { page: 1, view: crate::DestView::Top })));
         for refused in [
             "https://example.org/a.pdf",
             "file:///etc/a.pdf",

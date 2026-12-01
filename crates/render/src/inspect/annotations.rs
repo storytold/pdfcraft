@@ -400,7 +400,7 @@ impl<'a> Inspector<'a> {
                     // the document gives but that isn't kept (too long, not a string) is still
                     // a base, so the address stays as written (review on #8070).
                     _ if base.is_none() && !self.declares_uri_base() => match crate::relative_pdf_uri(&uri) {
-                        Some(file) => LinkTarget::RemoteGoTo { launch: false, file, destination: RemoteDestination::Default, new_window: None },
+                        Some((file, destination)) => LinkTarget::RemoteGoTo { launch: false, file, destination, new_window: None },
                         None => LinkTarget::Uri(uri),
                     },
                     _ => LinkTarget::Uri(uri),
