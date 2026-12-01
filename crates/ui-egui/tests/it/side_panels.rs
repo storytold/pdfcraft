@@ -119,3 +119,38 @@ fn f4_toggles_the_side_panel_and_shift_f4_the_tools_panel() {
     h.run_steps(3);
     h.get_by_label("Expand all tools");
 }
+
+#[test]
+fn closed_mode_panel_reopens_by_pointer_keyboard_and_accessibility() {
+    let mut h = harness(|_| {});
+    macro_rules! edit_tab {
+        () => {
+            h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab")
+        };
+    }
+    edit_tab!().click();
+    h.run_steps(4);
+    for key in [None, Some(egui::Key::Enter), Some(egui::Key::Space)] {
+        h.get_by_label("Close Edit a PDF").click();
+        h.run_steps(4);
+        assert!(!h.state().left_open());
+        assert_ne!(edit_tab!().accesskit_node().is_selected(), Some(true));
+        if let Some(key) = key {
+            edit_tab!().focus();
+            h.run_steps(2);
+            h.key_press(key);
+        } else {
+            edit_tab!().click();
+        }
+        h.run_steps(4);
+        assert!(h.state().left_open());
+        h.get_by_label("Close Edit a PDF");
+        assert_eq!(edit_tab!().accesskit_node().is_selected(), Some(true));
+    }
+    h.get_by_label("Close Edit a PDF").click();
+    h.run_steps(4);
+    edit_tab!().click_accesskit();
+    h.run_steps(4);
+    assert!(h.state().left_open());
+    assert_eq!(edit_tab!().accesskit_node().is_selected(), Some(true));
+}
