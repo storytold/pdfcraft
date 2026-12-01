@@ -45,6 +45,14 @@ pub(crate) fn widen_to_lead(words: &mut [RotatedRect], pixels: &[u8], width: u32
         let grow = own[0] - left;
         if grow > 0.0 {
             // The detector's boxes face any of four ways: grow whichever side runs across the page.
+            // The centre moves straight across, so the ends of a box a few degrees askew move up
+            // or down by up to grow / 2 · sin: within REACH and the 0.1 sin `upright_bounds`
+            // allows, 0.06 of the box's upright height, which is no more than the 0.12 word
+            // heights the line is padded by above and below (`LINE_PAD_ACROSS`) for any word up to
+            // ten heights long, and far less for most. Growing
+            // along the box's own axis instead doubles that at the new end, and a small word's
+            // box is often askew on a level line: it put that end over the next line on dense
+            // pages, which were then read twice.
             let c = word.center();
             let (w, h) = if word.up_axis().y.abs() > word.up_axis().x.abs() {
                 (word.width() + grow, word.height())
@@ -203,14 +211,19 @@ impl Page<'_> {
         }
         // Another word's box is kept clear by a margin: a box fits its word's ink loosely, and the
         // tail of a letter just outside it is still that word's. A box grown up to or over its
-        // neighbour on the row is read again as a line of its own.
+        // neighbour on the row is read again as a line of its own. The margin holds above and
+        // below as well as to the sides.
         let margin = (CLEAR * h).max(2.0);
         let touches = |p: &Piece| {
             others.iter().any(|o| {
-                (p.left as f32) < o[2] + margin && (p.right as f32 + 1.0) > o[0] - margin && (p.top as f32) < o[3] && (p.bottom as f32 + 1.0) > o[1]
+                (p.left as f32) < o[2] + margin
+                    && (p.right as f32 + 1.0) > o[0] - margin
+                    && (p.top as f32) < o[3] + margin
+                    && (p.bottom as f32 + 1.0) > o[1] - margin
             })
         };
-        let fence = others.iter().filter(|o| o[1] < b && o[3] > t && o[2] <= l).map(|o| o[2] + margin).fold(f32::NEG_INFINITY, f32::max);
+        let fence =
+            others.iter().filter(|o| o[1] < b + margin && o[3] > t - margin && o[2] <= l).map(|o| o[2] + margin).fold(f32::NEG_INFINITY, f32::max);
         // A piece against the box is the word's own ink, sticking out of it: taken, but it is not
         // a character the box left out.
         let own_ink = |p: &Piece| p.right == x1 - 1;
@@ -345,6 +358,40 @@ mod tests {
         assert_eq!(widened(&[[196, 100, 202, 140]], &[BOX]), vec![200.0]);
         // But it doesn't stop a minus sign before it from being taken in.
         assert_eq!(widened(&[[196, 100, 202, 140], [180, 118, 192, 122]], &[BOX]), vec![180.0]);
+    }
+
+    /// A box as askew as is widened at all (about 5°) is taken over the `1.`, and its old right
+    /// end moves up or down by well under the 0.12 heights the line is padded by before it is
+    /// read, so no ink along its edges falls out of it.
+    #[test]
+    fn a_box_a_little_askew_keeps_its_edges_within_the_lines_padding() {
+        let px = page(600, 300, &[[176, 100, 182, 140], DIGITS[0], DIGITS[1], DIGITS[2]]);
+        let askew = RotatedRect::new(PointF::from_yx(120.0, 238.0), Vec2::from_yx(-0.996, 0.09).normalized(), 76.0, 40.0);
+        let right_end = |w: &RotatedRect| {
+            let mut c = w.corners().to_vec();
+            c.sort_by(|a, b| b.x.total_cmp(&a.x));
+            let mut c: Vec<(f32, f32)> = c[..2].iter().map(|p| (p.x, p.y)).collect();
+            c.sort_by(|a, b| a.1.total_cmp(&b.1));
+            c
+        };
+        let mut words = vec![askew];
+        widen_to_lead(&mut words, &px, 600, 300);
+        assert_eq!(left(&words), vec![176.0]);
+        for (a, b) in right_end(&askew).iter().zip(right_end(&words[0])) {
+            assert!((a.1 - b.1).abs() < 0.06 * 40.0, "right end moved: {a:?} -> {b:?}");
+        }
+    }
+
+    /// A box on the line above keeps the same clearance as one beside the word: a first character
+    /// that would bring the word within it is not taken in.
+    #[test]
+    fn the_clearance_holds_above_and_below() {
+        let one = [176, 100, 182, 140];
+        assert_eq!(widened(&[one], &[BOX, [170.0, 80.0, 194.0, 98.0]]), vec![200.0, 170.0]);
+        assert_eq!(widened(&[one], &[BOX, [170.0, 142.0, 194.0, 160.0]]), vec![200.0, 170.0]);
+        // A clearance of 0.15 heights (6 px) is enough.
+        assert_eq!(widened(&[one], &[BOX, [170.0, 76.0, 194.0, 94.0]]), vec![176.0, 170.0]);
+        assert_eq!(widened(&[one], &[BOX, [170.0, 146.0, 194.0, 164.0]]), vec![176.0, 170.0]);
     }
 
     /// Boxes that are not upright, odd images and boxes off the page change nothing.
