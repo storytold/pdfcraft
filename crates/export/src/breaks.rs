@@ -7,7 +7,7 @@
 
 use super::flow::Words;
 use super::layout::{Block, Page, Row, Wrap};
-use super::typo::{RULE_THICK, UPRIGHT, same_line};
+use super::typo::{RULE_THICK, UPRIGHT, WORD_SPACE, same_line};
 
 /// A neighbour that starts within this many times the font size of a row's end continues the
 /// line (a link, a bold word), a word space or so away; farther away it is the next column or
@@ -17,9 +17,6 @@ const NEIGHBOUR_GAP: f64 = 0.6;
 /// The room a column or cell keeps between its text and its edge, as a fraction of the size,
 /// when the edge is the next text over.
 const GUTTER: f64 = 0.5;
-
-/// A word space, as a fraction of the size: a wrapped word needed this much room too.
-const SPACE: f64 = 0.25;
 
 /// Rows whose starts lie within this many times the size of each other start at one edge: a
 /// quarter em, less than the narrowest word, more than the side bearings and optical margin
@@ -74,7 +71,7 @@ fn settle_with(page: &mut Page, words: &Words) {
                 // used to mark wraps of ragged lines as typed.)
                 let wrapped = w.marked == Some(false)
                     || match room(page, i, b, &w, column, &gutters, &mut budget) {
-                        Some(room) => w.next_word[2] - w.next_word[0] + SPACE * b.size > room,
+                        Some(room) => w.next_word[2] - w.next_word[0] + WORD_SPACE * b.size > room,
                         // Out of budget: the text it came with.
                         None => {
                             out.clear();

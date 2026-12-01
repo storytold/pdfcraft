@@ -4,7 +4,7 @@
 //! the PDF and a full PDF page fills one Word page.
 
 use crate::layout::{Block, Run};
-use crate::typo::{one_line, same_line};
+use crate::typo::{WORD_SPACE, one_line, same_line};
 
 /// The most lines one paragraph is measured over.
 const MAX_LINES: usize = 10_000;
@@ -138,28 +138,37 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
 /// lines (each but a paragraph's last) end. A line wraps because the next word would not fit
 /// before that edge, so the lines that wrap show it; a line that does not wrap (a heading, a
 /// running head, a page number, a stray mark) ends where its text ends and says nothing about it.
-/// Where most of the wrapped lines (at least [`MIN_EDGE_LINES`]) end together, within [`FLUSH`]
-/// of each other, the text is justified and the edge is where they end: a line that ends further
-/// right is one the setter could not break within the measure and let stick out past it (TeX's
-/// overfull box), not the measure. Otherwise the lines end ragged, and the edge is the furthest
-/// any ends. `None` when no paragraph wraps.
+/// Where most of the wrapped lines (at least [`MIN_EDGE_LINES`]) end together, within a word space
+/// of the text ([`WORD_SPACE`] of its size) of each other, the text is justified and the edge is
+/// where they end: the ends of justified lines differ only by side bearings and hyphens, well
+/// under a space, while ragged ends differ by whole words. A line that ends further right is one
+/// the setter could not break within the measure and let stick out past it (TeX's overfull box),
+/// not the measure. Otherwise the lines end ragged, and the edge is the furthest any ends. `None`
+/// when no paragraph wraps.
 pub(super) fn text_edge<'r, 'a: 'r>(paras: impl Iterator<Item = &'r [Run<'a>]>) -> Option<f64> {
-    let mut ends: Vec<f64> = paras
-        .filter_map(line_boxes)
-        .flat_map(|(lines, _)| {
+    let wrapped: Vec<(f64, Option<f64>)> = paras
+        .filter_map(|runs| Some((line_boxes(runs)?, text_size(runs))))
+        .flat_map(|((lines, _), size)| {
             let wrapped = lines.len().saturating_sub(1);
-            lines.into_iter().take(wrapped).map(|l| l[2])
+            lines.into_iter().take(wrapped).map(move |l| (l[2], size))
         })
-        .filter(|x| x.is_finite())
+        .filter(|(x, _)| x.is_finite())
         .take(MAX_EDGE_LINES)
         .collect();
+    let mut ends: Vec<f64> = wrapped.iter().map(|(x, _)| *x).collect();
     ends.sort_by(f64::total_cmp);
     let furthest = ends.last().copied()?;
-    // The most lines that end within FLUSH of each other, and where the furthest of them ends.
+    // One word space of the wrapped lines' text: the median of their sizes.
+    let mut sizes: Vec<f64> = wrapped.iter().filter_map(|(_, size)| *size).collect();
+    sizes.sort_by(f64::total_cmp);
+    let Some(space) = sizes.get(sizes.len() / 2).map(|size| WORD_SPACE * size) else {
+        return Some(furthest);
+    };
+    // The most lines that end within a space of each other, and where the furthest of them ends.
     let mut together: Option<(usize, f64)> = None;
     let mut lo = 0;
     for (hi, end) in ends.iter().enumerate() {
-        while ends.get(lo).is_some_and(|start| end - start > FLUSH) {
+        while ends.get(lo).is_some_and(|start| end - start > space) {
             lo += 1;
         }
         let count = (hi + 1).saturating_sub(lo);
@@ -173,7 +182,49 @@ pub(super) fn text_edge<'r, 'a: 'r>(paras: impl Iterator<Item = &'r [Run<'a>]>) 
     }
 }
 
+/// The size (points) of the paragraph `runs`' text: that of the run with the most characters, so
+/// a superscript or a drop cap does not stand for it. `None` when no run has a usable size.
+fn text_size(runs: &[Run]) -> Option<f64> {
+    runs.iter().filter(|r| r.block.size.is_finite() && r.block.size > 0.0).max_by_key(|r| r.text.chars().count()).map(|r| r.block.size)
+}
+
 /// Whether the paragraph `runs` wraps: it has a line before its last ([`lines`]).
 pub(super) fn wraps(runs: &[Run]) -> bool {
     line_boxes(runs).is_some_and(|(lines, _)| lines.len() > 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Paragraphs at `size` whose first lines end at `ends` and wrap onto a short last line.
+    fn paragraphs(size: f64, ends: &[f64]) -> Vec<Block> {
+        ends.iter()
+            .enumerate()
+            .map(|(k, end)| {
+                let top = 700.0 - 4.0 * size * k as f64;
+                let rows = vec![[72.0, top - size, *end, top], [72.0, top - 2.2 * size, 150.0, top - 1.2 * size]];
+                Block { text: format!("paragraph {k}"), rect: [72.0, top - 2.2 * size, *end, top], size, row_boxes: rows, ..Block::default() }
+            })
+            .collect()
+    }
+
+    fn edge(blocks: &[Block]) -> Option<f64> {
+        let paras: Vec<Vec<Run>> = blocks.iter().map(|b| vec![Run { block: b, text: b.text.clone() }]).collect();
+        text_edge(paras.iter().map(Vec::as_slice))
+    }
+
+    /// Justified lines end within a word space of each other at any size: in large type their
+    /// side bearings and hyphens set their ends several points apart, and a line that sticks out
+    /// past them half an em is overfull, not the measure.
+    #[test]
+    fn justified_ends_are_found_within_a_word_space_at_any_size() {
+        for size in [6.0, 10.0, 24.0, 36.0] {
+            let measure = 300.0;
+            let mut ends: Vec<f64> = [0.0, 0.05, 0.1, 0.15, 0.2].iter().map(|em| measure - em * size).collect();
+            ends.push(measure + 0.5 * size);
+            let found = edge(&paragraphs(size, &ends));
+            assert!(found.is_some_and(|e| (e - measure).abs() < 1e-9), "{size}: {found:?}");
+        }
+    }
 }

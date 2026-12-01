@@ -35,6 +35,13 @@ pub(crate) const RULE_THICK: f64 = 3.0;
 /// the gap the reading-block grouping uses for the same purpose.
 pub(crate) const WORD_GAP: f64 = 0.12;
 
+/// A natural word space, as a fraction of the text size: the space a face sets between words
+/// before a line is stretched or shrunk to fit. Text faces draw it about a quarter of an em wide
+/// (Times 0.25 em, Helvetica 0.278 em; TeX's interword glue for a 10 pt face is 3.33 pt). A word
+/// that wraps needed this much room besides its own width, and lines that end together within it
+/// end at one measure: they differ by side bearings and hyphens, not by a word.
+pub(crate) const WORD_SPACE: f64 = 0.25;
+
 /// How wide (points) the first word of a row of text is: its box, when the page's words on the
 /// row are known (`words`, the row's of [`crate::layout::Block::row_words`]); otherwise the share
 /// of the row's width (`row`, its box) that the first word of `text` takes of the characters of
