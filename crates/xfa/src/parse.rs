@@ -192,6 +192,11 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
         bold: n.attribute("weight").map(|w| w == "bold"),
         italic: n.attribute("posture").map(|p| p == "italic"),
         underline: n.attribute("underline").map(|u| u != "0"),
+        line_through: n.attribute("lineThrough").map(|l| match l.trim() {
+            "1" => 1,
+            "2" => 2,
+            _ => 0,
+        }),
         color: parse_color(child(n, "fill").and_then(|f| child(f, "color"))),
         h_scale: n.attribute("fontHorizontalScale").and_then(scale),
     }
@@ -208,6 +213,7 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        tab_default: attr_measure(n, "tabDefault").filter(|t| *t > 0.0),
     }
 }
 
