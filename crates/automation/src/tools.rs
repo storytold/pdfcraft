@@ -1088,9 +1088,11 @@ pub fn tools() -> Vec<ToolDef> {
             )),
         t("sign_timestamp_request", "Create a timestamp request", "Write the RFC 3161 request (a DER TimeStampReq, usually named .tsq) for a document timestamp over the document as it is now, SHA-256, to `out`. PdfCraft contacts no timestamp server: send the file to your timestamp authority yourself (for example as an HTTP POST with Content-Type application/timestamp-query), save its reply, and pass that to sign_timestamp_attach. Don't change the document in between: the reply only fits the document the request was made for. The document itself is not changed.")
             .cmd("sign.timestamp")
+            .destructive()
             .with(schema(json!({ "doc": doc(), "out": { "type": "string", "description": "Where to write the request (.tsq)." } }), &["doc", "out"])),
         t("sign_timestamp_attach", "Attach a timestamp response", "Add a document timestamp (/ETSI.RFC3161) to the document from the reply a timestamp authority gave to sign_timestamp_request's request (`reply`: a TimeStampResp, usually .tsr, or the bare token in one), and save the timestamped file to `out` (the document then shows it, as after sign_document). The reply is checked before anything is written: one made for another file or for this document before it changed, a refusal from the authority, or a token whose authority signature doesn't verify is an error. Returns the new timestamp as sign_list lists it; whether its time is trusted depends on the trusted certificates (sign_trust).")
             .cmd("sign.timestamp.attach")
+            .destructive()
             .with(schema(
                 json!({
                     "doc": doc(),

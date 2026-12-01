@@ -915,7 +915,7 @@ impl PdfCraftApp {
                 self.apply_trusted_certificates(certs);
                 self.choose_right_panel(Some(RightPanel::Signatures));
             }
-            "sign.timestamp" => self.timestamp_request(),
+            "sign.timestamp" => self.timestamp_request(ctx),
             "sign.timestamp.attach" => self.timestamp_attach(),
             "sign.panel" => self.choose_right_panel(Some(RightPanel::Signatures)),
             "form.export_data" => self.export_data_dialog(ctx, false, true),

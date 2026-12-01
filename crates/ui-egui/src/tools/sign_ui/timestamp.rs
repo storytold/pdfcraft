@@ -38,11 +38,16 @@ fn read_reply(path: &std::path::Path) -> Result<Vec<u8>, String> {
 impl PdfCraftApp {
     /// Timestamp ▸ Create timestamp request…: save the RFC 3161 request for a document timestamp
     /// over the active document as it is.
-    pub(crate) fn timestamp_request(&mut self) {
+    pub(crate) fn timestamp_request(&mut self, ctx: &egui::Context) {
         let Some((_, doc)) = self.active_ids() else {
             self.notify_tr("Open a document first");
             return;
         };
+        // What is typed in a field is part of the document the request covers, as it is of a
+        // signed or saved one (#166). A refused value has said why already.
+        if !self.commit_typing_in(ctx, doc) {
+            return;
+        }
         // Made before the save panel opens, so a document that can't be timestamped says so first.
         let request = match self.session.timestamp_request(doc) {
             Ok(r) => r,
@@ -81,7 +86,7 @@ impl PdfCraftApp {
             .title(tl!("Choose the timestamp response"))
             .filter(tl!("Timestamp response"), &["tsr", "der", "p7s"]);
         let target = self.pick_target(Some(doc));
-        self.pick_file(pick, target, move |app: &mut Self, _: &egui::Context, picked: Picked| {
+        self.pick_file(pick, target, move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
             let reply = match picked {
                 Picked::Paths(paths) => {
                     let Some(path) = paths.into_iter().next() else { return };
@@ -99,12 +104,18 @@ impl PdfCraftApp {
                 },
                 _ => return,
             };
-            app.attach_timestamp_reply(doc, reply);
+            app.attach_timestamp_reply(ctx, doc, reply);
         });
     }
 
     /// Check `reply` against the document, then ask where to save the timestamped copy.
-    fn attach_timestamp_reply(&mut self, doc: pdfcraft_engine::DocId, reply: Vec<u8>) {
+    fn attach_timestamp_reply(&mut self, ctx: &egui::Context, doc: pdfcraft_engine::DocId, reply: Vec<u8>) {
+        // Text typed since the request was made changes the document, and the reply is then
+        // refused below as made for the document before it changed, instead of the typed text
+        // being left out of the timestamped copy.
+        if !self.commit_typing_in(ctx, doc) {
+            return;
+        }
         // Checked before the save panel opens, so a reply for another file is said at once.
         let stamped = match self.session.attach_timestamp(doc, &reply) {
             Ok(s) => s,
