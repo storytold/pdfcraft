@@ -1391,6 +1391,27 @@ fn stamp_pages(h: &Harness<'_, PdfCraftApp>) -> Vec<usize> {
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().filter(|a| a.subtype == "Stamp").map(|a| a.page).collect()
 }
 
+/// The saved annotation stays under the click after applying both the view zoom and a second page's offset.
+#[test]
+fn the_saved_stamp_is_centred_on_the_click_on_zoomed_page_two() {
+    let mut h = open(two_pages_pdf(), "75", false);
+    h.state_mut().quick_tool = QuickTool::Stamp(StampKind::DynApproved);
+    h.run_steps(4);
+    let page = h.state().views[0].page_screen_rect(1).expect("page two is visible");
+    // This 300 by 400 point page is unrotated: (60 %, 25 %) from its top left is PDF (180, 300).
+    let click = page.min + egui::vec2(page.width() * 0.6, page.height() * 0.25);
+    mouse_click(&mut h, click);
+    let app = h.state();
+    let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+    let mut reopened = pdfcraft_engine::Session::new();
+    let id = reopened.open("stamped.pdf", None, bytes, None).unwrap();
+    let annotations = &reopened.get(id).unwrap().info.annotations;
+    let [stamp] = annotations.as_slice() else { panic!("expected exactly one saved annotation") };
+    assert_eq!((stamp.page, stamp.subtype.as_str()), (1, "Stamp"));
+    let [left, bottom, right, top] = stamp.rect;
+    assert!(((left + right) * 0.5 - 180.0).abs() < 1.0 && ((bottom + top) * 0.5 - 300.0).abs() < 1.0, "saved /Rect {:?}", stamp.rect);
+}
+
 /// Where pages touch (the gaps hidden), a press on the row they share is the first page's: a stamp
 /// clicked there lands on page 1. The second page used to take the press over.
 #[test]
