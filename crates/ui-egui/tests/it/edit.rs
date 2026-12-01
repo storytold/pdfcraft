@@ -13,16 +13,19 @@ use crate::support::AppHarness as _;
 
 /// Builds a test harness loaded with the standard single-page form fixture.
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let bytes = include_bytes!("../data/form.pdf").to_vec();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
-        let mut app = crate::control::new_app();
-        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
-        app.open_bytes(&cc.egui_ctx, "form.pdf", None, bytes.clone()).unwrap();
-        app
-    });
+    let mut h = harness_for(crate::control::new_app());
     crate::support::settle(&mut h);
     h
+}
+
+fn harness_for(mut app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
+    let bytes = include_bytes!("../data/form.pdf").to_vec();
+    Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "form.pdf", None, bytes).unwrap();
+        app
+    })
 }
 
 /// Registers the bundled Inter-Regular face on page 0 and returns its `(resource, face)` pair.
@@ -178,7 +181,10 @@ fn add_text_ui_draft_with_custom_font_is_not_blocked() {
 #[test]
 fn format_text_font_picker_applies_document_font_to_added_text() {
     let _gpu = gpu();
-    let mut h = harness();
+    let (app, jobs) = crate::control::app_with_manual_jobs();
+    let mut h = harness_for(app);
+    crate::support::settle_held(&mut h, &jobs);
+    // Keep host font discovery queued. The test only needs the embedded document font.
     let id = h.state().views[0].id;
     let (resource, face) = register_inter(&mut h);
 
