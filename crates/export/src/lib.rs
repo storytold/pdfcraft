@@ -38,7 +38,7 @@ pub use as_html::{html, html_simple, html_simple_with_language, html_with_langua
 pub use as_markdown::markdown;
 #[cfg(test)]
 use as_markdown::{emphasis, paragraph};
-pub use as_rtf::{rtf, rtf_with_title, rtf_with_title_checked};
+pub use as_rtf::{rtf, rtf_with_fonts, rtf_with_title, rtf_with_title_checked};
 pub use as_word::{FontDescriptor, FontNote, FontProgram};
 pub use as_word::{drawn_figure_at, drawn_icons, drawn_path_figures};
 pub use breaks::{rows, settle_breaks, settle_document_breaks};

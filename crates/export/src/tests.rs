@@ -643,7 +643,7 @@ fn rtf_keeps_pages_without_text() {
 }
 
 /// A 3-column table with a spanning header row and a hole in the last row.
-fn table_page() -> Page {
+pub(crate) fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
         row_boxes: Vec::new(),
         row_words: Vec::new(),

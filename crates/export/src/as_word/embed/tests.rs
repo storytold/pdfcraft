@@ -314,3 +314,46 @@ fn an_embedded_faces_table_entry_follows_its_descriptor() {
     // Symbolic alone says nothing: the name decides, as before.
     assert!(table(4, None).contains(r#"<w:family w:val="swiss"/>"#));
 }
+
+/// The RTF export writes a face Word lacks in the substitute the Word export writes it in (here
+/// in a table's cells, which name their fonts), and its font table gives that substitute the
+/// family and pitch the descriptor's flags give (`\froman`, `\fswiss`, `\fmodern`; `\fprq1`
+/// fixed, `\fprq2` variable), as RTF 1.9.1's font table has them; a face Word has keeps its name.
+/// Symbolic flags alone leave the name to decide.
+#[test]
+fn rtf_writes_the_word_exports_substitute_with_its_family_and_pitch() {
+    let fonts = [
+        ("ABCDEF+Synthetic-Regular", SERIF | NONSYMBOLIC),
+        ("ABCDEF+Typewriter-Regular", FIXED_PITCH | NONSYMBOLIC),
+        ("ABCDEF+MinionPro-Regular", NONSYMBOLIC),
+        ("ABCDEF+TimesNewRomanPSMT", SERIF | NONSYMBOLIC),
+        ("ABCDEF+Unflagged-Regular", 4),
+        ("ABCDEF+LucidaConsole", FIXED_PITCH | NONSYMBOLIC),
+    ];
+    let mut table = crate::tests::table_page();
+    for (b, (base, _)) in table.blocks.iter_mut().zip(fonts) {
+        b.font = base.to_string();
+    }
+    let pages = [table];
+    let descriptors: Vec<FontDescriptor> = fonts.iter().map(|(base, flags)| descriptor(base, *flags, None)).collect();
+    let (rtf, _) = crate::rtf_with_fonts(&pages, "Plan", &descriptors);
+    let table = rtf.split(r"{\fonttbl").nth(1).and_then(|t| t.split("}\n").next()).unwrap_or_default().to_string();
+    let entry =
+        |name: &str| table.split(r"{\f").find(|e| e.ends_with(&format!(" {name};}}"))).map(|e| e.trim_start_matches(char::is_numeric).to_string());
+    assert_eq!(entry("Times New Roman").as_deref(), Some(r"\froman\fcharset0\fprq2 Times New Roman;}"), "{table}");
+    assert_eq!(entry("Courier New").as_deref(), Some(r"\fmodern\fcharset0\fprq1 Courier New;}"), "{table}");
+    assert_eq!(entry("Arial").as_deref(), Some(r"\fswiss\fcharset0\fprq2 Arial;}"), "{table}");
+    assert_eq!(entry("Helvetica").as_deref(), Some(r"\fswiss\fcharset0\fprq2 Helvetica;}"), "the body's font, by its name: {table}");
+    // A face Word has whose name tells no family is the one its flags give.
+    assert_eq!(entry("Lucida Console").as_deref(), Some(r"\fmodern\fcharset0\fprq1 Lucida Console;}"), "{table}");
+    for gone in ["Synthetic", "Typewriter", "Minion", "Unflagged"] {
+        assert!(!rtf.contains(gone), "{gone} is written in its substitute: {table}");
+    }
+    // The faces are the Word export's.
+    let (zip, _) = docx_with_fonts(&pages, "Plan", None, &[], &descriptors);
+    let xml = part(&zip, "word/document.xml");
+    let mut word: Vec<&str> = xml.split(r#"w:ascii=""#).skip(1).filter_map(|r| r.split('"').next()).collect();
+    word.sort_unstable();
+    word.dedup();
+    assert_eq!(word, ["Arial", "Courier New", "Lucida Console", "Times New Roman"]);
+}

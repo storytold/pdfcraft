@@ -113,6 +113,48 @@ impl FontDescriptor {
     }
 }
 
+/// What a font table says of a face besides its name: its generic family, `None` for a symbol
+/// font, whose family says nothing of its letters; and whether its pitch is fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TableFace {
+    family: Option<GenericFamily>,
+    fixed: bool,
+}
+
+impl TableFace {
+    /// The face the font named `name` has by its name, as craft-docx's own font table gives it:
+    /// a symbol font's family is none, a font the settings list as roman (`roman`) is roman, any
+    /// other the family its name tells; fixed pitch when that family is.
+    fn named(name: &str, roman: bool) -> TableFace {
+        if is_symbol_font(name) {
+            return TableFace { family: None, fixed: false };
+        }
+        let family = if roman { GenericFamily::Roman } else { GenericFamily::of(name) };
+        TableFace { family: Some(family), fixed: family.fixed_pitch() }
+    }
+
+    /// The face `descriptor`'s flags give: their generic family ([`FontDescriptor::generic`]) and
+    /// pitch. `None` when they don't tell the family.
+    fn described(descriptor: &FontDescriptor) -> Option<TableFace> {
+        let family = descriptor.generic()?;
+        Some(TableFace { family: Some(family), fixed: descriptor.flags.is_some_and(|f| f & FIXED_PITCH != 0) })
+    }
+
+    /// The face's RTF font table controls after the font number (RTF 1.9.1, Font Table,
+    /// `<fontinfo>`): its family (`\froman`, `\fswiss` or `\fmodern`; `\fnil`, unknown, for
+    /// none), the character set `charset`, and its pitch (`\fprq1` fixed, `\fprq2` variable).
+    fn rtf(self, charset: &str) -> String {
+        let family = match self.family {
+            None => r"\fnil",
+            Some(GenericFamily::Roman) => r"\froman",
+            Some(GenericFamily::Swiss) => r"\fswiss",
+            Some(GenericFamily::Modern) => r"\fmodern",
+        };
+        let pitch = if self.fixed { 1 } else { 2 };
+        format!(r"{family}{charset}\fprq{pitch}")
+    }
+}
+
 /// What the Word export did with a font Word lacks: embedded it, or set it in a substitute and
 /// why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +190,10 @@ pub(crate) struct Plan {
     /// Each embedded family's font table entry before its programs, from its descriptor
     /// ([`FontDescriptor::table_entry`]).
     entries: HashMap<String, String>,
+    /// The face of each family the text is written in, as the descriptor of a PDF font written in
+    /// it gives it ([`TableFace::described`]): a substitute's is the generic family it was chosen
+    /// for.
+    described: HashMap<String, TableFace>,
     pub notes: Vec<FontNote>,
 }
 
@@ -222,17 +268,23 @@ impl Plan {
         plan.embed(&texts, programs);
         let descriptor = |base: &str| descriptors.iter().find(|d| d.base_font == base);
         for base in texts.keys() {
-            match plan.fonts.get(*base).and_then(|&k| plan.faces.get(k)) {
+            let written = match plan.fonts.get(*base).and_then(|&k| plan.faces.get(k)) {
                 Some(face) => {
                     if let Some(entry) = descriptor(base).and_then(FontDescriptor::table_entry) {
                         plan.entries.entry(face.family.clone()).or_insert(entry);
                     }
+                    Some(face.family.clone())
                 }
-                None => {
-                    if let Some(family) = substitute(base, descriptor(base)) {
+                None => match substitute(base, descriptor(base)) {
+                    Some(family) => {
                         plan.substitutes.insert(base.to_string(), family);
+                        Some(family.to_string())
                     }
-                }
+                    None => super::word_font(base),
+                },
+            };
+            if let Some((written, face)) = written.zip(descriptor(base).and_then(TableFace::described)) {
+                plan.described.entry(written).or_insert(face);
             }
         }
         plan
@@ -335,6 +387,29 @@ impl Plan {
         }
     }
 
+    /// The face the font table gives the family `name` the text is written in: the one the
+    /// descriptor of a PDF font written in it gives ([`TableFace::described`]), else the one its
+    /// name tells ([`TableFace::named`]; `roman`, the settings list it as roman).
+    fn table_face(&self, name: &str, roman: bool) -> TableFace {
+        self.described.get(name).copied().unwrap_or_else(|| TableFace::named(name, roman))
+    }
+
+    /// `rtf`, written by craft-rtf from `doc`, with its font table (`\fonttbl`) giving each font
+    /// `doc` names its face ([`Self::table_face`]): craft-rtf writes every font `\fswiss` or
+    /// `\fmodern` by its name, with no pitch. The RTF embeds no fonts, so the text set in a font
+    /// Word lacks is written in its substitute ([`Self::rename`]), and the table gives the
+    /// substitute's family and pitch. The table is left as it is when it isn't as craft-rtf
+    /// writes it.
+    pub(crate) fn rtf_font_table(&self, doc: &Document, rtf: String) -> String {
+        let roman = |name: &str| doc.settings.roman_fonts.iter().any(|r| r.eq_ignore_ascii_case(name));
+        let mut names = used_fonts(doc);
+        if doc.styles.default_chr.font.is_none() {
+            names.insert(craft_wordmodel::styles::BODY_FONT);
+        }
+        let faces: HashMap<String, TableFace> = names.into_iter().map(|n| (craft_rtf::esc_font(n), self.table_face(n, roman(n)))).collect();
+        rewrite_rtf_fonts(&rtf, &faces).unwrap_or(rtf)
+    }
+
     /// The names of the embedded fonts.
     pub(crate) fn families(&self) -> Vec<String> {
         let mut out: Vec<String> = self.faces.iter().map(|f| f.family.clone()).collect();
@@ -427,6 +502,40 @@ impl Plan {
     }
 }
 
+/// The opening of an RTF font table, and the character set craft-rtf writes every entry in.
+const FONTTBL: &str = r"{\fonttbl";
+const CHARSET: &str = r"\fcharset0";
+
+/// `rtf` with each entry of its font table as craft-rtf writes it (`{\fN\fswiss\fcharset0
+/// Name;}`, the name escaped by [`craft_rtf::esc_font`], so the first `;` ends it) given the
+/// face `faces` holds for its escaped name ([`TableFace::rtf`]); an entry of another name is
+/// kept. `None` when the table isn't as craft-rtf writes it.
+fn rewrite_rtf_fonts(rtf: &str, faces: &HashMap<String, TableFace>) -> Option<String> {
+    let start = rtf.find(FONTTBL)?.checked_add(FONTTBL.len())?;
+    let mut out = String::with_capacity(rtf.len().saturating_add(faces.len().saturating_mul(8)));
+    out.push_str(rtf.get(..start)?);
+    let mut rest = rtf.get(start..)?;
+    while let Some(entry) = rest.strip_prefix(r"{\f") {
+        let digits = entry.find(|c: char| !c.is_ascii_digit())?;
+        let (number, after) = entry.split_at(digits);
+        let after = after.strip_prefix(r"\fswiss").or_else(|| after.strip_prefix(r"\fmodern"))?;
+        let after = after.strip_prefix(CHARSET)?.strip_prefix(' ')?;
+        let end = after.find(';')?;
+        let name = after.get(..end)?;
+        let next = after.get(end..)?.strip_prefix(";}")?;
+        match faces.get(name) {
+            Some(face) => out.push_str(&format!(r"{{\f{number}{} {name};}}", face.rtf(CHARSET))),
+            None => out.push_str(rest.get(..rest.len().checked_sub(next.len())?)?),
+        }
+        rest = next;
+    }
+    if !rest.starts_with('}') {
+        return None;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 /// XML text with `&`, `<`, `>` and `"` escaped.
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -479,10 +588,10 @@ fn font_table(doc: &Document, embeds: &HashMap<&str, Vec<(String, String, bool)>
         } else if let Some(entry) = entries.get(name) {
             out.push_str(entry);
         } else {
-            let family =
-                if doc.settings.roman_fonts.iter().any(|r| r.eq_ignore_ascii_case(name)) { GenericFamily::Roman } else { GenericFamily::of(name) };
-            let pitch = if family.fixed_pitch() { "fixed" } else { "variable" };
-            out.push_str(&format!(r#"<w:family w:val="{}"/><w:pitch w:val="{pitch}"/>"#, family.name()));
+            let face = TableFace::named(name, doc.settings.roman_fonts.iter().any(|r| r.eq_ignore_ascii_case(name)));
+            let family = face.family.map_or("auto", GenericFamily::name);
+            let pitch = if face.fixed { "fixed" } else { "variable" };
+            out.push_str(&format!(r#"<w:family w:val="{family}"/><w:pitch w:val="{pitch}"/>"#));
         }
         if let Some(list) = embeds.get(name) {
             for slot in ["w:embedRegular", "w:embedBold", "w:embedItalic", "w:embedBoldItalic"] {

@@ -760,7 +760,9 @@ impl crate::Document {
             OfficeFormat::Html => pdfcraft_export::html_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::HtmlSimple => pdfcraft_export::html_simple_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::Rtf => {
-                let (rtf, omitted) = pdfcraft_export::rtf_with_title_checked(&pages, &title);
+                // RTF embeds no fonts; the descriptors choose the substitutes, as Word's do.
+                let (_, descriptors) = self.editor.as_ref().map(|e| font_programs(&e.cos, &pages)).unwrap_or_default();
+                let (rtf, omitted) = pdfcraft_export::rtf_with_fonts(&pages, &title, &descriptors);
                 truncated_pages.extend(omitted);
                 truncated_pages.sort_unstable();
                 truncated_pages.dedup();
