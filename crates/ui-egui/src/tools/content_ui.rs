@@ -94,6 +94,8 @@ pub struct TextDraft {
     /// The selection in chars with its caret end, the value the box's `TextEditor` binds; it also
     /// says which lines an alignment touches. `None` until the editor reports one.
     pub selection: Option<TextSelection>,
+    /// The selection's text rise (superscript or subscript); 0 = baseline.
+    pub rise: f64,
     /// The box's own Undo history, from the text the box opened with.
     pub(crate) history: TypingHistory,
 }
@@ -117,7 +119,7 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
+        TextDraft { page, index, rect, text, style, focus: false, selection: None, rise: 0.0, history }
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.

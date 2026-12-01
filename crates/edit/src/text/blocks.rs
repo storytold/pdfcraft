@@ -560,4 +560,7 @@ pub struct RangeStyle {
     pub underline: Option<bool>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
+    /// The text rise in text space (positive raises, negative lowers), for superscript and
+    /// subscript. The characters stay in the page's text; only their position changes.
+    pub rise: Option<f64>,
 }

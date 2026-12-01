@@ -321,9 +321,9 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
     character.faux_bold = fmt.map_or(Some(look.bold && styleable), |f| f.bold);
     character.faux_italic = fmt.map_or(Some(look.italic && styleable), |f| f.italic);
     character.underline = Some(extras.is_some_and(|e| e.underline));
-    character.position = Some(match &paragraphs {
-        Some(p) if pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), Script::Super) => BaselinePosition::Superscript,
-        Some(p) if pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), Script::Sub) => BaselinePosition::Subscript,
+    character.position = Some(match extras.map(|e| e.rise) {
+        Some(r) if (r - Script::Super.rise()).abs() < 1e-9 => BaselinePosition::Superscript,
+        Some(r) if (r - Script::Sub.rise()).abs() < 1e-9 => BaselinePosition::Subscript,
         _ => BaselinePosition::Normal,
     });
     character.horizontal_scale = Some(extras.map_or(100.0, |e| e.scale as f32));
@@ -574,12 +574,12 @@ fn step(look: &mut AddedText, extras: Option<&mut Extras>, paragraphs: Option<&P
                 None
             }
             CharacterChange::Position(position) => {
-                let paragraphs = paragraphs?;
-                let on = |script| pdfcraft_engine::text_script::is_in(paragraphs.text, paragraphs.selection.as_ref(), script);
+                let rise = extras.map(|e| e.rise);
+                let on = |script: Script| rise.is_some_and(|r| (r - script.rise()).abs() < 1e-9);
                 match position {
                     BaselinePosition::Superscript => Some(Special::Script(Script::Super)),
                     BaselinePosition::Subscript => Some(Special::Script(Script::Sub)),
-                    // Pressing the pressed one: back to plain characters.
+                    // Pressing the pressed one: back to baseline.
                     _ if on(Script::Super) => Some(Special::Script(Script::Super)),
                     _ if on(Script::Sub) => Some(Special::Script(Script::Sub)),
                     _ => None,
@@ -740,7 +740,7 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
                 match step(&mut style, None, Some(&paragraphs), change) {
                     Some(Special::Script(script)) => {
                         let mut next = toggled.take().unwrap_or_else(|| (*draft).clone());
-                        if crate::edit_text_ui::toggle_script(&mut next.text, &mut next.selection, script) {
+                        if crate::edit_text_ui::toggle_script(&mut next.rise, &mut next.selection, script) {
                             toggled = Some(next);
                         }
                     }
@@ -814,7 +814,7 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
                 ed.choose_size(size);
                 changed = true;
             }
-            Some(Special::Script(script)) => changed |= crate::edit_text_ui::toggle_script(&mut ed.text, &mut ed.selection, script),
+            Some(Special::Script(script)) => changed |= crate::edit_text_ui::toggle_script(&mut ed.extras.rise, &mut ed.selection, script),
             Some(Special::Font(pick)) => match pick {
                 FontPick::KeepSource => {
                     ed.keep_source_font();
