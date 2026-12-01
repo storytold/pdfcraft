@@ -248,7 +248,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
             tl!("This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…"),
         ));
     }
-    if let Some(e) = &d.driver_error {
+    if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
