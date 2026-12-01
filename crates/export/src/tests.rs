@@ -4642,6 +4642,28 @@ fn a_layout_table_in_the_band_is_no_table_across_the_columns() {
     assert!(three_columns_under(under_a_band(band), "Filing Basics"));
 }
 
+/// A heading set at the foot of the first column, under all the columns' text and nearer the
+/// band below than that text, heads the band (a chart's title over the chart across the page): it
+/// is the band's, not the first column's last paragraph. One nearer the column text stays there.
+#[test]
+fn a_heading_over_the_band_below_is_in_the_band() {
+    let heading = |y0: f64| Block { size: 14.0, bold: true, ..block("Chart A, For Most People", 42.0, y0, 190.0, y0 + 14.0) };
+    let with = |y0: f64| {
+        let mut p = three_column_page();
+        p.blocks.push(heading(y0));
+        p.blocks.push(line("If your filing status is single, then file a return if your income was at least the amount.", 57.0, 552.0, 100.0));
+        p.blocks.push(line("If you were born on January 1, you are considered to be a year older at the end of the year.", 57.0, 552.0, 86.0));
+        crate::columns::columns(&p)
+    };
+    let holds = |blocks: &[Block]| blocks.iter().any(|b| b.text.starts_with("Chart A"));
+    // The columns end at 152; the band starts at 112.
+    let split = with(120.0).expect("three columns");
+    assert_eq!(split.columns.len(), 3);
+    assert!(holds(&split.bottom.blocks) && !split.columns.iter().any(|c| holds(&c.blocks)), "{:?}", split.bottom.blocks);
+    let split = with(136.0).expect("three columns");
+    assert!(split.columns.first().is_some_and(|c| holds(&c.blocks)) && !holds(&split.bottom.blocks));
+}
+
 /// A title in the first column that reaches a little lower than the introduction beside it, over
 /// the other two columns, is in the band above the columns with it, not the first column's text;
 /// the rule under the band then crosses no column text, and the page is three columns.

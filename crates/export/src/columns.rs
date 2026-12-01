@@ -108,6 +108,7 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
         (gutters.get(k).is_none_or(|g| r[2] <= g[0] + 0.5) && !centred_in(r, &across)).then_some(k)
     };
     let (top_cut, bottom_cut) = bands(text, &side);
+    let bottom_cut = bottom_cut.map(|cut| band_head(text, &side, top_cut, cut, em));
     let part_of = |r: &[f64; 4]| {
         if top_cut.is_some_and(|t| in_top(r, t)) {
             Some(Part::Top)
@@ -542,6 +543,26 @@ fn bands(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<usize>) -> (Option<
         }
     }
     cuts(best.1)
+}
+
+/// Where the band below the columns starts, given that it starts at `cut` (from [`bands`]): at a
+/// heading set at the foot of a column, under all the columns' running text, nearer the band than
+/// that text, when there is one. A heading is set closer to the text it heads than to the text
+/// before it; under the last of the columns' text, what it heads is the band below (a chart's
+/// title over the chart set across the page under the columns), not a column's text, which it
+/// would interrupt where one column carries on into the next. `side` gives a box's column (`None`
+/// across a gutter), `top` where the band above ends; `em` is the body size the export sets
+/// headings by (`layout::level`).
+fn band_head(text: &[&Block], side: &dyn Fn(&[f64; 4]) -> Option<usize>, top: Option<f64>, cut: f64, em: f64) -> f64 {
+    let in_columns = |r: &[f64; 4]| side(r).is_some() && !top.is_some_and(|t| in_top(r, t)) && !in_bottom(r, cut);
+    let column: Vec<&Block> = text.iter().copied().filter(|b| in_columns(&b.rect)).collect();
+    // The lowest bottom of the columns' running text.
+    let lowest = column.iter().filter(|b| level(b, em, false) == 0).map(|b| b.rect[1]).fold(f64::INFINITY, f64::min);
+    column
+        .iter()
+        .filter(|b| level(b, em, false) > 0 && b.rect[3] <= lowest + 0.5 && b.rect[1] - cut < lowest - b.rect[3])
+        .map(|b| b.rect[3])
+        .fold(cut, f64::max)
 }
 
 /// Whether box `r` belongs to the band above the columns, which ends at `cut`: it stands above
