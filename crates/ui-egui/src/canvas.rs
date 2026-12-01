@@ -1857,7 +1857,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
-                .floating_scrollbars()
                 .pixel_aligned_pages()
                 .navigation(navigation)
                 .border(border)
