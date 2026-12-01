@@ -5,26 +5,34 @@
 //! of Acrobat's object model that forms use, as the public *JavaScript for Acrobat API Reference*
 //! describes it:
 //!
-//! - `event`: `value`, `change`, `willCommit`, `rc`, `name`, `type`, `target`, `targetName`.
+//! - `event`: `value`, `change`, `changeEx`, `willCommit`, `rc`, `name`, `type`, `target`,
+//!   `targetName`, plus fixed-value `selStart`, `selEnd`, `commitKey`, `modifier`, and `shift`.
 //! - the document (`this`, also the global object): `getField`, `numFields`,
-//!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
-//!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
-//!   `getTemplate`, `spawnPageFromTemplate`.
+//!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `zoom`, `border`,
+//!   `resetForm`, `calculateNow`, `AFSimple_Calculate`, `getPageBox`, `print`, `submitForm`,
+//!   `mailDoc`, `exportDataObject`, `templates`, `getTemplate`, `spawnPageFromTemplate`,
+//!   `getOCGs`, `xfa_version`, and `xfa_installed`.
 //! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
+//! - Layer objects (`getOCGs`): `name`, `state`, `initState`.
 //! - Field objects: `name`, `type`, `value`, `valueAsString`, `defaultValue`, `readonly`,
-//!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,
+//!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `setItems`, `currentValueIndices`,
 //!   `isBoxChecked`, `checkThisBox`, `exportValues`, `charLimit`, `textColor`, `fillColor`,
-//!   `setFocus`, `rect`, appearance properties, and normal button caption/icon methods.
-//! - `app` (`alert`, `beep`, `response`, `launchURL`, `execMenuItem`, `viewerType`, `viewerVersion`,
-//!   `platform`, `setTimeOut`), `util` (`printf`, `printd`, `printx`, `scand`), `console` (`println`,
-//!   `show`, `clear`), `display` and `color`.
+//!   `strokeColor`, `textSize`, `lineWidth`, `borderStyle`, `userName`, `setFocus`, `setAction`,
+//!   `rect`, and normal button caption/icon methods.
+//! - `app` (`alert`, `beep`, `response`, `launchURL`, `popUpMenuEx`, `openDoc`, `execMenuItem`,
+//!   `runtimeHighlight`, `viewerType`, `viewerVariation`, `viewerVersion`, `formsVersion`,
+//!   `platform`, `language`, `setTimeOut`, `setInterval`, `clearTimeOut`, `clearInterval`),
+//!   `util` (`printf`, `printd`, `printx`, `scand`), `console` (`println`, `show`, `hide`,
+//!   `clear`), `Object.prototype.toSource`, `display`, and `color`.
 //!
 //! The native engine uses [`session::ScriptSession`] to preserve document globals across events.
 //! Stateless runners remain available for callers that need isolation per invocation.
 //!
-//! The engine is a sandbox: no file, network or timer access exists, and loops and recursion
-//! are bounded. Side effects (alerts, field changes, resets, printing, navigation) are returned
-//! in an [`Outcome`] for the caller to apply.
+//! The engine is a sandbox: no direct file or network access exists, and loops and recursion
+//! are bounded. Timers (`app.setTimeOut`, `setInterval`, `clearTimeOut`, `clearInterval`) are
+//! retained by [`session::ScriptSession`] and reported in [`Outcome::timers`] for the caller's
+//! clock to schedule. Other side effects (alerts, field changes, layer visibility, resets,
+//! printing, navigation) are returned in an [`Outcome`] for the caller to apply.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
