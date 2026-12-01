@@ -26,7 +26,16 @@ jobs:
       os: '["macos-latest"]'
       # Same craft-fonts commit as ci.yml, release.yml and freebsd.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Every test, and all of their failures in one run. The whole workspace took 37 minutes on
-      # macos-latest on 10 Nov 2026.
-      command: cargo test --workspace --locked --no-fail-fast
+      # This verification branch reruns the three integration cases that failed in run 46623549048.
+      command: |
+        cases=(
+          control::ctrl_dragging_a_thumbnail_through_the_control_channel_copies_the_page
+          control::japanese_dialogs_errors_and_custom_action_names
+          edit::format_text_font_picker_applies_document_font_to_added_text
+        )
+        failed=0
+        for test in "${cases[@]}"; do
+          cargo test --locked -p pdfcraft-ui-egui --test it "$test" -- --exact || failed=1
+        done
+        exit "$failed"
       timeout-minutes: 90
