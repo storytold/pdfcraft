@@ -369,6 +369,8 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            at_exit: None,
+            startup_time: None,
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -507,6 +509,7 @@ impl PdfCraftApp {
             hidden_draft: None,
             print_draft: PrintDraft::default(),
             text_style: content_ui::default_style(),
+            text_font_page: None,
             edit_more: false,
             replace_source: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -711,7 +714,12 @@ impl eframe::App for PdfCraftApp {
     /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.updater.start_pending_update();
+        if !crate::settings::is_nightly() {
+            self.updater.start_pending_update();
+        }
+        if let Some(at_exit) = self.at_exit.take() {
+            at_exit();
+        }
     }
 
     /// Each frame's work before drawing: the update check, opens, control-channel requests, the
@@ -741,6 +749,11 @@ impl eframe::App for PdfCraftApp {
         let ctx = ui.ctx().clone();
         self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
         self.end_ui();
+        if !self.frame_panicked
+            && let Some(start) = self.startup_time.take()
+        {
+            log::info!(target: "pdfcraft::startup", "+{} ms: first UI pass finished", start.elapsed().as_millis());
+        }
     }
 }
 
