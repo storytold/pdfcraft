@@ -910,7 +910,77 @@ fn continues_item(blocks: &[Block], item: &[usize], part: &[usize]) -> bool {
 /// the next line is joined to it (`flow::join_wrapped`). `body` is the body text size.
 pub(crate) fn flowing_paragraphs<'a>(blocks: &'a [Block], skip: &[bool], body: f64, words: &super::flow::Words) -> Vec<Vec<Run<'a>>> {
     let tags = heading_tags(blocks);
-    super::flow::join_wrapped(paragraphs(blocks, skip, words), |runs| para_level(runs, body, tags), words)
+    run_in_heads(super::flow::join_wrapped(paragraphs(blocks, skip, words), |runs| para_level(runs, body, tags), words))
+}
+
+/// Joins each run-in head to the paragraph it opens. A head set on the first line of its text
+/// ("Categories and Subject Descriptors" before "D.3.4 [Programming Languages]: …") stands more
+/// than a word space before it, so the text is a paragraph of its own; but the text's next line
+/// starts where the head does, so the two are one paragraph that opens with the head. A
+/// paragraph of one line, upright, that is not a list's label ([`super::flow::is_bullet`],
+/// [`super::flow::is_item_label`]), heads the paragraph whose first run starts after its last
+/// glyph ([`ink_end`]) on its line (the nearest such) when that paragraph's next line (its
+/// highest rows below the first) starts within [`EDGE_TOL`] of where the head starts. Text
+/// hanging after a label wraps back to its own start, and the next column's text to that
+/// column's edge: neither is joined. The head keeps its place; the text runs on after it, a word
+/// space between.
+fn run_in_heads(mut paras: Vec<Vec<Run<'_>>>) -> Vec<Vec<Run<'_>>> {
+    let rows = |r: &Run| if r.block.row_boxes.is_empty() { vec![r.block.rect] } else { r.block.row_boxes.clone() };
+    // Each one-line paragraph's line, where it starts, and where its ink ends.
+    let line_of = |runs: &[Run]| -> Option<([f64; 4], f64, f64)> {
+        let first = runs.first()?;
+        let line = first_row(first.block);
+        let one = runs.iter().all(|r| r.block.rotation.abs() <= UPRIGHT && rows(r).iter().all(|b| same_line(*b, line)));
+        let label = runs.len() == 1 && (super::flow::is_bullet(first.block) || super::flow::is_item_label(&first.text));
+        let end = runs.iter().map(|r| ink_end(r.block)).fold(f64::NEG_INFINITY, f64::max);
+        (one && !label && line.iter().all(|v| v.is_finite()) && end.is_finite()).then_some((line, line[0], end))
+    };
+    let mut heads: Vec<(f64, usize, [f64; 4], f64)> =
+        paras.iter().enumerate().filter_map(|(k, p)| line_of(p).map(|(line, x, end)| (end, k, line, x))).collect();
+    heads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Each paragraph's head, if it has one.
+    let mut head_of: Vec<Option<usize>> = vec![None; paras.len()];
+    let mut taken = vec![false; paras.len()];
+    for (k, p) in paras.iter().enumerate() {
+        let Some(first) = p.first() else { continue };
+        let start = first_row(first.block);
+        if first.block.rotation.abs() > UPRIGHT || !start.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        // Where the paragraph's next line starts: the leftmost of its rows on the line of the
+        // highest of them below its first.
+        let below: Vec<[f64; 4]> =
+            p.iter().flat_map(rows).filter(|r| r.iter().all(|v| v.is_finite()) && r[3] < start[3] && !same_line(*r, start)).collect();
+        let Some(next) = below.iter().copied().max_by(|a, b| a[3].total_cmp(&b[3])) else { continue };
+        let wrap = below.iter().filter(|r| same_line(**r, next)).map(|r| r[0]).fold(next[0], f64::min);
+        let j = heads.partition_point(|(end, ..)| end.total_cmp(&start[0]).is_le());
+        let head =
+            heads.get(..j).unwrap_or_default().iter().rev().take(CONTINUATION_PROBE).find(|(_, h, line, _)| *h != k && same_line(*line, start));
+        // A head opens one paragraph.
+        if let (Some(&(_, h, _, x)), Some(slot)) = (head, head_of.get_mut(k))
+            && (x - wrap).abs() <= EDGE_TOL
+            && let Some(t @ false) = taken.get_mut(h)
+        {
+            *t = true;
+            *slot = Some(h);
+        }
+    }
+    // A head is one line and its text is not, so no paragraph is both.
+    for k in 0..paras.len() {
+        let Some(h) = head_of.get(k).copied().flatten() else { continue };
+        let text = paras.get_mut(k).map(std::mem::take).unwrap_or_default();
+        if let Some(head) = paras.get_mut(h) {
+            if let Some(last) = head.last_mut()
+                && !last.text.ends_with(char::is_whitespace)
+                && !text.first().is_some_and(|r| r.text.starts_with(char::is_whitespace))
+            {
+                last.text.push(' ');
+            }
+            head.extend(text);
+        }
+    }
+    paras.retain(|p| !p.is_empty());
+    paras
 }
 
 /// Whether a page's tags mark any heading: then they say which of its paragraphs are headings.

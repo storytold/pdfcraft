@@ -6779,3 +6779,23 @@ fn text_that_shares_a_line_stays_on_one_line() {
         assert!(matches!(line.props.align, None | Some(craft_wordmodel::props::Align::Left)), "{:?}", line.props.align);
     }
 }
+
+/// A run-in head ("Categories and Subject Descriptors") set an em before the text it opens, whose
+/// next line starts where the head does, is one paragraph with that text: Word reads the head
+/// first and the text after it on its line, not the head stacked above the text. A text whose
+/// next line hangs at its own start, after a label, is a paragraph of its own.
+#[test]
+fn a_run_in_head_opens_the_paragraph_on_its_line() {
+    for (wrap_x, joined) in [(54.0, true), (196.6, false)] {
+        let head = Block { size: 9.0, bold: true, ..block("Categories and Subject Descriptors", 54.0, 700.0, 187.6, 709.0) };
+        let text = Block {
+            size: 9.0,
+            row_boxes: vec![[196.6, 700.0, 293.0, 709.0], [wrap_x, 690.0, 280.0, 699.0]],
+            ..block("D.3.4 [Programming Languages]: Processors, incremental compilers, code generation.", wrap_x.min(196.6), 690.0, 293.0, 709.0)
+        };
+        let texts = plain_texts(vec![head, text]);
+        let opens = texts.iter().any(|t| t.starts_with("Categories and Subject Descriptors D.3.4"));
+        assert_eq!(opens, joined, "{wrap_x}: {texts:?}");
+        assert_eq!(texts.len(), if joined { 1 } else { 2 }, "{wrap_x}: {texts:?}");
+    }
+}
