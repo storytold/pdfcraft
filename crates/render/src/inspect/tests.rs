@@ -456,6 +456,7 @@ fn no_rotate_comments_are_shown_upright_from_their_corner_and_back() {
         author: None,
         contents: None,
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent: None,
@@ -2437,6 +2438,7 @@ fn carriage_returns_in_comment_text_become_line_breaks() {
         "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
         // Acrobat ends lines in /Contents with CR; the interface only breaks lines at LF.
         "Contents" => Object::string_literal("one\r\rtwo\r\nthree"),
+        "M" => Object::string_literal("D:20261201080217+08'00'"),
     });
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page",
@@ -2452,6 +2454,7 @@ fn carriage_returns_in_comment_text_become_line_breaks() {
 
     let info = inspect(Arc::new(bytes), None).expect("opens");
     assert_eq!(info.annotations[0].contents.as_deref(), Some("one\n\ntwo\nthree"));
+    assert_eq!(info.annotations[0].modified_pdf.as_deref(), Some("D:20261201080217+08'00'"));
 }
 
 /// A comment's pop-up (`/Popup`) is read with its place and state; one without reads none.
@@ -2520,6 +2523,7 @@ mod group_tests {
             author: None,
             contents: None,
             modified: None,
+            modified_pdf: None,
             name: Some(index.to_string()),
             in_reply_to: parent.map(|p| p.to_string()),
             parent: parent.map(|p| (0, p)),

@@ -111,7 +111,7 @@ fn drawn_color(c: &[Object]) -> Option<[f32; 3]> {
 
 /// The bytes a listed annotation keeps.
 pub(super) fn retained(a: &Annotation) -> usize {
-    let text = [&a.author, &a.contents, &a.modified, &a.name, &a.in_reply_to, &a.state, &a.intent];
+    let text = [&a.author, &a.contents, &a.modified, &a.modified_pdf, &a.name, &a.in_reply_to, &a.state, &a.intent];
     text.into_iter()
         .map(|t| t.as_ref().map_or(0, String::len))
         .chain([
@@ -305,6 +305,7 @@ impl<'a> Inspector<'a> {
                     open: p.get(b"Open").ok().and_then(|o| self.resolve(o).as_bool().ok()).unwrap_or(false),
                 })
             });
+            let modified_pdf = self.text(d, b"M");
             let annotation = Annotation {
                 page,
                 subtype,
@@ -312,7 +313,8 @@ impl<'a> Inspector<'a> {
                 // Acrobat ends lines with CR, which the interface would draw as nothing (keep
                 // in step with `pdfcraft_annot::summaries`).
                 contents: self.text(d, b"Contents").map(|s| s.replace("\r\n", "\n").replace('\r', "\n")),
-                modified: self.text(d, b"M").map(|m| pretty_date(&m)),
+                modified: modified_pdf.as_deref().map(pretty_date),
+                modified_pdf,
                 name: self.text(d, b"NM"),
                 in_reply_to,
                 parent,

@@ -354,6 +354,8 @@ pub struct Annotation {
     pub author: Option<String>,
     pub contents: Option<String>,
     pub modified: Option<String>,
+    /// The original PDF `/M` value, before user-facing date formatting.
+    pub modified_pdf: Option<String>,
     /// `/NM` of this annotation, and of the one it replies to (`/IRT`).
     pub name: Option<String>,
     pub in_reply_to: Option<String>,
@@ -905,6 +907,7 @@ mod review_state_tests {
                 author: Some(author.into()),
                 contents: None,
                 modified: None,
+                modified_pdf: None,
                 name: Some(nm.into()),
                 in_reply_to: irt.map(Into::into),
                 parent: irt.map(|k| (0, specs.iter().position(|s| s.0 == k).unwrap_or(usize::MAX))),
