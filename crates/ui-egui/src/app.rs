@@ -268,6 +268,7 @@ impl PdfCraftApp {
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
             host,
             host_date_language: None,
+            ui_font_language: None,
             wake,
             intake,
             #[cfg(not(target_arch = "wasm32"))]
@@ -858,12 +859,13 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
-        // The chosen language becomes the current one; when it changes, its fonts are installed with it (the
-        // runtime installed the starting language's fonts at creation, L-227).
+        // The preference can change the translation language immediately. Track font installation
+        // separately so that the next frame also uses the new language's font order.
         let lang = i18n::Lang::from_pref(&self.language);
-        if i18n::current().code() != lang.code() {
-            i18n::set_current(lang);
+        i18n::set_current(lang);
+        if self.ui_font_language != Some(lang.code()) {
             crate::fonts::ui_fonts(lang).install(&ctx);
+            self.ui_font_language = Some(lang.code());
         }
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {
