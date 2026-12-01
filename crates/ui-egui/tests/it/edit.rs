@@ -192,13 +192,13 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     h.state_mut().views[0].session.content.selected = Some((0, 0));
     h.run_steps(4);
 
-    // Open the picker with the same keyboard interaction as the shared FontPicker tests.
-    h.get_by_role_and_label(Role::ComboBox, "Font family").focus();
-    h.run_steps(1);
-    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
-    h.run_steps(2);
-    // The document row precedes installed faces. Its preview cell also carries the label.
-    h.query_all_by_role_and_label(Role::TreeItem, &face).next().expect("document font row should appear in Format text").click_accesskit();
+    h.get_by_role_and_label(Role::ComboBox, "Font family").click();
+    // The row and its preview can share the font name. Both are inside the row's pointer target.
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_all_by_label(&face).next().is_some()),
+        "document font row for {face:?} should appear in Format text"
+    );
+    h.query_all_by_label(&face).next().expect("document font row remains available").click();
     h.run_steps(4);
 
     let added = h.state().session.get(id).unwrap().added().to_vec();
