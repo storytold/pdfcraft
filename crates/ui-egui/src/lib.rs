@@ -605,6 +605,8 @@ pub struct PdfCraftApp {
     pub space_audit: std::sync::Arc<std::sync::RwLock<Vec<pdfcraft_engine::optimize::SpaceUse>>>,
     /// The document and edit generation `space_audit` was measured from.
     pub(crate) space_audit_of: Option<(DocId, u64)>,
+    /// A measure is running and `space_audit` holds nothing of the active document's yet: the dialog says it is measuring.
+    pub(crate) space_audit_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) space_audit_jobs: optimize_ui::SpaceAuditJobs,
     /// Combine files: the files staged so far.
     pub combine_draft: Vec<combine_ui::CombineFile>,
