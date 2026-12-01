@@ -725,6 +725,23 @@ pub(crate) fn table_page() -> Page {
     }
 }
 
+/// The paragraph after a table stands as far below it as the PDF sets it. Its rows are measured
+/// from the top of their text, 30 pt apart, the last as tall (its 12 pt of text and the 18 pt the
+/// others leave below theirs), so the table ends at 512; the note's line (11 pt, ending at 471)
+/// starts 41 pt under it. Without the space, Word sets the note, and everything under it on the
+/// page, right under the table.
+#[test]
+fn a_paragraph_keeps_the_space_the_pdf_sets_under_a_table() {
+    let p = table_page();
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Gap")).unwrap();
+    let at = doc.body.iter().position(|b| matches!(&**b, craft_wordmodel::Block::Table(_))).unwrap();
+    let craft_wordmodel::Block::Para(note) = &*doc.body[at + 1] else { panic!("a paragraph after the table") };
+    assert!(note.plain_text().starts_with("Notes follow"), "{}", note.plain_text());
+    // The space is measured to the top of the note's line, a line's pitch above its bottom.
+    let before = note.props.space_before.unwrap_or_default();
+    assert!((35.0..=41.0).contains(&before), "space before {before} pt");
+}
+
 #[test]
 fn grid_text_becomes_a_real_table_in_every_format() {
     let p = table_page();

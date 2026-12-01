@@ -761,6 +761,16 @@ fn row_text(t: &Table) -> Vec<Option<[f64; 2]>> {
         .collect()
 }
 
+/// Where table `t` ends as Word sets it (y up, the page's coordinates): the top of its first
+/// row's text, where its rows are measured from, less every row's height ([`row_heights`]). A
+/// paragraph after it is spaced from there, as one after a paragraph is from its last line: Word
+/// starts the paragraph at the table's bottom, plus its space before (ECMA-376 Part 1
+/// §17.3.1.33). `None` when a row's height is unknown.
+fn table_bottom(t: &Table) -> Option<f64> {
+    let [top, _] = row_text(t).first().copied().flatten()?;
+    row_heights(t).into_iter().try_fold(top, |y, h| Some(y - h?)).filter(|y| y.is_finite())
+}
+
 /// The pitch of each row of `t` set tighter than its text is tall: from the top of its text to
 /// the top of the next row's, when that is less than its text's height (rows of figures set
 /// solid, each line's box overlapping the next). `None` for any other row. Word sets such a row
@@ -1360,6 +1370,8 @@ impl<'a> Builder<'a> {
         }
         let row = self.picture_row.take();
         let it_kind = if matches!(it, Item::Para(..)) { ItemKind::Para } else { ItemKind::Other };
+        // Where a table ends, for the space before the paragraph after it.
+        let mut table_end = None;
         match it {
             Item::Para(mut runs, lvl) => {
                 self.flowed_to(runs.iter().map(|r| r.block.rect[1]));
@@ -1477,6 +1489,7 @@ impl<'a> Builder<'a> {
                 self.body.push(Block::Para(p));
             }
             Item::Table(src) => {
+                table_end = table_bottom(&src);
                 self.clear_floats(src.rect[3]);
                 self.flowed_bottom = Some(src.rect[1]);
                 let mut t = if self.rtf.is_none() {
@@ -1515,9 +1528,10 @@ impl<'a> Builder<'a> {
             }
             Item::PageBreak => {}
         }
-        // Space is measured between paragraphs that follow one another; anything else starts over.
+        // Space is measured between paragraphs that follow one another, and from a table to the
+        // paragraph after it; anything else starts over.
         if !matches!(it_kind, ItemKind::Para) {
-            self.prev_bottom = None;
+            self.prev_bottom = table_end;
         }
     }
 
