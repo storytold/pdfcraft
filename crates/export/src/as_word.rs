@@ -1394,9 +1394,11 @@ impl<'a> Builder<'a> {
                     // A text that wraps back under its label starts on its first row, not at its box.
                     let own = runs.first().map(|r| crate::layout::first_row(r.block)[0]).filter(|x| skip > 0 && *x - bullet_x >= 0.5 * marker.size);
                     let text_x = own.unwrap_or(bullet_x + LIST_HANG);
-                    // Where the item's lines after the first start, when they wrap back left of its
-                    // label (an item set like a paragraph, its first line indented).
-                    let wrap_x = measure::lines(&runs).filter(|l| l.count > 1).map(|l| l.left).filter(|x| *x < bullet_x - MIN_INDENT);
+                    // Where the item's lines after the first start, when they wrap back left of
+                    // where its text starts: under its label, or left of it (an item set like a
+                    // paragraph, its first line indented). Hanging them at the text would set
+                    // them narrower than the PDF does, each a word or two shorter.
+                    let wrap_x = measure::lines(&runs).filter(|l| l.count > 1).map(|l| l.left).filter(|x| *x < text_x - MIN_INDENT);
                     let list = match marker_kind {
                         Ok(bullet) => self.bullet_list(bullet, label),
                         Err((kind, n)) => self.numbered_list(kind, n, label),
