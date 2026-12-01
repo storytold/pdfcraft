@@ -2,9 +2,10 @@ use super::host::{FieldNode, host};
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, MAX_NODES, XfaDoc, XfaEffect, XfaEvent, XfaKind, clip, payload, reset_names};
 use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use super::som_names::SomNames;
 use super::{
-    Attribute, Context, HashSet, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, error, function, js_string,
-    platform, printd, printf, printx, s, scand, text,
+    Attribute, Context, HashMap, HashSet, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, error, function,
+    js_string, platform, printd, printf, printx, s, scand, text,
 };
 
 // ── xfa.host, xfa.layout, xfa.event, app, console ───────────────────────────────────────────
@@ -55,93 +56,14 @@ fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     }
 }
 
-/// One step of a SOM expression: its name, and what its first brackets hold, if it has any.
-type Step = (String, Option<String>);
-
-/// The steps of a SOM expression (`form1[0].row[1].amount`). Dots inside brackets don't
-/// separate steps; brackets after a step's first are skipped; empty steps are left out.
-fn som_steps(som: &str) -> Vec<Step> {
-    let mut steps = Vec::new();
-    let (mut name, mut index) = (String::new(), None::<String>);
-    // Bracket depth, and whether this step's first brackets are closed.
-    let (mut depth, mut closed) = (0usize, false);
-    for c in som.chars() {
-        match (c, depth) {
-            ('[', 0) => {
-                depth = 1;
-                index.get_or_insert_with(String::new);
-            }
-            (']', 0) => {}
-            (']', 1) => {
-                depth = 0;
-                closed = true;
-            }
-            ('.', 0) => {
-                if !name.is_empty() {
-                    steps.push((std::mem::take(&mut name), index.take()));
-                }
-                index = None;
-                closed = false;
-            }
-            (_, 0) => name.push(c),
-            (_, _) => {
-                if c == '[' {
-                    depth = depth.saturating_add(1);
-                } else if c == ']' {
-                    depth = depth.saturating_sub(1);
-                }
-                if !closed && let Some(i) = index.as_mut() {
-                    i.push(c);
-                }
-            }
-        }
-    }
-    if !name.is_empty() {
-        steps.push((name, index));
-    }
-    steps
-}
-
-/// Does step `want` of a name a script passed name step `have` of a SOM expression? The names
-/// must be the same, and a number in `want`'s brackets must be `have`'s index (none written is
-/// 0); a number too large to be an index names no instance. No brackets, `[*]` or anything
-/// else in them takes every index.
-fn step_names(want: &Step, have: &Step) -> bool {
-    if want.0 != have.0 {
-        return false;
-    }
-    let Some(index) = want.1.as_deref().map(str::trim) else { return true };
-    let wanted = match index.parse::<usize>() {
-        Ok(wanted) => wanted,
-        Err(_) if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => return false,
-        Err(_) => return true,
-    };
-    have.1.as_deref().map_or(Some(0), |i| i.trim().parse::<usize>().ok()) == Some(wanted)
-}
-
-/// Does `name` from a script (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, a SOM expression with
-/// its indexes, or a container such as `table`) name the object at `som` or one of its
-/// ancestors? An index written in the name (`row[1].amount`) names that instance only; a step
-/// without one names every instance. What `xfa.host.resetData` and `event.target.resetForm`
-/// reset by.
-pub fn som_names(som: &str, name: &str) -> bool {
-    let want = som_steps(name.trim());
-    let skip = match want.as_slice() {
-        [(xfa, _), (form, _), ..] if xfa == "xfa" && form == "form" => 2,
-        [(form, _), ..] if form == "$form" => 1,
-        _ => 0,
-    };
-    let want = want.get(skip..).unwrap_or_default();
-    let have = som_steps(som);
-    !want.is_empty() && have.windows(want.len()).any(|w| w.iter().zip(want).all(|(h, n)| step_names(n, h)))
-}
-
 /// `event.target.resetForm(names)`: resets the named fields (an array of names, or one name; a
-/// name is matched as [`som_names`] matches it), or every field when no names are given; a list
-/// that names nothing (an empty array, or only missing or empty entries) resets nothing. The
-/// script reads the fields' default values back at once; the form itself is reset by the
-/// effect when the script is done, as for `xfa.host.resetData`. When the run's limits leave
-/// that effect out, nothing is reset, for the script either.
+/// name is matched as [`SomNames`] matches it, each name read once), or every field when no
+/// names are given; a list that names no field (an empty array, only missing or empty entries,
+/// or names no field answers to) resets nothing. Buttons and signature fields hold no value and
+/// are not reset. The script reads the fields' default values back at once; the form itself is
+/// reset by the effect when the script is done (the fields the script matched, by name, or the
+/// whole form as for `xfa.host.resetData()`). When the run's limits leave that effect out,
+/// nothing is reset, for the script either.
 fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let given = arg(args, 0);
     let all = given.is_undefined() || given.is_null();
@@ -156,30 +78,60 @@ fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     if !all && names.is_empty() {
         return Ok(JsValue::undefined());
     }
-    if !host(ctx)?.borrow_mut().admit(XfaEffect::ResetData(names.clone())) {
+    let named = if all {
+        None
+    } else {
+        let h = host(ctx)?.borrow();
+        let current = h.nodes.get(h.current).map(|n| n.som.to_string()).unwrap_or_default();
+        Some(SomNames::new(&names, &current).map_err(|e| error(format!("resetForm: {e}")))?)
+    };
+    // The fields reset, by their places in the document's fields.
+    let picked: Vec<usize> = crate::host::host(ctx)?
+        .borrow()
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !matches!(f.kind, crate::FieldType::Button | crate::FieldType::Signature))
+        .filter(|(_, f)| named.as_ref().is_none_or(|n| n.matches(&f.name)))
+        .map(|(i, _)| i)
+        .collect();
+    let effect = if all {
+        XfaEffect::ResetData(Vec::new())
+    } else if picked.is_empty() {
+        return Ok(JsValue::undefined());
+    } else {
+        let fields = crate::host::host(ctx)?.borrow();
+        XfaEffect::ResetFields(picked.iter().filter_map(|&i| fields.fields.get(i)).map(|f| f.name.clone()).collect())
+    };
+    if !host(ctx)?.borrow_mut().admit(effect) {
         return Ok(JsValue::undefined());
     }
     // What the script reads from now on: each reset field's default value.
-    let reset: Vec<(String, Vec<String>)> = {
+    let reset: Vec<(String, String)> = {
         let mut fields = crate::host::host(ctx)?.borrow_mut();
         let fields = std::sync::Arc::make_mut(&mut fields.fields);
-        let mut out = Vec::new();
-        for f in fields.iter_mut() {
-            let named = names.is_empty() || names.iter().any(|n| som_names(&f.name, n));
-            if named && !matches!(f.kind, crate::FieldType::Button | crate::FieldType::Signature) {
-                f.value = f.default.clone();
-                out.push((f.name.clone(), f.default.clone()));
-            }
+        let mut out = Vec::with_capacity(picked.len());
+        for &i in &picked {
+            let Some(f) = fields.get_mut(i) else { continue };
+            f.value = f.default.clone();
+            out.push((f.name.clone(), f.default.join("\n")));
         }
         out
     };
     let mut h = host(ctx)?.borrow_mut();
+    // The live field or exclusion group holding each field's value (a radio button group's value
+    // is its group's), found once for all the fields reset.
+    let live: HashMap<std::sync::Arc<str>, usize> = h
+        .nodes
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(i, n)| matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) && h.is_live(*i))
+        .map(|(i, n)| (n.som.clone(), i))
+        .collect();
     for (som, value) in reset {
-        // The field or exclusion group (a radio button group's value is its group's).
-        if let FieldNode::Live(i) = h.field_node(&som)
-            && let Some(n) = h.nodes.get_mut(i)
-        {
-            n.value = value.join("\n");
+        if let Some(n) = live.get(som.as_str()).and_then(|&i| h.nodes.get_mut(i)) {
+            n.value = value;
             n.formatted = None;
         }
     }

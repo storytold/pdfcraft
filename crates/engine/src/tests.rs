@@ -7521,6 +7521,61 @@ fn xfa_scripts_reach_the_document_fields_through_the_event_target() {
     assert_eq!((value(&s, "t"), value(&s, "out")), (vec!["default".to_string()], vec!["default".to_string()]));
 }
 
+/// Two rows of a repeating subform, each with a field `x` (default `d`): `set` gives them `a`
+/// and `b`, `clear` resets the second row's `x` by its full name, `read` writes both to `out`,
+/// and `focus` asks to focus the second row's `x` through `getField`.
+const EVENT_TARGET_ROWS_TEMPLATE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="page"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="body" layout="tb" w="7.5in">
+  <subform name="row" layout="tb" w="7.5in"><occur min="2" max="-1"/>
+   <field name="x" w="3in" h="0.3in"><ui><textEdit/></ui><value><text>d</text></value></field>
+  </subform>
+  <field name="out" w="7in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="set" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">
+    xfa.resolveNode("body.row[0]").x.rawValue = "a"; xfa.resolveNode("body.row[1]").x.rawValue = "b";
+   </script></event></field>
+  <field name="clear" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">
+    event.target.resetForm("form1[0].body[0].row[1].x[0]");
+   </script></event></field>
+  <field name="read" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">
+    out.rawValue = xfa.resolveNode("body.row[0]").x.rawValue + "|" + xfa.resolveNode("body.row[1]").x.rawValue;
+   </script></event></field>
+  <field name="focus" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">
+    event.target.getField("form1[0].body[0].row[1].x[0]").setFocus();
+   </script></event></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+
+/// `event.target.resetForm` with a field's full name resets that field only, not the same field
+/// in the other rows; `setFocus()` on a field `getField` gives focuses that field.
+#[test]
+fn xfa_reset_form_and_set_focus_through_the_event_target_reach_one_row() {
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(EVENT_TARGET_ROWS_TEMPLATE)), None).unwrap();
+    let value = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).map(|f| f.value.clone()).unwrap_or_default();
+    for button in ["set", "clear", "read"] {
+        let o = s.run_javascript(id, "", Some(button)).unwrap();
+        assert!(o.error.is_none(), "{button}: {o:?}");
+    }
+    assert_eq!(value(&s, "out"), ["a|d"]);
+    let out = s.run_javascript(id, "", Some("focus")).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    let doc = s.get(id).unwrap();
+    let by_som = pdfcraft_xfa::field_objects_by_som(&doc.editor.as_ref().unwrap().cos);
+    let (name, object) = &by_som["form1[0].body[0].row[1].x[0]"];
+    assert_eq!(out.requests, [pdfcraft_js::Request::FocusField { name: name.clone(), object_id: crate::js::field_object_id(*object) }], "{out:?}");
+}
+
 /// A signed signature box reads as signed, with its signature's state: the stand-in signature
 /// [`pdfcraft_xfa::fixtures::signed_shell`] holds has no byte range, so it checks as invalid (2);
 /// the other box is unsigned (0).

@@ -1586,17 +1586,20 @@ mod xfa_model {
             assert_eq!(o.error, None, "{script}: {o:?}");
             (o.effects, o.result.unwrap_or_default())
         };
-        let names = |n: &[&str]| vec![XfaEffect::ResetData(n.iter().map(|s| s.to_string()).collect())];
+        // Named: the fields the names matched, by their own names; none: the whole form.
+        let fields = |n: &[&str]| vec![XfaEffect::ResetFields(n.iter().map(|s| s.to_string()).collect())];
         let read = "; qty.rawValue + '|' + price.rawValue + '|' + event.target.getField('form1[0].page1[0].qty[0]').value";
         assert_eq!(
             reset(&format!("event.target.resetForm('form1[0].page1[0].qty[0]'){read}")),
-            (names(&["form1[0].page1[0].qty[0]"]), "1|2.5|1".into())
+            (fields(&["form1[0].page1[0].qty[0]"]), "1|2.5|1".into())
         );
         assert_eq!(
             reset(&format!("var f = new Array(1); f[1] = 'form1.page1.qty'; event.target.resetForm(f){read}")),
-            (names(&["form1.page1.qty"]), "1|2.5|1".into())
+            (fields(&["form1[0].page1[0].qty[0]"]), "1|2.5|1".into())
         );
-        assert_eq!(reset(&format!("event.target.resetForm(){read}")), (names(&[]), "1|null|1".into()));
+        assert_eq!(reset(&format!("event.target.resetForm(){read}")), (vec![XfaEffect::ResetData(Vec::new())], "1|null|1".into()));
+        // Names no field answers to reset nothing.
+        assert_eq!(reset(&format!("event.target.resetForm('form1.page1.nothing'){read}")), (Vec::new(), "4|2.5|4".into()));
         assert_eq!(reset(&format!("event.target.resetForm([]){read}")), (Vec::new(), "4|2.5|4".into()));
         assert_eq!(reset(&format!("event.target.resetForm(['']){read}")), (Vec::new(), "4|2.5|4".into()));
     }
@@ -1697,12 +1700,17 @@ mod xfa_model {
         assert!(!o.effects.iter().any(|e| matches!(e, XfaEffect::ResetData(_))));
     }
 
+    /// Whether `name`, as given to a script on the object at `current`, names `som`.
+    fn names(som: &str, name: &str, current: &str) -> bool {
+        SomNames::new(&[name.to_string()], current).is_ok_and(|n| n.matches(som))
+    }
+
     /// A name with indexes names only the instances it writes; a step without one, or with
     /// `[*]`, names every instance; `xfa.form` and `$form` in front are skipped.
     #[test]
     fn som_names_keeps_the_indexes_a_name_writes() {
         let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].amount[0]");
-        for (som, name, names) in [
+        for (som, name, named) in [
             (row(0), "form1[0].page1[0].table[0].row[1].amount[0]", false),
             (row(1), "form1[0].page1[0].table[0].row[1].amount[0]", true),
             (row(0), "row[1].amount", false),
@@ -1718,7 +1726,7 @@ mod xfa_model {
             (row(0), "", false),
             (row(0), "[0]", false),
         ] {
-            assert_eq!(som_names(&som, name), names, "{name} names {som}");
+            assert_eq!(names(&som, name, ""), named, "{name} names {som}");
         }
     }
 
@@ -1730,16 +1738,82 @@ mod xfa_model {
         let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].amount[0]");
         let huge = "table.row[999999999999999999999999999999].amount";
         for i in [0, 1, 7] {
-            assert!(!som_names(&row(i), huge), "{huge} names {}", row(i));
+            assert!(!names(&row(i), huge, ""), "{huge} names {}", row(i));
         }
-        assert!(!som_names(&row(0), "table[0].row[0].amount[18446744073709551616]"));
-        assert!(!som_names(&row(0), "table[0].row[0].amount[18446744073709551615]"));
-        assert!(som_names(&row(0), "table[0].row[0].amount[ 0 ]"));
+        assert!(!names(&row(0), "table[0].row[0].amount[18446744073709551616]", ""));
+        assert!(!names(&row(0), "table[0].row[0].amount[18446744073709551615]", ""));
+        assert!(names(&row(0), "table[0].row[0].amount[ 0 ]", ""));
         // Through resetForm, no row is reset and the script reads the values it had.
         let o = click_rows_and_group(&format!(
             "event.target.resetForm('{huge}'); xfa.resolveNode('table.row[0]').amount.rawValue + '|' + xfa.resolveNode('table.row[1]').amount.rawValue"
         ));
         assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("10|5")), "{o:?}");
+    }
+
+    /// Each name is read once, and a field's lookups don't depend on how many names there are:
+    /// 200,000 names `row[i].x` against 3,000 fields cost a few lookups per field (one for each
+    /// run of its steps a name could be, one for each index pattern under it), where comparing
+    /// every field with every name is 600 million comparisons.
+    #[test]
+    fn matching_many_indexed_names_takes_a_few_lookups_per_field() {
+        let names: Vec<String> = (0..200_000).map(|i| format!("row[{i}].x")).collect();
+        let fields: Vec<String> = (0..3_000).map(|i| format!("form1[0].body[0].table[0].row[{i}].x[0]")).collect();
+        let named = SomNames::new(&names, "").expect("one index pattern");
+        assert_eq!(fields.iter().filter(|f| named.matches(f)).count(), 3_000);
+        assert!(!named.matches("form1[0].body[0].table[0].row[200000].x[0]"));
+        assert!(!named.matches("form1[0].body[0].table[0].row[0].y[0]"));
+        // Five steps, runs of at most two (the names' length) ending at each, one pattern each.
+        let per_field = 5 * 2 * 2;
+        assert!(named.work() <= (fields.len() + 2) * per_field, "{} lookups", named.work());
+    }
+
+    /// More index patterns than [`MAX_PATTERNS`] for one run of step names is refused, as an
+    /// error the script sees; nothing is reset.
+    #[test]
+    fn too_many_index_patterns_are_refused() {
+        let steps =
+            |mask: usize| (0..6).map(|k| if mask & (1 << k) != 0 { format!("s{k}[0]") } else { format!("s{k}") }).collect::<Vec<_>>().join(".");
+        let names: Vec<String> = (0..64).map(steps).collect();
+        assert!(SomNames::new(names.get(..MAX_PATTERNS).unwrap_or_default(), "").is_ok());
+        assert_eq!(SomNames::new(&names, "").err(), Some(TooManyPatterns));
+        let list = names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
+        let o = click_rows_and_group(&format!("try {{ event.target.resetForm([{list}]); 'none' }} catch (e) {{ String(e) }}"));
+        assert!(o.result.as_deref().is_some_and(|r| r.contains("resetForm") && r.contains("indexes")), "{o:?}");
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+    }
+
+    /// A signed index is relative to the current container's index: `[-1]` the one before, `[+1]`
+    /// the one after (XFA 3.3, ch. 3, "Relative Index", p. 120). With no container of that name
+    /// around the script, the index it is relative to is 0 ("Inferred Index", p. 119). An index
+    /// before the first instance, a signed index in a fully qualified name, or anything else in
+    /// the brackets names nothing.
+    #[test]
+    fn a_signed_index_is_relative_to_the_current_instance() {
+        let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].amount[0]");
+        let in_row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].note[0]");
+        let button = "form1[0].page1[0].go[0]".to_string();
+        for (name, current, named) in [
+            ("row[-1].amount", in_row(2), vec![1]),
+            ("row[+1].amount", in_row(2), vec![3]),
+            ("row[ - 2 ].amount", in_row(2), vec![0]),
+            ("row[-1].amount", in_row(0), vec![]),
+            ("row[+1].amount", button.clone(), vec![1]),
+            ("row[-1].amount", button.clone(), vec![]),
+            ("xfa.form.form1.page1.table.row[-1].amount", in_row(2), vec![]),
+            ("$form.form1.page1.table.row[+1].amount", in_row(2), vec![]),
+            ("row[-x].amount", in_row(2), vec![]),
+            ("row[a > 1].amount", in_row(2), vec![]),
+            ("row[-18446744073709551616].amount", in_row(2), vec![]),
+        ] {
+            let got: Vec<usize> = (0..5).filter(|&i| names(&row(i), name, &current)).collect();
+            assert_eq!(got, named, "{name} from {current}");
+        }
+        // Through resetForm, from the button outside the table: `row[+1]` is the second row.
+        let amounts = "xfa.resolveNode('table.row[0]').amount.rawValue + '|' + xfa.resolveNode('table.row[1]').amount.rawValue";
+        for (name, read) in [("row[+1].amount", "10|3"), ("row[-1].amount", "10|5")] {
+            let o = click_rows_and_group(&format!("event.target.resetForm('{name}'); {amounts}"));
+            assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some(read)), "{name}: {o:?}");
+        }
     }
 }
 

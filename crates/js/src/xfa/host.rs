@@ -242,6 +242,7 @@ impl XHost {
             XfaEffect::LaunchUrl(u) => XfaEffect::LaunchUrl(clip(u)),
             XfaEffect::SetFocus(s) => XfaEffect::SetFocus(clip(s)),
             XfaEffect::ResetData(names) => XfaEffect::ResetData(names.into_iter().map(clip).collect()),
+            XfaEffect::ResetFields(names) => XfaEffect::ResetFields(names.into_iter().map(clip).collect()),
             XfaEffect::SetValue { som, value } => {
                 let (value, cut) = clip_value(value);
                 if cut {
@@ -282,7 +283,7 @@ impl XHost {
             self.dropped_effects += 1;
             return;
         }
-        if matches!(e, XfaEffect::AddInstance { .. } | XfaEffect::RemoveInstance { .. } | XfaEffect::ResetData(_)) {
+        if matches!(e, XfaEffect::AddInstance { .. } | XfaEffect::RemoveInstance { .. } | XfaEffect::ResetData(_) | XfaEffect::ResetFields(_)) {
             self.barrier = self.effects.len() + 1;
         }
         self.effects.push(e);

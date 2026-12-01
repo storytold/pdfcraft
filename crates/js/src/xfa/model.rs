@@ -107,6 +107,10 @@ pub enum XfaEffect {
     MessageBox(Message),
     /// `xfa.host.resetData()`: the named fields, or every field when empty.
     ResetData(Vec<String>),
+    /// `event.target.resetForm(names)`: these document fields, each by the name scripts get it by
+    /// (its SOM expression with every index written), as the script matched the names
+    /// ([`super::SomNames`]).
+    ResetFields(Vec<String>),
     /// `event.target.exportDataObject(…)`: the attached file `name`, to open or to save.
     OpenAttachment {
         name: String,
@@ -228,7 +232,9 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
-        XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
+        XfaEffect::ResetData(names) | XfaEffect::ResetFields(names) => {
+            names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>()))
+        }
         XfaEffect::Print
         | XfaEffect::SaveAs
         | XfaEffect::Beep

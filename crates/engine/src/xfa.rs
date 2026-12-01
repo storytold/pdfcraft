@@ -420,6 +420,24 @@ impl ResetTargets {
     }
 }
 
+/// What a reset takes back to its default.
+#[derive(Clone, Copy)]
+enum Pick<'n> {
+    /// `xfa.host.resetData(names)`: what the names name ([`ResetTargets`]), or the whole form
+    /// when there are none.
+    Names(&'n [String]),
+    /// `event.target.resetForm(names)`: these document fields, by the names scripts get them by
+    /// (a field's SOM expression with every index written), as the script matched them
+    /// ([`pdfcraft_js::xfa::XfaEffect::ResetFields`]).
+    Fields(&'n [String]),
+}
+
+/// [`Pick`] made ready to match objects against.
+enum Targets<'n> {
+    Names(ResetTargets),
+    Fields(HashSet<&'n str>),
+}
+
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
@@ -856,13 +874,28 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data.
-    fn reset(&mut self, names: &[String]) -> Result<(), String> {
+    /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data; or
+    /// `event.target.resetForm(names)`: the document fields the script picked.
+    fn reset(&mut self, pick: Pick<'_>) -> Result<(), String> {
         self.flush()?;
         let by_som = self.by_som().clone();
-        let targets = (!names.is_empty()).then(|| ResetTargets::new(names));
-        let wanted = |som: &str| targets.as_ref().is_none_or(|t| t.matches(som));
-        let listed: Option<Vec<String>> = targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
+        let targets = match pick {
+            Pick::Names([]) => None,
+            Pick::Names(names) => Some(Targets::Names(ResetTargets::new(names))),
+            Pick::Fields(fields) => Some(Targets::Fields(fields.iter().map(String::as_str).collect())),
+        };
+        let wanted = |som: &str| match &targets {
+            None => true,
+            Some(Targets::Names(t)) => t.matches(som),
+            Some(Targets::Fields(f)) => f.contains(som),
+        };
+        let mut listed: Option<Vec<String>> =
+            targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
+        // A picked document field with no SOM expression is named by its own field name.
+        if let (Some(listed), Pick::Fields(fields)) = (listed.as_mut(), pick) {
+            let known = self.fields();
+            listed.extend(fields.iter().filter(|f| !by_som.contains_key(*f) && known.contains_key(*f)).cloned());
+        }
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
         // script added, before the form is laid out again): their data goes back to the
         // template's default too, or the value would stay and be laid out and saved.
@@ -1020,13 +1053,14 @@ impl<'a, 'b> Runner<'a, 'b> {
                     relayout = true;
                 }
                 XfaEffect::MessageBox(m) => self.alert(m.clone()),
+                XfaEffect::ResetFields(fields) => self.reset(Pick::Fields(fields))?,
                 XfaEffect::ResetData(names) => {
                     // A script resetting several subforms in a row (`resetData` once for each)
                     // resets them together: the same fields end up at their defaults.
                     pending_reset.get_or_insert_with(ResetRun::default).add(names);
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
-                        self.reset(run.names())?;
+                        self.reset(Pick::Names(run.names()))?;
                     }
                 }
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),
