@@ -6947,3 +6947,33 @@ fn a_one_line_paragraph_is_as_tall_as_its_glyphs() {
         caption.props.line_spacing
     );
 }
+
+/// A table first on its page starts as far below the top of the text column as the PDF sets it,
+/// as a first paragraph does: a 1 pt paragraph spaced from the top holds the room (a table has no
+/// space before of its own). Without it Word sets the table, and the page under it, at the top.
+#[test]
+fn a_table_first_on_its_page_starts_where_the_pdf_has_it() {
+    let size = 10.0;
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let cell = |t: &str, row: u32, c: u32, x0: f64, top: f64| Block {
+        size,
+        font: "ABCDEF+TimesNewRomanPSMT".into(),
+        cell: tag(row, c),
+        ..block(t, x0, top - size, x0 + 60.0, top)
+    };
+    let first =
+        Block { size, font: "ABCDEF+TimesNewRomanPSMT".into(), ..block("The first page starts at the top margin.", 72.0, 710.0, 400.0, 720.0) };
+    let table = vec![
+        cell("Meter", 10, 100, 72.0, 680.0),
+        cell("Reading", 10, 101, 300.0, 680.0),
+        cell("A1", 11, 102, 72.0, 664.0),
+        cell("12", 11, 103, 300.0, 664.0),
+    ];
+    let page = |blocks| Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[page(vec![first]), page(table)], "Top"), "word/document.xml");
+    assert!(xml.contains("w:top=\"1440\""), "a 72 pt top margin: {xml}");
+    let before_table = xml.split("<w:tbl>").next().unwrap_or_default();
+    let spacer = before_table.rsplit("<w:p>").next().unwrap_or_default();
+    // The table's text tops out at 680: 40 pt under the margin, less the spacer's own line.
+    assert!(spacer.contains("w:before=\"780\"") && spacer.contains("w:line=\"20\" w:lineRule=\"exact\""), "{spacer}");
+}

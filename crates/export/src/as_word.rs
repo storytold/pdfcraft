@@ -1654,9 +1654,25 @@ impl<'a> Builder<'a> {
     /// paragraph before it as the PDF sets it, from that paragraph's last line to the table's top
     /// edge, where Word starts its first row. That is the paragraph's space after (ECMA-376 Part 1
     /// §17.3.1.33): a table has no space of its own before it.
+    ///
+    /// A table first on its page or column stands as far below the column's top as the PDF sets
+    /// it, as a paragraph first on it does (when Word sets what follows as tall as the PDF, and the
+    /// top of the column is known: [`Builder::measured`]): with nothing before it to take the space,
+    /// a paragraph of [`exact_1pt`] spaced from the top holds it.
     fn space_above(&mut self, top: Option<f64>) {
-        let above = self.prev_bottom.take().zip(top).map(|(prev, top)| prev - top);
-        if let (Some(gap), Some(Block::Para(p))) = (above, self.body.last_mut()) {
+        let Some(prev) = self.prev_bottom.take() else {
+            let first = self.true_height && !self.unknown_head && self.body.len() == self.flow_start;
+            if let Some(gap) = self.flow_top.filter(|_| first).zip(top).map(|(column_top, top)| column_top - top - BREAK_LINE)
+                && gap > 0.0
+            {
+                let mut p = Paragraph::new();
+                p.props = exact_1pt();
+                p.props.space_before = Some(layout_number(gap.min(MAX_SPACE)) as f32);
+                self.body.push(Block::Para(p));
+            }
+            return;
+        };
+        if let (Some(gap), Some(Block::Para(p))) = (top.map(|top| prev - top), self.body.last_mut()) {
             p.props.space_after = Some(layout_number(gap.clamp(0.0, MAX_SPACE)) as f32);
         }
     }
