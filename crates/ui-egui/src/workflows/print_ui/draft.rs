@@ -13,6 +13,43 @@ pub enum Which {
     Area,
 }
 
+#[cfg(test)]
+mod private_driver_tests {
+    use super::*;
+
+    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
+        let mut bytes = vec![marker; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
+        let accepted = settings("Office", 0x5a);
+        draft.driver_dialog_with(|job| { job.driver_settings = Some(accepted.clone()); Ok(true) }).unwrap();
+        draft.driver_dialog_with(|job| { assert!(job.driver_settings.is_some()); job.driver_settings = None; Ok(false) }).unwrap();
+        let mut sent = None;
+        let mut fake_spooler = |job: spool::Job| sent = Some(job);
+        fake_spooler(draft.job("fixture"));
+        let job = sent.unwrap();
+        assert!(job.driver_settings == Some(accepted.clone()));
+        assert_eq!(job.copies, 3);
+        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
+        assert!(!job.options.is_empty());
+        assert!(!format!("{draft:?}").contains("90, 90"));
+        assert!(draft.driver_dialog_with(|job| { job.driver_settings = None; Ok(true) }).is_err());
+        assert!(draft.driver_dialog_with(|job| { job.driver_settings = Some(settings("Other", 1)); Ok(true) }).is_err());
+        assert!(draft.job("fixture").driver_settings == Some(accepted));
+        draft.printer = Some("Other".into());
+        assert!(draft.job("fixture").driver_settings.is_none());
+        draft.printer = None;
+        assert!(draft.job("fixture").driver_settings.is_none());
+        assert!(PrintDraft::default().driver_settings.is_none());
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handling {
     Size,
@@ -28,6 +65,16 @@ pub const CUSTOM_SCALE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 
 /// The resolutions the Print dialog offers for Print as image, in dots per inch.
 pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
+
+/// A driver's per-job settings can contain credentials. Never include them in debug output.
+#[derive(Clone, PartialEq)]
+pub struct PrivateDriverSettings(pub spool::DriverSettings);
+
+impl std::fmt::Debug for PrivateDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrivateDriverSettings([redacted])")
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintDraft {
@@ -92,6 +139,8 @@ pub struct PrintDraft {
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
     pub driver_choices: std::collections::BTreeMap<String, String>,
+    /// Settings for this draft only, never persisted with printer setups.
+    pub driver_settings: Option<PrivateDriverSettings>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
@@ -161,6 +210,7 @@ impl Default for PrintDraft {
             current_page: 0,
             driver_options: None,
             driver_choices: Default::default(),
+            driver_settings: None,
             show_driver_options: false,
             driver_error: None,
             label_flip: false,
@@ -180,6 +230,21 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
+    pub(super) fn driver_dialog_with(
+        &mut self,
+        dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let Some(printer) = self.printer.as_deref() else { return Ok(false) };
+        let mut job = self.job("");
+        if dialog(&mut job)? {
+            let settings = job.driver_settings.filter(|s| s.printer() == printer)
+                .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
+            self.driver_settings = Some(PrivateDriverSettings(settings));
+            return Ok(true);
+        }
+        Ok(false)
+    }
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
@@ -558,7 +623,7 @@ impl PrintDraft {
             // A user's custom label is not a keyword from the driver's media catalog.
             .chain(Some(print::paper_media_option((!self.paper_is_custom()).then(|| self.paper_name()).as_deref(), self.paper_size())))
             .collect(),
-            driver_settings: None,
+            driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
         }
     }
 }
