@@ -252,7 +252,7 @@ pub fn import_data(doc: &mut Document, text: &str, expect_root: Option<&str>, re
 }
 
 /// The datasets packet's text: from the XFA array's `datasets` item, or the whole XDP.
-pub(super) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError> {
+pub(crate) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError> {
     let Some(root) = doc.root() else { return Ok(None) };
     let catalog = doc.get(root);
     let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Ok(None) };
