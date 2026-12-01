@@ -4667,6 +4667,36 @@ fn a_tagged_table_under_the_columns_is_in_the_band_below() {
     assert!(crate::columns::columns(&p).is_none_or(|s| s.columns.len() < 3));
 }
 
+/// A block with no extent (a zero-size mark a table's row holds, as a form's dot leaders can
+/// leave) has no place to tell its part of a page in columns by: it goes with the content it
+/// reads with, its table's (here the band below) wherever the content sets it, not the band
+/// above. Untagged, it goes with the block before it in the content's order.
+#[test]
+fn a_block_with_no_extent_goes_with_what_it_reads_with() {
+    let mut p = three_column_page();
+    let dot = |x: f64, tag: Option<CellTag>| Block { cell: tag, size: 0.0, ..block(".", x, 120.0, x, 120.0) };
+    // The table's header row, then a row of zero-size dots, then a row of figures.
+    for (row, y) in [(0u32, Some(132.0)), (1, None), (2, Some(106.0))] {
+        for (cell, (t, x0, x1)) in [("Type", 57.0, 140.0), ("Time", 235.0, 300.0), ("Cost", 456.0, 489.0)].into_iter().enumerate() {
+            let tag = CellTag { table: 5, row, cell: u32::try_from(cell).unwrap(), ..CellTag::default() };
+            p.blocks.push(match y {
+                Some(y) => Block { cell: Some(tag), ..line(t, x0, x1, y) },
+                None => dot(x1 + 20.0, Some(tag)),
+            });
+        }
+    }
+    // An untagged dot after the last block of the band below; and one of the table's with no
+    // finite box, which the content sets right after the title: its table places it.
+    p.blocks.push(dot(300.0, None));
+    let tag = CellTag { table: 5, row: 1, cell: 9, ..CellTag::default() };
+    p.blocks.insert(1, Block { rect: [f64::NAN; 4], ..dot(0.0, Some(tag)) });
+    let split = crate::columns::columns(&p).expect("three columns");
+    assert_eq!(split.columns.len(), 3);
+    let dots = |page: &Page| page.blocks.iter().filter(|b| b.text == ".").count();
+    assert_eq!(dots(&split.bottom), 5, "the dots go with the table: {:?}", split.bottom.blocks);
+    assert_eq!(dots(&split.top), 0, "{:?}", split.top.blocks);
+}
+
 /// The end of a chapter in three columns over a burden table set across the page, as a booklet's
 /// last page sets it: a few lines in each column, a title, a tagged table whose header cells and
 /// figures stand across both gutters, and footnotes. The table is one object across the columns,

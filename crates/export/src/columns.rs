@@ -300,9 +300,11 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize, tagged: &[[
     let title_rule =
         title_rule.or_else(|| page.rules.iter().filter(across).filter(|r| over_body(r) || heads_columns(r)).map(|r| r[1]).reduce(f64::min));
     let place = |r: &[f64; 4]| if title_rule.is_some_and(|y| r[1] >= y - 0.5) { Some(Part::Top) } else { part_of(r) };
+    // A block with a place but in no part (text across a gutter has none here; a block with no
+    // text may) goes with the top band, where it does no harm.
+    let block_parts = block_parts(&page.blocks, &|b: &Block| finite(&b.rect).then(|| place(&b.rect).unwrap_or(Part::Top)));
     let part = |want: Part| Page {
-        // Blocks with no text or no place go with the top band, where they do no harm.
-        blocks: page.blocks.iter().filter(|b| finite(&b.rect).then(|| place(&b.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
+        blocks: page.blocks.iter().zip(&block_parts).filter(|(_, p)| **p == want).map(|(b, _)| b.clone()).collect(),
         images: page.images.iter().filter(|im| finite(&im.rect).then(|| place(&im.rect)).flatten().unwrap_or(Part::Top) == want).cloned().collect(),
         ..page.clone()
     };
@@ -313,6 +315,51 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize, tagged: &[[
         }
     }
     Some(Split { top: part(Part::Top), columns, bottom: part(Part::Bottom), gutters: edges, entries })
+}
+
+/// What a block belongs to in a Tagged PDF's structure (ISO 32000-2 §14.8.4.8.2): its cell, its
+/// paragraph, its table row and its table, nearest first.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Holder {
+    Cell(u32, u32, u32),
+    Element(u32),
+    Row(u32, u32),
+    Table(u32),
+}
+
+/// The holders of `b`, nearest first ([`Holder`]).
+fn holders(b: &Block) -> impl Iterator<Item = Holder> {
+    let cell = b.cell.map(|c| [Holder::Cell(c.table, c.row, c.cell), Holder::Row(c.table, c.row), Holder::Table(c.table)]);
+    let [cell, row, table] = cell.map_or([None; 3], |h| h.map(Some));
+    [cell, b.element.map(Holder::Element), row, table].into_iter().flatten()
+}
+
+/// The part of the page each of `blocks` goes to, `placed` giving the part of a block with a place
+/// of its own, `None` for one with no extent (a zero-size mark, a box that isn't finite), which
+/// has no place to tell its part by: it goes where the content it reads with does, that of its
+/// nearest holder in the tagged structure that has a place ([`holders`]), else that of the block
+/// before it in the content's order, else the one after; with none, the band above.
+fn block_parts(blocks: &[Block], placed: &dyn Fn(&Block) -> Option<Part>) -> Vec<Part> {
+    let own: Vec<Option<Part>> = blocks.iter().map(placed).collect();
+    let mut held: std::collections::HashMap<Holder, Part> = std::collections::HashMap::new();
+    for (b, p) in blocks.iter().zip(&own) {
+        if let Some(p) = p {
+            for h in holders(b) {
+                held.entry(h).or_insert(*p);
+            }
+        }
+    }
+    let before: Vec<Option<Part>> = own.iter().scan(None, |last, p| Some(std::mem::replace(last, p.or(*last)))).collect();
+    let mut after: Vec<Option<Part>> = own.iter().rev().scan(None, |next, p| Some(std::mem::replace(next, p.or(*next)))).collect();
+    after.reverse();
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let near = || before.get(i).copied().flatten().or_else(|| after.get(i).copied().flatten());
+            own.get(i).copied().flatten().or_else(|| holders(b).find_map(|h| held.get(&h).copied())).or_else(near).unwrap_or(Part::Top)
+        })
+        .collect()
 }
 
 /// An index or a list of short entries in columns has at least this many lines in each column.
