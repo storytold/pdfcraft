@@ -34,6 +34,10 @@ jobs:
           ui::page_rail_value_is_centred_and_page_size_hint_fits
           ui::short_tools_dock_reveals_the_row_focused_by_the_keyboard
           ui::short_tools_dock_wheel_reaches_view_more_and_the_last_tool
+          ui::the_wheel_reveals_overflowing_document_tabs_without_switching_documents
+          ui::tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight
+          marks::header_footer_preview_is_larger_and_keeps_its_overlay_and_pager
+          marks::the_preview_steps_through_the_pages_and_starts_at_the_current_one
         )
         log="$RUNNER_TEMP/pdfcraft-host-save-test.log"
         cargo test --locked --jobs 2 -p pdfcraft-ui-egui --lib --test it \
