@@ -2176,6 +2176,27 @@ mod tests {
         assert_eq!(out.alerts, [pdfcraft_js::Message::plain("51,102,153|error|Unit price")]);
     }
 
+    /// The writes this form keeps without laying anything out again still reach the page when
+    /// the event ends: a click script's tooltip is the widget's `/TU`, and `mandatory = "error"`
+    /// (the validation's `nullTest`, XFA 3.3 p. 881) sets the field's Required flag (`/Ff` bit
+    /// 2, ISO 32000-2 Table 226), in the document as written, before any save.
+    #[test]
+    fn tooltip_and_required_writes_reach_the_fields_when_the_event_ends() {
+        let bytes = with_scripts(r#"price.assist.toolTip.value = "Unit price"; qty.mandatory = "error";"#, r#"$host.messageBox("FormCalc")"#);
+        let mut s = crate::Session::new();
+        let id = s.open("fields.pdf", None, Arc::new(bytes), None).unwrap();
+        let written = |s: &crate::Session| {
+            let doc = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+            let fields = pdfcraft_forms::fields(&doc);
+            let field = |n: &str| fields.iter().find(|f| f.name.ends_with(n)).cloned().unwrap();
+            (field("price").tooltip, field("qty").flags & pdfcraft_forms::flags::REQUIRED != 0)
+        };
+        assert_eq!(written(&s), (None, false));
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        assert_eq!(written(&s), (Some("Unit price".to_string()), true));
+    }
+
     /// Scripts that change fields' properties when the form opens (as Ontario's forms give
     /// hundreds of fields a tooltip in FormCalc) lay the form out once, and the note opening
     /// leaves counts the changes.
