@@ -158,6 +158,11 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads
   in FormCalc, `execEvent`, or the change event per keystroke.
   Validate failures show their message and keep the value, as Acrobat does for scripts.
+  A value its validation picture doesn't describe (`formatTest`, XFA 3.3 p. 880) shows the format message
+  when the user leaves the field, and stays; the format test runs before the script test (p. 382),
+  and a failed `error` format test is the one message said (p. 385). A field whose value the
+  template marks an override of its calculation (`value override="1"`, p. 883) is left alone
+  by the calculations. These choices live in `validation_rules`.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
   `initial` count, and never fewer than one (`occur min="0"` still shows one row).

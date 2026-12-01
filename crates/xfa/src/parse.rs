@@ -5,6 +5,7 @@ use crate::xml::Node as XmlNode;
 use base64::Engine;
 
 use crate::XfaError;
+use crate::validation_rules::{Test, is_override};
 use crate::model::{
     Access, Anchor, Area, Border, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout, Margin, Node,
     Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke, Subform,
@@ -829,6 +830,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(text_of)
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+    let (format_test, format_picture, format_message) = format_test_of(validate_el);
     Field {
         common: parse_common(n, warnings),
         ui: kind,
@@ -859,11 +861,37 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
+        format_test,
+        format_picture,
+        format_message,
+        value_override: is_override(value_el.and_then(|v| v.attribute("override"))),
         required: must_be_filled(validate_el),
         numeric,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
+}
+
+/// The message `owner` (a `validate` or `calculate`) gives for `test`: the text of its message
+/// named for the test, else the message's one text when that has no name ("used for all
+/// messages issued by the enclosing validate element", XFA 3.3 p. 782).
+fn test_message_of(owner: Option<XmlNode>, test: &str) -> Option<String> {
+    let m = owner.and_then(|v| child(v, "message"))?;
+    let named = children(m, "text").find(|t| t.attribute("name") == Some(test));
+    let only = || {
+        let mut texts = children(m, "text");
+        let first = texts.next().filter(|t| t.attribute("name").is_none_or(|n| n.trim().is_empty()));
+        if texts.next().is_some() { None } else { first }
+    };
+    named.or_else(only).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The format test of a `<validate>`: its setting (default `warning`, XFA 3.3 p. 880), picture
+/// clause and message.
+fn format_test_of(v: Option<XmlNode>) -> (Test, Option<String>, Option<String>) {
+    let test = Test::parse(v.and_then(|v| v.attribute("formatTest")), Test::Warning);
+    let picture = v.and_then(|v| child(v, "picture")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    (test, picture, test_message_of(v, "formatTest"))
 }
 
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`

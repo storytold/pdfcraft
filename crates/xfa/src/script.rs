@@ -789,6 +789,19 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
     Ok(Report { pages: written.pages, fields: written.fields, template_bytes: packets.xdp.len(), warnings })
 }
 
+/// The template field at SOM path `som` (`form1[0].total[0]`), for the checks made when the
+/// user changes its value (its validation's format test, its value's override mark); `None`
+/// when no template field is there.
+pub fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Field> {
+    crate::data::template_field(tpl, som)
+}
+
+/// Whether the template marks the value of the field at `som` an override of its calculation
+/// (`<value override="1">`, XFA 3.3 p. 883), so that calculations leave it as it is.
+pub fn value_overridden(tpl: &Template, som: &str) -> bool {
+    template_field(tpl, som).is_some_and(|f| f.value_override)
+}
+
 /// The parsed template of a document's XFA packets.
 pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;

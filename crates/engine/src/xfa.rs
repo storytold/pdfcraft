@@ -11,6 +11,7 @@ use std::sync::Arc;
 use pdfcraft_js::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps};
 use pdfcraft_js::xfa_session::{Script, XfaSession};
 use pdfcraft_xfa::model::{Prop, Props, Template};
+use pdfcraft_xfa::validation_rules as rules;
 use pdfcraft_xfa::{FormNode, LiveForm, NodeKind, ScriptEvent};
 
 use crate::js::JsOutput;
@@ -1065,6 +1066,10 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn calculates(&mut self) -> Result<(), String> {
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
+            // A field whose value the template marks an override (`value@override`) keeps it.
+            if pdfcraft_xfa::value_overridden(self.tpl, &ev.som) {
+                continue;
+            }
             let Some(o) = self.run(ev, "")? else { continue };
             if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
                 continue;
@@ -1467,9 +1472,20 @@ pub(crate) fn on_changes(
         if ran_exit {
             exited.push(som.clone());
         }
+        // The format test, then the script test (XFA 3.3 p. 382), when the user leaves the
+        // field (p. 396); the value stays as typed, as its change and exit scripts left it.
+        let value = r.fields().get(name).map(|f| f.value.join("
+")).unwrap_or_default();
+        let format_failed = pdfcraft_xfa::template_field(r.tpl, &som)
+            .filter(|f| rules::format_fails(f.format_test, f.format_picture.as_deref(), &value))
+            .map(|f| (f.format_test, f.format_message.clone()));
+        if let Some((_, message)) = &format_failed {
+            r.alert(crate::js::Message::plain(rules::format_message(message.as_deref(), name)));
+        }
+        let skip_script_message = format_failed.is_some_and(|(test, _)| rules::later_tests_skipped(test));
         for ev in r.events_of(&som, "validate") {
             let Some(o) = r.run(&ev, &value)? else { continue };
-            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
+            if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() && !skip_script_message {
                 r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
             }
         }
@@ -1974,5 +1990,94 @@ mod tests {
         // A changed pick reaches the template, which this document doesn't have.
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
         assert!(relayout_changed_text(&mut doc, None, &before).is_err());
+    }
+
+    /// Fields with a validation's format test (XFA 3.3 p. 880) and with a value the template
+    /// marks an override of its calculation (p. 883), beside a calculated field without it.
+    fn checks_form() -> Vec<u8> {
+        let template = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="s" layout="tb">
+  <field name="V2" w="2in" h="0.3in"><ui><textEdit/></ui><validate formatTest="error"><picture>text{9999}</picture><message><text name="formatTest">Custom format message</text></message></validate></field>
+  <field name="V3" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture><message><text name="formatTest">Two digits</text></message></validate></field>
+  <field name="V4" w="2in" h="0.3in"><ui><textEdit/></ui><validate formatTest="disabled"><picture>text{99}</picture><message><text name="formatTest">Two digits</text></message></validate></field>
+  <field name="V5" w="2in" h="0.3in"><ui><textEdit/></ui><validate formatTest="error"><picture>text{99}</picture><script contentType="application/x-javascript">this.rawValue != "abc"</script><message><text name="formatTest">Not two digits</text><text name="scriptTest">Not abc</text></message></validate></field>
+  <field name="V6" w="2in" h="0.3in"><ui><textEdit/></ui><validate><picture>text{99}</picture><script contentType="application/x-javascript">this.rawValue != "abc"</script><message><text name="formatTest">Not two digits</text><text name="scriptTest">Not abc</text></message></validate></field>
+  <field name="K1" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal>1</decimal></value></field>
+  <field name="K2" w="2in" h="0.3in"><ui><numericEdit/></ui><value override="1"><decimal>5</decimal></value><calculate><script contentType="application/x-javascript">K1.rawValue * 10</script></calculate></field>
+  <field name="K4" w="2in" h="0.3in"><ui><numericEdit/></ui><calculate><script contentType="application/x-javascript">K1.rawValue * 1000</script></calculate></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+        pdfcraft_xfa::fixtures::shell(template)
+    }
+
+    fn type_into(s: &mut crate::Session, id: crate::DocId, field: &str, value: &str) {
+        let name = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(field)).unwrap().name.clone();
+        s.apply(id, crate::Edit::SetFieldValue { name, value: pdfcraft_forms::FieldValue::Text(value.into()) }).unwrap();
+    }
+
+    fn value_of(s: &crate::Session, id: crate::DocId, field: &str) -> String {
+        s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(field)).unwrap().value.join("\n")
+    }
+
+    /// What the form said for an entry.
+    fn said(s: &mut crate::Session, id: crate::DocId) -> Vec<String> {
+        s.take_js_output(id).alerts.into_iter().map(|m| m.text).collect()
+    }
+
+    /// A value that fails its validation's format test says the validation's message when the
+    /// user leaves the field, and stays as typed (XFA 3.3 p. 880, p. 396); one that passes, an
+    /// empty one, or one whose test is `disabled` says nothing.
+    #[test]
+    fn a_value_failing_its_format_test_says_the_message_and_stays() {
+        let mut s = crate::Session::new();
+        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
+        let _ = s.take_js_output(id);
+        type_into(&mut s, id, "V2", "abc");
+        assert_eq!(said(&mut s, id), ["Custom format message"]);
+        assert_eq!(value_of(&s, id, "V2"), "abc");
+        type_into(&mut s, id, "V2", "1234");
+        assert!(said(&mut s, id).is_empty());
+        type_into(&mut s, id, "V3", "123");
+        assert_eq!(said(&mut s, id), ["Two digits"]);
+        type_into(&mut s, id, "V3", "");
+        assert!(said(&mut s, id).is_empty());
+        type_into(&mut s, id, "V4", "123");
+        assert!(said(&mut s, id).is_empty(), "a disabled format test");
+    }
+
+    /// The format test comes before the script test (XFA 3.3 p. 382): after a failed format
+    /// test that is an `error` its message is the one said (p. 385), and after a `warning` the
+    /// script test says its message too.
+    #[test]
+    fn the_format_test_comes_before_the_script_test() {
+        let mut s = crate::Session::new();
+        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
+        let _ = s.take_js_output(id);
+        type_into(&mut s, id, "V5", "abc");
+        assert_eq!(said(&mut s, id), ["Not two digits"]);
+        type_into(&mut s, id, "V6", "abc");
+        assert_eq!(said(&mut s, id), ["Not two digits", "Not abc"]);
+        type_into(&mut s, id, "V6", "12");
+        assert!(said(&mut s, id).is_empty());
+    }
+
+    /// A field whose value the template marks an override (`value@override`, XFA 3.3 p. 883)
+    /// keeps its value when the form calculates, on opening and after an entry; a field without
+    /// the mark takes its calculation's result.
+    #[test]
+    fn a_value_marked_an_override_is_left_out_of_calculations() {
+        let mut s = crate::Session::new();
+        let id = s.open("checks.pdf", None, Arc::new(checks_form()), None).unwrap();
+        let now = |s: &crate::Session| ["K2", "K4"].map(|k| value_of(s, id, k));
+        assert_eq!(now(&s), ["5", "1000"]);
+        type_into(&mut s, id, "K1", "2");
+        assert_eq!(now(&s), ["5", "2000"]);
     }
 }
