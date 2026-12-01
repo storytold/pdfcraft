@@ -68,13 +68,8 @@ pub fn docx_with_fonts(pages: &[Page], title: &str, language: Option<&str>, prog
     craft_docx::set_application_name(APPLICATION);
     let plan = Plan::new(pages, programs);
     let families = plan.families();
-    let renamed;
-    let pages = if families.is_empty() {
-        pages
-    } else {
-        renamed = plan.rename(pages);
-        &renamed
-    };
+    let renamed = plan.rename(pages);
+    let pages = renamed.as_deref().unwrap_or(pages);
     let mut doc = word_doc(pages, &Meta { title, language, font: FONT, embedded: &families });
     plan.apply(&mut doc);
     // Writing a document built here fails only on a hostile size the mapping already bounds; an

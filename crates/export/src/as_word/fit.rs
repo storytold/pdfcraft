@@ -104,9 +104,11 @@ pub(super) fn word_ships(family: &str) -> bool {
 }
 
 /// The standard-14 face whose widths Word sets `props` in where it lacks the family: the family's
-/// own ([`face`]), or else the standard face of the generic family the document's font table
-/// names for it (ECMA-376 Part 1 §17.8.3.10 and §17.18.30: roman, swiss or modern), which a
-/// reader without the font draws instead: Times New Roman, Arial or Courier New. A family Word
+/// own ([`face`]), or else the standard face of the font's generic family (ECMA-376 Part 1
+/// §17.18.30: roman, swiss or modern): Times New Roman, Arial or Courier New
+/// ([`standard_family`]). The Word export writes the text in that family, so the reader draws
+/// the face its lines were fitted to; other writers name the font and leave the reader to pick
+/// a substitute, with this one's widths as the best guess. A family Word
 /// has ([`word_ships`]) is set in its own widths, which the PDF's are, and has no substitute: the
 /// substitute's width is compared with the PDF's only for a run whose own font is replaced. A
 /// font the document embeds is not replaced either ([`condensed_in`]).
@@ -123,6 +125,17 @@ fn substitute(props: &CharProps) -> Option<Std14> {
         };
         styled(props, faces)
     })
+}
+
+/// The family Word has with the widths of the standard faces of `generic` ([`face`]): the face a
+/// reader without a font of that generic family is to draw, and the one [`substitute`] measures
+/// its text in.
+pub(super) fn standard_family(generic: GenericFamily) -> &'static str {
+    match generic {
+        GenericFamily::Roman => "Times New Roman",
+        GenericFamily::Swiss => "Arial",
+        GenericFamily::Modern => "Courier New",
+    }
 }
 
 /// How wide Word sets a piece of text (points): the whole of it, and its visible glyphs alone.

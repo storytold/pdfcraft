@@ -4588,9 +4588,34 @@ fn standard_fonts_are_set_in_their_word_families() {
     assert_eq!(family("Times-Roman"), "Times New Roman");
     assert_eq!(family("Helvetica-Bold"), "Arial");
     assert_eq!(family("RRLDLB+CMTT9"), "Courier New");
-    assert_eq!(family("ABCDEF+OpenSans-Bold"), "Open Sans");
     assert_eq!(family("DAAAAA+Carlito-Bold"), "Calibri");
     assert_eq!(family("Caladea-Regular"), "Cambria");
+    assert_eq!(family("ABCDEF+Calibri-Bold"), "Calibri");
+}
+
+/// Text in a face Word lacks that the document doesn't embed is written in the family whose
+/// widths the export fitted it to, the standard face of its generic family: a reader without the
+/// face would draw one of its own choosing, wider or narrower than the one the lines were fitted
+/// to. A face Word has keeps its name.
+#[test]
+fn a_face_word_lacks_is_written_in_the_substitute_it_was_fitted_to() {
+    let family = |base: &str, own: &str| {
+        let p = Page {
+            width: 612.0,
+            height: 792.0,
+            blocks: vec![Block { font: base.into(), ..block("Text", 72.0, 700.0, 200.0, 712.0) }],
+            ..Page::default()
+        };
+        let zip = docx(&[p], "Fonts");
+        let fonts = part(&zip, "word/fontTable.xml");
+        assert_eq!(fonts.contains(own), own == "Georgia", "{base}: {fonts}");
+        let xml = part(&zip, "word/document.xml");
+        xml.split("w:ascii=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string()
+    };
+    assert_eq!(family("ABCDEF+OpenSans-Bold", "Open Sans"), "Arial");
+    assert_eq!(family("ABCDEF+MinionPro-Regular", "Minion"), "Times New Roman");
+    assert_eq!(family("ABCDEF+SourceCodePro-Regular", "Source Code"), "Courier New");
+    assert_eq!(family("ABCDEF+Georgia", "Georgia"), "Georgia");
 }
 
 /// A hyphen ending a wrapped line before a lower-case letter is a soft hyphen: the word reads
@@ -4642,8 +4667,8 @@ fn paragraphs_keep_their_measured_spacing() {
 /// A paragraph wraps where the page's text block ends, not at the section's margin: a page
 /// number further right sets the margin, but the lines the PDF wrapped end at 400 pt, so the
 /// paragraph is indented from the right to there and, its lines ending together at that edge,
-/// stays justified. Text in a face Word lacks keeps the column's room: the substitute Word draws
-/// may set its lines wider than the PDF's.
+/// stays justified. Text in a face Word lacks wraps there too: it is written in the substitute
+/// its lines were fitted to, which the reader draws.
 #[test]
 fn a_paragraph_wraps_at_its_text_block_not_at_a_stray_mark() {
     let size = 10.0;
@@ -4666,7 +4691,7 @@ fn a_paragraph_wraps_at_its_text_block_not_at_a_stray_mark() {
     assert!(own.contains("w:right=\"3200\""), "indented 160 pt from the right, to the text block's edge: {own}");
     assert!(own.contains("<w:jc w:val=\"both\"/>"), "justified at that edge: {own}");
     let substitute = para("ABCDEF+MinionPro-Regular");
-    assert!(!substitute.contains("w:right="), "a substitute keeps the column's room: {substitute}");
+    assert!(substitute.contains("w:right=\"3200\""), "a substitute wraps at the text block's edge: {substitute}");
 }
 
 /// A page's first paragraph starts as far below the top of the text column as the PDF sets it:

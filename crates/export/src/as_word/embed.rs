@@ -88,6 +88,9 @@ pub(crate) struct Plan {
     faces: Vec<Face>,
     /// `/BaseFont` → index into `faces`.
     fonts: HashMap<String, usize>,
+    /// `/BaseFont` → the family Word has that the text set in it is written in, for each font Word
+    /// lacks that the document doesn't embed ([`substitute`]).
+    substitutes: HashMap<String, &'static str>,
     pub notes: Vec<FontNote>,
 }
 
@@ -96,6 +99,22 @@ pub(crate) struct Plan {
 /// Word sets in another face names that face, so a name settles in two or three steps; one that
 /// still changes at the fourth names no font Word would ask for.
 const MAX_NAME_STEPS: usize = 4;
+
+/// The family Word has that text set in the PDF font `base_font` is written in when Word lacks
+/// the font and the document doesn't embed it: the family with the standard widths of its generic
+/// family ([`super::fit::standard_family`]), the face [`super::fit`] measures the text in. A
+/// reader without the font draws a substitute of its own choosing, which need not be the one the
+/// export measured with (WordCraft draws a roman face it lacks in Cambria, 5% wider than Times
+/// New Roman, and ignores the font table's `w:altName`, ECMA-376 Part 1 §17.8.3.1): written in
+/// the substitute, the text is drawn in the widths its lines were fitted to. `None` for a font
+/// Word has, or one whose family can't be told.
+fn substitute(base_font: &str) -> Option<&'static str> {
+    let word = super::word_font(base_font)?;
+    if super::fit::word_ships(&word) {
+        return None;
+    }
+    Some(super::fit::standard_family(GenericFamily::of(&word)))
+}
 
 /// The name an embedded font gets in the document for the face `base_font`: the face's name
 /// without its subset tag and without a style its slot says, as the export names fonts (`with_font`):
@@ -135,17 +154,32 @@ impl Plan {
     /// that Word lacks, when it may and can be embedded.
     pub(crate) fn new(pages: &[Page], programs: &[FontProgram]) -> Plan {
         let mut plan = Plan::default();
-        if programs.is_empty() {
-            return plan;
-        }
         let mut texts: BTreeMap<&str, String> = BTreeMap::new();
         for b in pages.iter().flat_map(|p| &p.blocks) {
             if !b.font.is_empty() {
                 texts.entry(b.font.as_str()).or_default().push_str(&needed(&b.text));
             }
         }
+        plan.embed(&texts, programs);
+        for base in texts.keys() {
+            if !plan.fonts.contains_key(*base)
+                && let Some(family) = substitute(base)
+            {
+                plan.substitutes.insert(base.to_string(), family);
+            }
+        }
+        plan
+    }
+
+    /// Embeds the fonts Word lacks that the text `texts` (by `/BaseFont`) is set in, from the PDF's
+    /// `programs`, where each may and can be embedded, with a note on each saying why or why not.
+    fn embed(&mut self, texts: &BTreeMap<&str, String>, programs: &[FontProgram]) {
+        if programs.is_empty() {
+            return;
+        }
+        let plan = self;
         let mut bytes = 0usize;
-        for (base, text) in texts {
+        for (&base, text) in texts {
             // A font Word has, or one it sets in its metric twin, is not embedded.
             let Some(word) = super::word_font(base) else { continue };
             if super::fit::word_ships(&word) {
@@ -174,12 +208,12 @@ impl Plan {
             let mut chosen = None;
             for program in &candidates {
                 match word_face(&program.program, &family, subset) {
-                    Ok(face) if pdfcraft_fonts::embedding::covers(&face.bytes, &text) => {
+                    Ok(face) if pdfcraft_fonts::embedding::covers(&face.bytes, text) => {
                         chosen = Some(face);
                         break;
                     }
                     Ok(face) => {
-                        let missing = missing(&face.bytes, &text);
+                        let missing = missing(&face.bytes, text);
                         least_missing = Some(least_missing.map_or(missing, |m| m.min(missing)));
                     }
                     Err(r) => refusal = refusal.or(Some(r)),
@@ -189,9 +223,9 @@ impl Plan {
             if chosen.is_none() && candidates.len() > 1 {
                 let parts: Vec<&[u8]> = candidates.iter().map(|p| p.program.as_slice()).collect();
                 match merged_word_face(&parts, &family, subset) {
-                    Ok(face) if pdfcraft_fonts::embedding::covers(&face.bytes, &text) => chosen = Some(face),
+                    Ok(face) if pdfcraft_fonts::embedding::covers(&face.bytes, text) => chosen = Some(face),
                     Ok(face) => {
-                        let missing = missing(&face.bytes, &text);
+                        let missing = missing(&face.bytes, text);
                         least_missing = Some(least_missing.map_or(missing, |m| m.min(missing)));
                     }
                     Err(r @ Refusal::Unmergeable(_)) => unmerged = Some(r),
@@ -214,7 +248,7 @@ impl Plan {
             // Another subset of the face already embedded under the name serves when it has the
             // glyphs; another face under the name can't share it.
             if let Some(k) = plan.faces.iter().position(|f| f.family == family && f.bold == face.bold && f.italic == face.italic) {
-                let same = plan.faces.get(k).is_some_and(|f| f.source == source && pdfcraft_fonts::embedding::covers(&f.bytes, &text));
+                let same = plan.faces.get(k).is_some_and(|f| f.source == source && pdfcraft_fonts::embedding::covers(&f.bytes, text));
                 if same {
                     plan.fonts.insert(base.to_string(), k);
                     plan.notes.push(FontNote { font: base.to_string(), embedded: Some(family), reason: String::new() });
@@ -232,7 +266,6 @@ impl Plan {
             plan.notes.push(FontNote { font: base.to_string(), embedded: Some(family.clone()), reason: String::new() });
             plan.faces.push(Face { family, bold: face.bold, italic: face.italic, source: source.to_string(), subset, bytes: face.bytes });
         }
-        plan
     }
 
     /// The names of the embedded fonts.
@@ -242,15 +275,21 @@ impl Plan {
         out
     }
 
-    /// `pages` with the text set in an embedded font naming it by its name in the document.
-    pub(crate) fn rename(&self, pages: &[Page]) -> Vec<Page> {
+    /// `pages` with the text set in an embedded font naming it by its name in the document, and
+    /// the text set in a font Word lacks naming its substitute; `None` when no text is either.
+    pub(crate) fn rename(&self, pages: &[Page]) -> Option<Vec<Page>> {
+        if self.fonts.is_empty() && self.substitutes.is_empty() {
+            return None;
+        }
         let mut pages = pages.to_vec();
         for b in pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
             if let Some(face) = self.fonts.get(&b.font).and_then(|&k| self.faces.get(k)) {
                 b.font.clone_from(&face.family);
+            } else if let Some(family) = self.substitutes.get(&b.font) {
+                b.font = (*family).to_string();
             }
         }
-        pages
+        Some(pages)
     }
 
     /// The slot of family `name` that a run asking for `bold` and `italic` is set in: the one it
