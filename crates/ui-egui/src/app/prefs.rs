@@ -388,9 +388,13 @@ impl PdfCraftApp {
         if let Some(preference) = s.theme {
             self.set_theme_preference(preference);
         }
-        // A saved name that is no longer a valid theme id falls back to Graphite.
-        self.theme_light = s.theme_light.as_deref().and_then(|id| craft::theme::ThemeId::parse(id).ok());
-        self.theme_dark = s.theme_dark.as_deref().and_then(|id| craft::theme::ThemeId::parse(id).ok());
+        // An absent pick keeps the app's; a saved name that is no longer a valid theme id falls back to Graphite.
+        if let Some(id) = s.theme_light.as_deref() {
+            self.theme_light = craft::theme::ThemeId::parse(id).ok();
+        }
+        if let Some(id) = s.theme_dark.as_deref() {
+            self.theme_dark = craft::theme::ThemeId::parse(id).ok();
+        }
         if let Some(speed) = s.scroll_speed {
             self.scroll_speed = speed;
         }
