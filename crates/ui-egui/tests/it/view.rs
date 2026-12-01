@@ -3089,3 +3089,32 @@ fn a_page_whose_content_was_cut_is_named_in_a_notice() {
     let state = crate::control::ok(&mut h, &client, "ui.state", serde_json::json!({}));
     assert_eq!(state["active"]["cut_pages"], serde_json::json!([1]), "{state}");
 }
+
+/// #8531: with "Arrow keys turn pages at horizontal edges" off, a Right arrow at the right edge
+/// of a zoomed-in page pans (clamps) instead of turning; on (the default) it turns the page.
+#[test]
+fn arrow_keys_turn_pages_setting_controls_edge_turns() {
+    // The page is 300 pt wide; at 500% it is 1500 pt, wider than the 1400 pt viewport.
+    let zoomed = &[("zoom", "500")];
+
+    // Off: the Right arrow at the edge does not turn the page.
+    let mut off = harness(zoomed);
+    off.state_mut().arrow_keys_turn_pages = false;
+    off.run_steps(4);
+    assert_eq!(off.state().views[0].current(), 0, "on page 1 before");
+    for _ in 0..40 {
+        off.key_press(Key::ArrowRight);
+        off.run_steps(2);
+    }
+    assert_eq!(off.state().views[0].current(), 0, "off: the page did not turn");
+
+    // On (the default): the Right arrow at the edge turns the page.
+    let mut on = harness(zoomed);
+    assert!(on.state().arrow_keys_turn_pages, "on by default");
+    on.run_steps(4);
+    for _ in 0..40 {
+        on.key_press(Key::ArrowRight);
+        on.run_steps(2);
+    }
+    assert_eq!(on.state().views[0].current(), 2, "on: the page turned to the last of three");
+}

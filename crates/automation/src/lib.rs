@@ -101,6 +101,9 @@ pub struct Automation {
     next_ocr_review: u64,
     /// What object_copy copied, for object_paste into any open document.
     objects_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
+    /// Whether Left and Right arrow keys turn pages at the horizontal edge (a view setting,
+    /// the file never changes). Default: on, the current behaviour.
+    arrow_keys_turn_pages: bool,
 }
 
 impl Default for Automation {
@@ -122,6 +125,7 @@ impl Automation {
             ocr_reviews: HashMap::new(),
             next_ocr_review: 0,
             objects_clipboard: None,
+            arrow_keys_turn_pages: true,
         }
     }
 

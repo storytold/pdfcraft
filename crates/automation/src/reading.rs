@@ -33,4 +33,13 @@ impl Automation {
             "line_art": colors.params.is_some_and(|p| p.line_art),
         }))
     }
+
+    /// Whether Left and Right arrow keys turn pages at the horizontal edge (a view setting,
+    /// the file never changes). `value` omitted returns the current setting; a boolean sets it.
+    pub(crate) fn view_arrow_turn(&mut self, a: &Args) -> Result<Value> {
+        if let Some(value) = a.opt_bool("value")? {
+            self.arrow_keys_turn_pages = value;
+        }
+        Ok(json!({ "arrow_keys_turn_pages": self.arrow_keys_turn_pages }))
+    }
 }

@@ -96,6 +96,10 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) units: crate::units::Unit,
     /// The user's navigation choices, which the Hand and Zoom tools read.
     pub(crate) navigation: NavigationOptions,
+    /// Whether Left and Right arrow keys turn pages at the horizontal edge (Preferences ▸
+    /// Documents and view). When off, the tool claims the horizontal arrows and pans the view
+    /// within the page instead of letting the framework turn the page.
+    pub(crate) arrow_keys_turn_pages: bool,
     /// The app's Host, which the tools that run background jobs build their queues from (L-135).
     pub(crate) host: &'a Host,
     /// The app's one wake source (L-168), for those queues.
@@ -171,6 +175,11 @@ pub(crate) struct PageTool<'a> {
     content_delete: bool,
     button_held: bool,
     delete_content: bool,
+    /// Whether Left and Right arrow keys turn pages at the horizontal edge. When false, the
+    /// tool claims the horizontal arrows and pans the view within the page instead.
+    arrow_keys_turn_pages: bool,
+    /// The key line width in screen points, for the arrow-key pan.
+    key_line: f64,
 }
 
 /// What the page tool finished in a pass. The fields the page body reads are public; the rest are applied to the
@@ -431,6 +440,8 @@ pub(crate) fn page_tool<'a>(
         content_delete,
         button_held: cx.button_held,
         delete_content: false,
+        arrow_keys_turn_pages: cx.arrow_keys_turn_pages,
+        key_line: f64::from(cx.navigation.key_line),
     }
 }
 
@@ -649,11 +660,15 @@ impl CanvasTool for PageTool<'_> {
         self.tool_mut().cancel(reason, cx);
     }
 
-    /// The tool's claims; in full screen the presenter's page keys too.
+    /// The tool's claims; in full screen the presenter's page keys too. When arrow-key page
+    /// turning is off, the horizontal arrows are claimed so the tool can pan within the page.
     fn claims(&self) -> ToolClaims {
         let mut claims = self.tool().claims();
         if self.content_delete {
             claims = claims.deletes();
+        }
+        if !self.arrow_keys_turn_pages {
+            claims = claims.nudges();
         }
         if self.presenting { claims.keys(presenter::PRESENT_KEYS) } else { claims }
     }
@@ -663,7 +678,7 @@ impl CanvasTool for PageTool<'_> {
     }
 
     /// In full screen the presenter's keys and Enter are the presenter's, applied after the run; every other key is
-    /// the tool's.
+    /// the tool's. When arrow-key page turning is off, the horizontal arrows pan the view within the page.
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         if self.presenting
             && match key {
@@ -681,6 +696,17 @@ impl CanvasTool for PageTool<'_> {
         if self.content_delete && matches!(key, ToolKey::Delete { .. }) {
             // Deleting during a press could make its release act on a different item.
             self.delete_content = !self.button_held;
+            return true;
+        }
+        // When arrow-key page turning is off, the horizontal arrows pan the view within the page.
+        if !self.arrow_keys_turn_pages
+            && let ToolKey::Nudge { direction, mods, .. } = key
+            && direction.x != 0.0
+            && !mods.cmd
+            && !mods.ctrl
+            && !mods.alt
+        {
+            self.pan_view(f64::from(direction.x), cx);
             return true;
         }
         false
@@ -720,6 +746,47 @@ impl CanvasTool for PageTool<'_> {
 
     fn command_form(&self) -> ToolPath {
         self.tool().command_form()
+    }
+}
+
+impl PageTool<'_> {
+    /// Pans the view by `dx` key lines, clamped to the document bounds so the view stays within the page.
+    fn pan_view(&self, dx: f64, cx: &mut ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let view = space.view;
+        let line = self.line_width();
+        let delta = dx * line;
+        // The document delta: screen points to document units.
+        let doc_delta = delta / view.zoom;
+        let new_center_x = view.center.x + doc_delta;
+        // Clamp to the document bounds.
+        let doc_width = space.document().map(|d| d.width);
+        let clamped_x = Self::clamp_center_x(new_center_x, &view, doc_width);
+        if (clamped_x - view.center.x).abs() < 1e-9 {
+            return;
+        }
+        let mut new_view = view;
+        new_view.center.x = clamped_x;
+        cx.set_view(new_view);
+    }
+
+    /// The key line width in screen points.
+    fn line_width(&self) -> f64 {
+        self.key_line
+    }
+
+    /// Clamps the view's center x to keep the visible area within the document bounds.
+    fn clamp_center_x(x: f64, view: &craft::behavior::CanvasView, doc_width: Option<f64>) -> f64 {
+        let Some(width) = doc_width else { return x };
+        let half_width = view.rect.width() as f64 / (2.0 * view.zoom);
+        let min_x = half_width;
+        let max_x = width - half_width;
+        if max_x < min_x {
+            // The document is narrower than the view; center it.
+            width / 2.0
+        } else {
+            x.clamp(min_x, max_x)
+        }
     }
 }
 
