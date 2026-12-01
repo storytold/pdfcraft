@@ -194,21 +194,28 @@ pub(crate) fn clip_value(v: String) -> (String, bool) {
     }
 }
 
-/// The field names of a `resetData` list (comma-separated), each cut to [`MAX_LINE`] and
-/// named once, at most as many as a snapshot holds nodes.
-pub(crate) fn reset_names(list: &str) -> Vec<String> {
+/// The names of a `resetData` list (comma-separated; empty entries skipped, each name cut to
+/// [`MAX_LINE`] and kept once, at most [`MAX_NODES`]), each with its relative indexes worked
+/// out from the object at SOM expression `current` ([`super::som_names::absolute`]); a name
+/// whose relative index names no instance is left out. `None` when the list had names and none of them names anything: no
+/// reset at all, not a reset of the whole form. An empty list is `Some` of no names: the whole
+/// form.
+pub(crate) fn reset_names(list: &str, current: &str) -> Option<Vec<String>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut given = false;
     for name in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if out.len() >= MAX_NODES {
             break;
         }
-        let name = clip(name.to_string());
+        given = true;
+        let Some(name) = super::som_names::absolute(&clip(name.to_string()), current) else { continue };
+        let name = clip(name);
         if seen.insert(name.clone()) {
             out.push(name);
         }
     }
-    out
+    (!given || !out.is_empty()).then_some(out)
 }
 
 /// The (property, SOM) an effect setting a property of an object is merged by, see

@@ -372,59 +372,11 @@ fn plain_som(som: &str) -> String {
     out
 }
 
-/// The names a script passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a
-/// container such as `table`), indexed, so matching an object against them costs the same
-/// however many names there are.
-struct ResetTargets {
-    /// Each name's steps without indexes, joined by `.`.
-    wants: HashSet<String>,
-    /// The most steps of a name.
-    longest: usize,
-}
-
-impl ResetTargets {
-    fn new(names: &[String]) -> Self {
-        let mut wants = HashSet::new();
-        let mut longest = 0;
-        for name in names {
-            let n = plain_som(name.trim());
-            let n = n.strip_prefix("xfa.form.").or_else(|| n.strip_prefix("$form.")).unwrap_or(&n);
-            let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
-            if !steps.is_empty() {
-                longest = longest.max(steps.len());
-                wants.insert(steps.join("."));
-            }
-        }
-        ResetTargets { wants, longest }
-    }
-
-    /// Does a name name this SOM or one of its ancestors: is it a run of the SOM's steps? The
-    /// runs are looked up, at most [`Self::longest`] steps each, so the work depends on the
-    /// SOM's depth and not on how many names there are.
-    fn matches(&self, som: &str) -> bool {
-        let plain = plain_som(som);
-        let have: Vec<&str> = plain.split('.').filter(|s| !s.is_empty()).collect();
-        for start in 0..have.len() {
-            let mut run = String::new();
-            for (k, step) in have.iter().skip(start).take(self.longest).enumerate() {
-                if k > 0 {
-                    run.push('.');
-                }
-                run.push_str(step);
-                if self.wants.contains(&run) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-}
-
 /// What a reset takes back to its default.
 #[derive(Clone, Copy)]
 enum Pick<'n> {
-    /// `xfa.host.resetData(names)`: what the names name ([`ResetTargets`]), or the whole form
-    /// when there are none.
+    /// `xfa.host.resetData(names)`: what the names name ([`pdfcraft_js::xfa::SomNames`]: an
+    /// index written selects that instance), or the whole form when there are none.
     Names(&'n [String]),
     /// `event.target.resetForm(names)`: these document fields, by the names scripts get them by
     /// (a field's SOM expression with every index written), as the script matched them
@@ -434,7 +386,7 @@ enum Pick<'n> {
 
 /// [`Pick`] made ready to match objects against.
 enum Targets<'n> {
-    Names(ResetTargets),
+    Names(pdfcraft_js::xfa::SomNames),
     Fields(HashSet<&'n str>),
 }
 
@@ -881,7 +833,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         let by_som = self.by_som().clone();
         let targets = match pick {
             Pick::Names([]) => None,
-            Pick::Names(names) => Some(Targets::Names(ResetTargets::new(names))),
+            // The script checked the names' index patterns; a run of resets merges several
+            // scripts' names, which may hold more.
+            Pick::Names(names) => Some(Targets::Names(pdfcraft_js::xfa::SomNames::new(names, "").map_err(|e| format!("xfa.host.resetData: {e}"))?)),
             Pick::Fields(fields) => Some(Targets::Fields(fields.iter().map(String::as_str).collect())),
         };
         let wanted = |som: &str| match &targets {
@@ -914,10 +868,14 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             out
         };
+        // The instances of floating fields with no widget that the names name, each row's by its
+        // own SOM expression (`row[1].amount` names the second row's only), by their SOM
+        // expressions without indexes.
+        let mut floating: HashMap<String, Vec<String>> = HashMap::new();
         for som in unshown {
-            // A floating field rich text embeds goes back to its default with every row that
-            // holds it (below).
+            // A floating field rich text embeds goes back to its default (below).
             if pdfcraft_xfa::field_is_embedded(self.tpl, &som) {
+                floating.entry(plain_som(&som)).or_default().push(som);
                 continue;
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
@@ -947,12 +905,17 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
         for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
-            if by_som.contains_key(&som) || !wanted(&som) {
+            if by_som.contains_key(&som) {
                 continue;
             }
-            // Every row that holds it, not only the first.
-            let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let paths = if targets.is_some() {
+                // Named: the rows the names name, matched instance by instance.
+                floating.get(&plain_som(&som)).into_iter().flatten().map(|f| pdfcraft_xfa::data_path(self.tpl, f)).collect()
+            } else {
+                // Every row that holds it, not only the first.
+                let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
+                self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default()
+            };
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;
@@ -1746,17 +1709,22 @@ mod tests {
     }
 
     /// Matching objects against a reset's names costs the same however many names there are:
-    /// 5,000 objects against 50,000 names that miss them all is 250 million comparisons when
-    /// each object is compared with every name.
+    /// 5,000 objects against 50,000 names that miss them all, or against 50,000 names that each
+    /// write a row's index, is a few lookups per object, where comparing each object with every
+    /// name is 250 million comparisons.
     #[test]
     fn matching_many_objects_against_many_reset_names_is_bounded() {
+        let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].item[0]");
         let names: Vec<String> = (0..50_000).map(|i| format!("form1.page1.other{i}")).collect();
-        let started = std::time::Instant::now();
-        let targets = ResetTargets::new(&names);
-        let hits = (0..5_000).filter(|i| targets.matches(&format!("form1[0].page1[0].table[0].row[{i}].item[0]"))).count();
-        assert_eq!(hits, 0);
+        let targets = pdfcraft_js::xfa::SomNames::new(&names, "").unwrap();
+        assert_eq!((0..5_000).filter(|&i| targets.matches(&row(i))).count(), 0);
         assert!(targets.matches("form1[0].page1[0].other49999[0]"));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+        // Six steps, runs of at most three ending at each.
+        assert!(targets.work() <= 5_001 * 6 * 3 * 2, "{} lookups", targets.work());
+        let names: Vec<String> = (0..50_000).map(|i| format!("table.row[{}].item", i * 2)).collect();
+        let targets = pdfcraft_js::xfa::SomNames::new(&names, "").unwrap();
+        assert_eq!((0..5_000).filter(|&i| targets.matches(&row(i))).count(), 2_500);
+        assert!(targets.work() <= 5_000 * 6 * 3 * 2, "{} lookups", targets.work());
     }
 
     /// Verify that a shared layout name cannot cause a data-binding index to redirect pending focus.
@@ -1785,20 +1753,28 @@ mod tests {
 
     #[test]
     fn script_names_match_indexed_som_paths() {
-        let som_matches = |som: &str, name: &str| ResetTargets::new(&[name.to_string()]).matches(som);
+        let named = |names: &[&str]| pdfcraft_js::xfa::SomNames::new(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), "").unwrap();
+        let som_matches = |som: &str, name: &str| named(&[name]).matches(som);
         assert!(som_matches("form[0].page1[0].qty[0]", "qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "page1.qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "xfa.form.form.page1.qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "$form.form.page1.qty"));
         assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table"));
-        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[0].amount"));
+        // An index written in a name names that instance only; a step without one, every one.
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row.amount"));
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[2].amount"));
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "form[0].page1[0].table[0].row[2].amount[0]"));
+        assert!(!som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[0].amount"));
         assert!(!som_matches("form[0].page1[0].qty[0]", "qt"));
         assert!(!som_matches("form[0].page1[0].price[0]", "qty"));
         assert!(!som_matches("form[0].page1[0].qty[0]", "page1.page1.qty"));
         assert!(!som_matches("form[0].page1[0].qty[0]", " . "));
-        assert!(!ResetTargets::new(&[]).matches("form[0].qty[0]"));
-        let many = ResetTargets::new(&["price".into(), "page1.qty".into()]);
+        assert!(!named(&[]).matches("form[0].qty[0]"));
+        let many = named(&["price", "page1.qty"]);
         assert!(many.matches("form[0].page1[0].qty[0]") && many.matches("form[0].page2[0].price[0]"));
+        let rows = named(&["row[1].amount", "row[3].amount", "total"]);
+        assert!(rows.matches("form[0].row[1].amount[0]") && rows.matches("form[0].row[3].amount[0]") && rows.matches("form[0].total[0]"));
+        assert!(!rows.matches("form[0].row[2].amount[0]") && !rows.matches("form[0].row[0].amount[0]"));
         assert_eq!(
             split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
             Some((2, "form[0].table[0]".into(), "row".into(), 2))

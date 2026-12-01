@@ -1815,6 +1815,35 @@ mod xfa_model {
             assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some(read)), "{name}: {o:?}");
         }
     }
+
+    /// `xfa.host.resetData` works out a relative index where the script runs: from the second
+    /// row, `row[-1]` is the first row and `row[+1]` the third (XFA 3.3, ch. 3, "Relative
+    /// Index", p. 120). A name whose relative index names no row is left out, and a list of only
+    /// such names resets nothing (not the whole form); names without a relative index pass as
+    /// they are.
+    #[test]
+    fn reset_data_works_out_relative_indexes_where_the_script_runs() {
+        let (root, fields) = form_with_rows_and_group();
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() };
+        let run = |script: &str, target: &str| {
+            let ev = XfaEvent { activity: "click".into(), target: target.into(), ..Default::default() };
+            let o = run_xfa(script, &ev, &doc, &root, Limits::default());
+            assert_eq!(o.error, None, "{script}: {o:?}");
+            o.effects
+        };
+        let second = "form1[0].page1[0].table[0].row[1].amount[0]";
+        let first = "form1[0].page1[0].table[0].row[0].amount[0]";
+        let names = |n: &[&str]| vec![XfaEffect::ResetData(n.iter().map(|s| s.to_string()).collect())];
+        assert_eq!(run("xfa.host.resetData('row[-1].amount, row[+1].amount, qty')", second), names(&["row[0].amount", "row[2].amount", "qty"]));
+        assert_eq!(run("xfa.host.resetData('row[-1].amount, qty')", first), names(&["qty"]));
+        assert_eq!(run("xfa.host.resetData('row[-1].amount')", first), Vec::new());
+        assert_eq!(run("xfa.host.resetData('xfa.form.form1.page1.table.row[-1].amount')", second), Vec::new());
+        assert_eq!(run("xfa.host.resetData()", second), names(&[]));
+        // FormCalc's $host.resetData the same way.
+        let ev = XfaEvent { activity: "click".into(), target: second.into(), ..Default::default() };
+        let o = crate::formcalc::run_formcalc("$host.resetData(\"row[-1].amount\")", &ev, &doc, &root, Limits::default());
+        assert_eq!((o.error, o.effects), (None, names(&["row[0].amount"])));
+    }
 }
 
 mod formcalc {

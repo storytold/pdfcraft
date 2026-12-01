@@ -1,6 +1,7 @@
-//! The names a script passes to `event.target.resetForm` (`qty`, `page1.qty`,
-//! `xfa.form.form1.page1.qty`, a SOM expression with its indexes, or a container such as
-//! `table`), matched against the SOM expressions of the document's fields.
+//! The names a script passes to `event.target.resetForm` or `xfa.host.resetData` (`qty`,
+//! `page1.qty`, `xfa.form.form1.page1.qty`, a SOM expression with its indexes, or a container
+//! such as `table`), matched against SOM expressions: the document's fields, or the objects of
+//! the form.
 //!
 //! Each name is read once. Its steps' names, joined by `.`, are the key; under it each index
 //! pattern (which steps write an index) keeps the indexes it writes as a set. A field's SOM
@@ -69,6 +70,49 @@ fn index_of(step: &Step) -> Option<usize> {
     step.1.as_deref().map_or(Some(0), |i| i.trim().parse().ok())
 }
 
+/// How many steps of a name are the fully qualified prefix (`xfa.form`, `$form`) that is not
+/// matched against an object's steps.
+fn qualified_prefix(steps: &[Step]) -> usize {
+    match steps {
+        [(xfa, _), (form, _), ..] if xfa == "xfa" && form == "form" => 2,
+        [(form, _), ..] if form == "$form" => 1,
+        _ => 0,
+    }
+}
+
+/// Whether a step's index is signed (`[-1]`, `[+2]`): relative to the current instance.
+fn is_relative(step: &Step) -> bool {
+    step.1.as_deref().map(str::trim).is_some_and(|i| i.starts_with(['-', '+']))
+}
+
+/// `name` with each relative index (`[-n]`, `[+n]`) replaced by the index it names, as seen
+/// from the object at SOM expression `current` (see [`wants`]); a name without one is
+/// returned as it is. `None` when a relative index names no instance: the name names
+/// nothing. `xfa.host.resetData` resolves its names this way where the script runs, so the
+/// reset, done later by the engine, resets what the script named.
+pub(crate) fn absolute(name: &str, current: &str) -> Option<String> {
+    let name = name.trim();
+    let steps = som_steps(name);
+    let skip = qualified_prefix(&steps);
+    if !steps.iter().skip(skip).any(is_relative) {
+        return Some(name.to_string());
+    }
+    let current = som_steps(current);
+    let mut out = Vec::with_capacity(steps.len());
+    for (k, step) in steps.iter().enumerate() {
+        if k >= skip && is_relative(step) {
+            let Wants::At(i) = wants(step, &current, skip > 0) else { return None };
+            out.push(format!("{}[{i}]", step.0));
+        } else {
+            out.push(match &step.1 {
+                Some(i) => format!("{}[{i}]", step.0),
+                None => step.0.clone(),
+            });
+        }
+    }
+    Some(out.join("."))
+}
+
 /// What one step of a name asks of an instance's index.
 enum Wants {
     /// No brackets, or `[*]`: every instance.
@@ -132,7 +176,8 @@ impl std::fmt::Display for TooManyPatterns {
     }
 }
 
-/// The names a script passed to `resetForm`, read once (see the module documentation).
+/// The names a script passed to `resetForm` or `resetData`, read once (see the module
+/// documentation).
 pub struct SomNames {
     /// Index patterns by the names of a name's steps joined by `.`.
     by_steps: HashMap<String, Vec<Pattern>>,
@@ -151,11 +196,7 @@ impl SomNames {
         let mut longest = 0;
         'names: for name in names {
             let steps = som_steps(name.trim());
-            let skip = match steps.as_slice() {
-                [(xfa, _), (form, _), ..] if xfa == "xfa" && form == "form" => 2,
-                [(form, _), ..] if form == "$form" => 1,
-                _ => 0,
-            };
+            let skip = qualified_prefix(&steps);
             let steps = steps.get(skip..).unwrap_or_default();
             if steps.is_empty() {
                 continue;

@@ -278,11 +278,20 @@ fn app_alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsValue::from(1.0))
 }
 
-/// `xfa.host.resetData(names)`: asks to reset the comma-separated fields, or every field when
-/// the list is empty.
+/// `xfa.host.resetData(names)`: asks to reset the comma-separated objects, or every field when
+/// none are given. A name is matched as [`SomNames`] matches it (an index written selects that
+/// instance); its relative indexes are worked out here, from the object the script runs on. A
+/// list whose names all name nothing resets nothing. More index patterns than the engine
+/// matches is an error.
 fn reset_data(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let list = text(&arg(args, 0), ctx)?;
-    effect(ctx, XfaEffect::ResetData(reset_names(&list)))?;
+    let current = {
+        let h = host(ctx)?.borrow();
+        h.nodes.get(h.current).map(|n| n.som.to_string()).unwrap_or_default()
+    };
+    let Some(names) = reset_names(&list, &current) else { return Ok(JsValue::undefined()) };
+    SomNames::new(&names, "").map_err(|e| error(format!("resetData: {e}")))?;
+    effect(ctx, XfaEffect::ResetData(names))?;
     Ok(JsValue::undefined())
 }
 
