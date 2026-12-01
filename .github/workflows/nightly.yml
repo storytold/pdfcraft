@@ -1,8 +1,10 @@
 name: PdfCraft unsigned nightly
 
-# Enabled for supervised manual runs by the reviewed manual actor only; no schedule yet.
-# A later explicit opt-in may add a cadence (and turn on nightly-dispatch.yml with it).
+# Scheduled nightly at 08:00 UTC, plus supervised manual runs by the reviewed manual actors.
+# Completed scheduled runs are transported to the protected signer branch by nightly-dispatch.yml.
 on:
+  schedule:
+    - cron: '0 8 * * *'
   workflow_dispatch:
 
 permissions:
