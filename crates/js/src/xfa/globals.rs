@@ -396,9 +396,13 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             }
             let obj = node_object(ctx, c)?;
             ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
-            if repeatable {
+            // The instance manager's name is resolved nearest first too: a nearer `_name`
+            // keeps it, and a farther one doesn't replace it.
+            let alias = format!("_{name}");
+            if repeatable && !defined.contains(&alias) {
                 let im = instance_manager(ctx, scope, &name)?;
-                ctx.register_global_property(JsString::from(format!("_{name}").as_str()), im, rw)?;
+                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
+                defined.insert(alias);
             }
             defined.insert(name);
         }
