@@ -15,6 +15,7 @@ use crate::XfaError;
 use crate::model::{Field, Node, SomIndices, Template, Ui};
 use crate::packets::{Encoding, encode};
 
+mod asian;
 mod build;
 mod dates;
 mod import;

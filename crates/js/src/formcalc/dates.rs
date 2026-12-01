@@ -61,6 +61,11 @@ const LONGEST_MONTH: usize = 9;
 
 /// Parse `text` as a date by `picture` (`YYYY-MM-DD`, `MM/DD/YYYY`, `MMM D, YYYY`, …).
 pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
+    // An East Asian picture (full-width characters or an era token) is read in the locale's
+    // style; the ASCII tokenisation below would mangle full-width characters.
+    if super::asian::is_asian(picture) {
+        return super::asian::parse_asian(text, picture);
+    }
     let pic: Vec<char> = picture.chars().collect();
     let txt: Vec<char> = text.trim().chars().collect();
     let (mut y, mut m, mut d) = (None, None, None);
@@ -132,6 +137,11 @@ pub(crate) fn days_in(y: i64, m: u32) -> u32 {
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
+    // An East Asian picture (full-width characters or an era token) is shown in the locale's
+    // style; the ASCII tokenisation below would mangle full-width characters.
+    if super::asian::is_asian(picture) {
+        return super::asian::format_asian(y, m, d, picture);
+    }
     let pic: Vec<char> = picture.chars().collect();
     let mut out = String::new();
     let mut i = 0;
