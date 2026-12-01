@@ -3670,9 +3670,10 @@ fn a_filled_text_field_that_outgrows_a_page_keeps_its_fill_under_the_page_text()
 }
 
 /// Two filled text fields side by side whose text runs across pages: each keeps its own fill on
-/// every page its lines go on to, not only the last one the break reached.
+/// every page its lines go on to, not only the last one the break reached, and each stays a
+/// field, its widget cut at the first break.
 #[test]
-fn side_by_side_text_fields_that_outgrow_a_page_each_keep_their_fill() {
+fn side_by_side_text_fields_that_outgrow_a_page_each_keep_their_fill_and_their_field() {
     let what: String = (0..150).map(|i| format!("What {i}\n")).collect();
     let why: String = (0..150).map(|i| format!("Why {i}\n")).collect();
     let xml = wrapped_form(&format!("<form><body><section><row><what>{what}</what><when>1</when><why>{why}</why></row></section></body></form>"))
@@ -3701,6 +3702,20 @@ fn side_by_side_text_fields_that_outgrow_a_page_each_keep_their_fill() {
         }
     }
     assert!(pieces >= 6, "{pieces}");
+    // Both stay fields: one widget each, side by side on the page their text starts on, each cut
+    // at that page's break and drawing none of its text.
+    let found: Vec<(usize, &Widget)> = form
+        .pages
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| widgets(p).into_iter().filter(|w| w.name == "what" || w.name == "why").map(move |w| (i, w)))
+        .collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (page, w) in &found {
+        assert!(w.page_text && *page == found[0].0, "{w:?}");
+        assert!(w.rect.bottom() <= 36.0 + 720.0 + 0.01, "{} ends at its page's break: {:?}", w.name, w.rect);
+    }
+    assert!(found[0].1.rect.x != found[1].1.rect.x && (found[0].1.rect.y - found[1].1.rect.y).abs() < 0.01, "side by side: {found:?}");
 }
 
 #[test]

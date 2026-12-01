@@ -9546,6 +9546,61 @@ fn growable_xfa_text_opened_with_long_data_keeps_the_form_fillable() {
     }
 }
 
+/// Convert to a static form bakes a text field whose text runs onto the next page into the page
+/// with its widget: nothing lays its text out again once the XFA is gone, and its widget, cut at
+/// the break and drawing no text over the page's lines, would take a value without showing it.
+/// The other fields stay fields, the report says so, and undo brings the field back.
+#[test]
+fn converting_to_a_static_form_bakes_a_field_whose_text_runs_across_pages_into_the_page() {
+    let text: String = (0..150)
+        .map(|i| {
+            format!(
+                "Row{i:03} {}sample
+",
+                "sample ".repeat(8)
+            )
+        })
+        .collect();
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false)
+        .replace("<ACTIVIDADES>Short</ACTIVIDADES>", &format!("<ACTIVIDADES>{text}</ACTIVIDADES>"))
+        .replacen(
+            "<subform name=\"following\"",
+            "<field name=\"after\" w=\"2in\" h=\"0.3in\"><ui><textEdit/></ui></field><subform name=\"following\"",
+            1,
+        );
+    let mut s = Session::new();
+    let id = s.open("long.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let names = |s: &Session| s.get(id).unwrap().form.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert!(names(&s).iter().any(|n| n == "ACTIVIDADES"), "{:?}", names(&s));
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "ACTIVIDADES").unwrap().widgets[0].obj;
+    let listed = |s: &Session| {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        pdfcraft_model::pages(cos)
+            .iter()
+            .filter_map(|p| p.dict.get(b"Annots").map(|a| cos.resolve(a)).and_then(|a| a.as_array().cloned()))
+            .flatten()
+            .any(|a| a.as_ref() == Some(widget))
+    };
+    assert!(listed(&s));
+    s.apply(id, Edit::XfaToStatic).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(doc.xfa.is_none());
+    assert!(!names(&s).iter().any(|n| n == "ACTIVIDADES"), "{:?}", names(&s));
+    assert!(names(&s).iter().any(|n| n == "after"), "{:?}", names(&s));
+    assert!(!listed(&s), "the widget is no longer on a page");
+    assert!(
+        doc.info.warnings.iter().any(|w| w.contains("1 text field(s) whose text ran onto the next page are now part of the page")),
+        "{:?}",
+        doc.info.warnings
+    );
+    // The saved file keeps it baked: reopened, there is no such field to fill.
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("static.pdf", None, saved, None).unwrap();
+    assert!(!s.get(again).unwrap().form.iter().any(|f| f.name == "ACTIVIDADES"));
+    s.undo(id).unwrap();
+    assert!(names(&s).iter().any(|n| n == "ACTIVIDADES") && listed(&s));
+}
+
 /// Typing text that makes a growable field take another page lays the form out again, and its
 /// layout:ready scripts run again, reading the new page count.
 #[test]
