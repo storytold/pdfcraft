@@ -341,6 +341,10 @@ pub struct PdfCraftApp {
     /// Preferences ▸ Invert middle-button drag: the middle button's pan or auto-scroll moves the
     /// view the other way. Off by default.
     pub invert_middle_drag: bool,
+    /// Preferences ▸ Arrow keys turn pages at edges: Left and Right arrow keys turn to the
+    /// previous or next page when the view reaches the horizontal edge of a zoomed-in page.
+    /// On by default (the usual behaviour). Off, the arrows only pan within the current page.
+    pub arrow_keys_turn_pages: bool,
     /// Preferences ▸ Animation effects: on, off, or as the system's animation setting says.
     pub animation_effects: craft::theme::MotionChoice,
     /// Preferences ▸ Esc leaves full screen (on by default). Off, only ⌘L / Ctrl+L leaves it, as

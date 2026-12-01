@@ -1792,6 +1792,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         presenting,
         units: app.units,
         navigation,
+        arrow_keys_turn_pages: app.arrow_keys_turn_pages,
         host: &app.host,
         wake: &app.wake,
         author: &app.comment_prefs.author,

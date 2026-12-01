@@ -1119,6 +1119,11 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "mode"],
             )),
+        t("view_arrow_turn", "Arrow keys turn pages at horizontal edges", "Whether Left and Right arrow keys turn to the previous or next page once the view reaches the edge of a zoomed-in page. A view setting: the file doesn't change. When off, the arrows only pan within the current page. value omitted returns the current setting; a boolean sets it. Returns the resulting setting.")
+            .with(schema(
+                json!({ "value": { "type": "boolean", "description": "Set the setting; omit to read it." } }),
+                &[],
+            )),
         t("comments_summarize", "Summarize comments", "Make a PDF summarising every comment (number, author, type, date, text, replies), sorted by page, author, date or type.")
             .cmd("comment.summarize")
             .with(schema(
