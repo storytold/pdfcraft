@@ -185,14 +185,52 @@ fn pieces(blocks: &[Block]) -> Option<(Vec<Piece>, Vec<[f64; 4]>)> {
             if text.is_empty() {
                 continue;
             }
-            if pieces.len() >= MAX_PIECES {
-                return None;
+            // A row whose words stand further apart than a justified word space holds several
+            // cells, as rows of separate blocks that far apart do ([`lines`]): a table whose
+            // rows the page sets as one run each, its columns kept apart by space alone.
+            for (n, (text, rect, words)) in cells_of(&text, rect, b.row_words.get(k).map(Vec::as_slice), b.size).into_iter().enumerate() {
+                if pieces.len() >= MAX_PIECES {
+                    return None;
+                }
+                let word = first_word_width(words, &text, &text, rect);
+                pieces.push(Piece { block: i, rect, text, size: b.size, first_word: word.unwrap_or(0.0), label: label && n == 0 });
             }
-            let word = first_word_width(b.row_words.get(k).map(Vec::as_slice), &text, &text, rect);
-            pieces.push(Piece { block: i, rect, text, size: b.size, first_word: word.unwrap_or(0.0), label });
         }
     }
     Some((pieces, obstacles))
+}
+
+/// A stretch of a row that stands apart as a cell: its text, its box, and its words' boxes.
+type RowCell<'w> = (String, [f64; 4], Option<&'w [[f64; 4]]>);
+
+/// A row's `text` (in box `rect`, its words' boxes `words`, at `size`) split where its words stand
+/// more than a justified word space ([`JUSTIFIED_GAP`]) apart: each stretch's text, box and words.
+/// The whole row when its words' boxes aren't known one for each of its words, or none stands
+/// apart.
+fn cells_of<'w>(text: &str, rect: [f64; 4], words: Option<&'w [[f64; 4]]>, size: f64) -> Vec<RowCell<'w>> {
+    let whole = || vec![(text.to_string(), rect, words)];
+    let texts: Vec<&str> = text.split_whitespace().collect();
+    let Some(boxes) = words.filter(|w| w.len() >= 2 && w.len() == texts.len()) else { return whole() };
+    if boxes.iter().any(|w| !w.iter().all(|v| v.is_finite())) {
+        return whole();
+    }
+    let mut cells: Vec<RowCell<'w>> = Vec::new();
+    let mut start = 0;
+    for j in 1..=boxes.len() {
+        let apart = match (boxes.get(j - 1), boxes.get(j)) {
+            (Some(a), Some(b)) => b[0] - a[2] > JUSTIFIED_GAP * size,
+            _ => true,
+        };
+        if !apart {
+            continue;
+        }
+        let (Some(group), Some(stretch)) = (boxes.get(start..j), texts.get(start..j)) else { return whole() };
+        let x0 = group.iter().map(|w| w[0]).fold(f64::INFINITY, f64::min);
+        let x1 = group.iter().map(|w| w[2]).fold(f64::NEG_INFINITY, f64::max);
+        cells.push((stretch.join(" "), [x0, rect[1], x1, rect[3]], Some(group)));
+        start = j;
+    }
+    if cells.len() < 2 { whole() } else { cells }
 }
 
 /// The page's lines, top down, each as its cells left to right: pieces on one line ([`same_line`])
@@ -480,6 +518,50 @@ mod tests {
         let (found, consumed) = tables(&blocks, &[]);
         assert!(found.iter().any(|t| t.rows.len() == 7 && t.cols.len() == 2), "{found:?}");
         assert!(consumed.get(4).copied().unwrap_or(false));
+    }
+
+    /// A table whose rows the page sets as one run each, its columns kept apart by space alone
+    /// (a paper's table of figures): each row is one block of one row, its words' boxes standing
+    /// far apart between the columns. The words that stand apart are its cells.
+    #[test]
+    fn rows_set_as_one_run_each_are_a_table() {
+        let (size, pitch) = (9.0, 10.0);
+        // Each column's left edge and its cells, a word wide each, 5 pt a character.
+        let cols = [72.0, 180.0, 240.0, 300.0];
+        let rows = [
+            ["3d-cube", "25", "27", "2.20x"],
+            ["3d-morph", "5", "8", "2.86x"],
+            ["crypto-aes", "50", "72", "1.64x"],
+            ["regexp-dna", "2", "2", "4.21x"],
+        ];
+        let blocks: Vec<Block> = rows
+            .iter()
+            .enumerate()
+            .map(|(k, cells)| {
+                let top = 700.0 - k as f64 * pitch;
+                let words: Vec<[f64; 4]> = cells.iter().zip(cols).map(|(c, x)| [x, top - size, x + 5.0 * c.len() as f64, top]).collect();
+                let x1 = words.last().map_or(0.0, |w| w[2]);
+                Block { text: cells.join(" "), rect: [72.0, top - size, x1, top], size, row_words: vec![words], ..Block::default() }
+            })
+            .collect();
+        let (found, consumed) = tables(&blocks, &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let texts: Vec<Vec<&str>> = found[0].rows.iter().map(|r| r.iter().map(|c| c.text.as_str()).collect()).collect();
+        assert_eq!(texts, rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>());
+        assert!(consumed.iter().all(|c| *c));
+    }
+
+    /// A justified line whose word spaces stretch no wider than a justified line's stays one cell:
+    /// lines of running text are no table.
+    #[test]
+    fn a_justified_line_stays_one_cell() {
+        let words = [[72.0, 0.0, 100.0, 9.0], [106.0, 0.0, 130.0, 9.0], [137.0, 0.0, 160.0, 9.0]];
+        let cells = cells_of("one two three", [72.0, 0.0, 160.0, 9.0], Some(&words), 9.0);
+        assert_eq!(cells.len(), 1);
+        // Words whose boxes don't match the text's words keep the row whole.
+        assert_eq!(cells_of("one two", [72.0, 0.0, 160.0, 9.0], Some(&words), 9.0).len(), 1);
+        let apart = [[72.0, 0.0, 100.0, 9.0], [140.0, 0.0, 150.0, 9.0]];
+        assert_eq!(cells_of("name 25", [72.0, 0.0, 150.0, 9.0], Some(&apart), 9.0).len(), 2);
     }
 
     /// Two columns of running text side by side share their lines and keep a gutter empty, but
