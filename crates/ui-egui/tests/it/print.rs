@@ -346,13 +346,18 @@ fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission()
     h.settle();
     h.get_by_role_and_label(Role::Button, "Properties…").click();
     h.run_steps(3);
+    // Page Setup owns the ordinary driver error; clearing it must not erase this failure.
+    h.state_mut().print_draft.driver_error = None;
+    h.run_steps(2);
+    assert_eq!(h.state().print_draft.driver_settings_error.as_deref(), Some("driver settings unavailable"));
+    assert!(h.query_by_label_contains("driver settings unavailable").is_some());
     assert!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled());
     let ctx = h.ctx.clone();
     assert!(h.state_mut().print_now(&ctx).is_err());
     h.run_print();
     assert!(jobs.lock().unwrap().is_empty());
     h.pick(None);
-    assert!(!h.state().print_draft.driver_settings_blocked);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
 }
 
 /// A printer list of the named printers, the first the default, with no papers of their own.
