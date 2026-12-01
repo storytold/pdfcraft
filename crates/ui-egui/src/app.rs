@@ -560,6 +560,7 @@ impl PdfCraftApp {
             // PdfCraft's shapes and sizes from before the framework port (v0.22.0's `theme.rs`), over the
             // framework's Comfortable set: buttons with 6-point corners rather than pills, windows with 10-point
             // corners, 13-point button labels, 11-point small text and 8 points between neighbouring controls.
+            // They go in the Comfortable section only, so Compact keeps the framework's own tighter set.
             for (path, value) in [
                 ("typography.display.size", 24.0),
                 ("typography.display.line_height", 29.0),
@@ -571,7 +572,7 @@ impl PdfCraftApp {
                 // The mode bar (the shell's top slot) stood 48 points tall, not the framework's 42.
                 ("size.bar.options", 48.0),
             ] {
-                sizes.all.insert(path.into(), craft::theme::SizeValue::Number(value));
+                sizes.comfortable.insert(path.into(), craft::theme::SizeValue::Number(value));
             }
             Arc::new(sizes)
         });
