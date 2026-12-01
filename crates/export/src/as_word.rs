@@ -26,7 +26,7 @@ use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
 use craft_wordmodel::props::NumRef;
 use craft_wordmodel::props::{
-    Align, Border, BorderStyle, Borders, CellProps, HeightRule, LineSpacing, RowProps, TabAlign, TabLeader, TabStop, TableProps, VMerge,
+    Align, Border, BorderStyle, Borders, CellProps, HeightRule, LineSpacing, RowProps, TabAlign, TabLeader, TabStop, TableProps, VAlign, VMerge,
 };
 use craft_wordmodel::section::{Columns, SectionStart};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
@@ -445,14 +445,17 @@ fn shaded_table_painted(
         cell_margins: (margin < WORD_CELL_MARGIN).then(|| [0.0, layout_number(margin) as f32, 0.0, layout_number(margin) as f32]),
         ..TableProps::default()
     };
-    let heights = row_heights(t, table_top(t, fills, rules, page));
+    let top = table_top(t, fills, rules, page);
+    let heights = row_heights(t, top);
+    let bands = row_bands(top, &heights);
     let tight = tight_rows(t);
     let rows = t
         .rows
         .iter()
+        .enumerate()
         .zip(heights)
         .zip(tight)
-        .map(|((row, height), tight)| {
+        .map(|(((k, row), height), tight)| {
             let mut cells = Vec::new();
             let mut column = 0usize;
             // An empty cell's line is as tall as the row's smallest text, not a line of its own
@@ -484,12 +487,16 @@ fn shaded_table_painted(
                     p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
                 }
                 let shading = (c.rect != [0.0; 4]).then(|| geometry::shading(fills, c.rect, page)).flatten().map(rgb);
+                // The rows the cell spans, from the top of its first to the bottom of its last.
+                let band = bands.get(k).copied().flatten().zip(bands.get(k.saturating_add(c.rows_below)).copied().flatten());
+                let valign = band.filter(|_| !c.merged && !empty).and_then(|([top, _], [_, bottom])| cell_valign(c, [top, bottom]));
                 cells.push(craft_wordmodel::Cell {
                     // A cell spanning rows starts a vertical merge the slots below it continue.
                     props: CellProps {
                         width: Some(w),
                         span: span as u32,
                         shading,
+                        valign,
                         vmerge: if c.merged {
                             VMerge::Continue
                         } else if c.rows_below > 0 {
@@ -820,6 +827,48 @@ fn table_bottom(t: &Table, top: Option<f64>) -> Option<f64> {
     let [text_top, _] = row_text(t).first().copied().flatten()?;
     let top = top.map_or(text_top, |edge| edge.max(text_top));
     row_heights(t, Some(top)).into_iter().try_fold(top, |y, h| Some(y - h?)).filter(|y| y.is_finite())
+}
+
+/// Each row's band on the page, `[top, bottom]` (y up), as Word sets the rows of
+/// [`row_heights`] `heights` one under the other from the table's top edge `top`; `None` from the
+/// first row whose height is unknown on.
+fn row_bands(top: Option<f64>, heights: &[Option<f64>]) -> Vec<Option<[f64; 2]>> {
+    let mut at = top.filter(|y| y.is_finite());
+    heights
+        .iter()
+        .map(|h| {
+            let band = at.zip(*h).map(|(y, h)| [y, y - h]);
+            at = band.map(|[_, bottom]| bottom);
+            band
+        })
+        .collect()
+}
+
+/// The vertical alignment (ECMA-376 Part 1 §17.4.84 `w:vAlign`) of cell `c` in the band
+/// `[top, bottom]` (y up) of the rows it spans, as the PDF sets its text in it: centred when the
+/// room above its text and the room below it are equal, bottom when its text reaches the band's
+/// bottom; either within half the leading of its lines (their pitch less their size), the room a
+/// line's box takes beyond its text, which Word's line and the PDF's text box share out
+/// differently. Text at the top, or filling the band, is set from the top, Word's default: `None`.
+fn cell_valign(c: &Cell, [top, bottom]: [f64; 2]) -> Option<VAlign> {
+    let r = c.rect;
+    if !(r.iter().all(|v| v.is_finite()) && top.is_finite() && bottom.is_finite() && c.size > 0.0 && c.size.is_finite()) {
+        return None;
+    }
+    let fits = |p: &f64| p.is_finite() && (MIN_PITCH * c.size..=MAX_PITCH * c.size).contains(p);
+    let pitch = c.pitch.filter(fits).unwrap_or(DEFAULT_PITCH * c.size);
+    let tol = (pitch - c.size).max(0.0) / 2.0;
+    let (above, below) = (top - r[3], r[1] - bottom);
+    if above <= tol || below < -tol {
+        return None;
+    }
+    if below <= tol {
+        Some(VAlign::Bottom)
+    } else if (above - below).abs() <= tol {
+        Some(VAlign::Center)
+    } else {
+        None
+    }
 }
 
 /// The pitch of each row of `t` set tighter than its text is tall: from the top of its text to
@@ -3818,6 +3867,45 @@ mod tests {
         assert_eq!(table_top(&t, &fills, &[], page), Some(705.0));
         assert_eq!(first_height(&shaded_table(&t, &fills, &[], page, None)), Some(25.0));
         assert_eq!(table_top(&t, &[], &[], page), Some(700.0));
+    }
+
+    /// A cell's text centred in its row's band, with equal room above and below, is centred in
+    /// Word; text at the band's foot is set at the bottom; text at the top, or a band whose height
+    /// is unknown, writes nothing (Word's default, top).
+    #[test]
+    fn a_cell_keeps_its_vertical_alignment() {
+        let cell = |top: f64, rows_below: usize| Cell {
+            text: "12.00".into(),
+            size: 12.0,
+            span: 1,
+            rows_below,
+            rect: [300.0, top - 12.0, 340.0, top],
+            ..Cell::default()
+        };
+        // Rows 40 pt and 20 pt tall, their bands from 700 down to 640.
+        let bands = row_bands(Some(700.0), &[Some(40.0), Some(20.0)]);
+        assert_eq!(bands, [Some([700.0, 660.0]), Some([660.0, 640.0])]);
+        assert_eq!(cell_valign(&cell(686.0, 0), [700.0, 660.0]), Some(VAlign::Center));
+        assert_eq!(cell_valign(&cell(672.5, 0), [700.0, 660.0]), Some(VAlign::Bottom));
+        assert_eq!(cell_valign(&cell(700.0, 0), [700.0, 660.0]), None);
+        assert_eq!(cell_valign(&cell(690.0, 0), [700.0, 660.0]), None);
+        // Text that fills its band is at its top as much as at its foot.
+        assert_eq!(cell_valign(&cell(700.0, 0), [700.0, 688.0]), None);
+        // A cell across both rows, centred in them, and a band cut short by a row of unknown height.
+        assert_eq!(cell_valign(&cell(676.0, 1), [700.0, 640.0]), Some(VAlign::Center));
+        assert_eq!(row_bands(Some(700.0), &[None, Some(20.0)]), [None, None]);
+        // In the written table, a two-row table whose second row's text sits centred in a row
+        // 40 pt tall: the first row's text is 40 pt above the third's.
+        let at = |t: &str, x0: f64, top: f64| Cell { text: t.into(), size: 12.0, span: 1, rect: [x0, top - 12.0, x0 + 60.0, top], ..Cell::default() };
+        let rows = vec![
+            vec![at("Item", 80.0, 700.0), at("Cost", 300.0, 700.0)],
+            vec![at("Lamp with a long name", 80.0, 680.0), at("12.00", 300.0, 666.0)],
+            vec![at("Total", 80.0, 640.0), at("12.00", 300.0, 640.0)],
+        ];
+        let t = Table { rect: [80.0, 628.0, 360.0, 700.0], cols: vec![80.0, 300.0], rows, ruled: None };
+        let w = shaded_table(&t, &[], &[], (612.0, 792.0), None);
+        let valigns: Vec<Vec<Option<VAlign>>> = w.rows.iter().map(|r| r.cells.iter().map(|c| c.props.valign).collect()).collect();
+        assert_eq!(valigns, [vec![None, None], vec![None, Some(VAlign::Center)], vec![None, None]]);
     }
 
     /// A short block is a chart's label unless other text runs on from it on its line, as a line's
