@@ -1298,7 +1298,8 @@ mod native {
             let (child_id, key) = (host.root.views[0].id, host.root.views[0].view_key());
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
-            let root_id = host.root.views[0].id;
+            // Undo must be available on the root's active document before choosing it from the menu.
+            let root_id = host.root.views[host.root.active.unwrap()].id;
             for id in [root_id, child_id] {
                 host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             }
