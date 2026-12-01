@@ -1320,13 +1320,32 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
-    let paths = crate::data::fields_with_ids(&tpl)
-        .into_iter()
-        .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, _)| crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect())
-        .collect();
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        drawn_paths: Default::default(),
+        cache: Default::default(),
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    let mut drawn = std::collections::BTreeSet::new();
+    // Every field, not only those with an `id`: a field drawn as text needs none.
+    for (som, f) in crate::data::fields_with_som(&tpl) {
+        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
+        if !embedded && !f.draws_data_as_text() {
+            continue;
+        }
+        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        if embedded {
+            paths.insert(path.clone());
+        }
+        if f.draws_data_as_text() {
+            drawn.insert(path);
+        }
+    }
     tpl.embedded_paths = paths;
+    tpl.drawn_paths = drawn;
     Ok((tpl, warnings))
 }
 

@@ -1506,7 +1506,9 @@ fn a_non_interactive_field_draws_its_data() {
  <field name="field" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
  <field access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>static note</text></value></field>
  <field name="memo" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
-</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field><memo>data memo</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+ <field name="signed" access="nonInteractive" w="3in" h="0.3in"><ui><dateTimeEdit/></ui><format><picture>date{MMMM D, YYYY}</picture></format><value><date/></value></field>
+ <field name="status" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Pending review</text><text>Closed</text></items><items save="1" presence="hidden"><text>PND</text><text>CLS</text></items><value><text>PND</text></value></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field><memo>data memo</memo><signed>2026-10-18</signed></form></xfa:data></xfa:datasets></xdp:xdp>"#;
     use base64::Engine;
     let gif = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
     let xdp = xdp.replace("GIF_DATA", &gif);
@@ -1526,6 +1528,11 @@ fn a_non_interactive_field_draws_its_data() {
     // A `match="none"` field is not bound either, though a data node has its name.
     assert!(shown.iter().any(|t| t.contains("template memo")), "an unbound field shows its template text: {shown:?}");
     assert!(!shown.iter().any(|t| t.contains("data memo")), "an unbound field does not draw same-named data: {shown:?}");
+    // The display picture (`<format>`) shows a date when the widget has no picture of its own.
+    assert!(shown.iter().any(|t| t.contains("October 18, 2026")), "a date shows in its display picture: {shown:?}");
+    // With no data, a list's template value is a saved value: it shows the label it names.
+    assert!(shown.iter().any(|t| t.contains("Pending review")), "a list's default shows its label: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
