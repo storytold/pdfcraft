@@ -370,6 +370,7 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             at_exit: None,
+            startup_time: None,
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -508,6 +509,7 @@ impl PdfCraftApp {
             hidden_draft: None,
             print_draft: PrintDraft::default(),
             text_style: content_ui::default_style(),
+            text_font_page: None,
             edit_more: false,
             replace_source: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -747,6 +749,11 @@ impl eframe::App for PdfCraftApp {
         let ctx = ui.ctx().clone();
         self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
         self.end_ui();
+        if !self.frame_panicked
+            && let Some(start) = self.startup_time.take()
+        {
+            log::info!(target: "pdfcraft::startup", "+{} ms: first UI pass finished", start.elapsed().as_millis());
+        }
     }
 }
 
