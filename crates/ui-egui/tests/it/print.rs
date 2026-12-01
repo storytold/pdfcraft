@@ -275,6 +275,57 @@ fn record_spooler(h: &mut Rig) -> Arc<Mutex<Vec<spool::Job>>> {
     jobs
 }
 
+#[test]
+fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Other"]);
+    let jobs = record_spooler(&mut h);
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let selected = chosen.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 1 {
+            job.driver_settings = Some(selected.clone());
+            Ok(true)
+        } else {
+            // Even a buggy cancel callback cannot change the prior selection.
+            job.driver_settings = None;
+            Ok(false)
+        }
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Properties…").click();
+        h.run_steps(3);
+    }
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(Some("Office"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    h.ok();
+    h.run_print();
+    assert!(jobs.lock().unwrap()[0].driver_settings == Some(chosen));
+    h.open();
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none(), "a new draft starts without private settings");
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings.is_none());
+}
+
 /// A printer list of the named printers, the first the default, with no papers of their own.
 fn list_printers(h: &mut Rig, names: &[&str]) {
     let listed: Vec<spool::Printer> = names.iter().enumerate().map(|(i, n)| printer(n, i == 0)).collect();
