@@ -3,8 +3,8 @@
 //! A page set in columns (a paper, a newsletter, a three-column instruction booklet) flows in Word
 //! as a section with as many columns, so editing one column reflows it instead of leaving
 //! positioned text. Only the simple case is taken: text across a gutter only above and below the
-//! columns. Anything else (a table across a gutter, text across one between column text, label and
-//! value pairs) is `None`, and the page flows as before.
+//! columns. Anything else (a table or text across a gutter between column text, label and value
+//! pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size, first_row, last_row, level};
 use super::typo::{RULE_THICK, UPRIGHT, WORD_GAP, leading, same_line};
 
@@ -81,7 +81,7 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
     // The tables whose grid the page's rules draw: a grid is one object, which stands across the
     // columns when it crosses a gutter, as a band's text does.
     let grids: Vec<[f64; 4]> = super::lattice::tables(&page.blocks, &page.rules).0.into_iter().map(|t| t.rect).filter(finite).collect();
-    (2..=MAX_COLUMNS).find_map(|n| split(page, &text, &grids, n))
+    (2..=MAX_COLUMNS).find_map(|n| split(page, &text, &grids, n, &[]))
 }
 
 /// Whether `r` is a box with a place: finite, and wider than nothing.
@@ -89,9 +89,10 @@ fn finite(r: &[f64; 4]) -> bool {
     r.iter().all(|v| v.is_finite()) && r[2] > r[0]
 }
 
-/// `page` split into `n` columns, from its `text` (the blocks with text and a place) and the boxes
-/// of its ruled tables (`grids`).
-fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<Split> {
+/// `page` split into `n` columns, from its `text` (the blocks with text and a place), the boxes
+/// of its ruled tables (`grids`) and those of the tagged tables found standing across a gutter
+/// (`tagged`, [`tagged_across`]), which stand across the columns as a ruled table across one does.
+fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize, tagged: &[[f64; 4]]) -> Option<Split> {
     let left = text.iter().map(|b| b.rect[0]).fold(f64::INFINITY, f64::min);
     let right = text.iter().map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
     let width = right - left;
@@ -101,7 +102,7 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
     }
     let gutters = gutters(text, grids, left, width, em, n)?;
     // A ruled table across a gutter, and the text in its cells, stand across the columns.
-    let across: Vec<&[f64; 4]> = grids.iter().filter(|g| gutters.iter().any(|e| g[0] < e[0] && g[2] > e[1])).collect();
+    let across: Vec<&[f64; 4]> = grids.iter().filter(|g| gutters.iter().any(|e| g[0] < e[0] && g[2] > e[1])).chain(tagged).collect();
     // The column a box stands in, `None` across a gutter.
     let side = |r: &[f64; 4]| {
         let k = gutters.partition_point(|g| r[0] >= g[1] - 0.5);
@@ -209,7 +210,13 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
         .collect();
     cells.sort_by_key(|c| (c.0, c.1, c.2));
     if !entries && row_across(&cells) {
-        return None;
+        // A table whose row stands across a gutter is one object across the columns, as a ruled
+        // table across one is: the page is columns when it stands above or below them, in a
+        // band, as text across a gutter may. Looked at once, with those tables across.
+        return match tagged_across(text, &cells, &side) {
+            Some(boxes) if tagged.is_empty() && !boxes.is_empty() => split(page, text, grids, n, &boxes),
+            _ => None,
+        };
     }
     // Columns are wide enough for running text.
     let starts = std::iter::once(left).chain(edges.iter().map(|e| e[1]));
@@ -436,16 +443,57 @@ const ROW_BUDGET: usize = 1_000_000;
 /// Whether a tagged table row of `cells` (each its table, row, column and first row's box,
 /// sorted by table, row and column) has text in two columns on one line.
 fn row_across(cells: &[(u32, u32, usize, [f64; 4])]) -> bool {
+    rows_across(cells).is_none_or(|tables| !tables.is_empty())
+}
+
+/// The tables of `cells` (as [`row_across`] takes them, sorted by table) with a row across a
+/// gutter, each once; `None` past [`ROW_BUDGET`].
+fn rows_across(cells: &[(u32, u32, usize, [f64; 4])]) -> Option<Vec<u32>> {
     let mut budget = ROW_BUDGET;
+    let mut tables: Vec<u32> = Vec::new();
     for (i, a) in cells.iter().enumerate() {
         for b in cells.iter().skip(i + 1).take_while(|b| (b.0, b.1) == (a.0, a.1)) {
             budget = budget.saturating_sub(1);
-            if budget == 0 || (b.2 != a.2 && same_line(a.3, b.3)) {
-                return true;
+            if budget == 0 {
+                return None;
+            }
+            if b.2 != a.2 && same_line(a.3, b.3) && tables.last() != Some(&a.0) {
+                tables.push(a.0);
             }
         }
     }
-    false
+    Some(tables)
+}
+
+/// The box of each tagged table of `text`, by its number: that of all its cells' text.
+fn tagged_tables(text: &[&Block]) -> std::collections::BTreeMap<u32, [f64; 4]> {
+    let mut boxes = std::collections::BTreeMap::new();
+    for b in text {
+        let (Some(c), r) = (b.cell, b.rect) else { continue };
+        boxes.entry(c.table).and_modify(|a: &mut [f64; 4]| *a = [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]).or_insert(r);
+    }
+    boxes
+}
+
+/// The boxes of the tagged tables of `text` with a row across a gutter ([`rows_across`] of
+/// `cells`) that stand above all the text in a column or below all of it (`side` gives a box's
+/// column, `None` across a gutter), where a band may. A table with column text above and below it
+/// stands between the columns' text, and the page is not columns. `None` past [`ROW_BUDGET`].
+fn tagged_across(text: &[&Block], cells: &[(u32, u32, usize, [f64; 4])], side: &dyn Fn(&[f64; 4]) -> Option<usize>) -> Option<Vec<[f64; 4]>> {
+    let tables = rows_across(cells)?;
+    if tables.len().saturating_mul(text.len()) > ROW_BUDGET {
+        return None;
+    }
+    let boxes = tagged_tables(text);
+    let in_table = |b: &Block, t: u32| b.cell.is_some_and(|c| c.table == t);
+    let across = tables.iter().filter_map(|&t| {
+        let table = *boxes.get(&t)?;
+        // Whether all the column text is above the table, and whether all of it is below.
+        let column = text.iter().filter(|b| !in_table(b, t) && side(&b.rect).is_some());
+        let (over, under) = column.fold((true, true), |(o, u), b| (o && b.rect[1] >= table[3] - 0.5, u && b.rect[3] <= table[1] + 0.5));
+        (over || under).then_some(table)
+    });
+    Some(across.collect())
 }
 
 /// Rows on two sides of a gutter whose bottoms are at most this many ems apart stand on one

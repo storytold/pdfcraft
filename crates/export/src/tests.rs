@@ -4565,9 +4565,9 @@ fn only_running_text_in_three_columns_is_word_columns() {
     // A picture across the second gutter.
     let mut pictured = three_column_page();
     pictured.images = vec![Image { rect: [300.0, 300.0, 500.0, 400.0], ..page().images[0].clone() }];
-    // The blocks of a tagged table, one in each column.
+    // The blocks of a tagged table, one in each column, between the columns' text.
     let mut table = three_column_page();
-    for (k, b) in table.blocks.iter_mut().skip(1).step_by(36).enumerate() {
+    for (k, b) in table.blocks.iter_mut().skip(1 + 18).step_by(36).enumerate() {
         b.cell = Some(CellTag { table: 1, row: 0, cell: u32::try_from(k).unwrap(), ..CellTag::default() });
     }
     // The second column holds two lines, though the third is full: columns fill in order.
@@ -4640,6 +4640,31 @@ fn a_layout_table_in_the_band_is_no_table_across_the_columns() {
         cell(1, line("It is the fastest way to get a refund, and it is free if you are eligible.", 223.0, 570.0, 686.0)),
     ];
     assert!(three_columns_under(under_a_band(band), "Filing Basics"));
+}
+
+/// A tagged table under the columns whose rows stand across the gutters, a cell in each column
+/// on one line, is one object across them, as a ruled table is: it is the band below, and the page
+/// is three columns. One with column text above and below it is between the columns' text, and
+/// the page is not three columns.
+#[test]
+fn a_tagged_table_under_the_columns_is_in_the_band_below() {
+    let mut p = three_column_page();
+    for row in 0..3u32 {
+        let y = 120.0 - 14.0 * f64::from(row);
+        for (cell, (t, x0, x1)) in [("Single", 57.0, 140.0), ("under 65", 235.0, 300.0), ("$15,750", 456.0, 489.0)].into_iter().enumerate() {
+            let tag = CellTag { table: 5, row, cell: u32::try_from(cell).unwrap(), ..CellTag::default() };
+            p.blocks.push(Block { cell: Some(tag), ..line(t, x0, x1, y) });
+        }
+    }
+    let split = crate::columns::columns(&p).expect("three columns");
+    assert_eq!(split.columns.len(), 3);
+    assert_eq!(split.bottom.blocks.iter().filter(|b| b.cell.is_some()).count(), 9, "{:?}", split.bottom.blocks);
+    // The table moved up between the columns' text.
+    for b in p.blocks.iter_mut().filter(|b| b.cell.is_some()) {
+        b.rect[1] += 300.0;
+        b.rect[3] += 300.0;
+    }
+    assert!(crate::columns::columns(&p).is_none_or(|s| s.columns.len() < 3));
 }
 
 /// A heading set at the foot of the first column, under all the columns' text and nearer the
