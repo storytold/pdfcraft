@@ -171,6 +171,64 @@ fn place_in(page: usize, (dw, dh): (f64, f64), cell: [f64; 4], s: f64, rotate: b
 /// The most creep per sheet, in points. Paper adds a fraction of a point per sheet; more is a mistake.
 pub const MAX_CREEP: f64 = 10.0;
 
+/// Bound both a single grid and the total placements before allocating output sheets.
+const MAX_REPEAT_CELLS: usize = 256;
+const MAX_REPEAT_PLACEMENTS: usize = 100_000;
+
+fn step_and_repeat(
+    sizes: &[(f64, f64)],
+    pages: &[usize],
+    paper: (f64, f64),
+    orientation: Orientation,
+    cols: usize,
+    rows: usize,
+    gap_x: f64,
+    gap_y: f64,
+    margin: f64,
+) -> Result<Vec<Sheet>, PrintError> {
+    let invalid = || PrintError::Invalid("invalid step and repeat grid or page size".into());
+    let cells = cols.checked_mul(rows).filter(|&n| n > 0 && n <= MAX_REPEAT_CELLS).ok_or_else(invalid)?;
+    if pages.len().checked_mul(cells).is_none_or(|n| n > MAX_REPEAT_PLACEMENTS) || [gap_x, gap_y, margin].iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return Err(invalid());
+    }
+    // Auto follows the explicitly specified grid orientation, not individual page shape.
+    let size = oriented(paper, orientation, cols > rows);
+    let available = (size.0 - 2.0 * margin - (cols - 1) as f64 * gap_x, size.1 - 2.0 * margin - (rows - 1) as f64 * gap_y);
+    if !available.0.is_finite() || !available.1.is_finite() || available.0 <= 0.0 || available.1 <= 0.0 {
+        return Err(invalid());
+    }
+    let mut sheets = Vec::with_capacity(pages.len());
+    for &page in pages {
+        let d = sizes[page];
+        if !d.0.is_finite() || !d.1.is_finite() || d.0 <= 0.0 || d.1 <= 0.0 {
+            return Err(invalid());
+        }
+        let scale = (available.0 / cols as f64 / d.0).min(available.1 / rows as f64 / d.1).min(1.0);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(invalid());
+        }
+        let (w, h) = (d.0 * scale, d.1 * scale);
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return Err(invalid());
+        }
+        let (block_w, block_h) = (cols as f64 * w + (cols - 1) as f64 * gap_x, rows as f64 * h + (rows - 1) as f64 * gap_y);
+        let (left, top) = ((size.0 - block_w) / 2.0, (size.1 + block_h) / 2.0);
+        let mut sheet = Sheet { size, placed: Vec::with_capacity(cells), ..Sheet::default() };
+        for row in 0..rows {
+            for col in 0..cols {
+                let x = left + col as f64 * (w + gap_x);
+                let y = top - row as f64 * (h + gap_y) - h;
+                if !(x.is_finite() && y.is_finite() && (x + w).is_finite() && (y + h).is_finite() && x + w > x && y + h > y) {
+                    return Err(invalid());
+                }
+                sheet.placed.push(place_in(page, d, [x, y, x + w, y + h], scale, false));
+            }
+        }
+        sheets.push(sheet);
+    }
+    Ok(sheets)
+}
+
 /// `placed` moved `shift` points across the sheet (positive is rightward) and clipped at the fold
 /// at `fold`, so a page moved toward it never prints on the facing page.
 fn creep_toward_fold(mut placed: Placement, shift: f64, fold: f64, s: f64) -> Placement {
@@ -253,6 +311,9 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
         Layout::Size(mode) => sheets = layout_size(sizes, &pages, settings, mode, area)?,
         Layout::Label { flip } => {
             sheets.extend(layout_labels(sizes, &pages, paper, settings.orientation, settings, flip));
+        }
+        Layout::StepAndRepeat { cols, rows, gap_x, gap_y, margin } => {
+            sheets = step_and_repeat(sizes, &pages, paper, settings.orientation, cols, rows, gap_x, gap_y, margin)?;
         }
         Layout::Multiple { cols, rows, per_sheet, order, border, auto_rotate, custom } => {
             // A predefined count has at most 16 × 16 cells; a custom grid up to 99 each way.
