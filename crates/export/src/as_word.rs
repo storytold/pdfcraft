@@ -445,7 +445,7 @@ fn shaded_table_painted(
         cell_margins: (margin < WORD_CELL_MARGIN).then(|| [0.0, layout_number(margin) as f32, 0.0, layout_number(margin) as f32]),
         ..TableProps::default()
     };
-    let heights = row_heights(t);
+    let heights = row_heights(t, table_top(t, fills, rules, page));
     let tight = tight_rows(t);
     let rows = t
         .rows
@@ -725,10 +725,11 @@ fn cell_runs(c: &Cell) -> Vec<(&str, CharProps)> {
 
 /// The height of each row of `t` on the page, as far as its text tells: from the top of a row's
 /// text to the top of the next row's, and for the last row its text's height and the room the
-/// other rows leave below their text (the median). `None` for a row whose height is unknown (no
-/// text, or rows out of order). A row is at least as tall as this, so its cells keep the room
-/// they have in the PDF.
-fn row_heights(t: &Table) -> Vec<Option<f64>> {
+/// other rows leave below their text (the median). The first row is measured from `top`, the
+/// table's top edge ([`table_top`]), when that stands above its text: Word starts the row there.
+/// `None` for a row whose height is unknown (no text, or rows out of order). A row is at least as
+/// tall as this, so its cells keep the room they have in the PDF.
+fn row_heights(t: &Table, top: Option<f64>) -> Vec<Option<f64>> {
     let text = row_text(t);
     let mut heights: Vec<Option<f64>> = text
         .iter()
@@ -744,7 +745,55 @@ fn row_heights(t: &Table) -> Vec<Option<f64>> {
     if let (Some(room), Some(Some([top, bottom])), Some(last)) = (room.get(room.len() / 2), text.last(), heights.last_mut()) {
         *last = Some(top - bottom + room).filter(|h| *h <= MAX_ROW);
     }
+    // The room between the table's top edge and its first row's text is that row's too.
+    let above = top.zip(text.first().copied().flatten()).map(|(edge, [first, _])| edge - first).filter(|a| a.is_finite() && *a > 0.0);
+    if let (Some(above), Some(first)) = (above, heights.first_mut()) {
+        *first = first.map(|h| h + above).filter(|h| *h <= MAX_ROW);
+    }
     heights
+}
+
+/// The top edge of table `t` (y up), where Word starts its first row: the top rule, when the
+/// table is ruled along its top, or else the top of the fill its first row's cells are shaded
+/// with, when they are; either no further above the row's text than a line of it
+/// ([`DEFAULT_PITCH`] times its largest size), the most a cell's padding is. Otherwise the top of
+/// the first row's text, less the cell's top padding, which the table's cells don't have
+/// ([`cell_spacing`], and Word's top cell margin is none). `None` when the first row has no text.
+fn table_top(t: &Table, fills: &[Fill], rules: &[[f64; 4]], page: (f64, f64)) -> Option<f64> {
+    let [text_top, _] = row_text(t).first().copied().flatten()?;
+    let first = t.rows.first()?;
+    let cells: Vec<&Cell> = first.iter().filter(|c| !c.merged).filter(|c| c.rect != [0.0; 4] && c.rect.iter().all(|v| v.is_finite())).collect();
+    let size = cells.iter().map(|c| c.size).filter(|s| s.is_finite() && *s > 0.0).fold(0.0, f64::max);
+    let reach = text_top + DEFAULT_PITCH * size;
+    // A rule or fill edge counts from the top of the text, less the room a glyph box takes over
+    // the ink (a rule may cut into the box's top).
+    let from = text_top - geometry::SLACK;
+    let [left, _, right, _] = t.rect;
+    let ruled_top = t.ruled.is_some_and(|[top, ..]| top);
+    let rule = rules
+        .iter()
+        .take(4096)
+        .filter(|r| ruled_top && r.iter().all(|v| v.is_finite()) && r[3] - r[1] <= RULE_THICK)
+        .filter(|r| r[0] < right && r[2] > left && r[2].min(right) - r[0].max(left) >= (right - left) / 2.0)
+        .filter(|r| (r[1] + r[3]) / 2.0 >= from && r[3] <= reach)
+        .map(|r| r[3])
+        .reduce(f64::min);
+    let fill = || {
+        cells
+            .iter()
+            .filter_map(|c| {
+                let colour = geometry::shading(fills, c.rect, page)?;
+                fills
+                    .iter()
+                    .take(4096)
+                    .filter(|f| f.color == colour && f.rect.iter().all(|v| v.is_finite()))
+                    .filter(|f| f.rect[0] < c.rect[2] && c.rect[0] < f.rect[2] && f.rect[1] < c.rect[3] && f.rect[3] >= from && f.rect[3] <= reach)
+                    .map(|f| f.rect[3])
+                    .reduce(f64::max)
+            })
+            .reduce(f64::max)
+    };
+    Some(rule.or_else(fill).map_or(text_top, |edge| edge.max(text_top)))
 }
 
 /// Each row's text of `t` from top to bottom, from its cells that start in it; `None` for a row
@@ -761,14 +810,16 @@ fn row_text(t: &Table) -> Vec<Option<[f64; 2]>> {
         .collect()
 }
 
-/// Where table `t` ends as Word sets it (y up, the page's coordinates): the top of its first
-/// row's text, where its rows are measured from, less every row's height ([`row_heights`]). A
+/// Where table `t` ends as Word sets it (y up, the page's coordinates): its top edge `top`
+/// ([`table_top`]), or else the top of its first row's text, where its rows are measured from,
+/// less every row's height ([`row_heights`]). A
 /// paragraph after it is spaced from there, as one after a paragraph is from its last line: Word
 /// starts the paragraph at the table's bottom, plus its space before (ECMA-376 Part 1
 /// §17.3.1.33). `None` when a row's height is unknown.
-fn table_bottom(t: &Table) -> Option<f64> {
-    let [top, _] = row_text(t).first().copied().flatten()?;
-    row_heights(t).into_iter().try_fold(top, |y, h| Some(y - h?)).filter(|y| y.is_finite())
+fn table_bottom(t: &Table, top: Option<f64>) -> Option<f64> {
+    let [text_top, _] = row_text(t).first().copied().flatten()?;
+    let top = top.map_or(text_top, |edge| edge.max(text_top));
+    row_heights(t, Some(top)).into_iter().try_fold(top, |y, h| Some(y - h?)).filter(|y| y.is_finite())
 }
 
 /// The pitch of each row of `t` set tighter than its text is tall: from the top of its text to
@@ -1489,7 +1540,7 @@ impl<'a> Builder<'a> {
                 self.body.push(Block::Para(p));
             }
             Item::Table(src) => {
-                table_end = table_bottom(&src);
+                table_end = table_bottom(&src, self.table_top(&src));
                 self.clear_floats(src.rect[3]);
                 self.flowed_bottom = Some(src.rect[1]);
                 let mut t = if self.rtf.is_none() {
@@ -1533,6 +1584,12 @@ impl<'a> Builder<'a> {
         if !matches!(it_kind, ItemKind::Para) {
             self.prev_bottom = table_end;
         }
+    }
+
+    /// The top edge of table `t` as its writer sets it ([`table_top`]): RTF draws none of the
+    /// page's fills or rules, so its tables start at their text.
+    fn table_top(&self, t: &Table) -> Option<f64> {
+        if self.rtf.is_none() { table_top(t, &self.fills, &self.rules, self.page_size) } else { None }
     }
 
     /// Notes that what flowed last on the page reaches down to the lowest of `bottoms` (y up).
@@ -3715,6 +3772,52 @@ mod tests {
         let colors = [navy, navy, navy, Some([0.0; 3]), None];
         assert_eq!(rule_colour(&t, &rules, &colors), Some(Rgb(20, 50, 76)));
         assert_eq!(rule_colour(&t, &rules[3..], &colors[3..]), None);
+    }
+
+    /// A two-row table of 12 pt text whose rows' text tops are 20 pt apart, the first at 700
+    /// (y up), drawn `ruled` or not.
+    fn two_rows(ruled: Option<[bool; 4]>) -> Table {
+        let cell =
+            |t: &str, x0: f64, top: f64| Cell { text: t.into(), size: 12.0, span: 1, rect: [x0, top - 12.0, x0 + 60.0, top], ..Cell::default() };
+        let rows = vec![vec![cell("Item", 80.0, 700.0), cell("Cost", 300.0, 700.0)], vec![cell("Lamp", 80.0, 680.0), cell("12.00", 300.0, 680.0)]];
+        Table { rect: [80.0, 668.0, 360.0, 700.0], cols: vec![80.0, 300.0], rows, ruled }
+    }
+
+    /// The first row's height in twips of `t` as written.
+    fn first_height(t: &craft_wordmodel::Table) -> Option<f32> {
+        t.rows.first().and_then(|r| r.props.height)
+    }
+
+    /// A ruled table starts at its top rule, which stands a cell's padding (6 pt) above its first
+    /// row's text: Word starts the row there, so the row takes that room, and the table still ends
+    /// where it did. A rule over a table that draws no top border, and one further above than a
+    /// line of the text, are not its top.
+    #[test]
+    fn a_ruled_table_starts_at_its_top_rule() {
+        let page = (612.0, 792.0);
+        let rules = [[72.0, 705.5, 400.0, 706.0], [72.0, 677.5, 400.0, 678.0], [72.0, 660.0, 400.0, 660.5]];
+        let ruled = two_rows(Some([true; 4]));
+        assert_eq!(table_top(&ruled, &[], &rules, page), Some(706.0));
+        assert_eq!(first_height(&shaded_table(&ruled, &[], &rules, page, None)), Some(26.0));
+        let top = table_top(&ruled, &[], &rules, page);
+        assert_eq!(table_bottom(&ruled, top), table_bottom(&ruled, None));
+        let open = two_rows(None);
+        assert_eq!(table_top(&open, &[], &rules, page), Some(700.0));
+        assert_eq!(first_height(&shaded_table(&open, &[], &rules, page, None)), Some(20.0));
+        let far = [[72.0, 720.0, 400.0, 720.5]];
+        assert_eq!(table_top(&ruled, &[], &far, page), Some(700.0));
+    }
+
+    /// A shaded table starts at the top of the fill its first row's cells sit on, 5 pt above
+    /// their text; an unshaded one at its text.
+    #[test]
+    fn a_shaded_table_starts_at_its_fill() {
+        let page = (612.0, 792.0);
+        let fills = [Fill { rect: [76.0, 684.0, 380.0, 705.0], color: [0.55, 0.7, 0.89] }];
+        let t = two_rows(None);
+        assert_eq!(table_top(&t, &fills, &[], page), Some(705.0));
+        assert_eq!(first_height(&shaded_table(&t, &fills, &[], page, None)), Some(25.0));
+        assert_eq!(table_top(&t, &[], &[], page), Some(700.0));
     }
 
     /// A short block is a chart's label unless other text runs on from it on its line, as a line's

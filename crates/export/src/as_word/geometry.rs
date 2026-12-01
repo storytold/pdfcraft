@@ -51,7 +51,7 @@ const WHITE: f64 = 0.96;
 const MAX_FILL_SHARE: f64 = 0.6;
 /// How far (points) a text box may stick out of the fill it sits on: glyph boxes include ascenders
 /// and descenders that a tight band leaves out.
-const SLACK: f64 = 2.0;
+pub(crate) const SLACK: f64 = 2.0;
 
 /// The colour of the fill `rect` sits on: of the fills that contain it (give or take [`SLACK`]),
 /// the last painted of the smallest, as that is the one on top. White fills and page-sized ones
