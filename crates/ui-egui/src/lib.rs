@@ -675,6 +675,8 @@ pub struct PdfCraftApp {
     /// False while the native host would embed a document instead of opening an OS window.
     pub(crate) document_windows_available: bool,
     pub(crate) document_window_count: usize,
+    /// Currently open document windows, excluding the hidden original event-loop host.
+    pub(crate) open_document_window_count: usize,
     pub(crate) window_close_requested: bool,
     pub(crate) window_close_ready: bool,
     pub(crate) detach_request: Option<(u64, Option<egui::Pos2>)>,
