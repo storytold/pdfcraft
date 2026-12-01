@@ -339,6 +339,7 @@ impl PdfCraftApp {
             ui_scale: None,
             title_bar_choice: Default::default(),
             requires_native_frame: false,
+            applied_title_bar: None,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
