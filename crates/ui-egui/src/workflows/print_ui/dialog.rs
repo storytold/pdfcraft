@@ -106,6 +106,8 @@ impl PdfCraftApp {
             printer_picked: picked,
             units: self.units,
             printer: printer.clone(),
+            driver_error: None,
+            pending_setup_paper: None,
             current_page: current,
             sheet: 0,
             selected,
@@ -115,6 +117,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
+            self.print_draft.change_printer_papers();
             self.print_draft.apply_setup();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -234,9 +237,8 @@ impl PdfCraftApp {
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
+            d.change_printer_papers();
             d.apply_setup();
-            d.reset_unoverridden_custom_paper();
-            d.apply_printer_papers(Vec::new());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
@@ -361,6 +363,7 @@ impl PdfCraftApp {
             }
             "paper.match" => {
                 if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
+                    d.pending_setup_paper = None;
                     d.paper = paper;
                     d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.

@@ -83,6 +83,8 @@ pub struct PrintDraft {
     pub paper_before_label: Option<usize>,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
+    /// A remembered paper not yet available until this printer's catalog arrives.
+    pub pending_setup_paper: Option<(String, String)>,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
     pub papers: Vec<(String, (f64, f64))>,
     /// The sheet shown in the preview (0-based).
@@ -156,6 +158,7 @@ impl Default for PrintDraft {
             custom_new: None,
             paper_before_label: None,
             paper_overridden: false,
+            pending_setup_paper: None,
             papers: default_papers(),
             sheet: 0,
             current_page: 0,
@@ -195,7 +198,26 @@ impl PrintDraft {
     /// printer's media sizes and default paper are still being read in the background off the GUI thread.
     pub fn papers_loading(&self) -> bool {
         let Some(p) = self.printer.as_deref() else { return false };
-        !self.paper_overridden && self.papers_loading.as_deref() == Some(p)
+        (!self.paper_overridden || self.pending_setup_paper.as_ref().is_some_and(|(printer, _)| printer == p))
+            && self.papers_loading.as_deref() == Some(p)
+    }
+
+    /// Drop forms from the old printer, while keeping standard and app-added custom papers.
+    pub fn change_printer_papers(&mut self) {
+        let is_driver = |idx: usize| idx >= PAPERS.len() && idx < self.papers.len();
+        let current_driver = is_driver(self.paper);
+        let before_driver = self.paper_before_label.is_some_and(is_driver);
+        if current_driver {
+            self.paper = 0;
+        }
+        if before_driver {
+            self.paper_before_label = Some(0);
+        }
+        if current_driver || (self.handling == Handling::Label && before_driver) {
+            self.paper_overridden = false;
+        }
+        self.pending_setup_paper = None;
+        self.apply_printer_papers(Vec::new());
     }
 
     /// Reset an automatically selected custom paper to a standard preset on printer change.
@@ -352,6 +374,7 @@ impl PrintDraft {
     /// Apply paper size and orientation chosen in printer properties or page setup.
     pub fn apply_driver_paper(&mut self, name: String, size: (f64, f64)) {
         if let Some(pos) = self.find_or_add_paper(name, size) {
+            self.pending_setup_paper = None;
             self.paper_overridden = true;
             self.paper = pos;
             if size.0 > size.1 {
@@ -399,6 +422,7 @@ impl PrintDraft {
     /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
     /// off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
+        self.pending_setup_paper = None;
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
@@ -413,8 +437,27 @@ impl PrintDraft {
             // The paper this printer was last printed on is a choice, as one made in the dialog:
             // the driver's default paper, read in the background (#5861), must not replace it.
             self.paper_overridden = true;
+        } else {
+            self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
         }
         self.sheet = 0;
+    }
+
+    /// Resolve a remembered driver form only after this destination's catalog has arrived.
+    pub fn resolve_setup_paper(&mut self) {
+        let Some((printer, name)) = self.pending_setup_paper.clone() else { return };
+        if self.printer.as_deref() != Some(printer.as_str()) {
+            return;
+        }
+        if let Some(paper) = self.paper_index(&name) {
+            self.pending_setup_paper = None;
+            if self.handling == Handling::Label {
+                self.paper_before_label = Some(paper);
+            } else {
+                self.paper = paper;
+            }
+            self.paper_overridden = true;
+        }
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
