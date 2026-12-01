@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 # Existing shared ASN.1 codec; PDF signature policy remains local.
-craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "e11a28583506c2a856192e2557a75c1d1e6a521c" }
+craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5c774d645bc08a11ab954258a0032b84bfee3f5d" }
 pdfcraft-cos = { workspace = true }
 pdfcraft-annot = { workspace = true }
 pdfcraft-content = { workspace = true }
