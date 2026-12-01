@@ -2409,6 +2409,103 @@ fn cell_pitches(tables: &mut [Table], blocks: &[Block], consumed: &[bool]) {
     }
 }
 
+/// The grid columns `[start, end)` each cell of `row` covers.
+fn columns_of(row: &[Cell]) -> Vec<(usize, usize)> {
+    let mut at = 0usize;
+    row.iter()
+        .map(|c| {
+            let start = at;
+            at = at.saturating_add(c.span.max(1));
+            (start, at)
+        })
+        .collect()
+}
+
+/// Cells of `t` whose text runs down over the rows below their own cover them (`rows_below`), as
+/// a note set beside several rows of figures does: each row whose text's middle (that of its own
+/// cells, set in it alone) lies above the cell's text's bottom, from the next row down, while the
+/// row leaves the cell's columns empty. Those slots become the cell's continuation (`merged`).
+/// Without it the cell's lines stand in its first row alone, which Word makes that much taller
+/// than the PDF's, and every row under it that much lower. A row set tighter than its text (each
+/// line's box overlapping the next) has its next row's middle below its own text, so it covers
+/// none.
+/// The cells of `row` over the grid columns `[start, end)`, when they start at `start` and end at
+/// `end`, or the row ends with them; none (an empty list) when the row ends at or before `start`.
+/// `None` when a cell reaches across either edge.
+fn slot(row: &[Cell], start: usize, end: usize) -> Option<Vec<usize>> {
+    let cols = columns_of(row);
+    let over: Vec<usize> = cols.iter().enumerate().filter(|(_, (a, b))| *a < end && *b > start).map(|(n, _)| n).collect();
+    let (Some(first), Some(last)) = (over.first().and_then(|n| cols.get(*n)), over.last().and_then(|n| cols.get(*n))) else {
+        return Some(over);
+    };
+    let ends_row = over.last().is_some_and(|n| n + 1 == cols.len());
+    (first.0 == start && (last.1 == end || ends_row && last.1 < end)).then_some(over)
+}
+
+pub(crate) fn span_tall_cells(t: &mut Table) {
+    let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] > r[1];
+    // Each row's middle, from the cells that start and end in it.
+    let middles: Vec<Option<f64>> = t
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .filter(|c| !c.merged && c.rows_below == 0 && !c.text.trim().is_empty() && finite(&c.rect))
+                .fold(None, |acc: Option<[f64; 2]>, c| {
+                    Some(acc.map_or([c.rect[3], c.rect[1]], |[top, bottom]| [top.max(c.rect[3]), bottom.min(c.rect[1])]))
+                })
+                .map(|[top, bottom]| (top + bottom) / 2.0)
+        })
+        .collect();
+    let blank = |c: &Cell| !c.merged && c.rows_below == 0 && c.text.trim().is_empty();
+    for k in 0..t.rows.len() {
+        let Some(row) = t.rows.get(k) else { break };
+        let spans = columns_of(row);
+        for (i, (start, end)) in spans.into_iter().enumerate() {
+            let Some(c) = t.rows.get(k).and_then(|r| r.get(i)) else { break };
+            if c.merged
+                || c.rows_below > 0
+                || c.text.trim().is_empty()
+                || !finite(&c.rect)
+                || super::typo::one_line(c.rect[3] - c.rect[1], c.size.max(1.0))
+            {
+                continue;
+            }
+            let (bottom, rect) = (c.rect[1], c.rect);
+            let mut below = 0usize;
+            for j in k + 1..t.rows.len() {
+                let Some(Some(middle)) = middles.get(j) else { break };
+                let Some(next) = t.rows.get(j) else { break };
+                // The row's cells over the cell's columns: blank, and starting and ending with them;
+                // a row short of the grid is blank past its end, as the writers pad it.
+                let fits = slot(next, start, end).is_some_and(|over| over.iter().all(|n| next.get(*n).is_some_and(blank)));
+                if *middle <= bottom || !fits {
+                    break;
+                }
+                below += 1;
+            }
+            if below == 0 {
+                continue;
+            }
+            if let Some(c) = t.rows.get_mut(k).and_then(|r| r.get_mut(i)) {
+                c.rows_below = below;
+            }
+            for j in k + 1..=k + below {
+                let Some(next) = t.rows.get_mut(j) else { break };
+                let Some(over) = slot(next, start, end) else { break };
+                let cont = Cell { size: 11.0, span: end - start, rect, merged: true, ..Cell::default() };
+                if let (Some(&first), Some(&last)) = (over.first(), over.last()) {
+                    next.splice(first..=last, [cont]);
+                } else {
+                    let at = columns_of(next).last().map_or(0, |(_, b)| *b);
+                    next.extend((at..start).map(|_| Cell { size: 11.0, span: 1, ..Cell::default() }));
+                    next.push(cont);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn items<'a>(pages: &'a [Page], words: &super::flow::Words) -> Vec<Item<'a>> {
     let body = body_size(pages);
     let mut out = Vec::new();
@@ -2418,6 +2515,7 @@ pub(crate) fn items<'a>(pages: &'a [Page], words: &super::flow::Words) -> Vec<It
         }
         let (mut tables, consumed) = tables(&p.blocks, &p.rules);
         cell_pitches(&mut tables, &p.blocks, &consumed);
+        tables.iter_mut().for_each(span_tall_cells);
         let tags = heading_tags(&p.blocks);
         // A paragraph starts where its first run does: its other runs follow along its line and the
         // lines it wraps onto, down to the lowest of them, so what follows it in its column is read

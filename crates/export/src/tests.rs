@@ -6828,3 +6828,64 @@ fn a_run_in_head_opens_the_paragraph_on_its_line() {
         assert_eq!(texts.len(), if joined { 1 } else { 2 }, "{wrap_x}: {texts:?}");
     }
 }
+
+/// A note set beside several rows of figures, its lines running down past the next rows' middles,
+/// covers those rows where they leave its column empty: Word then sets its lines beside them, not
+/// all in its first row, which would make that row as tall as the note and every row under it
+/// lower. A row that sets text in the note's column ends it, and a cell of one line covers none.
+#[test]
+fn a_note_beside_rows_of_figures_spans_them() {
+    let cell =
+        |t: &str, x0: f64, top: f64, bottom: f64| Cell { text: t.into(), size: 6.5, span: 1, rect: [x0, bottom, x0 + 40.0, top], ..Cell::default() };
+    let blank = || Cell { size: 11.0, span: 1, ..Cell::default() };
+    let rows = |third: Cell| {
+        vec![
+            vec![
+                cell("93,000", 72.0, 700.0, 692.5),
+                cell("15,380", 150.0, 700.0, 692.5),
+                cell("$100,000 or over use the worksheet", 300.0, 700.0, 671.0),
+            ],
+            vec![cell("93,050", 72.0, 690.0, 682.5), cell("15,391", 150.0, 690.0, 682.5), blank()],
+            vec![cell("93,100", 72.0, 680.0, 672.5), cell("15,402", 150.0, 680.0, 672.5), third],
+            vec![cell("93,150", 72.0, 670.0, 662.5), cell("15,413", 150.0, 670.0, 662.5), blank()],
+        ]
+    };
+    let table = |rows| Table { rect: [72.0, 662.5, 340.0, 700.0], cols: vec![72.0, 150.0, 300.0], rows, ruled: None };
+    let mut t = table(rows(blank()));
+    crate::layout::span_tall_cells(&mut t);
+    assert_eq!(t.rows[0][2].rows_below, 2);
+    assert!(t.rows[1][2].merged && t.rows[2][2].merged && !t.rows[3][2].merged);
+    assert!(t.rows.iter().all(|r| r.len() == 3));
+    // Text of its own in the note's column, two rows down, ends the note there.
+    let mut t = table(rows(cell("x", 300.0, 680.0, 672.5)));
+    crate::layout::span_tall_cells(&mut t);
+    assert_eq!(t.rows[0][2].rows_below, 1);
+    assert!(t.rows[1][2].merged && !t.rows[2][2].merged);
+    // Figures set solid, each line's box over the next one's top, span nothing.
+    let mut t = table(rows(blank()));
+    for row in &mut t.rows {
+        row[2] = blank();
+    }
+    t.rows[0][1] = cell("15,380", 150.0, 700.0, 687.0);
+    crate::layout::span_tall_cells(&mut t);
+    assert!(t.rows.iter().flatten().all(|c| c.rows_below == 0 && !c.merged));
+}
+
+/// In the Word export, the note beside rows of figures starts a vertical merge that the rows it
+/// runs beside continue.
+#[test]
+fn a_word_note_beside_rows_of_figures_merges_down() {
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let fig = |t: &str, row: u32, cell: u32, x0: f64, top: f64| Block { size: 6.5, cell: tag(row, cell), ..block(t, x0, top - 7.5, x0 + 30.0, top) };
+    let mut blocks = Vec::new();
+    for (k, top) in [700.0, 690.0, 680.0, 670.0].into_iter().enumerate() {
+        let row = 10 + k as u32;
+        blocks.push(fig(&format!("93,{k}00"), row, 100 + 3 * row, 72.0, top));
+        blocks.push(fig(&format!("15,{k}80"), row, 101 + 3 * row, 150.0, top));
+    }
+    blocks.push(Block { size: 6.5, cell: tag(10, 132), ..block("$100,000 or over use the worksheet", 300.0, 671.0, 360.0, 700.0) });
+    let page = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[page], "Note"), "word/document.xml");
+    assert_eq!(xml.matches("<w:vMerge w:val=\"restart\"/>").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<w:vMerge/>").count(), 2, "{xml}");
+}
