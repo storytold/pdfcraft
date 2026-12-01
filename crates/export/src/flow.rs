@@ -14,7 +14,7 @@
 //! text runs on from its bullet and the bullets stay out of table detection.
 
 use super::layout::{Block, EDGE_TOL, Page, Run, first_row, last_row, text_end};
-use super::typo::{UPRIGHT, first_word_width, one_line, same_line, would_fit_next_word};
+use super::typo::{UPRIGHT, WORD_SPACE, first_word_width, one_line, same_line, would_fit_next_word};
 use std::collections::HashSet;
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
@@ -665,9 +665,12 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
                     end.chars().next_back().is_some_and(unspaced) && para.first().and_then(|r| r.text.chars().next()).is_some_and(unspaced)
                 };
                 let next = para.first().map(|r| r.text.as_str()).unwrap_or_default();
+                let on_purpose = broken_on_purpose(prev, &para);
                 if let Some(end) = prev.last_mut() {
                     soften_wrap_hyphen(&mut end.text, next, &end.block.font, words);
-                    if !end.text.ends_with(char::is_whitespace) && !end.text.ends_with(['-', '\u{00AD}']) && !unspaced_break(&end.text) {
+                    if on_purpose && !end.text.ends_with(char::is_whitespace) {
+                        end.text.push('\n');
+                    } else if !end.text.ends_with(char::is_whitespace) && !end.text.ends_with(['-', '\u{00AD}']) && !unspaced_break(&end.text) {
                         end.text.push(' ');
                     }
                 }
@@ -677,6 +680,35 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
         }
     }
     out.into_iter().map(|(para, _)| para).collect()
+}
+
+/// Whether the line `prev` ends on was broken on purpose before `next`, the paragraph whose first
+/// line runs on from it: the whole line (every run on it: words and superscript marks are often
+/// parts of their own) leaves room for a word space and `next`'s first word in the measure the two
+/// set their lines in, the widest of them ([`would_fit_next_word`]). Text that runs on breaks only
+/// where the next word doesn't fit. A line set from the measure's left edge ends at its last
+/// glyph; any other (centred, or set right) takes its width from the left edge, as Word sets it
+/// in the measure. A line that ends in a hyphen, or reaches the measure's right edge, ran on.
+fn broken_on_purpose(prev: &[Run], next: &[Run]) -> bool {
+    let (Some(last), Some(first)) = (prev.last(), next.first()) else { return false };
+    let rows = |r: &Run| if r.block.row_boxes.is_empty() { vec![r.block.rect] } else { r.block.row_boxes.clone() };
+    let [left, right] = prev
+        .iter()
+        .chain(next)
+        .flat_map(rows)
+        .filter(|r| r[0].is_finite() && r[2].is_finite())
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[l, r], x| [l.min(x[0]), r.max(x[2])]);
+    let end = last_row(last.block);
+    let on_line: Vec<[f64; 4]> = prev.iter().rev().map(|r| last_row(r.block)).take_while(|r| same_line(*r, end)).collect();
+    let line_left = on_line.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+    let line_right = on_line.iter().map(|r| r[2]).fold(f64::NEG_INFINITY, f64::max);
+    let space = WORD_SPACE * first.block.size.max(1.0);
+    let hyphen = last.text.trim_end().ends_with(['-', '\u{00AD}']);
+    if hyphen || !(line_left.is_finite() && line_right.is_finite() && left.is_finite() && right.is_finite()) || line_right >= right - space {
+        return false;
+    }
+    let line_end = if line_left <= left + space { line_right } else { left + (line_right - line_left) };
+    would_fit_next_word(line_end + space, right, run_first_word(first))
 }
 
 /// Whether the body text paragraph `prev` ends in a full line whose text runs on in `next`, the

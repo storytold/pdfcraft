@@ -6977,3 +6977,36 @@ fn a_table_first_on_its_page_starts_where_the_pdf_has_it() {
     // The table's text tops out at 680: 40 pt under the margin, less the spacer's own line.
     assert!(spacer.contains("w:before=\"780\"") && spacer.contains("w:line=\"20\" w:lineRule=\"exact\""), "{spacer}");
 }
+
+/// A centred line of names and superscript marks, each a part of its own, that the PDF ends with
+/// room left for the next line's first name was broken on purpose: Word keeps the break (a line
+/// break in the joined paragraph) instead of pulling the name back up. A line that runs to the
+/// measure's edge, or before a first word too long for its room, wraps as before.
+#[test]
+fn a_line_broken_with_room_left_keeps_its_break() {
+    let piece = |t: &str, x0: f64, x1: f64, bottom: f64, size: f64| Block { size, ..block(t, x0, bottom, x1, bottom + size * 0.9) };
+    let page = |end: f64, next: &str| {
+        let blocks = vec![
+            piece("Mohammad R. Haghighat", 93.5, 207.7, 629.6, 11.0),
+            piece("$", 207.7, 211.9, 634.3, 8.0),
+            piece(", Blake Kaplan , Graydon Hoare , Boris Zbarsky , Jason Orendorff ,", 212.4, end, 629.6, 11.0),
+            piece(next, 68.3, 541.3, 616.6, 11.0),
+        ];
+        Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+    };
+    const NEXT: &str = "Jesse Ruderman , Edwin Smith , Rick Reitmaier , Michael Bebenita , Mason Chang , Michael Franz";
+    let xml = part(&docx(&[page(516.6, NEXT)], "Authors"), "word/document.xml");
+    let joined = xml.split("<w:p>").find(|p| p.contains("Orendorff")).unwrap_or_default();
+    assert!(joined.contains("Jesse") && joined.contains("<w:br/>"), "{joined}");
+    // A line indented from the left that runs to the measure's right edge ran on, however short
+    // the next word.
+    let short = "Jo Ruderman , Edwin Smith , Rick Reitmaier , Michael Bebenita , Mason Chang , Michael Franz";
+    let xml = part(&docx(&[page(541.0, short)], "Authors"), "word/document.xml");
+    let joined = xml.split("<w:p>").find(|p| p.contains("Orendorff")).unwrap_or_default();
+    assert!(joined.contains("Jo Ruderman") && !joined.contains("<w:br/>"), "{joined}");
+    // A first word too long for the room left: the line wrapped.
+    let long = "Jessamine-Ruderman , Edwin Smith , Rick Reitmaier , Michael Bebenita , Mason Chang , Michael Franz";
+    let xml = part(&docx(&[page(516.6, long)], "Authors"), "word/document.xml");
+    let joined = xml.split("<w:p>").find(|p| p.contains("Orendorff")).unwrap_or_default();
+    assert!(joined.contains("Jessamine") && !joined.contains("<w:br/>"), "{joined}");
+}
