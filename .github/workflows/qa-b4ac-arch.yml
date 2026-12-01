@@ -1,0 +1,75 @@
+name: Verify PdfCraft Arch packages from the exact release tarballs
+on:
+  push:
+    branches: [qa/pdfcraft-arch-b4ac]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x86_64, runner: ubuntu-24.04}
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
+      TARBALL: dist/linux/pdfcraft-0.23.1-linux-${{ matrix.arch }}.tar.gz
+    steps:
+      - name: Check out the failing packaging action
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-common-actions
+          ref: b6535510bc17f20a6f566dc5a4173c307fa594c1
+          path: previous
+          persist-credentials: false
+      - name: Check out the corrected packaging action
+        uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-common-actions
+          ref: 2e233f5bffa64b877defe4aa92bb463323a05b3a
+          path: candidate
+          persist-credentials: false
+      - name: Download the exact native release package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/linux
+          run-id: 46555262865
+          github-token: ${{ github.token }}
+      - name: Trace the failed makepkg invocation in the pinned image
+        run: |
+          set -eu
+          sed -i 's/ makepkg --config/ bash -x \/usr\/bin\/makepkg --config/' previous/actions/arch-package/arch-package.sh
+          set +e
+          OUTPUT_DIR=dist/previous bash previous/actions/arch-package/run.sh > "$RUNNER_TEMP/baseline" 2>&1
+          result=$?
+          set -e
+          echo "Previous release action exit: $result"
+          grep -E 'PACMAN=|PACMAN_PATH=|type -P|which |command -v|pacman-local|trap_exit USR1|An unknown error|User defined signal' "$RUNNER_TEMP/baseline" | tail -30 || true
+          test "$result" -eq 138
+      - name: Build the corrected Arch package
+        uses: ./candidate/actions/arch-package
+        with:
+          arch: ${{ matrix.arch }}
+          tarball: ${{ env.TARBALL }}
+          output-dir: dist/release
+      - name: Verify the actual package identity, contents and executables
+        run: |
+          set -eu
+          pkg="dist/release/pdfcraft-0.23.1-linux-${TARGET_ARCH}.pkg.tar.zst"
+          tar --zstd -xOf "$pkg" .PKGINFO > "$RUNNER_TEMP/package-info"
+          grep -Fx 'pkgname = ai.storyteller.pdfcraft' "$RUNNER_TEMP/package-info"
+          grep -Fx 'pkgver = 0.23.1-1' "$RUNNER_TEMP/package-info"
+          grep -Fx "arch = $TARGET_ARCH" "$RUNNER_TEMP/package-info"
+          mkdir "$RUNNER_TEMP/native"
+          tar --zstd -xf "$pkg" -C "$RUNNER_TEMP/native"
+          test -s "$RUNNER_TEMP/native/usr/share/applications/ai.storyteller.pdfcraft.desktop"
+          test -s "$RUNNER_TEMP/native/usr/share/pdfcraft/models/text-detection.onnx"
+          test -s "$RUNNER_TEMP/native/usr/share/pdfcraft/models/text-recognition.onnx"
+          "$RUNNER_TEMP/native/usr/bin/pdfcraft" --version | grep -Fx 'pdfcraft 0.23.1'
+          "$RUNNER_TEMP/native/usr/bin/pdfcraft-cli" --version | grep -Fx 'pdfcraft-cli 0.23.1'
+          sha256sum "$pkg"
