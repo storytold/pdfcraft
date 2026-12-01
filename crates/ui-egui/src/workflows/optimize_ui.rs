@@ -498,10 +498,10 @@ fn audit_row(rows: Arc<RwLock<Option<Vec<SpaceUse>>>>) -> Param {
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("What takes up the space in this file, by kind of content.")).show(ui);
             let Some(lines) = lines else {
-                return Text::new(tl!("Calculating…")).show(ui).response;
+                return Text::new(tl!("Calculating…")).show(ui);
             };
             if lines.is_empty() {
-                return Text::new(tl!("Space usage is unavailable for this file.")).show(ui).response;
+                return Text::new(tl!("Space usage is unavailable for this file.")).show(ui);
             }
             let columns = vec![
                 ColumnSpec::new(DESCRIPTION, tl!("Description"), ColumnWidth::Content),

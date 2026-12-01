@@ -105,7 +105,7 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     assert_eq!(saved.len(), 3);
     assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
     let mut reopened = pdfcraft_engine::Session::new();
-    let opened = reopened.open("saved.pdf", None, saved[0].1.clone(), None).unwrap();
+    let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
 }
 
