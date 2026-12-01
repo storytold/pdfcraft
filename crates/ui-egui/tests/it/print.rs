@@ -334,6 +334,27 @@ fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
     assert!(h.state().print_draft.driver_settings.is_none());
 }
 
+#[test]
+fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    h.state_mut().driver_dialog = Some(Arc::new(|_, _| Err("driver settings unavailable".into())));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().print_now(&ctx).is_err());
+    h.run_print();
+    assert!(jobs.lock().unwrap().is_empty());
+    h.pick(None);
+    assert!(!h.state().print_draft.driver_settings_blocked);
+}
+
 /// A printer list of the named printers, the first the default, with no papers of their own.
 fn list_printers(h: &mut Rig, names: &[&str]) {
     let listed: Vec<spool::Printer> = names.iter().enumerate().map(|(i, n)| printer(n, i == 0)).collect();
