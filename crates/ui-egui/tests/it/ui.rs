@@ -259,7 +259,7 @@ fn compress_tool_opens_the_shipped_space_audit() {
     let row = h.get_by(|n| {
         n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s == "Audit space usage" || s.starts_with("Audit space usage,"))
     });
-    assert!(!row.is_disabled());
+    assert!(!row.accesskit_node().is_disabled());
     row.click();
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit");
