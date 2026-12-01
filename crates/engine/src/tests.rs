@@ -3237,6 +3237,46 @@ fn password_field_values_are_kept_in_memory_but_written_to_no_file() {
     assert!(t.get(reopened).unwrap().form.iter().find(|f| f.name == "name").unwrap().value.iter().all(|v| v.is_empty()));
 }
 
+/// #7518: the `write_full_guarded` helper runs the three save-path guards in order, before any
+/// bytes are written: a signed document is refused (a full rewrite invalidates its signature),
+/// and a document without an editor is refused as read-only.
+#[test]
+fn write_full_guarded_refuses_signed_and_read_only_documents() {
+    // Signed: a full rewrite is refused.
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("fixture.pdf", None, Arc::new(fixture(2)), None).unwrap();
+    let opts = SignOptions { page: 1, rect: Some([20.0, 20.0, 180.0, 60.0]), reason: Some("Approved".into()), ..SignOptions::default() };
+    let signed = s.sign(id, &digital_id, opts).unwrap();
+    s.mark_signed(id, signed, Some("/tmp/signed.pdf".into())).unwrap();
+    assert!(s.get(id).unwrap().is_signed());
+    assert_eq!(s.write_full_guarded(id).unwrap_err(), EditError::Signed);
+    // Read-only: a document without an editor is refused before any bytes are written.
+    let mut t = Session::new();
+    let rid = t.open("fixture.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    assert!(t.get(rid).unwrap().editable());
+    t.doc_mut(rid).unwrap().editor = None;
+    assert!(matches!(t.write_full_guarded(rid).unwrap_err(), EditError::ReadOnly(_)));
+}
+
+/// #7518: the `write_full_guarded` helper routes through `writable`, so a value typed into a
+/// Password-flagged field is stripped from the bytes it writes (ISO 32000-2 §12.7.5.3).
+#[test]
+fn write_full_guarded_strips_password_field_values() {
+    let fixture = String::from_utf8(form_fixture()).unwrap().replace("/T (name)", "/T (name) /Ff 8192");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, Arc::new(fixture.into_bytes()), None).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text("hunter2".into()) }).unwrap();
+    assert_eq!(
+        s.get(id).unwrap().form.iter().find(|f| f.name == "name").unwrap().value,
+        vec!["hunter2".to_string()],
+        "the open document keeps the value"
+    );
+    let out = s.write_full_guarded(id).unwrap();
+    assert!(!appears_in_pdf(&out, "hunter2"), "a full rewrite through the helper");
+}
+
 /// #3943 review: recording a save rebases editing on the saved file, which carries no Password
 /// value; the typed value stays in the open document all the same, and a later save still omits it.
 #[test]

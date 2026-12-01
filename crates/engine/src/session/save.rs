@@ -39,8 +39,13 @@ impl Session {
         .map_err(|e| EditError::Write(e.to_string()))
     }
 
-    /// A compact, garbage-collected rewrite (Save As ▸ "Optimized" / Reduce File Size groundwork).
-    pub fn save_full_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
+    /// Serialise a document as a full rewrite, running the three save-path guards in the order
+    /// a save runs them: signed-document refusal (a full rewrite invalidates any signature),
+    /// the modification-permission check (a document without an editor is refused as read-only),
+    /// and [`writable`] (which strips typed Password-field values). New code that produces
+    /// document bytes must go through this helper; [`write_full`] is not called directly
+    /// outside it.
+    pub(crate) fn write_full_guarded(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if doc.is_signed() {
             return Err(EditError::Signed);
@@ -49,6 +54,11 @@ impl Session {
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
         let cos = writable(&editor.cos)?;
         guard(|| write_full(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+    }
+
+    /// A compact, garbage-collected rewrite (Save As ▸ "Optimized" / Reduce File Size groundwork).
+    pub fn save_full_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
+        self.write_full_guarded(id)
     }
 
     /// Check that `bytes`, from [`Self::save_bytes`] or [`Self::save_full_bytes`], reopen as this
