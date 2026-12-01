@@ -409,6 +409,21 @@ fn continuations(blocks: &[Block]) -> Vec<bool> {
     continued_from(blocks).into_iter().map(|from| from.is_some()).collect()
 }
 
+/// Whether block `b` continues block `a` on its line, as [`continued_from`] reads a line's runs:
+/// both upright, `b`'s first row on the line of `a`'s last, starting from a lead's gap
+/// ([`LEAD_GAP`]) after `a`'s last glyph ([`ink_end`]) to an [`overhang`] before it, and no more
+/// than [`INLINE_GAP`] of its size after `a`'s box ends, or after a run-in lead ([`leads`]).
+pub(crate) fn continues(a: &Block, b: &Block) -> bool {
+    if a.rotation.abs() > 0.1 || b.rotation.abs() > 0.1 {
+        return false;
+    }
+    let (start, end, ink) = (first_row(b), last_row(a), ink_end(a));
+    start[0] - LEAD_GAP * b.size <= ink
+        && ink <= start[0] + overhang(b.size)
+        && same_line(end, start)
+        && (start[0] - end[2] <= INLINE_GAP * b.size || leads(a, b))
+}
+
 /// Per block, the block it continues on the same line (see [`continuations`]): of those it could
 /// continue, the one that ends nearest to where it starts. A list item's text continues its
 /// bullet, a tab stop before it (`flow::bullet_items`).
@@ -436,8 +451,7 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
                 .rev()
                 .take(CONTINUATION_PROBE)
                 .filter_map(|(_, ai)| blocks.get(*ai).filter(|_| *ai != bi).map(|a| (*ai, last_row(a), a)))
-                .filter(|(_, end, a)| a.rotation.abs() <= 0.1 && same_line(*end, start))
-                .filter(|(_, end, a)| start[0] - end[2] <= INLINE_GAP * b.size || leads(a, b))
+                .filter(|(_, _, a)| continues(a, b))
                 .min_by(|(_, a, _), (_, c, _)| (a[2] - start[0]).abs().total_cmp(&(c[2] - start[0]).abs()))
                 .map(|(ai, _, _)| ai)
         })

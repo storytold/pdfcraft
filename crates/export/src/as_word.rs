@@ -2726,13 +2726,12 @@ fn goes_with(a: &crate::layout::Block, b: &crate::layout::Block) -> bool {
 }
 
 /// Which of `page`'s blocks read as a chart's labels: short upright text ([`is_chart_label`]) that
-/// no other text goes on from on its line (a run-in heading is its paragraph's first words).
+/// no other text goes on from on its line (a run-in heading is its paragraph's first words), by
+/// the rule a line's runs continue one another ([`crate::layout::continues`]): a gap is read
+/// against the text's size, as a word space is, not as a distance between parts of a drawing.
 fn chart_labels(page: &Page) -> Vec<bool> {
-    let runs_on = |a: &crate::layout::Block, b: &crate::layout::Block| {
-        let level = a.rect[1] < b.rect[3] && b.rect[1] < a.rect[3];
-        level && (b.rect[0] - a.rect[2]).abs() <= FIGURE_LINK
-    };
-    page.blocks.iter().map(|b| is_chart_label(b) && !page.blocks.iter().any(|o| !is_chart_label(o) && (runs_on(b, o) || runs_on(o, b)))).collect()
+    let runs_on = |a: &crate::layout::Block, b: &crate::layout::Block| crate::layout::continues(a, b) || crate::layout::continues(b, a);
+    page.blocks.iter().map(|b| is_chart_label(b) && !page.blocks.iter().any(|o| !is_chart_label(o) && runs_on(b, o))).collect()
 }
 
 /// The regions of `page`'s figures drawn with curves or slanted lines among their parts (pie and
@@ -3319,5 +3318,24 @@ mod tests {
         let colors = [navy, navy, navy, Some([0.0; 3]), None];
         assert_eq!(rule_colour(&t, &rules, &colors), Some(Rgb(20, 50, 76)));
         assert_eq!(rule_colour(&t, &rules[3..], &colors[3..]), None);
+    }
+
+    /// A short block is a chart's label unless other text runs on from it on its line, as a line's
+    /// runs do at the text's size: a heading at 24 pt with its paragraph a third of an em after it
+    /// is one line of text, and text at 5 pt more than an em away from a label stands apart.
+    #[test]
+    fn a_chart_label_is_short_text_no_text_runs_on_from() {
+        let long = "words of a paragraph that run on past what any chart's label holds, ".repeat(2);
+        let block = |t: &str, rect: [f64; 4], size: f64| crate::layout::Block { text: t.into(), rect, size, ..Default::default() };
+        let heading = Page {
+            blocks: vec![block("Results", [72.0, 600.0, 160.0, 624.0], 24.0), block(&long, [168.0, 600.0, 540.0, 624.0], 24.0)],
+            ..Page::default()
+        };
+        assert_eq!(chart_labels(&heading), [false, false]);
+        let apart = Page {
+            blocks: vec![block("12%", [300.0, 400.0, 310.0, 405.0], 5.0), block(&long, [315.5, 400.0, 540.0, 405.0], 5.0)],
+            ..Page::default()
+        };
+        assert_eq!(chart_labels(&apart), [true, false]);
     }
 }
