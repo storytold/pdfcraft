@@ -372,18 +372,12 @@ fn plain_som(som: &str) -> String {
     out
 }
 
-/// The names a script passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, a
-/// container such as `table`, or a SOM expression with its indexes), indexed by their steps
-/// without indexes, so matching an object against them costs the same however many names
-/// without indexes there are. A name is matched as [`pdfcraft_js::xfa::som_names`] matches it
-/// (an index written in it names that instance only), as `event.target.resetForm` reads the
-/// reset back.
+/// The names a script passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a
+/// container such as `table`), indexed, so matching an object against them costs the same
+/// however many names there are.
 struct ResetTargets {
-    /// The steps without indexes, joined by `.`, of each name that writes no index.
+    /// Each name's steps without indexes, joined by `.`.
     wants: HashSet<String>,
-    /// The names that write an index, by their steps without indexes joined by `.`: an object
-    /// whose steps run that way is checked against these names only.
-    indexed: HashMap<String, Vec<String>>,
     /// The most steps of a name.
     longest: usize,
 }
@@ -391,34 +385,22 @@ struct ResetTargets {
 impl ResetTargets {
     fn new(names: &[String]) -> Self {
         let mut wants = HashSet::new();
-        let mut indexed: HashMap<String, Vec<String>> = HashMap::new();
-        let mut seen = HashSet::new();
         let mut longest = 0;
         for name in names {
-            let name = name.trim();
-            let n = plain_som(name);
+            let n = plain_som(name.trim());
             let n = n.strip_prefix("xfa.form.").or_else(|| n.strip_prefix("$form.")).unwrap_or(&n);
             let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
-            if steps.is_empty() {
-                continue;
-            }
-            longest = longest.max(steps.len());
-            let key = steps.join(".");
-            if name.contains('[') {
-                if seen.insert(name.to_string()) {
-                    indexed.entry(key).or_default().push(name.to_string());
-                }
-            } else {
-                wants.insert(key);
+            if !steps.is_empty() {
+                longest = longest.max(steps.len());
+                wants.insert(steps.join("."));
             }
         }
-        ResetTargets { wants, indexed, longest }
+        ResetTargets { wants, longest }
     }
 
     /// Does a name name this SOM or one of its ancestors: is it a run of the SOM's steps? The
     /// runs are looked up, at most [`Self::longest`] steps each, so the work depends on the
-    /// SOM's depth and, for names that write an index, on how many of them have that run's
-    /// steps.
+    /// SOM's depth and not on how many names there are.
     fn matches(&self, som: &str) -> bool {
         let plain = plain_som(som);
         let have: Vec<&str> = plain.split('.').filter(|s| !s.is_empty()).collect();
@@ -430,9 +412,6 @@ impl ResetTargets {
                 }
                 run.push_str(step);
                 if self.wants.contains(&run) {
-                    return true;
-                }
-                if self.indexed.get(&run).is_some_and(|names| names.iter().any(|n| pdfcraft_js::xfa::som_names(som, n))) {
                     return true;
                 }
             }
@@ -902,14 +881,10 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             out
         };
-        // The instances of floating fields with no widget that the names name, each row's by its
-        // own SOM expression (`row[1].amount` names the second row's only), by their SOM
-        // expressions without indexes.
-        let mut floating: HashMap<String, Vec<String>> = HashMap::new();
         for som in unshown {
-            // A floating field rich text embeds goes back to its default (below).
+            // A floating field rich text embeds goes back to its default with every row that
+            // holds it (below).
             if pdfcraft_xfa::field_is_embedded(self.tpl, &som) {
-                floating.entry(plain_som(&som)).or_default().push(som);
                 continue;
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
@@ -939,17 +914,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
         for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
-            if by_som.contains_key(&som) {
+            if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
-            let paths = if targets.is_some() {
-                // Named: the rows the names name, matched instance by instance.
-                floating.get(&plain_som(&som)).into_iter().flatten().map(|f| pdfcraft_xfa::data_path(self.tpl, f)).collect()
-            } else {
-                // Every row that holds it, not only the first.
-                let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-                self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default()
-            };
+            // Every row that holds it, not only the first.
+            let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
+            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;
@@ -1787,11 +1757,7 @@ mod tests {
         assert!(som_matches("form[0].page1[0].qty[0]", "xfa.form.form.page1.qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "$form.form.page1.qty"));
         assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table"));
-        // An index written in a name names that instance only; a step without one, every one.
-        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row.amount"));
-        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[2].amount"));
-        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "form[0].page1[0].table[0].row[2].amount[0]"));
-        assert!(!som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[0].amount"));
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[0].amount"));
         assert!(!som_matches("form[0].page1[0].qty[0]", "qt"));
         assert!(!som_matches("form[0].page1[0].price[0]", "qty"));
         assert!(!som_matches("form[0].page1[0].qty[0]", "page1.page1.qty"));
@@ -1799,9 +1765,6 @@ mod tests {
         assert!(!ResetTargets::new(&[]).matches("form[0].qty[0]"));
         let many = ResetTargets::new(&["price".into(), "page1.qty".into()]);
         assert!(many.matches("form[0].page1[0].qty[0]") && many.matches("form[0].page2[0].price[0]"));
-        let rows = ResetTargets::new(&["row[1].amount".into(), "row[3].amount".into(), "total".into()]);
-        assert!(rows.matches("form[0].row[1].amount[0]") && rows.matches("form[0].row[3].amount[0]") && rows.matches("form[0].total[0]"));
-        assert!(!rows.matches("form[0].row[2].amount[0]") && !rows.matches("form[0].row[0].amount[0]"));
         assert_eq!(
             split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
             Some((2, "form[0].table[0]".into(), "row".into(), 2))
