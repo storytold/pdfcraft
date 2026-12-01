@@ -392,6 +392,9 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 .filter_map(|c| h.nodes.get(c).map(|k| (c, k.name.to_string(), k.parent.filter(|_| k.repeatable && !k.gone))))
                 .collect()
         };
+        // An object this scope names `_name` itself is that name, before the manager the name
+        // would give (XFA 3.3 p. 99: an explicit name wins over an automatic one).
+        let own: HashSet<String> = kids.iter().filter(|(_, name, _)| name.starts_with('_')).map(|(_, name, _)| name.clone()).collect();
         let mut hidden: Vec<String> = Vec::new();
         for (c, name, repeating_in) in kids {
             if !is_identifier(&name) {
@@ -401,7 +404,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             // which an object of the name that occurs once may come before (a header row).
             if let Some(owner) = repeating_in {
                 let manager = format!("_{name}");
-                if !defined.contains(&manager) {
+                if !own.contains(&manager) && !defined.contains(&manager) {
                     let im = instance_manager(ctx, owner, &name)?;
                     ctx.register_global_property(JsString::from(manager.as_str()), im, rw)?;
                     defined.insert(manager);

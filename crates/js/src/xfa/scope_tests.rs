@@ -145,6 +145,22 @@ fn a_name_without_a_number_is_the_nearest_one_by_resolve_node_and_by_a_bare_name
     assert_eq!((o.error, o.result.as_deref()), (None, Some("3")));
 }
 
+/// A numbered name asked of an unnamed subform itself is counted in the scope the subform
+/// belongs to, as from a field inside it: `yes[1]` is the neighbour's, and `yes[*]` all three.
+/// A name without a number is still the subform's own.
+#[test]
+fn a_numbered_name_asked_of_an_unnamed_subform_is_counted_in_its_scope() {
+    for (script, want) in [
+        ("xfa.resolveNode('form1.#subform').resolveNode('yes[1]').rawValue", "2"),
+        ("xfa.resolveNode('form1.#subform').resolveNode('yes[2]').rawValue", "4"),
+        ("xfa.resolveNode('form1.#subform').resolveNodes('yes[*]').length", "3"),
+        ("xfa.resolveNode('form1.#subform').resolveNode('yes').rawValue", "1"),
+        ("xfa.resolveNode('form1.#area').resolveNode('yes').rawValue", "2"),
+    ] {
+        assert_eq!(js_result(script), want, "{script}");
+    }
+}
+
 fn row(index: usize, repeatable: bool, what: &str, children: Vec<XfaNode>) -> XfaNode {
     let som = format!("form1[0].row[{index}]");
     let mut kids = vec![field("what", &format!("{som}.what[0]"), 0, what)];
@@ -226,6 +242,40 @@ fn an_instance_manager_is_found_through_an_unnamed_subform() {
     let o = fc(&root, "form1._row.count = 4\nform1._row.count", "form1[0].go[0]");
     assert_eq!(o.error, None, "{o:?}");
     assert_eq!(o.result.as_deref(), Some("4"));
+}
+
+/// `_name` in a script is found nearest first, like any bare name, and an object the template
+/// names `_name` is that name before the manager the same scope would give it (p. 99: an
+/// explicit name wins over an automatic one): a nearer field `_item` hides a farther manager,
+/// a nearer manager hides a farther field `_entry`, and a field `_row` after the rows in the
+/// same scope (through an unnamed subform) is `_row`.
+#[test]
+fn an_instance_manager_name_is_the_nearest_and_an_explicit_one_wins_in_its_scope() {
+    let repeating = |name: &str, som: &str| XfaNode { repeatable: true, occur_min: 1, ..subform(name, som, 0, vec![]) };
+    let root = subform(
+        "form1",
+        "form1[0]",
+        0,
+        vec![
+            repeating("item", "form1[0].item[0]"),
+            field("_entry", "form1[0]._entry[0]", 0, "far"),
+            subform(
+                "page",
+                "form1[0].page[0]",
+                0,
+                vec![
+                    field("_item", "form1[0].page[0]._item[0]", 0, "near"),
+                    unnamed("#subform", XfaKind::Subform, "form1[0].page[0]", vec![repeating("entry", "form1[0].page[0].entry[0]")]),
+                    unnamed("#subform", XfaKind::Subform, "form1[0].page[0]", vec![repeating("row", "form1[0].page[0].row[0]")]),
+                    field("_row", "form1[0].page[0]._row[0]", 0, "own"),
+                    field("go", "form1[0].page[0].go[0]", 0, ""),
+                ],
+            ),
+        ],
+    );
+    let o = js(&root, "[_item.className, _entry.className, _row.className, _row.somExpression].join('|')", "form1[0].page[0].go[0]");
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("field|instanceManager|field|form1[0].page[0]._row[0]"));
 }
 
 /// A subform that occurs once before a repeating one of its name in the same container (a
