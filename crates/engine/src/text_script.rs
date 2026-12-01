@@ -312,9 +312,29 @@ impl<'a> Runs<'a> {
     /// bytes; all of it when `None`) in `script` — smaller, on a raised or lowered baseline, its
     /// characters and font unchanged — or, when it is all in `script` already
     /// ([`Runs::script`]), back on the baseline at the size around it. Empty when the range has
-    /// no text.
+    /// no text. Neighbouring parts of one size and rise, apart by spaces at most, are one range.
     pub fn rise_ranges(self, range: Option<&Range<usize>>, script: Script) -> Vec<RangeStyle> {
         let off = self.script(range) == Some(script);
+        let mut merged: Vec<RangeStyle> = Vec::new();
+        for next in self.styled_parts(range, script, off) {
+            if let Some(last) = merged.last_mut().filter(|last| self.joins(last, &next)) {
+                last.range.end = next.range.end;
+            } else {
+                merged.push(next);
+            }
+        }
+        merged
+    }
+
+    /// Whether `next` continues `last`: the same size and rise, and only spaces between them.
+    fn joins(self, last: &RangeStyle, next: &RangeStyle) -> bool {
+        last.size == next.size
+            && last.rise == next.rise
+            && self.text.get(last.range.end..next.range.start).is_some_and(|gap| gap.chars().all(|c| c == ' '))
+    }
+
+    /// One range style per part of the text in `range` ([`Runs::within`]).
+    fn styled_parts(self, range: Option<&Range<usize>>, script: Script, off: bool) -> Vec<RangeStyle> {
         self.within(range)
             .filter(|(_, line)| line.size.is_finite() && line.size > 0.0)
             .map(|(part, line)| {
