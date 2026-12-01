@@ -497,7 +497,7 @@ fn audit_row(rows: Arc<RwLock<Option<Vec<SpaceUse>>>>) -> Param {
             rows.read().unwrap_or_else(PoisonError::into_inner).as_deref().map(|rows| if rows.is_empty() { Vec::new() } else { audit_lines(rows) });
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("What takes up the space in this file, by kind of content.")).show(ui);
-            let Some(lines) = lines else {
+            let Some(lines) = lines.as_deref() else {
                 return Text::new(tl!("Calculating…")).show(ui);
             };
             if lines.is_empty() {
@@ -513,7 +513,7 @@ fn audit_row(rows: Arc<RwLock<Option<Vec<SpaceUse>>>>) -> Param {
                 .sizing(Sizing::Content)
                 .natural_height(true)
                 .striped(true)
-                .show_items(ui, &AuditRows(&lines), &mut |at, icx| {
+                .show_items(ui, &AuditRows(lines), &mut |at, icx| {
                     let Some(line) = lines.get(*at) else { return ListRow::new("") };
                     ListRow::new(line.description.clone())
                         .cells(icx.cells())
