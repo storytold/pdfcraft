@@ -1246,6 +1246,20 @@ fn cover_page_command_needs_two_page_view() {
 }
 
 #[test]
+fn watermark_text_accepts_only_strings_over_the_control_channel() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.command", json!({ "id": "edit.watermark" }));
+    let set = |value| json!({ "dialog": "top", "field": "wm.text", "value": value });
+    ok(&mut h, &c, "ui.dialog.set", set(json!("DRAFT\nFINAL")));
+    let err = call(&mut h, &c, "ui.dialog.set", set(json!(42))).unwrap_err();
+    assert!(err.contains("wm.text"), "{err}");
+    ok(&mut h, &c, "ui.dialog.confirm", json!({ "dialog": "top" }));
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().marks(), [pdfcraft_engine::MarkKind::Watermark]);
+}
+
+#[test]
 fn commands_keys_and_typing() {
     let (mut h, c) = harness();
     let list = ok(&mut h, &c, "ui.commands", json!({}));
