@@ -14,7 +14,7 @@ fn close_root_window(ctx: &egui::Context) {
 }
 
 impl PdfCraftApp {
-    fn close_current_window(&mut self, ctx: &egui::Context) {
+    pub(crate) fn close_current_window(&mut self, ctx: &egui::Context) {
         if self.managed_windows {
             self.window_close_requested = true;
             ctx.request_repaint();
@@ -164,6 +164,11 @@ impl PdfCraftApp {
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.managed_windows {
+            crate::tab_windows::request_application_quit(ctx);
+            return false;
+        }
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;

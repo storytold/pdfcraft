@@ -339,7 +339,9 @@ impl PdfCraftApp {
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         if spec.id == "file.detach_tab" {
             return if !self.managed_windows {
-                tl!("Moving tabs to new windows requires the Windows desktop app").to_string()
+                tl!("Moving tabs to new windows requires a supported desktop window host").to_string()
+            } else if !self.document_windows_available {
+                tl!("This window cannot open another native document window").to_string()
             } else if self.active.is_none() {
                 tl!("Open a document first").to_string()
             } else if self.document_window_count >= crate::tab_windows::MAX_DOCUMENT_WINDOWS {
@@ -442,7 +444,7 @@ impl PdfCraftApp {
                 Some(i) => self.request_close_tab(ctx, i),
                 // macOS ⌘W closes the window when no document is open (#869), through the quit guard.
                 None if crate::commands::mac_shortcuts(ctx) && !cfg!(target_arch = "wasm32") => {
-                    self.request_quit(ctx);
+                    self.close_current_window(ctx);
                 }
                 None => {}
             },

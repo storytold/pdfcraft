@@ -672,6 +672,8 @@ pub struct PdfCraftApp {
     pub(crate) autosave: craft::platform::autosave::Autosave,
     /// A native host keeps the shared engine alive while document windows come and go.
     pub(crate) managed_windows: bool,
+    /// False while the native host would embed a document instead of opening an OS window.
+    pub(crate) document_windows_available: bool,
     pub(crate) document_window_count: usize,
     pub(crate) window_close_requested: bool,
     pub(crate) window_close_ready: bool,
@@ -685,6 +687,8 @@ pub struct PdfCraftApp {
     recovered_paths: std::collections::HashSet<DocId>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
+    /// The process has a native menu, including while its driver is lent to another window.
+    pub(crate) native_menu_available: bool,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
     pub(crate) window_menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The window title last sent to the platform.

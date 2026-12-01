@@ -33,8 +33,10 @@ and automation receives a refusal explaining the window limit.
 Close detached windows before checking for or installing an application update, so a restart
 cannot bypass another window's save guard.
 
-This change enables native document windows on Windows. macOS, Linux and the browser keep
-their current lifecycle. Moving tabs between existing windows is not part of this change.
+This host enables native document windows on Windows. The
+[macOS extension](macos-tab-windows.md) also enables it with native-menu and application-quit
+routing. Linux and the browser keep their current lifecycle. Moving tabs between existing
+windows is not part of this change.
 
 ## Implementation and accessibility
 
