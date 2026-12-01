@@ -291,10 +291,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         for mut w in ws {
             if w.text == TAB {
                 // To the next tab stop, counted from the line's start; it always stays on the line.
-                if let Some(td) = para.tab_default.filter(|t| t.is_finite() && *t > 0.0) {
-                    let at = line.width + indent(line.first);
-                    w.width = ((at / td).floor() + 1.0) * td - at;
-                }
+                w.width = tab_width(para, &w, line.width + indent(line.first));
                 line.width += w.width;
                 line.words.push(w);
                 first_in_para = false;
@@ -362,10 +359,14 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     let mut y = start_y + para.space_above;
     for ((line, align), lh) in lines.into_iter().zip(heights) {
         let indent = if line.first { first_indent } else { 0.0 };
-        // Trailing spaces don't count for alignment: those of the last word with ink, and any
-        // words of spaces alone after it.
+        // Trailing blanks don't count for alignment: the spaces of the last word with ink, and
+        // any words of spaces alone or tabs (which draw nothing either) after it.
         let mut trailing = 0.0;
         for w in line.words.iter().rev() {
+            if w.text == TAB {
+                trailing += w.width;
+                continue;
+            }
             let ink = ink_width(w);
             trailing += w.width - ink;
             if !w.text.trim_end_matches(' ').is_empty() {
@@ -419,9 +420,22 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
     // box will be as wide as this.
     let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
-    let widest =
-        rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
+    // Word by word, as `layout` places them: a tab reaches the next tab stop from where the
+    // line has got to.
+    let line_width = |ws: Vec<Word>| ws.iter().fold(0.0, |at, w| at + if w.text == TAB { tab_width(para, w, at + first_indent) } else { w.width });
+    let widest = rich.paragraphs.iter().map(|p| line_width(words(&p.runs, base, embed, &mut embed_left))).fold(0.0, f64::max);
     (margin_left + first_indent + widest + para.margin_right).max(0.0)
+}
+
+/// How wide tab word `w` is when it starts `at` from the start of its line (the first-line
+/// indent included): to the next default tab stop when the paragraph sets `tabDefault`
+/// (XFA 3.3 p. 802), else its own width, a space's. `layout` and [`natural_width`] both
+/// measure tabs through this, so a box sized to its text holds the text laid out in it.
+fn tab_width(para: &Para, w: &Word, at: f64) -> f64 {
+    match para.tab_default.filter(|t| t.is_finite() && *t > 0.0) {
+        Some(td) => ((at / td).floor() + 1.0) * td - at,
+        None => w.width,
+    }
 }
 
 /// The width of the widest glyph `w` draws (spaces draw nothing).

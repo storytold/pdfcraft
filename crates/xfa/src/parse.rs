@@ -192,10 +192,12 @@ fn parse_font(n: Option<XmlNode>) -> FontSpec {
         bold: n.attribute("weight").map(|w| w == "bold"),
         italic: n.attribute("posture").map(|p| p == "italic"),
         underline: n.attribute("underline").map(|u| u != "0"),
-        line_through: n.attribute("lineThrough").map(|l| match l.trim() {
-            "1" => 1,
-            "2" => 2,
-            _ => 0,
+        // A value other than 0, 1 or 2 is as if the attribute were absent: the font inherits.
+        line_through: n.attribute("lineThrough").and_then(|l| match l.trim() {
+            "0" => Some(0),
+            "1" => Some(1),
+            "2" => Some(2),
+            _ => None,
         }),
         color: parse_color(child(n, "fill").and_then(|f| child(f, "color"))),
         h_scale: n.attribute("fontHorizontalScale").and_then(scale),

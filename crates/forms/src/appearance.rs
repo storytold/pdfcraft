@@ -533,7 +533,8 @@ fn line_through(doc: &Document, wd: &Dict) -> u8 {
 
 /// The lines `strikes` (1 or 2, see [`line_through`]) draws through each of the `shown` lines
 /// of text (where, and what) at `size`, in the text's colour (still the fill colour after `ET`):
-/// one at about half the height of a lower-case letter, two a little above and below it.
+/// one at about half the height of a lower-case letter, two a little above and below it,
+/// across the text and not the blanks before or after it.
 fn line_through_marks(shown: &[(f64, f64, String)], strikes: u8, size: f64, width_of: impl Fn(&str, f64) -> f64) -> String {
     let mut out = String::new();
     if strikes == 0 {
@@ -542,10 +543,12 @@ fn line_through_marks(shown: &[(f64, f64, String)], strikes: u8, size: f64, widt
     let offsets: &[f64] = if strikes > 1 { &[-0.06, 0.06] } else { &[0.0] };
     let thick = (size * 0.05).max(0.3);
     for (x, y, text) in shown.iter().filter(|(_, _, t)| !t.trim().is_empty()) {
-        let w = width_of(text.trim_end(), size);
+        let lead = text.len().saturating_sub(text.trim_start().len());
+        let x0 = x + width_of(text.get(..lead).unwrap_or_default(), size);
+        let w = width_of(text.trim(), size);
         for dy in offsets {
             let mid = y + size * (0.28 + dy);
-            out.push_str(&format!("{} {} {} {} re f\n", n(*x), n(mid - thick / 2.0), n(w), n(thick)));
+            out.push_str(&format!("{} {} {} {} re f\n", n(x0), n(mid - thick / 2.0), n(w), n(thick)));
         }
     }
     out

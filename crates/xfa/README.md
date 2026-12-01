@@ -27,8 +27,9 @@ that warning and keeps the existing layout and accepted widget values.
   text-field limits (`text/maxChars` and `exData/maxLength`, carried into AcroForm `/MaxLen`),
   required fields and exclusion groups (`<validate nullTest="error">`), inline JPEG, PNG and GIF images, lines, rectangles, occurrences, `breakBefore`/`breakAfter`, overflow
   leaders, `columnWidths` and `colSpan`. A font's `lineThrough` strikes draw text and, through
-  `/PCXfaLineThrough` on the widget, a field's value; a paragraph's `tabDefault` sets the default
-  tab stops.
+  `/PCXfaLineThrough` on the widget, a field's value; only the font's is drawn, not a rich-text
+  span's `text-decoration`. A paragraph's `tabDefault` sets the default tab stops, for laying
+  text out and for sizing a box that grows to fit it.
 - **Prototypes** (`proto`, XFA 3.3 chapter 6, "Prototypes"): before parsing, every `use` and
   `usehref` reference into the same template is resolved and the template is written again
   with it merged in, so Designer style sheets (`usehref=".#som($template.#subform.styles.X)"`)

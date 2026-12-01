@@ -859,13 +859,14 @@ fn an_xfa_line_through_field_strikes_its_value() {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
-        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>".into(),
         widget("one", " /PCXfaLineThrough 1"),
         widget("two", " /PCXfaLineThrough 2"),
         widget("plain", ""),
         widget("odd", " /PCXfaLineThrough 7"),
         widget("empty", " /PCXfaLineThrough 1").replace("/V (struck) ", ""),
+        widget("lead", " /PCXfaLineThrough 1").replace("/V (struck)", "/V (  struck)"),
     ];
     let mut doc = document(&objs);
     let strikes = |doc: &Document, name: &str| {
@@ -875,10 +876,11 @@ fn an_xfa_line_through_field_strikes_its_value() {
         let r = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
         let Object::Stream(s) = &*doc.get(r) else { panic!("N is a stream") };
         let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
-        let after = text.split("ET\n").nth(1).unwrap_or_default().to_string();
+        // The marks follow the last text object.
+        let after = text.rsplit_once("ET\n").map(|(_, a)| a).unwrap_or_default().to_string();
         after.lines().filter(|l| l.ends_with(" re f")).map(str::to_string).collect::<Vec<_>>()
     };
-    for name in ["one", "two", "plain", "odd", "empty"] {
+    for name in ["one", "two", "plain", "odd", "empty", "lead"] {
         redraw_field(&mut doc, name).unwrap();
     }
     let one = strikes(&doc, "one");
@@ -888,6 +890,11 @@ fn an_xfa_line_through_field_strikes_its_value() {
     assert!((parts[2] - 26.67).abs() < 0.01 && (parts[3] - 0.5).abs() < 1e-9, "{one:?}");
     assert_eq!(strikes(&doc, "two").len(), 2);
     assert!(strikes(&doc, "plain").is_empty() && strikes(&doc, "odd").is_empty() && strikes(&doc, "empty").is_empty());
+    // Blanks before the text are not struck: the line starts two spaces (2.78pt each) in, and is
+    // as wide as the text.
+    let lead = strikes(&doc, "lead");
+    let lead: Vec<f64> = lead[0].split(' ').take(4).map(|v| v.parse().unwrap()).collect();
+    assert!((lead[0] - parts[0] - 5.56).abs() < 0.01 && (lead[2] - parts[2]).abs() < 0.01, "{lead:?} {parts:?}");
 }
 
 /// Issue #1323: a text field without a format keeps a whitespace-only value as typed; only an
