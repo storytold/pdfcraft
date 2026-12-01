@@ -222,6 +222,35 @@ fn tool_row<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_ki
     })
 }
 
+#[test]
+fn tool_details_return_to_all_tools_by_keyboard_and_accessibility() {
+    use pdfcraft_ui_egui::{LeftPanel, Mode};
+    let mut h = tools_dock(900.0);
+    for accessibility in [false, true] {
+        tool_row(&h, "Add a stamp").click();
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::Tool("stamp")));
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+        let back = h.get_by_label("Back to all tools");
+        if accessibility {
+            back.click_accesskit();
+        } else {
+            back.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::AllTools));
+        tool_row(&h, "Add a stamp");
+    }
+    // The workspace tabs already provide the route out of their own tool panels.
+    for mode in ["edit", "convert", "sign"] {
+        h.set_option("mode", mode).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 0, "{mode} workspace");
+    }
+}
+
 fn tools_dock_rect(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
     let header = h.get_by_label("Close All tools").rect();
     let first = tool_row(h, "Export a PDF").rect();
