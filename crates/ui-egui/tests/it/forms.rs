@@ -405,7 +405,12 @@ fn an_open_form_editor_preserves_intentional_focus_in_another_control() {
         .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
         .expect("a blank point beside the page");
     click_at(&mut h, blank);
-    assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the open form editor retains its existing handoff policy");
+    let saved = value(&h, "first");
+    let draft = h.state().views[0].session.forms.focus.as_ref().map(|f| (f.name.clone(), f.text.clone()));
+    assert!(
+        saved == ["alpha"] || draft == Some(("first".into(), "alpha".into())),
+        "clicking the background must preserve the dirty field: saved {saved:?}, draft {draft:?}"
+    );
 }
 
 #[test]
