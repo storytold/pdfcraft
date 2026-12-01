@@ -193,14 +193,11 @@ pub(super) fn is_hebrew(c: char) -> bool {
 /// A supported non-WinAnsi character that uses the bundled Inter face; the existing Arabic,
 /// Hebrew and Thai faces retain priority for their own scripts.
 pub(super) fn is_inter(c: char) -> bool {
-    !is_arabic(c) && !is_hebrew(c) && !is_thai(c) && !is_bidi_control(c) && !c.is_control()
-        && pdfcraft_fonts::shaped_text::latin_fallback(c)
+    !is_arabic(c) && !is_hebrew(c) && !is_thai(c) && !is_bidi_control(c) && !c.is_control() && pdfcraft_fonts::shaped_text::latin_fallback(c)
 }
 
-/// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
-/// with the craft-fonts Arabic (#125) or Hebrew (#128) face, or Arabic or Hebrew that the face can't
-/// draw (or that has no face to draw it). Page-content tools refuse such text; the Add-text editor
-/// keeps it open.
+/// The first character of `t` that neither WinAnsiEncoding nor the available script faces can draw.
+/// Page-content tools refuse such text and the Add-text editor keeps the draft open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
@@ -233,8 +230,7 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
     })
 }
 
-/// Whether `t` has Arabic or Hebrew that its craft-fonts face draws (so `draw` lays it out with
-/// [`draw_shaped`]).
+/// Whether `t` needs the Arabic, Hebrew, or Inter face on the shaped-text path.
 fn shaped_by_a_face(t: &AddedText) -> bool {
     (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
         || (pdfcraft_fonts::document_hebrew_font(false).is_some() && t.text.chars().any(is_hebrew))

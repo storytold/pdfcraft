@@ -8632,10 +8632,7 @@ fn hostile_form_xobjects_are_read_once() {
 fn added_greek_and_cyrillic_use_vector_fallback_and_survive_reopen() {
     let mut doc = fixture();
     let text = AddedText {
-        rect: [72.0, 600.0, 500.0, 700.0],
-        text: "Καλημέρα Hello Привет A\u{301}".into(),
-        size: 14.0,
-        ..AddedText::default()
+        rect: [72.0, 600.0, 500.0, 700.0], text: "Καλημέρα Hello Привет A\u{301}".into(), size: 14.0, ..AddedText::default()
     };
     assert_eq!(first_undrawable(&text), None);
     add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
@@ -8650,13 +8647,14 @@ fn added_greek_and_cyrillic_use_vector_fallback_and_survive_reopen() {
     let page = &pdfcraft_model::pages(&reopened)[0];
     let resources = reopened.resolve(page.dict.get(b"Resources").unwrap());
     let fonts = reopened.resolve(resources.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
-    let fallback: Vec<_> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCAr")).map(|(_, v)| reopened.resolve(v).as_dict().unwrap().clone()).collect();
+    let fallback: Vec<_> =
+        fonts.iter().filter(|(k, _)| k.starts_with(b"PCAr")).map(|(_, v)| reopened.resolve(v).as_dict().unwrap().clone()).collect();
     assert!(!fallback.is_empty());
     assert!(fallback.iter().all(|font| font.name(b"Subtype") == Some(&b"Type3"[..]) && font.get(b"ToUnicode").is_some()));
 
-    let bad = Content::Text(AddedText { text: "Ελλάδα 日本".into(), ..text.clone() });
-    assert_eq!(first_undrawable(match &bad { Content::Text(t) => t, _ => unreachable!() }), Some('日'));
-    assert!(add_content(&mut doc, 0, &bad).is_err(), "unsupported glyphs are still refused");
+    let bad = AddedText { text: "Ελλάδα 日本".into(), ..text.clone() };
+    assert_eq!(first_undrawable(&bad), Some('日'));
+    assert!(add_content(&mut doc, 0, &Content::Text(bad)).is_err(), "unsupported glyphs are still refused");
     let chosen = Content::Text(AddedText { font_resource: Some("MissingFont".into()), ..text });
     assert!(add_content(&mut doc, 0, &chosen).is_err(), "an explicit font never silently falls back");
 }
