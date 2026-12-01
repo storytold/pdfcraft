@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::host::{HNode, XHost, host};
-use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect};
-use super::nodes::{instances, node_object};
+use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect, XfaKind};
+use super::nodes::{instance_pattern, instances, node_object};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer, arg, function, js_string, s, text};
 
 pub(super) fn list_object(ctx: &mut Context, items: &[usize]) -> JsResult<JsValue> {
@@ -34,7 +34,7 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
     let (count, min, max) = {
         let h = host(ctx)?.borrow();
         let live = instances(&h, parent, name);
-        let first = live.first().and_then(|i| h.nodes.get(*i));
+        let first = instance_pattern(&h, parent, name).and_then(|i| h.nodes.get(i));
         (live.len(), first.map_or(0, |n| n.occur_min), first.and_then(|n| n.occur_max))
     };
     let key = ObjectInitializer::new(ctx)
@@ -212,13 +212,15 @@ fn remove_instance_of(ctx: &mut Context, parent: usize, name: &str, i: usize) ->
 
 impl XHost {
     /// A new instance of the subform `name` under `parent`, after the last one; `None` when the
-    /// subform doesn't repeat, is at its maximum, or the run added its limit.
+    /// subform doesn't repeat, is at its maximum, or the run added its limit. A subform whose
+    /// last instance a script removed is made again from that instance, whether it repeats or
+    /// not (`<occur min="0"/>` alone).
     pub(crate) fn add_instance(&mut self, parent: usize, name: &str) -> Option<usize> {
         let h = self;
         let live = instances(h, parent, name);
-        let &first = live.first()?;
+        let first = instance_pattern(h, parent, name)?;
         let (repeatable, max) = h.nodes.get(first).map(|n| (n.repeatable, n.occur_max)).unwrap_or((false, Some(1)));
-        if !repeatable || max.is_some_and(|m| live.len() >= m) || h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
+        if !(repeatable || live.is_empty()) || max.is_some_and(|m| live.len() >= m) || h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
             return None;
         }
         // The copy's SOM, as `renumber` will give it, so its effect is reserved before the copy.
@@ -271,13 +273,14 @@ impl XHost {
         }
     }
 
-    /// Remove instance `i` of the subform `name` under `parent` (never below the minimum, or
-    /// below one).
+    /// Remove instance `i` of the subform `name` under `parent`, never below its `occur min`:
+    /// a subform with `min="0"` can lose its last instance (forms remove it and add it back to
+    /// start a section over). Anything else keeps at least one.
     pub(crate) fn remove_instance(&mut self, parent: usize, name: &str, i: usize) {
         let h = self;
         let live = instances(h, parent, name);
         let Some(&gone) = live.get(i) else { return };
-        let min = h.nodes.get(gone).map_or(0, |n| n.occur_min).max(1);
+        let min = h.nodes.get(gone).map_or(1, |n| if n.kind == XfaKind::Subform { n.occur_min } else { n.occur_min.max(1) });
         if live.len() <= min {
             return;
         }

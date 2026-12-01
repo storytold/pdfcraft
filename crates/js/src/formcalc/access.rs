@@ -3,7 +3,7 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, parse_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, descendants_named, instance_pattern, instances,
     resolve_som,
 };
 
@@ -284,10 +284,10 @@ impl Interp<'_> {
             }),
             Val::Im(parent, child) => Ok(match name.to_ascii_lowercase().as_str() {
                 "count" => Val::Num(instances(self.h, parent, &child).len() as f64),
-                "min" => Val::Num(instances(self.h, parent, &child).first().and_then(|i| self.node(*i)).map_or(0.0, |n| n.occur_min as f64)),
-                "max" => Val::Num(
-                    instances(self.h, parent, &child).first().and_then(|i| self.node(*i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64),
-                ),
+                "min" => Val::Num(instance_pattern(self.h, parent, &child).and_then(|i| self.node(i)).map_or(0.0, |n| n.occur_min as f64)),
+                "max" => {
+                    Val::Num(instance_pattern(self.h, parent, &child).and_then(|i| self.node(i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64))
+                }
                 "classname" => Val::Str("instanceManager".into()),
                 _ => Val::Sink,
             }),
@@ -347,7 +347,7 @@ impl Interp<'_> {
             | "calculate" | "traversal" | "extras" | "desc" => Val::Sink,
             other => {
                 if let Some(child) = other.strip_prefix('_') {
-                    return Ok(if child_named(self.h, i, child).is_some() { Val::Im(i, child.to_string()) } else { Val::Null });
+                    return Ok(if instance_pattern(self.h, i, child).is_some() { Val::Im(i, child.to_string()) } else { Val::Null });
                 }
                 let found = instances(self.h, i, other);
                 match found.as_slice() {
