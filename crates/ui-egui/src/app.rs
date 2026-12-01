@@ -569,8 +569,6 @@ impl PdfCraftApp {
                 ("typography.label.size", 13.0),
                 ("typography.caption.size", 11.0),
                 ("space.gap.item", 8.0),
-                // The mode bar (the shell's top slot) stood 48 points tall, not the framework's 42.
-                ("size.bar.options", 48.0),
             ] {
                 sizes.comfortable.insert(path.into(), craft::theme::SizeValue::Number(value));
             }
