@@ -966,6 +966,52 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
 }
 
 #[test]
+fn the_wheel_reveals_overflowing_document_tabs_without_switching_documents() {
+    use egui::accesskit::Role;
+    const COUNT: usize = 20;
+    let name = |i: usize| format!("Statement {i:02} for the office records, scanned.pdf");
+    let mut h = harness(move |app| {
+        for i in 0..COUNT {
+            app.open_bytes(&egui::Context::default(), &name(i), None, FIXTURE.to_vec()).unwrap();
+        }
+    });
+    h.get_by_role_and_label(Role::Tab, &name(0)).click();
+    h.run_steps(4);
+    let active = h.state().views[0].id;
+    let visible = |h: &Harness<'static, PdfCraftApp>| -> Vec<usize> {
+        (0..COUNT).filter(|&i| h.query_by_role_and_label(Role::Tab, &name(i)).is_some()).collect()
+    };
+    let before = visible(&h);
+    assert!(before.contains(&0) && before.len() < COUNT);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs");
+    let over = h.get_by_role_and_label(Role::Tab, &name(0)).rect().center();
+    h.hover_at(over);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(4);
+    let after = visible(&h);
+    assert!(!after.contains(&0), "the active document's tab can move out of sight");
+    let revealed = after.into_iter().find(|i| !before.contains(i)).expect("a previously hidden tab is visible");
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs").click();
+    h.run_steps(3);
+    h.get_by_label(&name(0)); // The active document still appears in the overflow menu.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let expected = h.state().views[revealed].id;
+    h.get_by_role_and_label(Role::Tab, &name(revealed)).click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(expected));
+}
+
+#[test]
 fn garbage_input_is_rejected_without_panicking() {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
