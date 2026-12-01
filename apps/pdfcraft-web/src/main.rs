@@ -83,6 +83,7 @@ fn main() {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
                         bridge.listen(opens.clone());
+                        app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
@@ -223,6 +224,11 @@ mod host {
                     queue_open(&name, &data, &opens);
                 }
             });
+        }
+
+        pub fn save_fn(&self) -> pdfcraft_ui_egui::HostSaveFn {
+            let host = self.host.clone();
+            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
         }
 
         pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {

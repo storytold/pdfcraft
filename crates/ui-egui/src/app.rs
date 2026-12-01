@@ -419,6 +419,7 @@ impl PdfCraftApp {
             unlock_prompt: None,
             screen_mode: Default::default(),
             screen_mode_before_full_screen: Default::default(),
+            host_save: None,
             host_dirty: None,
             os_events: None,
             close_guard: None,
