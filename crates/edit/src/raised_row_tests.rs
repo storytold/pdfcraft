@@ -84,3 +84,17 @@ fn a_paragraph_given_a_size_starts_on_the_unraised_baseline() {
     let runs = restyle_rows(RAISED_ROW_STARTS, str::to_owned, text::BlockStyle { size: Some(12.0), ..Default::default() });
     assert_on(&runs, "x", 700.0, 0.0);
 }
+
+/// A run raised on a slanted text matrix is raised by its height above the unraised baseline,
+/// not by the length of the slanted y axis: `Tm` [1 0 0.5 1 72 700] with `4 Ts` sits 4 pt up.
+/// Turned a quarter, the same rise still reads as 4 pt across its baseline.
+#[test]
+fn a_raised_run_on_a_sheared_matrix_keeps_its_height() {
+    let line =
+        |content: &str| text::text_lines(&reopen(&page(content)), 0).unwrap().into_iter().next().unwrap_or_else(|| panic!("no run: {content}"));
+    let sheared = line("BT /F1 12 Tf 4 Ts 1 0 0.5 1 72 700 Tm (a) Tj ET");
+    assert!((sheared.origin_baseline() - sheared.rise() - 700.0).abs() < 1e-3, "unraised baseline {}", sheared.origin_baseline() - sheared.rise());
+    assert!((sheared.rise() - 4.0).abs() < 1e-3, "rise {}", sheared.rise());
+    let turned = line("BT /F1 12 Tf 4 Ts 0 1 -1 0 300 300 Tm (a) Tj ET");
+    assert!((turned.rise() - 4.0).abs() < 1e-3, "turned rise {}", turned.rise());
+}
