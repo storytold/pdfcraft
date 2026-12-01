@@ -4759,6 +4759,38 @@ fn a_pages_first_paragraph_starts_where_the_pdf_has_it() {
     assert!(spacing("The second page").contains("w:before=\"760\""), "{xml}");
 }
 
+/// A page with a table starts its first paragraph where the PDF has it too: the table's cells
+/// keep their own pitch ([`Cell::pitch`]), so Word sets the page no taller than the PDF.
+#[test]
+fn a_page_with_a_table_starts_its_first_paragraph_where_the_pdf_has_it() {
+    let size = 10.0;
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let page = |text: &str, top: f64| {
+        let row = |k: f64, x1: f64| [72.0, top - k * 12.0 - size, x1, top - k * 12.0];
+        let para = Block {
+            size,
+            font: "ABCDEF+TimesNewRomanPSMT".into(),
+            row_boxes: vec![row(0.0, 400.0), row(1.0, 400.0), row(2.0, 250.0)],
+            ..block(text, 72.0, top - 24.0 - size, 400.0, top)
+        };
+        let cell = |r: u32, c: u32, t: &str, x0: f64| Block {
+            size,
+            font: "ABCDEF+TimesNewRomanPSMT".into(),
+            cell: tag(r, c),
+            ..block(t, x0, 500.0 - f64::from(r) * 14.0, x0 + 60.0, 510.0 - f64::from(r) * 14.0)
+        };
+        let blocks = vec![para, cell(0, 0, "Line", 72.0), cell(0, 1, "Amount", 300.0), cell(1, 0, "1a", 72.0), cell(1, 1, "100", 300.0)];
+        Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+    };
+    let pages = [page("The first page starts at the top margin with this paragraph.", 720.0), page("The second page starts lower down.", 680.0)];
+    let xml = part(&docx(&pages, "Top"), "word/document.xml");
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "a table on each page: {xml}");
+    let spacing =
+        |start: &str| xml.split("<w:p>").find(|p| p.contains(start)).and_then(|p| p.split("<w:spacing").nth(1)).unwrap_or_default().to_string();
+    assert!(spacing("The first page").contains("w:before=\"0\""), "{xml}");
+    assert!(spacing("The second page").contains("w:before=\"760\""), "{xml}");
+}
+
 /// Under a header the first paragraph keeps the top margin: Word starts the body below the
 /// header's last line, which lies past the margin, and space measured from the margin would put
 /// the page's text lower than the PDF's and its last lines on a page of their own.

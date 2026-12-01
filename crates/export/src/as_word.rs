@@ -130,15 +130,26 @@ fn condensed(runs: &[crate::layout::Run], embedded: &[String]) -> Option<fit::Co
     need
 }
 
-/// Whether Word sets every glyph of the paragraph `runs` in the widths the PDF sets it in: each
-/// run's font is a family Word has wherever it runs ([`fit::word_ships`]) or one the document
-/// embeds (`embedded`). A face Word lacks is drawn in a substitute the reader picks (Word, its
-/// clones and other readers each pick their own serif or sans face), which may be wider than the
-/// PDF's: lines that fill the PDF's measure would not fit it.
+/// Whether Word sets text in the PDF font `base_font` in a face whose widths the export fitted it
+/// to: a family Word has wherever it runs ([`fit::word_ships`]), which the Word export also writes
+/// a face it lacks and doesn't embed in (its substitute, [`embed::Plan`]), or one the document
+/// embeds (`embedded`). What is left is text whose font names no family: Word sets it in the
+/// document's default face, in widths nothing measured, which may set its lines wider than the
+/// PDF's, so that lines filling the PDF's measure would not fit it.
+fn sets_known_face(base_font: &str, embedded: &[String]) -> bool {
+    word_font(base_font).is_some_and(|f| fit::word_ships(&f) || embedded.contains(&f))
+}
+
+/// Whether Word sets every glyph of the paragraph `runs` in a face whose widths the export fitted
+/// it to ([`sets_known_face`]).
 fn sets_own_widths(runs: &[crate::layout::Run], embedded: &[String]) -> bool {
-    runs.iter().filter(|r| !r.text.trim().is_empty()).all(|r| {
-        let family = word_font(&r.block.font);
-        family.is_some_and(|f| fit::word_ships(&f) || embedded.contains(&f))
+    runs.iter().filter(|r| !r.text.trim().is_empty()).all(|r| sets_known_face(&r.block.font, embedded))
+}
+
+/// [`sets_own_widths`] for the cells of table `t`: each cell's font and its runs' fonts.
+fn table_sets_own_widths(t: &Table, embedded: &[String]) -> bool {
+    t.rows.iter().flatten().filter(|c| !c.text.trim().is_empty()).all(|c| {
+        sets_known_face(&c.font, embedded) && c.runs.iter().filter(|r| !r.text.trim().is_empty()).all(|r| sets_known_face(&r.font, embedded))
     })
 }
 
@@ -948,11 +959,11 @@ struct Builder<'a> {
     /// a page's columns after the first flow of it.
     flow_top: Option<f64>,
     flow_start: usize,
-    /// Whether Word sets the page or column being flowed as tall as the PDF: its paragraphs in
-    /// the PDF's widths ([`sets_own_widths`]), and no table, whose lines are set at the page's
-    /// pitch rather than their own. Only then does its first paragraph start as far down as the
-    /// PDF's: the room above it otherwise keeps text Word sets taller than the PDF on the page,
-    /// which ends at the section's bottom margin.
+    /// Whether Word sets the page or column being flowed as tall as the PDF: its paragraphs' and
+    /// tables' text in faces whose widths it was fitted to ([`sets_own_widths`]), which leaves out
+    /// only text whose font names no family. Only then does its first paragraph start as far down
+    /// as the PDF's: the room above it otherwise keeps text Word may set taller than the PDF on
+    /// the page, which ends at the section's bottom margin.
     true_height: bool,
     /// Whether the section of the page being flowed shows a header part, its own or an empty
     /// one. Word starts the body below the header's last line where that reaches past the top
@@ -1587,10 +1598,10 @@ impl<'a> Builder<'a> {
         }
         // Lines set from the left wrap at the text block's right edge, a right indent from the
         // column's (`w:ind w:right`, ECMA-376 Part 1 §17.3.1.12), never short of a line the PDF set.
-        // A tab stop set past that edge (a leader's) keeps its room. Text Word draws in a
-        // substitute ([`sets_own_widths`]) keeps the column's room and is justified to its edge:
-        // the substitute's lines may be wider than the PDF's, and justified ones stretched or
-        // squeezed to an edge they don't fill.
+        // A tab stop set past that edge (a leader's) keeps its room. Text in a face whose widths
+        // the export doesn't know ([`sets_own_widths`]: one whose font names no family) keeps the
+        // column's room and is justified to its edge: its lines may be wider than the PDF's, and
+        // justified ones stretched or squeezed to an edge they don't fill.
         let edge = self.text_edge.filter(|e| e.is_finite() && own_widths).unwrap_or(right);
         if matches!(p.props.align, None | Some(Align::Left) | Some(Align::Justify)) {
             let stops = p.props.tabs.iter().flatten().map(|t| left + f64::from(t.pos));
@@ -1706,7 +1717,7 @@ impl<'a> Builder<'a> {
         self.flow_start = self.body.len();
         self.true_height = page_items.iter().all(|it| match it {
             Item::Para(runs, _) => sets_own_widths(runs, &self.embedded),
-            Item::Table(_) => false,
+            Item::Table(t) => table_sets_own_widths(t, &self.embedded),
             Item::Img(_) | Item::PageBreak => true,
         });
         self.flowed_bottom = None;
