@@ -6748,6 +6748,24 @@ fn page_with_form(dict: &[(&str, Object)], content: &[u8], prefix: &str, page_st
     (reopen(&doc), artwork)
 }
 
+/// #8903: a Form's `/BBox` may name any two opposite corners (ISO 32000-2 §7.9.5), so artwork
+/// whose box is written top first, or right to left, is listed where its box puts it.
+#[test]
+fn form_artwork_is_listed_whichever_corners_its_box_names() {
+    let content = b"0 0 1 rg 0 0 100 50 re f";
+    let (doc, _) = page_with_form(&[], content, "", None);
+    let expected = images::page_images(&doc, 0).unwrap();
+    assert_eq!(expected.len(), 2);
+    for corners in [[0, 50, 100, 0], [100, 0, 0, 50], [100, 50, 0, 0]] {
+        let (doc, _) = page_with_form(&[("BBox", Object::Array(corners.map(Object::Int).to_vec()))], content, "", None);
+        let listed = images::page_images(&doc, 0).unwrap();
+        assert_eq!(listed.len(), expected.len(), "{corners:?}: both placements are listed");
+        for (got, want) in listed.iter().zip(&expected) {
+            assert!(got.is_form && close(got.rect, want.rect), "{corners:?}: {:?} where {:?} was expected", got.rect, want.rect);
+        }
+    }
+}
+
 /// #2964 / #3005: Ungroup draws a form's content in place of one of its `Do`s, so its text is the
 /// page's own and edits like any other. Its fonts are merged under fresh names where the page's
 /// clash, the form object and the other placement stay as they were, and a page sharing the
