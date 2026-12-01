@@ -2,7 +2,7 @@ use super::types::{AddedImage, AddedText};
 use super::{
     Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
 };
-use pdfcraft_fonts::{ShapedCluster, latin_has, shape_latin, win_ansi_encodable};
+use pdfcraft_fonts::{ShapedCluster, latin_has, shape_latin_run, win_ansi_encodable};
 
 pub(super) fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect())).unwrap_or_default()
@@ -115,18 +115,27 @@ fn thai_lines(t: &AddedText, para: &str, width: f64, paragraph: usize) -> Result
             })),
         }
     }
-    Ok(wrap_words(thai_words(atoms), width, paragraph))
+    Ok(wrap_words(thai_words(atoms), width, paragraph, para))
 }
 
 /// `words` (each a list of text and advance, with the spaces that follow it) laid into rows no
 /// wider than `width`: a word that doesn't fit what is left of a row starts the next one, and only
 /// a word wider than a whole row is split, between its clusters.
-fn wrap_words(words: Vec<Vec<(String, f64)>>, width: f64, paragraph: usize) -> Vec<WrappedLine> {
+fn wrap_words(words: Vec<Vec<(String, f64)>>, width: f64, paragraph: usize, source: &str) -> Vec<WrappedLine> {
     let mut rows = ThaiRows { width, paragraph, lines: Vec::new(), line: String::new(), used: 0.0 };
     for word in words {
         rows.push_word(word);
     }
     rows.lines.push(WrappedLine { logical: rows.line.clone(), text: rows.line, rtl: false, paragraph });
+    // Atoms omit bidi controls. Count their characters, including the spaces dropped at a wrap,
+    // and recover each row's logical text up to the start of the next painted character.
+    let mut next = source.char_indices().filter(|&(_, c)| !is_bidi_control(c)).skip(1);
+    let mut start = 0;
+    for row in &mut rows.lines {
+        let end = next.nth(row.logical.chars().count().saturating_sub(1)).map_or(source.len(), |(offset, _)| offset);
+        row.logical = source.get(start..end).unwrap_or_default().to_owned();
+        start = end;
+    }
     rows.lines
 }
 
@@ -431,7 +440,7 @@ fn shape_segment(script: Option<ShapedScript>, text: String, rtl: bool) -> Resul
         ShapedScript::Arabic => shape_arabic(&text, rtl),
         ShapedScript::Hebrew => shape_hebrew(&text, rtl),
         ShapedScript::Thai => shape_thai(&text),
-        ShapedScript::Latin => shape_latin(&text),
+        ShapedScript::Latin => shape_latin_run(&text, rtl),
     };
     shaped.map(Piece::Shaped).map_err(|error| ShapeFailure { script, error, text })
 }
@@ -522,8 +531,8 @@ pub fn text_width(t: &AddedText) -> f64 {
 }
 
 #[cfg(test)]
-mod thai_wrap_tests {
-    use super::{thai_words, wrap_words};
+mod wrap_tests {
+    use super::{AddedText, Piece, shaped_layout, thai_words, wrap_words};
 
     /// One atom per character, each `advance` wide: what shaping hands over, without a Thai face.
     fn atoms(text: &str, advance: f64) -> Vec<(String, f64)> {
@@ -545,18 +554,47 @@ mod thai_wrap_tests {
 
     #[test]
     fn words_wrap_whole_and_only_an_overlong_word_is_split() {
-        let visual = |words, width| wrap_words(words, width, 0).into_iter().map(|line| line.text).collect::<Vec<_>>();
+        let visual = |words, width, source| wrap_words(words, width, 0, source).into_iter().map(|line| line.text).collect::<Vec<_>>();
         let words = || vec![vec![("ab".into(), 2.0), (" ".into(), 1.0)], vec![("cd".into(), 2.0)]];
-        assert_eq!(visual(words(), 10.0), ["ab cd"]);
+        assert_eq!(visual(words(), 10.0, "ab cd"), ["ab cd"]);
         // The space that ends a row hangs past it, and the next row doesn't begin with it.
-        assert_eq!(visual(words(), 3.0), ["ab", "cd"]);
-        let rows = wrap_words(words(), 3.0, 0);
+        assert_eq!(visual(words(), 3.0, "ab cd"), ["ab", "cd"]);
+        let rows = wrap_words(words(), 3.0, 0, "ab cd");
         assert_eq!(rows.iter().map(|line| line.logical.as_str()).collect::<String>(), "ab cd");
         let long = vec![vec![("a".into(), 2.0), ("b".into(), 2.0), ("c".into(), 2.0)]];
-        assert_eq!(visual(long, 3.0), ["a", "b", "c"]);
+        assert_eq!(visual(long, 3.0, "abc"), ["a", "b", "c"]);
         // Spaces that open a paragraph stay, and a word too wide for the rest of their row is split.
         let opening = vec![vec![(" ".into(), 1.0)], vec![("a".into(), 2.0), ("b".into(), 2.0)]];
-        assert_eq!(visual(opening, 3.0), [" a", "b"]);
-        assert_eq!(visual(Vec::new(), 3.0), [""]);
+        assert_eq!(visual(opening, 3.0, " ab"), [" a", "b"]);
+        assert_eq!(visual(Vec::new(), 3.0, ""), [""]);
+    }
+
+    #[test]
+    fn review_thai_rows_preserve_bidi_controls_in_their_source_spans() {
+        let source = "\u{200E}ก\u{061C}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E} \u{2066}Б\u{2067}\u{2068}\u{2069}";
+        let first = "\u{200E}ก\u{061C}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E} \u{2066}";
+        let second = "Б\u{2067}\u{2068}\u{2069}";
+        let words = || vec![atoms("ก ", 1.0), atoms("Б", 1.0)];
+        let wide = wrap_words(words(), 10.0, 0, source);
+        assert_eq!((&*wide[0].text, &*wide[0].logical), ("ก Б", source));
+        let narrow = wrap_words(words(), 2.0, 0, source);
+        let rows: Vec<_> = narrow.iter().map(|row| (row.text.as_str(), row.logical.as_str())).collect();
+        assert_eq!(rows, [("ก", first), ("Б", second)]);
+    }
+
+    #[test]
+    fn review_inter_clusters_follow_the_resolved_cyrillic_run_direction() {
+        let t = AddedText::default();
+        for (text, expected) in [("АБВ", "АБВ"), ("А\u{202E}БВ\u{202C}", "АВБ"), ("А\u{202E}Ви\u{0306}\u{202C}", "Аи\u{0306}В")] {
+            let (pieces, _) = shaped_layout(&t, text, false).map_err(super::EditError::from).unwrap();
+            let painted: String = pieces
+                .iter()
+                .flat_map(|piece| match piece {
+                    Piece::Shaped(clusters) => clusters.iter().map(|cluster| cluster.text.as_str()),
+                    Piece::Latin(_) => panic!("the Cyrillic glyphs must be shaped in Inter"),
+                })
+                .collect();
+            assert_eq!(painted, expected, "visual glyph order for {text:?}");
+        }
     }
 }

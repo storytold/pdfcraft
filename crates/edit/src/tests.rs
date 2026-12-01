@@ -1763,6 +1763,17 @@ fn cyrillic_update_keeps_the_missing_arabic_face_fallback() {
     assert!(streams(&doc, 0).iter().any(|stream| stream.contains("(?????) Tj")), "the unavailable Arabic glyphs use visible placeholders");
 }
 
+fn added_actual_text(doc: &Document) -> String {
+    streams(doc, 0)
+        .iter()
+        .flat_map(|s| pdfcraft_content::parse(s.as_bytes()).ops)
+        .filter(|op| op.is("BDC"))
+        .filter_map(|op| {
+            op.operands.get(1).and_then(Object::as_dict).and_then(|d| d.get(b"ActualText")).and_then(Object::as_string).map(|s| s.to_text())
+        })
+        .collect()
+}
+
 /// Soft wrapping must keep word separators in both PDF ActualText and extracted text.
 #[test]
 fn wrapped_cyrillic_actual_text_retains_word_separators() {
@@ -1773,19 +1784,35 @@ fn wrapped_cyrillic_actual_text_retains_word_separators() {
         assert!(added::lines(&text).len() > 1, "the regression must wrap: {original}");
         add_content(&mut doc, 0, &Content::Text(text)).unwrap();
         let doc = reopen(&doc);
-        let actual: String = streams(&doc, 0)
-            .iter()
-            .flat_map(|s| pdfcraft_content::parse(s.as_bytes()).ops)
-            .filter(|op| op.is("BDC"))
-            .filter_map(|op| {
-                op.operands.get(1).and_then(Object::as_dict).and_then(|d| d.get(b"ActualText")).and_then(Object::as_string).map(|s| s.to_text())
-            })
-            .collect();
+        let actual = added_actual_text(&doc);
         // Explicit paragraph breaks already have separate visual lines; do not invent a space.
         let expected = original.replace('\n', "");
         assert_eq!(actual, expected, "wrapped ActualText must preserve the logical phrase");
         let extracted: String = text::text_lines(&doc, 0).unwrap().into_iter().filter(|line| line.text != "Hi").map(|line| line.text).collect();
         assert_eq!(extracted, expected, "copy/search text must retain wrapped separators");
+    }
+}
+
+#[test]
+fn review_actual_text_preserves_cyrillic_overrides() {
+    let mut doc = fixture();
+    let original = "А\u{202E}БВ\u{202C}";
+    let text = AddedText { text: original.into(), rect: [72.0, 550.0, 200.0, 700.0], ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(text)).unwrap();
+    assert_eq!(added_actual_text(&reopen(&doc)), original);
+}
+
+#[test]
+fn review_thai_actual_text_preserves_bidi_marks() {
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        return;
+    }
+    for (original, width, rows) in [("ก\u{200E}Б", 128.0, 1), ("ก\u{200E} Б\u{200F} ก", 16.0, 3)] {
+        let mut doc = fixture();
+        let text = AddedText { text: original.into(), rect: [72.0, 550.0, 72.0 + width, 700.0], size: 16.0, ..Default::default() };
+        assert_eq!(added::lines(&text).len(), rows);
+        add_content(&mut doc, 0, &Content::Text(text)).unwrap();
+        assert_eq!(added_actual_text(&reopen(&doc)), original);
     }
 }
 

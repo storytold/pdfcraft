@@ -107,7 +107,12 @@ pub fn latin_has(c: char) -> bool {
 /// accents and other marks kept with their letter. [`GlyphError::Missing`] when the face lacks a
 /// character.
 pub fn shape_latin(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
-    shape_script(text, false, ShapedScript::Latin)
+    shape_latin_run(text, false)
+}
+
+/// Shape a directional Latin, Greek or Cyrillic run in bundled Inter, with clusters in drawing order.
+pub fn shape_latin_run(text: &str, rtl: bool) -> Result<Vec<ShapedCluster>, GlyphError> {
+    shape_script(text, rtl, ShapedScript::Latin)
 }
 
 /// The scripts the bundled face's runs are shaped as.
