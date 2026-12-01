@@ -100,6 +100,7 @@ impl PdfCraftApp {
             if let Some(a) = &self.wingman_files.file {
                 ui.label(&a.name);
                 if ui.button(tl!("Remove attachment")).clicked() {
+                    self.wingman_files.reading = None;
                     self.wingman_files.file = None;
                     self.wingman_files.revision = self.wingman_files.revision.wrapping_add(1);
                 }

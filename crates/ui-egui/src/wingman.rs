@@ -1,4 +1,5 @@
 //! Read the active PDF and submit edits through its permission, undo and view-refresh path.
+mod page_text;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod parity;
 
@@ -128,8 +129,8 @@ const TOOLS: &[(Action, &str)] = &[
         "Find text on one page using the native Find rules. Returns up to 32 matches with UTF-8 byte ranges and snippets; no OCR or edits.",
     ),
     (
-        Action::new("page.read", "Document", false, "page:index start?:index"),
-        "Read selectable text from one PDF page (1-based page, 0-based line offset) and its crop box in PDF coordinates. If there is no text layer, use inspect_visual with this page number and transcribe the approved image.",
+        Action::new("page.read", "Document", false, "page:index start?:index startChar?:index"),
+        "Read selectable text and the crop box from a 1-based page. Continue with next as start (line) and nextChar as startChar (Unicode character), both 0-based. For scans, use inspect_visual on the page.",
     ),
     (
         Action::new("page.comments", "Comments", false, "page:index start?:index"),
@@ -539,11 +540,10 @@ impl Host for PdfHost<'_> {
                         .collect::<Vec<_>>();
                     return Ok(json!({"page":page+1,"matches":matches,"more":more}));
                 }
-                let rows = text.lines().skip(start).take(32).map(|s| s.chars().take(2048).collect::<String>()).collect::<Vec<_>>();
-                let total = text.lines().count();
-                return Ok(
-                    json!({"page":page+1,"crop":info.crop,"rotation":info.rotation,"lines":rows,"totalLines":total,"next":(start.saturating_add(32)<total).then_some(start.saturating_add(32))}),
-                );
+                let start_char = args["startChar"].as_u64().unwrap_or(0) as usize;
+                let chunk = page_text::read(&text, start, start_char)?;
+                return Ok(json!({"page":page+1,"crop":info.crop,"rotation":info.rotation,"lines":chunk.lines,
+                    "totalLines":chunk.total,"next":chunk.next.map(|c| c.0),"nextChar":chunk.next.map(|c| c.1)}));
             }
             "page.comments" => {
                 doc.check_copying().map_err(|e| e.to_string())?;

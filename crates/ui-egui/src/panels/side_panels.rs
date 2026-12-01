@@ -587,10 +587,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let toolbar = active && !app.hotbar_hidden() && !organizing && !expanded;
     let anchor = rail_anchor(app);
     keep_toolbar_in_the_margin(app);
-    let width = ui.ctx().content_rect().width();
-    #[cfg(not(target_arch = "wasm32"))]
-    let width = if app.wingman_open { ui.available_width() } else { width };
-    fit_tools_to_window(app, width);
+    fit_tools_to_window(app, ui.ctx().content_rect().width());
     refresh_specs(app);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while

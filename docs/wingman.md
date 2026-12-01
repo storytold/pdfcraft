@@ -2,6 +2,8 @@
 
 [Command index](wingman-commands.md) · [Capability map](wingman-parity.md)
 
+Wingman is available in the native desktop app. Web builds do not show the **Show Wingman pane** setting.
+
 Enable **Show Wingman pane** in Preferences → General, then select the labeled **Wingman** tile at the right of the mode toolbar. You can configure a model and chat from Home; opening a PDF makes its page and editing tools available. Drag the pane’s left edge to resize it.
 
 Use `@document`, `@page`, or `@selection` to specify context. Ask to find a phrase on a page (optionally case-sensitive or whole words), read page text or comment threads, add a bookmark, place a sticky note, reply to a reviewer, or move, rotate or duplicate pages. Pages are numbered from 1; annotation indices start at 0. Sticky-note coordinates are PDF user-space points as reported by the page tool, not screen coordinates.
