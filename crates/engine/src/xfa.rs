@@ -1015,14 +1015,15 @@ impl<'a, 'b> Runner<'a, 'b> {
             Err(pdfcraft_xfa::PropRefused::Invalid(_)) if copied => {}
             Ok(true) => {
                 self.ov_dirty = true;
-                // Only a change the field takes (its tooltip, validation, data picture or
-                // character limit) needs the form laid out again; others are kept for scripts.
+                // Metadata, named values and screen-reader text are kept for scripts; the
+                // pages don't show them, so they need no layout.
                 self.restyle_pending |= pdfcraft_xfa::restyle::draws(path);
                 if !copied {
                     self.changes.properties += 1;
                 }
-                // A validation script turned off changes the events, and a field's data picture
-                // or value element change the value scripts read: the tree is rebuilt for those.
+                // A validation script turned off changes the events, and a field's items,
+                // pictures or value element change the value scripts read (a radio button's on
+                // value): the tree is rebuilt for those.
                 let structural = (path.starts_with("validate#") && attr == Some("scriptTest")) || pdfcraft_xfa::restyle::changes_live_value(path);
                 // A later script in this event reads the change with the copy of the form it is
                 // given, which needs no copying again.
@@ -2127,10 +2128,10 @@ mod tests {
         assert!(!out.alerts.iter().any(|m| m.text == "submitted"), "{:?}", out.alerts);
     }
 
-    /// A click script's property changes take effect: the field it makes mandatory is Required,
-    /// a tooltip is set, and a border fill is kept; a later event's script reads them back; a
-    /// colour that isn't one is refused with a note. Undo takes the whole event back, redo brings
-    /// it again, and the saved file keeps it.
+    /// A click script's property changes take effect: the field it fills is drawn filled, the
+    /// field it makes mandatory is Required, a tooltip is set; a later event's script reads them
+    /// back; a colour that isn't one is refused with a note. Undo takes the whole event back,
+    /// redo brings it again, and the saved file keeps it.
     #[test]
     fn property_changes_from_a_click_take_effect_and_are_kept() {
         let bytes = with_scripts(
@@ -2144,17 +2145,18 @@ mod tests {
             let d = s.get(id).unwrap();
             let field = |n: &str| d.form.iter().find(|f| f.name.ends_with(n)).cloned().unwrap();
             (
+                page_ops(&d.bytes).contains(FILL),
                 field("qty").has(pdfcraft_forms::flags::REQUIRED),
                 field("price").tooltip.clone(),
                 pdfcraft_xfa::overrides(&pdfcraft_cos::Document::open(d.bytes.clone()).unwrap()).props().len(),
             )
         };
         let before = state(&s);
-        assert_eq!(before, (false, None, 0));
+        assert_eq!(before, (false, false, None, 0));
         let out = s.run_javascript(id, "", Some("hello")).unwrap();
         assert!(out.error.is_none(), "{out:?}");
         let after = state(&s);
-        assert_eq!(after, (true, Some("Unit price".to_string()), 2));
+        assert_eq!(after, (true, true, Some("Unit price".to_string()), 2));
         assert!(out.console.iter().any(|l| l.contains("\"blue\" is not a colour")), "{out:?}");
         // One undo step.
         s.undo(id).unwrap();
@@ -2169,6 +2171,7 @@ mod tests {
         let mut again = crate::Session::new();
         let reopened = again.open("saved.pdf", None, saved, None).unwrap();
         let d = again.get(reopened).unwrap();
+        assert!(page_ops(&d.bytes).contains(FILL));
         assert!(d.form.iter().find(|f| f.name.ends_with("qty")).unwrap().has(pdfcraft_forms::flags::REQUIRED));
         assert_eq!(d.form.iter().find(|f| f.name.ends_with("price")).unwrap().tooltip.as_deref(), Some("Unit price"));
         let out = again.run_javascript(reopened, "", Some("legacy")).unwrap();
@@ -2196,27 +2199,26 @@ mod tests {
         assert_eq!(written(&s), (Some("Unit price".to_string()), true));
     }
 
-    /// Scripts that change fields' properties when the form opens (as Ontario's forms give
-    /// hundreds of fields a tooltip in FormCalc) lay the form out once, and the note opening
-    /// leaves counts the changes.
+    /// Scripts that colour fields when the form opens (as Ontario's forms do in FormCalc,
+    /// `$.font.fill.color.value = "0,0,255"`, on hundreds of fields) lay the form out once, and
+    /// the note opening leaves counts the changes.
     #[test]
     fn opening_scripts_that_change_properties_take_effect() {
         let template = pdfcraft_xfa::fixtures::scripted_template().replace(
             r#"<field name="price" w="2in" h="0.3in"><ui><numericEdit/></ui>"#,
-            r#"<field name="price" w="2in" h="0.3in"><ui><numericEdit/></ui><event activity="initialize"><script>$.assist.toolTip.value = "Unit price"</script></event>"#,
+            r#"<field name="price" w="2in" h="0.3in"><ui><numericEdit/></ui><event activity="initialize"><script>$.border.fill.color.value = "51,102,153"</script></event>"#,
         );
         let bytes = pdfcraft_xfa::fixtures::shell(&template);
         let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
         pdfcraft_xfa::render_into(&mut doc).unwrap();
-        let tip = |doc: &pdfcraft_cos::Document| pdfcraft_forms::fields(doc).into_iter().find(|f| f.name.ends_with("price")).and_then(|f| f.tooltip);
-        assert_eq!(tip(&doc), None);
+        assert!(!page_ops(&pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).contains(FILL));
         let tpl = template_of_doc(&doc);
         let mut out = JsOutput::default();
         let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, time_scale: 1, highlight: false, relaid: false };
         let changes = on_open(&mut doc, &tpl, &mut run).unwrap();
         assert_eq!(changes.properties, 1, "{changes:?}");
         assert!(changes.describe().contains("1 changed property"));
-        assert_eq!(tip(&doc).as_deref(), Some("Unit price"));
+        assert!(page_ops(&pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).contains(FILL));
     }
 
     fn template_of_doc(doc: &pdfcraft_cos::Document) -> Template {
@@ -2344,7 +2346,8 @@ xfa.host.messageBox(tail.unit.name + "|" + (tail.border.edge.thickness + "/" + t
         let required = |d: &crate::Document| d.form.iter().filter(|f| f.flags & pdfcraft_forms::flags::REQUIRED != 0).count();
         let (s, id, _) = open(r#"name="u1""#, r#"name="u2""#);
         let d = s.get(id).unwrap();
-        assert_eq!(required(d), 1, "named: the one written to");
+        assert_eq!(page_ops(&d.bytes).matches(FILL).count(), 1, "named: the one written to");
+        assert_eq!(required(d), 1);
         let (s, id, out) = open("", "");
         let d = s.get(id).unwrap();
         assert_eq!(page_ops(&d.bytes).matches(FILL).count(), 0, "unnamed: on neither");
@@ -2845,10 +2848,60 @@ $host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row
         assert_eq!((said(), said()), (vec!["New message".to_string()], vec!["New message".to_string()]));
     }
 
-    /// A script that hides every object and gives a field a tooltip, saved and opened again,
-    /// keeps both: the property change waits under its hidden object and shows again with it.
-    /// Fields bound to one data value (`bind match="global"`) share the value, not the property
-    /// change.
+    /// A caption's colour, a check box's on value and a choice list that stops taking typed text,
+    /// set by a click (round two of the property writes): drawn and on the fields, one undo
+    /// step, and kept through save and reopen; a later FormCalc script reads the caption's back.
+    #[test]
+    fn caption_and_item_changes_from_a_click_take_effect_and_are_kept() {
+        let template = pdfcraft_xfa::fixtures::scripted_template().replace(
+            r#"<field name="note" w="4in" h="0.3in"><ui><textEdit/></ui>"#,
+            r#"<field name="note" w="4in" h="0.3in"><ui><choiceList textEntry="1"/></ui><items><text>A</text><text>B</text></items>"#,
+        );
+        let template = template
+            .replace(r#"<subform name="details" layout="tb" presence="hidden">"#, r#"<subform name="details" layout="tb">"#)
+            .replace(
+                r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+                r#"price.caption.font.fill.color.value = "244,15,55"; price.caption.font.posture = "italic"; if (more.items.nodes.item(0).value == "1") more.items.nodes.item(0).value = "Yes"; details.note.ui.choiceList.textEntry = "0"; details.presence = "visible";"#,
+            )
+            .replace(
+                r#"$host.messageBox("FormCalc")"#,
+                r#"$host.messageBox(concat(price.caption.font.fill.color.value, "|", price.caption.font.posture))"#,
+            );
+        let mut s = crate::Session::new();
+        let id = s.open("captions.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let _ = s.take_js_output(id);
+        // The caption's red text, the check box's on state, whether the list takes typed text.
+        let state = |s: &crate::Session| {
+            let d = s.get(id).unwrap();
+            let field = |n: &str| d.form.iter().find(|f| f.name.ends_with(n)).cloned().unwrap();
+            let on = field("more").widgets.iter().find_map(|w| w.on_state.clone());
+            (page_ops(&d.bytes).contains("0.957 0.059 0.216 rg"), on, field("note").has(pdfcraft_forms::flags::EDIT))
+        };
+        let before = state(&s);
+        assert_eq!(before, (false, Some("1".to_string()), true));
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        let after = state(&s);
+        assert_eq!(after, (true, Some("Yes".to_string()), false));
+        s.undo(id).unwrap();
+        assert_eq!(state(&s), before);
+        s.redo(id).unwrap();
+        assert_eq!(state(&s), after);
+        let out = s.run_javascript(id, "", Some("legacy")).unwrap();
+        assert_eq!(out.alerts, [pdfcraft_js::Message::plain("244,15,55|italic")]);
+        let saved = s.save_bytes(id).unwrap();
+        let mut again = crate::Session::new();
+        let reopened = again.open("saved.pdf", None, saved, None).unwrap();
+        let d = again.get(reopened).unwrap();
+        assert!(page_ops(&d.bytes).contains("0.957 0.059 0.216 rg"));
+        assert_eq!(d.form.iter().find(|f| f.name.ends_with("more")).unwrap().widgets.iter().find_map(|w| w.on_state.clone()), Some("Yes".into()));
+        let out = again.run_javascript(reopened, "", Some("legacy")).unwrap();
+        assert_eq!(out.alerts, [pdfcraft_js::Message::plain("244,15,55|italic")]);
+    }
+
+    /// A script that hides every object and colours a field, saved and opened again, keeps both:
+    /// the property change waits under its hidden object and shows again with it. Fields bound to
+    /// one data value (`bind match="global"`) share the value, not the property change.
     #[test]
     fn property_changes_survive_hide_all_and_stay_off_globally_bound_fields() {
         let template = pdfcraft_xfa::fixtures::scripted_template()
@@ -2862,7 +2915,7 @@ $host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row
             )
             .replace(
                 r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
-                r#"details.note.assist.toolTip.value = "Own tip"; details.presence = "visible"; var all = xfa.form.form.page1.nodes; for (var i = 0; i &lt; all.length; i++) { if (all.item(i).className != "field" || all.item(i).name != "legacy") all.item(i).presence = "hidden"; }"#,
+                r#"details.note.fillColor = "51,102,153"; details.presence = "visible"; var all = xfa.form.form.page1.nodes; for (var i = 0; i &lt; all.length; i++) { if (all.item(i).className != "field" || all.item(i).name != "legacy") all.item(i).presence = "hidden"; }"#,
             )
             .replace(r#"$host.messageBox("FormCalc")"#, r#"page1.qty.presence = "visible"
 page1.details.presence = "visible"
@@ -2872,22 +2925,57 @@ page1.note.presence = "visible""#);
         let _ = s.take_js_output(id);
         let out = s.run_javascript(id, "", Some("hello")).unwrap();
         assert!(out.error.is_none(), "{out:?}");
-        // The fields named `note` that show the tooltip.
-        let tips = |d: &crate::Document| d.form.iter().filter(|f| f.name.ends_with("note") && f.tooltip.as_deref() == Some("Own tip")).count();
         let d = s.get(id).unwrap();
-        assert_eq!(tips(d), 0, "hidden: nothing shown");
+        assert!(!page_ops(&d.bytes).contains(FILL), "hidden: nothing drawn");
         let kept = pdfcraft_xfa::overrides(&pdfcraft_cos::Document::open(d.bytes.clone()).unwrap());
         assert_eq!(kept.props().keys().cloned().collect::<Vec<_>>(), ["form[0].page1[0].details[0].note[0]"], "{out:?}");
         let saved = s.save_bytes(id).unwrap();
         let mut again = crate::Session::new();
         let reopened = again.open("saved.pdf", None, saved, None).unwrap();
-        assert_eq!(tips(again.get(reopened).unwrap()), 0);
+        assert!(!page_ops(&again.get(reopened).unwrap().bytes).contains(FILL));
         let out = again.run_javascript(reopened, "", Some("legacy")).unwrap();
         assert!(out.error.is_none(), "{out:?}");
-        assert_eq!(tips(again.get(reopened).unwrap()), 1, "shown again, the one field's; its globally bound twin's is not");
+        let d = again.get(reopened).unwrap();
+        let ops = page_ops(&d.bytes);
+        assert_eq!(ops.matches(FILL).count(), 1, "shown again, the one field filled; its globally bound twin is not");
         let saved = again.save_bytes(reopened).unwrap();
         let doc = pdfcraft_cos::Document::open(saved).unwrap();
         assert_eq!(pdfcraft_xfa::overrides(&doc).props().len(), 1);
+    }
+
+    /// A later script of the same event reads a radio button's value as the form gives it once
+    /// an earlier one changed the button's on value (its items): the form is built again for
+    /// such a change, as it is for the next event, not only refreshed.
+    #[test]
+    fn a_later_script_reads_a_value_an_items_change_moved() {
+        let template = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="s" layout="tb">
+  <exclGroup name="g" layout="lr-tb">
+   <field name="a" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>1</text></items></field>
+   <field name="b" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>2</text></items></field>
+  </exclGroup>
+  <field name="pick" w="1in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">g.rawValue = "1";</script></event></field>
+  <field name="go" w="1in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">g.a.items.nodes.item(0).value = "9";</script></event>
+   <event activity="click"><script contentType="application/x-javascript">xfa.host.messageBox("[" + g.a.rawValue + "]");</script></event>
+  </field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+        let mut s = crate::Session::new();
+        let id = s.open("radio.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(template)), None).unwrap();
+        s.apply(id, crate::Edit::XfaEvent { som: "form[0].s[0].pick[0]".into(), activity: "click".into() }).unwrap();
+        let _ = s.take_js_output(id);
+        s.apply(id, crate::Edit::XfaEvent { som: "form[0].s[0].go[0]".into(), activity: "click".into() }).unwrap();
+        let alerts: Vec<String> = s.take_js_output(id).alerts.iter().map(|m| m.text.clone()).collect();
+        // The group still holds "1", which is no longer the button's on value: not chosen.
+        assert_eq!(alerts, ["[null]"]);
     }
 
     /// The form keeps exactly the changes the scripting host lets a script make: what

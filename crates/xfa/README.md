@@ -172,10 +172,12 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   `resolveNode("f.ui.#textEdit.border.fill.color")`). What a script writes to them is a property
   change of the object (`restyle`), kept in `/PCXfaOverrides /Props` for an object the template
   makes once and applied to the template before the layout, so later scripts, undo, save and
-  reopen read it back. A change under `assist`, `validate`, `bind` or `value` is read again by
-  the functions that read the template (`parse::restyle_from`), so the tooltip, the Required
-  flag, the validation's message and script test, the data picture and `maxChars` follow it
-  when the event ends; none of them moves anything on the page. The rules a change must meet
+  reopen read it back. The property group a change falls under is read again by the functions
+  that read the template (`parse::restyle_from`) when the event ends, so the border, fill,
+  edges and corners, font, paragraph, margins, the widget's border, multi-line, scrolling and
+  check box shape, a choice list taking typed text, the caption (font, reserve, label), item
+  lists, the Required flag, tooltip, `maxChars`, pictures, the validation's message and script
+  test and page breaks follow it; the form is laid out again once for the event. The rules a change must meet
   (paths, colours, measurements, whole numbers, sizes) are one crate, `pdfcraft-xfa-rules`
   (re-exported here as `prop_rules`), that this crate and `pdfcraft-js` both depend on, so a
   script never reads back a value the form drops. A property change is kept only for an object
@@ -197,7 +199,8 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, `execEvent`, or
-  the change event per keystroke.
+  the change event per keystroke. Kept but not drawn: `assist.speak` (only the tooltip maps to
+  `/TU`), barcode `dataLength` (barcodes are drawn as text), `keep` on a subform.
   Validate failures show their message and keep the value, as Acrobat does for scripts.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
