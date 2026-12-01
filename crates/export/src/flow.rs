@@ -13,7 +13,7 @@
 //! column and the items in the other. [`bullet_items`] pairs each bullet with its text, so the
 //! text runs on from its bullet and the bullets stay out of table detection.
 
-use super::layout::{Block, Run, first_row, last_row};
+use super::layout::{Block, Run, first_row, last_row, text_end};
 use super::typo::{first_word_width, one_line, same_line, would_fit_next_word};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
@@ -319,14 +319,10 @@ fn hangs(b: &Block) -> bool {
     b.row_boxes.len() > 1 && b.row_boxes.iter().all(|r| (r[0] - start).abs() <= SAME_LEFT)
 }
 
-/// Where a list item's label `a` starts and ends on the page: its box, less the share of its width
-/// the spaces after its text take.
+/// Where a list item's label `a` starts and ends on the page: its box's left edge, and where its
+/// text ends ([`text_end`]).
 fn label_edges(a: &Block) -> [f64; 2] {
-    let chars = a.text.chars().count();
-    let kept = a.text.trim_end().chars().count();
-    let width = (a.rect[2] - a.rect[0]).max(0.0);
-    let right = if chars > 0 { a.rect[0] + width * kept as f64 / chars as f64 } else { a.rect[2] };
-    [a.rect[0], right]
+    [a.rect[0], text_end(a)]
 }
 
 /// At most this many tab stops of a page's lists are kept for [`wrapped_label_items`].

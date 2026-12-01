@@ -371,10 +371,34 @@ pub(crate) fn last_row(b: &Block) -> [f64; 4] {
 /// run after it may be set within that room (a `TJ` adjustment, an italic leaning back), and it
 /// still starts after the row's last glyph. Otherwise, or past the box, the box's right edge.
 fn ink_end(b: &Block) -> f64 {
+    words_end(b).unwrap_or(last_row(b)[2])
+}
+
+/// Where the text of `b`'s last row ends: where its ink ends ([`ink_end`]) when its words are
+/// known; otherwise the share of the row's width its characters take, less the spaces it ends
+/// with, whose advance its box takes in. A leader's last dot and a list item's label end there.
+pub(crate) fn text_end(b: &Block) -> f64 {
+    let row = last_row(b);
+    if let Some(end) = words_end(b) {
+        return end;
+    }
+    let rows = b.row_boxes.len();
+    let text = b.rows.last().filter(|_| rows > 1 && b.rows.len() == rows).map_or(b.text.as_str(), |r| r.text.as_str());
+    let chars = text.chars().count();
+    let kept = text.trim_end().chars().count();
+    if chars == 0 {
+        return row[2];
+    }
+    row[0] + (row[2] - row[0]).max(0.0) * kept as f64 / chars as f64
+}
+
+/// The right edge of the last word on `b`'s last row, when its words are known and it lies within
+/// the row's box.
+fn words_end(b: &Block) -> Option<f64> {
     let end = last_row(b)[2];
     let row = if b.row_words.len() == b.row_boxes.len().max(1) { b.row_words.last() } else { None };
     let words = row.into_iter().flatten().map(|w| w[2]).filter(|x| x.is_finite()).reduce(f64::max);
-    words.filter(|x| *x <= end).unwrap_or(end)
+    words.filter(|x| *x <= end)
 }
 
 /// Per block, whether it continues another on the same line: it starts where that one ends (up to
@@ -641,13 +665,7 @@ fn leader_runs(blocks: &[Block], from: &mut [Option<usize>]) {
                 *slot = Some(ai);
             }
         }
-        // Where the leader's text ends: its box, less the share of it the spaces after it take.
-        let chars = b.text.chars().count();
-        let kept = b.text.trim_end().chars().count();
-        if chars == 0 {
-            continue;
-        }
-        let end = start[0] + (start[2] - start[0]).max(0.0) * kept as f64 / chars as f64;
+        let end = text_end(b);
         let (lo, hi) = (end - overhang(b.size), end + pitch);
         let k = by_start.partition_point(|(x, _)| x.total_cmp(&lo).is_lt());
         let j = by_start.partition_point(|(x, _)| x.total_cmp(&hi).is_le());
