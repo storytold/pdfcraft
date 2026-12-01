@@ -1944,9 +1944,9 @@ fn static_field_names_written_as_the_spec_writes_them_bind_to_the_same_data() {
 }
 
 /// A leading `form` (or `xfa.form`) is the Form DOM when the root subform follows it, so the
-/// template field (and its pictures) is found from a spec-style name; a root subform itself
-/// named `form` (or `xfa`) keeps those steps when it holds what the next one names, as Designer
-/// names its objects.
+/// template field (and its pictures) is found from a spec-style name; under a root subform
+/// itself named `form` (or `xfa`) the steps are kept when that reading reaches the object, as
+/// Designer names its objects, and left out when only the Form DOM reading does.
 #[test]
 fn a_leading_form_step_names_the_form_dom_unless_it_is_the_root_subform() {
     let xml = |body: &str| {
@@ -1964,11 +1964,17 @@ fn a_leading_form_step_names_the_form_dom_unless_it_is_the_root_subform() {
         assert_eq!(crate::data::data_path(&po, som), som_to_path("PurchaseOrder[0].CustomerID[0].FirstName[0]"), "{som}");
     }
     let (nested, _) = parse(&xml(
-        r#"<subform name="form"><subform name="form"><field name="x"><bind><picture>inner</picture></bind></field></subform><field name="x"><bind><picture>outer</picture></bind></field></subform>"#,
+        r#"<subform name="form"><subform name="form"><field name="x"><bind><picture>inner</picture></bind></field></subform><field name="x"><bind><picture>outer</picture></bind></field><field name="Customer"><bind><picture>root</picture></bind></field></subform>"#,
     ))
     .unwrap();
     assert_eq!(picture(&nested, "form[0].form[0].x[0]").as_deref(), Some("inner"));
+    assert_eq!(crate::data::data_path(&nested, "form[0].form[0].x[0]"), som_to_path("form[0].form[0].x[0]"));
     assert_eq!(picture(&nested, "form[0].x[0]").as_deref(), Some("outer"));
+    // When both readings reach a field, the root-subform one is kept.
+    assert_eq!(picture(&nested, "form.form.x").as_deref(), Some("inner"));
+    // `Customer` is only on the root: `form.form.Customer` is the Form DOM, the root and its field.
+    assert_eq!(picture(&nested, "form.form.Customer").as_deref(), Some("root"));
+    assert_eq!(crate::data::data_path(&nested, "form.form.Customer"), som_to_path("form[0].Customer[0]"));
     // Likewise `xfa.form`: a root subform named `xfa` holding a subform `form` keeps both steps.
     let (xfa_root, _) =
         parse(&xml(r#"<subform name="xfa"><subform name="form"><field name="x"><bind><picture>kept</picture></bind></field></subform></subform>"#))

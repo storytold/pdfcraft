@@ -95,9 +95,11 @@ fn som_steps(som: &str) -> Vec<String> {
 
 /// [`som_to_path`] of a SOM in `tpl`'s form, without leading `form` or `xfa.form` steps that
 /// name the Form DOM rather than subforms: ones the root subform's name follows
-/// (`form.PurchaseOrder.…`, XFA 3.3 p. 73). A root subform named `form` (or `xfa`) that holds
-/// an object named by the next step keeps the steps, as `form[0].form[0]` (or
-/// `xfa[0].form[0]`) is then the root and that object, the way Designer names them.
+/// (`form.PurchaseOrder.…`, XFA 3.3 p. 73). Under a root subform named `form` (or `xfa`) such
+/// a name reads two ways: `form[0].form[0].…` (or `xfa[0].form[0].…`) as the root and a child
+/// of it, the way Designer names them, or as the Form DOM and the root. The reading that
+/// reaches a template object wins, the root-subform one when both do; when neither does, the
+/// steps are kept if the root holds an object the next step names.
 fn form_path(tpl: &Template, som: &str) -> DataPath {
     let mut path = som_to_path(som);
     let root = tpl.root.common.name.as_deref();
@@ -110,7 +112,11 @@ fn form_path(tpl: &Template, som: &str) -> DataPath {
     let names_form_dom = prefix > 0
         && root.is_some()
         && name(prefix) == root
-        && !(name(0) == root && name(1).is_some_and(|n| named(&tpl.root.children, n, 0).is_some()));
+        && match (template_node(tpl, &path).is_some(), template_node(tpl, &path[prefix..]).is_some()) {
+            (true, _) => false,
+            (false, true) => true,
+            (false, false) => !(name(0) == root && name(1).is_some_and(|n| named(&tpl.root.children, n, 0).is_some())),
+        };
     if names_form_dom {
         path.drain(..prefix);
     }
@@ -252,7 +258,11 @@ pub(crate) fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Fie
 /// instance of, found as [`template_field`] finds a field. `None` for the root and for a button
 /// of an exclusion group.
 pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a Node> {
-    let path = form_path(tpl, som);
+    template_node(tpl, &form_path(tpl, som))
+}
+
+/// The template object a path from the root subform names, as [`template_object`] finds it.
+fn template_node<'a>(tpl: &'a Template, path: &[(String, usize)]) -> Option<&'a Node> {
     let ((root, _), rest) = path.split_first()?;
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
         return None;
