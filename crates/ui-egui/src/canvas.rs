@@ -1869,6 +1869,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
+    // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
+    // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
+    // beside a page. Canvas controls and page parts handle their own focus and are excluded.
+    // An open form editor has its own focus handoff; leave it to that path.
+    if view.session.forms.focus.is_none()
+        && let Some(pos) = out.canvas.click_at()
+        && !out.pages.iter().any(|page| page.rect.contains(pos))
+    {
+        focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
+    }
     if view.view.continuous
         && let Some(page) = body_out.pressed_page
     {

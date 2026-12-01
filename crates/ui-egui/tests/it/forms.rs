@@ -396,6 +396,16 @@ fn an_open_form_editor_preserves_intentional_focus_in_another_control() {
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").focus();
     h.run_steps(4);
     assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused());
+    let (area, pages) = {
+        let app = h.state();
+        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
+    };
+    let blank = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    click_at(&mut h, blank);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the open form editor retains its existing handoff policy");
 }
 
 #[test]

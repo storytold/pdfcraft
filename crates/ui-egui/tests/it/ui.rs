@@ -2482,3 +2482,37 @@ fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
     support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
     assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::StartDrag));
 }
+
+/// #8999: the reader, rather than the zoom spin button, gets keys after a click beside a page.
+#[test]
+fn clicking_blank_page_view_returns_keyboard_from_zoom() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "50").unwrap();
+    });
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "zoom keeps intentional focus without a click");
+    let (area, pages) = {
+        let app = h.state();
+        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
+    };
+    let p = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the pasteboard click leaves the zoom editor");
+    let before = h.state().views[0].view.zoom;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].view.zoom, before, "reader keys do not edit zoom");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").is_focused(), "other controls retain intentional focus");
+}
