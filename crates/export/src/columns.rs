@@ -102,14 +102,10 @@ fn split(page: &Page, text: &[&Block], grids: &[[f64; 4]], n: usize) -> Option<S
     let gutters = gutters(text, grids, left, width, em, n)?;
     // A ruled table across a gutter, and the text in its cells, stand across the columns.
     let across: Vec<&[f64; 4]> = grids.iter().filter(|g| gutters.iter().any(|e| g[0] < e[0] && g[2] > e[1])).collect();
-    let in_grid = |r: &[f64; 4]| {
-        let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
-        across.iter().any(|g| (g[0]..=g[2]).contains(&x) && (g[1]..=g[3]).contains(&y))
-    };
     // The column a box stands in, `None` across a gutter.
     let side = |r: &[f64; 4]| {
         let k = gutters.partition_point(|g| r[0] >= g[1] - 0.5);
-        (gutters.get(k).is_none_or(|g| r[2] <= g[0] + 0.5) && !in_grid(r)).then_some(k)
+        (gutters.get(k).is_none_or(|g| r[2] <= g[0] + 0.5) && !centred_in(r, &across)).then_some(k)
     };
     let (top_cut, bottom_cut) = bands(text, &side);
     let part_of = |r: &[f64; 4]| {
@@ -579,6 +575,12 @@ fn window(j: usize, n: usize) -> [f64; 2] {
     [centre - half, centre + half]
 }
 
+/// Whether the middle of box `r` lies in one of `grids`: a block in a ruled table's cells.
+fn centred_in(r: &[f64; 4], grids: &[&[f64; 4]]) -> bool {
+    let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    grids.iter().any(|g| (g[0]..=g[2]).contains(&x) && (g[1]..=g[3]).contains(&y))
+}
+
 /// The blocks of `text` (from `left`, `width` wide) in which the gutters of `n` columns are looked
 /// for: those of the stretch of the page between two blocks that span every place a gutter may be
 /// ([`window`]; a title, a full-width caption) that holds the most characters. A block across all
@@ -589,11 +591,7 @@ fn window(j: usize, n: usize) -> [f64; 2] {
 fn slab<'a>(text: &[&'a Block], grids: &[[f64; 4]], left: f64, width: f64, n: usize) -> Vec<&'a Block> {
     let (from, to) = (left + window(0, n)[0] * width, left + window(n.saturating_sub(2), n)[1] * width);
     let wide: Vec<&[f64; 4]> = grids.iter().filter(|g| g[0] <= from && g[2] >= to).collect();
-    let in_wide = |r: &[f64; 4]| {
-        let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
-        wide.iter().any(|g| (g[0]..=g[2]).contains(&x) && (g[1]..=g[3]).contains(&y))
-    };
-    let spans = |b: &Block| (b.rect[0] <= from && b.rect[2] >= to) || in_wide(&b.rect);
+    let spans = |b: &Block| (b.rect[0] <= from && b.rect[2] >= to) || centred_in(&b.rect, &wide);
     let centre = |b: &Block| (b.rect[1] + b.rect[3]) / 2.0;
     let mut across: Vec<f64> = text.iter().filter(|b| spans(b)).map(|b| centre(b)).collect();
     across.sort_by(|a, b| b.total_cmp(a));
