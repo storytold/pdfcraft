@@ -2,10 +2,12 @@
 //! p. 78): `this.border.fill.color.value = "255,0,0"`, `this.mandatory = "error"`. Each
 //! change names the property by its path from the object
 //! (`border#0/fill#0/color#0`, occurrences counted per tag) and sets one attribute of it, or its
-//! text. Applied to the object's property tree, the change is read back by later scripts; the
-//! properties it falls under (`border`, `validate`, …) are then read again by the same functions
-//! that read the template ([`crate::parse::restyle_from`]), so the page and the field's flags
-//! follow it the way they follow the template.
+//! text. Applied to the object's property tree, the change is read back by later scripts. A
+//! change under a property that gives the field something the page needs without laying the
+//! form out again (`assist`, `validate`, `bind`, `value`: a tooltip, whether it is required, its
+//! validation, data picture and character limit) is then read again by the same functions that
+//! read the template ([`crate::parse::restyle_from`]), so the field follows it the way it
+//! follows the template.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -299,38 +301,37 @@ fn props_xml(props: &Props) -> String {
     out
 }
 
-/// Whether the change kept under `key` ([`prop_key`]) can change how the object is laid out or
-/// what its field is: not one to a screen-reader text (`assist.speak`), the object's metadata
-/// (`desc`) or its named values (`extras`), which only scripts read. Changes that can't are put
-/// in the property tree without reading the object again.
+/// Whether the change kept under `key` ([`prop_key`]) can change what the object's field is (see
+/// [`crate::parse::restyle_from`]): one under `assist` (but its screen-reader text, `speak`),
+/// `validate`, `bind` or `value`. Others are put in the property tree, which scripts read,
+/// without reading the object again.
 pub fn draws(key: &str) -> bool {
     let key = key.trim_start_matches('=');
-    !(key.starts_with("assist#0/speak#") || key.starts_with("desc#") || key.starts_with("extras#"))
+    let root = key.split('#').next().unwrap_or("");
+    matches!(root, "assist" | "validate" | "bind" | "value") && !key.starts_with("assist#0/speak#")
 }
 
-/// Whether a change at `path` changes a field's value as the live form gives it to scripts:
-/// its items (a radio button's on value, a list's saved values), its data or edit picture
-/// (`bind`, `ui`, which also make it numeric) or its value element. The live form is built
-/// again for such a change, not only refreshed ([`crate::refresh_props`]).
+/// Whether a change at `path` changes a field's value as the live form gives it to scripts: its
+/// data picture (`bind`) or its value element. The live form is built again for such a change,
+/// not only refreshed ([`crate::refresh_props`]).
 pub fn changes_live_value(path: &str) -> bool {
     let root = path.trim_start_matches('=').split('#').next().unwrap_or("");
-    matches!(root, "items" | "bind" | "ui" | "value")
+    matches!(root, "bind" | "value")
 }
 
 /// Whether the changes `sets` touch what the live form takes from a field besides its property
-/// tree: its items (radio on values, saved values), data and edit pictures (`bind`, `ui`), its
-/// validation (script, message), its display picture (`format`) or its value element. When
+/// tree: its data picture (`bind`), its validation (script, message) or its value element. When
 /// they don't, the live form needs only the tree with them applied ([`apply_props`]), not the
 /// field read again.
 pub(crate) fn live_field_changes(sets: &BTreeMap<String, String>) -> bool {
     sets.keys().any(|k| {
         let root = k.trim_start_matches('=').split('#').next().unwrap_or("");
-        matches!(root, "items" | "bind" | "ui" | "validate" | "format" | "value")
+        matches!(root, "bind" | "validate" | "value")
     })
 }
 
 /// Apply the changes `sets` to `node`: its property tree, and what the properties they fall
-/// under give its layout, fields and instances (see [`crate::parse::restyle_from`]). `true`
+/// under give its field (see [`crate::parse::restyle_from`]). `true`
 /// when not all of it reaches the object: a change past the object's budget is left out (see
 /// [`apply_props`]), and an object whose template the reader cut short ([`Props::cut`]) is
 /// not laid out from its property tree again (that tree lacks what the cut left out), so only
@@ -345,11 +346,7 @@ pub(crate) fn restyle(node: &mut Node, sets: &BTreeMap<String, String>) -> bool 
     if node.common().props.cut {
         cut = true;
     } else if sets.keys().any(|k| draws(k)) {
-        let mut roots: BTreeSet<&str> = sets.keys().filter_map(|k| k.trim_start_matches('=').split('#').next()).collect();
-        // A change to a caption's label, not only to how it is drawn.
-        if sets.keys().any(|k| k.trim_start_matches('=').starts_with("caption#0/value#0")) {
-            roots.insert("caption.value");
-        }
+        let roots: BTreeSet<&str> = sets.keys().filter_map(|k| k.trim_start_matches('=').split('#').next()).collect();
         let xml = props_xml(&props);
         // Written from names and escaped text above, so it parses; should it not, the object
         // keeps its layout and only scripts see the change.

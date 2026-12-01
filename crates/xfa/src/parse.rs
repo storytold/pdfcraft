@@ -765,11 +765,6 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
     (shown, saved)
 }
 
-/// A field's widget: the element in its `<ui>` other than `extras` and `picture`.
-fn ui_widget<'a>(n: XmlNode<'a>) -> Option<XmlNode<'a>> {
-    child(n, "ui").and_then(|u| u.children().find(|c| c.is_element() && c.tag_name().name() != "extras" && c.tag_name().name() != "picture"))
-}
-
 /// The trimmed text of the `inner` child of `n`'s `outer` child (`<ui><picture>`), when it has any.
 fn inner_text(n: XmlNode, outer: &str, inner: &str) -> Option<String> {
     child(n, outer).and_then(|o| child(o, inner)).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
@@ -808,123 +803,17 @@ fn validate_script_of(validate_el: Option<XmlNode>) -> Option<Script> {
     child(v, "script").map(|s| parse_script(s, "validate"))
 }
 
-/// Whether a subform starts on a new page (`breakBefore`, or the deprecated `break` element's
-/// `before`, to a page or content area) and whether it ends its page (`breakAfter`, or `break`'s
-/// `after`), with the page or content area each break names, if any.
-struct PageBreaks {
-    before: bool,
-    after: bool,
-    before_target: Option<String>,
-    after_target: Option<String>,
-}
-
-fn page_breaks(n: XmlNode) -> PageBreaks {
-    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
-    // A break to a page or content area. With no targetType, the default is `auto`: "layout
-    // continues using the current layout container" (XFA 3.3 p. 638), so no break.
-    let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
-    let break_target = |name: &str, break_attr: &str, target_attr: &str| -> Option<String> {
-        children(n, name)
-            .filter(|b| is_page_target(b.attribute("targetType")))
-            .find_map(|b| non_empty(b.attribute("target")))
-            .or_else(|| child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))))
-    };
-    // The deprecated `break` element says both in its `before` and `after` attributes (pp. 632-633).
-    let legacy = |side: &str| child(n, "break").is_some_and(|b| b.attribute(side).is_some_and(|v| v == "pageArea" || v == "contentArea"));
-    let before_target = break_target("breakBefore", "before", "beforeTarget");
-    let after_target = break_target("breakAfter", "after", "afterTarget");
-    PageBreaks {
-        before: break_to_page("breakBefore") || before_target.is_some() || legacy("before"),
-        after: break_to_page("breakAfter") || after_target.is_some() || legacy("after"),
-        before_target,
-        after_target,
-    }
-}
-
-/// `s` trimmed, unless that leaves nothing.
-fn non_empty(s: Option<&str>) -> Option<String> {
-    s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
-}
-
-/// A field's choice list as its widget element `e` says (`open`, `textEntry`), for a field
-/// whose widget is a choice list.
-fn choice_of(e: XmlNode) -> ChoiceList {
-    let open = e.attribute("open").unwrap_or("onEntry");
-    ChoiceList {
-        list_box: matches!(open, "always" | "multiSelect"),
-        multi: open == "multiSelect",
-        editable: e.attribute("textEntry").is_some_and(|t| t == "1" || t == "true"),
-    }
-}
-
-/// A widget's own flags: multi-line (`multiLine`), not scrolling (`vScrollPolicy` for a
-/// multi-line widget, else `hScrollPolicy`, `"off"`) and a round check box (`shape`).
-fn widget_flags(ui_el: Option<XmlNode<'_>>) -> (bool, bool, bool) {
-    let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
-    let no_scroll = ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off"));
-    let check_round = ui_el.is_some_and(|e| e.attribute("shape") == Some("round"));
-    (multiline, no_scroll, check_round)
-}
-
 /// Read again what a script's property changes affect: `x` is an element holding the object's
 /// property elements as they now are (see [`crate::restyle`]), and `touched` says which property
-/// elements the changes were under (`border`, `ui`, `caption`, …; `caption.value` when a change
-/// was to the caption's value). Only what those properties give is read again, by the same
-/// functions that read the template, so the object stays as the template laid it out in
-/// everything else (its value and scripts, and a caption's text unless a change was to it).
+/// elements the changes were under (`assist`, `validate`, …). Only what those properties give
+/// the object's field is read again, by the same functions that read the template, so the
+/// object stays as the template laid it out in everything else: a field's tooltip (`assist`),
+/// character limit (`value`), data picture (`bind`) and validation (`validate`: required, its
+/// message, its script test turned off or on), an exclusion group's tooltip and whether it
+/// must be answered. None of them moves anything on the page.
 pub(crate) fn restyle_from(node: &mut Node, x: XmlNode, touched: &dyn Fn(&str) -> bool) {
-    let c = node.common_mut();
-    if touched("border") {
-        c.border = parse_border(child(x, "border"));
-    }
-    if touched("margin") {
-        c.margin = parse_margin(child(x, "margin"));
-    }
-    if touched("font") {
-        c.font = parse_font(child(x, "font"));
-    }
-    if touched("para") {
-        c.para = parse_para(child(x, "para"));
-    }
     match node {
         Node::Field(f) => {
-            if touched("ui") {
-                let ui_el = ui_widget(x);
-                f.ui_border = ui_el.and_then(|e| parse_border(child(e, "border")));
-                f.ui_margin = parse_margin(ui_el.and_then(|e| child(e, "margin")));
-                f.check_size = ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0);
-                (f.multiline, f.no_scroll, f.check_round) = widget_flags(ui_el);
-                f.picture = inner_text(x, "ui", "picture");
-                // The widget's kind stays the template's; a choice list's options follow it.
-                if f.ui == Ui::ChoiceList
-                    && let Some(e) = ui_el.filter(|e| e.tag_name().name() == "choiceList")
-                {
-                    f.choice = choice_of(e);
-                }
-            }
-            if touched("caption")
-                && let Some(cap) = f.caption.as_mut()
-                && let Some(c) = child(x, "caption")
-            {
-                // A field the template gives no caption keeps none: a change to one would only
-                // make an empty caption take room.
-                let mut warnings = Vec::new();
-                if let Some(changed) = parse_caption(Some(c), &mut warnings) {
-                    let text = touched("caption.value").then(|| caption_text(c)).flatten();
-                    let value = match text {
-                        Some(t) => Value::Text(t),
-                        None => std::mem::replace(&mut cap.value, Value::Empty),
-                    };
-                    *cap = Caption { value, ..changed };
-                }
-            }
-            if touched("items") {
-                let mut warnings = Vec::new();
-                (f.items, f.item_values) = parse_items(x, &mut warnings);
-            }
-            if touched("keep") {
-                f.keep_intact = child(x, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea");
-            }
             if touched("value") {
                 f.max_chars = max_chars_of(child(x, "value"));
             }
@@ -933,9 +822,6 @@ pub(crate) fn restyle_from(node: &mut Node, x: XmlNode, touched: &dyn Fn(&str) -
             }
             if touched("bind") {
                 f.data_picture = inner_text(x, "bind", "picture");
-            }
-            if touched("format") {
-                f.display_picture = inner_text(x, "format", "picture");
             }
             if touched("validate") {
                 let v = child(x, "validate");
@@ -960,28 +846,15 @@ pub(crate) fn restyle_from(node: &mut Node, x: XmlNode, touched: &dyn Fn(&str) -
                 g.required = must_be_filled(child(x, "validate"));
             }
         }
-        Node::Subform(s) => {
-            if touched("break") || touched("breakBefore") || touched("breakAfter") {
-                let breaks = page_breaks(x);
-                (s.break_before_page, s.break_after_page) = (breaks.before, breaks.after);
-                (s.break_before_target, s.break_after_target) = (breaks.before_target, breaks.after_target);
-            }
-        }
-        Node::Area(_) | Node::Draw(_) => {}
+        Node::Subform(_) | Node::Area(_) | Node::Draw(_) => {}
     }
-}
-
-/// The text of a caption element `c` as the property tree holds it: its value's `text`, else the
-/// words of its rich text (`exData`, as scripts read `exData.value`), else none.
-fn caption_text(c: XmlNode) -> Option<String> {
-    let v = child(c, "value")?;
-    child(v, "text").or_else(|| child(v, "exData")).map(text_of).map(|t| t.trim().to_string())
 }
 
 /// A `<field>` element as the model's [`Field`]: its widget kind, caption, value, items,
 /// pictures (edit and data), scripts and access.
 fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
-    let ui_el = ui_widget(n);
+    let ui = child(n, "ui");
+    let ui_el = ui.and_then(|u| u.children().find(|c| c.is_element() && c.tag_name().name() != "extras" && c.tag_name().name() != "picture"));
     let kind = match ui_el.map(|e| e.tag_name().name()) {
         None | Some("textEdit") => Ui::TextEdit,
         Some("numericEdit") => Ui::NumericEdit,
@@ -1002,10 +875,17 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
     let (items, item_values) = parse_items(n, warnings);
     let choice = match (kind == Ui::ChoiceList, ui_el) {
-        (true, Some(e)) => choice_of(e),
+        (true, Some(e)) => {
+            let open = e.attribute("open").unwrap_or("onEntry");
+            ChoiceList {
+                list_box: matches!(open, "always" | "multiSelect"),
+                multi: open == "multiSelect",
+                editable: e.attribute("textEntry").is_some_and(|t| t == "1" || t == "true"),
+            }
+        }
         _ => ChoiceList::default(),
     };
-    let (multiline, no_scroll, check_round) = widget_flags(ui_el);
+    let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
     let validate_message = validate_message_of(validate_el);
     Field {
@@ -1014,9 +894,9 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
-        check_round,
+        check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
-        no_scroll,
+        no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
         caption: parse_caption(child(n, "caption"), warnings),
         value: parse_value(value_el, warnings),
         items,
@@ -1030,7 +910,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
             Some("nonInteractive") => Access::NonInteractive,
             _ => Access::Open,
         },
-        picture: inner_text(n, "ui", "picture"),
+        picture: ui.and_then(|u| child(u, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_picture: inner_text(n, "bind", "picture"),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
@@ -1044,7 +924,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         validate_message,
         required: must_be_filled(validate_el),
         numeric,
-        display_picture: inner_text(n, "format", "picture"),
+        display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
 }
@@ -1165,7 +1045,19 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     }
     let column_widths: Vec<f64> =
         n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
-    let breaks = page_breaks(n);
+    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
+    // A break to a page or content area. With no targetType, the default is `auto`: "layout
+    // continues using the current layout container" (XFA 3.3 p. 638), so no break.
+    let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
+    let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let break_target = |name: &str, break_attr: &str, target_attr: &str| -> Option<String> {
+        children(n, name)
+            .filter(|b| is_page_target(b.attribute("targetType")))
+            .find_map(|b| non_empty(b.attribute("target")))
+            .or_else(|| child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))))
+    };
+    let break_before_target = break_target("breakBefore", "before", "beforeTarget");
+    let break_after_target = break_target("breakAfter", "after", "afterTarget");
     let overflow_target = child(n, "overflow")
         .and_then(|o| non_empty(o.attribute("target")))
         .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
@@ -1176,10 +1068,14 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         scripts: parse_events(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
-        break_before_page: breaks.before,
-        break_after_page: breaks.after,
-        break_before_target: breaks.before_target,
-        break_after_target: breaks.after_target,
+        break_before_page: break_to_page("breakBefore")
+            || break_before_target.is_some()
+            || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+        break_after_page: break_to_page("breakAfter")
+            || break_after_target.is_some()
+            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+        break_before_target,
+        break_after_target,
         overflow_target,
         set: false,
         column_widths,

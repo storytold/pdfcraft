@@ -169,48 +169,35 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
   colour shorthands. FormCalc reads and writes the same property objects (`$.font.fill.color.value`,
   `$.caption.value.text.value`, and a SOM string that runs into properties,
-  `resolveNode("f.ui.#textEdit.border.fill.color")`). What a script writes to them takes effect
-  (`restyle`) on an object the template makes once: each write is a property change of that
-  object, kept in `/PCXfaOverrides /Props` and applied to the template before the layout; the
-  property group it falls under is read again by the functions that read the template
-  (`parse::restyle_from`), so the border, fill, edges and corners, font, paragraph, margins,
-  the widget's border, multi-line, scrolling and check box shape, a choice list taking typed
-  text, caption (font, reserve, label), item lists, the Required flag, tooltip, maxChars,
-  pictures, the validation script's message and page breaks follow
-  it. The rules a change must meet (paths, colours,
-  measurements, whole numbers, sizes) are one crate, `pdfcraft-xfa-rules` (re-exported here as
-  `prop_rules`), that this crate and `pdfcraft-js` both depend on, so a script never reads back a
-  value the form drops. Same-named objects are numbered through unnamed subforms and areas,
-  which add no path segment (XFA 3.3 ch. 3, "Transparent Nodes", pp. 94-95, Example 3.12): the
-  numbers are worked out once, when the template is read (`numbering`, `Common::som_index`),
-  and the layout, the live form scripts run on, the Tab order and the template look-ups all
-  read them, so two `verified` subforms, each in an unnamed subform of one container, are
-  `verified[0]` and `verified[1]` and keep a change each. Scripts resolve names the same way
-  (`form1.yes[1]` is the second `yes` of `form1`, through its unnamed subforms and areas). A
-  property change is kept only for an object the template makes once (`som_made_once`): its
-  path starts at the root subform and each segment names one object that occurs once. So none
-  is kept inside a subform that may repeat (a row's path names another row once one goes), for
+  `resolveNode("f.ui.#textEdit.border.fill.color")`). What a script writes to them is a property
+  change of the object (`restyle`), kept in `/PCXfaOverrides /Props` for an object the template
+  makes once and applied to the template before the layout, so later scripts, undo, save and
+  reopen read it back. A change under `assist`, `validate`, `bind` or `value` is read again by
+  the functions that read the template (`parse::restyle_from`), so the tooltip, the Required
+  flag, the validation's message and script test, the data picture and `maxChars` follow it
+  when the event ends; none of them moves anything on the page. The rules a change must meet
+  (paths, colours, measurements, whole numbers, sizes) are one crate, `pdfcraft-xfa-rules`
+  (re-exported here as `prop_rules`), that this crate and `pdfcraft-js` both depend on, so a
+  script never reads back a value the form drops. A property change is kept only for an object
+  the template makes once (`som_made_once`): its path starts at the root subform and each
+  segment names one object that occurs once, numbered as the SOM numbers above. So none is kept
+  inside a subform that may repeat (a row's path names another row once one goes), for
   page-area content (each page laid out from the area has a copy), or at a SOM path several
   objects have: an unnamed subform, area or draw takes its parent's path, unnamed fields and
   exclusion groups of one container are each `…field[0]` or `…group[0]`, and the later
   instances of a named subform that may repeat count on from its number, which a same-named
   object after it in the template has too. A write to any of these is refused with a console
-  note, by the script and by the form, which ask one record of the template (`SomPaths`), so a
-  script never reads back a change the form won't keep; such a change a file holds is left out
-  with a layout note. How often a subform occurs (`occur`) is read but not changed by scripts.
-  Presence and access are kept by path alone, as they were: set through a path several objects
-  have they are every object's that has it. Who owns which path is worked out once per
-  template. Numbering starts again in a named area while what the area holds binds under the
-  area's container (an area is no data scope), so a field in a named area and a same-named
-  field beside the area have paths of their own and one data value. An unnamed exclusion group's buttons are named under `group[n]` by the layout and
-  the Tab order, as scripts name them. A
-  change makes at most what one object's budget allows; an item list's entries, outside that
-  budget, are the template's, as a change sets an entry but never adds one.
+  note, by the script and by the form, which ask one record of the template (`SomPaths`, worked
+  out once per template), so a script never reads back a change the form won't keep; such a
+  change a file holds is left out with a layout note. How often a subform occurs (`occur`) is
+  read but not changed by scripts. Presence and access are kept by path alone, as they were:
+  set through a path several objects have they are every object's that has it. A change makes
+  at most what one object's budget allows; an item list's entries, outside that budget, are the
+  template's, as a change sets an entry but never adds one.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, `execEvent`, or
-  the change event per keystroke. Kept but not drawn: `assist.speak` (only the tooltip maps to
-  `/TU`), barcode `dataLength` (barcodes are drawn as text), `keep` on a subform.
+  the change event per keystroke.
   Validate failures show their message and keep the value, as Acrobat does for scripts.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
