@@ -137,15 +137,23 @@ fn child_som(parent_som: String, name: &str, index: usize) -> String {
     }
 }
 
+/// Whether a copy of `src` copies its child `k`. Nested repeating subforms copy their first
+/// instance only. A nested subform a script removed every instance of is copied from the
+/// removed one: the new instance is made from the template, where it is there.
+fn copies_child(h: &XHost, src: usize, k: usize) -> bool {
+    match h.nodes.get(k) {
+        Some(c) if c.gone => instance_pattern(h, src, &c.name) == Some(k),
+        Some(c) => !(c.repeatable && c.index > 0),
+        None => false,
+    }
+}
+
 /// Bytes a copy of `src`'s subtree keeps: a node, its name and its SOM (the copy's SOMs differ
 /// in their indices only) for every node [`clone_subtree`] copies.
 fn subtree_bytes(h: &XHost, src: usize, depth: usize) -> usize {
     let Some(n) = h.nodes.get(src).filter(|_| depth <= MAX_DEPTH) else { return 0 };
     let own = std::mem::size_of::<HNode>().saturating_add(n.name.len()).saturating_add(n.som.len());
-    n.children
-        .iter()
-        .filter(|&&k| !h.nodes.get(k).is_some_and(|c| c.gone || c.repeatable && c.index > 0))
-        .fold(own, |sum, &k| sum.saturating_add(subtree_bytes(h, k, depth + 1)))
+    n.children.iter().filter(|&&k| copies_child(h, src, k)).fold(own, |sum, &k| sum.saturating_add(subtree_bytes(h, k, depth + 1)))
 }
 
 /// A copy of `src`'s subtree (values cleared) under `parent`, returning the copy's index.
@@ -184,9 +192,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
     h.nodes.push(template);
     let mut copied = Vec::new();
     for k in kids.iter().copied() {
-        // Nested repeating subforms copy their first instance only.
-        let skip = h.nodes.get(k).is_some_and(|c| c.gone || c.repeatable && c.index > 0);
-        if skip {
+        if !copies_child(h, src, k) {
             continue;
         }
         if let Some(ci) = clone_subtree(h, k, Some(idx), depth + 1) {

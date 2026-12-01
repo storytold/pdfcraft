@@ -1124,6 +1124,23 @@ mod xfa_model {
         let o = run("var p = xfa.form.form1.page1; p._qty.setInstances(0); p._qty.count");
         assert_eq!(o.result.as_deref(), Some("1"), "{o:?}");
         assert!(o.effects.is_empty(), "{o:?}");
+        // An optional subform inside it, removed first, comes back with it: a new instance is
+        // made from the template.
+        let mut f = optional_page_form();
+        let details = &mut f.children[0].children[3];
+        assert_eq!(details.name, "details");
+        (details.occur_min, details.occur_max) = (0, Some(1));
+        let o = run_xfa(
+            "var p = xfa.form.form1.page1; p._details.setInstances(0); var gone = p._details.count; \
+             xfa.form.form1._page1.setInstances(0); xfa.form.form1._page1.setInstances(1); \
+             var q = xfa.resolveNode('form1.page1'); [gone, q._details.count, q.details.note.somExpression].join('/')",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0/1/form1[0].page1[0].details[0].note[0]"));
     }
 
     /// `xfa.host`, `xfa.layout`, `xfa.event` and `app` calls become effects, and messages keep
@@ -1409,21 +1426,22 @@ mod formcalc {
     }
 
     /// FormCalc, too, removes the last instance of a subform with `occur min="0"` and makes it
-    /// again (#8890).
+    /// again (#8890); with no instance, its manager still gives its limits and is still found
+    /// by its bare `_name`.
     #[test]
     fn formcalc_removes_an_optional_subforms_last_instance_and_makes_it_again() {
         let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
         let f = super::xfa_model::optional_page_form();
         let o = run_formcalc(
-            "xfa.form.form1._page1.setInstances(0)\nvar gone = xfa.form.form1._page1.count\nxfa.form.form1._page1.setInstances(1)\n\
-             Concat(gone, \"/\", xfa.form.form1._page1.count, \"/\", xfa.form.form1.page1.table._row.count)",
+            "xfa.form.form1._page1.setInstances(0)\nvar gone = Concat(_page1.count, \":\", _page1.min, \":\", _page1.max)\n\
+             _page1.setInstances(1)\nConcat(gone, \"/\", _page1.count, \"/\", xfa.form.form1.page1.table._row.count)",
             &ev,
             &XfaDoc::default(),
             &f,
             Limits::default(),
         );
         assert_eq!(o.error, None, "{o:?}");
-        assert_eq!(o.result.as_deref(), Some("0/1/1"));
+        assert_eq!(o.result.as_deref(), Some("0:0:1/1/1"));
     }
 
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.

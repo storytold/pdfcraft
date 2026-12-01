@@ -59,6 +59,21 @@ impl Interp<'_> {
         self.h.nodes.get(i).filter(|n| !n.gone)
     }
 
+    /// The nearest node, from the current one up, with a subform named `child` whose every
+    /// instance a script removed: its instance manager is still there (`_child`).
+    fn removed_instances_scope(&self, child: &str) -> Option<usize> {
+        let mut at = Some(self.h.current);
+        // Each step goes to a parent, so at most one step per node.
+        for _ in 0..self.h.nodes.len() {
+            let i = at?;
+            if instance_pattern(self.h, i, child).is_some() {
+                return Some(i);
+            }
+            at = self.h.nodes.get(i).and_then(|n| n.parent);
+        }
+        None
+    }
+
     // ── coercions
 
     /// A node's value as a FormCalc value.
@@ -203,10 +218,14 @@ impl Interp<'_> {
             "xfa" => Val::Xfa,
             _ => {
                 if let Some(child) = name.strip_prefix('_') {
-                    // The instance manager of `child`, looked for like a name.
+                    // The instance manager of `child`, looked for like a name; once a script
+                    // removed every instance, in the scopes from here up.
                     let found = resolve_som(self.h, self.h.current, child);
-                    let Some(&first) = found.first() else { return Err(format!("unknown instance manager _{child}")) };
-                    let parent = self.node(first).and_then(|n| n.parent).ok_or_else(|| format!("unknown instance manager _{child}"))?;
+                    let parent = match found.first() {
+                        Some(&first) => self.node(first).and_then(|n| n.parent),
+                        None => self.removed_instances_scope(child),
+                    };
+                    let parent = parent.ok_or_else(|| format!("unknown instance manager _{child}"))?;
                     return Ok(Val::Im(parent, child.to_string()));
                 }
                 let found = resolve_som(self.h, self.h.current, name);
@@ -284,10 +303,11 @@ impl Interp<'_> {
             }),
             Val::Im(parent, child) => Ok(match name.to_ascii_lowercase().as_str() {
                 "count" => Val::Num(instances(self.h, parent, &child).len() as f64),
-                "min" => Val::Num(instance_pattern(self.h, parent, &child).and_then(|i| self.node(i)).map_or(0.0, |n| n.occur_min as f64)),
-                "max" => {
-                    Val::Num(instance_pattern(self.h, parent, &child).and_then(|i| self.node(i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64))
-                }
+                // The pattern may be a removed instance, which still holds the limits.
+                "min" => Val::Num(instance_pattern(self.h, parent, &child).and_then(|i| self.h.nodes.get(i)).map_or(0.0, |n| n.occur_min as f64)),
+                "max" => Val::Num(
+                    instance_pattern(self.h, parent, &child).and_then(|i| self.h.nodes.get(i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64),
+                ),
                 "classname" => Val::Str("instanceManager".into()),
                 _ => Val::Sink,
             }),
