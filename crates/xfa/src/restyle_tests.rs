@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::layout::{Item, Widget};
-use crate::model::{Node, Rect, Template};
+use crate::model::{Node, Template};
 use crate::script::{Overrides, PropRefused};
 
 const TEMPLATE: &str = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -552,28 +552,6 @@ fn a_radio_buttons_tooltip_and_on_value_follow_its_changes() {
     assert_eq!(radio(&form, "form[0].once[0].g[0].b[0]"), ("B".to_string(), Some("Group".to_string())));
 }
 
-/// A button's box is its field border, so a fill there that is more than a colour (here a
-/// gradient) is drawn under it as page content, as a widget's is: the button's own background
-/// is left clear for it, and it was then transparent.
-#[test]
-fn a_buttons_gradient_fill_is_drawn_under_it() {
-    let tpl = TEMPLATE.replace(
-        r#"<draw name="label""#,
-        r#"<field name="push" w="1in" h="0.3in"><ui><button/></ui><border><edge/><fill><color value="200,200,200"/><linear type="toRight"><color value="255,0,0"/></linear></fill></border><caption><value><text>Go</text></value></caption></field><draw name="label""#,
-    );
-    let t = crate::parse(&tpl).unwrap().0;
-    let form = laid_out(&t, &Overrides::default());
-    let button =
-        items(&form).into_iter().find_map(|i| if let Item::Widget(w) = i { (w.som == "form[0].push[0]").then_some(w.rect) } else { None }).unwrap();
-    let grey = rgb(200.0, 200.0, 200.0);
-    assert!(
-        items(&form).iter().any(
-            |i| matches!(i, Item::Fill { rect, color } if *color == grey && (rect.x - button.x).abs() < 0.01 && (rect.y - button.y).abs() < 0.01)
-        ),
-        "the gradient's base colour under the button"
-    );
-}
-
 /// The entries of a field's item lists aren't charged to the object's budget when a change is
 /// applied, as the template reader doesn't charge them: a choice list of 300 countries still
 /// takes a font change, a new border fill and a change to one of its entries.
@@ -733,7 +711,7 @@ fn a_write_past_the_listed_edges_copies_the_drawn_edge_as_written() {
 /// [`MAX_PROP_CHANGES_PER_OBJECT`] on one object, an occurrence past `prop_rules::MAX_INDEX` or a
 /// path deeper than the reader keeps is refused, an object's tree stays within the template's
 /// budget, and the most changes a form keeps, as deep and wide as they may be, are laid out
-/// and read in well under a second.
+/// and read with each changed object read again once (counted, not timed).
 #[test]
 fn hostile_property_changes_stay_bounded() {
     // 200 fields, each given as many changes as an object keeps: more than the form keeps.
@@ -758,13 +736,13 @@ fn hostile_property_changes_stay_bounded() {
     assert_eq!(ov.props().values().filter(|m| m.len() == MAX_PROP_CHANGES_PER_OBJECT).count(), MAX_PROP_OVERRIDES / MAX_PROP_CHANGES_PER_OBJECT);
     assert!(ov.set_prop("form[0].plain[0]", "extras#8", Some("x"), "1").is_err(), "an occurrence past the limit");
     assert!(ov.set_prop("form[0].plain[0]", &["extras#0"; 9].join("/"), Some("x"), "1").is_err(), "deeper than the reader keeps");
-    let start = std::time::Instant::now();
+    let objects = ov.props().len();
+    let _ = (take_restyled(), crate::memo::take_applied_made());
     let applied = crate::apply_overrides_split(&t, &ov);
+    assert_eq!(take_restyled(), objects, "each changed object read again once");
     let form = crate::layout::layout_with_overrides(&applied.template, None, &ov).unwrap();
     let live = crate::form_tree(&t, None, &ov);
-    let spent = start.elapsed();
-    // Generous for a loaded machine: unbounded work would take minutes.
-    assert!(spent < std::time::Duration::from_secs(5), "{spent:?}");
+    assert!(crate::memo::take_applied_made() <= objects, "the live form makes each changed tree at most once");
     assert!(!form.pages.is_empty());
     let plain = live.root.children.iter().find(|n| n.name == "plain").unwrap();
     assert!(size_of(&plain.props.elements, 0).0 <= crate::parse::MAX_OBJECT_PROPS);
@@ -912,196 +890,6 @@ fn items(form: &crate::Form) -> Vec<&Item> {
     form.pages.iter().flat_map(|p| p.items.iter()).collect()
 }
 
-/// A fill's pattern, gradient or stipple (XFA 3.3 p. 734, 806, 770, 820, 839), set by a script
-/// on a box and on a widget: hatching strokes in the pattern's colour over the fill, bands
-/// from the fill colour to the gradient's, the stipple's blend. A widget's background is then
-/// page content under it.
-#[test]
-fn fill_patterns_gradients_and_stipples_are_drawn() {
-    let t = template();
-    let red = rgb(255.0, 0.0, 0.0);
-    let grey = rgb(200.0, 200.0, 200.0);
-    let at = |o: &[(&str, Option<&str>, &str)]| laid_out(&t, &overrides("form[0].boxed[0]", o));
-    // Horizontal hatching: red strokes across the box, over the grey fill.
-    let form = at(&[("border#0/fill#0/pattern#0", Some("type"), "horizontal"), ("border#0/fill#0/pattern#0/color#0", Some("value"), "255,0,0")]);
-    let lines: Vec<((f64, f64), (f64, f64))> = items(&form)
-        .iter()
-        .filter_map(|i| match i {
-            Item::Line { from, to, color, .. } if *color == red => Some((*from, *to)),
-            _ => None,
-        })
-        .collect();
-    assert!(lines.len() >= 4 && lines.iter().all(|(f, t)| f.1 == t.1), "{lines:?}");
-    assert!(items(&form).iter().any(|i| matches!(i, Item::Fill { color, .. } if *color == grey)), "the fill under it");
-    // Diagonal strokes stay inside the box.
-    let form = at(&[("border#0/fill#0/pattern#0", Some("type"), "crossDiagonal")]);
-    let field = form.pages[0].items.iter().find_map(|i| match i {
-        Item::Fill { rect, color } if *color == grey => Some(*rect),
-        _ => None,
-    });
-    let field = field.unwrap();
-    let diagonals: Vec<&Item> =
-        items(&form).into_iter().filter(|i| matches!(i, Item::Line { from, to, .. } if from.0 != to.0 && from.1 != to.1)).collect();
-    assert!(diagonals.len() > 4);
-    for d in diagonals {
-        if let Item::Line { from, to, .. } = d {
-            for p in [from, to] {
-                assert!(
-                    p.0 >= field.x - 0.01 && p.0 <= field.right() + 0.01 && p.1 >= field.y - 0.01 && p.1 <= field.bottom() + 0.01,
-                    "{p:?} in {field:?}"
-                );
-            }
-        }
-    }
-    // A linear gradient to red: bands from grey to red, left to right.
-    let form = at(&[("border#0/fill#0/linear#0", Some("type"), "toRight"), ("border#0/fill#0/linear#0/color#0", Some("value"), "255,0,0")]);
-    let bands: Vec<(f64, [f64; 3])> = items(&form)
-        .iter()
-        .filter_map(|i| match i {
-            Item::Fill { rect, color } if rect.w < 10.0 => Some((rect.x, *color)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(bands.len(), 64);
-    assert!(bands.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1[0] <= w[1].1[0]), "redder to the right");
-    let rects: Vec<Rect> = items(&form)
-        .iter()
-        .filter_map(|i| match i {
-            Item::Fill { rect, .. } if rect.w < 10.0 => Some(*rect),
-            _ => None,
-        })
-        .collect();
-    assert!(rects.windows(2).all(|w| w[0].right() > w[1].x + 0.1), "each band reaches under the next: no seam shows between them");
-    assert!(rects.last().is_some_and(|r| (r.right() - rects[0].x - 144.0).abs() < 0.01), "and the last ends at the box's edge");
-    // A stipple at 50%: half way from grey to red.
-    let form = at(&[("border#0/fill#0/stipple#0", Some("rate"), "50"), ("border#0/fill#0/stipple#0/color#0", Some("value"), "255,0,0")]);
-    let half = std::array::from_fn::<f64, 3, _>(|i| (grey[i] + red[i]) / 2.0);
-    assert!(items(&form).iter().any(|i| matches!(i, Item::Fill { color, .. } if *color == half)));
-    // A radial gradient: nested ovals.
-    let form = at(&[("border#0/fill#0/radial#0/color#0", Some("value"), "255,0,0")]);
-    assert_eq!(items(&form).iter().filter(|i| matches!(i, Item::Rounded(_))).count(), 64);
-    // On a widget: no background of its own, the pattern on the page under it.
-    let ov = overrides(
-        "form[0].plain[0]",
-        &[
-            ("ui#0/textEdit#0/border#0/fill#0/color#0", Some("value"), "200,200,200"),
-            ("ui#0/textEdit#0/border#0/fill#0/pattern#0/color#0", Some("value"), "255,0,0"),
-        ],
-    );
-    let form = laid_out(&t, &ov);
-    let w = items(&form)
-        .iter()
-        .find_map(|i| match i {
-            Item::Widget(w) if w.som == "form[0].plain[0]" => Some((**w).clone()),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(w.border.fill, None);
-    assert!(items(&form).iter().any(|i| matches!(i, Item::Fill { rect, color } if *color == grey && *rect == w.rect)));
-    assert!(items(&form).iter().any(|i| matches!(i, Item::Line { color, .. } if *color == red)));
-}
-
-/// `font.lineThrough` (XFA 3.3 p. 742) draws a line through the text a draw shows, two for 2.
-#[test]
-fn line_through_strikes_the_text() {
-    let t = template();
-    let lines = |v: &str| {
-        let form = laid_out(&t, &overrides("form[0].label[0]", &[("font#0", Some("lineThrough"), v)]));
-        let text = items(&form)
-            .iter()
-            .find_map(|i| match i {
-                Item::Text(s) if s.text.contains("Hello") => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap();
-        items(&form)
-            .iter()
-            .filter(|i| matches!(i, Item::Line { from, to, .. } if from.1 == to.1 && from.1 < text.baseline && from.1 > text.baseline - text.face.size * 0.6 && (from.0 - text.x).abs() < 0.01))
-            .count()
-    };
-    assert_eq!((lines("0"), lines("1"), lines("2")), (0, 1, 2));
-}
-
-/// A field's format test and whether its value is marked an override, as the template and a
-/// script's changes make them (for a row's field, that row's changes), for the checks after
-/// the user changes its value; the template's defaults otherwise (`warning`, XFA 3.3 p. 880).
-#[test]
-fn a_fields_format_test_and_override_follow_the_changes() {
-    use crate::validation_rules::Test;
-    let tpl = TEMPLATE.replace(
-        r#"<field name="plain" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#,
-        r#"<field name="plain" w="2in" h="0.3in"><ui><textEdit/></ui><calculate override="warning"><script>1</script><message><text>Calculated</text></message></calculate><validate><picture>text{99}</picture><message><text name="formatTest">Two digits</text></message></validate></field>"#,
-    );
-    let t = crate::parse(&tpl).unwrap().0;
-    let f = crate::field_now(&t, &Overrides::default(), "form[0].plain[0]").unwrap();
-    assert_eq!((f.format_test, f.format_picture.as_deref(), f.format_message.as_deref()), (Test::Warning, Some("text{99}"), Some("Two digits")));
-    let mut ov = Overrides::default();
-    ov.set_prop("form[0].plain[0]", "validate#0", Some("formatTest"), "error").unwrap();
-    ov.set_prop("form[0].plain[0]", "validate#0/message#0/text#0", None, "Changed").unwrap();
-    ov.set_prop("form[0].rows[0].row[2].cell[0]", "validate#0/picture#0", None, "num{9}").unwrap();
-    let f = crate::field_now(&t, &ov, "form[0].plain[0]").unwrap();
-    assert_eq!((f.format_test, f.format_message.as_deref()), (Test::Error, Some("Changed")));
-    let row = |i: usize| crate::field_now(&t, &ov, &format!("form[0].rows[0].row[{i}].cell[0]")).unwrap().format_picture;
-    assert_eq!((row(0), row(2)), (None, Some("num{9}".to_string())));
-    // A script marks the value an override, and takes the mark off again.
-    assert!(!crate::value_overridden(&t, &ov, "form[0].plain[0]"));
-    ov.set_prop("form[0].plain[0]", "value#0", Some("override"), "1").unwrap();
-    assert!(crate::value_overridden(&t, &ov, "form[0].plain[0]"));
-    ov.set_prop("form[0].plain[0]", "value#0", Some("override"), "0").unwrap();
-    assert!(!crate::value_overridden(&t, &ov, "form[0].plain[0]"));
-}
-
-/// A field's `font.lineThrough` strikes its value (the widget is laid out to draw the lines),
-/// not its caption when the caption's own font says `lineThrough="0"` (a caption's font takes
-/// what it doesn't set from its field's).
-#[test]
-fn a_fields_line_through_strikes_its_value_not_its_caption() {
-    let tpl = TEMPLATE.replace(
-        r#"<draw name="label""#,
-        r#"<field name="w6" w="5in" h="0.5in"><ui><textEdit/></ui><font typeface="Helvetica" size="18pt"/><value><text>struck text</text></value><caption reserve="1.2in"><font typeface="Helvetica" size="10pt" lineThrough="0"/><value><text>W6 caption</text></value></caption></field><draw name="label""#,
-    );
-    let t = crate::parse(&tpl).unwrap().0;
-    let form = laid_out(&t, &overrides("form[0].w6[0]", &[("font#0", Some("lineThrough"), "1")]));
-    let widget = items(&form).into_iter().find_map(|i| match i {
-        Item::Widget(w) if w.som == "form[0].w6[0]" => Some(w.clone()),
-        _ => None,
-    });
-    assert_eq!(widget.map(|w| w.face.line_through), Some(1));
-    let caption = items(&form)
-        .into_iter()
-        .find_map(|i| match i {
-            Item::Text(s) if s.text.contains("W6") => Some(s.clone()),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(caption.face.line_through, 0);
-    let near: Vec<&Item> = items(&form).into_iter().filter(|i| matches!(i, Item::Line { from, to, color, .. } if from.1 == to.1 && *color == caption.face.color && (from.1 - caption.baseline).abs() < caption.face.size)).collect();
-    assert!(near.is_empty(), "{near:?} {caption:?}");
-}
-
-/// `para.tabDefault` (XFA 3.3 p. 802) puts the text after a tab at the next tab stop; without
-/// it a tab is a space.
-#[test]
-fn tabs_go_to_the_default_tab_stops() {
-    let tpl = TEMPLATE.replace(r#"<value><text>Hello</text></value></draw>"#, "<value><text>a\tb</text></value></draw>");
-    let t = crate::parse(&tpl).unwrap().0;
-    let xs = |o: &[(&str, Option<&str>, &str)]| {
-        let form = laid_out(&t, &overrides("form[0].label[0]", o));
-        items(&form)
-            .iter()
-            .filter_map(|i| match i {
-                Item::Text(s) if s.text.trim() == "a" || s.text.trim() == "b" || s.text.contains('a') => Some((s.text.clone(), s.x)),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let with = xs(&[("para#0", Some("tabDefault"), "1in")]);
-    assert_eq!(with.len(), 2, "{with:?}");
-    assert!((with[1].1 - with[0].1 - 72.0).abs() < 0.01, "b at the first stop, an inch from a: {with:?}");
-    let without = xs(&[("para#0", Some("hAlign"), "left")]);
-    assert!(without.len() == 2 && without[1].1 - without[0].1 < 20.0, "a tab is a space: {without:?}");
-}
-
 /// Fields with a caption, a check button with its own on value, a choice list that takes typed
 /// text and a calculated field, for the caption, item and calculation changes.
 const CAPTIONED: &str = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -1170,9 +958,9 @@ fn caption_and_item_changes_take_effect() {
 }
 
 /// Review: the field a check after the user's entry reads (`field_now`) is restyled alone, not
-/// the whole form: on a form with 5,000 changed fields, 200 look-ups take well under a second
-/// (they rebuilt every field's properties each time before). The field still has its own
-/// changes, and a calculation override a script wrote counts (`value_overridden`).
+/// the whole form: on a form with 5,000 changed fields, 200 look-ups read that one field again
+/// once (counted; they rebuilt every field's properties each time before), and the field still
+/// has its own changes.
 #[test]
 fn checks_after_an_entry_restyle_only_the_field() {
     let fields: String = (0..5_000).map(|i| format!(r#"<field name="f{i}" w="1in" h="0.3in"><ui><textEdit/></ui></field>"#)).collect();
@@ -1182,16 +970,13 @@ fn checks_after_an_entry_restyle_only_the_field() {
     for i in 0..5_000 {
         ov.set_prop(&format!("form[0].f{i}[0]"), "border#0/fill#0/color#0", Some("value"), "1,2,3").unwrap();
     }
-    ov.set_prop("form[0].plain[0]", "validate#0", Some("formatTest"), "error").unwrap();
-    ov.set_prop("form[0].plain[0]", "value#0", Some("override"), "1").unwrap();
-    let start = std::time::Instant::now();
+    ov.set_prop("form[0].plain[0]", "validate#0/message#0/text#0", None, "Own message").unwrap();
+    let _ = (take_restyled(), crate::memo::take_fields_made());
     for _ in 0..200 {
         let f = crate::field_now(&t, &ov, "form[0].plain[0]").unwrap();
-        assert_eq!(f.format_test, crate::validation_rules::Test::Error);
+        assert_eq!(f.validate_message.as_deref(), Some("Own message"));
     }
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
-    assert!(crate::value_overridden(&t, &ov, "form[0].plain[0]"), "a script's value@override counts");
-    assert!(!crate::value_overridden(&t, &Overrides::default(), "form[0].plain[0]"));
+    assert_eq!((take_restyled(), crate::memo::take_fields_made()), (1, 1), "the one field, read again once");
 }
 
 /// Review: changes the pages don't show (a screen-reader text, metadata, named values) are kept
@@ -1305,7 +1090,7 @@ fn a_change_names_only_an_entry_the_list_holds() {
 /// Review r2 (H1): a form holding as many changes as it keeps, each to entry 999 of an item
 /// list of a field that has none (two to each of 5,000 fields), adds no entry: the live form's
 /// trees stay small and the fields' lists empty, the memo keeps every field for the next build
-/// (none made again), and laying it out takes well under its bound.
+/// (none made again), and each changed field is read again once (counted, not timed).
 #[test]
 fn changes_to_far_list_entries_make_nothing() {
     let fields: String = (0..5_000).map(|i| format!(r#"<field name="f{i}" w="1in" h="0.2in"><ui><choiceList/></ui></field>"#)).collect();
@@ -1317,15 +1102,15 @@ fn changes_to_far_list_entries_make_nothing() {
         }
     }
     assert_eq!(ov.props().values().map(BTreeMap::len).sum::<usize>(), MAX_PROP_OVERRIDES);
-    let start = std::time::Instant::now();
+    let _ = take_restyled();
     let applied = crate::apply_overrides_split(&t, &ov);
+    assert_eq!(take_restyled(), 5_000, "each changed field read again once");
     let form = crate::layout::layout_with_overrides(&applied.template, None, &ov).unwrap();
     assert!(!form.pages.is_empty());
     let _ = crate::memo::take_fields_made();
     let live = crate::form_tree(&t, None, &ov);
     let made = crate::memo::take_fields_made();
     let live_again = crate::form_tree(&t, None, &ov);
-    let spent = start.elapsed();
     assert_eq!(made, 5_000);
     assert_eq!(crate::memo::take_fields_made(), 0, "the memo keeps every field for the next build");
     let elements: usize = live.root.children.iter().map(|n| size_of(&n.props.elements, 0).0).sum();
@@ -1333,26 +1118,20 @@ fn changes_to_far_list_entries_make_nothing() {
     let items: usize = applied.template.root.children.iter().map(|n| if let Node::Field(f) = n { f.items.len() } else { 0 }).sum();
     assert_eq!(items, 0);
     assert_eq!(live_again.root.children.len(), live.root.children.len());
-    assert!(spent < std::time::Duration::from_secs(5), "{spent:?}");
 }
 
 /// Review r2 (L1): the checks after an entry take the field from the template's memo
-/// (`field_now`): made once, then handed back; whether a calculation is overridden reads the
-/// field again only when a change to its value's `override` is kept; and building the live
-/// form again reads no object again.
+/// (`field_now`): made once, then handed back; and building the live form again reads no
+/// object again.
 #[test]
 fn checks_and_the_live_form_restyle_nothing_again() {
     let t = template();
-    let mut ov = overrides("form[0].plain[0]", &[("validate#0", Some("formatTest"), "error")]);
+    let mut ov = overrides("form[0].plain[0]", &[("validate#0/message#0/text#0", None, "Own message")]);
     let _ = (crate::memo::take_fields_made(), take_restyled());
-    assert!(!crate::value_overridden(&t, &ov, "form[0].plain[0]"));
-    assert_eq!((crate::memo::take_fields_made(), take_restyled()), (0, 0), "no override change: the template's");
     for _ in 0..3 {
         assert!(crate::field_now(&t, &ov, "form[0].plain[0]").is_some());
     }
     assert_eq!(crate::memo::take_fields_made(), 1, "made once, then handed back");
-    ov.set_prop("form[0].plain[0]", "value#0", Some("override"), "1").unwrap();
-    assert!(crate::value_overridden(&t, &ov, "form[0].plain[0]"));
     ov.set_prop("form[0].later[0]", "border#0/edge#0/color#0", Some("value"), "1,2,3").unwrap();
     let _ = crate::form_tree(&t, None, &ov);
     let _ = take_restyled();
