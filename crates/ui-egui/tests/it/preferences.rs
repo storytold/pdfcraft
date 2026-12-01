@@ -222,6 +222,25 @@ fn the_last_of_a_zoom_and_a_fit_edit_wins_on_ok() {
         click(&mut h, "OK");
         assert_eq!(h.state().view_defaults.fit, Fit::None, "full screen {full_screen}: the custom zoom is the default");
         assert_eq!(normal_fit_and_zoom(&h), (Fit::None, 1.5), "full screen {full_screen}: the document takes the zoom");
+
+        // A custom zoom, then the saved fit again: the defaults end unchanged in fit, and OK still sets it.
+        let mut h = harness();
+        let saved_fit = h.state().view_defaults.fit;
+        assert_eq!(saved_fit, Fit::Width);
+        h.state_mut().set_option(&egui::Context::default(), "zoom", "50").unwrap();
+        h.run_steps(2);
+        if full_screen {
+            h.state_mut().set_full_screen(true);
+            h.run_steps(3);
+        }
+        assert_eq!(normal_fit_and_zoom(&h).0, Fit::None, "full screen {full_screen}: the document starts on a custom zoom");
+        h.state_mut().open_preferences();
+        h.run_steps(4);
+        crate::support::preferences_page(&mut h, "Documents and view");
+        type_into(&mut h, "Custom zoom (%)", "150");
+        choose(&mut h, "Default zoom", "Fit to width");
+        click(&mut h, "OK");
+        assert_eq!(normal_fit_and_zoom(&h).0, Fit::Width, "full screen {full_screen}: the document takes the saved fit");
     }
 }
 

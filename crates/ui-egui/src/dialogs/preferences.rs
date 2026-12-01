@@ -880,17 +880,13 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             saved.continuous = defaults.continuous;
         }
-        if changes.always_reset || changes.fit {
+        // A staged window compares only its final draft with the saved defaults, so a zoom edit followed by a fit
+        // choice can leave the fit unchanged: either change sets the final fit, and the zoom only with a custom zoom.
+        if changes.always_reset || changes.fit || changes.zoom {
             saved.fit = defaults.fit;
             if defaults.fit == Fit::None {
                 saved.zoom = defaults.zoom;
             }
-        }
-        // A staged window can carry a zoom edit and a later fit choice together: the final fit wins, so the zoom
-        // applies only when the defaults end on a custom zoom.
-        if changes.zoom && defaults.fit == Fit::None {
-            saved.fit = Fit::None;
-            saved.zoom = defaults.zoom;
         }
     } else {
         // The page view's next pass takes the display, fit and zoom from its state and keeps the current page in view.
@@ -901,16 +897,12 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             shown.continuous = defaults.continuous;
         }
-        if changes.always_reset || changes.fit {
+        // As above: either change sets the final fit, and the zoom only with a custom zoom.
+        if changes.always_reset || changes.fit || changes.zoom {
             shown.fit = defaults.fit;
             if defaults.fit == Fit::None {
                 shown.zoom = defaults.zoom;
             }
-        }
-        // As above: the final fit wins over a zoom edit made earlier in the same staged session.
-        if changes.zoom && defaults.fit == Fit::None {
-            shown.fit = Fit::None;
-            shown.zoom = defaults.zoom;
         }
     }
 }
