@@ -620,7 +620,7 @@ pub struct PdfCraftApp {
     pub os_key_store_ids: bool,
     pub cert_viewer: Option<sign_ui::CertViewer>,
     /// The last space audit, written by its job and read by the dialog.
-    pub space_audit: std::sync::Arc<std::sync::RwLock<Vec<pdfcraft_engine::optimize::SpaceUse>>>,
+    pub space_audit: std::sync::Arc<std::sync::RwLock<Option<Vec<pdfcraft_engine::optimize::SpaceUse>>>>,
     /// The document and edit generation `space_audit` was measured from.
     pub(crate) space_audit_of: Option<(DocId, u64)>,
     pub(crate) space_audit_jobs: optimize_ui::SpaceAuditJobs,

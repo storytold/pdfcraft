@@ -270,7 +270,8 @@ fn compress_tool_opens_the_shipped_space_audit() {
     assert!(h.state().dialogs.open_dialogs().is_empty(), "OK closes the audit");
     h.get_by(|n| {
         n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s == "Audit space usage" || s.starts_with("Audit space usage,"))
-    }).click();
+    })
+    .click();
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit");
     assert!(crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_some()));
