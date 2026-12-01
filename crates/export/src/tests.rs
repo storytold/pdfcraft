@@ -4669,6 +4669,34 @@ fn a_paragraph_wraps_at_its_text_block_not_at_a_stray_mark() {
     assert!(!substitute.contains("w:right="), "a substitute keeps the column's room: {substitute}");
 }
 
+/// A page's first paragraph starts as far below the top of the text column as the PDF sets it:
+/// the section's top margin is the smallest the pages leave, and a page whose text starts lower
+/// keeps the difference as its first paragraph's space before.
+#[test]
+fn a_pages_first_paragraph_starts_where_the_pdf_has_it() {
+    let size = 10.0;
+    let para = |text: &str, top: f64| {
+        let row = |k: f64, x1: f64| [72.0, top - k * 12.0 - size, x1, top - k * 12.0];
+        Block {
+            size,
+            font: "ABCDEF+TimesNewRomanPSMT".into(),
+            row_boxes: vec![row(0.0, 400.0), row(1.0, 400.0), row(2.0, 250.0)],
+            ..block(text, 72.0, top - 24.0 - size, 400.0, top)
+        }
+    };
+    let page = |b: Block| Page { width: 612.0, height: 792.0, blocks: vec![b], ..Page::default() };
+    // The first page's text starts 72 pt from the top, the second's 112 pt.
+    let pages =
+        [page(para("The first page starts at the top margin with this paragraph.", 720.0)), page(para("The second page starts lower down.", 680.0))];
+    let xml = part(&docx(&pages, "Top"), "word/document.xml");
+    let spacing =
+        |start: &str| xml.split("<w:p>").find(|p| p.contains(start)).and_then(|p| p.split("<w:spacing").nth(1)).unwrap_or_default().to_string();
+    assert!(xml.contains("w:top=\"1440\""), "a 72 pt top margin: {xml}");
+    assert!(spacing("The first page").contains("w:before=\"0\""), "{xml}");
+    // Its first line's box (12 pt, exactly) tops out at 682 pt: 38 pt (760 twips) below the margin.
+    assert!(spacing("The second page").contains("w:before=\"760\""), "{xml}");
+}
+
 /// A rule the page draws over a paragraph (a footnote's) becomes its top border, and Word adds
 /// the border's line and its distance from the text to the paragraph's height. The rule lies in
 /// the gap the PDF leaves, so the space before shrinks by as much: the paragraph starts as far

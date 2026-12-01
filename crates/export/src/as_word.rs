@@ -940,6 +940,12 @@ struct Builder<'a> {
     /// a page's columns after the first flow of it.
     flow_top: Option<f64>,
     flow_start: usize,
+    /// Whether Word sets the page or column being flowed as tall as the PDF: its paragraphs in
+    /// the PDF's widths ([`sets_own_widths`]), and no table, whose lines are set at the page's
+    /// pitch rather than their own. Only then does its first paragraph start as far down as the
+    /// PDF's: the room above it otherwise keeps text Word sets taller than the PDF on the page,
+    /// which ends at the section's bottom margin.
+    true_height: bool,
     /// The right edge of the text block of the page or column being flowed
     /// ([`measure::text_edge`]): its paragraphs wrap there, not at the section's right margin,
     /// which is the narrowest the document's pages leave and lies further right on most of them.
@@ -997,6 +1003,7 @@ impl<'a> Builder<'a> {
             prev_bottom: None,
             flow_top: None,
             flow_start: 0,
+            true_height: false,
             text_edge: None,
             line_ratio: None,
             step_ratio: None,
@@ -1523,7 +1530,17 @@ impl<'a> Builder<'a> {
                 }
                 gap
             }
-            None => 0.0,
+            // The first thing on the page or column: as far below the top of its text column as
+            // the PDF sets it, as a picture first on it is ([`Builder::flush_pictures`]), when
+            // Word sets what follows as tall as the PDF ([`Builder::true_height`]). A float the
+            // text keeps above and below that lies above it in the column (a figure at the page's
+            // head) pushes its lines below itself: the space is measured from its bottom.
+            None => self.flow_top.filter(|_| self.true_height && self.body.len() == self.flow_start).map_or(0.0, |column_top| {
+                let line_top = lines.first_bottom + pitch;
+                let above = |f: &&[f64; 4]| f[1] >= line_top - FLOAT_SLACK && f[0] < right && left < f[2];
+                let from = self.floats.iter().filter(above).map(|f| f[1]).fold(column_top, f64::min);
+                from - line_top - top
+            }),
         };
         p.props.space_before = Some(layout_number(before.clamp(0.0, MAX_SPACE)) as f32);
         p.props.space_after = Some(0.0);
@@ -1669,6 +1686,11 @@ impl<'a> Builder<'a> {
         self.line_ratio = ratios.get(ratios.len() / 2).copied();
         self.prev_bottom = None;
         self.flow_start = self.body.len();
+        self.true_height = page_items.iter().all(|it| match it {
+            Item::Para(runs, _) => sets_own_widths(runs, &self.embedded),
+            Item::Table(_) => false,
+            Item::Img(_) | Item::PageBreak => true,
+        });
         self.flowed_bottom = None;
         self.used_rules = vec![false; page.rules.len()];
         // Icons set in the text float beside the paragraph that wraps around them (Word only).
