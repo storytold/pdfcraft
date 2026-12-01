@@ -381,6 +381,9 @@ impl Session {
         }
         doc.generation += 1;
         doc.edit_notices = notices;
+        // A field rename says what it rewrote in the document's scripts (and what it couldn't
+        // check); a later edit (which does not rename) clears it, so a stale report is never read.
+        doc.last_rename = cx.last_rename;
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
         doc.xfa_exited.clear();

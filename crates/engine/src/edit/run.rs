@@ -294,6 +294,10 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// What a field rename rewrote in the document's scripts (`None`: no rename this edit):
+    /// how many it rewrote to use the new name, and how many read a name it builds at run
+    /// time and so it couldn't check.
+    pub(crate) last_rename: Option<pdfcraft_forms::RenameReport>,
 }
 
 impl EditCtx {
@@ -348,6 +352,7 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            last_rename: None,
         }
     }
 
@@ -550,6 +555,18 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     if let Some(js) = cx.js.as_mut() {
         js.invalidate_calculations();
         js.invalidate_field_snapshots();
+    }
+}
+
+/// Add a field rename's report to the edit's accumulated report. A batch renames several
+/// fields in one edit, so the result covers every field, as `formulas_updated` does.
+fn accumulate_rename_report(cx: &mut EditCtx, report: pdfcraft_forms::RenameReport) {
+    match cx.last_rename.as_mut() {
+        Some(r) => {
+            r.scripts_updated += report.scripts_updated;
+            r.built_names += report.built_names;
+        }
+        None => cx.last_rename = Some(report),
     }
 }
 
@@ -866,7 +883,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             invalidate_form_script_snapshot(cx);
         }
         Edit::SetFieldProps { name, props } => {
-            pdfcraft_forms::set_props(doc, name, props)?;
+            let (_, report) = pdfcraft_forms::set_props_report(doc, name, props)?;
+            accumulate_rename_report(cx, report);
             invalidate_form_script_snapshot(cx);
         }
         Edit::DuplicateField { name, pages } => {

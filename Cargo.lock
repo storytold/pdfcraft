@@ -6523,6 +6523,7 @@ dependencies = [
  "hayro-syntax",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-forms",
  "pdfcraft-model",
  "pdfcraft-oracle",
  "thiserror 2.0.21",

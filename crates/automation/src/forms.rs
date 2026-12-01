@@ -618,7 +618,8 @@ impl Automation {
             out["field"] = json!(new_name);
         }
         if let Some(before) = before {
-            let after = &self.doc(a)?.form;
+            let doc = self.doc(a)?;
+            let after = &doc.form;
             // The renamed field itself, found by object: the name stored can differ from the
             // argument (trimmed, kept under its parent's prefix).
             let own =
@@ -626,6 +627,12 @@ impl Automation {
             let mut updated = pdfcraft_engine::form_calculations_changed(&before, after);
             updated.retain(|f| Some(f) != own);
             out["formulas_updated"] = json!(updated);
+            // What the rename rewrote in the document's scripts (not only the calculations), and
+            // what it couldn't check (a name built at run time).
+            if let Some(report) = doc.last_rename {
+                out["scripts_updated"] = json!(report.scripts_updated);
+                out["built_names"] = json!(report.built_names);
+            }
         }
         Ok(out)
     }

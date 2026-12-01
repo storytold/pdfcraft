@@ -3,6 +3,17 @@ use super::look::{BorderStyle, da_string, patch_da, patch_widget_look, redraw_wi
 use super::tree::{ancestor_sets, attach, check_place, child_named, clash, detach, ensure_form, inherited, name_parts, own_inherited};
 use super::{Dict, Document, Field, FieldKind, FieldProps, FormError, MIN_FIELD_SIDE, ObjRef, Object, PdfString, fields, flags, invalid};
 
+/// What a field rename did to the document's scripts: how many it rewrote to use the new name,
+/// and how many read a name it builds at run time (`getField("row" + i)`) and so it couldn't
+/// check. A script counts once, whether it names the field once or many times.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenameReport {
+    /// The scripts it rewrote to use the new name.
+    pub scripts_updated: usize,
+    /// The scripts that read a name built at run time, which it couldn't check.
+    pub built_names: usize,
+}
+
 /// Re-point a choice field's `/I`, positions in `/Opt`, at the new list `exports` after `/Opt` was
 /// replaced (ISO 32000-2 §12.7.5.4): the positions of the selected `values` still offered. `kept`
 /// are the old `/I` positions carried into the new list, which tell apart options sharing an
@@ -111,15 +122,20 @@ fn calculate_action(c: &crate::af::Calculate) -> Option<Object> {
 
 /// Change a field's properties (General and Options tabs) and redraw it.
 pub fn set_props(doc: &mut Document, name: &str, props: &FieldProps) -> Result<String, FormError> {
+    set_props_target(doc, name, None, props).map(|(n, _)| n)
+}
+
+/// Change a field's properties and report what a rename rewrote in the document's scripts.
+pub fn set_props_report(doc: &mut Document, name: &str, props: &FieldProps) -> Result<(String, RenameReport), FormError> {
     set_props_target(doc, name, None, props)
 }
 
 /// An exact script target can share its name with another field.
 pub(crate) fn set_props_object(doc: &mut Document, name: &str, object: ObjRef, props: &FieldProps) -> Result<String, FormError> {
-    set_props_target(doc, name, Some(object), props)
+    set_props_target(doc, name, Some(object), props).map(|(n, _)| n)
 }
 
-fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
+fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<(String, RenameReport), FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
     }
@@ -171,7 +187,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         && *props == (FieldProps { export_value: props.export_value.clone(), ..FieldProps::default() })
     {
         doc.update_dict(f.obj, |d| d.set(b"Opt".to_vec(), Object::Array(options.clone())))?;
-        return Ok(name.to_string());
+        return Ok((name.to_string(), RenameReport::default()));
     }
     if let Some(lock) = props.locked {
         for w in &f.widgets {
@@ -180,7 +196,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(v)))?;
         }
         if *props == (FieldProps { locked: props.locked, ..FieldProps::default() }) {
-            return Ok(name.to_string());
+            return Ok((name.to_string(), RenameReport::default()));
         }
     }
     if let Some(acts) = &props.actions {
@@ -188,7 +204,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     }
     // A radio button renamed to another radio group's name joins that group (#4949). The other
     // properties are written first, to this field, and its buttons then move.
-    let (new_name, join) = rename_field(doc, &all, &f, name, props)?;
+    let (new_name, join, report) = rename_field(doc, &all, &f, name, props)?;
     // The new default appearance when the size or the look changes.
     let size = props.font_size.unwrap_or_else(|| crate::appearance::parse_da(&f.da).size);
     let new_da = match &props.look {
@@ -382,13 +398,19 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     if props.calculate.is_some() {
         crate::recalculate(doc)?;
     }
-    Ok(new_name)
+    Ok((new_name, report))
 }
 
 /// Apply a new name from `props`: rename the field, move it under the parents a full name
 /// names, or, for a radio button named after another radio group, pick that group to join.
 /// Returns the field's new full name and the group it joins.
-fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props: &FieldProps) -> Result<(String, Option<Field>), FormError> {
+fn rename_field(
+    doc: &mut Document,
+    all: &[Field],
+    f: &Field,
+    name: &str,
+    props: &FieldProps,
+) -> Result<(String, Option<Field>, RenameReport), FormError> {
     let mut new_name = name.to_string();
     let mut join = None;
     if let Some(n) = props.name.as_deref().map(str::trim).filter(|n| *n != f.name) {
@@ -447,12 +469,15 @@ fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props:
             }
             doc.update_dict(f.obj, |d| d.set(b"T".to_vec(), PdfString::text(n)))?;
         }
-        // Calculations read the field by its new name, unless another field keeps the old one.
-        if all.iter().filter(|x| x.name == f.name).count() == 1 {
-            rename_in_calculations(doc, all, &f.name, &new_name)?;
-        }
+        // Every script reads the field by its new name, unless another field keeps the old one.
+        let report = if all.iter().filter(|x| x.name == f.name).count() == 1 {
+            rename_in_scripts(doc, all, &f.name, &new_name, None)?
+        } else {
+            RenameReport::default()
+        };
+        return Ok((new_name, join, report));
     }
-    Ok((new_name, join))
+    Ok((new_name, join, RenameReport::default()))
 }
 
 fn apply_widget_style_props(doc: &mut Document, f: &Field, name: &str, props: &FieldProps) -> Result<(), FormError> {
@@ -607,47 +632,513 @@ fn apply_late_widget_props(doc: &mut Document, f: &Field, props: &FieldProps, ne
     Ok(only)
 }
 
-/// Name field `old` `new` in each field's Calculate script that reads it
-/// ([`crate::af::rename_in_calculation`]). Script streams share one budget, as a reading of the
-/// form's scripts does, however many fields name the same stream; past it, a script is left as
-/// it is, like one that won't decode. A Calculate action several fields share by reference is
-/// read and rewritten once, in place, so they all read the new name.
-fn rename_in_calculations(doc: &mut Document, all: &[Field], old: &str, new: &str) -> Result<(), FormError> {
-    let aa_of =
-        |doc: &Document, r: ObjRef| doc.get(r).as_dict().and_then(|d| d.get(b"AA").map(|a| doc.resolve(a))).and_then(|a| a.as_dict().cloned());
+/// Rewrite the JavaScript of the action at `dict[key]` with field `old` named `new`
+/// ([`crate::af::rename_in_calculation`]). Returns `(changed, built)`: whether the script was
+/// rewritten, and whether it read a name built at run time (which the rename couldn't check).
+/// Script streams share one budget, however many fields name the same stream; past it, a script
+/// is left as it is, like one that won't decode. An action several scripts share by reference
+/// is read and rewritten once, in place, so they all read the new name.
+fn rewrite(
+    doc: &mut Document,
+    dict: &mut Dict,
+    key: &[u8],
+    old: &str,
+    new: &str,
+    budget: &mut pdfcraft_cos::DecodeBudget,
+    shared: &mut std::collections::HashSet<u32>,
+) -> Result<(bool, bool), FormError> {
+    let Some(action) = dict.get(key).cloned() else {
+        return Ok((false, false));
+    };
+    if let Some(r) = action.as_ref()
+        && !shared.insert(r.num)
+    {
+        return Ok((false, false));
+    }
+    let a = doc.resolve(&action);
+    let Some(d) = a.as_dict() else {
+        return Ok((false, false));
+    };
+    if d.name(b"S").is_none_or(|s| s != b"JavaScript") {
+        return Ok((false, false));
+    }
+    let js_obj = d.get(b"JS").map(|js| doc.resolve(js));
+    let Some(js) = js_obj.as_deref() else {
+        return Ok((false, false));
+    };
+    let js = match js {
+        Object::String(s) => s.to_text(),
+        // A stream that isn't UTF-8 reads with replacement characters, which must not be
+        // written back in place of what it holds.
+        Object::Stream(s) => match budget.decode(s).ok().and_then(|b| String::from_utf8(b).ok()) {
+            Some(js) => js,
+            None => return Ok((false, false)),
+        },
+        _ => return Ok((false, false)),
+    };
+    let built = crate::af::script_reads_built_names(&js);
+    let Some(js) = crate::af::rename_in_calculation(&js, old, new) else {
+        return Ok((false, built));
+    };
+    if let Some(r) = action.as_ref() {
+        doc.update_dict(r, |d| d.set(b"JS".to_vec(), PdfString::text(&js)))?;
+    } else {
+        let mut d = d.clone();
+        d.set(b"JS".to_vec(), PdfString::text(&js));
+        dict.set(key.to_vec(), Object::Dict(d));
+    }
+    Ok((true, built))
+}
+
+/// Rewrite the JavaScript of the action at `ref` (a reference to a dict) with field `old`
+/// named `new`, in place.
+fn rewrite_ref(doc: &mut Document, r: ObjRef, old: &str, new: &str, budget: &mut pdfcraft_cos::DecodeBudget) -> Result<(bool, bool), FormError> {
+    let a = doc.get(r);
+    let Some(d) = a.as_dict() else {
+        return Ok((false, false));
+    };
+    if d.name(b"S").is_none_or(|s| s != b"JavaScript") {
+        return Ok((false, false));
+    }
+    let js_obj = d.get(b"JS").map(|js| doc.resolve(js));
+    let Some(js) = js_obj.as_deref() else {
+        return Ok((false, false));
+    };
+    let js = match js {
+        Object::String(s) => s.to_text(),
+        Object::Stream(s) => match budget.decode(s).ok().and_then(|b| String::from_utf8(b).ok()) {
+            Some(js) => js,
+            None => return Ok((false, false)),
+        },
+        _ => return Ok((false, false)),
+    };
+    let built = crate::af::script_reads_built_names(&js);
+    let Some(js) = crate::af::rename_in_calculation(&js, old, new) else {
+        return Ok((false, built));
+    };
+    doc.update_dict(r, |d| d.set(b"JS".to_vec(), PdfString::text(&js)))?;
+    Ok((true, built))
+}
+
+/// The shared state of a rename's walk of every script: the document, the names, the script
+/// budget, the set of actions already read (so a shared action is rewritten once), the report
+/// and the scope.
+struct RenameCtx<'a> {
+    doc: &'a mut Document,
+    old: &'a str,
+    new: &'a str,
+    scripts: &'a mut pdfcraft_cos::DecodeBudget,
+    shared: &'a mut std::collections::HashSet<u32>,
+    report: &'a mut RenameReport,
+    scope: Option<&'a std::collections::HashSet<ObjRef>>,
+}
+
+impl RenameCtx<'_> {
+    /// Whether `r` is in scope and not already read, marking it read when it is.
+    fn shared_once(&mut self, r: ObjRef) -> bool {
+        let in_scope = self.scope.is_none_or(|s| s.contains(&r));
+        in_scope && self.shared.insert(r.num)
+    }
+    fn tally(&mut self, (c, b): (bool, bool)) {
+        if c {
+            self.report.scripts_updated += 1;
+        }
+        if b {
+            self.report.built_names += 1;
+        }
+    }
+    fn rewrite_ref(&mut self, r: ObjRef) -> Result<(bool, bool), FormError> {
+        rewrite_ref(self.doc, r, self.old, self.new, self.scripts)
+    }
+    fn rewrite(&mut self, dict: &mut Dict, key: &[u8]) -> Result<(bool, bool), FormError> {
+        rewrite(self.doc, dict, key, self.old, self.new, self.scripts, self.shared)
+    }
+    /// Rewrite the shared action at `r` (once, if in scope and not already read), tallying it.
+    fn rewrite_shared(&mut self, r: ObjRef) -> Result<(), FormError> {
+        if self.shared_once(r) {
+            let (c, b) = self.rewrite_ref(r)?;
+            self.tally((c, b));
+        }
+        Ok(())
+    }
+}
+
+/// Name field `old` `new` in the scripts in `scope` that read it. For a combine, where the
+/// rest of the document is other sources' and must not change, `scope` is the set of object
+/// references of the scripts that came with the renamed fields.
+pub fn rename_in_scoped_scripts(
+    doc: &mut Document,
+    all: &[Field],
+    old: &str,
+    new: &str,
+    scope: &std::collections::HashSet<ObjRef>,
+) -> Result<RenameReport, FormError> {
+    rename_in_scripts(doc, all, old, new, Some(scope))
+}
+
+/// Name field `old` `new` in every script of the document that reads it
+/// ([`crate::af::rename_in_calculation`]): the fields' and widgets' Keystroke, Format, Validate
+/// and Calculate scripts, the widget triggers and push-button actions, the actions chained with
+/// `/Next`, the link and bookmark actions, the page and annotation page scripts, the
+/// document-level scripts, the open action and the document actions. Script streams share one
+/// budget, however many fields name the same stream; past it, a script is left as it is, like
+/// one that won't decode. An action several scripts share by reference is read and rewritten
+/// once, in place, so they all read the new name. Reports what it rewrote and what it couldn't
+/// check (a name built at run time).
+///
+/// `scope` limits the rewrite to the scripts in the set (their object references): `None` for
+/// the whole document (a field rename), `Some` for the scripts that came with the renamed
+/// fields (a combine, where the rest of the document is other sources' and must not change).
+fn rename_in_scripts(
+    doc: &mut Document,
+    all: &[Field],
+    old: &str,
+    new: &str,
+    scope: Option<&std::collections::HashSet<ObjRef>>,
+) -> Result<RenameReport, FormError> {
     let mut scripts = crate::script_budget();
     let mut shared = std::collections::HashSet::new();
+    let mut report = RenameReport::default();
+    {
+        let mut ctx = RenameCtx { doc, old, new, scripts: &mut scripts, shared: &mut shared, report: &mut report, scope };
+        rewrite_field_and_widget_aa(&mut ctx, all)?;
+        rewrite_widget_a(&mut ctx, all)?;
+        rewrite_link_a(&mut ctx)?;
+        rewrite_bookmark_a(&mut ctx)?;
+        rewrite_page_scripts(&mut ctx)?;
+        rewrite_document(&mut ctx)?;
+    }
+    Ok(report)
+}
+
+/// The fields' and widgets' Keystroke, Format, Validate and Calculate scripts (their `/AA`).
+fn rewrite_field_and_widget_aa(ctx: &mut RenameCtx, all: &[Field]) -> Result<(), FormError> {
     for f in all {
-        // The script is the field's, or its only widget's when the field has none, as
-        // `actions_of` reads it.
-        let only_widget = || match f.widgets.as_slice() {
-            [w] => aa_of(doc, w.obj).map(|aa| (w.obj, aa)),
-            _ => None,
-        };
-        let Some((owner, mut aa)) = aa_of(doc, f.obj).map(|aa| (f.obj, aa)).or_else(only_widget) else { continue };
-        let by_ref = aa.get(b"C").and_then(Object::as_ref);
-        if by_ref.is_some_and(|r| !shared.insert(r)) {
-            continue;
+        for obj in std::iter::once(f.obj).chain(f.widgets.iter().map(|w| w.obj)) {
+            let aa = ctx
+                .doc
+                .get(obj)
+                .as_dict()
+                .and_then(|d| d.get(b"AA").map(|a| ctx.doc.resolve(a)))
+                .and_then(|a| a.as_dict().cloned())
+                .unwrap_or_default();
+            if aa.is_empty() {
+                continue;
+            }
+            let mut aa = aa;
+            for key in [b"K", b"F", b"V", b"C"] {
+                if let Some(r) = aa.get(key).and_then(Object::as_ref) {
+                    ctx.rewrite_shared(r)?;
+                } else if aa.get(key).is_some() {
+                    let (c, b) = ctx.rewrite(&mut aa, key)?;
+                    ctx.tally((c, b));
+                }
+            }
+            ctx.doc.update_dict(obj, |d| d.set(b"AA".to_vec(), Object::Dict(aa)))?;
         }
-        let Some(mut action) = aa.get(b"C").and_then(|a| doc.resolve(a).as_dict().cloned()) else { continue };
-        let js = match action.get(b"JS").map(|js| doc.resolve(js)).as_deref() {
-            Some(Object::String(s)) => s.to_text(),
-            // A stream that isn't UTF-8 reads with replacement characters, which must not be
-            // written back in place of what it holds.
-            Some(Object::Stream(s)) => match scripts.decode(s).ok().and_then(|b| String::from_utf8(b).ok()) {
-                Some(js) => js,
+    }
+    Ok(())
+}
+
+/// The widget triggers and push-button actions (a widget's `/A`): a direct JavaScript action,
+/// or a dict of M, U, E, X, F, B actions.
+fn rewrite_widget_a(ctx: &mut RenameCtx, all: &[Field]) -> Result<(), FormError> {
+    for f in all {
+        for w in &f.widgets {
+            let (a_ref, a_resolved) = match ctx.doc.get(w.obj).as_dict().and_then(|d| d.get(b"A")) {
+                Some(a_raw) => (a_raw.as_ref(), ctx.doc.resolve(a_raw)),
                 None => continue,
-            },
-            _ => continue,
-        };
-        let Some(js) = crate::af::rename_in_calculation(&js, old, new) else { continue };
-        action.set(b"JS".to_vec(), PdfString::text(&js));
-        if let Some(r) = by_ref {
-            doc.update_dict(r, |d| *d = action)?;
+            };
+            let Some(ad) = a_resolved.as_dict() else {
+                continue;
+            };
+            // A direct JavaScript action: rewrite it in place (once, if shared).
+            if ad.name(b"S") == Some(b"JavaScript".as_slice()) {
+                if let Some(r) = a_ref {
+                    ctx.rewrite_shared(r)?;
+                } else {
+                    let mut wd = ctx.doc.get(w.obj).as_dict().cloned().unwrap_or_default();
+                    let (c, b) = ctx.rewrite(&mut wd, b"A")?;
+                    if c {
+                        ctx.doc.update_dict(w.obj, |d| *d = wd)?;
+                    }
+                    ctx.tally((c, b));
+                }
+                continue;
+            }
+            // A dict of M, U, E, X, F, B actions.
+            let mut a = (*ad).clone();
+            if a.is_empty() {
+                continue;
+            }
+            for key in [b"M", b"U", b"E", b"X", b"F", b"B"] {
+                if let Some(r) = a.get(key).and_then(Object::as_ref) {
+                    ctx.rewrite_shared(r)?;
+                } else if a.get(key).is_some() {
+                    let (c, b) = ctx.rewrite(&mut a, key)?;
+                    ctx.tally((c, b));
+                }
+            }
+            ctx.doc.update_dict(w.obj, |d| d.set(b"A".to_vec(), Object::Dict(a)))?;
+        }
+    }
+    Ok(())
+}
+
+/// The link annotations' `/A` actions on each page.
+fn rewrite_link_a(ctx: &mut RenameCtx) -> Result<(), FormError> {
+    for page_ref in crate::page_refs(ctx.doc) {
+        let page_obj = ctx.doc.get(page_ref);
+        let Some(pd) = page_obj.as_dict() else { continue };
+        let annots = pd.get(b"Annots").map(|a| ctx.doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        for item in annots.iter().take(10_000) {
+            let annot = ctx.doc.resolve(item);
+            let Some(ad) = annot.as_dict() else { continue };
+            // A link annotation, or a widget (already covered by the field/widget /A actions).
+            if ad.name(b"Subtype") != Some(b"Link".as_slice()) {
+                continue;
+            }
+            let a_raw = ad.get(b"A");
+            if let Some(a_raw) = a_raw {
+                if let Some(r) = a_raw.as_ref() {
+                    ctx.rewrite_shared(r)?;
+                } else {
+                    let a = ctx.doc.resolve(a_raw);
+                    if let Some(d) = a.as_dict()
+                        && d.name(b"S") == Some(b"JavaScript".as_slice())
+                    {
+                        let js_obj = d.get(b"JS").map(|js| ctx.doc.resolve(js));
+                        if let Some(js) = js_obj.as_deref() {
+                            let js = match js {
+                                Object::String(s) => s.to_text(),
+                                Object::Stream(s) => match ctx.scripts.decode(s).ok().and_then(|b| String::from_utf8(b).ok()) {
+                                    Some(js) => js,
+                                    None => continue,
+                                },
+                                _ => continue,
+                            };
+                            let built = crate::af::script_reads_built_names(&js);
+                            if let Some(new_js) = crate::af::rename_in_calculation(&js, ctx.old, ctx.new) {
+                                let mut new_a = d.clone();
+                                new_a.set(b"JS".to_vec(), PdfString::text(&new_js));
+                                if let Some(r) = item.as_ref() {
+                                    ctx.doc.update_dict(r, |d| d.set(b"A".to_vec(), Object::Dict(new_a)))?;
+                                }
+                                ctx.tally((true, built));
+                            } else {
+                                ctx.tally((false, built));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The bookmark items' `/A` actions in the outline tree.
+fn rewrite_bookmark_a(ctx: &mut RenameCtx) -> Result<(), FormError> {
+    let Some(root) = ctx.doc.root() else {
+        return Ok(());
+    };
+    let cat = ctx.doc.get(root);
+    let Some(outlines) = cat.as_dict().and_then(|c| c.get(b"Outlines")).map(|o| ctx.doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else {
+        return Ok(());
+    };
+    rewrite_outlines(ctx, &outlines)
+}
+
+/// The page and annotation page scripts: the page's own `/AA` and each annotation's `/AA`.
+fn rewrite_page_scripts(ctx: &mut RenameCtx) -> Result<(), FormError> {
+    for page_ref in crate::page_refs(ctx.doc) {
+        let page_obj = ctx.doc.get(page_ref);
+        let Some(pd) = page_obj.as_dict() else { continue };
+        // The page's own /AA (O, C).
+        if let Some(aa) = pd.get(b"AA").map(|a| ctx.doc.resolve(a)).and_then(|a| a.as_dict().cloned())
+            && !aa.is_empty()
+        {
+            let mut aa = aa;
+            for key in [b"O", b"C"] {
+                if let Some(r) = aa.get(key).and_then(Object::as_ref) {
+                    ctx.rewrite_shared(r)?;
+                } else if aa.get(key).is_some() {
+                    let (c, b) = ctx.rewrite(&mut aa, key)?;
+                    ctx.tally((c, b));
+                }
+            }
+            ctx.doc.update_dict(page_ref, |d| d.set(b"AA".to_vec(), Object::Dict(aa)))?;
+        }
+        // Each annotation's /AA (PO, PV, PC, PI).
+        let annots = pd.get(b"Annots").map(|a| ctx.doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        for item in annots.iter().take(10_000) {
+            let annot = ctx.doc.resolve(item);
+            let Some(ad) = annot.as_dict() else { continue };
+            // A widget's /AA is already covered by the field/widget /AA actions.
+            if ad.name(b"Subtype") == Some(b"Widget".as_slice()) {
+                continue;
+            }
+            let aa = ad.get(b"AA").map(|a| ctx.doc.resolve(a)).and_then(|a| a.as_dict().cloned()).unwrap_or_default();
+            if aa.is_empty() {
+                continue;
+            }
+            let mut aa = aa;
+            for key in [b"PO", b"PV", b"PC", b"PI"] {
+                if let Some(r) = aa.get(key).and_then(Object::as_ref) {
+                    ctx.rewrite_shared(r)?;
+                } else if aa.get(key).is_some() {
+                    let (c, b) = ctx.rewrite(&mut aa, key)?;
+                    ctx.tally((c, b));
+                }
+            }
+            if let Some(r) = item.as_ref() {
+                ctx.doc.update_dict(r, |d| d.set(b"AA".to_vec(), Object::Dict(aa)))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The document-level scripts, the open action and the document actions.
+fn rewrite_document(ctx: &mut RenameCtx) -> Result<(), FormError> {
+    let Some(root) = ctx.doc.root() else {
+        return Ok(());
+    };
+    let cat = ctx.doc.get(root).as_dict().cloned().unwrap_or_default();
+    // /Names /JavaScript tree.
+    if let Some(names) = cat.get(b"Names").map(|n| ctx.doc.resolve(n)).and_then(|n| n.as_dict().and_then(|n| n.get(b"JavaScript")).cloned()) {
+        rewrite_names_tree(ctx, &names)?;
+    }
+    // /OpenAction, along its /Next chain.
+    if let Some(action) = cat.get(b"OpenAction") {
+        rewrite_action_chain(ctx, action)?;
+    }
+    // /AA document actions (WS, WP), along their /Next chains.
+    if let Some(aa) = cat.get(b"AA").map(|a| ctx.doc.resolve(a)).and_then(|a| a.as_dict().cloned())
+        && !aa.is_empty()
+    {
+        for key in [b"WS", b"WP"] {
+            if let Some(action) = aa.get(key) {
+                rewrite_action_chain(ctx, action)?;
+            }
+        }
+        ctx.doc.update_dict(root, |d| d.set(b"AA".to_vec(), Object::Dict(aa)))?;
+    }
+    Ok(())
+}
+
+/// Rewrite the JavaScript of the action `action` and of the actions chained after it with
+/// `/Next`, in the order they run. A shared action is rewritten once, in place; a direct dict
+/// is updated in place.
+fn rewrite_action_chain(ctx: &mut RenameCtx, action: &Object) -> Result<(), FormError> {
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut pending: Vec<Object> = vec![action.clone()];
+    let mut visited = 0usize;
+    while let Some(a) = pending.pop() {
+        visited += 1;
+        if visited > 256 {
+            break;
+        }
+        if let Some(r) = a.as_ref()
+            && !seen.insert(r.num)
+        {
             continue;
         }
-        aa.set(b"C".to_vec(), Object::Dict(action));
-        doc.update_dict(owner, |d| d.set(b"AA".to_vec(), Object::Dict(aa)))?;
+        let resolved = ctx.doc.resolve(&a);
+        if let Some(list) = resolved.as_array() {
+            pending.extend(list.iter().take(256).rev().cloned());
+            continue;
+        }
+        let Some(d) = resolved.as_dict() else { continue };
+        // A shared action is rewritten once, in place; a direct dict is left as it is.
+        if d.name(b"S") == Some(b"JavaScript".as_slice())
+            && let Some(r) = a.as_ref()
+        {
+            ctx.rewrite_shared(r)?;
+        }
+        if let Some(next) = d.get(b"Next") {
+            pending.push(next.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Rewrite the JavaScript of the `/Names /JavaScript` tree with field `old` named `new`.
+fn rewrite_names_tree(ctx: &mut RenameCtx, names: &Object) -> Result<(), FormError> {
+    // `names` is already the `/JavaScript` tree (the caller extracted it from the `/Names`
+    // dict), so it is the root node of the walk.
+    let tree = names.clone();
+    let mut seen: std::collections::HashSet<u32> = tree.as_ref().map(|r| r.num).into_iter().collect();
+    let mut names_read: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut stack = vec![tree];
+    let mut visited = 0;
+    let mut queued = 0usize;
+    while let Some(raw) = stack.pop() {
+        visited += 1;
+        if visited > 10_000 {
+            break;
+        }
+        let node = ctx.doc.resolve(&raw);
+        let Some(d) = node.as_dict() else {
+            continue;
+        };
+        if let Some(kids) = d.get(b"Kids") {
+            let kids = match kids {
+                Object::Ref(r) => ctx.doc.get(*r).as_array().cloned().unwrap_or_default(),
+                Object::Array(a) => a.clone(),
+                _ => Vec::new(),
+            };
+            let room = (1usize << 20).saturating_sub(queued);
+            queued = queued.saturating_add(kids.len().min(room));
+            let new: Vec<ObjRef> = kids.iter().take(room).filter_map(Object::as_ref).filter(|r| seen.insert(r.num)).collect();
+            stack.extend(new.into_iter().rev().map(Object::Ref));
+        }
+        if let Some(pairs) = d.get(b"Names")
+            && pairs.as_ref().is_none_or(|r| names_read.insert(r.num))
+        {
+            let pairs = match pairs {
+                Object::Ref(r) => ctx.doc.get(*r).as_array().cloned().unwrap_or_default(),
+                Object::Array(a) => a.clone(),
+                _ => Vec::new(),
+            };
+            for pair in pairs.chunks(2) {
+                let [_k, v] = pair else { continue };
+                if let Some(r) = v.as_ref() {
+                    ctx.rewrite_shared(r)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rewrite the JavaScript of the bookmark items in the outline tree with field `old` named
+/// `new`.
+fn rewrite_outlines(ctx: &mut RenameCtx, outlines: &Dict) -> Result<(), FormError> {
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut stack = vec![Object::Dict(outlines.clone())];
+    let mut visited = 0;
+    while let Some(raw) = stack.pop() {
+        visited += 1;
+        if visited > 10_000 {
+            break;
+        }
+        let node = ctx.doc.resolve(&raw);
+        let Some(d) = node.as_dict() else { continue };
+        if let Some(kids) = d.get(b"Kids") {
+            let kids = match kids {
+                Object::Ref(r) => ctx.doc.get(*r).as_array().cloned().unwrap_or_default(),
+                Object::Array(a) => a.clone(),
+                _ => Vec::new(),
+            };
+            let new: Vec<ObjRef> = kids.iter().filter_map(Object::as_ref).filter(|r| seen.insert(r.num)).collect();
+            stack.extend(new.into_iter().rev().map(Object::Ref));
+        }
+        if let Some(a) = d.get(b"A")
+            && let Some(r) = a.as_ref()
+        {
+            ctx.rewrite_shared(r)?;
+        }
     }
     Ok(())
 }

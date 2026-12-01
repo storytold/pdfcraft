@@ -76,6 +76,10 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// What the last successful field rename rewrote in the document's scripts (`None`: the
+    /// last edit was not a rename, or it renamed nothing): how many scripts it rewrote to use
+    /// the new name, and how many read a name it builds at run time and so it couldn't check.
+    pub last_rename: Option<pdfcraft_forms::RenameReport>,
 }
 
 /// Something the last successful edit did that the user should hear about, never left silent

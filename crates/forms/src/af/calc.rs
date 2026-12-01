@@ -293,6 +293,19 @@ enum Site {
     Built,
 }
 
+/// `name` with field `old` named `new`, or `None` when it doesn't name `old`. A name stands for
+/// the fields under it: renaming `row` also renames `row.0` to `new.0`, so `old` must be a whole
+/// dot-separated part of `name` (not just a prefix of one).
+fn renamed_name(name: &str, old: &str, new: &str) -> Option<String> {
+    if name == old {
+        Some(new.to_owned())
+    } else if let Some(rest) = name.strip_prefix(old) {
+        rest.strip_prefix('.').map(|rest| format!("{new}.{rest}"))
+    } else {
+        None
+    }
+}
+
 impl Site {
     fn names(&self) -> Vec<&str> {
         match self {
@@ -302,16 +315,30 @@ impl Site {
         }
     }
 
-    /// The site written again with field `old` named `new`, or `None` when it doesn't name `old`.
+    /// The site written again with field `old` named `new`, or `None` when it doesn't name `old`
+    /// (nor a field under it, see [`renamed_name`]).
     fn renamed(&self, old: &str, new: &str) -> Option<String> {
         match self {
-            Site::Literal(name) => (name == old).then(|| js_str(new)),
-            Site::Notation(name) => (name == old).then(|| notation_name(new)),
+            Site::Literal(name) => renamed_name(name, old, new).as_deref().map(js_str),
+            Site::Notation(name) => renamed_name(name, old, new).as_deref().map(notation_name),
             Site::Commas(list) => {
                 let parts: Vec<&str> = list.split(',').collect();
-                parts.iter().any(|p| p.trim() == old).then(|| {
+                parts.iter().any(|p| renamed_name(p.trim(), old, new).is_some()).then(|| {
                     // The spaces around each name stay as they were.
-                    let parts: Vec<String> = parts.iter().map(|p| if p.trim() == old { p.replacen(old, new, 1) } else { (*p).to_owned() }).collect();
+                    let parts: Vec<String> = parts
+                        .iter()
+                        .map(|p| {
+                            let trimmed = p.trim();
+                            match renamed_name(trimmed, old, new) {
+                                Some(new_name) => {
+                                    let leading = &p[..p.len() - p.trim_start().len()];
+                                    let trailing = &p[p.trim_end().len()..];
+                                    format!("{leading}{new_name}{trailing}")
+                                }
+                                None => (*p).to_owned(),
+                            }
+                        })
+                        .collect();
                     js_str(&parts.join(","))
                 })
             }
@@ -320,20 +347,21 @@ impl Site {
     }
 }
 
-/// Where a Calculate script names fields, in order: the simplified field notation in its comment
-/// (see [`notation_range`]; [`parse_calculate`] reads it there too), the field list of
-/// `AFSimple_Calculate`, and every `getField` whose whole argument is one string literal. A name
-/// built at run time (`getField("row" + i)`) is a [`Site::Built`], at its `getField` or
-/// `AFSimple_Calculate`.
-fn calculation_sites(js: &str) -> Vec<(Range<usize>, Site)> {
-    let mut sites = Vec::new();
+/// Where a script names fields, in order: the simplified field notation in its comment (see
+/// [`notation_range`]; [`parse_calculate`] reads it there too), the field list of
+/// `AFSimple_Calculate`, and every `getField` whose whole argument is one string literal. When
+/// `include_form_calls` is set (for a rename, not the calculation order), the field names passed
+/// to `resetForm([...])` and `submitForm({aFields: [...]})` are sites too. A name built at run
+/// time (`getField("row" + i)`) is a [`Site::Built`], at its `getField` or `AFSimple_Calculate`.
+fn sites(js: &str, include_form_calls: bool) -> Vec<(Range<usize>, Site)> {
+    let mut out = Vec::new();
     let (tokens, comments) = js_tokens(js);
     if let Some(at) = notation_range(js, &comments)
         && let Some(expr) = js.get(at.clone())
     {
         for (range, token) in notation_tokens(expr) {
             if let Notation::Name(name) = token {
-                sites.push((at.start + range.start..at.start + range.end, Site::Notation(name)));
+                out.push((at.start + range.start..at.start + range.end, Site::Notation(name)));
             }
         }
     }
@@ -347,15 +375,18 @@ fn calculation_sites(js: &str) -> Vec<(Range<usize>, Site)> {
     for k in 0..tokens.len() {
         if ident(k, "getField") && punct(k + 1, '(') {
             match string(k + 2) {
-                Some((range, name)) if punct(k + 3, ')') => sites.push((range, Site::Literal(name))),
-                _ => sites.extend(built(k)),
+                Some((range, name)) if punct(k + 3, ')') => out.push((range, Site::Literal(name))),
+                _ => out.extend(built(k)),
             }
+        }
+        if include_form_calls {
+            form_call_sites(&mut out, &tokens, js, k);
         }
         if !(ident(k, "AFSimple_Calculate") && punct(k + 1, '(')) {
             continue;
         }
         if !(string(k + 2).is_some() && punct(k + 3, ',')) {
-            sites.extend(built(k));
+            out.extend(built(k));
             continue;
         }
         // One string of comma-separated names, when it is the whole list (not `"row" + suffix`).
@@ -363,10 +394,10 @@ fn calculation_sites(js: &str) -> Vec<(Range<usize>, Site)> {
         // and what follows is a name built at run time.
         if let Some((range, list)) = string(k + 4) {
             if punct(k + 5, ')') || punct(k + 5, ',') {
-                sites.push((range, Site::Commas(list)));
+                out.push((range, Site::Commas(list)));
             }
             if !punct(k + 5, ')') {
-                sites.extend(built(k));
+                out.extend(built(k));
             }
             continue;
         }
@@ -379,7 +410,7 @@ fn calculation_sites(js: &str) -> Vec<(Range<usize>, Site)> {
         } else if ident(k + 4, "new") && ident(k + 5, "Array") && punct(k + 6, '(') {
             (k + 7, ')')
         } else {
-            sites.extend(built(k));
+            out.extend(built(k));
             continue;
         };
         let mut j = first;
@@ -387,41 +418,161 @@ fn calculation_sites(js: &str) -> Vec<(Range<usize>, Site)> {
             match tokens.get(j) {
                 // An item ends at a comma or the list's end, or where a script cut short ends.
                 Some((range, Js::Str(name))) if punct(j + 1, ',') || punct(j + 1, close) || tokens.get(j + 1).is_none() => {
-                    sites.push((range.clone(), Site::Literal(name.clone())));
+                    out.push((range.clone(), Site::Literal(name.clone())));
                     j += 1;
                 }
                 Some((_, Js::Punct(','))) => j += 1,
                 Some((_, Js::Punct(c))) if *c == close => {
                     if !punct(j + 1, ')') {
-                        sites.extend(built(k));
+                        out.extend(built(k));
                     }
                     break;
                 }
                 _ => {
-                    sites.extend(built(k));
+                    out.extend(built(k));
                     break;
                 }
             }
         }
     }
-    sites.sort_by_key(|(range, _)| range.start);
-    sites
+    out.sort_by_key(|(range, _)| range.start);
+    out
 }
 
-/// A Calculate script with field `old` named `new` everywhere it reads it (see
-/// [`calculation_sites`]), the rest kept as written; `None` when it doesn't read `old`. Also
-/// `None` when the new name would read as more than a name there (one holding `EVCALC` would end
-/// the notation early), so a script is never left meaning something else.
+/// Where a Calculate script names fields: the same as [`sites`] with the `resetForm` and
+/// `submitForm` calls left out, so the calculation order is not told of a reset or a submit.
+fn calculation_sites(js: &str) -> Vec<(Range<usize>, Site)> {
+    sites(js, false)
+}
+
+/// Where any script names fields: the calculation sites, plus the field names passed to
+/// `resetForm([...])` and `submitForm({aFields: [...]})`, for the rename.
+fn script_sites(js: &str) -> Vec<(Range<usize>, Site)> {
+    sites(js, true)
+}
+
+/// The field names a script passes to `resetForm([...])` and `submitForm({aFields: [...]})`,
+/// each a site: a string-literal item is a [`Site::Literal`], and a name built at run time (a
+/// variable argument, or an item that is more than one string) is a [`Site::Built`]. `null`
+/// (reset every field) and an empty list name nothing.
+fn form_call_sites(out: &mut Vec<(Range<usize>, Site)>, tokens: &[(Range<usize>, Js)], js: &str, k: usize) {
+    let ident = |k: usize, word: &str| tokens.get(k).is_some_and(|(range, t)| *t == Js::Ident && js.get(range.clone()) == Some(word));
+    let punct = |k: usize, c: char| tokens.get(k).is_some_and(|(_, t)| *t == Js::Punct(c));
+    let string = |k: usize| match tokens.get(k) {
+        Some((range, Js::Str(text))) => Some((range.clone(), text.clone())),
+        _ => None,
+    };
+    let built = |k: usize| tokens.get(k).map(|(range, _)| (range.clone(), Site::Built));
+    // `resetForm(argument)`: `null` (or no argument) resets every field and names nothing; a list
+    // of string literals names each; anything else is a name built at run time.
+    if ident(k, "resetForm") && punct(k + 1, '(') {
+        let arg = k + 2;
+        match tokens.get(arg) {
+            Some((_, Js::Punct(')'))) => {}
+            Some((range, Js::Ident)) if js.get(range.clone()) == Some("null") => {}
+            Some((_, Js::Punct('['))) => {
+                let (first, close) = (arg + 1, ']');
+                let mut j = first;
+                loop {
+                    match tokens.get(j) {
+                        Some((range, Js::Str(name))) if punct(j + 1, ',') || punct(j + 1, close) || tokens.get(j + 1).is_none() => {
+                            out.push((range.clone(), Site::Literal(name.clone())));
+                            j += 1;
+                        }
+                        Some((_, Js::Punct(','))) => j += 1,
+                        Some((_, Js::Punct(c))) if *c == close => {
+                            if !punct(j + 1, ')') {
+                                out.extend(built(k));
+                            }
+                            break;
+                        }
+                        _ => {
+                            out.extend(built(k));
+                            break;
+                        }
+                    }
+                }
+            }
+            _ => out.extend(built(k)),
+        }
+    }
+    // `submitForm(options)`, `this.submitForm(options)` or `app.submitForm(options)`: the
+    // `aFields` key's list of names, or a single name; `options` that is not an object, or an
+    // `aFields` that is not a list of literals, is a name built at run time.
+    let opt = if ident(k, "submitForm") && punct(k + 1, '(') {
+        Some(k + 2)
+    } else if (ident(k, "this") || ident(k, "app")) && punct(k + 1, '.') && ident(k + 2, "submitForm") && punct(k + 3, '(') {
+        Some(k + 4)
+    } else {
+        None
+    };
+    let Some(opt) = opt else {
+        return;
+    };
+    if !punct(opt, '{') {
+        out.extend(built(k));
+        return;
+    }
+    let mut j = opt + 1;
+    while let Some((range, t)) = tokens.get(j) {
+        let key = match t {
+            Js::Ident => js.get(range.clone()).unwrap_or_default(),
+            Js::Str(name) => name.as_str(),
+            _ => {
+                j += 1;
+                continue;
+            }
+        };
+        if key == "aFields" && punct(j + 1, ':') {
+            let val = j + 2;
+            if punct(val, '[') {
+                let (first, close) = (val + 1, ']');
+                let mut i = first;
+                loop {
+                    match tokens.get(i) {
+                        Some((range, Js::Str(name))) if punct(i + 1, ',') || punct(i + 1, close) || tokens.get(i + 1).is_none() => {
+                            out.push((range.clone(), Site::Literal(name.clone())));
+                            i += 1;
+                        }
+                        Some((_, Js::Punct(','))) => i += 1,
+                        Some((_, Js::Punct(c))) if *c == close => {
+                            if !punct(i + 1, ',') && !punct(i + 1, '}') {
+                                out.extend(built(k));
+                            }
+                            break;
+                        }
+                        _ => {
+                            out.extend(built(k));
+                            break;
+                        }
+                    }
+                }
+            } else if let Some((range, name)) = string(val) {
+                out.push((range, Site::Literal(name)));
+            } else {
+                out.extend(built(k));
+            }
+            break;
+        }
+        j += 1;
+    }
+}
+
+/// A script with field `old` named `new` everywhere it names it (see [`script_sites`]), the rest
+/// kept as written; `None` when it doesn't name `old` (nor a field under it). Also `None` when
+/// the new name would read as more than a name there (one holding `EVCALC` would end the
+/// notation early), so a script is never left meaning something else.
 pub fn rename_in_calculation(js: &str, old: &str, new: &str) -> Option<String> {
-    let sites = calculation_sites(js);
+    let sites = script_sites(js);
     let edits: Vec<(Range<usize>, String)> = sites.iter().filter_map(|(range, site)| Some((range.clone(), site.renamed(old, new)?))).collect();
     if edits.is_empty() {
         return None;
     }
     let out = splice(js, edits);
-    let expected: Vec<&str> = sites.iter().flat_map(|(_, site)| site.names()).map(|n| if n == old { new } else { n }).collect();
-    let written = calculation_sites(&out);
-    let got: Vec<&str> = written.iter().flat_map(|(_, site)| site.names()).collect();
+    let expected: Vec<String> =
+        sites.iter().flat_map(|(_, site)| site.names()).map(|n| renamed_name(n, old, new).unwrap_or_else(|| n.to_owned())).collect();
+    let written = script_sites(&out);
+    let got: Vec<String> = written.iter().flat_map(|(_, site)| site.names()).map(str::to_owned).collect();
     (got == expected).then_some(out)
 }
 
@@ -436,6 +587,13 @@ pub fn calculation_reads(js: &str) -> Vec<String> {
 /// (`getField("row" + i)`), which [`calculation_reads`] can't list.
 pub fn reads_built_names(js: &str) -> bool {
     calculation_sites(js).iter().any(|(_, site)| *site == Site::Built)
+}
+
+/// Whether a script names a field by a name it builds at run time (`getField("row" + i)`,
+/// `resetForm(names)`, `submitForm({aFields: names})`), which no list of names can cover: the
+/// rename can't check what it read.
+pub fn script_reads_built_names(js: &str) -> bool {
+    script_sites(js).iter().any(|(_, site)| *site == Site::Built)
 }
 
 impl Calculate {

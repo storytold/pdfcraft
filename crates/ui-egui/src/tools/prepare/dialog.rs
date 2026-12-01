@@ -138,6 +138,28 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
                     "{n} calculations now use the new name.",
                 ));
             }
+            // What the rename rewrote in the rest of the document's scripts (not only the
+            // calculations, already counted above), and what it couldn't check (a name built at
+            // run time).
+            if let Some(report) = app.active_ids().and_then(|(_, id)| app.session.get(id)).and_then(|d| d.last_rename) {
+                let other = report.scripts_updated.saturating_sub(n);
+                if other > 0 {
+                    app.notify(crate::i18n::trn(
+                        crate::i18n::current(),
+                        other as u64,
+                        "{n} other script now uses the new name.",
+                        "{n} other scripts now use the new name.",
+                    ));
+                }
+                if report.built_names > 0 {
+                    app.notify(crate::i18n::trn(
+                        crate::i18n::current(),
+                        report.built_names as u64,
+                        "{n} script builds a name at run time and could not be checked.",
+                        "{n} scripts build names at run time and could not be checked.",
+                    ));
+                }
+            }
         }
         if let Some(view) = app.views.get_mut(i) {
             view.session.prepare.selected = Some((name, index));
