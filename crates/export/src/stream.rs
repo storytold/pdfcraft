@@ -15,7 +15,7 @@
 
 use super::flow::{is_bullet, is_item_label, is_note_mark};
 use super::layout::{Block, Cell, JUSTIFIED_GAP, MAX_COLS, Table, join_cell};
-use super::typo::{MAX_PITCH, WORD_GAP, one_line, same_line};
+use super::typo::{MAX_PITCH, WORD_GAP, first_word_width, one_line, same_line};
 
 /// The fewest rows a table without rules has. Two rows of two cells side by side are as often a
 /// pair of labels and values as a table; a third row in the same columns is a grid by design.
@@ -181,11 +181,7 @@ fn pieces(blocks: &[Block]) -> Option<(Vec<Piece>, Vec<[f64; 4]>)> {
             if pieces.len() >= MAX_PIECES {
                 return None;
             }
-            let word = b.row_words.get(k).and_then(|w| w.first()).map(|w| w[2] - w[0]).filter(|w| w.is_finite() && *w >= 0.0).or_else(|| {
-                let chars = text.chars().count().max(1) as f64;
-                let first = text.split_whitespace().next().map_or(0, |w| w.chars().count()) as f64;
-                Some((rect[2] - rect[0]).max(0.0) * first / chars)
-            });
+            let word = first_word_width(b.row_words.get(k).map(Vec::as_slice), &text, &text, rect);
             pieces.push(Piece { block: i, rect, text, size: b.size, first_word: word.unwrap_or(0.0), label });
         }
     }

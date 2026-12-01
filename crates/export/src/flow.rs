@@ -14,7 +14,7 @@
 //! text runs on from its bullet and the bullets stay out of table detection.
 
 use super::layout::{Block, Run, first_row, last_row};
-use super::typo::{one_line, same_line};
+use super::typo::{first_word_width, one_line, same_line};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
@@ -489,17 +489,11 @@ pub(crate) fn leads_to_text(line: &[&Run]) -> bool {
     false
 }
 
-/// How wide (points) the first word of `run` is on the page: its share of the characters of the
-/// run's first row, of that row's width.
-fn first_word_width(run: &Run) -> f64 {
-    let row = first_row(run.block);
+/// How wide (points) the first word of `run` is on the page, on its block's first row
+/// ([`first_word_width`]); infinite when that row has no characters.
+fn run_first_word(run: &Run) -> f64 {
     let line = run.block.text.lines().next().unwrap_or_default().trim();
-    let word = run.text.split_whitespace().next().unwrap_or_default();
-    let chars = line.chars().count();
-    if chars == 0 {
-        return f64::INFINITY;
-    }
-    (row[2] - row[0]).max(0.0) * word.chars().count() as f64 / chars as f64
+    first_word_width(run.block.row_words.first().map(Vec::as_slice), &run.text, line, first_row(run.block)).unwrap_or(f64::INFINITY)
 }
 
 /// Whether `c` is of the writing that puts no space between words: Chinese and Japanese
@@ -631,7 +625,7 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     // references (an index entry, "Pensions and annuities 28-30") before a line that opens with a
     // capitalised word short enough to have fitted after it ended there by choice: the next line
     // is a new entry.
-    if ends_in_reference(&last.text) && first.text.trim_start().starts_with(char::is_uppercase) && right - line_right > first_word_width(first) {
+    if ends_in_reference(&last.text) && first.text.trim_start().starts_with(char::is_uppercase) && right - line_right > run_first_word(first) {
         return false;
     }
     // The next line starts under the last one, or at the text's left edge: the last line may be

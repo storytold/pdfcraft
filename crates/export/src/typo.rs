@@ -35,6 +35,22 @@ pub(crate) const RULE_THICK: f64 = 3.0;
 /// the gap the reading-block grouping uses for the same purpose.
 pub(crate) const WORD_GAP: f64 = 0.12;
 
+/// How wide (points) the first word of a row of text is: its box, when the page's words on the
+/// row are known (`words`, the row's of [`crate::layout::Block::row_words`]); otherwise the share
+/// of the row's width (`row`, its box) that the first word of `text` takes of the characters of
+/// `line`, the row's text. `None` when the row has no characters to share its width.
+pub(crate) fn first_word_width(words: Option<&[[f64; 4]]>, text: &str, line: &str, row: [f64; 4]) -> Option<f64> {
+    if let Some(width) = words.and_then(<[[f64; 4]]>::first).map(|w| w[2] - w[0]).filter(|w| w.is_finite() && *w >= 0.0) {
+        return Some(width);
+    }
+    let chars = line.chars().count();
+    if chars == 0 {
+        return None;
+    }
+    let first = text.split_whitespace().next().map_or(0, |w| w.chars().count());
+    Some((row[2] - row[0]).max(0.0) * first as f64 / chars as f64)
+}
+
 /// A line pitch is read as one between these multiples of the text size; outside them it is two
 /// lines' worth of a paragraph whose rows were misread, or lines that overlap (a superscript set
 /// on a line of its own). Text set solid has a pitch of its ascender plus descender, about an em,
