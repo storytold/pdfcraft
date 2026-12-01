@@ -122,3 +122,12 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
         centre_spread,
     })
 }
+
+/// The right edge of the text block that the paragraphs `paras` are set in: where their wrapped
+/// lines (each but a paragraph's last) end, the furthest right. A line wraps because the next
+/// word would not fit before that edge, so the lines that wrap show it; a line that does not wrap
+/// (a heading, a running head, a page number, a stray mark) ends where its text ends and says
+/// nothing about it. `None` when no paragraph wraps.
+pub(super) fn text_edge<'r, 'a: 'r>(paras: impl Iterator<Item = &'r [Run<'a>]>) -> Option<f64> {
+    paras.filter_map(|runs| lines(runs)?.wrapped_right).map(|[_, hi]| hi).filter(|x| x.is_finite()).reduce(f64::max)
+}

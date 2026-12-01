@@ -4622,6 +4622,36 @@ fn paragraphs_keep_their_measured_spacing() {
     assert_eq!(xml.matches("<w:jc w:val=\"both\"/>").count(), 2, "justified: {xml}");
 }
 
+/// A paragraph wraps where the page's text block ends, not at the section's margin: a page
+/// number further right sets the margin, but the lines the PDF wrapped end at 400 pt, so the
+/// paragraph is indented from the right to there and, its lines ending together at that edge,
+/// stays justified. Text in a face Word lacks keeps the column's room: the substitute Word draws
+/// may set its lines wider than the PDF's.
+#[test]
+fn a_paragraph_wraps_at_its_text_block_not_at_a_stray_mark() {
+    let size = 10.0;
+    let row = |k: f64, x1: f64| [72.0, 700.0 - k * 12.0 - size, x1, 700.0 - k * 12.0];
+    let para = |font: &str| -> String {
+        let para = Block {
+            size,
+            font: font.into(),
+            row_boxes: vec![row(0.0, 400.0), row(1.0, 400.0), row(2.0, 400.0), row(3.0, 250.0)],
+            ..block("A paragraph set in a column narrower than the page, its rows justified to the column's edge.", 72.0, 654.0, 400.0, 700.0)
+        };
+        let number = Block { font: font.into(), ..block("7", 552.0, 40.0, 560.0, 50.0) };
+        let p = Page { width: 612.0, height: 792.0, blocks: vec![para, number], ..Page::default() };
+        let xml = part(&docx(&[p], "Measure"), "word/document.xml");
+        // The section's right edge is the page number's, 560 pt: a 52 pt margin.
+        assert!(xml.contains("w:right=\"1040\""), "the page number sets a 52 pt margin: {xml}");
+        xml.split("<w:p>").find(|p| p.contains("A paragraph set")).unwrap_or_default().to_string()
+    };
+    let own = para("ABCDEF+TimesNewRomanPSMT");
+    assert!(own.contains("w:right=\"3200\""), "indented 160 pt from the right, to the text block's edge: {own}");
+    assert!(own.contains("<w:jc w:val=\"both\"/>"), "justified at that edge: {own}");
+    let substitute = para("ABCDEF+MinionPro-Regular");
+    assert!(!substitute.contains("w:right="), "a substitute keeps the column's room: {substitute}");
+}
+
 /// A rule the page draws over a paragraph (a footnote's) becomes its top border, and Word adds
 /// the border's line and its distance from the text to the paragraph's height. The rule lies in
 /// the gap the PDF leaves, so the space before shrinks by as much: the paragraph starts as far

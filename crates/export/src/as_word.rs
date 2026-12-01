@@ -130,6 +130,18 @@ fn condensed(runs: &[crate::layout::Run], embedded: &[String]) -> Option<fit::Co
     need
 }
 
+/// Whether Word sets every glyph of the paragraph `runs` in the widths the PDF sets it in: each
+/// run's font is a family Word has wherever it runs ([`fit::word_ships`]) or one the document
+/// embeds (`embedded`). A face Word lacks is drawn in a substitute the reader picks (Word, its
+/// clones and other readers each pick their own serif or sans face), which may be wider than the
+/// PDF's: lines that fill the PDF's measure would not fit it.
+fn sets_own_widths(runs: &[crate::layout::Run], embedded: &[String]) -> bool {
+    runs.iter().filter(|r| !r.text.trim().is_empty()).all(|r| {
+        let family = word_font(&r.block.font);
+        family.is_some_and(|f| fit::word_ships(&f) || embedded.contains(&f))
+    })
+}
+
 /// Where (points, x) the text of `run` reaches at byte `at` of it: the share of its characters
 /// before `at`, of its block's first row.
 fn x_at(run: &crate::layout::Run, at: usize) -> f64 {
@@ -928,6 +940,11 @@ struct Builder<'a> {
     /// a page's columns after the first flow of it.
     flow_top: Option<f64>,
     flow_start: usize,
+    /// The right edge of the text block of the page or column being flowed
+    /// ([`measure::text_edge`]): its paragraphs wrap there, not at the section's right margin,
+    /// which is the narrowest the document's pages leave and lies further right on most of them.
+    /// `None` for a running part and a page none of whose paragraphs wrap.
+    text_edge: Option<f64>,
     /// The page's line pitch as a share of the text size, from its paragraphs of several lines:
     /// a paragraph of one line is spaced with it.
     line_ratio: Option<f64>,
@@ -980,6 +997,7 @@ impl<'a> Builder<'a> {
             prev_bottom: None,
             flow_top: None,
             flow_start: 0,
+            text_edge: None,
             line_ratio: None,
             step_ratio: None,
             floats: Vec::new(),
@@ -1446,8 +1464,10 @@ impl<'a> Builder<'a> {
 
     /// Spaces paragraph `p` (of `runs`, set at most `size`) as the PDF does, in the column
     /// `[left, right]`: its lines exactly as far apart, as far below the paragraph before, indented
-    /// as far, and justified when every line but the last reaches the column's right edge.
+    /// as far from the left, wrapping where the page's text block ends ([`Builder::text_edge`]),
+    /// and justified when every line but the last reaches that edge.
     fn measured(&mut self, p: &mut Paragraph, runs: &[crate::layout::Run], size: f64, (left, right): (f64, f64), band: Option<[f64; 4]>) {
+        let own_widths = sets_own_widths(runs, &self.embedded);
         let Some(lines) = measure::lines(runs) else {
             self.prev_bottom = None;
             return;
@@ -1530,7 +1550,21 @@ impl<'a> Builder<'a> {
                 p.props.indent_right = Some(layout_number(from_right) as f32);
             }
         }
-        if lines.justified(right) && matches!(p.props.align, None | Some(Align::Left)) {
+        // Lines set from the left wrap at the text block's right edge, a right indent from the
+        // column's (`w:ind w:right`, ECMA-376 Part 1 §17.3.1.12), never short of a line the PDF set.
+        // A tab stop set past that edge (a leader's) keeps its room. Text Word draws in a
+        // substitute ([`sets_own_widths`]) keeps the column's room and is justified to its edge:
+        // the substitute's lines may be wider than the PDF's, and justified ones stretched or
+        // squeezed to an edge they don't fill.
+        let edge = self.text_edge.filter(|e| e.is_finite() && own_widths).unwrap_or(right);
+        if matches!(p.props.align, None | Some(Align::Left) | Some(Align::Justify)) {
+            let stops = p.props.tabs.iter().flatten().map(|t| left + f64::from(t.pos));
+            let from_right = right - stops.fold(edge.max(lines.right), f64::max);
+            if from_right.is_finite() && from_right > MIN_INDENT {
+                p.props.indent_right = Some(layout_number(from_right) as f32);
+            }
+        }
+        if lines.justified(edge) && matches!(p.props.align, None | Some(Align::Left)) {
             p.props.align = Some(Align::Justify);
         }
         self.prev_bottom = Some(lines.last_bottom - bottom);
@@ -1609,6 +1643,8 @@ impl<'a> Builder<'a> {
             .filter(|r| r.is_finite() && (MIN_PITCH..=MAX_PITCH).contains(r))
             .collect();
         ratios.sort_by(f64::total_cmp);
+        self.text_edge =
+            measure::text_edge(page_items.iter().filter_map(|it| if let Item::Para(runs, _) = it { Some(runs.as_slice()) } else { None }));
         // A page of one-line paragraphs (a table of contents, a list of entries) has none to
         // measure: its paragraphs are then spaced at the leading of its lines ([`crate::typo::leading`]), the
         // step from one such line to the next where both are in one size (within the half point
@@ -1958,6 +1994,8 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     // The part's paragraphs follow on from nothing: the gap from another part or the body is
     // not room this part takes.
     let prev_bottom = b.prev_bottom.take();
+    // A part's lines wrap at its own margins, not at the body's text block.
+    let text_edge = b.text_edge.take();
     let pieces = running::lines(items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)).collect());
     for piece in pieces {
         match piece {
@@ -1967,6 +2005,7 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     }
     b.flush_pictures(&sec);
     b.prev_bottom = prev_bottom;
+    b.text_edge = text_edge;
     b.picture_row = None;
     b.page_number = None;
     let mut blocks = std::mem::replace(&mut b.body, saved);
