@@ -586,6 +586,9 @@ impl PdfCraftApp {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
+        // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.
+        #[cfg(windows)]
+        root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document
