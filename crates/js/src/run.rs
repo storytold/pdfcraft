@@ -329,8 +329,13 @@ pub(crate) fn run_in_context(
         }
         out.rc = ev.get(js_string!("rc"), ctx)?.to_boolean();
         drain_step(ctx, &mut out, true)?;
-        let v = ev.get(js_string!("value"), ctx)?;
-        out.value = text(&v, ctx)?;
+        out.value = match super::jobs::settled_text(ctx, &ev, js_string!("value")) {
+            Ok(value) => value,
+            Err(err) => {
+                sync_rc(ctx, &mut out, false);
+                return Err(err);
+            }
+        };
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         drain_step(ctx, &mut out, true)?;
         let c = ev.get(js_string!("change"), ctx)?;

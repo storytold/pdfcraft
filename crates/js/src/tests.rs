@@ -3240,4 +3240,23 @@ fn rc_getters_and_job_limit_errors_preserve_outcome_state() {
     assert_eq!(calc_out.error, None, "{calc_out:?}");
     assert_eq!(calc_out.changed.iter().find(|f| f.name == "a").unwrap().value, ["calc"]);
     assert_eq!(calc_out.changed.iter().find(|f| f.name == "log").unwrap().value, ["reads:1"]);
+
+    // A conversion job that replaces `event.value` wins, and the first object converts once.
+    let replaced = "var n = 0; event.value = { toString: function () { n += 1; Promise.resolve().then(function () { event.value = 'final'; }); return 'initial'; } };";
+    let calc_out = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]),
+        &[],
+        &[(0, replaced.into())],
+        Limits::default(),
+    );
+    assert_eq!(calc_out.error, None, "{calc_out:?}");
+    assert_eq!(calc_out.changed.iter().find(|f| f.name == "a").unwrap().value, ["final"]);
+    let mut event = Event::field("Validate", "qty", "4");
+    event.kind = "Field".into();
+    let out = go(&format!("{replaced} void 0;"), &event);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.value, "final");
 }

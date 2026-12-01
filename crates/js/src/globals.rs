@@ -364,8 +364,7 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                         super::jobs::drain_jobs(ctx)?;
                         return Ok(None);
                     }
-                    let value = object.get(js_string!("value"), ctx)?;
-                    let value = text(&value, ctx)?;
+                    let value = super::jobs::settled_text(ctx, &object, js_string!("value"))?;
                     super::jobs::drain_jobs(ctx)?;
                     // Re-check `rc` without invoking a custom getter twice.
                     if super::host::rc_data(&object) == Some(false) {

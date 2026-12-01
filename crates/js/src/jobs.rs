@@ -282,6 +282,28 @@ pub(crate) fn with_scope<T>(ctx: &mut Context, f: impl FnOnce(&mut Context) -> J
     result
 }
 
+/// Most times a conversion job may replace the property being read before its value is taken as is.
+const MAX_VALUE_REFRESHES: usize = 8;
+
+/// The text of `object.<key>`, settled after microtasks: the value is converted once, queued jobs
+/// run, and a value those jobs replaced with another is converted in its place. A value the jobs
+/// left alone is not converted again.
+pub(crate) fn settled_text(ctx: &mut Context, object: &JsObject, key: JsString) -> JsResult<String> {
+    let mut raw = object.get(key.clone(), ctx)?;
+    let mut converted = crate::text(&raw, ctx)?;
+    run_pending_jobs(ctx)?;
+    for _ in 0..MAX_VALUE_REFRESHES {
+        let now = object.get(key.clone(), ctx)?;
+        if now.strict_equals(&raw) {
+            break;
+        }
+        raw = now;
+        converted = crate::text(&raw, ctx)?;
+        run_pending_jobs(ctx)?;
+    }
+    Ok(converted)
+}
+
 /// Run queued microtask jobs in the current scope without failing on unhandled rejections yet.
 pub(crate) fn run_pending_jobs(ctx: &mut Context) -> JsResult<()> {
     ctx.run_jobs()
