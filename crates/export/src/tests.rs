@@ -3674,8 +3674,8 @@ fn a_footer_on_a_coloured_band_keeps_its_colour() {
 /// A page that sets a note lower than the margins Word is given by default, beside and below its
 /// page number, keeps it there: its section's bottom margin reaches down to the note, and its
 /// footer, which in the body's flow would push the note up past the page's end, is set in a
-/// frame anchored to the page where the PDF has it. Without the note, the footer stays in the
-/// flow and the margins keep their default.
+/// frame anchored to the page where the PDF has it, its part starting at the page's edge. Without
+/// the note, the footer stays in the flow and the margins keep their default.
 #[test]
 fn a_note_set_below_the_footer_keeps_its_place() {
     for (size, note_bottom) in [(7.0, 5.0), (8.0, 9.0), (6.0, 12.0)] {
@@ -3709,6 +3709,8 @@ fn a_note_set_below_the_footer_keeps_its_place() {
             let last = sections[3];
             assert!(last.footers.default.is_some(), "{size}: the page number is a footer");
             assert_eq!(framed(last.footers.default), with_note, "{size} {with_note}");
+            // A framed footer starts at the page's edge: Word ends the body above the part's line.
+            assert_eq!(last.footer == 0.0, with_note, "{size} {with_note}: {}", last.footer);
             assert_eq!(f64::from(last.margin_bottom) < note_bottom, with_note, "{size} {with_note}: {}", last.margin_bottom);
             assert!(f64::from(sections[0].margin_bottom) > note_bottom, "{size}: {}", sections[0].margin_bottom);
         }

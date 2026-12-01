@@ -3376,7 +3376,12 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
     let mut last = SectionProps::default();
     for (i, page) in body.iter().enumerate() {
         b.page = i;
-        let mut sec = measured_section(page, margins, header.distance(i), footer.distance(i));
+        // A footer in a frame keeps its place on the page wherever the part starts, but Word still
+        // sets the part's line at its distance from the edge and ends the body above it: the part
+        // starts at the edge, and the body text the PDF sets beside or below the footer keeps the
+        // room down to it.
+        let footer_distance = if footer.framed(i) { Some(0.0) } else { footer.distance(i) };
+        let mut sec = measured_section(page, margins, header.distance(i), footer_distance);
         if let Some(top) = footer.top(i).filter(|_| !footer.framed(i)) {
             let room = (top + FOOTER_GAP).clamp(geometry::MIN_MARGIN, f64::from(sec.margin_bottom)) as f32;
             sec.margin_bottom = sec.margin_bottom.min(room);
