@@ -38,9 +38,14 @@ jobs:
           ui::tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight
           marks::header_footer_preview_is_larger_and_keeps_its_overlay_and_pager
           marks::the_preview_steps_through_the_pages_and_starts_at_the_current_one
+          pointer::dragging_across_invisible_ocr_text_selects_the_words_instead_of_the_scan
+          pointer::a_click_on_a_link_over_a_picture_follows_it_and_picks_no_picture
+          pointer::a_drag_from_a_link_lets_the_picked_picture_go
+          column_select::a_drag_down_text_beside_a_barcode_selects_only_the_text
+          canvas::image_pick::tests::a_slow_page_does_not_hold_up_the_window
         )
         log="$RUNNER_TEMP/pdfcraft-host-save-test.log"
-        cargo test --locked --jobs 2 -p pdfcraft-ui-egui --lib --test it \
+        cargo test --locked --no-fail-fast --jobs 2 -p pdfcraft-ui-egui --lib --test it \
           -- --exact --test-threads=1 --color never "${cases[@]}" | tee "$log"
         for case in "${cases[@]}"; do
           grep -Fqx "test $case ... ok" "$log"
