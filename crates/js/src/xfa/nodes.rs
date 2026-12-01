@@ -85,7 +85,12 @@ fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Ok(function(ctx, NativeFunction::from_fn_ptr(sink_apply)).into());
     }
     match key.as_str() {
-        "value" => Ok(s("")),
+        // `Text1.value.text.value` reads the draw's text, as `String(Text1.value)` does
+        "text" | "exData" if reads_as_text(&arg(args, 0), ctx)? => {
+            let content = sink_content(&arg(args, 0), ctx)?;
+            sink_reading(ctx, &content)
+        }
+        "value" => Ok(s(&sink_content(&arg(args, 0), ctx)?)),
         "toString" | "valueOf" => {
             let content = sink_content(&arg(args, 0), ctx)?;
             Ok(function(ctx, NativeFunction::from_copy_closure_with_captures(sink_text, s(&content))).into())
