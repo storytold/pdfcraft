@@ -6,7 +6,7 @@
 //! `config.toml` and a hostile legacy file reach the same code.
 
 use craft::settings::{LegacyFile, SectionError, Settings};
-use craft::theme::{ModeChoice, MotionChoice};
+use craft::theme::{InterfaceFont, ModeChoice, MotionChoice};
 use craft::ui::contract::ColumnLayout;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -117,6 +117,9 @@ pub struct View {
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
+    /// The interface font: the app's bundled faces (`suite`, the default) or the OS's UI font
+    /// (`system`). Absent is the bundled faces, so an existing user sees no change.
+    pub ui_font: Option<InterfaceFont>,
     pub date_format: Option<String>,
     pub date_language: Option<String>,
     pub author: Option<String>,
@@ -684,6 +687,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         View {
             reading_colors: r.typed("reading_colors"),
             ui_scale: r.f64("ui_scale"),
+            ui_font: r.typed("ui_font"),
             date_format: r.string("date_format"),
             date_language: r.string("date_language"),
             author: r.string("author"),
@@ -779,4 +783,26 @@ fn session_text(value: &Value) -> Option<String> {
         Session::from_json(&serde_json::json!({ "documents": documents, "active": active }))
     };
     serde_json::to_string(&session).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_font_round_trips_and_absent_is_none() {
+        let system = View { ui_font: Some(InterfaceFont::System), ..Default::default() };
+        let system_json = serde_json::to_string(&system).expect("the settings serialize");
+        assert!(system_json.contains("\"ui_font\":\"system\""), "{system_json}");
+        let back: View = serde_json::from_str(&system_json).expect("the settings deserialize");
+        assert_eq!(back.ui_font, Some(InterfaceFont::System));
+
+        let suite = View { ui_font: Some(InterfaceFont::Suite), ..Default::default() };
+        let suite_json = serde_json::to_string(&suite).expect("the settings serialize");
+        assert!(suite_json.contains("\"ui_font\":\"suite\""), "{suite_json}");
+        assert_ne!(system_json, suite_json, "the System and Suite choices are distinct");
+
+        let absent: View = serde_json::from_str("{}").expect("an empty object is the default");
+        assert_eq!(absent.ui_font, None);
+    }
 }

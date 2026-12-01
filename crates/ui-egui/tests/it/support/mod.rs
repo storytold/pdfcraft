@@ -146,7 +146,8 @@ pub fn app_with_clipboard(clipboard: RecordingClipboard) -> PdfCraftApp {
 /// that opens no OS windows and the interface fonts of English. Every harness creator calls it.
 pub fn install_runtime(ctx: &egui::Context) {
     let spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows));
-    embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
+    embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::EN, craft::theme::InterfaceFont::Suite))
+        .expect("the runtime installs on a fresh context");
     pin_shell_os(ctx);
 }
 
@@ -283,7 +284,9 @@ pub fn skip_without_glyphs(name: &str, language: &str, text: &str) -> bool {
     let translations = catalogs.iter().flat_map(|c| c.lines()).filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').nth(2));
     let chars: BTreeSet<char> = std::iter::once(text).chain(translations).flat_map(str::chars).filter(|c| !c.is_control()).collect();
     let defs: egui::FontDefinitions =
-        pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::from_code(language).unwrap_or(i18n::Lang::EN)).stack().flat_definitions();
+        pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::from_code(language).unwrap_or(i18n::Lang::EN), craft::theme::InterfaceFont::Suite)
+            .stack()
+            .flat_definitions();
     let families: Vec<FontId> = defs.families.keys().map(|f| FontId::new(13.0, f.clone())).collect();
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     let missing = chars.iter().copied().find(|c| families.iter().any(|id| !fonts.has_glyphs(id, &c.to_string())));

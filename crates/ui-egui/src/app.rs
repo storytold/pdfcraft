@@ -209,7 +209,8 @@ impl PdfCraftApp {
     #[cfg(test)]
     pub(crate) fn install_runtime(ctx: &egui::Context) {
         let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(craft::window::system::NoWindows));
-        craft::ui::shell::embed::install(ctx, spec, &crate::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
+        craft::ui::shell::embed::install(ctx, spec, &crate::fonts::ui_fonts(i18n::Lang::EN, craft::theme::InterfaceFont::Suite))
+            .expect("the runtime installs on a fresh context");
     }
 
     /// The app over `host` and `services`, with no document open: every queue runs on the host's
@@ -331,6 +332,8 @@ impl PdfCraftApp {
             full_screen_fill: true,
             language: i18n::AUTO.to_string(),
             ui_scale: None,
+            ui_font: craft::theme::InterfaceFont::Suite,
+            last_ui_font: craft::theme::InterfaceFont::Suite,
             title_bar_choice: Default::default(),
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
@@ -856,12 +859,17 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
-        // The chosen language becomes the current one; when it changes, its fonts are installed with it (the
-        // runtime installed the starting language's fonts at creation, L-227).
+        // The chosen language becomes the current one; when the language or the interface font
+        // choice changes, the fonts are reinstalled with it (the runtime installed the starting
+        // language's and font's faces at creation, L-227).
         let lang = i18n::Lang::from_pref(&self.language);
-        if i18n::current().code() != lang.code() {
-            i18n::set_current(lang);
-            crate::fonts::ui_fonts(lang).install(&ctx);
+        let lang_changed = i18n::current().code() != lang.code();
+        if lang_changed || self.ui_font != self.last_ui_font {
+            if lang_changed {
+                i18n::set_current(lang);
+            }
+            crate::fonts::ui_fonts(lang, self.ui_font).install(&ctx);
+            self.last_ui_font = self.ui_font;
         }
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {

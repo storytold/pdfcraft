@@ -435,7 +435,7 @@ fn typing_thai_text_keeps_marks_and_commits_to_page() {
     if pdfcraft_fonts::document_thai_font().is_none() {
         return;
     }
-    let fonts = pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN).stack().flat_definitions();
+    let fonts = pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN, craft::theme::InterfaceFont::Suite).stack().flat_definitions();
     let face = pdfcraft_fonts::document_thai_font().unwrap();
     assert!(fonts.families[&egui::FontFamily::Proportional].contains(&face.name()));
     let mut h = harness();

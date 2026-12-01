@@ -16,7 +16,8 @@ fn gpu() -> std::sync::MutexGuard<'static, ()> {
 pub(crate) fn install_runtime(ctx: &egui::Context) {
     use pdfcraft_ui_egui::i18n::Lang;
     let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), std::sync::Arc::new(craft::window::system::NoWindows));
-    craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(Lang::EN)).expect("the runtime installs on a fresh context");
+    craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(Lang::EN, craft::theme::InterfaceFont::Suite))
+        .expect("the runtime installs on a fresh context");
 }
 
 #[test]

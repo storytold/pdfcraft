@@ -24,7 +24,8 @@ fn main() {
                 Box::new(|cc| {
                     // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
                     let settings = pdfcraft_ui_egui::settings::open();
-                    install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
+                    let saved = settings.get();
+                    install_runtime(cc, startup_lang(saved.behavior.language.as_deref()), saved.view.ui_font.unwrap_or_default())?;
                     let ctx = cc.egui_ctx.clone();
                     let wake = craft::host::Wake::new(move || ctx.request_repaint());
                     // Files to open: a `?file=` download, the embedding page's `pdfcraft:open`, a drop.
@@ -112,17 +113,17 @@ fn startup_lang(saved: Option<&str>) -> pdfcraft_ui_egui::i18n::Lang {
     Lang::from_pref(saved.and_then(normalize_pref).unwrap_or(AUTO))
 }
 
-/// Installs the framework runtime on eframe's context, with the interface fonts of `lang`. Once
-/// per context, before the app is built. The browser draws the page's frame and opens no OS
-/// windows, so the spec names no frame and no app id.
+/// Installs the framework runtime on eframe's context, with the interface fonts of `lang` and
+/// `font`. Once per context, before the app is built. The browser draws the page's frame and
+/// opens no OS windows, so the spec names no frame and no app id.
 #[cfg(target_arch = "wasm32")]
-fn install_runtime(cc: &eframe::CreationContext<'_>, lang: pdfcraft_ui_egui::i18n::Lang) -> Result<(), String> {
+fn install_runtime(cc: &eframe::CreationContext<'_>, lang: pdfcraft_ui_egui::i18n::Lang, font: craft::theme::InterfaceFont) -> Result<(), String> {
     use craft::host::target::ShellInfo;
     use craft::ui::InstallSpec;
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
     let spec = InstallSpec::new(ShellInfo::default(), std::sync::Arc::new(craft::window::system::SystemWindows)).system(system);
-    craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
+    craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang, font))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
 }

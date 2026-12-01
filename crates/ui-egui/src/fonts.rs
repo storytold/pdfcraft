@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, LazyLock};
 
+use craft::theme::InterfaceFont;
 use craft::ui::fonts::{CjkRows, Emoji, Family, FontRef, I18nScripts, NoCandidates, SEMIBOLD, SystemCandidates, UiFonts, noto_emoji};
 use egui::epaint::text::{FallbackAlign, FontData, FontTweak, HintingTarget, SmoothHinting};
 
@@ -51,8 +52,10 @@ fn own_face(platform: FontPolicyPlatform, name: &str, bytes: &'static [u8]) -> F
 
 /// The interface font stack for `lang`: Inter and JetBrains Mono first, then the craft-fonts faces
 /// (none without `CRAFT_FONTS_DIR`) and installed system fonts on demand, unless
-/// `PDFCRAFT_SYSTEM_FONTS=0`. Install it with [`UiFonts::install`] when the language changes.
-pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
+/// `PDFCRAFT_SYSTEM_FONTS=0`. Install it with [`UiFonts::install`] when the language or the
+/// interface font choice changes. `font` picks the proportional family's lead face: the app's
+/// bundled faces (`Suite`) or the OS's UI font ahead of them (`System`).
+pub fn ui_fonts(lang: Lang, font: InterfaceFont) -> UiFonts<'static> {
     let platform = current_platform();
     let proportional = FontRef::proportional();
     let monospace = FontRef::monospace();
@@ -77,6 +80,7 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
         .craft_faces(pdfcraft_fonts::CRAFT_FONTS)
         .languages(&codes)
         .ui_language(lang.code())
+        .interface_font(font)
         .cjk_rows(CjkRows::Grow);
     let fonts = match os_locale() {
         Some(locale) => fonts.os_locale(&locale),
@@ -179,5 +183,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn interface_font_suite_leads_with_the_bundled_face() {
+        // The default keeps today's behaviour: the proportional family starts with the app's face.
+        let stack = ui_fonts(Lang::EN, InterfaceFont::Suite).stack();
+        let chain = stack.chain(&FontRef::proportional());
+        assert!(!chain.is_empty());
+        assert_eq!(chain.first().map(String::as_str), Some("Inter"));
     }
 }

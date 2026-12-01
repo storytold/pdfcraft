@@ -200,6 +200,7 @@ impl PdfCraftApp {
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
             ui_scale: self.ui_scale.map(f64::from),
+            ui_font: Some(self.ui_font),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
             author: Some(self.comment_prefs.author.clone()),
@@ -537,6 +538,10 @@ impl PdfCraftApp {
         }
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
+        // Absent keeps the current choice (the bundled faces); a saved choice replaces it.
+        if let Some(font) = v.ui_font {
+            self.ui_font = font;
+        }
         // Settings are untrusted: an unusable pattern keeps the default.
         if let Some(f) = v.date_format.as_deref() {
             let _ = self.session.set_date_format(f);
