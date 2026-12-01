@@ -1,6 +1,6 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
 use super::path::{data_path, parse_datasets, som_to_path, template_object};
-use super::{DataNode, DataPath, Dict, Document, ExclGroup, Node, ObjRef, Object, Template};
+use super::{DataNode, DataPath, Dict, Document, ExclGroup, Node, ObjRef, Object, Template, long_choice};
 
 /// What a field holds, for writing the datasets.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +157,22 @@ pub(super) struct Want {
     pub(super) text: String,
     /// Create the node even for an empty value (an instance of a repeating subform).
     pub(super) ensure: bool,
+    /// What merging it into data that already has its node does.
+    pub(super) in_place: InPlace,
+}
+
+/// What merging a [`Want`] into the existing data does. Fresh data is built from its text alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum InPlace {
+    /// The node gets the text.
+    #[default]
+    Write,
+    /// Nothing: the data already holds the text, in a form other than the node's own text (the
+    /// choice of a group kept in the long data format).
+    Held,
+    /// Nothing, and the skip is reported: the data keeps the value in a form the text can't be
+    /// written into (a long-format group one of whose buttons can't take its value).
+    Refused,
 }
 
 /// `tpl`, or the document's own template when none is given (parsed once).
@@ -190,6 +206,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         if path.is_empty() {
             continue;
         }
+        let mut in_place = InPlace::Write;
         let text = match &f.data {
             FieldData::Text(t) => match date_pattern_of(doc, f) {
                 Some(p) => match pattern_to_iso(t, &p) {
@@ -207,38 +224,39 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 let text = radio_dataset_value(doc, f, sel);
                 // A group kept in the long format is written in it: the first button whose on
                 // value is the choice gets it in its element, and the others their off values
-                // (each button binds to its own element). A choice no button has goes to the
-                // group's node, which reports it as unwritable rather than clearing every button.
-                // So does a group with a button whose element holds elements: the merger would
-                // skip that button alone, and could clear the old choice without writing the new.
+                // (each button binds to its own element). The write is all or nothing: a choice
+                // no button has, or a group with a button whose element can't take a value (the
+                // merger would skip that button alone, and could clear the old choice without
+                // writing the new), leaves every button as it was, and is reported unless the
+                // group already holds that choice.
                 let long = group_at(tpl, &som).and_then(|g| {
-                    let data = data.get_or_insert_with(|| datasets_of(doc));
-                    let buttons = data.as_ref()?.get(&path)?.long_group(g)?;
-                    if buttons.iter().any(|b| b.structured) {
-                        return None;
-                    }
-                    let chosen = if text.is_empty() { None } else { Some(buttons.iter().position(|b| b.on == text)?) };
-                    Some(
-                        buttons
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, b)| (b.name.to_string(), b.index, if Some(i) == chosen { b.on } else { b.off }))
-                            .collect::<Vec<_>>(),
-                    )
+                    let node = data.get_or_insert_with(|| datasets_of(doc)).as_ref()?.get(&path)?;
+                    node.long_group(g)
                 });
                 if let Some(buttons) = long {
-                    for (name, index, value) in buttons {
-                        let mut at = path.clone();
-                        at.push((name.clone(), index));
-                        out.push(Want { som: format!("{som}.{name}[{index}]"), path: at, text: value, ensure: false });
+                    let chosen = if text.is_empty() { Some(None) } else { buttons.iter().position(|b| b.on == text).map(Some) };
+                    match chosen.filter(|_| !buttons.iter().any(|b| b.structured)) {
+                        Some(chosen) => {
+                            for (i, b) in buttons.into_iter().enumerate() {
+                                let mut at = path.clone();
+                                at.push((b.name.to_string(), b.index));
+                                let value = if Some(i) == chosen { b.on } else { b.off };
+                                let som = format!("{som}.{}[{}]", b.name, b.index);
+                                out.push(Want { som, path: at, text: value, ensure: false, in_place: InPlace::Write });
+                            }
+                            continue;
+                        }
+                        // The merger can't tell from the group's text whether it holds the choice
+                        // (`<a><b>1</b><c><d>2</d></c></a>` reads as `12` there), so it is told.
+                        None if long_choice(&buttons).unwrap_or_default() == text => in_place = InPlace::Held,
+                        None => in_place = InPlace::Refused,
                     }
-                    continue;
                 }
                 text
             }
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        out.push(Want { som, path, text, ensure: false, in_place });
     }
     out
 }

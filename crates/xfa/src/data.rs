@@ -75,8 +75,15 @@ pub(crate) struct LongButton<'a> {
     pub off: String,
     /// What its element holds now; `None` when the data has no element for it.
     pub text: Option<&'a str>,
-    /// Whether its element holds elements of its own, so no value can be written into it.
+    /// Whether its element can't take a value: it holds elements of its own, or it is marked a
+    /// data group (`xfa:dataNode="dataGroup"`), which the packet writer fills with `value`
+    /// elements rather than text.
     pub structured: bool,
+}
+
+/// The on value of the first of `buttons` whose element holds it: their group's choice.
+pub(crate) fn long_choice<'b>(buttons: &'b [LongButton<'_>]) -> Option<&'b str> {
+    buttons.iter().find(|b| b.text.is_some_and(|t| t.trim() == b.on)).map(|b| b.on.as_str())
 }
 
 impl DataNode {
@@ -109,7 +116,7 @@ impl DataNode {
                 on: g.on_value(i),
                 off,
                 text: element.map(|e| e.text.as_str()),
-                structured: element.is_some_and(|e| !e.children.is_empty()),
+                structured: element.is_some_and(|e| e.group || !e.children.is_empty()),
             });
         }
         any.then_some(buttons)
@@ -120,7 +127,7 @@ impl DataNode {
     /// node's own text.
     pub(crate) fn group_value(&self, g: &ExclGroup) -> String {
         match self.long_group(g) {
-            Some(buttons) => buttons.into_iter().find(|b| b.text.is_some_and(|t| t.trim() == b.on)).map(|b| b.on).unwrap_or_default(),
+            Some(buttons) => long_choice(&buttons).unwrap_or_default().to_string(),
             None => self.text.clone(),
         }
     }

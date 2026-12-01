@@ -1,6 +1,6 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
-use super::values::Want;
+use super::values::{InPlace, Want};
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 
@@ -318,6 +318,14 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
     let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
     let mut budget = NewNodes::new();
     for w in wants {
+        match w.in_place {
+            InPlace::Write => {}
+            InPlace::Held => continue,
+            InPlace::Refused => {
+                skipped(warnings, STRUCTURED, &w.som);
+                continue;
+            }
+        }
         let (escaped, dropped) = escape(&w.text);
         let mut node = data;
         let mut depth = 0;

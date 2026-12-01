@@ -1842,6 +1842,42 @@ fn a_long_format_choice_that_one_button_cannot_take_leaves_every_button_as_it_wa
     assert_eq!(read_values(&doc, &[group(None)]), chosen);
 }
 
+/// The other long-format choices that can't be written in full: a button whose element is marked
+/// a data group (`xfa:dataNode="dataGroup"`, which the packet writer would fill with `value`
+/// elements), and a group whose text happens to read as the choice (`<en/><fr><note>2</note></fr>`
+/// reads as `2`, the second button's on value). Each is reported, the data is left as it was, and
+/// reopening finds the choice made before. Saving the choice the group already holds reports
+/// nothing.
+#[test]
+fn a_long_format_choice_that_cannot_be_written_is_reported_and_the_old_choice_is_kept() {
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    let read = |doc: &Document| read_values(doc, &[group(None)]);
+    let open = |lang: &str| Document::open(Arc::new(crate::fixtures::static_radio_shell(&format!("<form1><page1>{lang}</page1></form1>")))).unwrap();
+    for (lang, before) in
+        [(r#"<lang><en>1</en><fr xfa:dataNode="dataGroup"/></lang>"#, Some("1")), ("<lang><en/><fr><note>2</note></fr></lang>", None)]
+    {
+        let mut doc = open(lang);
+        let before = vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(before.map(str::to_string)))];
+        assert_eq!(read(&doc), before, "{lang}");
+        // Choosing the second button (state `/1`, item `2`).
+        let w = write_datasets(&mut doc, &[group(Some("1"))]).unwrap();
+        assert!(w.warnings.iter().any(|w| w.contains("lang[0]")), "{lang}: {w:?}");
+        let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+        assert!(xdp.contains(lang), "{lang} left as it was: {xdp}");
+        assert_eq!(read(&doc), before, "{lang}");
+    }
+    // The first button is chosen already, so saving it again has nothing to write or report.
+    let lang = "<lang><en>1</en><fr><note>n</note></fr></lang>";
+    let mut doc = open(lang);
+    let w = write_datasets(&mut doc, &[group(Some("0"))]).unwrap();
+    assert!(w.warnings.is_empty(), "{w:?}");
+    assert!(String::from_utf8(xfa_bytes(&doc)).unwrap().contains(lang));
+}
+
 /// In the long data format each button binds to its own element, so a button that is not chosen
 /// writes its off value (its second item) there, and one without an off value writes nothing.
 #[test]
