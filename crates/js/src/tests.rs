@@ -3078,3 +3078,75 @@ fn infinite_promise_microtask_chain_and_sync_throw_do_not_hang_or_leak() {
     assert_eq!(clean.error, None, "{clean:?}");
     assert_eq!(clean.result.as_deref(), Some("undefined"));
 }
+
+/// Handling up to 64 rejected promises succeeds, while overflowing the rejection tracker fails the
+/// run even if the tracked 64 promises later attach handlers.
+#[test]
+fn unhandled_promise_rejection_tracking_overflow_reports_an_error() {
+    let event = Event::doc("Console");
+    let ok =
+        go("var ps = []; for (var i = 0; i < 64; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
+    assert_eq!(ok.error, None, "{ok:?}");
+
+    let overflow =
+        go("var ps = []; for (var i = 0; i < 65; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
+    assert!(overflow.error.as_deref().is_some_and(|e| e.contains("rejection tracking limit")), "{overflow:?}");
+}
+
+/// Nested `calculateNow()` drains its own microtasks with its own calculation event, discards
+/// jobs from a failed calculation rollback without dropping outer jobs, and refuses `openDoc`.
+#[test]
+fn calculate_now_isolates_microtask_events_rollbacks_and_open_doc_requests() {
+    let calculations = vec![
+        (0, "Promise.resolve().then(function () { event.value = 'calc-async'; });".into()),
+        (
+            1,
+            "getField('qty').value = '99'; Promise.resolve().then(function () { getField('zip').value = '99999'; }); throw new Error('bad-calc');"
+                .into(),
+        ),
+        (2, "Promise.resolve().then(function () { app.openDoc('other.pdf'); });".into()),
+    ];
+    let state = Arc::new(vec![
+        FieldState::new("good", FieldType::Text, vec![]),
+        FieldState::new("bad", FieldType::Text, vec![]),
+        FieldState::new("opener", FieldType::Text, vec![]),
+        FieldState::new("qty", FieldType::Text, vec!["4".into()]),
+        FieldState::new("zip", FieldType::Text, vec!["02134".into()]),
+    ]);
+    let mut event = Event::doc("Mouse Up");
+    event.kind = "Button".into();
+    let outcome = run_shared_calculations(
+        "Promise.resolve().then(function () { event.value = 'outer-async'; console.println('after:' + getField('good').value); }); calculateNow();",
+        &event,
+        &doc(),
+        state,
+        &[],
+        &calculations,
+        Limits::default(),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert_eq!(outcome.value, "outer-async");
+    assert_eq!(outcome.changed.iter().find(|f| f.name == "good").unwrap().value, ["calc-async"]);
+    assert!(outcome.changed.iter().all(|f| f.name != "qty" && f.name != "zip"), "{outcome:?}");
+    assert!(outcome.requests.is_empty(), "{outcome:?}");
+    assert!(outcome.console.iter().any(|line| line == "after:calc-async"), "{outcome:?}");
+    assert!(outcome.console.iter().any(|line| line.contains("other.pdf")), "{outcome:?}");
+}
+
+/// Microtasks queued while coercing the script result and `event.value` / `event.change` drain
+/// once before host effects are collected, without re-running `toString()` hooks.
+#[test]
+fn outcome_coercion_microtasks_run_once_and_flush_effects() {
+    let mut event = Event::field("Validate", "qty", "4");
+    event.kind = "Field".into();
+    let out = go(
+        "var rCalls = 0, vCalls = 0; \
+         event.value = { toString: function () { vCalls += 1; Promise.resolve().then(function () { console.println('from-value'); }); return 'v:' + vCalls; } }; \
+         ({ toString: function () { rCalls += 1; Promise.resolve().then(function () { console.println('from-result'); }); return 'r:' + rCalls; } });",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("r:1"));
+    assert_eq!(out.value, "v:1");
+    assert_eq!(out.console, ["from-result", "from-value"]);
+}

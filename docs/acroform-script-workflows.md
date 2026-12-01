@@ -25,7 +25,15 @@ Keyword unary/new chains share the prefix
 depth bound of 64. These conservative limits protect recursive parser/compiler paths before
 execution on the smaller worker stack. Boundary and refusal cases run in subprocess regressions.
 These bounds do not establish a hard JavaScript heap quota.
-Queued Promise and `async` microtask jobs drain to completion after each script evaluation within the same job (capped at 4,096 jobs per evaluation), and unhandled promise rejections are reported as script errors.
+Queued Promise and `async` microtask jobs drain to completion after each successful script
+evaluation and outcome conversion within the same run (capped at 4,096 jobs per evaluation), and
+unhandled promise rejections or rejection-tracking overflows are reported as script errors. A
+synchronous throw skips draining and discards queued callbacks rather than running them for cleanup.
+Within `run_in_context`, successful document scripts share one 4,096-job budget (resetting after a
+failing document script so later scripts still run), while retained-session initialization and
+event execution each receive their own budget. Nested `calculateNow()` steps isolate and drain
+their own queued microtasks under that calculation's `event` and rollback scope without draining or
+discarding outer queued callbacks.
 
 `calculateNow()` evaluates the current calculation list synchronously, in `/CO` order, using
 pending writes. Later statements in the same invocation see the new values. The caller's

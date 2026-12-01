@@ -349,31 +349,40 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 let h = shared.borrow();
                 (Arc::clone(&h.fields), h.changed.clone(), h.formatted.clone())
             };
-            if let Err(err) = ctx.eval(Source::from_bytes(&script)) {
-                let shared = host(ctx)?;
-                let mut h = shared.borrow_mut();
-                if err.as_engine().is_some() || h.calculation_limit_exceeded || h.reset_limit_exceeded {
-                    return Err(err);
+            let step = super::jobs::with_scope(ctx, |ctx| -> JsResult<Option<String>> {
+                let step = ctx.eval(Source::from_bytes(&script)).and_then(|_| super::jobs::drain_jobs(ctx)).and_then(|()| {
+                    let rc = object.get(js_string!("rc"), ctx)?;
+                    if !rc.to_boolean() || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                        return Ok(None);
+                    }
+                    let value = object.get(js_string!("value"), ctx)?;
+                    let value = text(&value, ctx)?;
+                    super::jobs::drain_jobs(ctx)?;
+                    Ok(Some(value))
+                });
+                match step {
+                    Ok(value) => Ok(value),
+                    Err(err) => {
+                        let job_limit = super::jobs::limit_exceeded(ctx);
+                        let shared = host(ctx)?;
+                        let mut h = shared.borrow_mut();
+                        if err.as_engine().is_some() || h.calculation_limit_exceeded || h.reset_limit_exceeded || job_limit {
+                            return Err(err);
+                        }
+                        h.fields = fields_before;
+                        h.changed = changed_before;
+                        h.formatted = formatted_before;
+                        h.print(format!("Calculate {}: {err}", field.name));
+                        Ok(None)
+                    }
                 }
-                h.fields = fields_before;
-                h.changed = changed_before;
-                h.formatted = formatted_before;
-                h.print(format!("Calculate {}: {err}", field.name));
-                continue;
-            }
-            drop(fields_before);
+            })?;
             if host(ctx)?.borrow().calculation_limit_exceeded {
                 return Err(error("script calculation work limit exceeded"));
             }
-            let rc = object.get(js_string!("rc"), ctx)?;
-            if !rc.to_boolean() {
+            let Some(value) = step else {
                 continue;
-            }
-            if !value_store.get(js_string!("set"), ctx)?.to_boolean() {
-                continue;
-            }
-            let value = object.get(js_string!("value"), ctx)?;
-            let value = text(&value, ctx)?;
+            };
             let shared = host(ctx)?;
             let mut h = shared.borrow_mut();
             if index < h.fields.len() {

@@ -310,6 +310,7 @@ pub(crate) fn run_in_context(
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         let c = ev.get(js_string!("change"), ctx)?;
         out.change = text(&c, ctx)?;
+        super::jobs::drain_jobs(ctx)?;
         Ok(())
     })();
     super::jobs::reset_jobs(ctx);
