@@ -841,9 +841,10 @@ mod native {
             host.collect(&ctx);
             host = host.require_native_windows();
             host.root.set_full_screen(true);
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 assert!(!host.native_windows_ready(ui.ctx()));
             });
+            output.textures_delta.clear();
             assert!(
                 output.viewport_output[&ViewportId::ROOT].commands.iter().any(|command| matches!(command, egui::ViewportCommand::Fullscreen(false)))
             );
