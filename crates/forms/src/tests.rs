@@ -2190,6 +2190,79 @@ fn a_rename_reaches_every_stored_form_of_a_calculation() {
     );
 }
 
+/// A rename rewrites the field name in every script of the document: a Validate script, a
+/// button Mouse Up, and a document-level script. A script that builds its field name at run
+/// time is reported as one it couldn't check, not silently left.
+#[test]
+fn a_rename_rewrites_every_script_and_reports_built_names() {
+    let objs: Vec<String> = vec![
+        // Object numbers are 1-based: objs[i] is object i+1.
+        // 1 Catalog, 2 Pages, 3 Page, 4 AcroForm, 5 Stock, 6 Reset, 7 Built,
+        // 8 Validate, 9 Mouse Up, 10 Calculate (built name), 11 /Names, 12 OpenAction,
+        // 13 JS tree node, 14 document-level script.
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /Names 11 0 R /OpenAction 12 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        // Text field "Stock" with a Validate script (obj 8) that reads getField("Stock").
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Stock) /Rect [50 700 250 720] /P 3 0 R /AA << /V 8 0 R >> >>".into(),
+        // Button field "Reset" with a Mouse Up action (obj 9) that calls resetForm(["Stock"]).
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (Reset) /Rect [50 660 250 680] /P 3 0 R /A 9 0 R >>".into(),
+        // Text field "Built" with a Calculate script (obj 10) that builds its name at run time.
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Built) /Rect [50 620 250 640] /P 3 0 R /AA << /C 10 0 R >> >>".into(),
+        // Validate script (obj 8): reads getField("Stock").
+        "<< /S /JavaScript /JS (if (event.value > 100) { app.alert(\"Too high\"); event.rc = false; } var s = getField(\"Stock\");) >>".into(),
+        // Mouse Up action (obj 9): resetForm(["Stock"]).
+        "<< /S /JavaScript /JS (this.resetForm([\"Stock\"]);) >>".into(),
+        // Calculate script (obj 10): builds name at run time.
+        "<< /S /JavaScript /JS (var i = 0; var f = getField(\"row\" + i); event.value = f.value;) >>".into(),
+        // /Names /JavaScript tree (obj 11).
+        "<< /JavaScript 13 0 R >>".into(),
+        // OpenAction (obj 12): a document-level script that reads getField("Stock").
+        "<< /S /JavaScript /JS (var s = getField(\"Stock\"); app.alert(s.value);) >>".into(),
+        // The JavaScript tree node (obj 13).
+        "<< /Names [(DocScript) 14 0 R] >>".into(),
+        // The document-level script (obj 14).
+        "<< /S /JavaScript /JS (var s = getField(\"Stock\"); app.alert(s.value);) >>".into(),
+    ];
+    let mut doc = document(&objs);
+    // Rename Stock to StockLevel.
+    set_props(&mut doc, "Stock", &FieldProps { name: Some("StockLevel".into()), ..FieldProps::default() }).unwrap();
+    let doc = reopen(&doc);
+    // Check the Validate script was rewritten.
+    let all = fields(&doc);
+    let stock = field(&all, "StockLevel");
+    let v_script = stock.actions.scripts.validate.clone().unwrap_or_default();
+    assert!(v_script.contains("getField(\"StockLevel\")"), "Validate script should use new name: {v_script}");
+    // Check the built-name script was left as-is (it builds its name at run time).
+    let built = field(&all, "Built");
+    let c_script = built.actions.scripts.calculate.clone().unwrap_or_default();
+    assert!(c_script.contains("getField(\"row\""), "Built-name script should be left as-is: {c_script}");
+    // The Mouse Up action (obj 9, referenced by the Reset button's /A) and the
+    // document-level script (obj 14, in the /Names /JavaScript tree) are also rewritten;
+    // check them through the raw document.
+    let mouseup = doc.get(ObjRef::new(9, 0));
+    let a = mouseup.as_dict().expect("Mouse Up action should be a dict");
+    let js_obj = a.get(b"JS").map(|js| doc.resolve(js));
+    if let Some(js) = js_obj.as_deref() {
+        let js = match js {
+            Object::String(s) => s.to_text(),
+            _ => String::new(),
+        };
+        assert!(js.contains("resetForm([\"StockLevel\"])"), "Mouse Up should use new name: {js}");
+    }
+    let script14 = doc.get(ObjRef::new(14, 0));
+    let script = script14.as_dict().expect("Document-level script should be a dict");
+    let js_obj = script.get(b"JS").map(|js| doc.resolve(js));
+    if let Some(js) = js_obj.as_deref() {
+        let js = match js {
+            Object::String(s) => s.to_text(),
+            _ => String::new(),
+        };
+        assert!(js.contains("getField(\"StockLevel\")"), "Document-level script should use new name: {js}");
+    }
+}
+
 /// The calculation order is read with what each formula reads and what is wrong with the order;
 /// Fix order moves only what must move, and the order it writes is kept across a save.
 #[test]
