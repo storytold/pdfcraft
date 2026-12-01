@@ -155,7 +155,7 @@ impl Realm {
         }
         let initialize = self.context.is_none() || self.scripts != job.doc_scripts;
         if initialize {
-            self.context = match crate::jobs::build_context() {
+            self.context = match crate::jobs::build_context(std::rc::Rc::new(crate::run::NoCodeFromStrings)) {
                 Ok(mut c) => {
                     crate::timers::enable(&mut c);
                     Some(c)

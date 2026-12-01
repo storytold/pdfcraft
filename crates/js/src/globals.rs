@@ -350,16 +350,23 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 (Arc::clone(&h.fields), h.changed.clone(), h.formatted.clone())
             };
             let step = super::jobs::with_scope(ctx, |ctx| -> JsResult<Option<String>> {
-                let step = ctx.eval(Source::from_bytes(&script)).and_then(|_| super::jobs::drain_jobs(ctx)).and_then(|()| {
-                    let rc = object.get(js_string!("rc"), ctx)?;
-                    if !rc.to_boolean() || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                let step = (|| -> JsResult<Option<String>> {
+                    ctx.eval(Source::from_bytes(&script))?;
+                    super::jobs::run_pending_jobs(ctx)?;
+                    let rc = object.get(js_string!("rc"), ctx)?.to_boolean();
+                    if !rc || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                        super::jobs::drain_jobs(ctx)?;
                         return Ok(None);
                     }
                     let value = object.get(js_string!("value"), ctx)?;
                     let value = text(&value, ctx)?;
                     super::jobs::drain_jobs(ctx)?;
+                    if !object.get(js_string!("rc"), ctx)?.to_boolean() {
+                        super::jobs::drain_jobs(ctx)?;
+                        return Ok(None);
+                    }
                     Ok(Some(value))
-                });
+                })();
                 match step {
                     Ok(value) => Ok(value),
                     Err(err) => {

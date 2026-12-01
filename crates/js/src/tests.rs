@@ -3150,3 +3150,62 @@ fn outcome_coercion_microtasks_run_once_and_flush_effects() {
     assert_eq!(out.value, "v:1");
     assert_eq!(out.console, ["from-result", "from-value"]);
 }
+
+/// Unhandled promise rejections surface as the run's error without throwing away `event.rc`,
+/// `event.value`, or `event.change` set by the script, and result conversion microtasks update
+/// `event` fields while calling each `toString()` once.
+#[test]
+fn unhandled_rejection_keeps_event_decisions_and_result_microtasks_apply_to_event() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let rejected = go("event.rc = false; event.value = 'kept'; event.change = 'x'; Promise.reject('boom');", &keystroke);
+    assert!(rejected.error.as_deref().is_some_and(|e| e.contains("unhandled promise rejection")), "{rejected:?}");
+    assert!(!rejected.rc, "{rejected:?}");
+    assert_eq!(rejected.value, "kept");
+    assert!(rejected.value_set, "{rejected:?}");
+    assert_eq!(rejected.change, "x");
+
+    let converted = go(
+        "var calls = 0; \
+         ({ toString: function () { calls += 1; Promise.resolve().then(function () { event.rc = false; event.value = '9'; }); return 'res:' + calls; } });",
+        &keystroke,
+    );
+    assert_eq!(converted.error, None, "{converted:?}");
+    assert_eq!(converted.result.as_deref(), Some("res:1"));
+    assert!(!converted.rc, "{converted:?}");
+    assert_eq!(converted.value, "9");
+}
+
+/// Catching an outer rejected promise inside `calculateNow()` removes it from the outer scope, and
+/// `calculateNow()` honors `event.rc = false` set either in an `rc` getter callback or from a
+/// `value.toString()` callback without running `toString()` twice.
+#[test]
+fn calculate_now_clears_handled_outer_rejections_and_honors_late_rc_gates() {
+    let calculations = vec![
+        (0, "p.catch(function () {}); event.value = 'ok';".into()),
+        (
+            1,
+            "var seen = 0; event.value = { toString: function () { seen += 1; Promise.resolve().then(function () { event.rc = false; console.println('seen:' + seen); }); return 'bad'; } };"
+                .into(),
+        ),
+        (2, "Object.defineProperty(event, 'rc', { get: function () { Promise.resolve().then(function () { console.println('rc-getter-job'); }); return false; } }); event.value = 'skipped';".into()),
+    ];
+    let state = Arc::new(vec![
+        FieldState::new("a", FieldType::Text, vec![]),
+        FieldState::new("b", FieldType::Text, vec!["orig-b".into()]),
+        FieldState::new("c", FieldType::Text, vec!["orig-c".into()]),
+    ]);
+    let outcome = run_shared_calculations(
+        "var p = Promise.reject('later'); calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        state,
+        &[],
+        &calculations,
+        Limits::default(),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert_eq!(outcome.changed.iter().find(|f| f.name == "a").unwrap().value, ["ok"]);
+    assert!(outcome.changed.iter().all(|f| f.name != "b" && f.name != "c"), "{outcome:?}");
+    assert_eq!(outcome.console, ["seen:1", "rc-getter-job"]);
+}

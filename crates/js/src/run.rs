@@ -156,6 +156,17 @@ pub(crate) fn run_shared_here(
     )
 }
 
+/// Host hooks that refuse to compile code from strings (`eval`, `Function` and its generator
+/// and async kin). Such code is built at run time, so it never passed [`refuse`], and boa's
+/// recursive parser would overflow the stack on a deeply nested one.
+pub(crate) struct NoCodeFromStrings;
+
+impl HostHooks for NoCodeFromStrings {
+    fn ensure_can_compile_strings(&self, _: Realm, _: &[JsString], _: &JsString, _: bool, _: &mut Context) -> JsResult<()> {
+        Err(JsNativeError::typ().with_message("scripts can't compile code from strings (eval, Function)").into())
+    }
+}
+
 /// Host hooks that hold code compiled from strings to the checks a script passes ([`refuse`]),
 /// for runners that start the script itself through `eval`.
 pub(crate) struct CheckedCodeFromStrings;
@@ -198,7 +209,7 @@ pub(crate) struct ScriptSetup<'a> {
 
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
-    match super::jobs::build_context() {
+    match super::jobs::build_context(std::rc::Rc::new(NoCodeFromStrings)) {
         Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
         Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
     }
@@ -299,18 +310,24 @@ pub(crate) fn run_in_context(
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
             None => ctx.eval(Source::from_bytes(script))?,
         };
-        super::jobs::drain_jobs(ctx)?;
+        super::jobs::run_pending_jobs(ctx)?;
         if !r.is_undefined() {
             out.result = Some(text(&r, ctx)?);
+            super::jobs::run_pending_jobs(ctx)?;
         }
-        let rc = ev.get(js_string!("rc"), ctx)?;
-        out.rc = rc.to_boolean();
         let v = ev.get(js_string!("value"), ctx)?;
         out.value = text(&v, ctx)?;
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
+        super::jobs::run_pending_jobs(ctx)?;
         let c = ev.get(js_string!("change"), ctx)?;
         out.change = text(&c, ctx)?;
-        super::jobs::drain_jobs(ctx)?;
+        super::jobs::run_pending_jobs(ctx)?;
+        let rc = ev.get(js_string!("rc"), ctx)?;
+        out.rc = rc.to_boolean();
+        super::jobs::run_pending_jobs(ctx)?;
+        if let Some(err) = super::jobs::take_unhandled_rejection(ctx) {
+            return Err(err);
+        }
         Ok(())
     })();
     super::jobs::reset_jobs(ctx);

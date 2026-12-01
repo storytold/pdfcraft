@@ -27,7 +27,9 @@ execution on the smaller worker stack. Boundary and refusal cases run in subproc
 These bounds do not establish a hard JavaScript heap quota.
 Queued Promise and `async` microtask jobs drain to completion after each successful script
 evaluation and outcome conversion within the same run (capped at 4,096 jobs per evaluation), and
-unhandled promise rejections or rejection-tracking overflows are reported as script errors. A
+unhandled promise rejections or rejection-tracking overflows are reported as script errors after
+reading `event.rc`, `event.value`, `event.change`, and any console result so rejected keystrokes
+and script values are preserved. A
 synchronous throw skips draining and discards queued callbacks rather than running them for cleanup.
 Within `run_in_context`, successful document scripts share one 4,096-job budget (resetting after a
 failing document script so later scripts still run), while retained-session initialization and
