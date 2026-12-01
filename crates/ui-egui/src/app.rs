@@ -32,6 +32,8 @@ mod frame;
 mod input;
 mod keys;
 mod links;
+#[cfg(any(target_os = "macos", test))]
+mod metal_fullscreen;
 pub(crate) mod picks;
 mod prefs;
 // Reloading a document whose file changed on disk; the web watches no files.
@@ -39,6 +41,8 @@ mod prefs;
 pub(crate) mod reload;
 pub mod settings;
 mod window;
+#[cfg(target_os = "macos")]
+pub(crate) use metal_fullscreen::MetalFullscreen;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use files::same_file;
@@ -371,6 +375,8 @@ impl PdfCraftApp {
             update_check_at_start: true,
             at_exit: None,
             startup_time: None,
+            #[cfg(target_os = "macos")]
+            metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -738,6 +744,8 @@ impl eframe::App for PdfCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
+        #[cfg(target_os = "macos")]
+        self.metal_fullscreen.apply(ui.ctx(), frame);
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
