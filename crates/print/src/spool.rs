@@ -1,11 +1,12 @@
 //! System print spooler supplied by craft-print. PDF composition and permission checks
 //! stay in PdfCraft; these adapters retain the application's print-error surface.
 
-pub use craft_print::{
-    AUTO_SELECT, DriverSettings, Duplex, HANDLED_OPTIONS, HAS_DRIVER_SETTINGS_DIALOG, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption, Scaling, apply_queue_defaults, lp_args,
-    lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text, printers_parsed,
-};
 pub use craft_print::rgb;
+pub use craft_print::{
+    AUTO_SELECT, DriverSettings, Duplex, HANDLED_OPTIONS, HAS_DRIVER_SETTINGS_DIALOG, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption, Scaling,
+    apply_queue_defaults, lp_args, lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text,
+    printers_parsed,
+};
 
 #[cfg(any(windows, test))]
 mod windows_duplex;

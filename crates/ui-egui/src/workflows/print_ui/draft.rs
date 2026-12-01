@@ -28,8 +28,19 @@ mod private_driver_tests {
     fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
         let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
         let accepted = settings("Office", 0x5a);
-        draft.driver_dialog_with(|job| { job.driver_settings = Some(accepted.clone()); Ok(true) }).unwrap();
-        draft.driver_dialog_with(|job| { assert!(job.driver_settings.is_some()); job.driver_settings = None; Ok(false) }).unwrap();
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(accepted.clone());
+                Ok(true)
+            })
+            .unwrap();
+        draft
+            .driver_dialog_with(|job| {
+                assert!(job.driver_settings.is_some());
+                job.driver_settings = None;
+                Ok(false)
+            })
+            .unwrap();
         let mut sent = None;
         let mut fake_spooler = |job: spool::Job| sent = Some(job);
         fake_spooler(draft.job("fixture"));
@@ -39,8 +50,22 @@ mod private_driver_tests {
         assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
         assert!(!job.options.is_empty());
         assert!(!format!("{draft:?}").contains("90, 90"));
-        assert!(draft.driver_dialog_with(|job| { job.driver_settings = None; Ok(true) }).is_err());
-        assert!(draft.driver_dialog_with(|job| { job.driver_settings = Some(settings("Other", 1)); Ok(true) }).is_err());
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = None;
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = Some(settings("Other", 1));
+                    Ok(true)
+                })
+                .is_err()
+        );
         assert!(draft.job("fixture").driver_settings == Some(accepted));
         draft.printer = Some("Other".into());
         assert!(draft.job("fixture").driver_settings.is_none());
@@ -240,14 +265,13 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 
 impl PrintDraft {
     /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
-    pub(super) fn driver_dialog_with(
-        &mut self,
-        dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>,
-    ) -> Result<bool, String> {
+    pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
         let Some(printer) = self.printer.as_deref() else { return Ok(false) };
         let mut job = self.job("");
         if dialog(&mut job)? {
-            let settings = job.driver_settings.filter(|s| s.printer() == printer)
+            let settings = job
+                .driver_settings
+                .filter(|s| s.printer() == printer)
                 .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
             self.driver_settings = Some(PrivateDriverSettings(settings));
             return Ok(true);
