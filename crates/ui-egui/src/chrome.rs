@@ -8,7 +8,7 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
-use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::env::{Env, WindowKey};
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 
 use crate::panes::Place;
@@ -111,11 +111,25 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
-            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+            // Home's icon starts on the edge the panels under it start on, where the bar begins there.
+            let env = Env::of(ui);
+            let (start, edge) =
+                (ui.cursor().left(), env.tokens.space.pad.regular - (env.tokens.size.control.md - env.tokens.size.icon.glyph_md) / 2.0);
+            if !env.direction.is_rtl() && start < 2.0 * env.tokens.space.pad.regular {
+                ui.add_space(edge - start);
+            }
+            let home = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
+            if home.clicked() {
                 app.active = None;
                 app.combine_tab.focused = false;
             }
-            doc_tabs::strip(app, ui, Place::Main);
+            // The strip is as tall as the bar: it stands on the buttons' line, where the bar's row would lay a part as
+            // tall as itself a gap lower.
+            let line = home.response().rect.center().y;
+            let height = env.tokens.size.bar.tab;
+            let room = ui.available_rect_before_wrap();
+            let room = egui::Rect::from_x_y_ranges(room.x_range(), line - height / 2.0..=line + height / 2.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()), |ui| doc_tabs::strip(app, ui, Place::Main));
         })
         .output;
     if out.close_requested {
@@ -123,11 +137,13 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// What the rail shows under the page box: the page count, or, when the current page's label is
-/// not its physical number (front matter numbered i, ii, …), its position as "3/180" (#2834).
-fn page_position(current: usize, count: usize, label: &str) -> String {
-    let number = current.saturating_add(1).to_string();
-    if label.is_empty() || label == number || current >= count { count.to_string() } else { format!("{number}/{count}") }
+/// What the rail's page box shows, and what stands under it: the page's number and the page count, "3/180", and
+/// nothing; or, when the current page's label is not its physical number (front matter numbered i, ii, …), the label
+/// and the position as "3/180" (#2834). Out of range (an empty document) it reads the last page, never past the end.
+fn page_position(current: usize, count: usize, label: &str) -> (String, Option<String>) {
+    let number = if current < count { current + 1 } else { count };
+    let position = format!("{number}/{count}");
+    if label.is_empty() || label == number.to_string() || current >= count { (position, None) } else { (label.to_owned(), Some(position)) }
 }
 
 #[cfg(test)]
@@ -135,12 +151,13 @@ mod page_position_tests {
     use super::page_position;
 
     #[test]
-    fn position_shows_only_when_the_label_is_not_the_page_number() {
-        assert_eq!(page_position(0, 180, "i"), "1/180");
-        assert_eq!(page_position(2, 180, "1"), "3/180");
-        assert_eq!(page_position(2, 180, "3"), "180");
-        assert_eq!(page_position(2, 180, ""), "180");
-        assert_eq!(page_position(0, 0, "i"), "0");
-        assert_eq!(page_position(usize::MAX, 3, "x"), "3");
+    fn position_stands_under_the_box_only_when_the_label_is_not_the_page_number() {
+        let in_box = |text: &str| (text.to_owned(), None);
+        assert_eq!(page_position(0, 180, "i"), ("i".to_owned(), Some("1/180".to_owned())));
+        assert_eq!(page_position(2, 180, "1"), ("1".to_owned(), Some("3/180".to_owned())));
+        assert_eq!(page_position(2, 180, "3"), in_box("3/180"));
+        assert_eq!(page_position(2, 180, ""), in_box("3/180"));
+        assert_eq!(page_position(0, 0, "i"), in_box("0/0"));
+        assert_eq!(page_position(usize::MAX, 3, "x"), in_box("3/3"));
     }
 }

@@ -95,6 +95,7 @@ pub mod fonts;
 mod frame_guard;
 mod hooks;
 pub(crate) mod icons;
+mod look;
 pub(crate) mod notices;
 mod persist;
 mod platform;
@@ -291,9 +292,6 @@ pub struct PdfCraftApp {
     /// The height of the notice bars over the document, as the last pass drew them: the dock keeps the floating
     /// toolbar below them.
     pub(crate) notice_inset: f32,
-    /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
-    /// left edge as the pane closes and opens.
-    pub(crate) toolbar_tools_open: bool,
     /// Whether the window was narrow (under [`panels::side_panels::NARROW_WINDOW`]) when the Tools pane's width was last set: a
     /// narrow window keeps the pane at production's width, a wide one gives it the width Format text needs.
     pub(crate) window_narrow: bool,

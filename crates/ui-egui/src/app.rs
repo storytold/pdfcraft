@@ -305,7 +305,6 @@ impl PdfCraftApp {
             left: LeftPanel::AllTools,
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
-            toolbar_tools_open: true,
             window_narrow: false,
             right_before_read: None,
             comments_panel_closed: false,
@@ -554,13 +553,6 @@ impl PdfCraftApp {
     /// The app's root values for this frame: appearance mode, motion, interface scale and the
     /// interface language's direction. The one place the app's `RootEnv` is built.
     pub(crate) fn root_env(&self, ctx: &egui::Context) -> RootEnv {
-        static SIZES: std::sync::OnceLock<Arc<craft::theme::AppSizes>> = std::sync::OnceLock::new();
-        let sizes = SIZES.get_or_init(|| {
-            let mut sizes = craft::theme::AppSizes::default();
-            sizes.all.insert("typography.display.size".into(), craft::theme::SizeValue::Number(24.0));
-            sizes.all.insert("typography.display.line_height".into(), craft::theme::SizeValue::Number(29.0));
-            Arc::new(sizes)
-        });
         let lang = i18n::Lang::from_pref(&self.language);
         let direction = if lang.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
         let system = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
@@ -570,12 +562,14 @@ impl PdfCraftApp {
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
             .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
-        if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
-            root.set_theme(theme);
+        if let Some(theme) = crate::look::theme() {
+            root = root.library_theme(Arc::clone(theme));
         }
-        root.sizes = Arc::clone(sizes);
+        root.sizes = Arc::clone(crate::look::sizes());
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
+        // Their captions share one column, so the fields after them start on one line down the dialog.
+        root.values.set(craft::ui::contract::CaptionColumn::SHARED);
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document
         // tabs with the modified dot, quiet (ghost) Cancel and Don't Save, the theme's page insets and the note
         // pop-up's flat Reply button.

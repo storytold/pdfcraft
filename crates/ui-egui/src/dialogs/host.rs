@@ -12,7 +12,10 @@ use crate::PdfCraftApp;
 /// stored on the pass its dialog finished and taken once, so a second pass routes nothing twice.
 pub(crate) fn run(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    app.dialogs.run(ui);
+    match app.print_scope() {
+        Some(scope) => craft::ui::runtime::env::with_env(ui, scope, |ui| app.dialogs.run(ui)),
+        None => app.dialogs.run(ui),
+    }
     windows(app, ui);
     results(app, &ctx);
 }

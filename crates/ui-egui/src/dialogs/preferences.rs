@@ -216,7 +216,7 @@ impl PdfCraftApp {
             let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
             PreferencesWindow::new(Bind::bound(state))
                 .mode(PreferencesMode::Live)
-                .layout(PreferencesLayout::Cards)
+                .layout(PreferencesLayout::Paged)
                 // Production applies each row as it changes, and Escape closes the window with the typing kept.
                 .escape_keeps_typing()
                 .remember(SaveKey::new("pdfcraft.preferences"))

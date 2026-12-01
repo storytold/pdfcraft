@@ -1,9 +1,10 @@
 //! Opening the Print dialog and running it each pass: the draft is the model, `HostedPrint` is the dialog over it.
 
 use craft::print::ui::{Destination, DriverControls, Duplex as UiDuplex, HostedPrint, PrintLayout, Settings, State};
+use craft_ui::contract::CaptionColumn;
 use craft_ui::patterns::form_dialogs::PagerStep;
 use craft_ui::primitives::{ThumbnailOptions, Thumbnails};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, Overrides, WordRows, WordsOverride};
 use pdfcraft_engine::print::{self, spool};
 
 use super::draft::{Handling, PrintDraft, Which};
@@ -46,6 +47,22 @@ fn settings_of(d: &PrintDraft, looking: bool) -> Settings {
 }
 
 impl PdfCraftApp {
+    /// What the open Print dialog changes in its scope; `None` while it is closed. Its captions share a column only
+    /// when its rows can ([`body::captions_align`]), and the panel's first caption is its widest: in English "Copies:"
+    /// is a hair wider than "Printer:", so a thin and a hair space end the first.
+    pub(crate) fn print_scope(&self) -> Option<impl FnOnce(&mut Overrides) + use<>> {
+        self.dialogs.get::<HostedPrint>()?;
+        let align = body::captions_align(&self.print_draft);
+        let english = crate::i18n::current().code() == "en";
+        Some(move |scope: &mut Overrides| {
+            scope.values.set(if align { CaptionColumn::SHARED } else { CaptionColumn::OWN });
+            if align && english {
+                let printer = craft_i18n::Word::keyed("printPanel.printer", "Printer");
+                scope.words = Some(WordsOverride::Overlay(WordRows::new().row(printer, "Printer\u{2009}\u{200a}")));
+            }
+        })
+    }
+
     /// Open the Print dialog, preselecting the default printer and reading papers in the background.
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
@@ -137,6 +154,8 @@ impl PdfCraftApp {
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
         let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
         dialog.set_driver(DriverControls::Properties);
+        // Two-sided is a row of the form, in line with Paper.
+        dialog.set_duplex_by_layout(true);
         // A long fleet: the printer list searches, Save as PDF stays at its end (production 0c39992c9).
         dialog.set_printer_search(true);
         // PLAN: assumed `dialogs::host::open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D)` (pdf-dialogs-w4).
@@ -286,7 +305,7 @@ impl PdfCraftApp {
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
-        let (duplex, booklet) = (duplex_to_ui(d.duplex), d.handling == Handling::Booklet);
+        let duplex = duplex_to_ui(d.duplex);
 
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };
         let rows = dialog.fields_mut();
@@ -300,7 +319,6 @@ impl PdfCraftApp {
         dialog.set_sections(sections);
         dialog.set_sheet(sheet);
         dialog.set_preview_pager(pager);
-        dialog.set_duplex_by_layout(booklet);
         dialog.set_settings_valid(settings_valid);
 
         if ok.is_some() {

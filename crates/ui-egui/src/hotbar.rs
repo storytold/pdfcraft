@@ -16,6 +16,7 @@ use pdfcraft_engine::{Edit, Rgb};
 use serde::{Deserialize, Serialize};
 
 use crate::fill_sign::{FILL_TOOLS, FillTool};
+use crate::panels::toolbar_snap::Snap;
 use crate::{Mode, PdfCraftApp, QuickTool, comments};
 
 /// The tool ids of the tools that are not registry commands; the rail's current tool and its slots are keyed by
@@ -41,6 +42,15 @@ const SLOT_USER: SlotId = 100;
 pub(crate) struct Hotbar {
     /// The commands the user put on the toolbar, in order.
     pub tools: Vec<String>,
+    /// What holds the floating toolbar in the page area; `None` until it first shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snap: Option<Snap>,
+    /// The page area the floating toolbar stands in, as last shown.
+    #[serde(skip)]
+    pub page_area: Option<egui::Rect>,
+    /// The floating toolbar's size, as last shown.
+    #[serde(skip)]
+    pub shown_size: Option<egui::Vec2>,
     /// The tool each slot showed last.
     #[serde(skip)]
     last_used: LastUsed<String>,

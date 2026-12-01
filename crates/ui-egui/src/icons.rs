@@ -111,9 +111,9 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("wrench"),
 ];
 
-/// The app's set, registered beside the catalogue by [`register`]. Its documents are drawn as drawn: they carry
-/// Lucide's own stroke width.
-pub(crate) static PDFCRAFT: AppIcons = AppIcons::new("pdfcraft", None, ICONS);
+/// The app's set, registered beside the catalogue by [`register`]. Its documents carry Lucide's own stroke width, which the
+/// theme's icon weight replaces as it does the catalogue's, so the two sets read as one.
+pub(crate) static PDFCRAFT: AppIcons = AppIcons::new("pdfcraft", Some(2.0), ICONS);
 
 /// Makes the app's icons known to every icon lookup; runs before the first pass.
 pub(crate) fn register() {

@@ -18,6 +18,7 @@ mod pages;
 mod right;
 pub(super) mod search_ui;
 pub mod side_panels;
+pub(crate) mod toolbar_snap;
 mod tools;
 
 pub use bookmarks::BmAction;

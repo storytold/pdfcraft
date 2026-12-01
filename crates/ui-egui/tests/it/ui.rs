@@ -44,6 +44,76 @@ fn home_shows_welcome_and_tools() {
     assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
 }
 
+/// Open stands on the document tabs' line, the mode tabs' labels on the menus' line, and the rail's controls share its middle.
+#[test]
+fn chrome_controls_line_up() {
+    use egui::accesskit::Role;
+    let h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    let rect = |role, label: &str| h.get_by_role_and_label(role, label).rect();
+    let open = rect(Role::Button, "Open…");
+    let strip = h.get_by_label("Documents").rect();
+    assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+    let home = rect(Role::Button, "Home");
+    assert!((home.center().y - strip.center().y).abs() <= 1.0, "Home {home:?} is off the strip {strip:?}");
+    let menu = rect(Role::MenuItem, "View");
+    let search = rect(Role::Button, "Find tools and commands");
+    assert!((menu.center().y - search.center().y).abs() <= 1.0, "the menus {menu:?} are off the search {search:?}");
+    let tab = rect(Role::Tab, "Convert");
+    assert!((menu.center().y - tab.center().y).abs() <= 4.0, "the menus {menu:?} are off the mode tabs {tab:?}");
+    let print = rect(Role::Button, "Print…");
+    assert!(print.right() > h.ctx.content_rect().right() - 24.0, "the document buttons {print:?} stand at the bar's end");
+    let zoom = rect(Role::SpinButton, "Zoom");
+    for label in ["Zoom in", "Next page"] {
+        let button = rect(Role::Button, label);
+        assert!((button.center().x - zoom.center().x).abs() <= 1.0, "{label} {button:?} is off the zoom field {zoom:?}");
+    }
+}
+
+/// The floating toolbar dropped near the page area's right edge goes to it, from wherever near it was dropped, and
+/// stays by it when the page area shrinks.
+#[test]
+fn the_toolbar_is_held_by_the_edge_it_is_dropped_near() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    h.run_steps(6);
+    let grip = |h: &Harness<'static, PdfCraftApp>| h.get_by_label("Move panel window").rect().center();
+    let edge = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Comments").rect().left();
+    let drop_before_edge = |h: &mut Harness<'static, PdfCraftApp>, gap: f32| {
+        let (from, to) = (grip(h), egui::pos2(edge(h) - gap, 300.0));
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(2);
+        for step in 1..=4 {
+            h.hover_at(from + (to - from) * (step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(to);
+        h.run_steps(6);
+        edge(h) - grip(h).x
+    };
+    let near = drop_before_edge(&mut h, 60.0);
+    let nearer = drop_before_edge(&mut h, 40.0);
+    assert!((near - nearer).abs() <= 1.0, "dropped near the edge it stands {near} and {nearer} from it");
+    let free = drop_before_edge(&mut h, 300.0);
+    assert!(free > near + 100.0, "dropped clear of the edge it stays there: {free}");
+    let _ = drop_before_edge(&mut h, 50.0);
+    h.set_size(egui::vec2(h.ctx.content_rect().width() - 120.0, h.ctx.content_rect().height()));
+    h.run_steps(8);
+    let after = edge(&h) - grip(&h).x;
+    assert!((after - near).abs() <= 1.0, "in a smaller window it stands {after} from the edge, not {near}");
+}
+
+/// A menu's submenu rows are as tall as its command rows.
+#[test]
+fn menu_rows_are_one_height() {
+    use egui::accesskit::Role;
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    h.get_by_role_and_label(Role::MenuItem, "View").click();
+    h.run_steps(4);
+    let height = |label: &str| h.get_by_label(label).rect().height();
+    assert!((height("Rotate view") - height("Read mode")).abs() <= 0.5, "{} and {}", height("Rotate view"), height("Read mode"));
+}
+
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
 #[test]
 fn app_start_registers_its_icons() {
@@ -104,8 +174,9 @@ fn posted_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 /// list's.
 fn pick_preference(h: &mut Harness<'static, PdfCraftApp>, page: Option<&str>, row: &str, option: &str) {
     use egui::accesskit::Role;
-    // Preferences is one scrolling page: `page` needs no opening.
-    let _ = page;
+    if let Some(page) = page {
+        crate::support::preferences_page(h, page);
+    }
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();
         h.run_steps(4);
@@ -1972,8 +2043,8 @@ fn short_window_rail_buttons_scroll_clear_of_page_navigation() {
             h.get_by_label("Dock navigation rail on Left").click();
             crate::support::settle(&mut h);
         }
-        // The comfortable-density rail is 50 points wide.
-        let rail_width = 50.0;
+        // The rail is 56 points wide.
+        let rail_width = 56.0;
         let in_rail = |r: egui::Rect| if on_left { r.right() <= rail_width } else { r.left() >= width - rail_width };
         let rail = |h: &Harness<'static, PdfCraftApp>, label: &str| {
             h.query_all_by_label(label).map(|n| n.rect()).find(|r| in_rail(*r)).unwrap_or_else(|| panic!("{label} in the rail"))
