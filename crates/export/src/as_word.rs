@@ -56,6 +56,9 @@ const BOTTOM_SLACK: f64 = 2.0;
 const DEFAULT_PITCH: f64 = 1.2;
 /// Points by which a float may overlap what lies above or below it and still be between them.
 const FLOAT_SLACK: f64 = 2.0;
+/// The height (points) of an empty header or footer part: its one paragraph's exact line
+/// ([`exact_1pt`]).
+const EMPTY_PART: f64 = 1.0;
 /// The most space before a paragraph (points); more is a gap that a page or column break made.
 const MAX_SPACE: f64 = 72.0;
 /// A band reaching less than this (points) past its paragraph's lines needs no room of its own.
@@ -965,14 +968,16 @@ struct Builder<'a> {
     /// as the PDF's: the room above it otherwise keeps text Word may set taller than the PDF on
     /// the page, which ends at the section's bottom margin.
     true_height: bool,
-    /// Whether the section of the page being flowed shows a header part, its own or an empty
-    /// one. Word starts the body below the header's last line where that reaches past the top
-    /// margin (the margin is the smallest the document's pages leave, and a header sits in it),
-    /// and the header's lines are as tall as Word's fonts set them, which the export doesn't know:
-    /// the first paragraph's space, measured from the margin, would be added below the header and
-    /// push the page's last lines onto a page the PDF doesn't have (constituicao's empty header,
-    /// one line of Word's default size at its 36 pt distance, starts the body 38 pt lower).
-    headed: bool,
+    /// Whether the section of the page being flowed shows a header part whose height the export
+    /// doesn't know ([`part_height`]): one holding a picture, a table or a paragraph Word wraps.
+    /// Word starts the body below the header's last line where that reaches past the top margin,
+    /// so the top of the text column isn't known either, and the page's first paragraph or picture
+    /// keeps the top margin: space measured from it would be added below the header and push the
+    /// page's last lines onto a page the PDF doesn't have.
+    unknown_head: bool,
+    /// While a header part is built: the lines of each paragraph measured in it. Its lines are
+    /// then set exactly, so the part is as tall as the export makes it ([`part_height`]).
+    part_lines: Option<Vec<usize>>,
     /// The right edge of the text block of the page or column being flowed
     /// ([`measure::text_edge`]): its paragraphs wrap there, not at the section's right margin,
     /// which is the narrowest the document's pages leave and lies further right on most of them.
@@ -1037,7 +1042,8 @@ impl<'a> Builder<'a> {
             flow_top: None,
             flow_start: 0,
             true_height: false,
-            headed: false,
+            unknown_head: false,
+            part_lines: None,
             text_edge: None,
             line_ratio: None,
             step_ratio: None,
@@ -1061,7 +1067,8 @@ impl<'a> Builder<'a> {
         // The space above a picture: from the paragraph before it, or from the top of the page's
         // text column when nothing came before it on the page. What follows is spaced from its
         // bottom.
-        let above = self.prev_bottom.take().or(if self.body.len() == self.flow_start { self.flow_top } else { None });
+        let first = self.body.len() == self.flow_start && !self.unknown_head;
+        let above = self.prev_bottom.take().or(if first { self.flow_top } else { None });
         if ims.len() < 2 {
             if let Some(im) = ims.pop()
                 && let Some(media) = self.add_media(im)
@@ -1555,7 +1562,13 @@ impl<'a> Builder<'a> {
         }
         let fits = |pitch: &f64| pitch.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(pitch);
         let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.or(self.step_ratio).map(|r| r * size)).filter(fits);
-        if let Some(pitch) = pitch {
+        // A header part's lines are set exactly, at the default pitch without a measured one: the
+        // part is then as tall as the export makes it, and so is the room above the body.
+        let exact = self.part_lines.is_some();
+        if let Some(parts) = self.part_lines.as_mut() {
+            parts.push(lines.count);
+        }
+        if let Some(pitch) = pitch.or_else(|| exact.then_some(DEFAULT_PITCH * size)) {
             p.props.line_spacing = Some(LineSpacing::Exactly(layout_number(pitch) as f32));
         }
         let pitch = pitch.unwrap_or(DEFAULT_PITCH * size);
@@ -1599,16 +1612,18 @@ impl<'a> Builder<'a> {
             }
             // The first thing on the page or column: as far below the top of its text column as
             // the PDF sets it, as a picture first on it is ([`Builder::flush_pictures`]), when
-            // Word sets what follows as tall as the PDF ([`Builder::true_height`]) and starts it
-            // at the top margin, below no header ([`Builder::headed`]). A float the
+            // Word sets what follows as tall as the PDF ([`Builder::true_height`]) and the top of
+            // the column is known: below a header of known height ([`Builder::unknown_head`]). A float the
             // text keeps above and below that lies above it in the column (a figure at the page's
             // head) pushes its lines below itself: the space is measured from its bottom.
-            None => self.flow_top.filter(|_| self.true_height && !self.headed && self.body.len() == self.flow_start).map_or(0.0, |column_top| {
-                let line_top = lines.first_bottom + pitch;
-                let above = |f: &&[f64; 4]| f[1] >= line_top - FLOAT_SLACK && f[0] < right && left < f[2];
-                let from = self.floats.iter().filter(above).map(|f| f[1]).fold(column_top, f64::min);
-                from - line_top - top
-            }),
+            None => {
+                self.flow_top.filter(|_| self.true_height && !self.unknown_head && self.body.len() == self.flow_start).map_or(0.0, |column_top| {
+                    let line_top = lines.first_bottom + pitch;
+                    let above = |f: &&[f64; 4]| f[1] >= line_top - FLOAT_SLACK && f[0] < right && left < f[2];
+                    let from = self.floats.iter().filter(above).map(|f| f[1]).fold(column_top, f64::min);
+                    from - line_top - top
+                })
+            }
         };
         p.props.space_before = Some(layout_number(before.clamp(0.0, MAX_SPACE)) as f32);
         p.props.space_after = Some(0.0);
@@ -2104,7 +2119,15 @@ fn flow_doc_with_budget(pages: &[Page], meta: &Meta, budget: pictures::Budget) -
 /// A `framed` part keeps its items where the page has them, in a frame anchored to the page
 /// (`w:framePr`, ECMA-376 Part 1 §17.3.1.11): a footer's text otherwise takes its height from the
 /// bottom of the body's room, and pushes up body text the page sets beside or below it.
-fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page, margins: Option<[f64; 4]>, band: Band, framed: bool) -> (u32, f64) {
+fn running_part<'a>(
+    b: &mut Builder<'a>,
+    i: usize,
+    source: &Page,
+    only: &'a Page,
+    margins: Option<[f64; 4]>,
+    band: Band,
+    framed: bool,
+) -> (u32, f64, Option<f64>) {
     let edges = only.blocks.iter().map(|x| x.rect).chain(only.images.iter().map(|x| x.rect));
     let distance = match band {
         Band::Header => source.height - edges.map(|r| r[3]).fold(f64::NEG_INFINITY, f64::max),
@@ -2124,6 +2147,7 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     // A part's lines wrap at its own margins, not at the body's text block.
     let text_edge = b.text_edge.take();
     let pieces = running::lines(items(std::slice::from_ref(only), &b.words).into_iter().filter(|it| !matches!(it, Item::PageBreak)).collect());
+    b.part_lines = (band == Band::Header).then(Vec::new);
     for piece in pieces {
         match piece {
             running::Piece::Item(it) => b.flow(it, &sec),
@@ -2131,6 +2155,7 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
         }
     }
     b.flush_pictures(&sec);
+    let lines = b.part_lines.take();
     b.prev_bottom = prev_bottom;
     b.text_edge = text_edge;
     b.picture_row = None;
@@ -2155,8 +2180,33 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
             }
         }
     }
+    let height = lines.and_then(|lines| part_height(&blocks, &lines));
     let kind = if band == Band::Header { PartKind::Header } else { PartKind::Footer };
-    (b.doc.add_part(kind, blocks.into_iter().map(std::sync::Arc::new).collect()), distance)
+    (b.doc.add_part(kind, blocks.into_iter().map(std::sync::Arc::new).collect()), distance, height)
+}
+
+/// How tall Word sets a header part of `blocks` (points), whose paragraphs were measured to have
+/// `lines` lines each: the space before each paragraph, its lines, and its borders' lines and
+/// distances from the text (ECMA-376 Part 1 §17.3.1.7, §17.3.1.33, §17.3.1.42). Known only when
+/// every block is a paragraph of one line set exactly; `None` for a part holding anything else,
+/// whose height the export can't tell: a picture or a table, which Word sets as tall as its
+/// content and its fonts make it, or a paragraph of several lines, which Word wraps by its own
+/// widths, and a paragraph in a frame, which takes no room from the part's flow.
+fn part_height(blocks: &[Block], lines: &[usize]) -> Option<f64> {
+    if blocks.is_empty() || blocks.len() != lines.len() {
+        return None;
+    }
+    let room = |b: &Option<Border>| b.as_ref().map_or(0.0, |b| f64::from(b.width.max(0.0) + b.space.max(0.0)));
+    blocks.iter().zip(lines).try_fold(0.0, |height, (block, &count)| {
+        let Block::Para(p) = block else { return None };
+        let Some(LineSpacing::Exactly(line)) = p.props.line_spacing else { return None };
+        if count != 1 || p.props.frame.is_some() {
+            return None;
+        }
+        let space = |s: Option<f32>| f64::from(s.unwrap_or(0.0).max(0.0));
+        let (top, bottom) = p.props.borders.as_ref().map_or((0.0, 0.0), |b| (room(&b.top), room(&b.bottom)));
+        Some(height + space(p.props.space_before) + f64::from(line.max(0.0)) + top + bottom + space(p.props.space_after))
+    })
 }
 
 /// The box [x0, y0, x1, y1] of `page`'s blocks and images together; `None` without any.
@@ -3299,8 +3349,8 @@ fn drawing(b: &mut Builder, page: &Page, anchor: &mut Paragraph) {
 
 /// The header (or footer) parts of a document, and which one each page shows.
 struct PartSet {
-    /// Each part's id and its distance from the page's edge.
-    built: Vec<(u32, f64)>,
+    /// Each part's id, its distance from the page's edge and its height ([`part_height`]).
+    built: Vec<(u32, f64, Option<f64>)>,
     /// The top of each part's items (points from the page's bottom edge).
     tops: Vec<Option<f64>>,
     of_page: Vec<Option<usize>>,
@@ -3321,6 +3371,15 @@ impl PartSet {
     /// Page `i`'s part's distance from the page's edge.
     fn distance(&self, i: usize) -> Option<f64> {
         self.of_page.get(i).copied().flatten().and_then(|g| self.built.get(g)).map(|p| p.1)
+    }
+
+    /// The height of the part page `i` shows: `Some(None)` when it has one whose height the
+    /// export doesn't know, `None` when it shows none.
+    fn height(&self, i: usize) -> Option<Option<f64>> {
+        match self.of_page.get(i).copied().flatten().and_then(|g| self.built.get(g)) {
+            Some(own) => Some(own.2),
+            None => self.empty.map(|_| Some(EMPTY_PART)),
+        }
     }
 
     /// Whether page `i`'s part is set in a frame anchored to the page.
@@ -3355,7 +3414,7 @@ fn part_set<'a>(
     band: Band,
     framed: &[bool],
 ) -> PartSet {
-    let built: Vec<(u32, f64)> = src
+    let built: Vec<(u32, f64, Option<f64>)> = src
         .iter()
         .enumerate()
         .map(|(k, (i, page, only))| running_part(b, *i, page, only, margins, band, framed.get(k).copied().unwrap_or(false)))
@@ -3372,9 +3431,15 @@ fn part_set<'a>(
         })
         .collect();
     // A page with no running item in the band shows an empty part: a section without one
-    // would show the previous section's (ECMA-376 §17.10.5).
+    // would show the previous section's (ECMA-376 §17.10.5). Its one paragraph, which a part
+    // needs (§17.10.3), takes a line exactly [`EMPTY_PART`] tall, not a line of Word's default
+    // size: the room above the body is then known.
     let kind = if band == Band::Header { PartKind::Header } else { PartKind::Footer };
-    let empty = (!built.is_empty()).then(|| b.doc.add_part(kind, Vec::new()));
+    let empty = (!built.is_empty()).then(|| {
+        let mut p = Paragraph::new();
+        p.props = exact_1pt();
+        b.doc.add_part(kind, vec![std::sync::Arc::new(Block::Para(p))])
+    });
     PartSet { built, tops, of_page: parts.of_page.clone(), framed: framed.to_vec(), empty, mirrored: parts.mirrored }
 }
 
@@ -3463,8 +3528,16 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                 let page = flows.get(i).unwrap_or(page);
                 sec.headers = header.refs(i, even_and_odd);
                 sec.footers = footer.refs(i, even_and_odd);
-                b.flow_top = Some(page.height - f64::from(sec.margin_top));
-                b.headed = sec.headers.default.is_some();
+                // Word starts the body at the top margin, or below the header's last line where
+                // that reaches past it: the header's distance from the page's top edge
+                // (`w:pgMar w:header`, ECMA-376 Part 1 §17.6.11) and its height.
+                let margin = f64::from(sec.margin_top);
+                let top = match header.height(i) {
+                    Some(Some(h)) => margin.max(f64::from(sec.header) + h),
+                    _ => margin,
+                };
+                b.flow_top = Some(page.height - top);
+                b.unknown_head = header.height(i).is_some_and(|h| h.is_none());
                 match splits.get(i).and_then(Option::as_ref) {
                     Some(split) => sec = b.flow_columns(split, sec),
                     None => b.flow_page(page, &sec),
