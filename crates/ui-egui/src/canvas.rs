@@ -1471,8 +1471,12 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     }
     // The focused field's editor, and the Fill & Sign text being typed, over their pages.
     if let Some(editor) = crate::forms_ui::editor::show(ui, body, session, cx.doc, cx.form, cx.info, cx.today, cx.geometry(body))
-        && *field_arrived
+        && session.forms.focus.is_some()
+        && (*field_arrived || focus::is_focused(ui.ctx(), parts_out.response.id) || ui.memory(|memory| memory.focused().is_none()))
     {
+        // show also reports an editor it just closed; do not request that closed editor's focus.
+        // A field selected while the previous editor commits can miss its arrival report. Complete
+        // that handoff while the page (or no control) owns focus, without taking it from another control.
         // The keys of a field that takes typing are its editor's: it takes the focus over from the field's part.
         focus::request(ui.ctx(), FocusTarget::Id(editor));
     }
