@@ -1015,15 +1015,14 @@ impl<'a, 'b> Runner<'a, 'b> {
             Err(pdfcraft_xfa::PropRefused::Invalid(_)) if copied => {}
             Ok(true) => {
                 self.ov_dirty = true;
-                // Metadata, named values and screen-reader text are kept for scripts; the
-                // pages don't show them, so they need no layout.
+                // Only a change the field takes (its tooltip, validation, data picture or
+                // character limit) needs the form laid out again; others are kept for scripts.
                 self.restyle_pending |= pdfcraft_xfa::restyle::draws(path);
                 if !copied {
                     self.changes.properties += 1;
                 }
-                // A validation script turned off changes the events, and a field's items,
-                // pictures or value element change the value scripts read (a radio button's on
-                // value): the tree is rebuilt for those.
+                // A validation script turned off changes the events, and a field's data picture
+                // or value element change the value scripts read: the tree is rebuilt for those.
                 let structural = (path.starts_with("validate#") && attr == Some("scriptTest")) || pdfcraft_xfa::restyle::changes_live_value(path);
                 // A later script in this event reads the change with the copy of the form it is
                 // given, which needs no copying again.
