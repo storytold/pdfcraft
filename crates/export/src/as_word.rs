@@ -1736,18 +1736,30 @@ impl<'a> Builder<'a> {
         }
         let (left, right) = (f64::from(sec.margin_left), f64::from(sec.page_w - sec.margin_right));
         let last = split.columns.len().saturating_sub(1);
-        // Each column from the end of the gutter before it (or the left margin) to the start of
-        // the one after it (or the right margin).
-        let bounds: Vec<[f64; 2]> = (0..split.columns.len())
+        // Each column from where its text starts (the first from the left margin, where Word
+        // starts it) to where its text ends ([`column_extent`]); without them, from the end
+        // of the gutter before it (or the left margin) to the start of the one after it (or the
+        // right margin). The gap between two columns is the room between their text.
+        let mut bounds: Vec<[f64; 2]> = (0..split.columns.len())
             .map(|k| {
                 let from = k.checked_sub(1).and_then(|j| split.gutters.get(j)).map_or(left, |g| g[1]);
                 let to = if k == last { right } else { split.gutters.get(k).map_or(right, |g| g[0]) };
-                [from, to]
+                match split.columns.get(k).and_then(column_extent) {
+                    Some([x0, x1]) => [if k == 0 { left } else { x0.clamp(from.min(x1), x1) }, x1.min(right)],
+                    None => [from, to],
+                }
             })
             .collect();
+        // A column never reaches into the next one.
+        for k in 1..bounds.len() {
+            let next = bounds.get(k).map_or(right, |b| b[0]);
+            if let Some(b) = bounds.get_mut(k - 1) {
+                b[1] = b[1].min(next).max(b[0]);
+            }
+        }
         let width = |w: f64| layout_number(w).max(0.0) as f32;
         let widths: Vec<(f32, f32)> =
-            bounds.iter().enumerate().map(|(k, [from, to])| (width(to - from), split.gutters.get(k).map_or(0.0, |g| width(g[1] - g[0])))).collect();
+            bounds.iter().enumerate().map(|(k, [from, to])| (width(to - from), bounds.get(k + 1).map_or(0.0, |next| width(next[0] - to)))).collect();
         let count = u32::try_from(widths.len()).unwrap_or(u32::MAX);
         let space = widths.first().map_or(0.0, |w| w.1);
         let cols = SectionProps { start, columns: Columns { count, space, separator: false, widths }, ..sec.clone() };
@@ -1761,7 +1773,7 @@ impl<'a> Builder<'a> {
         // the column's own left edge.
         for (k, (column, [from, to])) in split.columns.iter().zip(&bounds).enumerate() {
             let margin_left = if k == 0 { sec.margin_left } else { *from as f32 };
-            let margin_right = if k == last { sec.margin_right } else { sec.page_w - *to as f32 };
+            let margin_right = sec.page_w - *to as f32;
             // A paragraph the column before ends and this one goes on with is one paragraph,
             // which Word runs on into this column.
             let joined = runs_on.get(k).cloned().flatten();
@@ -1806,6 +1818,23 @@ impl<'a> Builder<'a> {
         self.doc.ensure_nonempty();
         self.doc
     }
+}
+
+/// Where the text of `column` starts and ends, `[left, right]` (points from the page's left
+/// edge): its blocks' and pictures' left edge, and the right edge of its text block. That is
+/// where its wrapped lines end ([`measure::text_edge`]), or further right where a line or a
+/// picture that starts inside the block runs on past it; a mark that lies wholly past that edge
+/// (a page number set at the page's margin) is not the column's text. Without a wrapped line,
+/// where its blocks and pictures end. `None` for a column with nothing in it.
+fn column_extent(column: &Page) -> Option<[f64; 2]> {
+    let all = items_box(column)?;
+    let paras = items(std::slice::from_ref(column));
+    let edge = measure::text_edge(paras.iter().filter_map(|it| if let Item::Para(runs, _) = it { Some(runs.as_slice()) } else { None }));
+    let right = edge.map_or(all[2], |edge| {
+        let boxes = column.blocks.iter().map(|b| b.rect).chain(column.images.iter().map(|im| im.rect));
+        boxes.filter(|r| r.iter().all(|v| v.is_finite()) && r[0] < edge).map(|r| r[2]).fold(edge, f64::max)
+    });
+    (all[0] < right).then_some([all[0], right])
 }
 
 /// The lowest text of `column`: the block whose box reaches lowest.

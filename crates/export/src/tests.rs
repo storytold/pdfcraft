@@ -3905,6 +3905,23 @@ fn two_column_page() -> Page {
     Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
 }
 
+/// A column is as wide as its text, and the gap between two columns is the room between their
+/// text: a page number set near the page's edge, which sets the section's right margin, does not
+/// widen the last column, and the first column ends where its text does, not at the gutter.
+#[test]
+fn columns_are_as_wide_as_their_text() {
+    let mut page = two_column_page();
+    // Each paragraph wraps after its first row, which reaches the column's edge.
+    for b in page.blocks.iter_mut().skip(1) {
+        let [x0, y0, x1, y1] = b.rect;
+        b.row_boxes = vec![[x0, y1 - 12.0, x1, y1], [x0, y0, x0 + 100.0, y0 + 12.0]];
+    }
+    page.blocks.push(block("3", 572.0, 30.0, 580.0, 40.0));
+    let xml = part(&docx(&[page], "Columns"), "word/document.xml");
+    // Both columns 225 pt (4500 twips) wide, 18 pt (360 twips) apart: 72 to 297 and 315 to 540.
+    assert!(xml.contains("<w:col w:w=\"4500\" w:space=\"360\"/><w:col w:w=\"4500\" w:space=\"0\"/>"), "{xml}");
+}
+
 /// A table ruled as a grid above the columns is one object across them, though its cells stand
 /// each on one side of the gutter or reach into it from both sides: its text is the band above,
 /// and the gutter is found in the columns' text below it. Without the grid, the cells that stand
