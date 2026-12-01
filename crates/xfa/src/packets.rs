@@ -207,10 +207,13 @@ pub(crate) fn repair_ampersands(text: String, limit: usize) -> Result<String, Xf
         let Some(end) = rest.bytes().take(33).position(|b| b == b';').filter(|e| *e > 1) else { return false };
         let name = &rest[1..end];
         match name.strip_prefix('#') {
-            Some(num) => match num.strip_prefix(['x', 'X']) {
-                Some(hex) => !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()),
-                None => !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()),
-            },
+            Some(num) => {
+                // XML takes a lowercase `x` only, and a code point that is a legal `Char`
+                let (digits, radix) = num.strip_prefix('x').map_or((num, 10), |hex| (hex, 16));
+                let code = if digits.chars().all(|c| c.is_digit(radix)) { u32::from_str_radix(digits, radix).ok() } else { None };
+                code.and_then(char::from_u32)
+                    .is_some_and(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..))
+            }
             None => matches!(name, "lt" | "gt" | "amp" | "quot" | "apos"),
         }
     };
@@ -342,6 +345,12 @@ mod repair_tests {
         assert_eq!(repair("<a>AT&T; R&D, &, & &nbsp; &quot;</a>"), "<a>AT&amp;T; R&amp;D, &amp;, &amp; &amp;nbsp; &quot;</a>");
         assert_eq!(repair("<a>&#38; &#x26; &amp;</a>"), "<a>&#38; &#x26; &amp;</a>");
         assert_eq!(repair("no entities"), "no entities");
+        // references XML refuses are text: a capital X, a character XML forbids, digits that are not
+        assert_eq!(
+            repair("<a>&#X26; &#0; &#xFFFE; &#xD800; &#x110000; &#x+26; &#1a;</a>"),
+            "<a>&amp;#X26; &amp;#0; &amp;#xFFFE; &amp;#xD800; &amp;#x110000; &amp;#x+26; &amp;#1a;</a>"
+        );
+        assert_eq!(repair("<a>&#9; &#x10FFFF; &#xe9; &#233;</a>"), "<a>&#9; &#x10FFFF; &#xe9; &#233;</a>");
         // an unterminated CDATA section or comment runs to the end and stays as it is
         assert_eq!(repair("<a><![CDATA[ a & b"), "<a><![CDATA[ a & b");
         assert_eq!(repair("<a><!-- a & b"), "<a><!-- a & b");
