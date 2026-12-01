@@ -461,6 +461,8 @@ pub struct PdfCraftApp {
     pub save_window_placement: Option<Box<WindowPlacementSaver>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    metal_fullscreen: app::MetalFullscreen,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
