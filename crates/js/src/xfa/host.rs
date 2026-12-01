@@ -158,6 +158,9 @@ pub(crate) struct XHost {
     /// The writes being made are copies of a drawn edge or corner (`XHost::instantiate`), not
     /// the script's own.
     pub(crate) copying: bool,
+    /// The edges and corners a read made (node, path), whose copies the form has not had yet:
+    /// the first write under one hands them on as the script reads them.
+    pub(super) read_copies: std::collections::HashSet<(usize, String)>,
     /// Who owned each SOM path among the objects when the script started ([`PathOwners`]),
     /// which [`XHost::preset`] finds the objects of earlier scripts' changes by: counted when
     /// first asked, or taken from the form the script started from when an earlier script of
@@ -216,6 +219,7 @@ impl XHost {
             run_keys: HashMap::new(),
             copied: 0,
             copying: false,
+            read_copies: Default::default(),
             som_owners,
             base,
         }

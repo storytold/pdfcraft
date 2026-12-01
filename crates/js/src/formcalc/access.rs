@@ -395,7 +395,25 @@ impl Interp<'_> {
 
     /// `base[n]` / `base[*]`: all the instances the last step named, then one or all.
     pub(super) fn index(&mut self, base: &Expr, idx: &Idx) -> R<Val> {
-        let (all, named) = self.all_named(base)?;
+        let (all, named, props) = self.all_named(base)?;
+        // A list a value gives that holds property objects (`resolveNodes("qty.font")`) is
+        // indexed by place with its items as they are: as nodes, the property objects are lost.
+        if let Some(items) = props {
+            return Ok(match idx {
+                Idx::All => Val::List(items),
+                Idx::Abs(e) => {
+                    let v = self.eval(e)?;
+                    let n = self.to_num(&v);
+                    // `n` finite and not negative: the cast saturates at the largest index.
+                    if n.is_finite() && n >= 0.0 { items.get(n as usize).cloned().unwrap_or(Val::Null) } else { Val::Null }
+                }
+                Idx::Rel(k) => {
+                    let here = items.iter().position(|x| matches!(x, Val::Node(i) if self.encloses(*i, self.h.current))).unwrap_or(0);
+                    let at = (here as i64).saturating_add(*k);
+                    usize::try_from(at).ok().and_then(|at| items.get(at)).cloned().unwrap_or(Val::Null)
+                }
+            });
+        }
         match idx {
             Idx::All => Ok(Val::List(all.into_iter().map(Val::Node).collect())),
             Idx::Abs(e) => {
@@ -442,21 +460,23 @@ impl Interp<'_> {
 
     /// Every instance an accessor names (`Row` → all rows, not just the first), each once.
     pub(super) fn all_of(&mut self, e: &Expr) -> R<Vec<usize>> {
-        self.all_named(e).map(|(all, _)| all)
+        self.all_named(e).map(|(all, _, _)| all)
     }
 
     /// [`Interp::all_of`], and whether the objects are those a SOM name found in its scope, so
     /// a number after it is their SOM number; not for a variable's list, descendants (`..`) or
-    /// a collection a member gives (`nodes`), where it is the place.
-    fn all_named(&mut self, e: &Expr) -> R<(Vec<usize>, bool)> {
+    /// a collection a member gives (`nodes`), where it is the place. A value that holds property
+    /// objects comes back as it is too ([`with_props`]).
+    fn all_named(&mut self, e: &Expr) -> R<(Vec<usize>, bool, Option<Vec<Val>>)> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut named = false;
+        let mut props = None;
         match e {
             Expr::Ident(name) => {
                 if self.lookup(name).is_some() || name.starts_with('$') || name.eq_ignore_ascii_case("xfa") {
                     let v = self.eval(e)?;
-                    return Ok((self.nodes_list(&v), false));
+                    return Ok((self.nodes_list(&v), false, with_props(&v)));
                 }
                 named = true;
                 // The name resolves to its first instance; `row[*]` means every object of the
@@ -477,6 +497,7 @@ impl Interp<'_> {
                 if out.is_empty() {
                     let v = self.member(b, name)?;
                     out = self.nodes_list(&v);
+                    props = with_props(&v);
                 }
             }
             Expr::Descend(base, name) => {
@@ -488,8 +509,19 @@ impl Interp<'_> {
             other => {
                 let v = self.eval(other)?;
                 out = self.nodes_list(&v);
+                props = with_props(&v);
             }
         }
-        Ok((out, named))
+        Ok((out, named, props))
+    }
+}
+
+/// The items of `v` when it is a property object or a list holding one, which
+/// [`Interp::nodes_list`] would leave out; `None` otherwise.
+fn with_props(v: &Val) -> Option<Vec<Val>> {
+    match v {
+        Val::Prop(..) => Some(vec![v.clone()]),
+        Val::List(items) if items.iter().any(|x| matches!(x, Val::Prop(..))) => Some(items.clone()),
+        _ => None,
     }
 }

@@ -403,7 +403,7 @@ fn default_attr(h: &XHost, node: usize, path: &str, name: &str) -> Option<&'stat
 }
 
 /// What a script wrote to one property in this run.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PropWrite {
     attrs: Vec<(String, String)>,
     text: Option<String>,
@@ -933,6 +933,14 @@ impl XHost {
             let own = join(&parent, &tag, index);
             if is_side(tag_of(&parent), &tag) {
                 let listed = template_children(self, node, &parent).iter().filter(|p| p.tag == tag).count();
+                // A side a read made: the form gets it now, as the script reads it, not as the
+                // side drawn there is by now (a script may have changed that one since).
+                if self.copying
+                    && self.read_copies.remove(&(node, own.clone()))
+                    && let Some(d) = drawn_index(listed, index)
+                {
+                    self.hand_on_read_copy(node, &own, &join(&parent, &tag, d));
+                }
                 if let Some(d) = drawn_index(listed, index).filter(|_| index >= listed && !made(self, node, &own)) {
                     let mut copied = Copied::new();
                     copy_of_element(self, node, &join(&parent, &tag, d), "", &mut copied, 0);
@@ -946,6 +954,9 @@ impl XHost {
                     let room = self.copied.checked_add(bytes).filter(|c| *c <= MAX_COPIED);
                     if let Some(c) = room {
                         self.copied = c;
+                        if !self.copying {
+                            self.read_copies.insert((node, own.clone()));
+                        }
                         for (below, attrs, text) in copied {
                             let at = if below.is_empty() { own.clone() } else { format!("{own}/{below}") };
                             for (k, v) in attrs {
@@ -961,6 +972,47 @@ impl XHost {
                 }
             }
             parent = own;
+        }
+    }
+
+    /// Hand the form the copy a read made of the side at `own` ([`XHost::instantiate`]) as this
+    /// run keeps it, when the side `drawn` it was copied from no longer reads the same: the form
+    /// would make the side from `drawn` as it is by then.
+    fn hand_on_read_copy(&mut self, node: usize, own: &str, drawn: &str) {
+        let mut now = Copied::new();
+        copy_of_element(self, node, drawn, "", &mut now, 0);
+        let below = format!("{own}/");
+        let mut kept: Copied = self
+            .prop_writes
+            .get(&node)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, w)| {
+                        let rel = if k == own { Some("") } else { k.strip_prefix(&below) }?;
+                        Some((rel.to_string(), w.attrs.clone(), w.text.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // As the read kept it: an element with no attribute and no text keeps nothing.
+        let sorted = |c: &mut Copied| {
+            c.retain(|(_, attrs, text)| !attrs.is_empty() || text.is_some());
+            c.iter_mut().for_each(|(_, attrs, _)| attrs.sort());
+            c.sort();
+        };
+        sorted(&mut kept);
+        sorted(&mut now);
+        if kept == now {
+            return;
+        }
+        for (rel, attrs, text) in kept {
+            let at = if rel.is_empty() { own.to_string() } else { format!("{own}/{rel}") };
+            for (k, v) in &attrs {
+                self.copy_to_form(node, &at, Some(k), v);
+            }
+            if let Some(t) = &text {
+                self.copy_to_form(node, &at, None, t);
+            }
         }
     }
 
