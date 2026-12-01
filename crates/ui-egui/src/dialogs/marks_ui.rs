@@ -958,6 +958,10 @@ impl PdfCraftApp {
                         Text::new(tl!("Replaces the existing one on those pages.")).show(ui);
                     }
                 });
+            if kind == MarkKind::HeaderFooter {
+                // Restore a readable page sample without enlarging other document dialogs.
+                dialog = dialog.document_preview_width(142.5);
+            }
             if let Some(reason) = &notes.reason {
                 dialog = dialog.ok_reason(reason.clone().into());
             }
