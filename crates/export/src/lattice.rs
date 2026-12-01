@@ -6,7 +6,7 @@
 //! vertical rules crossing that band, and each block goes to the cell it sits in.
 
 use super::layout::{Block, Cell, MAX_COLS, Table, join_cell};
-use super::typo::RULE_THICK;
+use super::typo::{RULE_THICK, UPRIGHT};
 
 /// Points within which two rule positions are one.
 const TOL: f64 = 2.0;
@@ -138,7 +138,7 @@ fn grid(blocks: &[Block], run: &[(HLine, HLine, Vec<f64>)], consumed: &mut [bool
             let span = cols.iter().filter(|c| **c > x0 + TOL && **c < x1 - TOL).count() + 1;
             let mut members: Vec<usize> = Vec::new();
             for (i, bl) in blocks.iter().enumerate() {
-                if consumed.get(i).copied().unwrap_or(true) || bl.text.trim().is_empty() || bl.rotation.abs() > 0.1 || !inside(bl) {
+                if consumed.get(i).copied().unwrap_or(true) || bl.text.trim().is_empty() || bl.rotation.abs() > UPRIGHT || !inside(bl) {
                     continue;
                 }
                 let (cx, cy) = ((bl.rect[0] + bl.rect[2]) / 2.0, (bl.rect[1] + bl.rect[3]) / 2.0);

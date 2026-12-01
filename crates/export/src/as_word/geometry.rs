@@ -3,6 +3,7 @@
 //! the column (its alignment, `w:jc`).
 
 use super::super::layout::{Fill, Page};
+use crate::typo::UPRIGHT;
 use craft_wordmodel::props::Align;
 
 /// The narrowest margin written (points): Word's own minimum is about a quarter inch, and a PDF
@@ -21,7 +22,7 @@ pub(crate) fn margins(pages: &[&Page]) -> Option<[f64; 4]> {
         if !(p.width.is_finite() && p.height.is_finite() && p.width > 0.0 && p.height > 0.0) {
             continue;
         }
-        let boxes = p.blocks.iter().filter(|b| b.rotation.abs() <= 0.1).map(|b| b.rect).chain(p.images.iter().map(|im| im.rect));
+        let boxes = p.blocks.iter().filter(|b| b.rotation.abs() <= UPRIGHT).map(|b| b.rect).chain(p.images.iter().map(|im| im.rect));
         // Only what lies on the page says where its margins are; text placed off it does not.
         let on_page = |r: &[f64; 4]| {
             r.iter().all(|v| v.is_finite()) && 0.0 <= r[0] && r[0] < r[2] && r[2] <= p.width && 0.0 <= r[1] && r[1] < r[3] && r[3] <= p.height

@@ -91,6 +91,12 @@ pub(crate) struct Plan {
     pub notes: Vec<FontNote>,
 }
 
+/// How many times [`family`] names a name again before it gives up. A step takes off what a
+/// name says besides its family (a style, a producer's suffix) and spaces its words, and a family
+/// Word sets in another face names that face, so a name settles in two or three steps; one that
+/// still changes at the fourth names no font Word would ask for.
+const MAX_NAME_STEPS: usize = 4;
+
 /// The name an embedded font gets in the document for the face `base_font`: the face's name
 /// without its subset tag and without a style its slot says, as the export names fonts (`with_font`):
 /// one that names itself again, so that the text set in it asks for it. `None` when there is no
@@ -103,7 +109,7 @@ fn family(base_font: &str) -> Option<String> {
         _ => face,
     };
     let mut name = face.replace('-', " ");
-    for _ in 0..4 {
+    for _ in 0..MAX_NAME_STEPS {
         let next = super::word_font(&name)?;
         if next == name {
             return Some(name);

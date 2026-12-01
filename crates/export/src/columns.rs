@@ -6,7 +6,7 @@
 //! columns. Anything else (a table across a gutter, text across one between column text, label and
 //! value pairs) is `None`, and the page flows as before.
 use super::layout::{Block, Page, body_size, first_row, last_row, level};
-use super::typo::{RULE_THICK, WORD_GAP, leading, same_line};
+use super::typo::{RULE_THICK, UPRIGHT, WORD_GAP, leading, same_line};
 
 /// A page split at its gutters. Each part is the page with only that part's blocks and pictures;
 /// its fills and rules are the page's.
@@ -75,7 +75,7 @@ pub(crate) fn columns(page: &Page) -> Option<Split> {
         return None;
     }
     let text: Vec<&Block> = page.blocks.iter().filter(|b| finite(&b.rect) && !b.text.trim().is_empty()).collect();
-    if text.len() < 4 || text.iter().any(|b| b.rotation.abs() > 0.1) {
+    if text.len() < 4 || text.iter().any(|b| b.rotation.abs() > UPRIGHT) {
         return None;
     }
     // The tables whose grid the page's rules draw: a grid is one object, which stands across the

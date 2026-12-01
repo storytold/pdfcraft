@@ -59,6 +59,23 @@ pub(crate) fn would_fit_next_word(line_end: f64, measure_right: f64, next_first_
     line_end + next_first_word <= measure_right
 }
 
+/// How far (as a fraction of the text size) cells set at one tab stop may stand apart and still
+/// line up on it. A tab aligns the cells' edges exactly; the edges read from their glyphs differ by
+/// the side bearings of the first or last glyph, a few hundredths of an em, and by the advance of
+/// a narrower figure in a column of figures set flush right. An eighth of an em covers both and
+/// stays well under the width of any word, so cells that merely start near one another don't.
+pub(crate) const ALIGN: f64 = 0.12;
+
+/// Text turned by no more than this (degrees) is upright: a writer sets it on a level line. A
+/// baseline read from the page's text matrix is level to within rounding, which stays far below
+/// a tenth of a degree; text set turned on purpose is turned by whole degrees or more.
+pub(crate) const UPRIGHT: f64 = 0.1;
+
+/// A colour whose sRGB components (0 to 1) are each at least this is the paper's white: a box
+/// filled with it covers nothing. Producers write white as 1, or rounded from 255/255 or a
+/// profile's white, which stays within a hundredth of it.
+pub(crate) const PAPER_WHITE: f64 = 0.99;
+
 /// A line pitch is read as one between these multiples of the text size; outside them it is two
 /// lines' worth of a paragraph whose rows were misread, or lines that overlap (a superscript set
 /// on a line of its own). Text set solid has a pitch of its ascender plus descender, about an em,

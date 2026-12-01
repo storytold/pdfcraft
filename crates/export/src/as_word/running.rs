@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use super::super::layout::{Item, Page, Run, body_size};
-use super::super::typo::{one_line, same_line};
+use super::super::typo::{UPRIGHT, one_line, same_line};
 
 /// The top band (a fraction of the page height) a running header sits in.
 const HEADER_BAND: f64 = 0.16;
@@ -200,7 +200,7 @@ fn line_keys(p: &Page, taken: &[bool]) -> Vec<Option<Key>> {
 /// The band block `j` of `p` is in, when it is upright and no table (`taken`) holds it.
 fn banded(p: &Page, j: usize, taken: &[bool]) -> Option<Band> {
     let b = p.blocks.get(j)?;
-    band(b.rect, p.height).filter(|_| b.rotation.abs() <= 0.1 && !taken.get(j).copied().unwrap_or(false))
+    band(b.rect, p.height).filter(|_| b.rotation.abs() <= UPRIGHT && !taken.get(j).copied().unwrap_or(false))
 }
 
 /// The style of a document's text: its size ([`body_size`]) and the face most of the text in

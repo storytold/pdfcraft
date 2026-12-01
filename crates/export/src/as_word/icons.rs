@@ -5,6 +5,7 @@
 
 use super::{MIN_FIGURE_SIDE, is_label, layout_number};
 use crate::layout::{Block, Image, Item, first_row};
+use crate::typo::UPRIGHT;
 use craft_wordmodel::InlineObject;
 use craft_wordmodel::para::{Anchor, Float, Wrap};
 
@@ -92,7 +93,7 @@ fn icon_at(page: &crate::layout::Page, region: [f64; 4]) -> bool {
 /// way, upright, with no row of text over it and a row beside it. At most [`MAX_BESIDE_BLOCKS`]
 /// blocks are looked at.
 pub(super) fn wrapped(page: &crate::layout::Page, im: &Image) -> bool {
-    if !icon_sized(im.rect) || im.rotation.abs() > 0.1 {
+    if !icon_sized(im.rect) || im.rotation.abs() > UPRIGHT {
         return false;
     }
     let blocks = || page.blocks.iter().take(MAX_BESIDE_BLOCKS);
@@ -109,7 +110,7 @@ pub(super) fn icon_paragraphs<'a>(items: &[Item<'a>]) -> Vec<(usize, usize, &'a 
         if out.len() >= MAX_ICONS {
             break;
         }
-        if !icon_sized(im.rect) || im.rotation.abs() > 0.1 {
+        if !icon_sized(im.rect) || im.rotation.abs() > UPRIGHT {
             continue;
         }
         let para = items.iter().take(MAX_BESIDE_BLOCKS).position(|it| match it {
@@ -151,7 +152,7 @@ pub(super) fn icon_cells<'a>(items: &[Item<'a>], taken: &[usize]) -> Vec<(usize,
         if out.len() >= MAX_ICONS {
             break;
         }
-        if taken.contains(&k) || !icon_sized(im.rect) || im.rotation.abs() > 0.1 {
+        if taken.contains(&k) || !icon_sized(im.rect) || im.rotation.abs() > UPRIGHT {
             continue;
         }
         let r = im.rect;

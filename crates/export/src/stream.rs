@@ -15,7 +15,7 @@
 
 use super::flow::{is_bullet, is_item_label, is_note_mark};
 use super::layout::{Block, Cell, JUSTIFIED_GAP, MAX_COLS, Table, join_cell};
-use super::typo::{MAX_PITCH, WORD_GAP, first_word_width, one_line, same_line, would_fit_next_word};
+use super::typo::{ALIGN, MAX_PITCH, UPRIGHT, WORD_GAP, first_word_width, one_line, same_line, would_fit_next_word};
 
 /// The fewest rows a table without rules has. Two rows of two cells side by side are as often a
 /// pair of labels and values as a table; a third row in the same columns is a grid by design.
@@ -147,7 +147,7 @@ fn pieces(blocks: &[Block]) -> Option<(Vec<Piece>, Vec<[f64; 4]>)> {
         if b.text.trim().is_empty() || !finite(&b.rect) {
             continue;
         }
-        if b.rotation.abs() > 0.1 || !(b.size.is_finite() && b.size > 0.0) {
+        if b.rotation.abs() > UPRIGHT || !(b.size.is_finite() && b.size > 0.0) {
             obstacles.push(b.rect);
             continue;
         }
@@ -259,7 +259,7 @@ fn whole_blocks(core: [usize; 2], reach: &[[usize; 2]], broken: &[bool], used: &
 /// the stretches their cells cover, kept apart by gaps wider than a justified word space that are
 /// empty on every line; every line of `core` has cells in two columns or more; each column lines
 /// up at least [`MIN_ROWS`] cells on their left or their right edges, give or take an eighth of an
-/// em ([`WORD_GAP`]); and no column wraps as running text does ([`runs_on`]).
+/// em ([`ALIGN`]); and no column wraps as running text does ([`runs_on`]).
 fn grid(core: [usize; 2], span: [usize; 2], lines: &[Vec<LineCell>], pieces: &[Piece], blocks: &[Block]) -> Option<Table> {
     let rows = lines.get(span[0]..span[1])?;
     let mut cells: Vec<&LineCell> = rows.iter().flatten().collect();
@@ -289,7 +289,7 @@ fn grid(core: [usize; 2], span: [usize; 2], lines: &[Vec<LineCell>], pieces: &[P
     }
     for (ci, col) in cols.iter().enumerate() {
         let mine: Vec<&LineCell> = cells.iter().copied().filter(|c| column(c.x0) == Some(ci)).collect();
-        let tol = WORD_GAP * col[2];
+        let tol = ALIGN * col[2];
         let lefts: Vec<f64> = mine.iter().map(|c| c.x0).collect();
         let rights: Vec<f64> = mine.iter().map(|c| c.x1).collect();
         if aligned(lefts, tol).max(aligned(rights, tol)) < MIN_ROWS {

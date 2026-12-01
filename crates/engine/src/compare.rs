@@ -225,8 +225,8 @@ pub struct OfficeExport {
 const MAX_EXPORT_FONT_BYTES: usize = 64 << 20;
 /// Most font dictionaries one Word export looks at for the programs of its text's fonts.
 const MAX_EXPORT_FONT_DICTS: usize = 4096;
-/// Most programs taken for one `/BaseFont`.
-const MAX_PROGRAMS_PER_FONT: usize = 8;
+/// Most programs taken for one `/BaseFont`: as many as a Word export merges into one font.
+const MAX_PROGRAMS_PER_FONT: usize = pdfcraft_fonts::word::MAX_PARTS;
 
 /// The programs of the fonts `pages`' text is set in (by `/BaseFont`), as the editor reads them
 /// ([`pdfcraft_fonts::pdf::embedded_sfnt_within`]): from each page's fonts and those of the forms

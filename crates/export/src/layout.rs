@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::typo::same_line;
+use super::typo::{UPRIGHT, same_line};
 
 /// A paragraph of a page.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -414,7 +414,7 @@ fn continuations(blocks: &[Block]) -> Vec<bool> {
 /// ([`LEAD_GAP`]) after `a`'s last glyph ([`ink_end`]) to an [`overhang`] before it, and no more
 /// than [`INLINE_GAP`] of its size after `a`'s box ends, or after a run-in lead ([`leads`]).
 pub(crate) fn continues(a: &Block, b: &Block) -> bool {
-    if a.rotation.abs() > 0.1 || b.rotation.abs() > 0.1 {
+    if a.rotation.abs() > UPRIGHT || b.rotation.abs() > UPRIGHT {
         return false;
     }
     let (start, end, ink) = (first_row(b), last_row(a), ink_end(a));
@@ -435,7 +435,7 @@ fn continued_from(blocks: &[Block]) -> Vec<Option<usize>> {
         .iter()
         .enumerate()
         .map(|(bi, b)| {
-            if b.rotation.abs() > 0.1 {
+            if b.rotation.abs() > UPRIGHT {
                 return None;
             }
             let start = first_row(b);
@@ -490,7 +490,7 @@ const LINE_PROBE: usize = 256;
 
 /// How close (points) a run must start to where a neighbouring line starts to stand on that
 /// line's column edge.
-const EDGE_TOL: f64 = 1.0;
+pub(crate) const EDGE_TOL: f64 = 1.0;
 
 /// How many line heights above or below a line its neighbours, whose edges make a column, are
 /// looked for.
@@ -504,7 +504,7 @@ impl Rows {
         let mut rows: Vec<(f64, usize, usize, [f64; 4])> = blocks
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.rotation.abs() <= 0.1)
+            .filter(|(_, b)| b.rotation.abs() <= UPRIGHT)
             .flat_map(|(bi, b)| {
                 let boxes = if b.row_boxes.is_empty() { std::slice::from_ref(&b.rect) } else { b.row_boxes.as_slice() };
                 boxes.iter().enumerate().map(move |(ri, r)| (0.5 * (r[1] + r[3]), bi, ri, *r))
@@ -602,7 +602,7 @@ fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
     let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (last_row(b)[2], i)).collect();
     by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (bi, b) in blocks.iter().enumerate() {
-        if first.get(bi).is_none_or(Option::is_some) || b.rotation.abs() > 0.1 || !(b.size.is_finite() && b.size > 0.0) {
+        if first.get(bi).is_none_or(Option::is_some) || b.rotation.abs() > UPRIGHT || !(b.size.is_finite() && b.size > 0.0) {
             continue;
         }
         let start = first_row(b);
@@ -618,7 +618,7 @@ fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
             .rev()
             .take(CONTINUATION_PROBE)
             .filter(|(_, ai)| *ai != bi)
-            .filter_map(|(end, ai)| blocks.get(*ai).filter(|a| a.rotation.abs() <= 0.1 && overlaps(&last_row(a))).map(|_| (*ai, start[0] - end)))
+            .filter_map(|(end, ai)| blocks.get(*ai).filter(|a| a.rotation.abs() <= UPRIGHT && overlaps(&last_row(a))).map(|_| (*ai, start[0] - end)))
             .next()
         else {
             continue;
@@ -658,9 +658,9 @@ fn leader_runs(blocks: &[Block], from: &mut [Option<usize>]) {
     by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (first_row(b)[0], i)).collect();
     by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let turned_alike = |a: &Block, b: &Block| (a.rotation - b.rotation).abs() <= 0.1;
+    let turned_alike = |a: &Block, b: &Block| (a.rotation - b.rotation).abs() <= UPRIGHT;
     for (bi, b) in blocks.iter().enumerate() {
-        if b.rotation.abs() > 0.1 || !(b.size.is_finite() && b.size > 0.0) {
+        if b.rotation.abs() > UPRIGHT || !(b.size.is_finite() && b.size > 0.0) {
             continue;
         }
         let Some(pitch) = super::flow::opening_leader_pitch(b) else { continue };
@@ -716,7 +716,7 @@ fn chains(blocks: &[Block], from: &[Option<usize>], skipped: &dyn Fn(usize) -> b
                 .copied()
                 .flatten()
                 .filter(|&ai| ai != bi && !skipped(ai))
-                .filter(|&ai| blocks.get(ai).is_some_and(|a| (a.rotation - b.rotation).abs() <= 0.1))
+                .filter(|&ai| blocks.get(ai).is_some_and(|a| (a.rotation - b.rotation).abs() <= UPRIGHT))
         })
         .collect();
     // Walk up from each block; meeting a block of the same walk closes a loop, so the last link
@@ -2116,7 +2116,7 @@ fn page_rotation(page: &Page) -> f64 {
 /// (`0°`), this is `rect` itself; for text turned 90° clockwise (`-90°`), `across` decreases from
 /// right to left so lines read in their natural order (#3657).
 fn in_reading_frame(rect: [f64; 4], rotation: f64) -> [f64; 4] {
-    if rotation.abs() <= 0.1 || !rotation.is_finite() {
+    if rotation.abs() <= UPRIGHT || !rotation.is_finite() {
         return rect;
     }
     let (sin, cos) = rotation.to_radians().sin_cos();

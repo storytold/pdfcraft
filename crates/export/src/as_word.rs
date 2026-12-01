@@ -20,7 +20,7 @@ use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
 use super::columns;
 use super::layout::{Cell, Fill, Image, Item, Page, Table, body_size, items, reading_order};
-use super::typo::{MAX_PITCH, MIN_PITCH, RULE_THICK, WORD_GAP, one_line, same_line};
+use super::typo::{MAX_PITCH, MIN_PITCH, PAPER_WHITE, RULE_THICK, UPRIGHT, WORD_GAP, one_line, same_line};
 use craft_wordmodel::ListKind;
 use craft_wordmodel::numbering::levels_for;
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
@@ -110,7 +110,7 @@ fn condensed(runs: &[crate::layout::Run], embedded: &[String]) -> Option<fit::Co
     for r in runs.iter().filter(|r| !r.text.trim().is_empty()) {
         let b = r.block;
         let ptr: *const crate::layout::Block = b;
-        if seen.contains(&ptr) || seen.len() >= MAX_CONDENSED_BLOCKS || b.rotation.abs() > 0.1 {
+        if seen.contains(&ptr) || seen.len() >= MAX_CONDENSED_BLOCKS || b.rotation.abs() > UPRIGHT {
             continue;
         }
         seen.push(ptr);
@@ -1860,7 +1860,7 @@ fn side_by_side(a: &Image, b: &Image) -> bool {
     let (ra, rb) = (a.rect, b.rect);
     let finite = ra.iter().chain(&rb).all(|v| v.is_finite());
     let apart = ra[2] <= rb[0] + 0.5 || rb[2] <= ra[0] + 0.5;
-    finite && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1 && apart && same_line(ra, rb)
+    finite && a.rotation.abs() <= UPRIGHT && b.rotation.abs() <= UPRIGHT && apart && same_line(ra, rb)
 }
 
 fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {
@@ -2012,7 +2012,7 @@ pub(crate) fn positioned(page: &Page) -> bool {
 
 /// [`positioned`] for a page whose islands are already taken out.
 fn positioned_alone(page: &Page) -> bool {
-    if page.blocks.iter().any(|b| b.rotation.abs() > 0.1) || form::ruled_form(page) {
+    if page.blocks.iter().any(|b| b.rotation.abs() > UPRIGHT) || form::ruled_form(page) {
         return true;
     }
     let body = body_size(std::slice::from_ref(page)).max(1.0);
@@ -2114,7 +2114,7 @@ fn watermark(page: &Page, bl: &crate::layout::Block, body: f64) -> bool {
     let shared = |a: [f64; 4], b: [f64; 4]| area([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
     let own = area(bl.rect);
     // The boxes `drawing` draws: white ones are not drawn, so they cover nothing.
-    let drawn = page.fills.iter().filter(|f| f.rect.iter().all(|v| v.is_finite()) && !f.color.iter().all(|c| *c >= 0.99));
+    let drawn = page.fills.iter().filter(|f| f.rect.iter().all(|v| v.is_finite()) && !f.color.iter().all(|c| *c >= PAPER_WHITE));
     // Bound the scans on hostile pages: past the budget, a box or block is not looked at.
     let on_fill = own.is_finite() && own > 0.0 && drawn.take(MAX_DRAWINGS).any(|f| shared(bl.rect, f.rect) * 2.0 >= own);
     let over_text = page.blocks.iter().take(10_000).any(|o| !std::ptr::eq(o, bl) && overlaps(bl.rect, o.rect));
@@ -2179,7 +2179,7 @@ fn pdf_rows(bl: &crate::layout::Block) -> Option<&[[f64; 4]]> {
             && b[3] <= r[3] + ROW_SLACK
     };
     let down = bl.row_boxes.windows(2).all(|w| matches!(w, [a, b] if b[3] < a[3]));
-    let known = bl.rotation.abs() <= 0.1 && bl.rows.len() >= 2 && bl.row_boxes.len() == bl.rows.len() && bl.row_boxes.iter().all(inside) && down;
+    let known = bl.rotation.abs() <= UPRIGHT && bl.rows.len() >= 2 && bl.row_boxes.len() == bl.rows.len() && bl.row_boxes.iter().all(inside) && down;
     known.then_some(bl.row_boxes.as_slice())
 }
 
@@ -2189,7 +2189,7 @@ const RUN_ON_GAP: f64 = 0.6;
 
 /// The first row of upright block `bl`, when it is known: its own box for a block of one line.
 fn known_first_row(bl: &crate::layout::Block) -> Option<[f64; 4]> {
-    if bl.rotation.abs() > 0.1 || !bl.rect.iter().all(|v| v.is_finite()) {
+    if bl.rotation.abs() > UPRIGHT || !bl.rect.iter().all(|v| v.is_finite()) {
         return None;
     }
     match pdf_rows(bl) {
@@ -2293,10 +2293,10 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
     let union = |a: [f64; 4], r: [f64; 4]| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])];
     let rect = lead.iter().map(|l| l.rect).fold(bl.rect, union);
     let (bw, bh) = (layout_number(rect[2] - rect[0]).max(1.0), layout_number(rect[3] - rect[1]).max(1.0));
-    let h = if bl.rotation.abs() > 0.1 { layout_number(bl.size).max(1.0) } else { bh };
+    let h = if bl.rotation.abs() > UPRIGHT { layout_number(bl.size).max(1.0) } else { bh };
     // Recover the unrotated width from the axis-aligned box. Use the larger axis so quarter
     // turns and 45-degree watermarks do not divide by (nearly) zero.
-    let w = if bl.rotation.abs() <= 0.1 {
+    let w = if bl.rotation.abs() <= UPRIGHT {
         bw
     } else if cos.abs() >= sin.abs() {
         (bw - h * sin.abs()) / cos.abs()
@@ -2320,7 +2320,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         r
     });
     let rows = rows.as_deref();
-    let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > 0.1 || one_line(bh, bl.size));
+    let one_line = bl.rows.len() <= 1 && !bl.text.contains('\n') && (bl.rotation.abs() > UPRIGHT || one_line(bh, bl.size));
     // The room past the line's end: how much wider than the PDF Word sets the widest of its runs,
     // once each is fitted to its PDF width (`fit`), and one em more, room for a word, for the
     // rounding of Word's own line breaking. Where a substitute's widths are not
@@ -2332,7 +2332,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
             None => vec![(bl.text.as_str(), bl.rect[2] - bl.rect[0], one_row_natural(bl))],
         };
         let over = own.iter().map(|(t, pw, n)| fit::overflow(&props, t.trim_end(), t, *pw, *n)).collect::<Option<Vec<f64>>>();
-        let measured = (bl.rotation.abs() <= 0.1 && lead.is_empty()).then_some(over).flatten().filter(|v| !v.is_empty());
+        let measured = (bl.rotation.abs() <= UPRIGHT && lead.is_empty()).then_some(over).flatten().filter(|v| !v.is_empty());
         let past = measured.map_or(BOX_SLACK * w, |v| v.into_iter().fold(0.0, f64::max));
         layout_number(past + bl.size.max(0.0))
     } else {
@@ -2340,7 +2340,7 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
     };
     // The line keeps its alignment: a box grows past the end its text runs to, so a centred
     // title stays centred on its band and a line set flush right stays flush with its edge.
-    let align = if bl.rotation.abs() > 0.1 { Some(Align::Center) } else { box_align(page, bl, rows) };
+    let align = if bl.rotation.abs() > UPRIGHT { Some(Align::Center) } else { box_align(page, bl, rows) };
     let x = match align {
         Some(Align::Center) => x - slack / 2.0,
         Some(Align::Right) => x - slack,
@@ -2389,7 +2389,10 @@ fn text_float(b: &mut Builder, page: &Page, bl: &crate::layout::Block, lead: &[&
         }
         // A line that is one line in the PDF keeps its width too.
         None => {
-            vec![(bl.text.clone(), (one_line && bl.rotation.abs() <= 0.1).then(|| (bl.text.as_str(), bl.rect[2] - bl.rect[0], one_row_natural(bl))))]
+            vec![(
+                bl.text.clone(),
+                (one_line && bl.rotation.abs() <= UPRIGHT).then(|| (bl.text.as_str(), bl.rect[2] - bl.rect[0], one_row_natural(bl))),
+            )]
         }
     };
     for (k, run) in lead.iter().enumerate() {
@@ -2527,7 +2530,7 @@ fn drawn_figures(page: &Page) -> Vec<Figure> {
     let area = |r: &[f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
     let page_area = page.width * page.height;
     // A white fill or path is paper, not a part.
-    let paper = |c: &[f64; 3]| c.iter().all(|v| *v >= 0.99);
+    let paper = |c: &[f64; 3]| c.iter().all(|v| *v >= PAPER_WHITE);
     // (box, is a coloured fill or a path, is a path)
     let parts: Vec<([f64; 4], bool, bool)> = page
         .fills
@@ -2654,7 +2657,7 @@ const PAIR_BUDGET: usize = 1_000_000;
 /// its labels in narrow measures beside its slices and lines, so how many lines one takes says
 /// little; its length tells it from a paragraph.
 fn is_chart_label(b: &crate::layout::Block) -> bool {
-    b.rotation.abs() <= 0.1 && b.rect.iter().all(|v| v.is_finite()) && b.text.chars().count() <= MAX_LABEL_CHARS
+    b.rotation.abs() <= UPRIGHT && b.rect.iter().all(|v| v.is_finite()) && b.text.chars().count() <= MAX_LABEL_CHARS
 }
 
 /// The box of a chart's `drawing` with the labels set around it ([`chart_labels`]): those level
@@ -2750,7 +2753,7 @@ const MIN_FIGURE_SIDE: f64 = 54.0;
 
 /// Whether `b` reads as a figure's label: short upright text, a few lines of its size tall.
 fn is_label(b: &crate::layout::Block) -> bool {
-    b.rotation.abs() <= 0.1 && b.text.chars().count() <= MAX_LABEL_CHARS && b.rect[3] - b.rect[1] <= MAX_LABEL_LINES * b.size.max(1.0)
+    b.rotation.abs() <= UPRIGHT && b.text.chars().count() <= MAX_LABEL_CHARS && b.rect[3] - b.rect[1] <= MAX_LABEL_LINES * b.size.max(1.0)
 }
 
 /// Whether `region` of `page`, a group of artwork it places (a form XObject, drawn with curves
@@ -2817,7 +2820,7 @@ const MAX_FIGURE: f64 = 0.5;
 pub(crate) fn islands(page: &Page) -> Islands {
     let mut out = Islands { blocks: vec![false; page.blocks.len()], images: vec![false; page.images.len()], regions: Vec::new() };
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
-    let upright = |b: &crate::layout::Block| b.rotation.abs() <= 0.1 && finite(&b.rect);
+    let upright = |b: &crate::layout::Block| b.rotation.abs() <= UPRIGHT && finite(&b.rect);
     let span = page
         .blocks
         .iter()
@@ -2825,7 +2828,7 @@ pub(crate) fn islands(page: &Page) -> Islands {
         .fold(None, |acc: Option<[f64; 2]>, b| Some(acc.map_or([b.rect[0], b.rect[2]], |[l, r]| [l.min(b.rect[0]), r.max(b.rect[2])])));
     if let Some([left, right]) = span {
         for (i, b) in page.blocks.iter().enumerate() {
-            if b.rotation.abs() > 0.1
+            if b.rotation.abs() > UPRIGHT
                 && finite(&b.rect)
                 && (b.rect[2] <= left + 0.5 || b.rect[0] >= right - 0.5)
                 && let Some(slot) = out.blocks.get_mut(i)
@@ -2848,7 +2851,7 @@ pub(crate) fn islands(page: &Page) -> Islands {
     let mut budget: usize = PAIR_BUDGET;
     for (k, im) in page.images.iter().enumerate() {
         // A picture covering much of the page (a scan under its text) is the page, not a figure.
-        if !finite(&im.rect) || im.rotation.abs() > 0.1 || area(im.rect) > MAX_FIGURE * page.width * page.height {
+        if !finite(&im.rect) || im.rotation.abs() > UPRIGHT || area(im.rect) > MAX_FIGURE * page.width * page.height {
             continue;
         }
         for (i, b) in page.blocks.iter().enumerate() {
@@ -3058,7 +3061,7 @@ fn gutter_rules(split: &columns::Split) -> Page {
 /// its place on the page, behind the text and pictures, boxes before lines, in painting order.
 /// White fills (paper) are left out. Past [`MAX_DRAWINGS`] the page is reported as incomplete.
 fn drawing(b: &mut Builder, page: &Page, anchor: &mut Paragraph) {
-    let fills = page.fills.iter().filter(|f| f.rect.iter().all(|v| v.is_finite()) && !f.color.iter().all(|c| *c >= 0.99));
+    let fills = page.fills.iter().filter(|f| f.rect.iter().all(|v| v.is_finite()) && !f.color.iter().all(|c| *c >= PAPER_WHITE));
     let boxes = fills.map(|f| (f.rect, Some(f.color), None));
     let lines = joined_lines(page).into_iter().map(|(r, c, w)| (r, c, Some(w)));
     for (drawn, (rect, color, width)) in boxes.chain(lines).enumerate() {

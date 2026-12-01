@@ -13,8 +13,8 @@
 //! column and the items in the other. [`bullet_items`] pairs each bullet with its text, so the
 //! text runs on from its bullet and the bullets stay out of table detection.
 
-use super::layout::{Block, Run, first_row, last_row, text_end};
-use super::typo::{first_word_width, one_line, same_line, would_fit_next_word};
+use super::layout::{Block, EDGE_TOL, Run, first_row, last_row, text_end};
+use super::typo::{UPRIGHT, first_word_width, one_line, same_line, would_fit_next_word};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
@@ -209,7 +209,7 @@ pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
                 let first = first_row(b);
                 same_line(a.rect, first)
                     && first[0] <= a.rect[2] + BULLET_GAP * a.size
-                    && (a.rotation - b.rotation).abs() <= 0.1
+                    && (a.rotation - b.rotation).abs() <= UPRIGHT
                     && !is_bullet(b)
                     && !is_note_mark(b)
             })
@@ -274,7 +274,7 @@ pub(crate) fn wrapped_label_items(blocks: &[Block]) -> Vec<(usize, usize)> {
             .take_while(|(x, _)| *x <= a.rect[2] + BULLET_GAP * a.size)
             .take_while(|_| step(&mut budget))
             .filter_map(|(_, bi)| blocks.get(*bi).map(|b| (*bi, b)))
-            .find(|(bi, b)| *bi != ai && same_line(a.rect, first_row(b)) && (a.rotation - b.rotation).abs() <= 0.1 && fits(b))
+            .find(|(bi, b)| *bi != ai && same_line(a.rect, first_row(b)) && (a.rotation - b.rotation).abs() <= UPRIGHT && fits(b))
             .map(|(bi, _)| bi)
     };
     let mut out = Vec::new();
@@ -297,8 +297,8 @@ pub(crate) fn wrapped_label_items(blocks: &[Block]) -> Vec<(usize, usize)> {
         rest.retain(|&ai| {
             let Some(a) = blocks.get(ai) else { return false };
             let [left, right] = label_edges(a);
-            let mut tabs = stops.iter().filter(|(e, _)| (e[0] - left).abs() <= 1.0 || (e[1] - right).abs() <= 1.0).map(|(_, tab)| *tab);
-            let Some(text) = tabs.find_map(|tab| text_of(a, ai, &|b: &Block| b.row_boxes.len() <= 1 && (b.rect[0] - tab).abs() <= 1.0)) else {
+            let mut tabs = stops.iter().filter(|(e, _)| (e[0] - left).abs() <= EDGE_TOL || (e[1] - right).abs() <= EDGE_TOL).map(|(_, tab)| *tab);
+            let Some(text) = tabs.find_map(|tab| text_of(a, ai, &|b: &Block| b.row_boxes.len() <= 1 && (b.rect[0] - tab).abs() <= EDGE_TOL)) else {
                 return true;
             };
             out.push((ai, text));
@@ -598,7 +598,7 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     // The line `prev` ends on and the one `next` starts on: their last and first rows.
     let (end, start) = (last_row(a), first_row(b));
     let size = a.size;
-    let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
+    let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= UPRIGHT && b.rotation.abs() <= UPRIGHT;
     // A label set as a block of its own ("a.", [`wrapped_label_items`]) opens an item too.
     let label = next.len() > 1 && is_item_label(&first.text);
     if !alike || !one_line(end[3] - end[1], size) || list_item(&first.text) || label || ends_sentence(&last.text) {

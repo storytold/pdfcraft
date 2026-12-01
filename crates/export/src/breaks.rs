@@ -6,7 +6,7 @@
 //! so every writer gets a paragraph that rewraps at its own width and keeps the breaks typed.
 
 use super::layout::{Block, Page, Row, Wrap};
-use super::typo::{RULE_THICK, same_line};
+use super::typo::{RULE_THICK, UPRIGHT, same_line};
 
 /// A neighbour that starts within this many times the font size of a row's end continues the
 /// line (a link, a bold word), a word space or so away; farther away it is the next column or
@@ -33,7 +33,7 @@ const BUDGET: usize = 4_000_000;
 /// documentation), and rewrites their `text`: a wrap joins with its space, a typed break is a
 /// newline. Blocks without rows, and turned ones, keep their text.
 pub fn settle_breaks(page: &mut Page) {
-    let upright = |b: &Block| b.rotation.abs() <= 0.1 && b.rect.iter().all(|v| v.is_finite());
+    let upright = |b: &Block| b.rotation.abs() <= UPRIGHT && b.rect.iter().all(|v| v.is_finite());
     let column = page
         .blocks
         .iter()
@@ -122,7 +122,7 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], gutters: &
     let mut neighbours: Vec<[f64; 4]> = Vec::new();
     for (j, o) in page.blocks.iter().enumerate() {
         *budget = budget.checked_sub(1)?;
-        if j == i || o.rotation.abs() > 0.1 {
+        if j == i || o.rotation.abs() > UPRIGHT {
             continue;
         }
         if on_row(o.rect) {
