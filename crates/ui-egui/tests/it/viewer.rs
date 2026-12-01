@@ -1585,6 +1585,24 @@ fn optimizer_audits_space_usage() {
 }
 
 #[test]
+fn audit_space_usage_opens_the_space_audit_on_its_own() {
+    // #8993: All tools ▸ Compress a PDF ▸ Audit space usage was still Planned and did nothing.
+    let mut h = harness();
+    assert!(h.execute("optimize.audit"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit");
+    assert_eq!(h.state().dialogs.open_dialogs().len(), 1, "the audit opens without the optimizer");
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the measure finished"
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Total");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit").get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.state().dialogs.open_dialogs().is_empty(), "OK closes it");
+}
+
+#[test]
 fn each_document_keeps_its_own_scroll_position() {
     // #189: every document's page view shared one scroll position, so switching tabs showed a
     // document at wherever the other one had been scrolled to (usually back at the top).
