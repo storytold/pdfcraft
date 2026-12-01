@@ -332,6 +332,32 @@ impl Automation {
                     l => l,
                 }
             }
+            "step-and-repeat" => {
+                if a.opt_int("per_sheet")?.is_some() {
+                    return Err(bad("per_sheet is for layout multiple"));
+                }
+                let dimension = |name| -> Result<usize> {
+                    let value = a.opt_int(name)?.unwrap_or(2);
+                    usize::try_from(value)
+                        .ok()
+                        .filter(|n| (1..=print::MAX_GRID).contains(n))
+                        .ok_or_else(|| bad(format!("{name} must be 1 to {}", print::MAX_GRID)))
+                };
+                let distance = |name, default| -> Result<f64> {
+                    let value = a.opt_num(name)?.unwrap_or(default);
+                    if value < 0.0 {
+                        return Err(bad(format!("{name} must be nonnegative")));
+                    }
+                    Ok(value)
+                };
+                Layout::StepAndRepeat {
+                    cols: dimension("cols")?,
+                    rows: dimension("rows")?,
+                    gap_x: distance("gap_x", 6.0)?,
+                    gap_y: distance("gap_y", 6.0)?,
+                    margin: distance("margin", 18.0)?,
+                }
+            }
             "booklet" => Layout::Booklet {
                 subset: match a.opt_str("booklet_subset")?.unwrap_or("both") {
                     "both" => BookletSubset::BothSides,
@@ -359,8 +385,12 @@ impl Automation {
             asked = printer.and_then(|p| printer_in(spool::printer_queues(), p));
             spool::two_sided(&asked.as_ref()?.name)
         })?;
-        if (a.opt_int("cols")?.is_some() || a.opt_int("rows")?.is_some()) && !matches!(layout, Layout::Multiple { .. }) {
-            return Err(bad("cols and rows need layout multiple"));
+        if (a.opt_int("cols")?.is_some() || a.opt_int("rows")?.is_some()) && !matches!(layout, Layout::Multiple { .. } | Layout::StepAndRepeat { .. })
+        {
+            return Err(bad("cols and rows need layout multiple or step-and-repeat"));
+        }
+        if ["gap_x", "gap_y", "margin"].iter().any(|key| a.get(key).is_some()) && !matches!(layout, Layout::StepAndRepeat { .. }) {
+            return Err(bad("gap_x, gap_y and margin need layout step-and-repeat"));
         }
         if a.opt_str("order")? == Some("cut-stack") && !matches!(layout, Layout::Multiple { .. }) {
             return Err(bad("cut-stack order needs layout multiple"));

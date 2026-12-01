@@ -6637,6 +6637,49 @@ fn printing_through_tools() {
     assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "pages": "99", "path": "x.pdf" })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// Step and Repeat sends one sheet per input page, with the requested number of placements.
+#[test]
+fn doc_print_step_and_repeat_through_tools() {
+    let dir = workdir("print-step-repeat");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (name, args, copies) in
+        [("default.pdf", json!({}), 4), ("custom.pdf", json!({ "cols": 3, "rows": 2, "gap_x": 9, "gap_y": 12, "margin": 24 }), 6)]
+    {
+        let mut args = args;
+        args["doc"] = json!(doc);
+        args["layout"] = json!("step-and-repeat");
+        args["path"] = json!(name);
+        let result = ok(&mut a, "doc_print", args);
+        let pages = ok(&mut a, "doc_info", json!({ "doc": doc }))["document"]["pages"].as_u64().unwrap();
+        assert_eq!(result["sheets"].as_u64(), Some(pages));
+        let out = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        let sheets = pdfcraft_model::pages(&out);
+        assert_eq!(sheets.len() as u64, pages);
+        for sheet in sheets {
+            let contents = out.resolve(sheet.dict.get(b"Contents").unwrap());
+            let pdfcraft_cos::Object::Stream(stream) = &*contents else { panic!("sheet content") };
+            let content = String::from_utf8(stream.decoded().unwrap()).unwrap();
+            assert_eq!(content.split_whitespace().filter(|token| *token == "Do").count(), copies, "{content}");
+        }
+    }
+    for args in [
+        json!({ "cols": 0 }),
+        json!({ "rows": 100 }),
+        json!({ "gap_x": -1 }),
+        json!({ "gap_y": -1 }),
+        json!({ "margin": -1 }),
+        json!({ "per_sheet": 4 }),
+    ] {
+        let mut args = args;
+        args["doc"] = json!(doc);
+        args["layout"] = json!("step-and-repeat");
+        args["path"] = json!("invalid.pdf");
+        assert!(a.call("doc_print", &args).is_err(), "{args}");
+    }
+    assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "gap_x": 6, "path": "invalid.pdf" })), Err(ToolError::InvalidArgs(_))));
+}
+
 #[test]
 fn printer_papers_through_tools() {
     let dir = workdir("printer-papers");
