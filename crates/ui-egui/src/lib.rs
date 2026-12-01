@@ -440,6 +440,9 @@ pub struct PdfCraftApp {
     pub update_check_at_start: bool,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
+    /// Preserve the normal Win32 placement if eframe saved a minimized window.
+    #[cfg(target_os = "windows")]
+    pub save_window_placement: Option<Box<WindowPlacementSaver>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
@@ -762,3 +765,7 @@ pub struct PdfCraftApp {
     /// An absolute GoToR target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
 }
+
+/// Host hook invoked immediately after eframe writes its native window settings.
+#[cfg(target_os = "windows")]
+pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);
