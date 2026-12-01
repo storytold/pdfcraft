@@ -36,6 +36,7 @@ mod cache;
 pub(super) mod crop;
 mod find;
 pub(super) mod image_pick;
+mod link_preview;
 mod navigation;
 pub(crate) mod organize;
 // PLAN: no sheet assigns the `mod` lines of the four new page-body files (pdf-canvas-w9 `page_parts.rs`,
@@ -965,6 +966,8 @@ struct BodyOut {
     action: Option<ViewAction>,
     /// The comment under the pointer (page, index): its pop-up's connector shows while it is.
     hovered_comment: Option<(usize, usize)>,
+    /// The link under the pointer (page, annotation index) while a click would follow it: its destination previews.
+    hovered_link: Option<(usize, usize)>,
     /// A part of the page (a link, a field, a comment…) is under the pointer: in full screen a click there is the
     /// part's and turns no page.
     over_part: bool,
@@ -1306,6 +1309,10 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     }
     out.hovered_comment = match parts_out.hovered {
         Some((Owner::Comment { index }, page)) => Some((page, index)),
+        _ => None,
+    };
+    out.hovered_link = match parts_out.hovered {
+        Some((Owner::Link { index }, page)) if cx.unobstructed && cx.tool != QuickTool::Link => Some((page, index)),
         _ => None,
     };
     out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. }));
@@ -1953,6 +1960,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.pending_edit = Some(e);
     }
+    link_preview::show(ui, &app.session, doc_id, &view.revisions, info, view.canvas, body_out.hovered_link);
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
     if let Some(e) = popups {
         let session = &mut view.session;

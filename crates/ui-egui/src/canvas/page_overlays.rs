@@ -169,7 +169,8 @@ impl LinksOnPage<'_> {
 
     fn follow_parts(&self, out: &mut Vec<PagePart>) {
         for link in self.info.links.iter().filter(|l| l.page == self.page) {
-            let tip = self.unobstructed.then(|| target_label(self.info, &link.target));
+            // A link to a place in this document shows its destination's picture instead (`link_preview`).
+            let tip = (self.unobstructed && !matches!(link.target, LinkTarget::Page(..))).then(|| target_label(self.info, &link.target));
             for shape in self.link_shapes(link) {
                 out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()));
             }
