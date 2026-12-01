@@ -202,7 +202,7 @@ impl DocView {
 
     /// The user-space point of the current page at the window's top-left as far as pages go (past
     /// the side gutter) in the last pass, if that page was drawn.
-    fn place_at_corner(&self, info: &DocInfo) -> Option<[f32; 2]> {
+    pub(crate) fn place_at_corner(&self, info: &DocInfo) -> Option<[f32; 2]> {
         let page = self.view.current;
         let xf = self.page_xform(page)?;
         let side = self.spacing.as_ref().map_or(0.0, |spacing| spacing.side as f32);

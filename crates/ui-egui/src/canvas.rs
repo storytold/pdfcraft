@@ -311,6 +311,8 @@ pub struct PageSession {
     pub(crate) texts: HashMap<usize, Arc<PageText>>,
     /// Addresses written as plain text on a page (#4207), with the text layer they were found in.
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
+    /// The link preview drawn in the last pass: the destination page and where on screen (`link_preview`).
+    pub link_preview: Option<(usize, Rect)>,
     pub(crate) text_failed: HashSet<usize>,
     /// The background jobs that extract text layers, made on the first pass that has the app's job host.
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
@@ -437,6 +439,7 @@ impl PageSession {
             marks_waiting: None,
             texts: HashMap::new(),
             text_links: HashMap::new(),
+            link_preview: None,
             text_failed: HashSet::new(),
             text_queue: None,
             highlight_fields,
@@ -1965,7 +1968,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.pending_edit = Some(e);
     }
-    link_preview::show(ui, &app.session, doc_id, &view.revisions, info, view.canvas, body_out.hovered_link);
+    view.session.link_preview = link_preview::show(ui, &app.session, doc_id, view, info, body_out.hovered_link);
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
     if let Some(e) = popups {
         let session = &mut view.session;

@@ -11,8 +11,8 @@ use egui::{Pos2, Rect, pos2, vec2};
 use pdfcraft_engine::{DocId, Session};
 use pdfcraft_render::{DestView, DocInfo, LinkTarget, PageInfo};
 
-use super::pictures::{DocPages, PageRevisions};
-use craft::behavior::CanvasView;
+use super::DocView;
+use super::pictures::DocPages;
 
 /// The most of the visible page area's height the preview takes.
 const MAX_HEIGHT_SHARE: f32 = 0.38;
@@ -35,24 +35,47 @@ fn opened_id() -> egui::Id {
     egui::Id::unique("pdfcraft-link-preview-opened")
 }
 
-/// The part of the destination page the preview shows, in fractions of the displayed page (y down): the full width
-/// unless the page is wider than `width` points at `zoom`, and `height` points tall at `zoom`, starting just above the
-/// destination.
-fn region(page: &PageInfo, dest: &DestView, zoom: f32, width: f32, height: f32) -> Rect {
-    let (pw, ph) = (page.width.max(1.0) * zoom, page.height.max(1.0) * zoom);
+/// The page's size in points as the view shows it: the view's quarter turns swap its sides.
+fn displayed(page: &PageInfo, rotation: u16) -> (f32, f32) {
+    if rotation % 180 == 90 { (page.height, page.width) } else { (page.width, page.height) }
+}
+
+/// `dest` with a null `/XYZ` coordinate taken from `corner`, the user-space point at the window's top-left now, as
+/// following the link does (`DocView::go_to_dest`): the preview shows the place the click reaches.
+fn resolved(dest: DestView, corner: Option<[f32; 2]>) -> DestView {
+    match (dest, corner) {
+        (DestView::Xyz { left, top, zoom }, Some([x, y])) if left.is_none() || top.is_none() => {
+            DestView::Xyz { left: left.or(Some(x)), top: top.or(Some(y)), zoom }
+        }
+        (dest, _) => dest,
+    }
+}
+
+/// The part of the destination page the preview shows, in fractions of the page as the view turned by `rotation`
+/// displays it (y down): the full width unless the page is wider than `width` points at `zoom`, and `height` points
+/// tall at `zoom`, starting just above the destination.
+fn region(page: &PageInfo, dest: &DestView, rotation: u16, zoom: f32, width: f32, height: f32) -> Rect {
+    let (dw, dh) = displayed(page, rotation);
+    let (pw, ph) = (dw.max(1.0) * zoom, dh.max(1.0) * zoom);
     let w = (width / pw).min(1.0);
     let h = (height / ph).min(1.0);
+    let fractions = |x: Option<f32>, y: Option<f32>| page.dest_fraction(x, y, rotation);
     let (left, top) = match *dest {
         DestView::Xyz { left, top, .. } => {
-            let [x, y] = page.dest_fraction(left, top, 0);
+            let [x, y] = fractions(left, top);
             (x, y)
         }
-        DestView::FitH { top } => (None, page.dest_fraction(None, top, 0)[1]),
+        DestView::FitH { top } => (None, fractions(None, top)[1]),
         DestView::FitR { rect } => {
-            let [x, y] = page.dest_fraction(Some(rect[0]), Some(rect[3]), 0);
-            (x, y)
+            // The rectangle's corner at the top-left as displayed: under a turn either corner can be.
+            let ([ax, ay], [bx, by]) = (fractions(Some(rect[0]), Some(rect[3])), fractions(Some(rect[2]), Some(rect[1])));
+            let min = |a: Option<f32>, b: Option<f32>| match (a, b) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            (min(ax, bx), min(ay, by))
         }
-        DestView::FitV { left } => (page.dest_fraction(left, None, 0)[0], None),
+        DestView::FitV { left } => (fractions(left, None)[0], None),
         DestView::Top | DestView::Fit => (None, None),
     };
     let lead = LEAD_POINTS * zoom / ph;
@@ -63,33 +86,36 @@ fn region(page: &PageInfo, dest: &DestView, zoom: f32, width: f32, height: f32) 
 }
 
 /// Where the preview of `size` stands for a pointer at `pointer`: below it, or above it when the visible page area
-/// `bounds` has no room below, and inside `bounds` across.
+/// `bounds` has no room below, and inside `bounds` both ways (over the pointer when neither side has room).
 fn placement(pointer: Pos2, size: egui::Vec2, bounds: Rect) -> Pos2 {
     let below = pointer.y + GAP;
     let y = if below + size.y <= bounds.bottom() || pointer.y - GAP - size.y < bounds.top() { below } else { pointer.y - GAP - size.y };
+    let y = y.clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top()));
     let x = (pointer.x - size.x / 2.0).clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
     pos2(x, y)
 }
 
-/// Shows the preview of the link `index` on `page` when it goes to a place in this document. Nothing for links that go
-/// elsewhere (web addresses, other files, scripts): their tip says where they go.
+/// Shows the preview of the link `index` on `page` of `doc_view` when it goes to a place in this document, and returns
+/// the destination page and where the preview was drawn. Nothing for links that go elsewhere (web addresses, other
+/// files, scripts): their tip says where they go.
 pub(crate) fn show(
     ui: &egui::Ui,
     session: &Session,
     doc: DocId,
-    revisions: &PageRevisions,
+    doc_view: &DocView,
     info: &DocInfo,
-    canvas: Option<CanvasView>,
     hovered: Option<(usize, usize)>,
-) {
+) -> Option<(usize, Rect)> {
     let ctx = ui.ctx();
     let link = hovered.and_then(|(page, index)| info.links.iter().find(|l| l.page == page && l.index == index));
-    let (Some(link), Some(view), Some(pointer)) = (link, canvas, ctx.pointer_hover_pos()) else {
+    let (Some(link), Some(view), Some(pointer)) = (link, doc_view.canvas, ctx.pointer_hover_pos()) else {
         ctx.data_mut(|d| d.remove::<Opened>(opened_id()));
-        return;
+        return None;
     };
-    let LinkTarget::Page(target, dest) = &link.target else { return };
-    let Some(page) = info.pages.get(*target) else { return };
+    let LinkTarget::Page(target, dest) = &link.target else { return None };
+    let page = info.pages.get(*target)?;
+    let rotation = doc_view.view.rotation;
+    let dest = resolved(*dest, doc_view.place_at_corner(info));
 
     // The point where the preview of this link opened, kept while the pointer rests on it.
     let key = (link.page, link.index);
@@ -105,23 +131,24 @@ pub(crate) fn show(
     let zoom = view.zoom as f32;
     let bounds = view.rect.shrink(8.0);
     if !zoom.is_finite() || zoom <= 0.0 || !bounds.is_positive() {
-        return;
+        return None;
     }
     let ppp = ctx.pixels_per_point();
-    let width = (page.width.max(1.0) * zoom).min(bounds.width() * MAX_WIDTH_SHARE);
-    let height = (bounds.height() * MAX_HEIGHT_SHARE).min(page.height.max(1.0) * zoom);
-    let region = region(page, dest, zoom, width, height);
+    let (dw, dh) = displayed(page, rotation);
+    let width = (dw.max(1.0) * zoom).min(bounds.width() * MAX_WIDTH_SHARE);
+    let height = (bounds.height() * MAX_HEIGHT_SHARE).min(dh.max(1.0) * zoom);
+    let region = region(page, &dest, rotation, zoom, width, height);
     // The picture's longer side in device pixels, exactly: the region is that many pixels at the reading zoom, so the
     // texture is drawn without scaling.
     let side = (width.max(height) * ppp).round().max(1.0) as u32;
     let mut request = ThumbRequest::for_cell(width.max(height), ppp).region(region);
     request.side = side;
     let store = Thumbnails::<usize>::in_context(ctx, "link-preview", ThumbnailOptions::new().max_side(4096));
-    let source = DocPages::new(session, doc).revisions(revisions);
+    let source = DocPages::new(session, doc).rotated(rotation).revisions(&doc_view.revisions);
     let texture = match store.state(ctx, &source, target, &request, Priority::VISIBLE) {
         TextureState::Ready(texture) => texture,
         // Nothing until the picture is drawn: no frame or progress mark flashes up over the page.
-        _ => return,
+        _ => return None,
     };
     let sized = texture.sized();
     let size = sized.size / ppp;
@@ -146,6 +173,7 @@ pub(crate) fn show(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("pdfcraft-link-preview")));
     painter.add(shadow.as_shape(rect, egui::CornerRadius::ZERO));
     painter.image(sized.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+    Some((*target, rect))
 }
 
 #[cfg(test)]
@@ -161,7 +189,7 @@ mod tests {
     fn the_strip_starts_just_above_the_destination() {
         let page = letter();
         let dest = DestView::Xyz { left: None, top: Some(400.0), zoom: None };
-        let r = region(&page, &dest, 1.5, 600.0, 300.0);
+        let r = region(&page, &dest, 0, 1.5, 600.0, 300.0);
         let dest_y = (792.0 - 400.0) / 792.0;
         assert!(r.min.y < dest_y && dest_y < r.max.y, "{r:?} holds the destination");
         assert!(dest_y - r.min.y < 0.05, "{r:?} starts close above the destination");
@@ -172,7 +200,7 @@ mod tests {
     fn a_destination_near_the_foot_stays_on_the_page() {
         let page = letter();
         let dest = DestView::Xyz { left: None, top: Some(10.0), zoom: None };
-        let r = region(&page, &dest, 1.5, 600.0, 300.0);
+        let r = region(&page, &dest, 0, 1.5, 600.0, 300.0);
         assert!(r.max.y <= 1.0 && r.min.y >= 0.0, "{r:?} inside the page");
     }
 
@@ -186,5 +214,38 @@ mod tests {
         let high = placement(pos2(500.0, 100.0), size, bounds);
         assert!(high.y >= 100.0, "{high:?} below the pointer");
         assert!(high.x >= bounds.left() && high.x + size.x <= bounds.right(), "{high:?} inside across");
+    }
+
+    /// When neither side of the pointer has room, the preview still stays inside the visible area.
+    #[test]
+    fn the_preview_stays_inside_when_neither_side_has_room() {
+        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 100.0));
+        let size = vec2(200.0, 38.0);
+        let at = placement(pos2(200.0, 50.0), size, bounds);
+        assert!(at.y >= bounds.top() && at.y + size.y <= bounds.bottom(), "{at:?} inside down");
+    }
+
+    /// In a view turned a quarter, the strip is measured across the turned page: a destination at user x 200 is a third
+    /// of the way down the page as displayed.
+    #[test]
+    fn a_turned_view_finds_the_destination_on_the_turned_page() {
+        let page = letter();
+        let dest = DestView::Xyz { left: Some(200.0), top: Some(400.0), zoom: None };
+        let r = region(&page, &dest, 90, 1.5, 600.0, 300.0);
+        // Turned a quarter clockwise, the page's left-to-right runs top to bottom: x 200 is 200/612 of the way down.
+        let down = 200.0 / 612.0;
+        assert!(r.min.y <= down && down < r.max.y, "{r:?} holds the destination at {down}");
+        assert!(down - r.min.y < 0.05, "{r:?} starts close above it");
+    }
+
+    /// A null `/XYZ` top keeps the reader's place, so the strip starts there, not at the page's top.
+    #[test]
+    fn a_null_top_starts_where_following_the_link_scrolls() {
+        let page = letter();
+        let dest = resolved(DestView::Xyz { left: None, top: None, zoom: None }, Some([0.0, 300.0]));
+        let r = region(&page, &dest, 0, 1.5, 600.0, 300.0);
+        let kept = (792.0 - 300.0) / 792.0;
+        assert!(r.min.y < kept && kept < r.max.y, "{r:?} holds the kept place");
+        assert!(r.min.y > 0.5, "{r:?} is not the page's top");
     }
 }
