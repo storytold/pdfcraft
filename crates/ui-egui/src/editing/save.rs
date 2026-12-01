@@ -266,8 +266,9 @@ impl PdfCraftApp {
     pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
         self.host_save.as_ref()?;
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
-        let result = self.host_save.as_ref()?(name, &bytes, target == SaveTarget::As);
+        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
         match result {
+            Ok(()) if target == SaveTarget::Copy => Some(true),
             Ok(()) => Some(self.finish_save(ctx, id, bytes, None)),
             Err(e) => {
                 self.notify_fmt("Couldn't save {name}: {e}", &[("name", name), ("e", &e)]);

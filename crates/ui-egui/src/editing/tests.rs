@@ -98,9 +98,12 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     assert!(!app.session.get(id).unwrap().dirty);
     assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
     assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::As), Some(true));
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::Copy), Some(true));
+    assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
     let saved = received.lock().unwrap();
-    assert_eq!(saved.len(), 2);
-    assert_eq!((&saved[0].0, saved[0].2, saved[1].2), (&"sample.pdf".to_string(), false, true));
+    assert_eq!(saved.len(), 3);
+    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
     let mut reopened = pdfcraft_engine::Session::new();
     let opened = reopened.open("saved.pdf", None, saved[0].1.clone(), None).unwrap();
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
