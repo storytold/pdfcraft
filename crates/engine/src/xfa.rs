@@ -1629,16 +1629,16 @@ fn children_first(events: Vec<ScriptEvent>) -> Vec<ScriptEvent> {
     out
 }
 
-/// After fields `names` took new values: each one's change and exit scripts, its format test
-/// and validate scripts, then the calculations once (or only those, after a reset). A check box
-/// or radio button runs its click scripts too ([`TOGGLE_ORDER`]): it changes only when it is
-/// clicked, and a click script reads the new value. A format test the value fails, and a
-/// validate script that answers false or fails, show their message; the value stays, as Acrobat
-/// marks the field invalid rather than reverting it. `before` holds each field's value before
-/// the edit: a check box or radio group set to the value it had runs no click scripts, since
+/// After fields `names` took new values: each one's change, exit and validate scripts, then
+/// the calculations once (or only those, after a reset). A check box or radio button runs its
+/// click scripts too ([`TOGGLE_ORDER`]): it changes only when it is clicked, and a click script
+/// reads the new value. A validate script that answers false, or fails, shows its message as
+/// the field's scripts left it ([`pdfcraft_xfa::field_now`]); the value stays, as Acrobat marks
+/// the field invalid rather than reverting it. `before` holds each field's value before the
+/// edit: a check box or radio group set to the value it had runs no click scripts, since
 /// nothing was clicked. A field named twice (a batch that sets it twice) is compared the second
-/// time with what the first left, so it is clicked once at most. The
-/// SOM paths whose exit scripts ran go into `exited`.
+/// time with what the first left, so it is clicked once at most. The SOM paths whose exit
+/// scripts ran go into `exited`.
 pub(crate) fn on_changes(
     doc: &mut pdfcraft_cos::Document,
     tpl: &Template,

@@ -1436,8 +1436,8 @@ pub fn apply_overrides_split(tpl: &Template, ov: &Overrides) -> Applied {
 }
 
 /// The field at `som` as the template and the property changes in `ov` make it now (its
-/// validation's format test, its calculation's override), for checks after the user changes
-/// its value; `None` when no template field is there. Only the field's own changes, kept by its
+/// validation's script-test message), for the checks after the user changes its value; `None`
+/// when no template field is there. Only the field's own changes, kept by its
 /// SOM path, apply to it (what [`apply_overrides_split`] gives it in the template), so this
 /// restyles one field, not the form.
 pub fn field_now(tpl: &Template, ov: &Overrides, som: &str) -> Option<Field> {
