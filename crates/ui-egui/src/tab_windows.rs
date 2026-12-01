@@ -11,7 +11,7 @@ pub(crate) const MAX_DOCUMENT_WINDOWS: usize = 16;
 /// Apple Quit events and the macOS menu use the same request, independent of OS window close.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub fn request_application_quit(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("pdfcraft-application-quit"), true));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pdfcraft-application-quit"), true));
     ctx.request_repaint();
 }
 
@@ -265,7 +265,7 @@ mod native {
         /// window is touched, while each existing guard still owns its Save As and drafts.
         #[cfg(any(target_os = "macos", target_os = "linux", test))]
         fn advance_application_quit(&mut self, ctx: &egui::Context) {
-            let requested = ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::new("pdfcraft-application-quit"))).unwrap_or(false);
+            let requested = ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("pdfcraft-application-quit"))).unwrap_or(false);
             if requested && !self.quitting {
                 self.closing_settings = Some(self.combined_settings());
                 self.quitting = true;
