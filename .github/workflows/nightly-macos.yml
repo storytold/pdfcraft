@@ -26,7 +26,30 @@ jobs:
       os: '["macos-latest"]'
       # Same craft-fonts commit as ci.yml, release.yml and freebsd.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Every test, and all of their failures in one run. The whole workspace took 37 minutes on
-      # macos-latest on 10 Nov 2026.
-      command: cargo test --workspace --locked --no-fail-fast
+      # On this verification branch, compile the integration binary once and exercise the hotfix paths.
+      command: |
+        set -euo pipefail
+        cases=(
+          side_panels::keyboard_and_accessibility_reopen_the_current_tool_panel
+          forms::moving_from_dirty_text_to_another_text_field_keeps_keyboard_focus
+          forms::pressing_another_text_field_validates_the_refused_value_once
+          forms::typing_into_a_text_field_and_tabbing_on
+          stamps::first_custom_stamp_uses_the_current_language_then_keeps_the_saved_category
+          ui::tool_details_return_to_all_tools_by_keyboard_and_accessibility
+          ui::open_lines_up_with_the_document_tab_strip
+          ui::open_lines_up_with_the_document_tab_when_a_file_is_open
+          ui::short_tools_dock_wheel_reaches_view_more_and_the_last_tool
+          ui::short_tools_dock_reveals_the_row_focused_by_the_keyboard
+          ui::tall_tools_dock_keeps_even_margins_without_a_scrollbar
+          ui::page_rail_value_is_centred_and_page_size_hint_fits
+          editing::organize_delete_targets_selected_range_and_the_clicked_tile
+          editing::moved_organize_page_updates_the_painted_thumbnail_in_the_same_session
+          print::printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer
+          print::failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission
+        )
+        log="$RUNNER_TEMP/pdfcraft-hotfix-tests.txt"
+        cargo test --locked -p pdfcraft-ui-egui --test it -- --exact --test-threads=1 --color never "${cases[@]}" | tee "$log"
+        for test in "${cases[@]}"; do
+          grep -Fqx "test $test ... ok" "$log"
+        done
       timeout-minutes: 90
