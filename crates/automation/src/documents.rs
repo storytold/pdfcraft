@@ -15,19 +15,48 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
-/// The `id` `doc_header_footers` gives a header and footer, for `doc_header_footer`'s `update`.
+/// The ids `doc_header_footers` gives one document's headers and footers, for
+/// `doc_header_footer`'s `update` (#5785).
+///
 /// A mark is known by its recorded settings (marks with equal ones count as one, and Update finds
-/// the one to change by them), so the id is a hash of those. It names the same mark wherever the
-/// mark moves and however the list around it changes. Once the mark is changed or removed the id
-/// names none, so a stale selection is refused rather than applied to another mark (#5785).
-/// Keyed afresh each run, like doc handles, so an id tells nothing about text a document doesn't
-/// allow copying.
-fn header_footer_id(settings: &pdfcraft_engine::HeaderFooter) -> String {
-    use std::hash::{BuildHasher, Hash, Hasher};
+/// the one to change by them), so the id names the mark with those settings wherever it moves and
+/// however the list around it changes. But equal settings alone don't make the same mark: one
+/// removed and then added again with the same settings is a new one. So each mark gets a serial
+/// when it is first seen, never given before, which it keeps only while it stays: every tool call
+/// ends by forgetting the serials of the marks it removed or changed
+/// ([`Automation::forget_removed_header_footers`]). An id taken before then names no mark, and
+/// a stale selection is refused rather than applied to another mark.
+pub(crate) struct HeaderFooterIds {
+    /// The working file the serials were last checked against: a call that leaves it as it was
+    /// removed no mark.
+    seen: Arc<Vec<u8>>,
+    /// The serial of each mark the document has, by [`settings_digest`].
+    serials: std::collections::HashMap<u64, u64>,
+}
+
+/// The key ids are hashed with: afresh each run, like doc handles, so an id tells nothing about
+/// text a document doesn't allow copying.
+fn id_hasher() -> std::hash::DefaultHasher {
+    use std::hash::BuildHasher;
     static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
-    // Every field, so a new one can't be left out: settings equal as compared hash alike.
+    KEY.get_or_init(Default::default).build_hasher()
+}
+
+/// The `id` of the mark with settings digest `digest` and serial `serial` ([`HeaderFooterIds`]).
+fn header_footer_id(digest: u64, serial: u64) -> String {
+    use std::hash::Hasher;
+    let mut h = id_hasher();
+    h.write_u64(digest);
+    h.write_u64(serial);
+    format!("{:016x}", h.finish())
+}
+
+/// Settings equal as compared, and only those, digest alike.
+fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
+    use std::hash::{Hash, Hasher};
+    // Every field, so a new one can't be left out.
     let pdfcraft_engine::HeaderFooter { text, font, font_size, color, underline, margins, start_number, shrink } = settings;
-    let mut h = KEY.get_or_init(Default::default).build_hasher();
+    let mut h = id_hasher();
     text.hash(&mut h);
     h.write_u8(match font {
         pdfcraft_engine::FontFamily::Helvetica => 0,
@@ -41,10 +70,52 @@ fn header_footer_id(settings: &pdfcraft_engine::HeaderFooter) -> String {
     underline.hash(&mut h);
     start_number.hash(&mut h);
     shrink.hash(&mut h);
-    format!("{:016x}", h.finish())
+    h.finish()
 }
 
 impl Automation {
+    /// The headers and footers of `id` (as `Document::header_footers` lists them) with their ids,
+    /// giving a new serial to each one not seen before and forgetting those of the ones gone.
+    fn header_footers_with_ids(&mut self, id: DocId) -> Result<Vec<(pdfcraft_engine::HeaderFooterMark, String)>> {
+        let doc = self.session.get(id).ok_or_else(|| failed("no such document"))?;
+        let marks = doc.header_footers();
+        let ids = self.header_footer_ids.entry(id).or_insert_with(|| HeaderFooterIds { seen: doc.bytes.clone(), serials: Default::default() });
+        ids.seen = doc.bytes.clone();
+        let digests: Vec<u64> = marks.iter().map(|m| settings_digest(&m.settings)).collect();
+        ids.serials.retain(|d, _| digests.contains(d));
+        let last = &mut self.last_header_footer;
+        Ok(marks
+            .into_iter()
+            .zip(digests)
+            .map(|(m, d)| {
+                let serial = *ids.serials.entry(d).or_insert_with(|| {
+                    *last += 1;
+                    *last
+                });
+                (m, header_footer_id(d, serial))
+            })
+            .collect())
+    }
+
+    /// After every tool call: forget the ids of the headers and footers the call removed or
+    /// changed, in each document ids were given for, so none passes to one added later
+    /// ([`HeaderFooterIds`]). A document whose working file the call left as it was is skipped.
+    pub(crate) fn forget_removed_header_footers(&mut self) {
+        let docs: Vec<DocId> = self.header_footer_ids.keys().copied().collect();
+        for id in docs {
+            let changed = match self.session.get(id) {
+                None => {
+                    self.header_footer_ids.remove(&id);
+                    continue;
+                }
+                Some(doc) => !Arc::ptr_eq(&doc.bytes, &self.header_footer_ids[&id].seen),
+            };
+            if changed {
+                let _ = self.header_footers_with_ids(id);
+            }
+        }
+    }
+
     // ---- documents ---------------------------------------------------------------------------
 
     /// One page of a document's bookmarks: `offset` (from 0) and `limit` (1 to `MAX_BOOKMARK_PAGE`).
@@ -636,13 +707,13 @@ impl Automation {
     /// `update` names it by. Their text is copied out only where the document allows copying, as
     /// with `doc_to_copy`.
     pub(crate) fn header_footers(&mut self, a: &Args) -> Result<Value> {
-        let doc = self.doc(a)?;
-        let copying = doc.check_copying().is_ok();
-        let found: Vec<Value> = doc
-            .header_footers()
+        let id = self.doc(a)?.id;
+        let marks = self.header_footers_with_ids(id)?;
+        let copying = self.doc(a)?.check_copying().is_ok();
+        let found: Vec<Value> = marks
             .iter()
-            .map(|m| {
-                let mut out = json!({ "id": header_footer_id(&m.settings), "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
+            .map(|(m, id)| {
+                let mut out = json!({ "id": id, "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
                 if copying {
                     let boxes = ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"];
                     let text: serde_json::Map<String, Value> =
@@ -691,7 +762,8 @@ impl Automation {
             Some(id) => {
                 // By id, never by place in the list: a selection made before the list changed
                 // still reaches its own header and footer, or none (#5785).
-                let mark = self.doc(a)?.header_footers().into_iter().find(|m| header_footer_id(&m.settings) == id);
+                let doc = self.doc(a)?.id;
+                let mark = self.header_footers_with_ids(doc)?.into_iter().find(|(_, i)| i == id).map(|(m, _)| m);
                 Some(mark.ok_or_else(|| {
                     ToolError::InvalidArgs(format!(
                         "no header and footer has the id {id:?}: it was changed or removed since doc_header_footers listed it, so list them again"

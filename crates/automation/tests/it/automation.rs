@@ -3983,6 +3983,8 @@ fn header_footer_id(listed: &Value, text: &str) -> Value {
 /// changes under it (another one added in front, another moved to other pages), an update with an
 /// id taken earlier changes only that one; with the id of one changed since, it is refused and
 /// nothing changes. With list indices, both would have reached a different header and footer.
+/// Equal settings don't make the same one either: an id taken before its header and footer was
+/// removed is refused after one with the same settings is added again.
 #[test]
 fn header_footer_update_never_reaches_another_one() {
     let dir = workdir("marks-update-stale");
@@ -4016,6 +4018,26 @@ fn header_footer_update_never_reaches_another_one() {
     assert!(texts[1].contains("EARLY CHANGED"), "{texts:?}");
     assert!(texts[0].contains("LATE MOVED") && texts[0].contains("NEW") && !texts[0].contains("EARLY"), "{texts:?}");
     assert!(!texts[2].contains("EARLY") && !texts[2].contains("LATE"), "{texts:?}");
+
+    // Removed, and then added again with the same settings on another page, without a listing in
+    // between: that is a new header and footer. The id taken before the removal names none, so it
+    // is refused and the new one stays as it is.
+    let gone = header_footer_id(&ok(&mut a, "doc_header_footers", json!({ "doc": doc })), "EARLY CHANGED");
+    ok(&mut a, "doc_remove_marks", json!({ "doc": doc, "kind": "header_footer" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [3], "header_left": "EARLY CHANGED" }));
+    let recreated = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(recreated["header_footers"].as_array().unwrap().len(), 1, "{recreated}");
+    assert_ne!(header_footer_id(&recreated, "EARLY CHANGED"), gone, "a new id: {recreated}");
+    let before = page_text(&mut a, doc);
+    assert!(before[2].contains("EARLY CHANGED") && !before[1].contains("EARLY"), "{before:?}");
+    let stale = a.call("doc_header_footer", &json!({ "doc": doc, "update": gone, "header_left": "WRONG" }));
+    assert!(matches!(&stale, Err(ToolError::InvalidArgs(m)) if m.contains("list them again")), "{stale:?}");
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), recreated, "the recreated one is unchanged");
+    assert_eq!(page_text(&mut a, doc), before);
+    // Its own id, listed after it was added, reaches it.
+    let fresh = header_footer_id(&recreated, "EARLY CHANGED");
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": fresh, "header_left": "RECREATED CHANGED" }));
+    assert!(page_text(&mut a, doc)[2].contains("RECREATED CHANGED"));
 }
 
 #[test]
