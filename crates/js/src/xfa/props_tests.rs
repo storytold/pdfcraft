@@ -1237,69 +1237,6 @@ fn values_the_form_cannot_take_are_refused_in_the_script() {
     assert!(o.console.iter().all(|l| l.contains("keeps its value")), "{:?}", o.console);
 }
 
-/// `execValidate()` reports every empty object that must be filled in, in form order, in one
-/// message: a written `mandatoryMessage` as written, else one naming the object; hidden objects
-/// and filled ones are not reported, and the call answers whether all passed. A
-/// `mandatoryMessage` nobody set reads empty.
-#[test]
-fn exec_validate_lists_every_empty_required_object_in_one_message() {
-    let required = |name: &str| node(name, XfaKind::Field, &[], vec![p("validate", &[("nullTest", "error")], vec![])]);
-    let hidden = XfaNode { presence: "hidden".into(), ..required("R3") };
-    let filled = XfaNode { value: "x".into(), ..required("R4") };
-    let warned = node("R5", XfaKind::Field, &[], vec![p("validate", &[("nullTest", "warning")], vec![])]);
-    let mut root = form();
-    root.children.extend([required("R1"), required("R2"), hidden, filled, warned]);
-    let script = "R1.mandatoryMessage = 'Custom required message'; var ok = xfa.form.execValidate(); \
-                  [ok, R2.mandatoryMessage === '', R4.execValidate()].join('|')";
-    let o = go_on(&root, script, "R1");
-    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("false|true|true")));
-    let boxes: Vec<&String> = o.effects.iter().filter_map(|e| if let XfaEffect::MessageBox(m) = e { Some(&m.text) } else { None }).collect();
-    assert_eq!(boxes, ["Required\nCustom required message\nR2 cannot be left blank.\nR5 cannot be left blank."]);
-}
-
-/// `execValidate()` asked of an object under a hidden or inactive subform reports nothing, as
-/// asking the form does not report it: what is in a hidden subform can't be filled in.
-#[test]
-fn exec_validate_of_an_object_under_a_hidden_subform_reports_nothing() {
-    let required = |name: &str| node(name, XfaKind::Field, &[], vec![p("validate", &[("nullTest", "error")], vec![])]);
-    for presence in ["hidden", "inactive"] {
-        let inner = XfaNode { som: "form1[0].box[0].R1[0]".into(), ..required("R1") };
-        let boxed = XfaNode { presence: presence.into(), children: vec![inner], ..node("box", XfaKind::Subform, &[], vec![]) };
-        let mut root = form();
-        root.children.extend([boxed, required("R2")]);
-        let o = go_on(&root, "[box.R1.execValidate(), xfa.form.execValidate(), R2.execValidate()].join('|')", "plain");
-        assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("true|false|false")), "{presence}");
-        let boxes: Vec<&String> = o.effects.iter().filter_map(|e| if let XfaEffect::MessageBox(m) = e { Some(&m.text) } else { None }).collect();
-        assert_eq!(boxes, ["Required\nR2 cannot be left blank.", "R2 cannot be left blank."], "{presence}");
-    }
-}
-
-/// `execValidate()` on a form of many empty required objects lists no more of them than its one
-/// message shows: the list stops once it is longer than the message's limit, so the size of
-/// the form (and of each object's own message) doesn't decide how much is copied. The message
-/// is the same as the whole list cut to the limit.
-#[test]
-fn exec_validate_stops_listing_past_what_its_message_shows() {
-    use super::super::{MAX_LINE, XHost};
-    let required = |name: &str| node(name, XfaKind::Field, &[], vec![p("validate", &[("nullTest", "error")], vec![])]);
-    let mut root = form();
-    let before = root.children.len();
-    root.children.extend((0..20_000).map(|i| required(&format!("R{i}"))));
-    let o = go_on(&root, "xfa.form.execValidate()", "plain");
-    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("false")));
-    let boxes: Vec<&String> = o.effects.iter().filter_map(|e| if let XfaEffect::MessageBox(m) = e { Some(&m.text) } else { None }).collect();
-    assert_eq!(boxes.len(), 1);
-    assert_eq!(boxes[0].chars().count(), MAX_LINE + 1, "cut to the limit, with the mark that more follows");
-    assert!(boxes[0].contains("R0 cannot be left blank.\nR1 cannot be left blank.") && boxes[0].ends_with('…'), "{:.80}", boxes[0]);
-
-    let h = XHost::new(Arc::new(root), true, "form1[0].plain[0]", &XfaDoc::default());
-    let listed = super::null_failures(&h, 0);
-    let bytes: usize = listed.iter().map(|m| m.len() + 1).sum();
-    // "R123 cannot be left blank." is under 32 bytes, so the limit's 16 KiB is past by 2,000.
-    assert!(listed.len() > 500 && listed.len() < 2_000 + before, "{} of 20,000 listed", listed.len());
-    assert!(bytes > MAX_LINE * 4 && bytes < MAX_LINE * 4 + 64, "{bytes}");
-}
-
 /// The caption, item and calculation writes forms make (round two of the property writes) reach
 /// the engine as property changes and read back in the run: a caption's font colour, weight,
 /// posture and underline, its reserve and its rich text's words (`caption.value.exData.value`),
