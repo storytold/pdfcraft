@@ -39,6 +39,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     let (field_rect, _) = ui.allocate_exact_size(field_size, egui::Sense::hover());
     let edit = TextField::new("Current page", Bind::bound(&mut view.page_input))
         .id(input_id)
+        .centred()
         .select_on_focus()
         .select_all(reselect)
         .submits()
