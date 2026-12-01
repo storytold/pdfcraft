@@ -300,6 +300,11 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions::new(APP_NAME).label(&translate)
 }
 
+/// The platform the window's shell runs on, for menus drawn in the window.
+pub(crate) fn shell_target(ctx: &egui::Context) -> Target {
+    Target::of_shell(&craft::ui::runtime::windows::WindowHost::of(ctx).shell())
+}
+
 /// Whether a dialog, a prompt or the command palette holds the window: the gate over the menu bar's
 /// keys and the native menu. The command gate (`commands::catalog::command_input`) leaves the
 /// palette out, so the palette lists and runs the commands as the window under it has them.
