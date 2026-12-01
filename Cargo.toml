@@ -163,8 +163,11 @@ opt-level = 2
 debug = false
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
+
+[profile.dev.package.pdfcraft-js]
+opt-level = 1
 
 [profile.low-disk]
 inherits = "dev"
