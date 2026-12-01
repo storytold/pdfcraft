@@ -147,17 +147,19 @@ fn handling_tabs(d: &PrintDraft) -> Param {
         let now = fields.text("handling").unwrap_or("size").to_owned();
         // Two short rows keep all modes reachable in narrow dialogs and at larger text sizes.
         ui.vertical(|ui| {
-            for row in tabs.chunks(3) {
+            for (index, row) in tabs.chunks(3).enumerate() {
                 let entries: Vec<Entry<String>> = row
                     .iter()
                     .map(|(h, text)| Entry::new(id_of(&HANDLING, *h).to_owned(), text.clone()).enabled(!area || *h == Handling::Size))
                     .collect();
-                let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).show(ui);
-                if let Some(picked) = shown.value().cloned()
-                    && picked != now
-                {
-                    fields.set("handling", picked);
-                }
+                ui.push_id(index, |ui| {
+                    let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).show(ui);
+                    if let Some(picked) = shown.value().cloned()
+                        && picked != now
+                    {
+                        fields.set("handling", picked);
+                    }
+                });
             }
         })
         .response
