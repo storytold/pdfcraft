@@ -233,7 +233,11 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { scoped(h, c, name) };
+                    // A numbered name asked of an unnamed subform or area is counted in the
+                    // scope it belongs to (pp. 94-95): `yes[1]` from the first unnamed subform
+                    // is the `yes` its neighbour holds. A name without a number stays local.
+                    let at = if depth == 1 && !descend && index.is_some() { scope_of(h, c) } else { c };
+                    let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { scoped(h, at, name) };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
