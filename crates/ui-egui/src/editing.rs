@@ -834,7 +834,12 @@ impl PdfCraftApp {
                 let moved = (at as i64).saturating_add(text.chars().count() as i64 - raw.prev.chars().count() as i64);
                 (moved.max(0) as usize).min(text.chars().count())
             };
-            let ks = pdfcraft_engine::xfa::Keystroke { prev: text.clone(), change: raw.change.clone(), sel_start: delta(raw.sel_start), sel_end: delta(raw.sel_end) };
+            let ks = pdfcraft_engine::xfa::Keystroke {
+                prev: text.clone(),
+                change: raw.change.clone(),
+                sel_start: delta(raw.sel_start),
+                sel_end: delta(raw.sel_end),
+            };
             let entered = match self.session.field_keystroke(id, &name, widget, &ks) {
                 Ok(entered) => entered,
                 Err(e) => {
