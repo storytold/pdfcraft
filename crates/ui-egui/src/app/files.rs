@@ -938,6 +938,7 @@ impl PdfCraftApp {
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
             if then.is_some() {
                 pending.then = then;
+                pending.activate = true;
             }
             if display_override.is_some() {
                 pending.display_override = display_override;
@@ -963,6 +964,7 @@ impl PdfCraftApp {
             }
             if then.is_some() {
                 prompt.then = then;
+                prompt.activate = true;
             }
             if target_group.is_some() {
                 prompt.target_group = target_group;
@@ -1035,7 +1037,7 @@ impl PdfCraftApp {
             return;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
-            pending.activate = front;
+            pending.activate = front || pending.then.is_some();
         }
     }
 

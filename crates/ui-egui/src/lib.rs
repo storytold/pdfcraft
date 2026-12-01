@@ -679,6 +679,8 @@ pub struct PdfCraftApp {
     #[cfg(target_os = "linux")]
     pub(crate) document_windows_blocked: bool,
     pub(crate) document_window_count: usize,
+    /// Currently open windows; the hidden event-loop window still reserves detach capacity.
+    pub(crate) open_document_window_count: usize,
     pub(crate) window_close_requested: bool,
     pub(crate) window_close_ready: bool,
     pub(crate) detach_request: Option<(u64, Option<egui::Pos2>)>,

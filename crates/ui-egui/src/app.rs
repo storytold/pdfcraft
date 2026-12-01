@@ -339,6 +339,7 @@ impl PdfCraftApp {
             #[cfg(target_os = "linux")]
             document_windows_blocked: false,
             document_window_count: 1,
+            open_document_window_count: 1,
             window_close_requested: false,
             window_close_ready: false,
             detach_request: None,
