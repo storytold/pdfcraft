@@ -43,6 +43,11 @@ fn main() {
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    app.session = std::mem::take(&mut app.session).with_wall_clock(
+                        || (js_sys::Date::now() / 1000.0).floor() as i64,
+                        // JavaScript reports minutes west of UTC; the session uses seconds east.
+                        || (-js_sys::Date::new_0().get_timezone_offset() * 60.0) as i64,
+                    );
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
