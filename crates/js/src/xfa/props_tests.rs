@@ -1553,3 +1553,29 @@ fn formcalc_indexes_a_list_of_property_objects_by_place() {
         assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some(want)), "{script}");
     }
 }
+
+/// Review: an edge a read made (a copy of the edge drawn on its side) goes to the form as the
+/// script reads it once the script writes to it, when the edge it was copied from has changed
+/// since: the form would otherwise make it from that edge as it is by then, and draw a colour
+/// the script doesn't read. Unchanged, only the write goes, as before.
+#[test]
+fn an_edge_a_read_made_reaches_the_form_as_the_script_reads_it() {
+    let som = "form1[0].styled[0]";
+    let o = go_on(
+        &form(),
+        "var left = this.border.getElement('edge', 3); this.border.getElement('edge', 1).color.value = '7,7,7'; \
+         left.presence = 'hidden'; left.color.value",
+        "styled",
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("0,0,255"), "the script reads the copy it made");
+    assert_eq!(
+        o.effects,
+        [
+            set(som, "border#0/edge#1/color#0", Some("value"), "7,7,7"),
+            copy(som, "border#0/edge#3", Some("thickness"), "2pt"),
+            copy(som, "border#0/edge#3/color#0", Some("value"), "0,0,255"),
+            set(som, "border#0/edge#3", Some("presence"), "hidden"),
+        ]
+    );
+}
