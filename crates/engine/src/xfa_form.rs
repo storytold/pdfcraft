@@ -137,12 +137,45 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
 /// the document reader's own call ([`pdfcraft_render::Xfa::Dynamic`]): when it reads the form as
 /// dynamic, the fields found on the pages don't count, as the reader would lay it out again from
 /// its template (it reads field trees less deep than [`pdfcraft_forms::fields`] does).
-pub(crate) fn xfa_shape(doc: &pdfcraft_cos::Document, reader_dynamic: bool) -> Option<pdfcraft_xfa::XfaShape> {
+///
+/// A signed signature field among the fields found only on the pages keeps the XFA: the
+/// signature walk reads `/Fields`, so the form opens as unsigned and the full rewrite taking the
+/// XFA out needs would break that signature without a word. The form is then left as `main`
+/// leaves it (`has_fields` stays false), and [`FormShape::signed_unlisted`] says why.
+pub(crate) fn xfa_shape(doc: &pdfcraft_cos::Document, reader_dynamic: bool) -> Option<FormShape> {
     let mut shape = pdfcraft_xfa::xfa_shape(doc)?;
+    let mut signed_unlisted = false;
     if !shape.has_fields && !reader_dynamic {
-        shape.has_fields = !pdfcraft_forms::fields(doc).is_empty();
+        let fields = pdfcraft_forms::fields(doc);
+        signed_unlisted = fields.iter().any(|f| f.kind == pdfcraft_forms::FieldKind::Signature && has_value(doc, f.obj));
+        shape.has_fields = !signed_unlisted && !fields.is_empty();
     }
-    Some(shape)
+    Some(FormShape { xfa: shape, signed_unlisted })
+}
+
+/// [`xfa_shape`]'s answer: the XFA entry's shape, with the fields found on the pages counted.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FormShape {
+    pub(crate) xfa: pdfcraft_xfa::XfaShape,
+    /// The form's fields are found only on its pages, and one of them is a signed signature field
+    /// (a `/V`): the XFA stays, so nothing rewrites the file under the signature.
+    pub(crate) signed_unlisted: bool,
+}
+
+/// Whether the field at `r` has a value (`/V`, not null), its own or the nearest one up its
+/// `/Parent` chain (`/V` is inherited). The walk stops after 64 parents, so a cycle ends.
+fn has_value(doc: &pdfcraft_cos::Document, r: pdfcraft_cos::ObjRef) -> bool {
+    let mut node = r;
+    for _ in 0..=64 {
+        let obj = doc.get(node);
+        let Some(d) = obj.as_dict() else { return false };
+        if let Some(v) = d.get(b"V") {
+            return !matches!(&*doc.resolve(v), pdfcraft_cos::Object::Null);
+        }
+        let Some(parent) = d.get(b"Parent").and_then(pdfcraft_cos::Object::as_ref) else { return false };
+        node = parent;
+    }
+    false
 }
 
 /// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,

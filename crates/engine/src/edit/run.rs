@@ -1134,7 +1134,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let n = pdfcraft_model::pages(doc).len();
             pdfcraft_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), *comments, *fields)?;
             match shape {
-                Some(shape) if shape.strippable() => strip_xfa(doc, cx)?,
+                Some(shape) if shape.xfa.strippable() => strip_xfa(doc, cx)?,
+                Some(shape) if shape.signed_unlisted => cx.xfa_removed.push(
+                    "The XFA was kept: a signed signature field on the pages, which the form's /Fields doesn't list, would lose its signature to the rewrite that taking the XFA out needs".into(),
+                ),
                 Some(_) => cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into()),
                 None => {}
             }
@@ -1143,7 +1146,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let Some(shape) = crate::xfa_form::xfa_shape(doc, cx.xfa_dynamic) else {
                 return Err(EditError::Invalid("this document is not an XFA form".into()));
             };
-            if !shape.strippable() {
+            if shape.signed_unlisted && !shape.xfa.strippable() {
+                return Err(EditError::Invalid(
+                    "this form has a signed signature field that its /Fields doesn't list: taking the XFA out rewrites the file and would break the signature".into(),
+                ));
+            }
+            if !shape.xfa.strippable() {
                 return Err(EditError::Invalid("this dynamic XFA form was not laid out, so there is no static form to keep".into()));
             }
             strip_xfa(doc, cx)?;

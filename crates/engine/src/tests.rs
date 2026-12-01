@@ -10100,16 +10100,16 @@ fn flattening_an_xfa_form_bakes_its_pages_and_takes_the_xfa_out() {
     assert_eq!(s.get(id).unwrap().info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
 }
 
-/// A static XFA form whose `/Fields` lists none of its fields (an empty array, or the top field
-/// dictionary itself in place of an array), its widgets only on the page, which viewers fill all
-/// the same: flattening bakes the widgets and takes the XFA out, as for a static form that lists
+/// A static XFA form as Designer saves one (`<dynamicRender>forbidden</dynamicRender>`) whose
+/// `/Fields` lists none of its fields (an empty array, or the top field dictionary itself in
+/// place of an array), its widgets only on the page, which viewers fill all the same: flattening bakes the widgets and takes the XFA out, as for a static form that lists
 /// its fields. Kept, the XFA would be read as a dynamic form on reopening and laid out again over
 /// pages that no longer hold a field: a blank page.
 #[test]
 fn flattening_a_static_xfa_form_that_lists_no_fields_takes_the_xfa_out() {
     for fields in [b"/Fields []     ", b"/Fields 6 0 R  "] {
         let label = String::from_utf8_lossy(fields).trim().to_string();
-        let mut bytes = pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>");
+        let mut bytes = pdfcraft_xfa::fixtures::designer_static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>");
         // Rewritten in place, so the cross-reference offsets stay right.
         let at = bytes.windows(15).position(|w| w == b"/Fields [6 0 R]").expect("the fixture lists its field");
         bytes.splice(at..at + 15, *fields);
@@ -10140,6 +10140,41 @@ fn flattening_a_static_xfa_form_that_lists_no_fields_takes_the_xfa_out() {
     }
 }
 
+/// A static XFA form as Designer saves one, whose `/Fields` lists none of its fields, with a
+/// signed signature field that only the page lists. The signature walk reads `/Fields`, so the form opens as unsigned. The
+/// fields found on the page would make it strippable, and the full rewrite that takes the XFA out
+/// would break the signature without a word: Flatten keeps the XFA and says why, and Convert to a
+/// static form refuses, as for the same file on `main`.
+#[test]
+fn a_signed_signature_field_only_the_page_lists_keeps_the_xfa() {
+    let xdp = "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><config xmlns=\"http://www.xfa.org/schema/xci/3.1/\"><acrobat><acrobat7><dynamicRender>forbidden</dynamicRender></acrobat7></acrobat></config><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\"/></template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form1><page1><name>Ada</name></page1></form1></xfa:data></xfa:datasets></xdp:xdp>";
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 5 0 R /Fields [] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [8 0 R 9 0 R] >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+        b"<< /T (form1[0]) /Kids [7 0 R] >>".to_vec(),
+        b"<< /T (page1[0]) /Parent 6 0 R /Kids [8 0 R 9 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name[0]) /Parent 7 0 R /Rect [72 700 300 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) /MK << /BC [0 0 0] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig[0]) /Parent 7 0 R /Rect [72 600 300 640] /P 3 0 R /V 10 0 R >>".to_vec(),
+        b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0 0 0] /Contents <00> >>".to_vec(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("signed-unlisted.pdf", None, Arc::new(pdf_of_objects(&objs)), None).expect("opens");
+    let d = s.get(id).unwrap();
+    assert_eq!(d.info.xfa, Some(pdfcraft_render::Xfa::Static));
+    assert!(d.form.iter().any(|f| f.name == "form1[0].page1[0].sig[0]"), "{:?}", d.form);
+    s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    let d = s.get(id).unwrap();
+    assert!(d.info.xfa.is_some(), "the XFA stays: {:?}", d.info.warnings);
+    assert!(d.info.warnings.iter().any(|w| w.contains("a signed signature field on the pages")), "{:?}", d.info.warnings);
+    s.undo(id).unwrap();
+    let refused = s.apply(id, Edit::XfaToStatic).unwrap_err();
+    assert!(refused.to_string().contains("signed signature field"), "{refused}");
+    assert!(s.get(id).unwrap().info.xfa.is_some());
+}
+
 /// The fields found on the pages make a form whose `/Fields` lists none strippable only while
 /// the document reader reads it as static. One the reader reads as dynamic (it walks field trees
 /// less deep than the form reader, so a widget deep in a tree is a field to one and not the
@@ -10147,12 +10182,12 @@ fn flattening_a_static_xfa_form_that_lists_no_fields_takes_the_xfa_out() {
 /// never laid out does.
 #[test]
 fn page_fields_make_an_unlisted_xfa_form_strippable_only_when_the_reader_reads_it_as_static() {
-    let mut bytes = pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>");
+    let mut bytes = pdfcraft_xfa::fixtures::designer_static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>");
     let at = bytes.windows(15).position(|w| w == b"/Fields [6 0 R]").expect("the fixture lists its field");
     bytes.splice(at..at + 15, *b"/Fields []     ");
     let doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
-    assert!(crate::xfa_form::xfa_shape(&doc, false).unwrap().strippable(), "read as static: its page fields count");
-    assert!(!crate::xfa_form::xfa_shape(&doc, true).unwrap().strippable(), "read as dynamic: they don't");
+    assert!(crate::xfa_form::xfa_shape(&doc, false).unwrap().xfa.strippable(), "read as static: its page fields count");
+    assert!(!crate::xfa_form::xfa_shape(&doc, true).unwrap().xfa.strippable(), "read as dynamic: they don't");
 }
 
 #[test]
