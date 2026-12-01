@@ -10,7 +10,7 @@
 pub(super) use crate::layout::Natural;
 use craft_wordmodel::CharProps;
 use craft_wordmodel::font_kind::GenericFamily;
-use pdfcraft_fonts::{Std14, fits_win_ansi};
+use pdfcraft_fonts::{Std14, win_ansi_char};
 
 /// The horizontal scale a run may take, percent.
 const MIN_SCALE: f64 = 85.0;
@@ -138,6 +138,39 @@ pub(super) fn standard_family(generic: GenericFamily) -> &'static str {
     }
 }
 
+/// The share of an em a fixed-width space takes, as the Unicode Standard gives it (§6.2, General
+/// Punctuation, Table 6-2 "Unicode Space Characters"): an en space half an em, a three-per-em
+/// space a third, a thin space a fifth. The figure and punctuation spaces (U+2007, U+2008) are as
+/// wide as a digit and a period of the font, not a fixed share, and are left out.
+fn fixed_space_em(c: char) -> Option<f64> {
+    match c {
+        '\u{2002}' => Some(1.0 / 2.0),
+        '\u{2003}' => Some(1.0),
+        '\u{2004}' => Some(1.0 / 3.0),
+        '\u{2005}' => Some(1.0 / 4.0),
+        '\u{2006}' => Some(1.0 / 6.0),
+        '\u{2009}' => Some(1.0 / 5.0),
+        _ => None,
+    }
+}
+
+/// How wide `text` sets in `face` at `size`, points, character by character: a WinAnsi character
+/// at the face's own width (its AFM), a fixed-width space at its share of the em
+/// ([`fixed_space_em`]). `None` when it holds any other character, whose width is not known.
+fn face_width(face: Std14, text: &str, size: f64) -> Option<f64> {
+    // In thousandths of an em, scaled once, as `Std14::text_width` sums them: a WinAnsi text
+    // measures exactly as it does there.
+    let mut sum = 0.0;
+    for c in text.chars() {
+        sum += match win_ansi_char(c) {
+            Some(code) => face.width(code),
+            None => fixed_space_em(c)? * 1000.0,
+        };
+    }
+    let width = sum * size / 1000.0;
+    width.is_finite().then_some(width)
+}
+
 /// How wide Word sets a piece of text (points): the whole of it, and its visible glyphs alone.
 #[derive(Clone, Copy, Debug)]
 struct Widths {
@@ -157,11 +190,8 @@ fn word_widths(face: Option<Std14>, own: bool, props: &CharProps, text: &str, na
     }
     let widths = match face {
         Some(face) => {
-            if !fits_win_ansi(text) {
-                return None;
-            }
             let ink: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-            Widths { whole: face.text_width(text, size), glyphs: face.text_width(&ink, size) }
+            Widths { whole: face_width(face, text, size)?, glyphs: face_width(face, &ink, size)? }
         }
         None => {
             if !own && !props.font.as_deref().is_some_and(word_ships) {
@@ -179,10 +209,10 @@ fn word_widths(face: Option<Std14>, own: bool, props: &CharProps, text: &str, na
 /// substitute's widths are not known.
 pub(super) fn width(props: &CharProps, text: &str) -> Option<f64> {
     let size = props.size.map_or(12.0, f64::from);
-    if !fits_win_ansi(text) || !size.is_finite() || size <= 0.0 {
+    if !size.is_finite() || size <= 0.0 {
         return None;
     }
-    Some(face(props)?.text_width(text, size)).filter(|w| w.is_finite())
+    face_width(face(props)?, text, size)
 }
 
 /// `props` for the run `text`, with the scale and spacing that keep it as wide in Word's font as
@@ -501,6 +531,33 @@ mod tests {
                     let gapped = Some(Natural { glyphs: word * 0.5 - spaces * space, space: Some(space) });
                     assert_eq!(condensed(&props, [(text, pdf, gapped)]), None, "{family} {size}: a gap");
                 }
+            }
+        }
+    }
+
+    /// A row holding fixed-width spaces (a label's gap, "Art.\u{2004} 13.\u{2002}") is measured
+    /// with each space at its share of the em, so a row the PDF sets narrower is condensed like any
+    /// other; a character whose width is not known still leaves the row out.
+    #[test]
+    fn a_row_with_fixed_width_spaces_is_measured_and_condensed() {
+        let text = "Art.\u{2004} 13.\u{2002} A l\u{ed}ngua portuguesa \u{e9} o idioma oficial da Rep\u{fa}blica";
+        for size in [9.0_f32, 11.0, 12.0] {
+            let props = CharProps { font: Some("Times New Roman".into()), size: Some(size), ..CharProps::default() };
+            let size = f64::from(size);
+            let plain = text.replace(['\u{2002}', '\u{2004}'], "");
+            let expect = Std14::TimesRoman.text_width(&plain, size) + size / 2.0 + size / 3.0;
+            let measured = width(&props, text).unwrap_or(0.0);
+            assert!((measured - expect).abs() < 1e-9, "{size}: {measured} {expect}");
+            let c = condensed(&props, [(text, expect * 0.98, None)]);
+            assert!(c.is_some_and(|c| c.spacing.is_some()), "{size}: {c:?}");
+            assert_eq!(condensed(&props, [(text, expect * 1.01, None)]), None, "{size}: it fits");
+            for (c, em) in [('\u{2003}', 1.0), ('\u{2005}', 0.25), ('\u{2006}', 1.0 / 6.0), ('\u{2009}', 0.2)] {
+                let w = width(&props, &format!("a{c}b")).unwrap_or(0.0);
+                assert!((w - Std14::TimesRoman.text_width("ab", size) - em * size).abs() < 1e-9, "{c:?}");
+            }
+            for other in ["a\u{2007}b", "a\u{2008}b", "\u{3042}b"] {
+                assert_eq!(width(&props, other), None, "{other:?}");
+                assert_eq!(condensed(&props, [(other, 1.0, None)]), None, "{other:?}");
             }
         }
     }
