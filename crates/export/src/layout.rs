@@ -631,14 +631,16 @@ fn justified_runs(blocks: &[Block], from: &mut [Option<usize>]) {
 /// line), and its dots are set on a grid of their own pitch, as a tab leader or TeX's `\leaders`
 /// fills the room after the entry with whole dots: the first dot stands less than one pitch after
 /// where the entry ends, however wide that leaves the gap. A block no run continues yet that opens
-/// with a leader ([`super::flow::opening_leader_pitch`]) continues the block ending nearest before
-/// it on its line, no more than one of its dots' pitch before. The number the leader leads to
+/// with a leader ([`super::flow::opening_leader_pitch`]) continues the block whose last glyph
+/// ([`ink_end`]) ends nearest before it on its line, no more than one of its dots' pitch before,
+/// as [`continued_from`] reads where a run ends: an entry's box can hold a space after its last
+/// word, and the leader's dots stand after the word, not after the space. The number the leader leads to
 /// continues it the same way: the block no run continues that starts nearest after its last dot
 /// on its line, no more than one pitch after it (the box of a leader can hold the spaces after its
 /// last dot, which the number may start inside).
 fn leader_runs(blocks: &[Block], from: &mut [Option<usize>]) {
     let first: Vec<Option<usize>> = from.to_vec();
-    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (last_row(b)[2], i)).collect();
+    let mut by_end: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (ink_end(b), i)).collect();
     by_end.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (first_row(b)[0], i)).collect();
     by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
