@@ -201,8 +201,8 @@ struct FieldHost<'a> {
     /// The caret as the editor last had it, which the layout keeps in view.
     caret: usize,
     laid: Option<FieldLayout>,
-    /// The keystroke this replace produced, for XFA change scripts; skipped once the field has none.
-    keystroke: &'a mut Option<pdfcraft_engine::xfa::Keystroke>,
+    /// The keystrokes this frame's replaces produced, in order, for XFA change scripts; skipped once the field has none.
+    keystroke: &'a mut Vec<pdfcraft_engine::xfa::Keystroke>,
     no_keystroke_scripts: bool,
 }
 
@@ -247,7 +247,7 @@ impl TextEditorHost for FieldHost<'_> {
         // The editor puts the caret after the chars kept, not after the whole `text` it gave.
         let kept = after.chars().count().saturating_sub(len - range.len()).min(text.chars().count());
         if !self.no_keystroke_scripts {
-            *self.keystroke = Some(super::keystroke_from(&before, &after, Some((range.start, range.end)), false));
+            self.keystroke.push(super::keystroke_from(&before, &after, Some((range.start, range.end)), false));
         }
         *self.text = after;
         self.laid = None;

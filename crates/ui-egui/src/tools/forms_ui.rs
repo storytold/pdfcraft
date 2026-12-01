@@ -60,9 +60,9 @@ pub struct Focus {
     pub list_open: bool,
     /// Date fields: whether the calendar is open.
     pub calendar_open: bool,
-    /// What was typed this frame, for the field's XFA change scripts to see
+    /// What was typed this frame, one entry per replace in order, for the field's XFA change scripts to see
     /// (`PdfCraftApp::run_keystroke_scripts`); taken once they ran.
-    pub(crate) keystroke: Option<pdfcraft_engine::xfa::Keystroke>,
+    pub(crate) keystroke: Vec<pdfcraft_engine::xfa::Keystroke>,
     /// The field has no change scripts: its keystrokes stand as typed.
     pub(crate) no_keystroke_scripts: bool,
 }
@@ -277,7 +277,7 @@ pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
         selection: TextSelection::caret_at(0),
         list_open: f.kind == FormFieldKind::Combo,
         calendar_open: matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_)),
-        keystroke: None,
+        keystroke: Vec::new(),
         no_keystroke_scripts: false,
     }
 }
@@ -1048,7 +1048,7 @@ mod tests {
             selection: TextSelection::caret_at(0),
             list_open: false,
             calendar_open: false,
-            keystroke: None,
+            keystroke: Vec::new(),
             no_keystroke_scripts: false,
         }
     }
