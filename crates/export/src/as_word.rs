@@ -1589,7 +1589,9 @@ impl<'a> Builder<'a> {
                 self.body.push(Block::Para(p));
             }
             Item::Table(src) => {
-                table_end = table_bottom(&src, self.table_top(&src));
+                let top = self.table_top(&src);
+                table_end = table_bottom(&src, top);
+                self.space_above(top);
                 self.clear_floats(src.rect[3]);
                 self.flowed_bottom = Some(src.rect[1]);
                 let mut t = if self.rtf.is_none() {
@@ -1648,6 +1650,17 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Before a table whose top edge is at `top` (y up, [`table_top`]): it stands as far below the
+    /// paragraph before it as the PDF sets it, from that paragraph's last line to the table's top
+    /// edge, where Word starts its first row. That is the paragraph's space after (ECMA-376 Part 1
+    /// §17.3.1.33): a table has no space of its own before it.
+    fn space_above(&mut self, top: Option<f64>) {
+        let above = self.prev_bottom.take().zip(top).map(|(prev, top)| prev - top);
+        if let (Some(gap), Some(Block::Para(p))) = (above, self.body.last_mut()) {
+            p.props.space_after = Some(layout_number(gap.clamp(0.0, MAX_SPACE)) as f32);
+        }
+    }
+
     /// Before a table whose top is at `top` (y up): when a float that text keeps above and below
     /// lies between it and what flowed before it on the page, a 1 pt paragraph that the float
     /// pushes below itself. Text makes way for such a float, but a table is not always moved
@@ -1681,7 +1694,12 @@ impl<'a> Builder<'a> {
             p.props.align = None;
         }
         let fits = |pitch: &f64| pitch.is_finite() && (MIN_PITCH * size..=MAX_PITCH * size).contains(pitch);
-        let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.or(self.step_ratio).map(|r| r * size)).filter(fits);
+        // A paragraph of one line, on a page that gives no pitch, is as tall as its glyphs' box,
+        // as a paragraph's lines are as far apart as the PDF sets them (ECMA-376 Part 1
+        // §17.3.1.33): Word's default spacing (Normal's multiple of its font's line) would set it
+        // taller than the PDF, and everything under it lower.
+        let own_line = (lines.count == 1).then_some(lines.first_height);
+        let pitch = lines.pitch.filter(fits).or_else(|| self.line_ratio.or(self.step_ratio).map(|r| r * size)).filter(fits).or(own_line.filter(fits));
         // A header part's lines are set exactly, at the default pitch without a measured one: the
         // part is then as tall as the export makes it, and so is the room above the body.
         let exact = self.part_lines.is_some();

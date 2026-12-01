@@ -27,6 +27,8 @@ pub(super) struct Lines {
     pub(super) pitch: Option<f64>,
     /// The bottom of its first line and of its last.
     pub(super) first_bottom: f64,
+    /// How tall its first line's box is: its glyphs' height, from the font's ascent to its descent.
+    pub(super) first_height: f64,
     pub(super) last_bottom: f64,
     /// Where its lines start: the first line, and the others (the first's for one line).
     pub(super) first_left: f64,
@@ -125,6 +127,7 @@ pub(super) fn lines(runs: &[Run]) -> Option<Lines> {
         count: merged.len(),
         pitch,
         first_bottom: first[1],
+        first_height: first[3] - first[1],
         last_bottom: last[1],
         first_left: first[0],
         left,

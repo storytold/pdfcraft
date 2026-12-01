@@ -742,6 +742,37 @@ fn a_paragraph_keeps_the_space_the_pdf_sets_under_a_table() {
     assert!((35.0..=41.0).contains(&before), "space before {before} pt");
 }
 
+/// A table stands as far below the paragraph before it as the PDF sets it: the paragraph's space
+/// after (a table has none before) reaches from its last line to the table's top edge: its first
+/// row's text's top, or the top of the fill that row is shaded with. Without it, Word sets the table, and everything under it
+/// on the page, right under the paragraph.
+#[test]
+fn a_table_keeps_the_space_the_pdf_sets_above_it() {
+    let mut p = table_page();
+    // The first row's text tops out at 632; the paragraph's last line ends 40 pt above it.
+    let line = |t: &str, y: f64| Block { size: 11.0, ..block(t, 54.0, y, 540.0, y + 11.0) };
+    p.blocks.splice(
+        0..0,
+        [
+            line("Readings taken at the meters this month, which are listed in the table", 686.0),
+            line("below with their units, and the totals of each.", 672.0),
+        ],
+    );
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Gap")).unwrap();
+    let at = doc.body.iter().position(|b| matches!(&**b, craft_wordmodel::Block::Table(_))).unwrap();
+    let craft_wordmodel::Block::Para(before) = &*doc.body[at - 1] else { panic!("a paragraph before the table") };
+    assert!(before.plain_text().starts_with("Readings"), "{}", before.plain_text());
+    let after = before.props.space_after.unwrap_or_default();
+    assert!((after - 40.0).abs() <= 1.0, "space after {after} pt");
+    // Shaded from 6 pt above its text, the table starts at its fill's top: 34 pt under the line.
+    p.fills.push(Fill { rect: [70.0, 616.0, 500.0, 638.0], color: [0.55, 0.7, 0.89] });
+    let doc = craft_docx::read(&docx(std::slice::from_ref(&p), "Gap")).unwrap();
+    let at = doc.body.iter().position(|b| matches!(&**b, craft_wordmodel::Block::Table(_))).unwrap();
+    let craft_wordmodel::Block::Para(before) = &*doc.body[at - 1] else { panic!("a paragraph before the table") };
+    let after = before.props.space_after.unwrap_or_default();
+    assert!((after - 34.0).abs() <= 1.0, "space after {after} pt");
+}
+
 #[test]
 fn grid_text_becomes_a_real_table_in_every_format() {
     let p = table_page();
@@ -6888,4 +6919,31 @@ fn a_word_note_beside_rows_of_figures_merges_down() {
     let xml = part(&docx(&[page], "Note"), "word/document.xml");
     assert_eq!(xml.matches("<w:vMerge w:val=\"restart\"/>").count(), 1, "{xml}");
     assert_eq!(xml.matches("<w:vMerge/>").count(), 2, "{xml}");
+}
+
+/// A paragraph of one line, on a page whose paragraphs give no pitch, is as tall as its glyphs'
+/// box (16 pt text, 18.3 pt from ascent to descent), not Word's default spacing, which sets the
+/// line about 22.6 pt tall and everything under it lower.
+#[test]
+fn a_one_line_paragraph_is_as_tall_as_its_glyphs() {
+    use craft_wordmodel::props::LineSpacing;
+    let blocks = vec![
+        Block { size: 14.0, ..block("Example table", 72.0, 679.7, 166.3, 696.1) },
+        Block { size: 16.0, ..block("This is an example of a data table.", 72.0, 661.3, 295.7, 679.6) },
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let doc = craft_docx::read(&docx(&[p], "Line")).unwrap();
+    let caption = doc
+        .body
+        .iter()
+        .find_map(|b| match &**b {
+            craft_wordmodel::Block::Para(p) if p.plain_text().starts_with("This is") => Some(p.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        matches!(caption.props.line_spacing, Some(LineSpacing::Exactly(pt)) if (f64::from(pt) - 18.3).abs() <= 0.05),
+        "{:?}",
+        caption.props.line_spacing
+    );
 }
