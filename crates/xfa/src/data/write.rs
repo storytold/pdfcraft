@@ -29,7 +29,13 @@ fn packet_text(doc: &Document, o: &Object, warnings: &mut Vec<String>) -> Option
             return None;
         }
     };
-    let decoded = crate::packets::decode(&bytes);
+    let decoded = match crate::packets::decode(&bytes) {
+        Ok(d) => d,
+        Err(e) => {
+            warnings.push(format!("The XFA data could not be read ({e}); the field values were not written to it"));
+            return None;
+        }
+    };
     if decoded.is_none() {
         warnings.push("The XFA data is neither UTF-8 nor UTF-16; the field values were not written to it, so it stays as it was".into());
     }

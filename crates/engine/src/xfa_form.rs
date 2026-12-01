@@ -98,7 +98,11 @@ pub(crate) fn decode_data_file(bytes: &[u8]) -> Option<Result<String, String>> {
         let quote = enc.chars().next()?;
         Some(enc.get(1..)?.split(quote).next()?.trim().to_ascii_lowercase())
     };
-    if let Some((text, _)) = pdfcraft_xfa::packets::decode(bytes) {
+    let decoded = match pdfcraft_xfa::packets::decode(bytes) {
+        Ok(d) => d,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    if let Some((text, _)) = decoded {
         match declared(&text).as_deref() {
             None | Some("utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" | "us-ascii" | "ascii") => return Some(Ok(text)),
             Some("iso-8859-1" | "latin1" | "latin-1" | "windows-1252" | "cp1252") if !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) => {

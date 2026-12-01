@@ -2032,7 +2032,7 @@ fn utf16_packets_are_read_and_written_back_as_utf16() {
         assert!(w.written && w.warnings.is_empty(), "{w:?}");
         let bytes = xfa_bytes(&doc16);
         assert!(bytes.starts_with(bom), "still UTF-16 with its byte order mark");
-        let (back, enc) = decode_packet(&bytes).unwrap();
+        let (back, enc) = decode_packet(&bytes).unwrap().unwrap();
         assert_eq!(enc, encoding);
         assert!(back.contains("<name>Łódź</name>") && back.contains("<other>ünbound</other>"), "{back}");
     }

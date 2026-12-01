@@ -259,7 +259,7 @@ pub(super) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError
     let Some(xfa) = acro.as_dict().and_then(|a| a.get(b"XFA")).map(|x| doc.resolve(x)) else { return Ok(None) };
     let text_of = |o: &Object| -> Result<Option<String>, XfaError> {
         match &*doc.resolve(o) {
-            Object::Stream(s) => Ok(crate::packets::decode(&s.decoded_within(64 << 20)?).map(|(t, _)| t)),
+            Object::Stream(s) => Ok(crate::packets::decode(&s.decoded_within(64 << 20)?)?.map(|(t, _)| t)),
             _ => Ok(None),
         }
     };
