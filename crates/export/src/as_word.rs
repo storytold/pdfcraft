@@ -1760,6 +1760,13 @@ impl<'a> Builder<'a> {
 
     /// Flows `page`'s items in the text column of `sec`, its pictures last.
     fn flow_page(&mut self, page: &'a Page, sec: &SectionProps) {
+        self.flow_page_below(page, sec, None);
+    }
+
+    /// [`Builder::flow_page`], the first paragraph spaced from `above` (y up), where what Word
+    /// sets just before it ends, as a paragraph is from the one before it; from the top of the
+    /// text column as before when `None`.
+    fn flow_page_below(&mut self, page: &'a Page, sec: &SectionProps, above: Option<f64>) {
         (self.fills, self.rules, self.rule_colors, self.page_size) =
             (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
         self.texts = page.blocks.iter().take(MAX_BAND_TEXTS).map(|b| b.rect).collect();
@@ -1800,7 +1807,7 @@ impl<'a> Builder<'a> {
             self.step_ratio = crate::typo::leading(steps, 1.0);
         }
         self.line_ratio = ratios.get(ratios.len() / 2).copied();
-        self.prev_bottom = None;
+        self.prev_bottom = above;
         self.flow_start = self.body.len();
         self.true_height = page_items.iter().all(|it| match it {
             Item::Para(runs, _) => sets_own_widths(runs, &self.embedded),
@@ -1892,11 +1899,19 @@ impl<'a> Builder<'a> {
     fn flow_columns(&mut self, split: &'a columns::Split, sec: SectionProps) -> SectionProps {
         let has = |p: &Page| !p.blocks.is_empty() || !p.images.is_empty();
         let mut start = sec.start;
+        // Where the band above ends: a continuous section break (ECMA-376 Part 1 §17.18.77)
+        // starts the columns right under it, below the break's own line ([`exact_1pt`]), so each
+        // column's first paragraph is spaced from there as the PDF sets it.
+        let mut above = None;
+        let mut band_end = None;
         if has(&split.top) {
             self.flow_page(&split.top, &sec);
+            above = self.prev_bottom.map(|bottom| bottom - BREAK_LINE);
             self.end_page(sec.clone());
+            band_end = self.body.len().checked_sub(1);
             start = SectionStart::Continuous;
         }
+        let mut firsts = Vec::new();
         let (left, right) = (f64::from(sec.margin_left), f64::from(sec.page_w - sec.margin_right));
         let last = split.columns.len().saturating_sub(1);
         // Each column from where its text starts (the first from the left margin, where Word
@@ -1952,10 +1967,15 @@ impl<'a> Builder<'a> {
                 self.body.push(Block::Para(p));
             }
             let start = self.body.len();
-            self.flow_page(column, &SectionProps { margin_left, margin_right, ..sec.clone() });
+            self.flow_page_below(column, &SectionProps { margin_left, margin_right, ..sec.clone() }, above);
             if let Some(font) = joined {
                 join_paragraph_at(&mut self.body, start, &font, &self.words);
+            } else {
+                firsts.push(start);
             }
+        }
+        if let Some(band_end) = band_end {
+            self.space_columns(band_end, &firsts);
         }
         self.draw_gutter_rules(split, at);
         if !has(&split.bottom) && !even {
@@ -1964,6 +1984,31 @@ impl<'a> Builder<'a> {
         self.end_page(cols);
         self.flow_page(&split.bottom, &sec);
         SectionProps { start: SectionStart::Continuous, ..sec }
+    }
+
+    /// Moves the space the columns' first paragraphs (from `firsts` in the body on, for the
+    /// columns that don't run on from the one before) all keep before them to after the band's
+    /// last paragraph, the one before the paragraph that ends its section (at `band_end`): a
+    /// column after the first starts at the section's top, where the space before a paragraph
+    /// is dropped and text run on from the column before has none, so the section itself starts
+    /// that far down (`w:spacing w:after`, ECMA-376 Part 1 §17.3.1.33).
+    fn space_columns(&mut self, band_end: usize, firsts: &[usize]) {
+        let first_para =
+            |body: &[Block], at: usize| body.get(at..).unwrap_or_default().iter().position(|b| matches!(b, Block::Para(_))).map(|k| at + k);
+        let paras: Vec<usize> = firsts.iter().filter_map(|&at| first_para(&self.body, at)).collect();
+        let before = |b: Option<&Block>| if let Some(Block::Para(p)) = b { p.props.space_before } else { None };
+        let common = paras.iter().map(|&k| before(self.body.get(k)).map_or(0.0, f64::from)).fold(f64::INFINITY, f64::min);
+        if paras.len() != firsts.len() || !(common.is_finite() && common > 0.0) {
+            return;
+        }
+        for &k in &paras {
+            if let Some(Block::Para(p)) = self.body.get_mut(k) {
+                p.props.space_before = p.props.space_before.map(|s| (f64::from(s) - common).max(0.0) as f32);
+            }
+        }
+        if let Some(Block::Para(p)) = band_end.checked_sub(1).and_then(|k| self.body.get_mut(k)) {
+            p.props.space_after = Some(layout_number(common) as f32);
+        }
     }
 
     /// Ends a section: what follows starts as the next section's `start` says (a new page for the
@@ -2159,8 +2204,11 @@ fn push_with_page_field(p: &mut Paragraph, text: &str, page: &str, props: CharPr
 /// (`w:lineRule="exact"`, ECMA-376 Part 1 §17.3.1.33). The standard sets no least height for an
 /// exact line; a point leaves no gap one sees, and the empty paragraph still holds its place.
 fn exact_1pt() -> ParaProps {
-    ParaProps { space_before: Some(0.0), space_after: Some(0.0), line_spacing: Some(LineSpacing::Exactly(1.0)), ..ParaProps::default() }
+    ParaProps { space_before: Some(0.0), space_after: Some(0.0), line_spacing: Some(LineSpacing::Exactly(BREAK_LINE as f32)), ..ParaProps::default() }
 }
+
+/// The height (points) of the line of an [`exact_1pt`] paragraph, as one that ends a section.
+const BREAK_LINE: f64 = 1.0;
 
 /// The pages as one flowing document: each page a section of its own size (so a page always
 /// starts a new one, blank pages included), its paragraphs, tables and pictures in reading order.

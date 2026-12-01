@@ -6780,6 +6780,35 @@ fn text_that_shares_a_line_stays_on_one_line() {
     }
 }
 
+/// Columns under a band (a paper's title and authors above its abstract and introduction) start
+/// as far below the band as the PDF sets them. Word starts the columns' section right under the
+/// band and drops the space before a paragraph at the top of a column after the first, so the
+/// space the columns' first paragraphs share is after the band's last paragraph. Without it the
+/// columns ride up into the room the PDF leaves.
+#[test]
+fn columns_under_a_band_keep_the_space_above_them() {
+    let mut page = two_column_page();
+    // The columns start 60 pt lower: the title ends at 720, the columns' first rows' tops at 644.
+    for b in page.blocks.iter_mut().skip(1) {
+        let [x0, y0, x1, y1] = [b.rect[0], b.rect[1] - 60.0, b.rect[2], b.rect[3] - 60.0];
+        b.rect = [x0, y0, x1, y1];
+        b.row_boxes = vec![[x0, y1 - 12.0, x1, y1], [x0, y0, x0 + 100.0, y0 + 12.0]];
+    }
+    assert!(crate::columns::columns(&page).is_some_and(|s| s.columns.len() == 2 && s.top.blocks.len() == 1));
+    let doc = craft_docx::read(&docx(&[page], "Band")).unwrap();
+    let paras = body_paragraphs(&doc);
+    let at = |name: &str| paras.iter().position(|p| p.plain_text().starts_with(&format!("{name} paragraph 0 "))).unwrap();
+    let before = |k: usize| f64::from(paras[k].props.space_before.unwrap_or_default());
+    let (left, right) = (at("Left"), at("Right"));
+    let (title, band_end) = (&paras[left - 2], &paras[left - 1]);
+    assert!(title.plain_text().starts_with("A Study") && band_end.section.is_some(), "{:?}", title.plain_text());
+    // 76 pt from the title's foot to the first rows' tops, less their line's room above the box
+    // and the break's own line.
+    let after = f64::from(title.props.space_after.unwrap_or_default());
+    assert!((60.0..=80.0).contains(&after), "space after the band {after} pt");
+    assert!(before(left) <= 1.0 && before(right) <= 1.0, "{} {}", before(left), before(right));
+}
+
 /// A run-in head ("Categories and Subject Descriptors") set an em before the text it opens, whose
 /// next line starts where the head does, is one paragraph with that text: Word reads the head
 /// first and the text after it on its line, not the head stacked above the text. A text whose
