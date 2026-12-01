@@ -946,6 +946,14 @@ struct Builder<'a> {
     /// PDF's: the room above it otherwise keeps text Word sets taller than the PDF on the page,
     /// which ends at the section's bottom margin.
     true_height: bool,
+    /// Whether the section of the page being flowed shows a header part, its own or an empty
+    /// one. Word starts the body below the header's last line where that reaches past the top
+    /// margin (the margin is the smallest the document's pages leave, and a header sits in it),
+    /// and the header's lines are as tall as Word's fonts set them, which the export doesn't know:
+    /// the first paragraph's space, measured from the margin, would be added below the header and
+    /// push the page's last lines onto a page the PDF doesn't have (constituicao's empty header,
+    /// one line of Word's default size at its 36 pt distance, starts the body 38 pt lower).
+    headed: bool,
     /// The right edge of the text block of the page or column being flowed
     /// ([`measure::text_edge`]): its paragraphs wrap there, not at the section's right margin,
     /// which is the narrowest the document's pages leave and lies further right on most of them.
@@ -1004,6 +1012,7 @@ impl<'a> Builder<'a> {
             flow_top: None,
             flow_start: 0,
             true_height: false,
+            headed: false,
             text_edge: None,
             line_ratio: None,
             step_ratio: None,
@@ -1532,10 +1541,11 @@ impl<'a> Builder<'a> {
             }
             // The first thing on the page or column: as far below the top of its text column as
             // the PDF sets it, as a picture first on it is ([`Builder::flush_pictures`]), when
-            // Word sets what follows as tall as the PDF ([`Builder::true_height`]). A float the
+            // Word sets what follows as tall as the PDF ([`Builder::true_height`]) and starts it
+            // at the top margin, below no header ([`Builder::headed`]). A float the
             // text keeps above and below that lies above it in the column (a figure at the page's
             // head) pushes its lines below itself: the space is measured from its bottom.
-            None => self.flow_top.filter(|_| self.true_height && self.body.len() == self.flow_start).map_or(0.0, |column_top| {
+            None => self.flow_top.filter(|_| self.true_height && !self.headed && self.body.len() == self.flow_start).map_or(0.0, |column_top| {
                 let line_top = lines.first_bottom + pitch;
                 let above = |f: &&[f64; 4]| f[1] >= line_top - FLOAT_SLACK && f[0] < right && left < f[2];
                 let from = self.floats.iter().filter(above).map(|f| f[1]).fold(column_top, f64::min);
@@ -3378,6 +3388,7 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
                 sec.headers = header.refs(i, even_and_odd);
                 sec.footers = footer.refs(i, even_and_odd);
                 b.flow_top = Some(page.height - f64::from(sec.margin_top));
+                b.headed = sec.headers.default.is_some();
                 match splits.get(i).and_then(Option::as_ref) {
                     Some(split) => sec = b.flow_columns(split, sec),
                     None => b.flow_page(page, &sec),

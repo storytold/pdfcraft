@@ -4697,6 +4697,34 @@ fn a_pages_first_paragraph_starts_where_the_pdf_has_it() {
     assert!(spacing("The second page").contains("w:before=\"760\""), "{xml}");
 }
 
+/// Under a header the first paragraph keeps the top margin: Word starts the body below the
+/// header's last line, which lies past the margin, and space measured from the margin would put
+/// the page's text lower than the PDF's and its last lines on a page of their own.
+#[test]
+fn a_first_paragraph_under_a_header_keeps_the_top_margin() {
+    let size = 10.0;
+    let page = |n: usize, top: f64| {
+        let row = |k: f64, x1: f64| [72.0, top - k * 12.0 - size, x1, top - k * 12.0];
+        let para = Block {
+            size,
+            font: "ABCDEF+TimesNewRomanPSMT".into(),
+            row_boxes: vec![row(0.0, 400.0), row(1.0, 400.0), row(2.0, 250.0)],
+            ..block(&format!("Page {n} starts its text with this paragraph of three lines."), 72.0, top - 24.0 - size, 400.0, top)
+        };
+        let head = Block { font: "ABCDEF+TimesNewRomanPSMT".into(), ..line("ACME Annual Report", 72.0, 170.0, 740.0) };
+        Page { width: 612.0, height: 792.0, blocks: vec![head, para], ..Page::default() }
+    };
+    let pages = [page(1, 700.0), page(2, 660.0), page(3, 700.0)];
+    let zip = docx(&pages, "Top");
+    assert!(part(&zip, "word/header1.xml").contains("ACME Annual Report"), "a running header");
+    let xml = part(&zip, "word/document.xml");
+    let before = |start: &str| {
+        let p = xml.split("<w:p>").find(|p| p.contains(start)).unwrap_or_default();
+        p.split("w:before=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string()
+    };
+    assert_eq!(before("Page 2 starts"), "0", "{xml}");
+}
+
 /// A rule the page draws over a paragraph (a footnote's) becomes its top border, and Word adds
 /// the border's line and its distance from the text to the paragraph's height. The rule lies in
 /// the gap the PDF leaves, so the space before shrinks by as much: the paragraph starts as far
