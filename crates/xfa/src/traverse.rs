@@ -188,8 +188,10 @@ impl<'t> Tree<'t> {
                 self.order(id, true);
             }
             Node::ExclGroup(g) => {
-                // The layout names an unnamed group `group`.
-                let som = with_som(parent_som, Some(c.name.as_deref().unwrap_or("group")), sib);
+                // The layout names an unnamed group `group`, unless the template is numbered by
+                // container ([`Template::numbered_by_container`]).
+                let name = c.name.as_deref().or((!self.tpl.numbered_by_container).then_some("group"));
+                let som = with_som(parent_som, name, sib);
                 let Some(id) = self.push(Class::ExclGroup, c, parent, shown) else { return };
                 for f in &g.fields {
                     self.add_field(f, id, &som, f.common.som_index, shown);

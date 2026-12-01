@@ -76,6 +76,21 @@ that warning and keeps the existing layout and accepted widget values.
   generate. Each field keeps its SOM path in `/PCSom`; the AcroForm gets `/PCXfaLayout` so a saved form is not laid out
   twice. The XFA packets stay, so Adobe's viewers keep rendering the form from them.
 
+- **SOM numbers** (`numbering`, `Common::som_index`): same-named objects count up through
+  unnamed subforms and areas, which add no path segment (XFA 3.3 ch. 3, "Transparent Nodes",
+  pp. 94-95, Example 3.12), so two `verified` subforms, each in an unnamed subform of one
+  container, are `verified[0]` and `verified[1]`, each with its own data node. The numbers are
+  worked out once, when the template is read; the layout, the live form scripts run on, the Tab
+  order, the data paths and the template look-ups all read them, and scripts (JavaScript and
+  FormCalc) resolve names the same way (`form1.yes[1]` is the second `yes` of `form1`, through
+  its unnamed subforms and areas). An unnamed exclusion group is `group[n]` to the layout and
+  the Tab order, as it is to scripts. A repeating subform's later instances count on from its
+  number, and the data nodes before it (a header row named as the rows) are not its instances.
+  Numbers stop at 2^30. A document laid out before this numbering (a `/PCXfaLayout` mark
+  without `/Numbering 2`) keeps the paths it was saved with: its template is numbered within
+  each container, as it was then, so its values, `/PCXfaOverrides` keys and widget names land
+  on the objects they did.
+
 - **Data** (`data`): the `datasets` packet. On layout, a field takes its value from the data
   node at its data path: its SOM path without areas, which are named in SOM expressions but are
   not data scopes (`data_path`, as Adobe's viewers bind) (dates in ISO form, check and radio states by their on values), and a
@@ -118,7 +133,7 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   | Key | Where | Holds |
   | --- | --- | --- |
   | `/PCSom` | generated fields | the field's SOM path, so values go back to the data |
-  | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again |
+  | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again; `/Numbering 2` in it when same-named objects were numbered through unnamed subforms and areas (see Data) |
   | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> /Props 12 0 R >>`, the object `/Props` names being `<< /som << /border#0/fill#0/color#0@value (255,0,0) … >> … >>`: presence and access scripts set, by SOM path (instance 0 of a repeating subform stands for all), and the property changes scripts made to objects the template makes once (by the object's SOM path, then the property's path from it and the attribute, `=` in front for a copy of a drawn edge or corner; in an object of their own, as they can run to a megabyte, written over in place only when the document added it for them); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 presence or access entries, and 10 000 property changes in 1 MiB (64 on one object, 16 KiB a value), are read, kept and written (a script's change past them is not kept: the console names one its object has no room for, one message says when the form has none, and the script that made it reads its own value until it ends, the next one the form's); an item list's entries are changed, never added. The object `/Props` names holds each path's dictionary and each value directly, as PdfCraft writes them: a reference inside it isn't followed, a value longer than any that is kept isn't decoded, and reading stops at twice the entries that may be kept. Entries a file holds past them, that a script couldn't make, named by a reference inside `/Props`, or kept by a SOM path that is not one object's the template makes once, aren't applied (a layout note says so) and stay in the file until the overrides are next written, by a script's change of a property, presence or access |
   | `/PCXfaDate` | generated date fields | `true`: text the field's date pattern doesn't read is kept, and shown, as typed rather than refused, as an XFA form keeps it; the forms layer reads it |
   | `/PCXfaNode` | generated fields above a signature field | `true`: the field names a step of the signature field's SOM path; a new layout replaces it with the fields it holds |

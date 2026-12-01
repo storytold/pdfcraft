@@ -17,10 +17,23 @@
 //!   an unnamed one): what follows it is numbered past all of its instances, and each instance
 //!   after the first names its content as the first does.
 //! - An unnamed object is number 0 (a field the form calls `field[0]`, a group `group[0]`).
+//!
+//! A document PdfCraft laid out before it numbered so ([`by_container`]) holds paths numbered
+//! within each container: its widgets' `/PCSom`, the `/PCXfaOverrides` keys and the data its
+//! fields wrote. Such a template is numbered that way ([`as_saved`]), so the document reads as
+//! it was saved. A layout written with this numbering says so in its `/PCXfaLayout` mark
+//! (`/Numbering 2`, [`NUMBERING`]).
 
 use std::collections::HashMap;
 
-use crate::model::{Node, Subform};
+use pdfcraft_cos::Document;
+
+use crate::model::{Node, Subform, Template};
+
+/// The `/Numbering` entry of the `/PCXfaLayout` mark ([`crate::LAYOUT_KEY`]) of a layout written
+/// with this numbering. A mark without it was written before: each container numbered its own
+/// children.
+pub const NUMBERING: i64 = 2;
 
 /// Deeper than the parser keeps anything (it reads 64 levels), so every object is numbered.
 const MAX_DEPTH: usize = 256;
@@ -115,6 +128,66 @@ fn walk(nodes: &mut [Node], scope: &mut Scope<'_>, depth: usize) {
             Node::Area(a) if named => walk(&mut a.children, &mut Scope::default(), depth + 1),
             Node::Area(a) => walk(&mut a.children, scope, depth + 1),
             // Its buttons are named in the group, which has a path segment even when unnamed.
+            Node::ExclGroup(g) => {
+                let mut own = Scope::default();
+                for f in &mut g.fields {
+                    f.common.som_index = f.common.name.as_deref().map_or(0, |name| own.next(name));
+                }
+            }
+            Node::Field(_) | Node::Draw(_) => {}
+        }
+    }
+}
+
+/// Whether `doc` holds a layout PdfCraft wrote before it numbered same-named objects through
+/// unnamed subforms and areas: a `/PCXfaLayout` mark without a `/Numbering` entry (this
+/// numbering writes [`NUMBERING`]). Its saved paths number each container's children among
+/// themselves.
+pub(crate) fn by_container(doc: &Document) -> bool {
+    let Some(root) = doc.root() else { return false };
+    let catalog = doc.get(root);
+    let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return false };
+    let Some(mark) = acro.as_dict().and_then(|a| a.get(crate::pdf::LAYOUT_KEY)).map(|m| doc.resolve(m)) else { return false };
+    mark.as_dict().is_some_and(|m| m.get(b"Numbering").is_none())
+}
+
+/// Number `tpl` as the paths `doc` saved are numbered: by container ([`number_by_container`])
+/// for a layout written before this numbering ([`by_container`]); else as the parser numbered it.
+pub(crate) fn as_saved(tpl: &mut Template, doc: &Document) {
+    if by_container(doc) {
+        number_by_container(&mut tpl.root);
+        tpl.numbered_by_container = true;
+        tpl.embedded_paths = crate::parse::embedded_paths(tpl);
+    }
+}
+
+/// Number every object as PdfCraft did before [`number`]: each container's children (and an
+/// exclusion group's buttons) among themselves, an unnamed subform or area's children apart
+/// from its parent's.
+fn number_by_container(root: &mut Subform) {
+    root.common.som_index = 0;
+    by_container_walk(&mut root.children, 1);
+    for area in root.page_set.iter_mut().flat_map(|ps| ps.areas.iter_mut()) {
+        by_container_walk(&mut area.items, 2);
+    }
+}
+
+fn by_container_walk(nodes: &mut [Node], depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let mut seen = Scope::default();
+    for n in nodes {
+        let index = n.common().name.as_deref().map_or(0, |name| seen.next(name));
+        n.common_mut().som_index = index;
+        match n {
+            Node::Subform(sf) => {
+                for area in sf.page_set.iter_mut().flat_map(|ps| ps.areas.iter_mut()) {
+                    by_container_walk(&mut area.items, depth + 1);
+                }
+                by_container_walk(&mut sf.children, depth + 1);
+            }
+            Node::Area(a) => by_container_walk(&mut a.children, depth + 1),
             Node::ExclGroup(g) => {
                 let mut own = Scope::default();
                 for f in &mut g.fields {

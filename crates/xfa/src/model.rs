@@ -901,6 +901,10 @@ pub struct Template {
     pub cache: TemplateCache,
     /// What this crate keeps for as long as the template lives (see [`crate::memo`]).
     pub(crate) memo: crate::memo::Memo,
+    /// The objects are numbered as PdfCraft numbered them before it counted through unnamed
+    /// subforms and areas: each container's children among themselves. So it reads a document
+    /// it laid out then, whose saved paths are numbered so ([`crate::numbering::as_saved`]).
+    pub numbered_by_container: bool,
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

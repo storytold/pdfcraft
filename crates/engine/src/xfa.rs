@@ -3164,4 +3164,127 @@ page1.note.presence = "visible""#);
         let b = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with('b')).map(|f| f.value.clone()).unwrap_or_default();
         assert_eq!(b, vec!["Set by a|".to_string()]);
     }
+
+    /// The template of `tests/data/xfa-saved-numbered-by-container.pdf`: two `verified`
+    /// subforms, each in an unnamed subform of `tax`, the first holding `yes` and `note`, the
+    /// second `no`, `note` and a `lock` button whose click makes `no` read-only and its `note`
+    /// invisible.
+    const TWO_VERIFIED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="tax" layout="tb">
+  <subform layout="tb"><subform name="verified" layout="tb">
+   <field name="yes" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  </subform></subform>
+  <subform layout="tb"><subform name="verified" layout="tb">
+   <field name="no" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <field name="lock" w="1in" h="0.3in"><ui><button/></ui>
+    <event activity="click"><script contentType="application/x-javascript">this.parent.no.access = "readOnly"; this.parent.note.presence = "invisible";</script></event></field>
+  </subform></subform>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"#;
+
+    /// Each field of the live form `doc` gives scripts, in document order: its name, value,
+    /// presence and access, as the template the document is read with lays them out.
+    fn fields_in_order(doc: &pdfcraft_cos::Document) -> Vec<(String, String, String, String)> {
+        fn walk(n: &FormNode, out: &mut Vec<(String, String, String, String)>, depth: usize) {
+            if n.kind == Some(NodeKind::Field) {
+                out.push((n.name.clone(), n.value.clone(), n.presence.clone(), n.access.clone()));
+            }
+            if depth < 64 {
+                n.children.iter().for_each(|c| walk(c, out, depth + 1));
+            }
+        }
+        let tpl = pdfcraft_xfa::template_of(doc).unwrap();
+        let live = pdfcraft_xfa::form_tree(&tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc));
+        let mut out = Vec::new();
+        walk(&live.root, &mut out, 0);
+        out
+    }
+
+    fn row(name: &str, value: &str, presence: &str, access: &str) -> (String, String, String, String) {
+        (name.into(), value.into(), presence.into(), access.into())
+    }
+
+    /// A file saved before same-named objects were numbered through unnamed subforms
+    /// (`tests/data/xfa-saved-numbered-by-container.pdf`, saved by PdfCraft 0.23.1 from
+    /// [`TWO_VERIFIED`] after typing `first` in `yes`, `typed` in `no`, and clicking `lock`)
+    /// named both `verified` subforms `form[0].tax[0].verified[0]`. Its `/PCXfaOverrides` keys
+    /// (`…verified[0].no[0]` read-only, `…verified[0].note[0]` invisible) and its data
+    /// (`no` under the one `verified` node) were written by those paths, and its layout mark
+    /// has no `/Numbering`. Opened now, every value and override lands on the objects it did:
+    /// both notes invisible (one key named both), `no` read-only with its value, `yes` as
+    /// typed; the layout keeps those paths. A form laid out now is numbered through the
+    /// unnamed subforms, says so in its mark, and keeps each change at the object's own path.
+    #[test]
+    fn a_file_saved_with_paths_numbered_by_container_opens_as_it_was_saved() {
+        let saved = include_bytes!("../tests/data/xfa-saved-numbered-by-container.pdf");
+        let doc = pdfcraft_cos::Document::open(Arc::new(saved.to_vec())).unwrap();
+        let ov = pdfcraft_xfa::overrides(&doc);
+        assert_eq!(
+            (ov.presence.keys().map(String::as_str).collect::<Vec<_>>(), ov.access.keys().map(String::as_str).collect::<Vec<_>>()),
+            (vec!["form[0].tax[0].verified[0].note[0]"], vec!["form[0].tax[0].verified[0].no[0]"]),
+            "the file is as that version saved it"
+        );
+        let as_saved = [
+            row("yes", "first", "visible", "open"),
+            row("note", "", "invisible", "open"),
+            row("no", "typed", "visible", "readOnly"),
+            row("note", "", "invisible", "open"),
+            row("lock", "", "visible", "open"),
+        ];
+        assert_eq!(fields_in_order(&doc), as_saved, "read as it was saved");
+
+        // Opened in a session: the widgets keep their paths and show the same values and access.
+        let mut s = crate::Session::new();
+        let id = s.open("saved.pdf", None, Arc::new(saved.to_vec()), None).unwrap();
+        let opened = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&opened);
+        let widget = |som: &str| {
+            let name = by_som.get(som).unwrap_or_else(|| panic!("{som}: {by_som:?}"));
+            let f = s.get(id).unwrap().form.iter().find(|f| f.name == *name).unwrap();
+            (f.value.join("\n"), f.read_only())
+        };
+        assert_eq!(widget("form[0].tax[0].verified[0].yes[0]"), ("first".to_string(), false));
+        assert_eq!(widget("form[0].tax[0].verified[0].no[0]"), ("typed".to_string(), true));
+        assert!(!by_som.keys().any(|som| som.contains("verified[1]")), "{by_som:?}");
+        // Saved again, it is still read as it was.
+        let again = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        assert_eq!(fields_in_order(&again), as_saved, "saved again");
+
+        // The same steps on a form laid out now: each change at its own object's path.
+        let mut s = crate::Session::new();
+        let id = s.open("new.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(TWO_VERIFIED)), None).unwrap();
+        let doc = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&doc);
+        let name = |som: &str| by_som.get(som).cloned().unwrap_or_else(|| panic!("{som}: {by_som:?}"));
+        for (som, value) in [("form[0].tax[0].verified[0].yes[0]", "first"), ("form[0].tax[0].verified[1].no[0]", "typed")] {
+            s.apply(id, crate::Edit::SetFieldValue { name: name(som), value: pdfcraft_forms::FieldValue::Text(value.into()) }).unwrap();
+        }
+        let out = s.run_javascript(id, "", Some(&name("form[0].tax[0].verified[1].lock[0]"))).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        let new = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let ov = pdfcraft_xfa::overrides(&new);
+        assert_eq!(
+            (ov.presence.keys().map(String::as_str).collect::<Vec<_>>(), ov.access.keys().map(String::as_str).collect::<Vec<_>>()),
+            (vec!["form[0].tax[0].verified[1].note[0]"], vec!["form[0].tax[0].verified[1].no[0]"])
+        );
+        assert_eq!(
+            fields_in_order(&new),
+            [
+                row("yes", "first", "visible", "open"),
+                row("note", "", "visible", "open"),
+                row("no", "typed", "visible", "readOnly"),
+                row("note", "", "invisible", "open"),
+                row("lock", "", "visible", "open"),
+            ]
+        );
+    }
 }

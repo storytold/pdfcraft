@@ -1515,15 +1515,26 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl =
-        Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default(), memo: Default::default() };
-    let paths = crate::data::fields_with_ids(&tpl)
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        cache: Default::default(),
+        memo: Default::default(),
+        numbered_by_container: false,
+    };
+    tpl.embedded_paths = embedded_paths(&tpl);
+    Ok((tpl, warnings))
+}
+
+/// The data paths of the fields rich text embeds ([`Template::embedded_paths`]), by name alone.
+pub(crate) fn embedded_paths(tpl: &Template) -> std::collections::BTreeSet<Vec<String>> {
+    crate::data::fields_with_ids(tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, _)| crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect())
-        .collect();
-    tpl.embedded_paths = paths;
-    Ok((tpl, warnings))
+        .map(|(_, som, _)| crate::data::data_path(tpl, &som).into_iter().map(|(name, _)| name).collect())
+        .collect()
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {

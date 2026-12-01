@@ -23,7 +23,7 @@ impl Layouter<'_> {
             return (c.w.unwrap_or(avail_w), c.h.unwrap_or(0.0));
         }
         let own = match node {
-            Node::ExclGroup(_) => ctx.with_group_som(c, index),
+            Node::ExclGroup(_) => ctx.with_group_som(c, index, self.tpl.numbered_by_container),
             _ => ctx.with_som(c, index),
         };
         // Only containers recurse; their addresses are stable for the whole layout (the

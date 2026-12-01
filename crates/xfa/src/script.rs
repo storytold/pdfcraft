@@ -1662,6 +1662,7 @@ pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
         return Err(XfaError::Malformed("the XFA packets hold no template".into()));
     }
     let (mut tpl, _) = crate::parse(&packets.xdp)?;
+    crate::numbering::as_saved(&mut tpl, doc);
     crate::linked_images::resolve(&mut tpl, doc);
     Ok(tpl)
 }

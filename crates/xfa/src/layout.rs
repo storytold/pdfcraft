@@ -100,10 +100,12 @@ impl Ctx {
     }
 
     /// [`Self::with_som`] for an exclusion group. An unnamed one is `group`, as the live form
-    /// names it ([`crate::script::form_tree`]), so its buttons are told from the fields beside it.
-    fn with_group_som(&self, c: &Common, index: usize) -> Ctx {
+    /// names it ([`crate::script::form_tree`]), so its buttons are told from the fields beside it;
+    /// not in a template numbered by container ([`Template::numbered_by_container`]), whose
+    /// saved paths have no such segment.
+    fn with_group_som(&self, c: &Common, index: usize, by_container: bool) -> Ctx {
         let mut out = self.with_som(c, index);
-        if c.name.is_none() {
+        if c.name.is_none() && !by_container {
             if !out.som.is_empty() {
                 out.som.push('.');
             }
@@ -271,10 +273,12 @@ pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Su
 /// of that name in an unnamed subform before it), not instances of it. Those from its number
 /// on all count: an object of the same name after it shares their paths, and which of the two
 /// a node was written for the data doesn't say. 0 for a subform that occurs once (by `occur`)
-/// and for an unnamed one, which data makes no instance of.
+/// and for an unnamed one, which data makes no instance of. A template numbered by container
+/// ([`Template::numbered_by_container`]) counts every node of the name, as it was saved.
 pub(crate) fn instances_in_data(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str) -> usize {
+    let before = if tpl.numbered_by_container { 0 } else { sf.common.som_index };
     match (&sf.common.name, data) {
-        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(tpl, parent_som), name).saturating_sub(sf.common.som_index),
+        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(tpl, parent_som), name).saturating_sub(before),
         _ => 0,
     }
 }
@@ -358,7 +362,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     crate::traverse::order_widgets(&root_node, tpl, data, &mut l.pages);
     #[cfg(test)]
     LAID_OUT_ITEMS.with(|c| c.set(l.items));
-    Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings })
+    Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings, numbered_by_container: tpl.numbered_by_container })
 }
 
 /// Puts the page count, known once every page is, where `items` left room for it.
