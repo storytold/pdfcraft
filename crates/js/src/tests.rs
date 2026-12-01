@@ -1045,6 +1045,14 @@ mod xfa_model {
                    Text1.value === '', typeof Text1.value, typeof Text1.value.length].join()";
         let o = run_xfa(src, &ev, &XfaDoc::default(), &f, Limits::default());
         assert_eq!(o.result.as_deref(), Some("Hello,Hello,Hello!,true,false,false,object,undefined"), "{o:?}");
+        let o = run_xfa(
+            "[Text1.value.text.value, Text1.value.exData.value, typeof Text1.value.text].join()",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some("Hello,Hello,object"), "{o:?}");
         // an empty draw's value is still a node with no length, while an empty list stand-in has length 0
         if let Some(t) = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "Text1")) {
             t.value.clear();
