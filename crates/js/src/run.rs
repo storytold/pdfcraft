@@ -306,25 +306,36 @@ pub(crate) fn run_in_context(
                 super::jobs::reset_jobs(ctx);
             }
         }
+        let sync_rc = |ctx: &mut Context, out: &mut Outcome, read_accessor: bool| {
+            if let Some(rc) = super::host::rc_data(&ev) {
+                out.rc = rc;
+            } else if read_accessor && let Ok(rc) = ev.get(js_string!("rc"), ctx) {
+                out.rc = rc.to_boolean();
+            }
+        };
+        let drain_step = |ctx: &mut Context, out: &mut Outcome, rc_read: bool| -> JsResult<()> {
+            let res = super::jobs::run_pending_jobs(ctx);
+            sync_rc(ctx, out, res.is_err() && !rc_read);
+            res
+        };
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
             None => ctx.eval(Source::from_bytes(script))?,
         };
-        super::jobs::run_pending_jobs(ctx)?;
+        drain_step(ctx, &mut out, false)?;
         if !r.is_undefined() {
             out.result = Some(text(&r, ctx)?);
-            super::jobs::run_pending_jobs(ctx)?;
+            drain_step(ctx, &mut out, false)?;
         }
+        out.rc = ev.get(js_string!("rc"), ctx)?.to_boolean();
+        drain_step(ctx, &mut out, true)?;
         let v = ev.get(js_string!("value"), ctx)?;
         out.value = text(&v, ctx)?;
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
-        super::jobs::run_pending_jobs(ctx)?;
+        drain_step(ctx, &mut out, true)?;
         let c = ev.get(js_string!("change"), ctx)?;
         out.change = text(&c, ctx)?;
-        super::jobs::run_pending_jobs(ctx)?;
-        let rc = ev.get(js_string!("rc"), ctx)?;
-        out.rc = rc.to_boolean();
-        super::jobs::run_pending_jobs(ctx)?;
+        drain_step(ctx, &mut out, true)?;
         if let Some(err) = super::jobs::take_unhandled_rejection(ctx) {
             return Err(err);
         }

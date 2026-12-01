@@ -3209,3 +3209,35 @@ fn calculate_now_clears_handled_outer_rejections_and_honors_late_rc_gates() {
     assert!(outcome.changed.iter().all(|f| f.name != "b" && f.name != "c"), "{outcome:?}");
     assert_eq!(outcome.console, ["seen:1", "rc-getter-job"]);
 }
+
+/// Job-limit failures keep `event.rc = false`, an `rc` getter mutating `event.value` takes effect
+/// cleanly, and an `rc` getter returning `true` inside `calculateNow()` drains its queued jobs
+/// without running the getter twice.
+#[test]
+fn rc_getters_and_job_limit_errors_preserve_outcome_state() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let limited = go("event.rc = false; function spin() { Promise.resolve().then(spin); } spin();", &keystroke);
+    assert!(limited.error.as_deref().is_some_and(|e| e.contains("promise job limit")), "{limited:?}");
+    assert!(!limited.rc, "{limited:?}");
+
+    let mutated = go(
+        "var calls = 0; Object.defineProperty(event, 'rc', { get: function () { calls += 1; event.value = '9'; return true; } }); void 0;",
+        &keystroke,
+    );
+    assert_eq!(mutated.error, None, "{mutated:?}");
+    assert!(mutated.rc, "{mutated:?}");
+    assert_eq!(mutated.value, "9");
+    assert!(mutated.value_set, "{mutated:?}");
+
+    let calculations = vec![(
+        0,
+        "var reads = 0; Object.defineProperty(event, 'rc', { get: function () { reads += 1; var n = reads; Promise.resolve().then(function () { getField('log').value = 'reads:' + n; }); return true; } }); event.value = 'calc';"
+            .into(),
+    )];
+    let state = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![]), FieldState::new("log", FieldType::Text, vec![])]);
+    let calc_out = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
+    assert_eq!(calc_out.error, None, "{calc_out:?}");
+    assert_eq!(calc_out.changed.iter().find(|f| f.name == "a").unwrap().value, ["calc"]);
+    assert_eq!(calc_out.changed.iter().find(|f| f.name == "log").unwrap().value, ["reads:1"]);
+}

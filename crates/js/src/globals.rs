@@ -354,15 +354,21 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                     ctx.eval(Source::from_bytes(&script))?;
                     super::jobs::run_pending_jobs(ctx)?;
                     let rc = object.get(js_string!("rc"), ctx)?.to_boolean();
-                    if !rc || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                    if !rc {
+                        super::jobs::drain_jobs(ctx)?;
+                        return Ok(None);
+                    }
+                    // Drain any microtasks queued by an `event.rc` getter before inspecting `value`.
+                    super::jobs::run_pending_jobs(ctx)?;
+                    if !value_store.get(js_string!("set"), ctx)?.to_boolean() {
                         super::jobs::drain_jobs(ctx)?;
                         return Ok(None);
                     }
                     let value = object.get(js_string!("value"), ctx)?;
                     let value = text(&value, ctx)?;
                     super::jobs::drain_jobs(ctx)?;
-                    if !object.get(js_string!("rc"), ctx)?.to_boolean() {
-                        super::jobs::drain_jobs(ctx)?;
+                    // Re-check `rc` without invoking a custom getter twice.
+                    if super::host::rc_data(&object) == Some(false) {
                         return Ok(None);
                     }
                     Ok(Some(value))

@@ -5,6 +5,11 @@ use super::{
     RefCell, xfa,
 };
 
+/// Read `obj.rc` when it is an own data property so getters are never invoked a second time.
+pub(crate) fn rc_data(obj: &super::JsObject) -> Option<bool> {
+    obj.try_borrow().ok()?.properties().get(&super::js_string!("rc").into())?.value().map(JsValue::to_boolean)
+}
+
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
