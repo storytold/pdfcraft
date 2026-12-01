@@ -23,13 +23,24 @@ pub(crate) enum Space {
         table: Vec<u8>,
     },
     /// Separation and DeviceN: the number of inputs, the alternate space, and the tint
-    /// transform when it is a Type 2 function (C0, C1, N).
+    /// transform when it is a Type 2 function.
     Tint {
         inputs: usize,
         alt: Box<Space>,
-        exp: Option<(Vec<f64>, Vec<f64>, f64)>,
+        exp: Option<Type2>,
     },
     Pattern,
+}
+
+/// Type 2 exponential interpolation parameters: `y_j = C0_j + t^N * (C1_j - C0_j)` on `Domain`,
+/// clamped to `Range` if declared.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Type2 {
+    c0: Vec<f64>,
+    c1: Vec<f64>,
+    n: f64,
+    domain: [f64; 2],
+    range: Vec<[f64; 2]>,
 }
 
 impl Space {
@@ -147,8 +158,20 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
                         c0.resize(out_n, 0.0);
                         let mut c1 = d.get(b"C1").map(|v| nums(doc, v)).unwrap_or_default();
                         c1.resize(out_n, 1.0);
-                        let n = d.get(b"N").and_then(|v| doc.resolve(v).as_f64()).filter(|n| n.is_finite() && *n > 0.0).unwrap_or(1.0);
-                        Some((c0, c1, n))
+                        let dom_vals = d.get(b"Domain").map(|v| nums(doc, v)).unwrap_or_default();
+                        let domain = match dom_vals.as_slice() {
+                            [lo, hi, ..] if lo <= hi => [*lo, *hi],
+                            _ => [0.0, 1.0],
+                        };
+                        let range_vals = d.get(b"Range").map(|v| nums(doc, v)).unwrap_or_default();
+                        let range: Vec<[f64; 2]> =
+                            range_vals.as_chunks::<2>().0.iter().map(|&[lo, hi]| if lo <= hi { [lo, hi] } else { [hi, lo] }).collect();
+                        // ISO 32000-2 §7.10.3: N <= 0 is valid when Domain excludes 0; fractional
+                        // N requires Domain >= 0.
+                        let domain_excludes_zero = domain[0] > 0.0 || domain[1] < 0.0;
+                        let valid_n = |n: f64| n.is_finite() && (n > 0.0 || domain_excludes_zero) && (n.fract() == 0.0 || domain[0] >= 0.0);
+                        let n = d.get(b"N").and_then(|v| doc.resolve(v).as_f64()).filter(|&n| valid_n(n)).unwrap_or(1.0);
+                        Some(Type2 { c0, c1, n, domain, range })
                     });
                     Space::Tint { inputs, alt: Box::new(alt), exp }
                 }
@@ -223,10 +246,22 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
             }
         }
         Space::Tint { inputs, alt, exp } => match exp {
-            Some((c0, c1, n)) => {
-                let t = clamp01(v(0));
-                let k = if *n == 1.0 { t } else { clamp01(t.powf(*n)) };
-                let out: Vec<f64> = c0.iter().zip(c1.iter()).map(|(a, b)| a + k * (b - a)).collect();
+            Some(f) => {
+                let t = v(0).clamp(f.domain[0], f.domain[1]);
+                let k = if f.n == 1.0 { t } else { t.powf(f.n) };
+                let out: Vec<f64> =
+                    f.c0.iter()
+                        .zip(&f.c1)
+                        .enumerate()
+                        .map(|(j, (a, b))| {
+                            let y = if k.is_finite() { a + k * (b - a) } else { *a };
+                            let y = if y.is_finite() { y } else { 0.0 };
+                            match f.range.get(j) {
+                                Some(&[lo, hi]) => y.clamp(lo, hi),
+                                None => y,
+                            }
+                        })
+                        .collect();
                 rgb(alt, &out)
             }
             // No usable transform: the darkness of the strongest tint, in the alternate space's ink.
@@ -245,6 +280,35 @@ mod tests {
     use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
     use super::{Space, rgb, space_of};
+
+    #[test]
+    fn preserves_negative_type2_exponent_when_domain_excludes_zero() {
+        let doc = Document::new_empty();
+        let cs_res = Dict::new();
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"Domain".to_vec(), Object::Array(vec![Object::Real(0.25), Object::Real(1.0)]));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(0.2), Object::Real(0.2), Object::Real(0.2)]));
+        tint.set(b"N".to_vec(), Object::Real(-1.0));
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint.clone())]);
+        let space = space_of(&doc, &sep, &cs_res, 0);
+        let c = rgb(&space, &[0.5]);
+        assert!((c[0] - 0.4).abs() < 1e-6 && (c[1] - 0.4).abs() < 1e-6 && (c[2] - 0.4).abs() < 1e-6, "{c:?}");
+
+        tint.set(
+            b"Range".to_vec(),
+            Object::Array(vec![Object::Real(0.0), Object::Real(0.3), Object::Real(0.0), Object::Real(1.0), Object::Real(0.0), Object::Real(1.0)]),
+        );
+        let ranged = space_of(
+            &doc,
+            &Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint)]),
+            &cs_res,
+            0,
+        );
+        let rc = rgb(&ranged, &[0.5]);
+        assert!((rc[0] - 0.3).abs() < 1e-6 && (rc[1] - 0.4).abs() < 1e-6 && (rc[2] - 0.4).abs() < 1e-6, "{rc:?}");
+    }
 
     #[test]
     fn resolves_nested_resource_colour_spaces_and_type2_tint_defaults() {
