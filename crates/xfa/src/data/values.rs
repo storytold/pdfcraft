@@ -1,5 +1,5 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{bound_data_path, data_path, parse_datasets, som_to_path};
+use super::path::{bound_data_path, data_path, has_global_excl_group, parse_datasets, som_to_path};
 use super::{DataNode, DataPath, Dict, Document, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
@@ -189,7 +189,8 @@ fn bound_path_of(tpl: Option<&Template>, data: Option<&DataNode>, som: &str) -> 
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
-    let data = crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp));
+    let data =
+        if tpl.is_some_and(has_global_excl_group) { crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)) } else { None };
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
