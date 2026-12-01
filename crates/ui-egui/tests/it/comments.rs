@@ -689,7 +689,6 @@ fn selecting_text_after_a_highlight_reopens_actions_without_losing_the_comment_d
         }
         h.run_steps(2);
         assert!(h.ctx.text_edit_focused(), "the note editor owns keyboard input");
-        assert!(h.query_by_label("Replace text").is_none(), "typing in a comment does not open page-selection actions");
 
         support::wait_until(&mut h, "page text after highlighting", |app| app.views[0].has_page_text(0));
         let (from, to) = {
@@ -702,6 +701,14 @@ fn selecting_text_after_a_highlight_reopens_actions_without_losing_the_comment_d
         assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|(_, _, text)| text.as_str()), Some(draft));
         let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
         toolbar.get_by_role_and_label(Role::Button, "Replace text");
+        h.get_by_role_and_label(Role::MultilineTextInput, "Edit").focus();
+        h.run_steps(3);
+        assert!(h.ctx.text_edit_focused(), "the note editor owns keyboard input again");
+        assert_eq!(h.state().views[0].selected_text(), Some(selected.clone()), "focusing the editor preserves the page selection");
+        assert!(h.query_by_label("Replace text").is_none(), "focused comment input hides actions for an active page selection");
+
+        drag(&mut h, from, to);
+        let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
         toolbar.get_by_role_and_label(Role::Button, "Copy").click();
         h.run_steps(3);
         support::wait_until(&mut h, "copied page selection", |_| clipboard.copied().is_some());
