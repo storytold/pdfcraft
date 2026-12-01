@@ -6,13 +6,14 @@
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::dialog_id;
 use craft::ui::display::{Picture, PictureSize};
-use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::ThumbAspect;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind};
 use craft::ui::primitives::StrokeWidth;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use egui::{CornerRadius, Rect, Stroke, pos2, vec2};
 use pdfcraft_engine::{BoxSpec, Edit, PageBox};
 
@@ -153,6 +154,41 @@ fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, m
     }
 }
 
+/// The dialog's size when it first opens, and the least it can be resized to; the window may make it smaller, and
+/// then the body scrolls. At 420 wide the title and fields take 445 above the preview and the footer 58 below it, so
+/// 640 leaves the preview its least height with a little to spare.
+const DIALOG_SIZE: egui::Vec2 = vec2(560.0, 860.0);
+const DIALOG_LEAST: egui::Vec2 = vec2(420.0, 640.0);
+
+/// The least height of the preview: under it the dialog's body scrolls instead.
+const PREVIEW_LEAST: f32 = 120.0;
+
+/// Where the dialog's body ends on screen, as the footer of the last pass found it: the top of the footer's content
+/// less the section gap the dialog keeps above it. Kept in the context's memory under the dialog's layer, so the
+/// preview, which is laid out before the footer, reads it in the next pass; until then the preview takes its least
+/// height.
+fn body_end_id(layer: egui::LayerId) -> egui::Id {
+    layer.id.with("page.boxes.body_end")
+}
+
+/// The footer step of the dialog: records where its body ends for the preview's next pass.
+fn note_body_end(ui: &egui::Ui, footer_top: f32) {
+    if ui.is_sizing_pass() || !footer_top.is_finite() {
+        return;
+    }
+    let end = footer_top - Env::of(ui).tokens.space.gap.section;
+    ui.ctx().data_mut(|d| d.insert_temp(body_end_id(ui.layer_id()), end));
+}
+
+/// The preview's slot: `width` wide and as tall as the body has `left` under the fields, at least `PREVIEW_LEAST`.
+/// The painter fits the page inside it.
+fn preview_slot(width: f32, left: f32) -> ThumbAspect {
+    let height = if left.is_finite() { left.max(PREVIEW_LEAST) } else { PREVIEW_LEAST };
+    // Down to whole points, so a slot that starts between pixels doesn't run past the body's end and scroll it.
+    let side = |v: f32| if v.is_finite() { v.floor().clamp(1.0, 65535.0) as u16 } else { 1 };
+    ThumbAspect::new(side(width), side(height))
+}
+
 /// The rows of the dialog for a document of `count` pages with `current` on screen; `media` is the current page's
 /// media box and `page_unit` its `/UserUnit`.
 fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64) -> Vec<Param> {
@@ -182,14 +218,24 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
     rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
     if let Some(media) = media {
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
-        let aspect =
-            ThumbAspect::new((media[2] - media[0]).round().clamp(1.0, 65535.0) as u16, (media[3] - media[1]).round().clamp(1.0, 65535.0) as u16);
         rows.push(
             Param::custom("preview", "", move |ui, fields, _| {
                 let margins = margins_of(fields);
-                Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
-                    .extent(PictureSize::Sample(ThumbSize::Large))
-                    .show(ui)
+                // The row gives a picture no width to fill; a stack across the row does.
+                let label = label.clone();
+                Stack::new()
+                    .fill_width()
+                    .show(ui, move |ui, _| {
+                        // A row is laid out at the size it measured, so the room left is read from where the footer
+                        // of the last pass found the body's end.
+                        let end = ui.ctx().data(|d| d.get_temp::<f32>(body_end_id(ui.layer_id())));
+                        let left = end.map_or(f32::INFINITY, |end| end - ui.cursor().top());
+                        let aspect = preview_slot(ui.available_width(), left);
+                        Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
+                            .extent(PictureSize::Fill)
+                            .show(ui);
+                    })
+                    .output
             })
             .full_width(),
         );
@@ -226,7 +272,13 @@ impl PdfCraftApp {
         fields.set("range", PageRangeOptions::field_value(&d.range));
         let media = page.map(|b| b[0]);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
-            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields))
+            // Resizable, so the preview, which fills the room under the fields, grows with it.
+            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields)).shaped(|dialog| {
+                dialog
+                    .resizable(true)
+                    .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
+                    .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
+            })
         });
         crate::dialogs::host::open(self, dialog);
     }
