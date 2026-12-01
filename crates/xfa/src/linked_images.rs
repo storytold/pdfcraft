@@ -241,9 +241,6 @@ impl Found<'_> {
     }
 
     fn subform(&mut self, s: &mut Subform, depth: usize) {
-        if depth > MAX_TEMPLATE_DEPTH {
-            return;
-        }
         if let Some(set) = s.page_set.as_mut() {
             for area in &mut set.areas {
                 self.nodes(&mut area.items, depth + 1);
@@ -318,9 +315,7 @@ mod tests {
         let names_obj = doc.add(Object::Dict(names_dict));
         let names_alias = doc.add(Object::Ref(names_obj));
 
-        let Some(root_ref) = doc.root() else {
-            return;
-        };
+        let root_ref = doc.root().expect("empty document has a root");
         let mut catalog = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
         catalog.set(b"Names".to_vec(), Object::Ref(names_alias));
         let real_catalog = doc.add(Object::Dict(catalog));
