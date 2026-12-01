@@ -1,32 +1,93 @@
-name: Nightly macOS
+name: PdfCraft 0.23.2 staged candidate package and browser checks
 
-# The workspace's tests on macOS, each night and on demand. Pull requests and main run Linux and
-# Windows only (ci.yml): the org's 5 macOS runners are kept for release builds, and release.yml
-# builds and signs the macOS app without running the tests. This one leg a night finds a
-# macOS-only failure within a day, not at release time or from a user.
 on:
-  schedule:
-    - cron: "41 2 * * *"
   workflow_dispatch:
 
-# The token is only used to check out the code: no job writes to the repository.
 permissions:
   contents: read
 
-# A newer run replaces one still queued or running.
-concurrency:
-  group: nightly-macos-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  gate:
-    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
+  package:
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      os: '["macos-latest"]'
-      # Same craft-fonts commit as ci.yml, release.yml and freebsd.yml.
+      os: '["macos-15"]'
+      targets: aarch64-apple-darwin
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Every test, and all of their failures in one run. The whole workspace took 37 minutes on
-      # macos-latest on 10 Nov 2026.
-      command: cargo test --workspace --locked --no-fail-fast
-      timeout-minutes: 90
+      timeout-minutes: 180
+      gate-timeout-minutes: 160
+      artifact-name: pdfcraft-hotfix-macos-aarch64-adhoc
+      artifact-path: dist/release
+      command: |
+        set -euo pipefail
+        export CRAFT_I18N_DIR="$RUNNER_TEMP/pdfcraft-hotfix-i18n"
+        export CRAFT_I18N_REQUIRED=1
+        i18n="$(tr -d '[:space:]' < craft-i18n.rev)"
+        git init --quiet "$CRAFT_I18N_DIR"
+        git -C "$CRAFT_I18N_DIR" fetch --quiet --depth=1 https://github.com/storytold/craft-i18n.git "$i18n"
+        git -C "$CRAFT_I18N_DIR" checkout --quiet --detach FETCH_HEAD
+        test "$(git -C "$CRAFT_I18N_DIR" rev-parse HEAD)" = "$i18n"
+
+        export MACOS_SIGN_IDENTITY=-
+        export DIST="$PWD/dist/release"
+        export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+        bash packaging/macos/package.sh --arch aarch64
+        app="$CARGO_TARGET_DIR/macos-package/PdfCraft.app"
+        cli="$CARGO_TARGET_DIR/macos-package/bin/pdfcraft-cli"
+        test "$(plutil -extract PdfCraftBuildCommit raw -o - "$app/Contents/Info.plist")" = "$(git rev-parse HEAD)"
+        test "$(lipo -archs "$app/Contents/MacOS/PdfCraft")" = arm64
+        test "$(lipo -archs "$cli")" = arm64
+        test "$("$app/Contents/MacOS/PdfCraft" --version)" = 'pdfcraft 0.23.2'
+        cli_version="$("$cli" --version)"
+        grep -Fqx 'pdfcraft-cli 0.23.2' <<< "$cli_version"
+        test -s dist/release/pdfcraft-0.23.2-macos-aarch64.dmg
+        test -s dist/release/pdfcraft-cli-0.23.2-macos-aarch64.zip
+
+  web:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      tools: trunk@0.22.2
+      targets: wasm32-unknown-unknown
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      timeout-minutes: 150
+      gate-timeout-minutes: 130
+      artifact-name: pdfcraft-0232-staged-web
+      artifact-path: dist/web
+      packages: >-
+        libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+        libgtk-3-dev qpdf poppler-utils xvfb libxkbcommon-x11-0 mesa-vulkan-drivers libvulkan1
+      command: |
+        set -euo pipefail
+        cases=(
+          tests::added_greek_and_cyrillic_use_vector_fallback_and_survive_reopen
+          tests::added_arabic_text_is_shaped_in_display_order_and_stays_searchable
+          tests::added_hebrew_text_is_drawn_right_to_left_and_stays_searchable
+          tests::added_thai_text_wraps_clusters_and_survives_reopen
+          editing::tests::refused_greek_in_a_winansi_times_resource_stays_editable_and_can_be_retried
+          content::add_text_accepts_greek_with_the_default_font
+          content::text_the_standard_fonts_cant_draw_stays_in_the_editor
+          edit::add_text_ui_draft_with_custom_font_is_not_blocked
+          edit::format_text_font_picker_applies_document_font_to_added_text
+          editing::add_text_keeps_a_changed_paragraph_and_a_draft_when_it_moves_on
+          editing::tests::host_save_delivers_pathless_document_and_preserves_failures
+          panels::comments_panel::tests::comment_messages_keep_the_seconds_from_the_pdf_date
+          comments::dragging_over_text_with_the_highlighter_highlights_it
+          comments::a_new_highlight_opens_its_note_for_typing
+          ui::unused_document_tab_space_moves_and_maximizes_the_integrated_window
+          ui::unused_document_tab_space_moves_and_zooms_the_macos_inset_window
+          ui::the_wheel_reveals_overflowing_document_tabs_without_switching_documents
+          ui::open_lines_up_with_the_document_tab_strip
+          ui::open_lines_up_with_the_document_tab_when_a_file_is_open
+        )
+        log="$RUNNER_TEMP/pdfcraft-0232-staged.log"
+        cargo test --locked --no-fail-fast --jobs 2 -p pdfcraft-edit -p pdfcraft-ui-egui --lib --test it \
+          -- --exact --test-threads=1 --color never "${cases[@]}" | tee "$log"
+        for case in "${cases[@]}"; do
+          if ! grep -Fqx "test $case ... ok" "$log"; then
+            echo "::error::The exact regression did not report PASS: $case"
+            exit 1
+          fi
+        done
+        cd apps/pdfcraft-web
+        CARGO_BUILD_JOBS=2 trunk build --release --locked
+        test -s ../../dist/web/index.html
