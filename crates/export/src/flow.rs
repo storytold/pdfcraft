@@ -14,7 +14,7 @@
 //! text runs on from its bullet and the bullets stay out of table detection.
 
 use super::layout::{Block, Run, first_row, last_row};
-use super::typo::{first_word_width, one_line, same_line};
+use super::typo::{first_word_width, one_line, same_line, would_fit_next_word};
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
@@ -625,7 +625,10 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     // references (an index entry, "Pensions and annuities 28-30") before a line that opens with a
     // capitalised word short enough to have fitted after it ended there by choice: the next line
     // is a new entry.
-    if ends_in_reference(&last.text) && first.text.trim_start().starts_with(char::is_uppercase) && right - line_right > run_first_word(first) {
+    if ends_in_reference(&last.text)
+        && first.text.trim_start().starts_with(char::is_uppercase)
+        && would_fit_next_word(line_right, right, run_first_word(first))
+    {
         return false;
     }
     // The next line starts under the last one, or at the text's left edge: the last line may be

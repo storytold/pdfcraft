@@ -51,6 +51,14 @@ pub(crate) fn first_word_width(words: Option<&[[f64; 4]]>, text: &str, line: &st
     Some((row[2] - row[0]).max(0.0) * first as f64 / chars as f64)
 }
 
+/// Whether the next line's first word (`next_first_word` wide, points) would fit on a line that
+/// ends at `line_end`, before the right edge of its measure (`measure_right`). Text that runs on
+/// breaks a line only where its next word doesn't fit, so a line that leaves room for the next
+/// line's first word ended there by choice.
+pub(crate) fn would_fit_next_word(line_end: f64, measure_right: f64, next_first_word: f64) -> bool {
+    line_end + next_first_word <= measure_right
+}
+
 /// A line pitch is read as one between these multiples of the text size; outside them it is two
 /// lines' worth of a paragraph whose rows were misread, or lines that overlap (a superscript set
 /// on a line of its own). Text set solid has a pitch of its ascender plus descender, about an em,

@@ -15,7 +15,7 @@
 
 use super::flow::{is_bullet, is_item_label, is_note_mark};
 use super::layout::{Block, Cell, JUSTIFIED_GAP, MAX_COLS, Table, join_cell};
-use super::typo::{MAX_PITCH, WORD_GAP, first_word_width, one_line, same_line};
+use super::typo::{MAX_PITCH, WORD_GAP, first_word_width, one_line, same_line, would_fit_next_word};
 
 /// The fewest rows a table without rules has. Two rows of two cells side by side are as often a
 /// pair of labels and values as a table; a third row in the same columns is a grid by design.
@@ -384,7 +384,7 @@ fn runs_on(rows: &[Vec<LineCell>], column: &dyn Fn(f64) -> Option<usize>, ci: us
         let words: usize = prev.pieces.iter().filter_map(|&p| pieces.get(p)).map(|p| p.text.split_whitespace().count()).sum();
         let first = next.pieces.first().and_then(|&p| pieces.get(p)).map_or(0.0, |p| p.first_word);
         breaks += 1;
-        if words >= 2 && prev.x1 + WORD_GAP * col[2] + first > col[1] {
+        if words >= 2 && !would_fit_next_word(prev.x1 + WORD_GAP * col[2], col[1], first) {
             wraps += 1;
         }
     }
