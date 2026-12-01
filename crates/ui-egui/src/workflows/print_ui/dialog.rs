@@ -111,7 +111,7 @@ impl PdfCraftApp {
             driver_settings: None,
             driver_error: None,
             pending_setup_paper: None,
-            driver_settings_blocked: false,
+            driver_settings_error: None,
             current_page: current,
             sheet: 0,
             selected,
@@ -241,7 +241,7 @@ impl PdfCraftApp {
         let printer_changed = d.printer != before;
         if printer_changed {
             d.driver_settings = None;
-            d.driver_settings_blocked = false;
+            d.driver_settings_error = None;
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
@@ -300,7 +300,7 @@ impl PdfCraftApp {
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok() && !self.print_draft.driver_settings_blocked;
+        let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
@@ -428,9 +428,9 @@ impl PdfCraftApp {
                 Some(dialog) => dialog(job, parent),
                 None => spool::driver_settings_dialog(job, parent).map_err(|e| e.to_string()),
             }) {
-                Ok(true) => { d.driver_error = None; d.driver_settings_blocked = false; }
+                Ok(true) => d.driver_settings_error = None,
                 Ok(false) => {}
-                Err(e) => { d.driver_error = Some(e); d.driver_settings_blocked = true; }
+                Err(e) => d.driver_settings_error = Some(e),
             }
             return;
         }

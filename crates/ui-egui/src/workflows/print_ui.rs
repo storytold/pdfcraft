@@ -537,8 +537,8 @@ impl PdfCraftApp {
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
     pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
-        if self.print_draft.driver_settings_blocked {
-            return Err(self.print_draft.driver_error.clone().unwrap_or_else(|| "The printer's job settings could not be read.".into()));
+        if let Some(error) = &self.print_draft.driver_settings_error {
+            return Err(error.clone());
         }
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
         if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
