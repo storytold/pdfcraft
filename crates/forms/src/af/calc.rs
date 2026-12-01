@@ -11,7 +11,7 @@ pub(super) enum Js {
     /// A string literal, its escapes undone.
     Str(String),
     Punct(char),
-    /// A number, a regular expression or a template literal.
+    /// A number, a regular expression, a plain template literal, or the closing chunk of a template literal (a chunk ending in `${` is emitted as `Punct('{')`).
     Other,
 }
 
