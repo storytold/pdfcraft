@@ -156,17 +156,6 @@ pub(crate) fn run_shared_here(
     )
 }
 
-/// Host hooks that refuse to compile code from strings (`eval`, `Function` and its generator
-/// and async kin). Such code is built at run time, so it never passed [`refuse`], and boa's
-/// recursive parser would overflow the stack on a deeply nested one.
-pub(crate) struct NoCodeFromStrings;
-
-impl HostHooks for NoCodeFromStrings {
-    fn ensure_can_compile_strings(&self, _: Realm, _: &[JsString], _: &JsString, _: bool, _: &mut Context) -> JsResult<()> {
-        Err(JsNativeError::typ().with_message("scripts can't compile code from strings (eval, Function)").into())
-    }
-}
-
 /// Host hooks that hold code compiled from strings to the checks a script passes ([`refuse`]),
 /// for runners that start the script itself through `eval`.
 pub(crate) struct CheckedCodeFromStrings;
@@ -209,7 +198,7 @@ pub(crate) struct ScriptSetup<'a> {
 
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
-    match Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build() {
+    match super::jobs::build_context() {
         Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
         Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
     }
@@ -281,6 +270,7 @@ pub(crate) fn run_in_context(
     }));
     let mut out = Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), ..Default::default() };
     let mut doc_errors: Vec<(usize, String)> = setup.skipped.iter().map(|(i, why)| (*i, doc_error(*i, why))).collect();
+    super::jobs::reset_jobs(ctx);
     let result = (|| -> JsResult<()> {
         if setup.initialize {
             install(ctx)?;
@@ -299,14 +289,17 @@ pub(crate) fn run_in_context(
         // An initializer that throws or reaches a VM limit must not block later scripts.
         // Definitions it made before the error stay available to field scripts (#3940).
         for &(i, d) in setup.doc_scripts {
-            if let Err(e) = ctx.eval(Source::from_bytes(d)) {
+            let step = ctx.eval(Source::from_bytes(d)).and_then(|_| super::jobs::drain_jobs(ctx));
+            if let Err(e) = step {
                 doc_errors.push((i, doc_error(i, &e)));
+                super::jobs::reset_jobs(ctx);
             }
         }
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
             None => ctx.eval(Source::from_bytes(script))?,
         };
+        super::jobs::drain_jobs(ctx)?;
         if !r.is_undefined() {
             out.result = Some(text(&r, ctx)?);
         }
@@ -319,6 +312,7 @@ pub(crate) fn run_in_context(
         out.change = text(&c, ctx)?;
         Ok(())
     })();
+    super::jobs::reset_jobs(ctx);
     if let Err(e) = result {
         out.execution_refused = matches!(e.as_engine(), Some(boa_engine::error::EngineError::RuntimeLimit(_)));
         out.error = Some(e.to_string());

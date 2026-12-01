@@ -25,6 +25,7 @@ Keyword unary/new chains share the prefix
 depth bound of 64. These conservative limits protect recursive parser/compiler paths before
 execution on the smaller worker stack. Boundary and refusal cases run in subprocess regressions.
 These bounds do not establish a hard JavaScript heap quota.
+Queued Promise and `async` microtask jobs drain to completion after each script evaluation within the same job (capped at 4,096 jobs per evaluation), and unhandled promise rejections are reported as script errors.
 
 `calculateNow()` evaluates the current calculation list synchronously, in `/CO` order, using
 pending writes. Later statements in the same invocation see the new values. The caller's

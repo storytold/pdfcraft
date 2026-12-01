@@ -43,6 +43,7 @@ mod document;
 mod format;
 mod globals;
 mod host;
+mod jobs;
 mod model;
 mod nesting;
 mod run;

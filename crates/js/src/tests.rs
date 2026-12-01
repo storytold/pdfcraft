@@ -2993,3 +2993,88 @@ fn set_items_and_set_action_change_the_field() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+/// Queued `async`/`await` continuations and `.then` microtasks drain before the run's outcome is
+/// collected, in both one-off runs and retained document sessions (#8722).
+#[test]
+fn async_await_and_promise_then_run_before_outcome_is_collected() {
+    let event = Event::doc("Console");
+    let out = go(
+        "async function fill() { getField('qty').value = '1'; await null; getField('total').value = '2'; } \
+         fill(); \
+         Promise.resolve().then(function () { console.println('done'); });",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.changed.iter().find(|f| f.name == "qty").map(|f| f.value.as_slice()), Some(&["1".to_string()][..]));
+    assert_eq!(out.changed.iter().find(|f| f.name == "total").map(|f| f.value.as_slice()), Some(&["2".to_string()][..]));
+    assert_eq!(out.console, ["done"]);
+
+    let mut session = crate::session::ScriptSession::default();
+    let job = crate::session::Job {
+        script: "async function step() { await null; getField('qty').value = ready ? 'ok' : 'missing'; } step();".into(),
+        event,
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: vec!["var ready = false; Promise.resolve().then(function () { ready = true; });".into()],
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let out = session.run(job, &[]);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.changed.iter().find(|f| f.name == "qty").map(|f| f.value.as_slice()), Some(&["ok".to_string()][..]));
+}
+
+/// An unhandled promise rejection fails the run with its reason, while a handled one succeeds and
+/// neither leaks into later jobs of a retained session.
+#[test]
+fn unhandled_promise_rejection_reports_an_error_while_handled_rejection_does_not() {
+    let event = Event::doc("Console");
+    let handled = go("Promise.reject('boom').catch(function (e) { console.println(e); });", &event);
+    assert_eq!(handled.error, None, "{handled:?}");
+    assert_eq!(handled.console, ["boom"]);
+
+    let mut session = crate::session::ScriptSession::default();
+    let make_job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: event.clone(),
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let rejected = session.run(make_job("async function fail() { throw new Error('boom'); } fail();"), &[]);
+    assert!(rejected.error.as_deref().is_some_and(|e| e.contains("unhandled promise rejection") && e.contains("boom")), "{rejected:?}");
+
+    let next = session.run(make_job("1 + 1"), &[]);
+    assert_eq!(next.error, None, "{next:?}");
+    assert_eq!(next.result.as_deref(), Some("2"));
+}
+
+/// An unbounded microtask chain hits the promise job cap and a synchronous throw clears pending
+/// microtasks, leaving the retained session clean for subsequent jobs.
+#[test]
+fn infinite_promise_microtask_chain_and_sync_throw_do_not_hang_or_leak() {
+    let event = Event::doc("Console");
+    let mut session = crate::session::ScriptSession::default();
+    let make_job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: event.clone(),
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+
+    let spun = session.run(make_job("function spin() { Promise.resolve().then(spin); } spin();"), &[]);
+    assert!(spun.error.as_deref().is_some_and(|e| e.contains("promise job limit")), "{spun:?}");
+
+    let threw = session.run(make_job("Promise.resolve().then(function () { leaked = true; }); throw new Error('sync');"), &[]);
+    assert!(threw.error.as_deref().is_some_and(|e| e.contains("sync")), "{threw:?}");
+
+    let clean = session.run(make_job("typeof leaked"), &[]);
+    assert_eq!(clean.error, None, "{clean:?}");
+    assert_eq!(clean.result.as_deref(), Some("undefined"));
+}
