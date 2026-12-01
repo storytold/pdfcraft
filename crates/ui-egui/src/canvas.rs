@@ -1862,6 +1862,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
                 .pixel_aligned_pages()
+                .turn_per_line_event(cfg!(target_os = "windows"))
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
