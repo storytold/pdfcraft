@@ -296,4 +296,18 @@ impl Automation {
         out["removed"] = json!(before.saturating_sub(after));
         Ok(out)
     }
+
+    pub(crate) fn js_remove_all(&mut self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let report = doc.javascript_count();
+        if report.total() == 0 {
+            return Err(failed("there is no JavaScript to remove"));
+        }
+        let mut out = self.apply(a, Edit::RemoveJavaScript)?;
+        out["removed"] = json!(report.total());
+        out["document_scripts"] = json!(report.document_scripts);
+        out["actions"] = json!(report.actions);
+        out["renditions"] = json!(report.renditions);
+        Ok(out)
+    }
 }

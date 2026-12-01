@@ -1,12 +1,32 @@
 //! Discard Objects: form submission, import and reset actions (`/SubmitForm`, `/ImportData`,
 //! `/ResetForm`). The fields, buttons, links, bookmarks and pages that ran them stay; a removed
 //! action's `/Next` actions take its place, so the rest of a chain still runs in order.
+//!
+//! The walk is parameterised by an [`ActionKind`], so the same repair also removes the
+//! JavaScript actions (`/S /JavaScript`): see [`crate::javascript`].
 
 use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::OptimizeError;
+
+/// Which actions a discard takes out. The walk is the same for every kind; only the test that
+/// recognises one of them differs.
+pub(crate) trait ActionKind {
+    /// Whether `d` is one of the actions; its `/S` may be stored as an indirect name.
+    fn is(doc: &Document, d: &Dict) -> bool;
+}
+
+/// The form submission, import and reset actions.
+pub(crate) struct FormActions;
+
+impl ActionKind for FormActions {
+    fn is(doc: &Document, d: &Dict) -> bool {
+        d.get(b"S").is_some_and(|s| doc.resolve(s).as_name().is_some_and(|s| FORM_ACTIONS.contains(&s)))
+    }
+}
 
 const FORM_ACTIONS: [&[u8]; 3] = [b"SubmitForm", b"ImportData", b"ResetForm"];
 
@@ -22,21 +42,15 @@ const MAX_STEPS: usize = 100_000;
 /// How many action values the walk may look at in the whole document.
 const MAX_TOTAL_STEPS: usize = 1_000_000;
 
-/// Remove every form submission, import and reset action. Returns how many the document held in
-/// action entries, each counted once: an indirect action however many entries refer to it, and a
-/// direct one in the object that holds it. Fails with [`OptimizeError::ActionLimit`] when an
-/// object holds a form action more than [`MAX_DEPTH`] direct objects deep, chains form actions
-/// more than [`MAX_DEPTH`] deep, or makes the walk look at more than [`MAX_STEPS`] action values,
-/// or when the walk has looked at more than [`MAX_TOTAL_STEPS`] action values in the document.
-pub(crate) fn discard(doc: &mut Document) -> Result<usize, OptimizeError> {
+/// Remove every action of kind `K`. Returns how many the document held in action entries, each
+/// counted once: an indirect action however many entries refer to it, and a direct one in the
+/// object that holds it. Fails with [`OptimizeError::ActionLimit`] when an object holds an
+/// action more than [`MAX_DEPTH`] direct objects deep, chains actions more than [`MAX_DEPTH`]
+/// deep, or makes the walk look at more than [`MAX_STEPS`] action values, or when the walk has
+/// looked at more than [`MAX_TOTAL_STEPS`] action values in the document.
+pub(crate) fn discard_with<K: ActionKind>(doc: &mut Document) -> Result<usize, OptimizeError> {
     let numbers = doc.object_numbers();
-    let mut count = Count::default();
-    for &num in &numbers {
-        let r = ObjRef { num, generation: doc.generation(num) };
-        if let o @ (Object::Dict(_) | Object::Array(_)) = &*doc.get(r) {
-            count.object(doc, o, 0);
-        }
-    }
+    let count = count_with::<K>(doc);
     let mut total = 0usize;
     for num in numbers {
         let r = ObjRef { num, generation: doc.generation(num) };
@@ -45,8 +59,17 @@ pub(crate) fn discard(doc: &mut Document) -> Result<usize, OptimizeError> {
             _ => continue,
         };
         let limit = MAX_STEPS.min(MAX_TOTAL_STEPS - total);
-        let mut walk =
-            Walk { this: r, changed: false, steps: 0, limit, exhausted: false, chain: HashSet::new(), looped: false, writes: HashMap::new() };
+        let mut walk = Walk::<K> {
+            this: r,
+            changed: false,
+            steps: 0,
+            limit,
+            exhausted: false,
+            chain: HashSet::new(),
+            looped: false,
+            writes: HashMap::new(),
+            _kind: PhantomData,
+        };
         walk.clean(doc, &mut obj, 0);
         total += walk.steps.min(limit);
         if walk.exhausted {
@@ -59,26 +82,47 @@ pub(crate) fn discard(doc: &mut Document) -> Result<usize, OptimizeError> {
             doc.set(shared, cleaned);
         }
     }
-    Ok(count.direct + count.indirect.len())
+    Ok(count)
 }
 
-/// Whether `d` is a form action; its `/S` may be stored as an indirect name.
-fn is_form_action(doc: &Document, d: &Dict) -> bool {
-    d.get(b"S").is_some_and(|s| doc.resolve(s).as_name().is_some_and(|s| FORM_ACTIONS.contains(&s)))
+/// How many actions of kind `K` the document holds in action entries, counted once each: an
+/// indirect action however many entries refer to it, and a direct one in the object that holds
+/// it. Read-only: it does not change the document.
+pub(crate) fn count_with<K: ActionKind>(doc: &Document) -> usize {
+    let numbers = doc.object_numbers();
+    let mut count = Count::<K>::default();
+    for &num in &numbers {
+        let r = ObjRef { num, generation: doc.generation(num) };
+        if let o @ (Object::Dict(_) | Object::Array(_)) = &*doc.get(r) {
+            count.object(doc, o, 0);
+        }
+    }
+    count.direct + count.indirect.len()
 }
 
-/// The form actions in action entries, counted before they are removed. Each object's pass looks
-/// only at its own direct objects, so a direct action is counted once, in the object that holds
-/// it; references are counted by identity.
-#[derive(Default)]
-struct Count {
+/// Remove every form submission, import and reset action. See [`discard_with`].
+pub(crate) fn discard(doc: &mut Document) -> Result<usize, OptimizeError> {
+    discard_with::<FormActions>(doc)
+}
+
+/// The actions of kind `K` in action entries, counted before they are removed. Each object's
+/// pass looks only at its own direct objects, so a direct action is counted once, in the object
+/// that holds it; references are counted by identity.
+struct Count<K: ActionKind> {
     direct: usize,
     indirect: HashSet<ObjRef>,
     /// Indirect `/AA` dictionaries and `/Next` arrays already counted.
     shared: HashSet<ObjRef>,
+    _kind: PhantomData<K>,
 }
 
-impl Count {
+impl<K: ActionKind> Default for Count<K> {
+    fn default() -> Self {
+        Self { direct: 0, indirect: HashSet::new(), shared: HashSet::new(), _kind: PhantomData }
+    }
+}
+
+impl<K: ActionKind> Count<K> {
     fn object(&mut self, doc: &Document, o: &Object, depth: usize) {
         if depth > MAX_DEPTH {
             return;
@@ -124,14 +168,14 @@ impl Count {
             return;
         }
         match v {
-            Object::Dict(a) if is_form_action(doc, a) => self.direct += 1,
+            Object::Dict(a) if K::is(doc, a) => self.direct += 1,
             Object::Array(items) => {
                 for item in items {
                     self.entry(doc, item, depth + 1);
                 }
             }
             Object::Ref(r) => match &*doc.get(*r) {
-                Object::Dict(a) if is_form_action(doc, a) => {
+                Object::Dict(a) if K::is(doc, a) => {
                     self.indirect.insert(*r);
                 }
                 // An indirect `/Next` array: its direct actions are counted from the first entry
@@ -148,7 +192,7 @@ impl Count {
     }
 }
 
-struct Walk {
+struct Walk<K: ActionKind> {
     /// The object being walked.
     this: ObjRef,
     /// Whether the object changed.
@@ -159,20 +203,22 @@ struct Walk {
     limit: usize,
     /// Whether a limit stopped the walk before it looked at everything.
     exhausted: bool,
-    /// Indirect form actions and indirect arrays on the path of the chain being followed.
+    /// Indirect actions and indirect arrays on the path of the chain being followed.
     chain: HashSet<ObjRef>,
     /// Whether the entry being cleaned holds an indirect array that lists itself.
     looped: bool,
     /// Cleaned replacements for indirect actions, `/Next` arrays and `/AA` dictionaries that
     /// action entries of this object refer to, written over them after the walk.
     writes: HashMap<ObjRef, Object>,
+    _kind: PhantomData<K>,
 }
 
-impl Walk {
-    /// Take form actions out of the action entries of `o` and of the direct objects inside it.
+impl<K: ActionKind> Walk<K> {
+    /// Take actions of kind `K` out of the action entries of `o` and of the direct objects
+    /// inside it.
     fn clean(&mut self, doc: &Document, o: &mut Object, depth: usize) {
         if depth > MAX_DEPTH {
-            if holds_form_action(doc, o) {
+            if holds_action::<K>(doc, o) {
                 self.exhausted = true;
             }
             return;
@@ -267,12 +313,12 @@ impl Walk {
 
     /// [`Walk::without`] for one action entry; marks the object changed when it changes. An entry
     /// that changes while it holds an array that lists itself stops the walk when what is left
-    /// still reaches a form action through that array.
+    /// still reaches an action of kind `K` through that array.
     fn take(&mut self, doc: &Document, v: &Object) -> Option<Vec<Object>> {
         self.chain.clear();
         self.looped = false;
         let rest = self.without(doc, v, 0)?;
-        if self.looped && self.reaches_form_action(doc, &rest) {
+        if self.looped && self.reaches_action(doc, &rest) {
             self.exhausted = true;
             return None;
         }
@@ -291,7 +337,7 @@ impl Walk {
         }
         let resolved = doc.resolve(v);
         match &*resolved {
-            Object::Dict(a) if is_form_action(doc, a) => {
+            Object::Dict(a) if K::is(doc, a) => {
                 let r = v.as_ref();
                 // A chain that comes back to an action it is still inside ends there.
                 if let Some(r) = r
@@ -344,17 +390,17 @@ impl Walk {
         }
     }
 
-    /// Whether `items`, or an indirect array they list, lists a form action. Each value looked at
-    /// counts as a step.
-    fn reaches_form_action(&mut self, doc: &Document, items: &[Object]) -> bool {
+    /// Whether `items`, or an indirect array they list, lists an action of kind `K`. Each value
+    /// looked at counts as a step.
+    fn reaches_action(&mut self, doc: &Document, items: &[Object]) -> bool {
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
-        if self.lists_form_action(doc, items, &mut seen, &mut pending) {
+        if self.lists_action(doc, items, &mut seen, &mut pending) {
             return true;
         }
         while let Some(r) = pending.pop() {
             if let Object::Array(items) = &*doc.get(r)
-                && self.lists_form_action(doc, items, &mut seen, &mut pending)
+                && self.lists_action(doc, items, &mut seen, &mut pending)
             {
                 return true;
             }
@@ -362,9 +408,9 @@ impl Walk {
         false
     }
 
-    /// Whether `items`, or a direct array inside them, lists a form action; indirect arrays not
-    /// yet seen go to `pending`.
-    fn lists_form_action(&mut self, doc: &Document, items: &[Object], seen: &mut HashSet<ObjRef>, pending: &mut Vec<ObjRef>) -> bool {
+    /// Whether `items`, or a direct array inside them, lists an action of kind `K`; indirect
+    /// arrays not yet seen go to `pending`.
+    fn lists_action(&mut self, doc: &Document, items: &[Object], seen: &mut HashSet<ObjRef>, pending: &mut Vec<ObjRef>) -> bool {
         let mut stack: Vec<&Object> = items.iter().collect();
         while let Some(item) = stack.pop() {
             self.steps += 1;
@@ -373,10 +419,10 @@ impl Walk {
                 return false;
             }
             match item {
-                Object::Dict(a) if is_form_action(doc, a) => return true,
+                Object::Dict(a) if K::is(doc, a) => return true,
                 Object::Array(inner) => stack.extend(inner.iter()),
                 Object::Ref(r) => match &*doc.get(*r) {
-                    Object::Dict(a) if is_form_action(doc, a) => return true,
+                    Object::Dict(a) if K::is(doc, a) => return true,
                     Object::Array(_) if seen.insert(*r) => pending.push(*r),
                     _ => {}
                 },
@@ -387,21 +433,21 @@ impl Walk {
     }
 }
 
-/// Whether the walk would take a form action out of `o` or the direct objects inside it: a form
-/// action, or an action entry (or a `/Next` array or `/AA` dictionary, direct or indirect) that
-/// refers to one. Looks through `o` without recursion.
-fn holds_form_action(doc: &Document, o: &Object) -> bool {
+/// Whether the walk would take an action of kind `K` out of `o` or the direct objects inside
+/// it: an action of kind `K`, or an action entry (or a `/Next` array or `/AA` dictionary, direct
+/// or indirect) that refers to one. Looks through `o` without recursion.
+fn holds_action<K: ActionKind>(doc: &Document, o: &Object) -> bool {
     let mut stack = vec![o];
     while let Some(o) = stack.pop() {
         match o {
             Object::Dict(d) => {
-                if is_form_action(doc, d) {
+                if K::is(doc, d) {
                     return true;
                 }
                 for key in [b"A".as_slice(), b"OpenAction", b"Next"] {
                     let refers = match d.get(key) {
-                        Some(Object::Array(items)) => items.iter().any(|item| refers_to_form_action(doc, item)),
-                        Some(v) => refers_to_form_action(doc, v),
+                        Some(Object::Array(items)) => items.iter().any(|item| refers_to_action::<K>(doc, item)),
+                        Some(v) => refers_to_action::<K>(doc, v),
                         None => false,
                     };
                     if refers {
@@ -410,7 +456,7 @@ fn holds_form_action(doc: &Document, o: &Object) -> bool {
                 }
                 if let Some(aa) = d.get(b"AA")
                     && let Object::Dict(t) = &*doc.resolve(aa)
-                    && t.iter().any(|(_, v)| is_or_refers_to_form_action(doc, v))
+                    && t.iter().any(|(_, v)| is_or_refers_to_action::<K>(doc, v))
                 {
                     return true;
                 }
@@ -423,21 +469,21 @@ fn holds_form_action(doc: &Document, o: &Object) -> bool {
     false
 }
 
-/// Whether `v` is a direct form action or a reference to one.
-fn is_or_refers_to_form_action(doc: &Document, v: &Object) -> bool {
+/// Whether `v` is a direct action of kind `K` or a reference to one.
+fn is_or_refers_to_action<K: ActionKind>(doc: &Document, v: &Object) -> bool {
     match v {
-        Object::Dict(a) => is_form_action(doc, a),
-        Object::Ref(r) => matches!(&*doc.get(*r), Object::Dict(a) if is_form_action(doc, a)),
+        Object::Dict(a) => K::is(doc, a),
+        Object::Ref(r) => matches!(&*doc.get(*r), Object::Dict(a) if K::is(doc, a)),
         _ => false,
     }
 }
 
-/// Whether `v` refers to a form action, or to an indirect array that lists one.
-fn refers_to_form_action(doc: &Document, v: &Object) -> bool {
+/// Whether `v` refers to an action of kind `K`, or to an indirect array that lists one.
+fn refers_to_action<K: ActionKind>(doc: &Document, v: &Object) -> bool {
     let Object::Ref(r) = v else { return false };
     match &*doc.get(*r) {
-        Object::Dict(a) => is_form_action(doc, a),
-        Object::Array(items) => items.iter().any(|item| is_or_refers_to_form_action(doc, item)),
+        Object::Dict(a) => K::is(doc, a),
+        Object::Array(items) => items.iter().any(|item| is_or_refers_to_action::<K>(doc, item)),
         _ => false,
     }
 }

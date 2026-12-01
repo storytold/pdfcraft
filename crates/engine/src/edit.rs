@@ -676,6 +676,9 @@ pub enum Edit {
     },
     /// Sanitize Document: every category, then a full rewrite on save.
     Sanitize,
+    /// Remove all JavaScript: every ECMAScript action and the document-level `/JavaScript` name
+    /// tree; the links, bookmarks and other actions that ran them stay.
+    RemoveJavaScript,
     /// An XFA form made an ordinary (static) PDF form: the XFA packets, `/NeedsRendering` and
     /// PdfCraft's private keys go, the pages as laid out and the fields with their values
     /// stay, so every viewer shows the same form and none lays it out again. Its scripts no

@@ -742,6 +742,11 @@ impl Document {
         self.editor.as_ref().map(|e| pdfcraft_redact::sanitize::scan_only(&e.cos, which)).unwrap_or_default()
     }
 
+    /// How many ECMAScript actions and document-level scripts the document holds, by location.
+    pub fn javascript_count(&self) -> optimize::javascript::JavaScriptReport {
+        self.editor.as_ref().map(|e| optimize::javascript::count(&e.cos)).unwrap_or_default()
+    }
+
     /// Verification: faux redactions (opaque covers over extractable text) and redaction
     /// marks that were never applied. Fails closed: any read error is returned, never an
     /// empty list.
