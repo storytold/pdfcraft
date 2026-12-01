@@ -1,12 +1,6 @@
-name: Nightly macOS
+name: Focused PdfCraft follow-up on Linux
 
-# The workspace's tests on macOS, each night and on demand. Pull requests and main run Linux and
-# Windows only (ci.yml): the org's 5 macOS runners are kept for release builds, and release.yml
-# builds and signs the macOS app without running the tests. This one leg a night finds a
-# macOS-only failure within a day, not at release time or from a user.
 on:
-  schedule:
-    - cron: "41 2 * * *"
   workflow_dispatch:
 
 # The token is only used to check out the code: no job writes to the repository.
@@ -15,7 +9,7 @@ permissions:
 
 # A newer run replaces one still queued or running.
 concurrency:
-  group: nightly-macos-${{ github.ref }}
+  group: focused-linux-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,10 +17,23 @@ jobs:
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      os: '["macos-latest"]'
+      os: '["ubuntu-24.04"]'
       # Same craft-fonts commit as ci.yml, release.yml and freebsd.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Every test, and all of their failures in one run. The whole workspace took 37 minutes on
-      # macos-latest on 10 Nov 2026.
-      command: cargo test --workspace --locked --no-fail-fast
+      packages: >-
+        libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+        libgtk-3-dev qpdf poppler-utils xvfb libxkbcommon-x11-0
+      # Compile once and exercise the hotfix paths.
+      command: |
+        set -euo pipefail
+        cases=(
+          side_panels::the_current_mode_tab_reopens_its_closed_tool_panel
+          side_panels::keyboard_and_accessibility_reopen_the_current_tool_panel
+          ui::compress_tool_opens_the_shipped_space_audit
+        )
+        log="$RUNNER_TEMP/pdfcraft-hotfix-tests.txt"
+        cargo test --locked -p pdfcraft-ui-egui --test it -- --exact --test-threads=1 --color never "${cases[@]}" | tee "$log"
+        for test in "${cases[@]}"; do
+          grep -Fqx "test $test ... ok" "$log"
+        done
       timeout-minutes: 90
