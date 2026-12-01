@@ -192,6 +192,11 @@ pub fn toggle(text: &str, range: Option<&Range<usize>>, script: Script) -> Optio
     Some((out, span.start..end))
 }
 
+/// The least distance a raised or lowered run moves, as a share of the size around it. A run moved
+/// less reads as on the baseline ([`Script::of_rise`]), so pressing the button again would shrink
+/// it again instead of clearing it.
+pub const MIN_SCRIPT_SHIFT: f64 = 0.01;
+
 /// How big a raised or lowered run is and how far it moves, as shares of the size of the text
 /// around it. ISO 32000-2 §9.3.7 defines text rise but gives no size or distance for a
 /// superscript or subscript, so these are settings. The default is 0.6 of the size, raised 0.34
