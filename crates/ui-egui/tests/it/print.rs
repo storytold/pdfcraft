@@ -1911,23 +1911,19 @@ fn changing_handling_while_label_print_waits_releases_print_button() {
     h.pick(None);
     h.run_steps(1);
 
-    // Start Label crop detection in the background.
-    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
-    h.run_steps(1);
-
-    // Queue Print while crops are still running (or if crops already finished, print completes immediately).
+    // Queue Print in the same pass that starts Label crop detection so it enters Waiting before crops finish.
     let (ctx, id) = (h.ctx.clone(), h.id());
+    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
     h.h.state_mut().dialogs.confirm_by_id(&ctx, id);
     h.run_steps(1);
-    if !h.is_open() {
-        assert!(!h.saved(0).is_empty());
-        return;
-    }
+    assert!(h.is_open(), "Print must wait while label crops are running");
+    assert!(h.state().dialogs.held_state(id).is_some(), "Print button must be held while waiting");
 
     // Switch away from Label before crops complete: queued print is cancelled and OK is released.
     h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Size);
     h.run_steps(2);
     assert!(h.is_open(), "dialog stays open after switching handling");
+    assert!(h.state().dialogs.held_state(id).is_none(), "held Print button must be released after switching handling");
 
     // Pressing Print again works and is not stuck disabled.
     h.ok();
