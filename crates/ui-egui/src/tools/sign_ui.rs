@@ -17,6 +17,7 @@ pub(crate) mod cert_viewer;
 pub(crate) mod dialog;
 mod panel;
 pub(crate) mod tool;
+mod timestamp;
 
 #[cfg(test)]
 use dialog::detail_lines;

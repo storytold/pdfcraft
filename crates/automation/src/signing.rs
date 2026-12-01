@@ -341,6 +341,42 @@ impl Automation {
         Ok(result)
     }
 
+    /// `sign_timestamp_request`: write the RFC 3161 request for a document timestamp over the
+    /// document as it is, for the caller to take to a timestamp authority.
+    pub(crate) fn sign_timestamp_request(&mut self, a: &Args) -> Result<Value> {
+        let doc_id = self.doc(a)?.id;
+        let out = self.resolve(a.str("out")?, true)?;
+        let request = self.session.timestamp_request(doc_id).map_err(failed)?;
+        write_atomic(&out, &request)?;
+        Ok(json!({
+            "path": out.to_string_lossy(),
+            "bytes": request.len(),
+            "digest": "SHA-256",
+            "next": "send the request to a timestamp authority, then pass its reply to sign_timestamp_attach without changing the document",
+        }))
+    }
+
+    /// `sign_timestamp_attach`: add the document timestamp a timestamp authority answered with,
+    /// and save the timestamped file to `out`.
+    pub(crate) fn sign_timestamp_attach(&mut self, a: &Args) -> Result<Value> {
+        let doc_id = self.doc(a)?.id;
+        let reply = crate::read_input(&self.resolve(a.str("reply")?, false)?)?;
+        let out = self.resolve(a.str("out")?, true)?;
+        let stamped = self.session.attach_timestamp(doc_id, &reply).map_err(|e| match e {
+            // A reply that doesn't fit, or isn't one, is the caller's to fix.
+            pdfcraft_engine::EditError::Sign(m) if ["the timestamp response", "malformed data", "not supported"].iter().any(|p| m.starts_with(p)) => {
+                bad(m)
+            }
+            e => failed(e),
+        })?;
+        write_atomic(&out, &stamped)?;
+        let path = out.to_string_lossy().into_owned();
+        self.session.mark_signed(doc_id, stamped.clone(), Some(path.clone())).map_err(failed)?;
+        let doc = self.doc(a)?;
+        let newest = doc.signatures.iter().filter(|s| s.doc_timestamp).max_by_key(|s| s.revision).cloned();
+        Ok(json!({ "path": path, "bytes": stamped.len(), "timestamp": newest.map(|s| self.sig_json(a, &s)).transpose()? }))
+    }
+
     /// `{"image": path}` (PNG or JPEG), `{"text": name}` (typed in the script font) or
     /// `{"strokes": [[[x, y], …], …]}` (y up; the drawing pad is 1 wide).
     fn signature_graphic(&self, g: &Value) -> Result<sign::Graphic> {
