@@ -9,10 +9,16 @@ pub(crate) struct MetalFullscreen {
 impl MetalFullscreen {
     #[cfg(target_os = "macos")]
     pub(super) fn apply(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let fullscreen = ctx.input(|i| i.viewport().fullscreen);
-        let Some(mut surface) = frame.wgpu_surface_config() else { return };
+        let Some(fullscreen) = ctx.input(|i| i.viewport().fullscreen) else { return };
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        let Some(mut surface) = frame.wgpu_surface_config() else {
+            self.fullscreen = fullscreen;
+            return;
+        };
         let latency = surface.desired_maximum_frame_latency;
-        if let Some(depth) = self.next_latency(fullscreen, latency, || {
+        if let Some(depth) = self.next_latency(Some(fullscreen), latency, || {
             frame.wgpu_render_state().is_some_and(|state| state.adapter.get_info().backend == eframe::wgpu::Backend::Metal)
         }) {
             surface.desired_maximum_frame_latency = Some(depth);
