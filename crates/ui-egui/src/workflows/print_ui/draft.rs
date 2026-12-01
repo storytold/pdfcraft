@@ -144,6 +144,8 @@ pub struct PrintDraft {
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
+    /// A failed per-job settings dialog must not print with defaults.
+    pub driver_settings_blocked: bool,
     /// Label: turn a further 180°.
     pub label_flip: bool,
     /// Label: each page's printed area and text direction, read when Label is chosen
@@ -213,6 +215,7 @@ impl Default for PrintDraft {
             driver_settings: None,
             show_driver_options: false,
             driver_error: None,
+            driver_settings_blocked: false,
             label_flip: false,
             crops: Vec::new(),
             crop_pages: None,
