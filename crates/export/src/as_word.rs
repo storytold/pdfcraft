@@ -1573,6 +1573,12 @@ impl<'a> Builder<'a> {
         };
         p.props.space_before = Some(layout_number(before.clamp(0.0, MAX_SPACE)) as f32);
         p.props.space_after = Some(0.0);
+        // The space measured before a list item is the PDF's. List Paragraph's contextual spacing
+        // ignores the space between paragraphs of one style (ECMA-376 Part 1 §17.3.1.9), so an item
+        // spaced from the one before turns it off: Word would set the list tighter than the PDF.
+        if p.props.style.as_deref() == Some(LIST_STYLE) && p.props.space_before.is_some_and(|s| s > 0.0) {
+            p.props.contextual_spacing = Some(false);
+        }
         if p.props.numbering.is_none() && matches!(p.props.align, None | Some(Align::Left)) {
             let indent = lines.left - left;
             if indent > MIN_INDENT {

@@ -2410,6 +2410,39 @@ fn a_list_item_that_wraps_back_under_its_label_indents_its_first_line() {
     }
 }
 
+/// List items keep the space the PDF sets between them. List Paragraph's contextual spacing
+/// (ECMA-376 Part 1 §17.3.1.9) drops the space between paragraphs of one style, so an item spaced
+/// from the one before turns it off.
+#[test]
+fn list_items_keep_the_space_the_pdf_sets_between_them() {
+    let size = 10.0;
+    let item = |text: &str, top: f64| {
+        let rows = vec![[108.0, top - size, 400.0, top], [108.0, top - 12.0 - size, 300.0, top - 12.0]];
+        [
+            Block { size, ..block("\u{2022}", 90.0, top - size, 94.6, top) },
+            Block { size, row_boxes: rows, ..block(text, 108.0, top - 12.0 - size, 400.0, top) },
+        ]
+    };
+    let mut blocks = vec![Block { size, ..block("The tenant looks after these parts of the building:", 72.0, 690.0, 400.0, 700.0) }];
+    // Two-row items, rows 12 pt apart, each item's first row 30 pt below the one before: 6 pt between.
+    let texts = [
+        "the stairs and the landing, which are swept every week by the tenant;",
+        "the shared yard and its gate, which is locked every night by the tenant;",
+        "the bins, which are put out on the street every week by the tenant.",
+    ];
+    for (k, text) in texts.into_iter().enumerate() {
+        blocks.extend(item(text, 680.0 - 30.0 * k as f64));
+    }
+    let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+    let xml = part(&docx(&[p], "List"), "word/document.xml");
+    let items: Vec<&str> = xml.split("<w:p>").filter(|p| p.contains("<w:numPr>")).collect();
+    assert_eq!(items.len(), 3, "{xml}");
+    for item in items.iter().skip(1) {
+        assert!(item.contains("w:before=\"120\""), "6 pt before: {item}");
+        assert!(item.contains("<w:contextualSpacing w:val=\"0\"/>"), "{item}");
+    }
+}
+
 /// The texts of the Word list items `blocks` export to, in order.
 fn word_list_items(blocks: Vec<Block>) -> Vec<String> {
     let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
