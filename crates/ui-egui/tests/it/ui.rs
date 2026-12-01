@@ -2506,14 +2506,24 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
 
 #[test]
 fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Windows);
+}
+
+#[test]
+fn unused_document_tab_space_moves_and_zooms_the_macos_inset_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Mac);
+}
+
+fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::policy::Os) {
     use craft::ui::testing::windows::set_os;
-    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
+    use craft::window::policy::{self, Backend, Desktop, Runtime, TitleBarPref, WindowKind};
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
-        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let frame = policy::decide(os, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        assert!(os != policy::Os::Mac || matches!(frame.frame, policy::Frame::Inset(_)), "macOS draws an inset title bar");
         let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
         craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
-        set_os(&cc.egui_ctx, Os::Windows);
+        set_os(&cc.egui_ctx, os);
         crate::control::new_app()
     });
     h.run_steps(6);

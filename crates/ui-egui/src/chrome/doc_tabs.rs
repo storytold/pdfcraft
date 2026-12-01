@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use craft::behavior::{EditEvent, IconId, SelectionChange, keyed};
+use craft::host::target::WindowState;
 use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
@@ -16,8 +17,9 @@ use craft::ui::contract::{
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
-use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::runtime::windows::{self, WindowAction, WindowHost};
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
+use craft::window::policy::Frame;
 
 use crate::PdfCraftApp;
 use crate::panes::Place;
@@ -246,12 +248,19 @@ fn window_drag_gap(ui: &mut egui::Ui, strip: egui::Rect, occupied: egui::Rect) {
         return;
     }
     let host = WindowHost::of(ui.ctx());
-    if matches!(host.frame(), craft::window::policy::Frame::Integrated(_)) {
+    let frame = host.frame();
+    // An integrated (Windows, Linux) or inset (macOS) title bar is the app's own, so the strip's free space is its.
+    if matches!(frame, Frame::Integrated(_) | Frame::Inset(_)) {
         let handle = ui.interact(gap, ui.scope_id().with("document-strip-window-drag"), egui::Sense::click_and_drag());
+        let viewport = host.current();
         if handle.double_clicked() {
-            host.act(host.current(), WindowAction::ToggleMaximize);
+            // The same as a double click on the title bar: on macOS it follows the system setting.
+            let shell = windows::shell_of(ui.ctx(), viewport);
+            if let Some(action) = windows::double_click_action(&frame, shell.double_click, shell.window.state == WindowState::Maximized) {
+                host.act(viewport, action);
+            }
         } else if handle.drag_started_by(egui::PointerButton::Primary) {
-            host.act(host.current(), WindowAction::StartMove);
+            host.act(viewport, WindowAction::StartMove);
         }
     }
 }
