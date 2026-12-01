@@ -2116,6 +2116,41 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.get_by_label("Cancel");
 }
 
+/// #8989: the editable page label is centred in its rail field without changing navigation,
+/// and the page-size hint has room for its whole text inside the document area.
+#[test]
+fn page_rail_value_is_centred_and_page_size_hint_fits() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let page_field = |h: &Harness<'static, PdfCraftApp>| h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    let check = |h: &Harness<'static, PdfCraftApp>, value: &str| {
+        let field = page_field(h);
+        let text = painted_text(h).into_iter().find(|(s, _, r)| s == value && field.contains_rect(*r)).expect("the page value is painted");
+        assert!(!text.1 && (text.2.center().x - field.center().x).abs() <= 3.0, "{text:?} in {field:?}");
+        assert!((text.2.center().y - field.center().y).abs() <= 2.0, "{text:?} in {field:?}");
+    };
+    check(&h, "1");
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).type_text("2");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 1, "the centred field still navigates");
+    check(&h, "2");
+
+    let area = h.state().views[0].viewport_rect();
+    let size = {
+        let app = h.state();
+        let p = &app.session.get(app.views[0].id).unwrap().info.pages[1];
+        app.units.size(f64::from(p.width), f64::from(p.height))
+    };
+    h.event(egui::Event::PointerMoved(area.left_bottom() + egui::vec2(80.0, -80.0)));
+    h.run_steps(3);
+    let text = painted_text(&h).into_iter().find(|(s, _, _)| s == &size).expect("the page size is painted");
+    assert!(!text.1 && area.contains_rect(text.2), "whole size {text:?} inside {area:?}");
+}
+
 /// #3282: in a short window the rail's panel buttons scroll above the page navigation instead of
 /// being drawn under the page number field.
 #[test]
