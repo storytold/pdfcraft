@@ -251,6 +251,22 @@ fn tool_details_return_to_all_tools_by_keyboard_and_accessibility() {
     }
 }
 
+#[test]
+fn compress_tool_opens_the_shipped_space_audit() {
+    let mut h = tools_dock(1200.0);
+    tool_row(&h, "Compress a PDF").click();
+    h.run_steps(4);
+    let row = h.get_by(|n| {
+        n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s == "Audit space usage" || s.starts_with("Audit space usage,"))
+    });
+    assert!(!row.is_disabled());
+    row.click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit");
+    assert!(crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_some()));
+    assert_eq!(h.state().dialogs.open_dialogs().len(), 1, "the audit opens on its own");
+}
+
 fn tools_dock_rect(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
     let header = h.get_by_label("Close All tools").rect();
     let first = tool_row(h, "Export a PDF").rect();
