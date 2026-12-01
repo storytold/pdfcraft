@@ -81,7 +81,7 @@ pub struct Behavior {
     pub default_page_gaps: Option<bool>,
     /// Full screen fills the screen with one page at a time (off keeps the page display).
     pub full_screen_fill: Option<bool>,
-    /// Esc leaves full screen (off leaves it to ⌘L / Ctrl+L only).
+    /// Esc leaves full screen (off leaves it to âŒ˜L / Ctrl+L only).
     pub full_screen_escape_exits: Option<bool>,
     pub units: Option<crate::units::Unit>,
     pub always_default_view: Option<bool>,
@@ -148,6 +148,8 @@ impl Comment {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Signature {
+    /// Both saved slots use screen-space pad coordinates. Absent in 0.23.0 configurations.
+    pub pad_coordinates: Option<bool>,
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
@@ -161,6 +163,22 @@ pub struct Signature {
 }
 
 impl Signature {
+    pub(crate) fn restored_slots(&self) -> Option<craft::review::ui::signature::SignatureSettings> {
+        let slots = self.signatures.clone()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pad_coordinates != Some(true)
+            && !is_nightly()
+            && [&slots.signature, &slots.initials].into_iter().any(|s| matches!(s, Some(craft::review::SavedSignature::Drawn(_))))
+            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files())
+            && let Some(source) = previous.signature.signatures
+        {
+            let mut repaired = slots;
+            crate::fill_sign::recover_imported_strokes(&mut repaired, &source);
+            return Some(repaired);
+        }
+        Some(slots)
+    }
+
     /// The table's name in `config.toml`.
     pub const KEY: &'static str = "signature";
 }
@@ -333,21 +351,33 @@ pub fn dictionary_dir() -> Option<PathBuf> {
 }
 
 /// The folders the last releases kept `app.ron` in, nearest first.
-fn legacy_folders() -> Vec<PathBuf> {
+#[cfg(not(target_arch = "wasm32"))]
+fn legacy_folders(resolved: &craft::settings::Resolved) -> Vec<PathBuf> {
+    // A portable 0.22 installation kept app.ron alongside its own data. Importing
+    // a desktop profile here would both lose that installation's preferences and
+    // expose unrelated recent documents in a portable copy.
+    if !matches!(resolved.rule, craft::settings::Rule::Platform | craft::settings::Rule::Fallback) {
+        return resolved.dir.iter().cloned().collect();
+    }
+    let mut folders: Vec<_> = resolved.dir.iter().cloned().collect();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        folders.extend(config.map(|c| c.join("pdfcraft")));
+    }
+    folders.extend(eframe::storage_dir("PdfCraft"));
+    folders.extend(eframe::storage_dir("PrintCraft"));
+    folders
+}
+
+/// The old files to import on first run; none on the web, which has no `app.ron`.
+pub fn legacy_files() -> Vec<LegacyFile<PdfCraftSettings>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut folders = Vec::new();
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            let config = std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|d| !d.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-            folders.extend(config.map(|c| c.join("pdfcraft")));
-        }
-        folders.extend(eframe::storage_dir("PdfCraft"));
-        folders.extend(eframe::storage_dir("PrintCraft"));
-        folders
+        legacy_files_in(&legacy_folders(resolution()))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -355,9 +385,17 @@ fn legacy_folders() -> Vec<PathBuf> {
     }
 }
 
-/// The old files to import on first run; none on the web, which has no `app.ron`.
-pub fn legacy_files() -> Vec<LegacyFile<PdfCraftSettings>> {
-    legacy_files_in(&legacy_folders())
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn legacy_search_respects_the_selected_profile() {
+    use craft::settings::{Resolved, Rule};
+    let profile = PathBuf::from("PdfCraftData");
+    let resolve = |rule, dir| legacy_folders(&Resolved { dir, rule, warning: None });
+    for rule in [Rule::Portable, Rule::Override, Rule::EnvVar("PDFCRAFT_CONFIG_DIR".into())] {
+        assert_eq!(resolve(rule, Some(profile.clone())), vec![profile.clone()]);
+    }
+    assert!(resolve(Rule::Isolated("PDFCRAFT_CONFIG_DIR".into()), None).is_empty());
+    assert_eq!(resolve(Rule::Platform, Some(profile.clone())).first(), Some(&profile));
 }
 
 /// The `app.ron` of each folder, a PdfCraft entry then a PrintCraft entry, in folder order.
@@ -387,7 +425,13 @@ fn parse_app_ron_printcraft(bytes: &[u8]) -> Parsed {
 fn parse_app_ron(bytes: &[u8], key: &str) -> Parsed {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let json = craft::window::restore::legacy::eframe_app_ron_entry(text, key).ok_or_else(|| format!("no `{key}` entry"))?;
-    Ok(import_json(&json))
+    // An eframe file may contain an empty, damaged or older app entry. Returning a
+    // successful all-default profile would suppress the next usable migration source.
+    let parsed = import_json(&json);
+    if let Some(error) = parsed.1.iter().find(|error| error.section.is_empty()) {
+        return Err(error.message.clone());
+    }
+    Ok(parsed)
 }
 
 /// The web has no `app.ron` (its [`legacy_folders`] are none), and the framework's reader of one is native.
@@ -419,7 +463,7 @@ pub fn theme_from_name(name: &str) -> Option<ModeChoice> {
     }
 }
 
-/// A restored colour: an `[r, g, b]` array of finite numbers, each clamped to 0–1 (a hostile file
+/// A restored colour: an `[r, g, b]` array of finite numbers, each clamped to 0â€“1 (a hostile file
 /// must not hand the painter NaN or a huge value).
 pub(crate) fn rgb_triple(v: &Value) -> Option<[f64; 3]> {
     let a = v.as_array()?;
@@ -660,6 +704,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let signatures = has_slots.then(|| crate::fill_sign::legacy_signatures(&Value::Object(root.clone())));
         let sign_graphic = r.value("sign_graphic").and_then(legacy_sign_graphic);
         Signature {
+            pad_coordinates: Some(true),
             signatures,
             sign_graphic,
             digital_ids: r.list("digital_ids"),

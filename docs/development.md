@@ -126,6 +126,12 @@ reach this retry instead of the uncaptured-error panic handler. This does not fi
 driver's shader compilation, and explicit `PDFCRAFT_RENDERER=wgpu` still disables the retry.
 `PDFCRAFT_RENDERER` skips it or chooses OpenGL from the start.
 
+## Back up or recover preferences on Windows
+
+Close PdfCraft before copying its settings. For an installed copy, paste `%APPDATA%\PdfCraft` into File Explorer and back up `config.toml`. For a portable copy, back up `PdfCraftData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen PdfCraft. Settings may contain recent paths, comment authors and other personal information.
+
+To recover a 0.22 setup after preferences reset in 0.23.0, first close the app and make a backup of the current `config.toml`. In an installed copy, check for the old `%APPDATA%\PdfCraft\data\app.ron`. In a portable copy, check `PdfCraftData\app.ron`. Keep a backup of this file too. Move the current `config.toml` to a backup name and open PdfCraft 0.23.1. It imports the older profile if its PdfCraft settings are still present. To return to settings you already changed in 0.23, close PdfCraft and restore your backed-up `config.toml`.
+
 ## Preferences
 
 Linux and FreeBSD store `app.ron` in `$XDG_CONFIG_HOME/pdfcraft/`, or
