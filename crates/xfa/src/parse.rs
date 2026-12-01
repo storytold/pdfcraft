@@ -5,12 +5,12 @@ use crate::xml::Node as XmlNode;
 use base64::Engine;
 
 use crate::XfaError;
-use crate::validation_rules::{Test, is_override};
 use crate::model::{
     Access, Anchor, Area, Border, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout, Margin, Node,
     Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke, Subform,
     Template, Traversal, Ui, VAlign, Value,
 };
+use crate::validation_rules::{Test, is_override};
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
 const MAX_DEPTH: usize = 64;

@@ -1474,8 +1474,7 @@ pub(crate) fn on_changes(
         }
         // The format test, then the script test (XFA 3.3 p. 382), when the user leaves the
         // field (p. 396); the value stays as typed, as its change and exit scripts left it.
-        let value = r.fields().get(name).map(|f| f.value.join("
-")).unwrap_or_default();
+        let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
         let format_failed = pdfcraft_xfa::template_field(r.tpl, &som)
             .filter(|f| rules::format_fails(f.format_test, f.format_picture.as_deref(), &value))
             .map(|f| (f.format_test, f.format_message.clone()));
