@@ -417,7 +417,7 @@ impl crate::Document {
         // The page tree walked once: looking each page up by its index would walk it again for
         // every page, and for each thing read of it.
         let leaves = pdfcraft_model::pages(cos);
-        let pages = self
+        let mut pages: Vec<pdfcraft_export::Page> = self
             .info
             .pages
             .iter()
@@ -542,7 +542,7 @@ impl crate::Document {
                 let (fills, paths) = leaf.and_then(|p| pdfcraft_edit::page_fills_and_paths_of(cos, p).ok()).unwrap_or_default();
                 let fills = fills.into_iter().map(|f| pdfcraft_export::Fill { rect: visible_rect(f.rect), color: f.color }).collect();
                 let paths = paths.into_iter().map(|p| pdfcraft_export::PathMark { rect: visible_rect(p.rect), color: p.color }).collect();
-                let mut page = pdfcraft_export::Page {
+                pdfcraft_export::Page {
                     width: info.width as f64,
                     height: info.height as f64,
                     blocks,
@@ -553,12 +553,12 @@ impl crate::Document {
                     rule_widths,
                     fills,
                     paths,
-                };
-                // Wraps and typed breaks, told from the room each row had in its column or cell.
-                pdfcraft_export::settle_breaks(&mut page);
-                page
+                }
             })
             .collect();
+        // Wraps and typed breaks, told from the room each row had in its column or cell, and a
+        // hyphen ending a row from the words the whole document sets.
+        pdfcraft_export::settle_document_breaks(&mut pages);
         (pages, truncated)
     }
 

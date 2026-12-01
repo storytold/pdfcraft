@@ -143,6 +143,7 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
     let mut slides: Vec<Arc<Slide>> = Vec::new();
     let body = crate::layout::body_size(pages);
 
+    let words = crate::flow::Words::of(pages);
     for (slide_idx, p) in pages.iter().enumerate() {
         let (tables, consumed) = crate::tables(&p.blocks, &p.rules);
         let title_idx = p
@@ -156,7 +157,7 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
         let mut parts: Vec<([f64; 4], f64, SlideBodyItem)> = Vec::new();
         // The title is a shape of its own, so it joins no paragraph.
         let skip: Vec<bool> = (0..p.blocks.len()).map(|bi| Some(bi) == title_idx || consumed.get(bi).copied().unwrap_or(false)).collect();
-        for runs in crate::flowing_paragraphs(&p.blocks, &skip, body) {
+        for runs in crate::flowing_paragraphs(&p.blocks, &skip, body, &words) {
             let Some(first) = runs.first().map(|r| r.block) else { continue };
             let x1 = runs.iter().map(|r| r.block.rect[2]).fold(first.rect[2], f64::max);
             parts.push(([first.rect[0], first.rect[1], x1, first.rect[3]], first.size, SlideBodyItem::Para(runs)));

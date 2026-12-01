@@ -87,7 +87,8 @@ fn table_html(t: &Table, simple: bool) -> String {
 fn html_with_mode(pages: &[Page], title: &str, simple: bool, language: Option<&str>) -> String {
     let mut embedded: Vec<(String, &Image)> = Vec::new();
     let mut blocks: Vec<HtmlBlock<'_>> = Vec::new();
-    let items: Vec<Item<'_>> = items(pages);
+    let words = super::flow::Words::of(pages);
+    let items: Vec<Item<'_>> = items(pages, &words);
     for it in &items {
         match it {
             Item::Para(runs, lvl) => {

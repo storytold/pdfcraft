@@ -998,6 +998,9 @@ struct Builder<'a> {
     /// The body text's font ([`Meta::font`]): the document default, which a list's label is set
     /// in when its level names none.
     font: String,
+    /// The words the document sets ([`super::flow::Words`]), which tell a hyphen that ends a row
+    /// from a word broken there.
+    words: super::flow::Words,
 }
 
 impl<'a> Builder<'a> {
@@ -1044,6 +1047,7 @@ impl<'a> Builder<'a> {
             cell_icons: Vec::new(),
             embedded: meta.embedded.to_vec(),
             font: meta.font.to_string(),
+            words: super::flow::Words::of(pages),
         }
     }
 
@@ -1715,7 +1719,7 @@ impl<'a> Builder<'a> {
         (self.fills, self.rules, self.rule_colors, self.page_size) =
             (page.fills.clone(), page.rules.clone(), page.rule_colors.clone(), (page.width, page.height));
         self.texts = page.blocks.iter().take(MAX_BAND_TEXTS).map(|b| b.rect).collect();
-        let page_items = items(std::slice::from_ref(page));
+        let page_items = items(std::slice::from_ref(page), &self.words);
         self.tables = page_items.iter().filter_map(|it| if let Item::Table(t) = it { Some(t.rect) } else { None }).collect();
         // The page's usual pitch for its size, the median over its paragraphs of several lines.
         let mut ratios: Vec<f64> = page_items
@@ -1881,7 +1885,7 @@ impl<'a> Builder<'a> {
             let start = self.body.len();
             self.flow_page(column, &SectionProps { margin_left, margin_right, ..sec.clone() });
             if let Some(font) = joined {
-                join_paragraph_at(&mut self.body, start, &font);
+                join_paragraph_at(&mut self.body, start, &font, &self.words);
             }
         }
         self.draw_gutter_rules(split, at);
@@ -1918,7 +1922,8 @@ impl<'a> Builder<'a> {
 /// where its blocks and pictures end. `None` for a column with nothing in it.
 fn column_extent(column: &Page) -> Option<[f64; 2]> {
     let all = items_box(column)?;
-    let paras = items(std::slice::from_ref(column));
+    // Where its lines end, not what they read: no words are needed to join them.
+    let paras = items(std::slice::from_ref(column), &super::flow::Words::default());
     let edge = measure::text_edge(paras.iter().filter_map(|it| if let Item::Para(runs, _) = it { Some(runs.as_slice()) } else { None }));
     let right = edge.map_or(all[2], |edge| {
         let boxes = column.blocks.iter().map(|b| b.rect).chain(column.images.iter().map(|im| im.rect));
@@ -1958,7 +1963,8 @@ fn runs_on_columns(split: &columns::Split) -> Vec<Option<String>> {
     let mut out = Vec::with_capacity(split.columns.len());
     let mut ends: Option<(u32, String)> = None;
     for column in &split.columns {
-        let column_items = items(std::slice::from_ref(column));
+        // Which element its paragraphs belong to, not what they read: no words are needed.
+        let column_items = items(std::slice::from_ref(column), &super::flow::Words::default());
         let first = body_runs(column_items.first()).and_then(|runs| runs.first().and_then(|r| r.block.element));
         out.push(match (&ends, first) {
             (Some((e, font)), Some(f)) if *e == f => Some(font.clone()),
@@ -1982,9 +1988,9 @@ fn body_runs<'b, 'a>(it: Option<&'b Item<'a>>) -> Option<&'b [super::layout::Run
 
 /// Joins the paragraph at `at` in `body` to the paragraph just before it: at the wrap between
 /// them a word broken by a hyphen reads whole ([`super::flow::soften_wrap_hyphen`], `font` being
-/// the PDF font the paragraph before ends in), and other words meet at a space. Nothing changes
-/// unless both are paragraphs and the one before ends no section.
-fn join_paragraph_at(body: &mut Vec<Block>, at: usize, font: &str) {
+/// the PDF font the paragraph before ends in, `words` the document's), and other words meet at a
+/// space. Nothing changes unless both are paragraphs and the one before ends no section.
+fn join_paragraph_at(body: &mut Vec<Block>, at: usize, font: &str, words: &super::flow::Words) {
     let Some(before) = at.checked_sub(1) else { return };
     if !matches!(body.get(before), Some(Block::Para(p)) if p.section.is_none()) || !matches!(body.get(at), Some(Block::Para(_))) {
         return;
@@ -1993,7 +1999,7 @@ fn join_paragraph_at(body: &mut Vec<Block>, at: usize, font: &str) {
     let Some(Block::Para(prev)) = body.get_mut(before) else { return };
     let props = prev.runs.last().map(|r| r.props.clone()).unwrap_or_default();
     let mut tail = prev.text.clone();
-    super::flow::soften_wrap_hyphen(&mut tail, &next.text, font);
+    super::flow::soften_wrap_hyphen(&mut tail, &next.text, font, words);
     if tail != prev.text {
         // The hyphen, one byte, becomes a soft hyphen in the same run.
         prev.text.pop();
@@ -2077,7 +2083,7 @@ pub(crate) fn flow_doc(pages: &[Page], meta: &Meta) -> (Document, Vec<usize>) {
 fn flow_doc_with_budget(pages: &[Page], meta: &Meta, budget: pictures::Budget) -> (Document, Vec<usize>) {
     let mut b = Builder::new(pages, meta, Some(budget));
     let mut sec = pages.first().map(section).unwrap_or_default();
-    for it in items(pages) {
+    for it in items(pages, &b.words) {
         if matches!(it, Item::PageBreak) {
             b.end_page(sec);
             b.page += 1;
@@ -2115,7 +2121,7 @@ fn running_part<'a>(b: &mut Builder<'a>, i: usize, source: &Page, only: &'a Page
     let prev_bottom = b.prev_bottom.take();
     // A part's lines wrap at its own margins, not at the body's text block.
     let text_edge = b.text_edge.take();
-    let pieces = running::lines(items(std::slice::from_ref(only)).into_iter().filter(|it| !matches!(it, Item::PageBreak)).collect());
+    let pieces = running::lines(items(std::slice::from_ref(only), &b.words).into_iter().filter(|it| !matches!(it, Item::PageBreak)).collect());
     for piece in pieces {
         match piece {
             running::Piece::Item(it) => b.flow(it, &sec),

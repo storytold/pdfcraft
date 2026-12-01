@@ -1871,7 +1871,7 @@ fn a_line_wraps_into_its_own_column_past_any_number_of_columns() {
         blocks.push(row("the last column sentence runs on", 10, at(10) + width, 700.0));
         blocks.push(row("into the line below it", 10, at(10) + 80.0, 700.0 - pitch));
         let paras: Vec<Vec<crate::layout::Run>> = blocks.iter().map(|b| vec![crate::layout::Run { block: b, text: b.text.clone() }]).collect();
-        let joined = crate::flow::join_wrapped(paras, |_| 0);
+        let joined = crate::flow::join_wrapped(paras, |_| 0, &crate::flow::Words::default());
         let texts: Vec<String> = joined.iter().map(|p| p.iter().map(|r| r.text.as_str()).collect()).collect();
         assert!(texts.iter().any(|t| t == "the last column sentence runs on into the line below it"), "{size}: {texts:?}");
     }
@@ -1998,7 +1998,7 @@ fn a_line_of_code_words_is_one_line() {
             at(",", 478.07, 480.31, false),
             at("bitops-bitwise-", second, second + 70.61, true),
         ];
-        crate::layout::paragraphs(&blocks, &[]).len()
+        crate::layout::paragraphs(&blocks, &[], &crate::flow::Words::default()).len()
     };
     assert_eq!(joined(485.51), 1, "gaps alike");
     assert_eq!(joined(489.0), 3, "gaps that differ");
@@ -2056,11 +2056,12 @@ fn a_tagged_list_item_runs_on_after_its_link() {
 fn a_word_broken_across_columns_reads_whole() {
     let tagged = |b: Block| Block { element: Some(3), ..b };
     let blocks = vec![
-        line("A paragraph of the left column at its head.", 42.0, 200.0, 700.0),
+        line("A paragraph on an operation, at the left column's head.", 42.0, 200.0, 700.0),
         tagged(line("in a designated combat zone or contingency opera-", 224.0, 388.0, 100.0)),
         tagged(line("tion, you may be able to file later. See Pub. 3.", 406.0, 572.0, 700.0)),
     ];
-    let texts: Vec<String> = crate::layout::paragraphs(&blocks, &[]).iter().map(|p| p.iter().map(|r| r.text.as_str()).collect()).collect();
+    let words = crate::flow::Words::of(&[Page { blocks: blocks.clone(), ..Page::default() }]);
+    let texts: Vec<String> = crate::layout::paragraphs(&blocks, &[], &words).iter().map(|p| p.iter().map(|r| r.text.as_str()).collect()).collect();
     assert!(texts.iter().any(|t| t.contains("contingency opera\u{ad}tion, you")), "{texts:?}");
 }
 
@@ -2731,7 +2732,7 @@ fn an_item_between_two_rows_of_a_table_stands_between_its_parts() {
             rotation: 0.0,
         };
         let page = Page { width: 612.0, height: 792.0, blocks, images: vec![image], ..Page::default() };
-        let kinds: Vec<String> = items(std::slice::from_ref(&page))
+        let kinds: Vec<String> = items(std::slice::from_ref(&page), &crate::flow::Words::default())
             .iter()
             .map(|it| match it {
                 Item::Table(t) => format!("table of {}", t.rows.len()),
@@ -2789,7 +2790,7 @@ fn a_picture_behind_a_table_leaves_it_whole() {
         ];
         for im in behind {
             let page = Page { width: 612.0, height: 792.0, blocks: blocks.clone(), images: vec![im], ..Page::default() };
-            let tables: Vec<usize> = items(std::slice::from_ref(&page))
+            let tables: Vec<usize> = items(std::slice::from_ref(&page), &crate::flow::Words::default())
                 .iter()
                 .filter_map(|it| match it {
                     Item::Table(t) => Some(t.rows.len()),
@@ -3443,9 +3444,10 @@ fn the_next_column_bounds_the_room_of_a_paragraph() {
     let mut para = rows_block(&rows, None);
     para.rect = [72.0, 672.0, 292.0, 712.0];
     // The right column's lines sit between the left column's.
-    let right = Block { size: 10.0, ..block("Tracing records the operations a hot loop performs and compiles them.", 310.0, 650.0, 540.0, 705.0) };
+    let right = Block { size: 10.0, ..block("Tracing records the information a hot loop gives and compiles it.", 310.0, 650.0, 540.0, 705.0) };
     let got = settled(vec![para, right], Vec::new(), Vec::new());
-    // The word broken over the wrap keeps a soft hyphen, shown only where it breaks again.
+    // The word broken over the wrap ("information", set whole in the right column) keeps a soft
+    // hyphen, shown only where it breaks again.
     assert_eq!(got[0], "Compilers for dynamic languages need type infor\u{ad}mation to emit fast code for the loops that matter most.");
 }
 
@@ -3474,7 +3476,7 @@ fn justified_rows_wrap_at_their_own_edge() {
         ("code that can handle all possible type combinations.", 54.0, 250.0, 15.0),
     ];
     // The right column, one block level with every row, starts 24pt past the left column.
-    let right = Block { size: 10.0, ..block("The right column runs level with the abstract, row for row.", 317.0, 655.0, 540.0, 712.0) };
+    let right = Block { size: 10.0, ..block("The right column: compile information row for row.", 317.0, 655.0, 540.0, 712.0) };
     let got = settled(vec![rows_block(&rows, None), right], Vec::new(), Vec::new());
     assert_eq!(
         got[0],
@@ -4217,7 +4219,7 @@ fn a_tagged_paragraph_runs_on_into_the_next_column() {
     let last_left = p.blocks.iter().rposition(|b| b.text.starts_with("Left")).unwrap_or(0);
     let first_right = p.blocks.iter().position(|b| b.text.starts_with("Right paragraph 0")).unwrap_or(0);
     if let Some(b) = p.blocks.get_mut(last_left) {
-        b.text = "The last paragraph of the left column ends with a word re-".into();
+        b.text = "The last paragraph received by the left column ends with a word re-".into();
         b.element = Some(41);
     }
     if let Some(b) = p.blocks.get_mut(first_right) {
@@ -4716,17 +4718,29 @@ fn a_face_word_lacks_is_written_in_the_substitute_it_was_fitted_to() {
     assert_eq!(family("ABCDEF+Georgia", "Georgia"), "Georgia");
 }
 
-/// A hyphen ending a wrapped line before a lower-case letter is a soft hyphen: the word reads
-/// whole wherever it reflows. One before a capital or a digit stays a hyphen.
+/// A hyphen ending a wrapped line before a lower-case letter is a soft hyphen when the document
+/// sets the word whole elsewhere: it reads whole wherever it reflows. One the document also sets
+/// inside a line ("auxílio-reclusão") stays a hyphen, and so does one nothing tells about, before
+/// a capital or a digit, or in a monospace font.
 #[test]
 fn a_hyphen_at_a_wrap_is_soft_only_inside_a_word() {
+    let rows = ["The interpreter pays the auxílio-reclusão and the e-mail", "to an email address, a com-", "pound word left whole nowhere."];
+    let b = Block { rows: crate::rows(rows.iter().map(|t| t.to_string()), &[]), ..block(&rows.join("\n"), 72.0, 600.0, 400.0, 640.0) };
+    let words = crate::flow::Words::of(&[Page { blocks: vec![b], ..Page::default() }]);
     let soften_in = |out: &str, next: &str, font: &str| {
         let mut s = out.to_string();
-        crate::flow::soften_wrap_hyphen(&mut s, next, font);
+        crate::flow::soften_wrap_hyphen(&mut s, next, font, &words);
         s
     };
     let soften = |out: &str, next: &str| soften_in(out, next, "NimbusRomNo9L-Regu");
     assert_eq!(soften("in-", "terpreter"), "in\u{ad}");
+    assert_eq!(soften("an In-", "terpreter, then"), "an In\u{ad}");
+    // Set with its hyphen inside a line, though both its pieces are words of the document too.
+    assert_eq!(soften("o auxílio-", "reclusão de"), "o auxílio-");
+    assert_eq!(soften("an e-", "mail"), "an e-", "set both ways: the hyphen stays");
+    // "compound" is nowhere whole: the row that ends "com-" gives no word.
+    assert_eq!(soften("a com-", "pound"), "a com-");
+    assert_eq!(soften("unex-", "pectedly"), "unex-");
     assert_eq!(soften("Trace-", "Monkey"), "Trace-");
     assert_eq!(soften("pages 10-", "12"), "pages 10-");
     assert_eq!(soften("a -", "b"), "a -");

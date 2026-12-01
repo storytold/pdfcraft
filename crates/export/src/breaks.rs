@@ -5,6 +5,7 @@
 //! rule), or the filled box around it. [`settle_breaks`] decides each break of a page that way,
 //! so every writer gets a paragraph that rewraps at its own width and keeps the breaks typed.
 
+use super::flow::Words;
 use super::layout::{Block, Page, Row, Wrap};
 use super::typo::{RULE_THICK, UPRIGHT, same_line};
 
@@ -33,6 +34,22 @@ const BUDGET: usize = 4_000_000;
 /// documentation), and rewrites their `text`: a wrap joins with its space, a typed break is a
 /// newline. Blocks without rows, and turned ones, keep their text.
 pub fn settle_breaks(page: &mut Page) {
+    let words = Words::of(std::slice::from_ref(page));
+    settle_with(page, &words);
+}
+
+/// [`settle_breaks`] for every page of a document, with the words of all of them: a hyphen that
+/// ends a row is told from a word broken there by the words the whole document sets
+/// ([`Words`]).
+pub fn settle_document_breaks(pages: &mut [Page]) {
+    let words = Words::of(pages);
+    for page in pages {
+        settle_with(page, &words);
+    }
+}
+
+/// [`settle_breaks`], with the document's `words`.
+fn settle_with(page: &mut Page, words: &Words) {
     let upright = |b: &Block| b.rotation.abs() <= UPRIGHT && b.rect.iter().all(|v| v.is_finite());
     let column = page
         .blocks
@@ -67,7 +84,7 @@ pub fn settle_breaks(page: &mut Page) {
                 if !wrapped {
                     out.push('\n');
                 } else if out.ends_with('-') {
-                    super::flow::soften_wrap_hyphen(&mut out, &row.text, &b.font);
+                    super::flow::soften_wrap_hyphen(&mut out, &row.text, &b.font, words);
                 } else if out.ends_with(' ') || row.text.starts_with(' ') {
                     // A row that keeps its word space at either side of the wrap: the wrap is
                     // that one space, not it and another ("check or  money order").

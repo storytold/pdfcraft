@@ -13,8 +13,9 @@
 //! column and the items in the other. [`bullet_items`] pairs each bullet with its text, so the
 //! text runs on from its bullet and the bullets stay out of table detection.
 
-use super::layout::{Block, EDGE_TOL, Run, first_row, last_row, text_end};
+use super::layout::{Block, EDGE_TOL, Page, Run, first_row, last_row, text_end};
 use super::typo::{UPRIGHT, first_word_width, one_line, same_line, would_fit_next_word};
+use std::collections::HashSet;
 
 /// Bullets that mark a list item wherever they stand, including the Symbol and Wingdings bullets
 /// Word writes into its PDFs (U+F0B7, U+F0A7).
@@ -521,20 +522,95 @@ fn unspaced(c: char) -> bool {
     )
 }
 
+/// The longest word (characters) [`Words`] keeps, and the most words it keeps: a hostile page of
+/// one endless word or of millions of words stays bounded.
+const MAX_WORD: usize = 64;
+const MAX_WORDS: usize = 1_000_000;
+
+/// Whether `c` belongs to a word as [`Words`] reads them: a letter, a digit or a hyphen.
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '-'
+}
+
+/// The words a document sets on its lines, in lower case, read from each row as the PDF draws it
+/// (a block's rows, or the lines of its text): a word with hyphens in it ("auxílio-reclusão"),
+/// and each of its parts. A word that ends its row in a hyphen is left out: it is a piece of a
+/// word the row broke, or a word broken at its own hyphen, and only the rest of the document
+/// tells which ([`soften_wrap_hyphen`]).
+#[derive(Debug, Default)]
+pub(crate) struct Words(HashSet<String>);
+
+impl Words {
+    /// The words of `pages`.
+    pub(crate) fn of(pages: &[Page]) -> Words {
+        let mut words = Words::default();
+        for b in pages.iter().flat_map(|p| &p.blocks) {
+            if b.rows.is_empty() {
+                b.text.lines().for_each(|line| words.add_row(line));
+            } else {
+                b.rows.iter().for_each(|row| words.add_row(&row.text));
+            }
+        }
+        words
+    }
+
+    fn add_row(&mut self, row: &str) {
+        let row = row.trim_end();
+        let mut tokens = row.split(|c: char| !word_char(c)).filter(|t| !t.is_empty()).peekable();
+        while let Some(token) = tokens.next() {
+            if tokens.peek().is_none() && row.ends_with('-') {
+                break;
+            }
+            let token = token.trim_matches('-');
+            if token.is_empty() || token.chars().count() > MAX_WORD {
+                continue;
+            }
+            let parts = token.split('-').filter(|p| !p.is_empty() && token.contains('-'));
+            for word in std::iter::once(token).chain(parts) {
+                if self.0.len() >= MAX_WORDS {
+                    return;
+                }
+                self.0.insert(word.to_lowercase());
+            }
+        }
+    }
+
+    fn has(&self, word: &str) -> bool {
+        self.0.contains(&word.to_lowercase())
+    }
+
+    /// Whether the piece `head` ends with (what precedes a hyphen that ends a row, back to the
+    /// word's start) and the start of `next` (the row after) are one word broken to fit the line:
+    /// the document sets the two joined as a word elsewhere ("interpreter" for "in-" and
+    /// "terpreter"), and never with the hyphen between them inside a row ("auxílio-reclusão").
+    fn broken(&self, head: &str, next: &str) -> bool {
+        let start = head.char_indices().rev().take_while(|(_, c)| word_char(*c)).last().map_or(head.len(), |(i, _)| i);
+        let head = head.get(start..).unwrap_or_default().trim_start_matches('-');
+        let end = next.char_indices().find(|(_, c)| !word_char(*c)).map_or(next.len(), |(i, _)| i);
+        let tail = next.get(..end).unwrap_or_default().trim_end_matches('-');
+        !head.is_empty() && !tail.is_empty() && self.has(&format!("{head}{tail}")) && !self.has(&format!("{head}-{tail}"))
+    }
+}
+
 /// At a wrap after `out`, before the row `next`: a hyphen that ends `out` between letters and is
 /// followed by a lower-case letter becomes a soft hyphen (U+00AD), which shows only where the
-/// word breaks again. It is most often a word broken to fit the line ("in-terpreter"), and as a
-/// soft hyphen the word reads whole wherever it reflows; a hyphen before anything else stays, as
-/// it may belong to the word ("Trace-Monkey", "pages 10-12"). In a monospace font (`font`, the
-/// PDF font `out` ends in) a hyphen stays: code is set without hyphenation, and a wrap after a
-/// hyphen there is the identifier's own ("bitops-bitwise-and").
-pub(crate) fn soften_wrap_hyphen(out: &mut String, next: &str, font: &str) {
+/// word breaks again, when `words` say it broke a word to fit the line ([`Words::broken`]): the
+/// document sets the word whole elsewhere ("in-terpreter", "interpreter"). As a soft hyphen the
+/// word reads whole wherever it reflows. Any other hyphen stays: one the document also sets
+/// inside a row ("auxílio-reclusão"), one before anything but a lower-case letter
+/// ("Trace-Monkey", "pages 10-12"), and one nothing tells about: a soft hyphen would drop it from
+/// the text wherever the word doesn't break there, while a hyphen kept shows at most where the
+/// word was no compound. The PDF's own soft hyphen (U+00AD) is no hyphen here and stays soft. In
+/// a monospace font (`font`, the PDF font `out` ends in) a hyphen stays: code is set without
+/// hyphenation, and a wrap after a hyphen there is the identifier's own ("bitops-bitwise-and").
+pub(crate) fn soften_wrap_hyphen(out: &mut String, next: &str, font: &str, words: &Words) {
     if monospace(font) {
         return;
     }
     let mut tail = out.chars().rev();
     let (Some('-'), Some(before)) = (tail.next(), tail.next()) else { return };
-    if before.is_alphabetic() && next.chars().next().is_some_and(char::is_lowercase) {
+    let head = out.get(..out.len().saturating_sub(1)).unwrap_or_default();
+    if before.is_alphabetic() && next.chars().next().is_some_and(char::is_lowercase) && words.broken(head, next) {
         out.pop();
         out.push('\u{00AD}');
     }
@@ -554,7 +630,7 @@ pub(crate) fn monospace(base_font: &str) -> bool {
 
 /// `paras` (a page's paragraphs, in any order) top to bottom, with each paragraph that wraps onto
 /// the next line joined to it. `level` is a paragraph's heading level (0 for body text).
-pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Run<'a>]) -> u8) -> Vec<Vec<Run<'a>>> {
+pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Run<'a>]) -> u8, words: &Words) -> Vec<Vec<Run<'a>>> {
     // The left and right edges of the page's text: where a full line starts and ends.
     let (left, right) = paras
         .iter()
@@ -590,7 +666,7 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
                 };
                 let next = para.first().map(|r| r.text.as_str()).unwrap_or_default();
                 if let Some(end) = prev.last_mut() {
-                    soften_wrap_hyphen(&mut end.text, next, &end.block.font);
+                    soften_wrap_hyphen(&mut end.text, next, &end.block.font, words);
                     if !end.text.ends_with(char::is_whitespace) && !end.text.ends_with(['-', '\u{00AD}']) && !unspaced_break(&end.text) {
                         end.text.push(' ');
                     }

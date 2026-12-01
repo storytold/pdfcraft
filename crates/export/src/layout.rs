@@ -791,7 +791,7 @@ pub(crate) struct Run<'a> {
 /// own (#4158). Blocks marked in `skip` (table cells, a slide title) are left out and join
 /// nothing. A part of a tagged list item that runs on below the item's lines ([`continues_item`])
 /// is in the item's paragraph. Paragraphs come in the order of their first runs in `blocks`.
-pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<'a>>> {
+pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool], words: &super::flow::Words) -> Vec<Vec<Run<'a>>> {
     let skipped = |i: usize| skip.get(i).copied().unwrap_or(false);
     let members = chains(blocks, &continued_from(blocks), &skipped);
     // A Tagged PDF's paragraph is one paragraph (ISO 32000-2 §14.7), wherever its parts stand:
@@ -848,7 +848,7 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
                     && new_line(prev.block)
                     && prev.text.ends_with('-')
                 {
-                    super::flow::soften_wrap_hyphen(&mut prev.text, &b.text, &prev.block.font);
+                    super::flow::soften_wrap_hyphen(&mut prev.text, &b.text, &prev.block.font, words);
                 }
                 if let Some(prev) = runs.last_mut()
                     && !prev.text.ends_with(char::is_whitespace)
@@ -908,9 +908,9 @@ fn continues_item(blocks: &[Block], item: &[usize], part: &[usize]) -> bool {
 
 /// [`paragraphs`] as the flowing writers lay them out, top to bottom: a paragraph that wraps onto
 /// the next line is joined to it (`flow::join_wrapped`). `body` is the body text size.
-pub(crate) fn flowing_paragraphs<'a>(blocks: &'a [Block], skip: &[bool], body: f64) -> Vec<Vec<Run<'a>>> {
+pub(crate) fn flowing_paragraphs<'a>(blocks: &'a [Block], skip: &[bool], body: f64, words: &super::flow::Words) -> Vec<Vec<Run<'a>>> {
     let tags = heading_tags(blocks);
-    super::flow::join_wrapped(paragraphs(blocks, skip), |runs| para_level(runs, body, tags))
+    super::flow::join_wrapped(paragraphs(blocks, skip, words), |runs| para_level(runs, body, tags), words)
 }
 
 /// Whether a page's tags mark any heading: then they say which of its paragraphs are headings.
@@ -2339,7 +2339,7 @@ fn cell_pitches(tables: &mut [Table], blocks: &[Block], consumed: &[bool]) {
     }
 }
 
-pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
+pub(crate) fn items<'a>(pages: &'a [Page], words: &super::flow::Words) -> Vec<Item<'a>> {
     let body = body_size(pages);
     let mut out = Vec::new();
     for (i, p) in pages.iter().enumerate() {
@@ -2352,7 +2352,7 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         // A paragraph starts where its first run does: its other runs follow along its line and the
         // lines it wraps onto, down to the lowest of them, so what follows it in its column is read
         // after it.
-        let mut parts: Vec<([f64; 4], f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
+        let mut parts: Vec<([f64; 4], f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body, words)
             .into_iter()
             .filter_map(|runs| {
                 let first = runs.first()?.block;
