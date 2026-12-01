@@ -803,7 +803,7 @@ fn format_text_sets_character_spacing_for_added_text() {
     h.run_steps(3);
     h.get_by_label("Character spacing").click();
     h.run_steps(2);
-    h.event(egui::Event::Text("2.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(2.5, 1)));
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);

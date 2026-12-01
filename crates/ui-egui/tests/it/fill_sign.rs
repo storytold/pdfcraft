@@ -2795,10 +2795,10 @@ fn typing_a_fill_text_size_that_rounds_to_the_stored_one_adds_no_undo_step() {
         h.key_press(egui::Key::Enter);
         h.run_steps(4);
     };
-    type_size(&mut h, "36.1234");
+    type_size(&mut h, &crate::support::typed_decimal(36.1234, 4));
     let resized = placed_height(&h, "Round me");
     assert!(resized > height, "the first size applies: {height} -> {resized}");
-    type_size(&mut h, "36.1231");
+    type_size(&mut h, &crate::support::typed_decimal(36.1231, 4));
     assert_eq!(h.state().fill_text_size, 36.1231);
     h.execute("edit.undo");
     h.run_steps(3);

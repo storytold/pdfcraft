@@ -25,6 +25,11 @@ use std::path::PathBuf;
 pub mod fixtures;
 pub mod input;
 
+/// Numeric fields follow the formatting region even when the interface language is English.
+pub fn typed_decimal(value: f64, places: usize) -> String {
+    craft_i18n::Format::new(&craft_i18n::Region::system(), craft_i18n::Digits::Locale).number_ungrouped(value, places)
+}
+
 /// Step frames until `ready` holds or 30 seconds pass, and say whether it held. For background work
 /// (a worker-thread open, page text arriving) that a test then asserts on itself: a frame count is
 /// not a time, and a busy runner may not have finished the work within one. Sleeps briefly between
