@@ -87,6 +87,19 @@ pub(crate) fn number_of(label: &str) -> Option<(Numbering, u32)> {
     }
 }
 
+/// The label `n` is written as in a list numbered as `kind`, as [`number_of`] reads it and Word
+/// shows it: `12.`, `3)` or `c)`. `None` for a letter past `z`, which [`number_of`] never reads.
+pub(crate) fn label_text(kind: Numbering, n: u32) -> Option<String> {
+    match kind {
+        Numbering::Dot => Some(format!("{n}.")),
+        Numbering::Paren => Some(format!("{n})")),
+        Numbering::LetterParen => {
+            let c = char::from_u32(u32::from('a').checked_add(n.checked_sub(1)?)?).filter(char::is_ascii_lowercase)?;
+            Some(format!("{c})"))
+        }
+    }
+}
+
 /// A numbered list item's label and where its text starts, as [`list_label`] says for a bullet:
 /// how it is numbered, its number, how many leading runs the label takes, and how many bytes it
 /// takes from the start of the next run's text. The label is a run of its own, or opens the

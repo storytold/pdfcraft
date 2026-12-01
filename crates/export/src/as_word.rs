@@ -995,6 +995,9 @@ struct Builder<'a> {
     cell_icons: Vec<icons::CellIcon<'a>>,
     /// The fonts the document embeds ([`Meta::embedded`]).
     embedded: Vec<String>,
+    /// The body text's font ([`Meta::font`]): the document default, which a list's label is set
+    /// in when its level names none.
+    font: String,
 }
 
 impl<'a> Builder<'a> {
@@ -1040,6 +1043,7 @@ impl<'a> Builder<'a> {
             icons: Vec::new(),
             cell_icons: Vec::new(),
             embedded: meta.embedded.to_vec(),
+            font: meta.font.to_string(),
         }
     }
 
@@ -1208,6 +1212,31 @@ impl<'a> Builder<'a> {
         Some(if below { Borders { bottom: line, ..Borders::default() } } else { Borders { top: line, ..Borders::default() } })
     }
 
+    /// The tab stop (points across the page) an item of list `num` labelled `marker` needs for its
+    /// text: where Word's label, set from `from` (the label's start, plus the gap the PDF leaves
+    /// after it), ends; `None` when that is short of `text_x`, where the hang already takes the
+    /// text. A label wider than its hang goes past the stop the hang makes, and its tab runs on
+    /// to the next stop (ECMA-376 Part 1 §17.9.28 `w:suff`, a tab): a default one, half an inch
+    /// on, unless the paragraph sets one. The stop is past the label by a twentieth of a point,
+    /// Word's unit.
+    fn past_label(&self, num: u32, marker: Result<char, (Numbering, u32)>, from: f64, text_x: f64) -> Option<f64> {
+        let shown = match marker {
+            Ok(bullet) => bullet.to_string(),
+            Err((kind, n)) => super::flow::label_text(kind, n)?,
+        };
+        let reach = from + self.label_width(num, &shown)?;
+        (reach.is_finite() && reach >= text_x).then(|| ((reach * 20.0).floor() + 1.0) / 20.0)
+    }
+
+    /// How wide Word sets `label` as the label of list `num`: in its level's character formatting
+    /// (`w:lvl`'s `w:rPr`), in the document's default font where the level names none, as the
+    /// fit measures a run ([`fit::width`]). `None` when that face's widths are not known.
+    fn label_width(&self, num: u32, label: &str) -> Option<f64> {
+        let chr = &self.doc.numbering.level(num, 0)?.chr;
+        let face = CharProps { font: chr.font.clone().or_else(|| Some(self.font.clone())), ..chr.clone() };
+        fit::width(&face, label)
+    }
+
     /// The Word list whose label is `bullet`, made at first use with the label formatted as
     /// `label`; `None` when list ids are all taken.
     fn bullet_list(&mut self, bullet: char, label: CharProps) -> Option<u32> {
@@ -1349,6 +1378,8 @@ impl<'a> Builder<'a> {
                 {
                     let label = chr(marker.size, false, false, marker.color);
                     let bullet_x = marker.rect[0];
+                    // Where the PDF's label ends, when it is a run of its own.
+                    let label_right = runs.get(..skip).into_iter().flatten().map(|r| r.block.rect[2]).reduce(f64::max);
                     runs.drain(..skip.min(runs.len()));
                     if let Some(first) = runs.first_mut() {
                         first.text = first.text.get(lead..).unwrap_or_default().to_string();
@@ -1370,10 +1401,13 @@ impl<'a> Builder<'a> {
                         let (left, _) = column(sec);
                         let indent = (text_x - left).max(0.0);
                         let hang = (text_x - bullet_x).clamp(0.0, indent);
+                        let gap = own.zip(label_right).map_or(0.0, |(x, right)| (x - right).max(0.0));
+                        let past_label = self.past_label(num, marker_kind, bullet_x + gap, text_x);
                         p.props.style = Some(LIST_STYLE.into());
                         p.props.numbering = Some(NumRef { num, level: 0 });
                         p.props.indent_left = Some(layout_number(indent) as f32);
                         p.props.indent_first = Some(-(layout_number(hang) as f32));
+                        p.props.tabs = past_label.map(|stop| vec![left_stop(stop - left)]);
                         // Lines that wrap back under the label: the item's indent is theirs, its
                         // label is indented on the first line, and a tab stop takes the text to
                         // where it starts.
@@ -1381,8 +1415,7 @@ impl<'a> Builder<'a> {
                             let indent = (wrap_x - left).max(0.0);
                             p.props.indent_left = Some(layout_number(indent) as f32);
                             p.props.indent_first = Some(layout_number(bullet_x - left - indent) as f32);
-                            p.props.tabs =
-                                Some(vec![TabStop { pos: layout_number(text_x - left) as f32, align: TabAlign::Left, leader: TabLeader::None }]);
+                            p.props.tabs = Some(vec![left_stop(past_label.unwrap_or(text_x) - left)]);
                         }
                     }
                 }
@@ -2181,6 +2214,11 @@ fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
 /// Bound every value written into a shape's position and size, including hostile PDF coordinates.
 fn layout_number(n: f64) -> f64 {
     if n.is_finite() { n.clamp(-1584.0, 1584.0) } else { 0.0 }
+}
+
+/// A left tab stop without a leader at `pos` points from the margin.
+fn left_stop(pos: f64) -> TabStop {
+    TabStop { pos: layout_number(pos) as f32, align: TabAlign::Left, leader: TabLeader::None }
 }
 
 /// The stacking order (`Float::z`, higher on top) of watermark-sized text, which is behind

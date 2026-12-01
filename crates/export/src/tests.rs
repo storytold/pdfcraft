@@ -3482,6 +3482,32 @@ fn justified_rows_wrap_at_their_own_edge() {
     );
 }
 
+/// A list label Word sets wider than the PDF's hang (an italic "a)" in a face Word draws wider)
+/// gets a tab stop past its end, so the item's first line starts there and not at Word's next
+/// half-inch stop; a label that fits its hang keeps the hang alone.
+#[test]
+fn a_label_wider_than_its_hang_gets_a_stop_past_it() {
+    let item = |label: &str, text_x: f64| {
+        let size = 11.0;
+        let blocks = vec![
+            Block { size, italic: true, font: "MinionPro-It".into(), ..block(label, 56.69, 700.0, 66.01, 711.0) },
+            Block { size, font: "Times-Roman".into(), ..block("a plenitude de defesa;", text_x, 700.0, 180.0, 711.0) },
+        ];
+        let p = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+        part(&docx(&[p], "List"), "word/document.xml")
+    };
+    let attr = |xml: &str, name: &str| -> Option<f64> { xml.split(&format!("{name}=\"")).nth(1)?.split('"').next()?.parse().ok() };
+    // The PDF's text starts 9.05 pt after the label's start; Word sets "a)" in its label font,
+    // Arial, 9.78 pt wide.
+    let xml = item("a)", 65.74);
+    let (left, hang) = (attr(&xml, "w:left").unwrap_or(0.0), attr(&xml, "w:hanging").unwrap_or(0.0));
+    let label_w = pdfcraft_fonts::Std14::Helvetica.text_width("a)", 11.0) * 20.0;
+    let stop = attr(&xml, "w:pos");
+    assert!(stop.is_some_and(|s| s - (left - hang) > label_w && s > left), "{stop:?} {left} {hang}: {xml}");
+    // An 18 pt hang holds it.
+    assert!(!item("a)", 56.69 + 18.0).contains("<w:tabs>"), "{}", item("a)", 74.69));
+}
+
 /// A bullet set tight against its text ("•Install") hangs as far as its neighbours do: a hang
 /// narrower than the bullet would push the text to Word's next tab stop.
 #[test]
