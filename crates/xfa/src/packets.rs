@@ -198,7 +198,8 @@ pub(crate) fn has_signature(doc: &Document) -> bool {
 }
 
 /// A packet whose text has a bare `&` ("Humanitarian & Compassionate" in a filled form's data) is not well-formed XML,
-/// though Adobe's own reader takes it: such a `&` becomes `&amp;`, leaving CDATA and comments as they are.
+/// though Adobe's own reader takes it: such a `&` becomes `&amp;`, leaving CDATA, comments and processing
+/// instructions as they are.
 /// `Err` as soon as the repaired text would pass `limit` bytes, before it is built.
 pub(crate) fn repair_ampersands(text: String, limit: usize) -> Result<String, XfaError> {
     // only the five predefined entities and numeric references are references; anything else is text
@@ -232,6 +233,11 @@ pub(crate) fn repair_ampersands(text: String, limit: usize) -> Result<String, Xf
             rest = &rest[len..];
         } else if rest.starts_with("<!--") {
             let len = rest.find("-->").map_or(rest.len(), |e| e + 3);
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+        } else if rest.starts_with("<?") {
+            // a processing instruction, where a literal `&` is legal
+            let len = rest.find("?>").map_or(rest.len(), |e| e + 2);
             out.push_str(&rest[..len]);
             rest = &rest[len..];
         } else if rest.starts_with('&') {
@@ -354,6 +360,9 @@ mod repair_tests {
         // an unterminated CDATA section or comment runs to the end and stays as it is
         assert_eq!(repair("<a><![CDATA[ a & b"), "<a><![CDATA[ a & b");
         assert_eq!(repair("<a><!-- a & b"), "<a><!-- a & b");
+        // a processing instruction may hold a literal `&`
+        assert_eq!(repair("<?xml version=\"1.0\"?><a><?app a & b ?> c & d</a>"), "<?xml version=\"1.0\"?><a><?app a & b ?> c &amp; d</a>");
+        assert_eq!(repair("<a><?app a & b"), "<a><?app a & b");
     }
 
     #[test]
