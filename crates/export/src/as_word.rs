@@ -1703,12 +1703,19 @@ impl<'a> Builder<'a> {
     /// the column's right edge for one set flush right, a centre stop for one centred, a left
     /// stop where it starts otherwise), and a first stretch that is centred or flush right
     /// follows one too.
-    fn flow_line(&mut self, stretches: Vec<Vec<crate::layout::Run<'a>>>, lvl: u8, sec: &SectionProps) {
+    ///
+    /// In the `body`, paragraphs that share a line ([`body_line`]) are set the same way, by
+    /// where each stands rather than by the column's stops: a stretch set flush right after a
+    /// first one set from the left follows a right tab stop where it ends (`w:tabs`, ECMA-376
+    /// Part 1 §17.3.1.37), any other after the first a left stop where it starts, and the first
+    /// is indented to where it starts.
+    fn flow_line(&mut self, stretches: Vec<Vec<crate::layout::Run<'a>>>, lvl: u8, sec: &SectionProps, body: bool) {
         let (left, right) = column(sec);
         let width = right - left;
         if stretches.len() < 2 || !(width.is_finite() && width > 0.0) {
             return self.flow(Item::Para(stretches.into_iter().flatten().collect(), lvl), sec);
         }
+        let first_left = stretches.first().and_then(|s| running::runs_box(s)).is_some_and(|r| geometry::align(r, (left, right)).is_none());
         let mut runs = Vec::new();
         let mut tabs = Vec::new();
         let mut indent = None;
@@ -1718,6 +1725,12 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let stop = match geometry::align(rect, (left, right)) {
+                _ if body && k == 0 => {
+                    indent = Some(rect[0] - left).filter(|i| *i > MIN_INDENT);
+                    None
+                }
+                Some(Align::Right) if body && first_left => Some(((rect[2] - left).clamp(0.0, width), TabAlign::Right)),
+                _ if body => Some(((rect[0] - left).clamp(0.0, width), TabAlign::Left)),
                 Some(Align::Right) => Some((width, TabAlign::Right)),
                 Some(Align::Center) => Some((width / 2.0, TabAlign::Center)),
                 _ if k > 0 => Some(((rect[0] - left).clamp(0.0, width), TabAlign::Left)),
@@ -1807,14 +1820,39 @@ impl<'a> Builder<'a> {
             Vec::new()
         };
         let celled: Vec<usize> = in_cells.iter().map(|(icon, _)| *icon).collect();
-        for (k, it) in page_items.into_iter().enumerate() {
-            if icons.iter().any(|(icon, _, _)| *icon == k) || celled.contains(&k) {
+        let taken = |k: usize| icons.iter().any(|(icon, _, _)| *icon == k) || celled.contains(&k);
+        let wraps_icon = |k: usize| icons.iter().any(|(_, para, _)| *para == k);
+        let mut queue = page_items.into_iter().enumerate().peekable();
+        while let Some((k, it)) = queue.next() {
+            if taken(k) {
                 continue;
             }
             self.icons = icons.iter().filter(|(_, para, _)| *para == k).map(|(_, _, im)| *im).collect();
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut in_cells).into_iter().partition(|(_, c)| c.table == k);
             in_cells = rest;
             self.cell_icons = mine.into_iter().map(|(_, c)| c).collect();
+            // Paragraphs that share this one's line, one after another to its right, are set on
+            // one line, as the page sets them ([`body_line`]).
+            let it = match it {
+                Item::Para(runs, mut lvl) if !wraps_icon(k) => {
+                    let mut line = vec![runs];
+                    while let Some((j, Item::Para(next, _))) = queue.peek()
+                        && !taken(*j)
+                        && !wraps_icon(*j)
+                        && line.last().is_some_and(|last| body_line(last, next, line.len() == 1))
+                    {
+                        let Some((_, Item::Para(next, l))) = queue.next() else { break };
+                        lvl = lvl.min(l);
+                        line.push(next);
+                    }
+                    if line.len() > 1 {
+                        self.flow_line(line, lvl, sec, true);
+                        continue;
+                    }
+                    Item::Para(line.into_iter().flatten().collect(), lvl)
+                }
+                it => it,
+            };
             self.flow(it, sec);
         }
         self.icons.clear();
@@ -2187,7 +2225,7 @@ fn running_part<'a>(
     for piece in pieces {
         match piece {
             running::Piece::Item(it) => b.flow(it, &sec),
-            running::Piece::Line(stretches, lvl) => b.flow_line(stretches, lvl, &sec),
+            running::Piece::Line(stretches, lvl) => b.flow_line(stretches, lvl, &sec, false),
         }
     }
     b.flush_pictures(&sec);
@@ -2308,6 +2346,26 @@ fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
 /// Bound every value written into a shape's position and size, including hostile PDF coordinates.
 fn layout_number(n: f64) -> f64 {
     if n.is_finite() { n.clamp(-1584.0, 1584.0) } else { 0.0 }
+}
+
+/// Whether paragraph `b` goes on the line of paragraph `a`, which comes before it: each is one
+/// line, upright, they share their line band ([`same_line`]) and `b` starts where `a` has ended,
+/// to its right. Text set so stands on one line on the page, and it stays on one in Word, not
+/// stacked a line apart. When `a` `opens` the line, it is neither a list item ([`list_label`],
+/// [`number_label`]) nor a label set on its own ([`crate::flow::is_bullet`],
+/// [`crate::flow::is_item_label`]): how a label and the text after it read is the lists'
+/// business. Columns are flowed one after another ([`columns`]) and table cells are in their
+/// tables, so neither is a paragraph here.
+fn body_line(a: &[crate::layout::Run], b: &[crate::layout::Run], opens: bool) -> bool {
+    let line = |runs: &[crate::layout::Run]| {
+        let size = runs.iter().map(|r| r.block.size).fold(0.0, f64::max);
+        let upright = runs.iter().all(|r| r.block.rotation.abs() <= UPRIGHT);
+        running::runs_box(runs).filter(|r| upright && size.is_finite() && size > 0.0 && one_line(r[3] - r[1], size))
+    };
+    let (Some(ra), Some(rb)) = (line(a), line(b)) else { return false };
+    let label = a.first().is_some_and(|r| crate::flow::is_bullet(r.block) || crate::flow::is_item_label(&r.text));
+    let item = opens && (label || list_label(a).is_some() || number_label(a).is_some());
+    !item && same_line(ra, rb) && ra[2] <= rb[0]
 }
 
 /// A left tab stop without a leader at `pos` points from the margin.

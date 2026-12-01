@@ -6691,9 +6691,13 @@ fn a_leader_joins_its_text_and_its_number() {
         for (label, text, _) in WORKSHEET {
             assert!(texts.iter().any(|t| t.contains(text) && t.trim_end().ends_with(&format!("\t{label}"))), "{size}: {texts:?}");
         }
-        // The same leaders three pitches after the texts stand apart from them.
-        let texts = plain_texts(unlabelled(size, 3.0 * size));
-        assert!(!texts.iter().any(|t| WORKSHEET.iter().any(|(_, text, _)| t.contains(text)) && t.contains('\t')), "{size}: {texts:?}");
+        // The same leaders three pitches after the texts lead from none of them: no text's
+        // paragraph has a stop that draws dots (they share its line, so it may tab to them).
+        let blocks = unlabelled(size, 3.0 * size);
+        let paras = read_paragraphs(&[Page { width: 612.0, height: 792.0, blocks, ..Page::default() }]);
+        let led = |p: &craft_wordmodel::Paragraph| p.props.tabs.iter().flatten().any(|t| t.leader != craft_wordmodel::props::TabLeader::None);
+        let texts: Vec<String> = paras.iter().map(|p| p.plain_text()).collect();
+        assert!(!paras.iter().any(|p| WORKSHEET.iter().any(|(_, text, _)| p.plain_text().contains(text)) && led(p)), "{size}: {texts:?}");
     }
 }
 
@@ -6744,5 +6748,34 @@ fn a_label_leads_its_hanging_text() {
         for (_, text, _) in WORKSHEET {
             assert!(items.iter().any(|t| t.contains(text)), "{size}: {text} is no list item: {items:?}");
         }
+    }
+}
+
+/// Text the page sets on one line in two blocks, a heading from the left and a note flush right
+/// ("… Table - Continued" and "(Caution. This is not a tax table.)"), is one paragraph in Word,
+/// the note a right tab stop away, the stop where the note ends; a block that is not flush right
+/// follows a left stop where it starts. Two paragraphs would stack the note a line lower.
+#[test]
+fn text_that_shares_a_line_stays_on_one_line() {
+    use craft_wordmodel::props::TabAlign;
+    let text = |t: &str, y: f64| Block { size: 10.0, ..block(t, 72.0, y, 540.0, y + 10.0) };
+    let short = |t: &str, x0: f64, x1: f64, y: f64| Block { size: 9.0, ..block(t, x0, y, x1, y + 9.0) };
+    for (second, x0, x1, align, stop) in
+        [("(Caution. This is not a tax table.)", 400.0, 540.0, TabAlign::Right, 468.0), ("Date of birth", 300.0, 360.0, TabAlign::Left, 228.0)]
+    {
+        let blocks = vec![
+            text("Readings taken at the meters this month are listed below with their units.", 720.0),
+            short("Earned Income Table - Continued", 72.0, 230.0, 700.0),
+            short(second, x0, x1, 700.0),
+            text("The totals of each meter follow the readings, a line for each of them.", 680.0),
+        ];
+        let paras = read_paragraphs(&[Page { width: 612.0, height: 792.0, blocks, ..Page::default() }]);
+        let texts: Vec<String> = paras.iter().map(|p| p.plain_text()).collect();
+        let line = paras.iter().find(|p| p.plain_text().starts_with("Earned")).unwrap();
+        assert_eq!(line.plain_text(), format!("Earned Income Table - Continued\t{second}"), "{texts:?}");
+        assert_eq!(texts.len(), 3, "{texts:?}");
+        let tabs = line.props.tabs.clone().unwrap_or_default();
+        assert!(matches!(tabs.as_slice(), [t] if t.align == align && (f64::from(t.pos) - stop).abs() <= 1.0), "{second}: {tabs:?}");
+        assert!(matches!(line.props.align, None | Some(craft_wordmodel::props::Align::Left)), "{:?}", line.props.align);
     }
 }
