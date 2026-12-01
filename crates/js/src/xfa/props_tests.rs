@@ -1534,3 +1534,22 @@ fn a_write_to_a_row_that_moved_down_after_a_removal_is_kept() {
     );
     assert!(!o.console.iter().any(|l| l.contains("SOM path")), "{o:?}");
 }
+
+/// The list `resolveNodes` gives is indexed by place, and keeps the property objects in it:
+/// `[0]` of what `resolveNodes("$.font")` gives is the font, and `[*]` all of it. One property
+/// object `resolveNode` gives is its own `[0]`.
+#[test]
+fn formcalc_indexes_a_list_of_property_objects_by_place() {
+    let ev = XfaEvent { activity: "click".into(), target: "form1[0].styled[0]".into(), ..Default::default() };
+    let run = |s: &str| crate::formcalc::run_formcalc(s, &ev, &XfaDoc::default(), &form(), Limits::default());
+    for (script, want) in [
+        ("xfa.resolveNodes(\"$.font\")[0].typeface", "Arial"),
+        ("xfa.resolveNodes(\"$.assist.toolTip\")[0]", "Pick one"),
+        ("xfa.resolveNode(\"$.font\")[0].typeface", "Arial"),
+        ("Count(xfa.resolveNodes(\"$.font\")[*])", "1"),
+        ("HasValue(xfa.resolveNodes(\"$.font\")[1])", "0"),
+    ] {
+        let o = run(script);
+        assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some(want)), "{script}");
+    }
+}
