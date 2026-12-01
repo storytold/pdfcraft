@@ -155,6 +155,8 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
         }
     });
     h.run_steps(3);
+    let cs = pdfcraft_ui_egui::i18n::Lang::from_code("cs").unwrap();
+    preferences_page(&mut h, pdfcraft_ui_egui::i18n::tr(cs, "Fill & Sign"));
     let text = |h: &Harness<'static, PdfCraftApp>| h.state().date_text(None).unwrap();
     assert_eq!(text(&h), h.state().session.today_text(None, Some("cs")).unwrap(), "follows the interface (Czech)");
     // The picker offers following the interface first, then the interface languages.
@@ -164,6 +166,12 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
     h.run_steps(2);
     assert_eq!(h.state().session.date_language(), Some("es"), "open live Preferences must not reapply the previous language");
     assert_eq!(text(&h), h.state().session.today_text(None, Some("es")).unwrap());
+    // The staged window holds the draft it opened with; opened again, it shows the language set since.
+    h.set_option("dialog", "none").unwrap();
+    h.run_steps(2);
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    preferences_page(&mut h, pdfcraft_ui_egui::i18n::tr(cs, "Fill & Sign"));
     assert!(shows(&h, "Español"));
     h.set_option("date-format", "dd mmmm yyyy").unwrap();
     h.run_steps(2);
@@ -207,6 +215,7 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
         }
     });
     h.run_steps(3);
+    preferences_page(&mut h, "Fill & Sign");
     h.get_by_label_contains("can't be written into the PDF yet");
 
     h.set_option("dialog", "none").unwrap();

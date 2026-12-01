@@ -991,13 +991,18 @@ fn german_preferences_and_search_keep_command_ids() {
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
+    // Preferences is staged: the pick previews the interface and Apply takes it, keeping the window open.
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "en", "the pick previews English");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de", "the pick waits for Apply");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Apply" }));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "en");
     let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "English" }));
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "Deutsch" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "de", "the pick previews German");
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
     for query in ["Dokument teilen", "Split document", "page.split"] {
         ok(&mut h, &c, "ui.command", json!({ "id": "view.palette" }));
         ok(&mut h, &c, "ui.type", json!({ "text": query }));
@@ -1094,9 +1099,11 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
         click_center(&mut h, &c, combo);
         scroll_list_to(&mut h, next);
         ok(&mut h, &c, "ui.click", json!({ "label": next }));
-        assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
+        // Preferences is staged: each pick previews the interface; OK takes the last one.
+        assert_eq!(pdfcraft_ui_egui::i18n::current().code(), code);
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja");
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "表示言語" }));
     assert!(prefs["count"].as_u64().unwrap() > 0, "{prefs}");

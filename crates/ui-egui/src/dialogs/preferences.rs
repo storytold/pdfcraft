@@ -886,7 +886,9 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
                 saved.zoom = defaults.zoom;
             }
         }
-        if changes.zoom {
+        // A staged window can carry a zoom edit and a later fit choice together: the final fit wins, so the zoom
+        // applies only when the defaults end on a custom zoom.
+        if changes.zoom && defaults.fit == Fit::None {
             saved.fit = Fit::None;
             saved.zoom = defaults.zoom;
         }
@@ -905,7 +907,8 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
                 shown.zoom = defaults.zoom;
             }
         }
-        if changes.zoom {
+        // As above: the final fit wins over a zoom edit made earlier in the same staged session.
+        if changes.zoom && defaults.fit == Fit::None {
             shown.fit = Fit::None;
             shown.zoom = defaults.zoom;
         }
