@@ -167,6 +167,9 @@ pub(super) enum InPlace {
     /// The node gets the text.
     #[default]
     Write,
+    /// The node gets the text, as one button of the long-format group numbered so. A group's
+    /// buttons come one after another, and the merger writes all of them or none.
+    Button(usize),
     /// Nothing: the data already holds the text, in a form other than the node's own text (the
     /// choice of a group kept in the long data format).
     Held,
@@ -200,7 +203,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     let mut out = Vec::new();
     // The data as it is, read once when a group's format has to be known.
     let mut data: Option<Option<DataNode>> = None;
-    for f in fields {
+    for (n, f) in fields.iter().enumerate() {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
         if path.is_empty() {
@@ -229,7 +232,8 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 // missing and would be added under another name: the merger would skip or misplace
                 // that button alone, and could clear the old choice without writing the new),
                 // leaves every button as it was, and is reported unless the group already holds
-                // that choice.
+                // that choice. The merger refuses the buttons together too when one would add a
+                // node past its limits (see `InPlace::Button`).
                 let long = group_at(tpl, &som).and_then(|g| {
                     let node = data.get_or_insert_with(|| datasets_of(doc)).as_ref()?.get(&path)?;
                     node.long_group(g)
@@ -243,7 +247,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                                 at.push((b.name.to_string(), b.index));
                                 let text = b.value(Some(i) == chosen).to_string();
                                 let som = format!("{som}.{}[{}]", b.name, b.index);
-                                out.push(Want { som, path: at, text, ensure: false, in_place: InPlace::Write });
+                                out.push(Want { som, path: at, text, ensure: false, in_place: InPlace::Button(n) });
                             }
                             continue;
                         }

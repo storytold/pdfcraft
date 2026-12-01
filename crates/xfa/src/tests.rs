@@ -1925,6 +1925,38 @@ fn a_long_format_choice_for_a_button_whose_element_would_be_renamed_keeps_the_ol
     assert!(xdp.contains("<answer><yes>Y</yes></answer>"), "{xdp}");
 }
 
+/// A long-format choice whose button has no element is written only if the writer can still add
+/// that element: when the fields written before it have spent every new node one write may add,
+/// the choice is reported and the button chosen before keeps its value, rather than being
+/// cleared with nothing chosen in its place.
+#[test]
+fn a_long_format_choice_past_the_new_node_limit_keeps_the_old_choice() {
+    let mut doc = Document::open(Arc::new(crate::fixtures::static_radio_shell("<form1><page1><lang><en>1</en></lang></page1></form1>"))).unwrap();
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    let chosen = vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))];
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+    // Two fields at index 9 999 each add 10 000 nodes: the 20 000 one write may add.
+    let pad = |name: &str| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(99, 0),
+        name: format!("form1[0].page1[0].{name}[9999]"),
+        data: FieldData::Text("x".into()),
+    };
+    // Choosing the second button (state `/1`, item `2`), whose element `fr` would have to be added.
+    let w = write_datasets(&mut doc, &[pad("p"), pad("q"), group(Some("1"))]).unwrap();
+    assert!(w.warnings.iter().any(|w| w.contains("lang[0]")), "{w:?}");
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(xdp.contains("<lang><en>1</en></lang>"), "the old choice is kept");
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+    // With room to add it, the same choice is written.
+    let w = write_datasets(&mut doc, &[group(Some("1"))]).unwrap();
+    assert!(w.warnings.is_empty(), "{w:?}");
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("2".into())))]);
+}
+
 /// The AcroForm's terminal fields as the engine would hand them over.
 fn field_data(doc: &Document) -> Vec<FieldDatum> {
     let root = doc.get(doc.root().unwrap());
