@@ -12,7 +12,7 @@ jobs:
       matrix:
         include:
           - {arch: x86_64, runner: ubuntu-24.04}
-          - {arch: aarch64, runner: ubuntu-24.04-arm}
+          - {arch: aarch64, runner: ubuntu-24.04}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -71,8 +71,14 @@ jobs:
           test -s "$RUNNER_TEMP/native/usr/share/applications/ai.storyteller.pdfcraft.desktop"
           test -s "$RUNNER_TEMP/native/usr/share/pdfcraft/models/text-detection.onnx"
           test -s "$RUNNER_TEMP/native/usr/share/pdfcraft/models/text-recognition.onnx"
-          "$RUNNER_TEMP/native/usr/bin/pdfcraft" --version | grep -Fx 'pdfcraft 0.23.1'
-          "$RUNNER_TEMP/native/usr/bin/pdfcraft-cli" --version | grep -Fx 'pdfcraft-cli 0.23.1'
+          emulator=()
+          if [[ "$TARGET_ARCH" == aarch64 ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq qemu-user libc6-arm64-cross libgcc-s1-arm64-cross
+            emulator=(qemu-aarch64 -L /usr/aarch64-linux-gnu)
+          fi
+          "${emulator[@]}" "$RUNNER_TEMP/native/usr/bin/pdfcraft" --version | grep -Fx 'pdfcraft 0.23.1'
+          "${emulator[@]}" "$RUNNER_TEMP/native/usr/bin/pdfcraft-cli" --version | grep -Fx 'pdfcraft-cli 0.23.1'
           sha256sum "$pkg"
       - name: Verify the baseline failure and temporary mount
         run: |
