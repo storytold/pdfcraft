@@ -225,13 +225,15 @@ pub(crate) fn run_here(
     if let Err(e) = result {
         out.error = Some(e.to_string());
     }
-    // `field.setFocus()` on a field from `getField` asks to focus its XFA field.
+    // `field.setFocus()` on a field from `getField` asks to focus its XFA field, by the field's
+    // name (its SOM expression): fields the engine hands in carry their object ids, so the
+    // request is `FocusField`; the XFA field is named the same either way.
     if let Some(fields) = ctx.remove_data::<crate::host::Shared>()
         && let Ok(h) = super::host::host(&ctx)
     {
         let mut h = h.borrow_mut();
         for r in fields.into_inner().requests {
-            if let crate::Request::Focus(som) = r {
+            if let crate::Request::Focus(som) | crate::Request::FocusField { name: som, .. } = r {
                 h.push(XfaEffect::SetFocus(som));
             }
         }

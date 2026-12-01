@@ -1504,6 +1504,61 @@ mod xfa_model {
         assert!(o.notes.iter().any(|n| n.contains("form1[0].page1[0].go[0]: caption")), "{:?}", o.notes);
     }
 
+    /// [`doc_fields`] with `qty` a combo box holding one item, `4`, and each field carrying an
+    /// object id, as every field the engine hands in does.
+    fn doc_fields_with_ids_and_a_combo_box() -> XfaDoc {
+        let mut fields = doc_fields().as_ref().clone();
+        for (id, f) in (1u64..).zip(fields.iter_mut()) {
+            f.object_id = Some(id);
+            if f.name == "form1[0].page1[0].qty[0]" {
+                f.kind = crate::FieldType::ComboBox;
+                f.options = vec![("4".into(), "4".into())];
+            }
+        }
+        XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() }
+    }
+
+    /// `setFocus()` on a field from `getField` focuses its XFA field, whether the field carries
+    /// an object id (and asks to focus that field object) or not.
+    #[test]
+    fn set_focus_through_get_field_focuses_the_xfa_field() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "event.target.getField('form1[0].page1[0].price[0]').setFocus()",
+            &ev,
+            &doc_fields_with_ids_and_a_combo_box(),
+            &form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, vec![XfaEffect::SetFocus("form1[0].page1[0].price[0]".into())]);
+        let o = go_with_fields("event.target.getField('form1[0].page1[0].qty[0]').setFocus()", "click");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, vec![XfaEffect::SetFocus("form1[0].page1[0].qty[0]".into())]);
+    }
+
+    /// `setItems` and `setAction` through `getField` are noted and change nothing: not the
+    /// items, not the script, and not the value `setItems` would move to the first new item.
+    #[test]
+    fn set_items_and_set_action_through_get_field_are_noted_and_not_applied() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "var f = event.target.getField('form1[0].page1[0].qty[0]'); f.setItems(['a', 'b']); f.setAction('MouseUp', 'app.alert(1)'); \
+             [f.value, qty.rawValue, f.numItems, f.getItemAt(0)].join('|')",
+            &ev,
+            &doc_fields_with_ids_and_a_combo_box(),
+            &form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("4|4|1|4"));
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+        for property in ["items", "actions"] {
+            assert!(o.notes.iter().any(|n| n.contains(&format!("form1[0].page1[0].qty[0]: {property}"))), "{property}: {:?}", o.notes);
+        }
+        assert!(!o.notes.iter().any(|n| n.contains("qty[0]: value")), "{:?}", o.notes);
+    }
+
     /// The appearance properties a field object also has (`strokeColor`, `textSize`,
     /// `lineWidth`, `borderStyle`, `userName`) are not the XFA field's either: set through
     /// `getField`, each is noted and reads as it was.

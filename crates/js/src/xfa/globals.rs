@@ -259,11 +259,14 @@ fn access_read_only(access: &str) -> Option<bool> {
 /// value is set on the XFA field the same way `rawValue` sets it, and the field keeps the value
 /// the form took (cut to the length a value keeps, or the old one when the run's limits left the
 /// write out). Properties XFA fields have no counterpart for here are noted and keep their old
-/// values. Returns the field as it now stands.
+/// values. A change to the items (`setItems`) is one of them, and the value it moves the field
+/// to with them is not set either, so the value never points at items the field doesn't have.
+/// Returns the field as it now stands.
 pub(crate) fn field_written(ctx: &mut Context, before: &crate::FieldState, after: &crate::FieldState) -> JsResult<crate::FieldState> {
     let mut h = host(ctx)?.borrow_mut();
     let mut now = before.clone();
-    if before.value != after.value {
+    let items = before.options != after.options;
+    if before.value != after.value && !items {
         match h.field_node(&after.name) {
             FieldNode::Live(i) if h.set_value(i, after.value.join("\n")) => {
                 if let Some(v) = h.nodes.get(i).and_then(|n| field_value(before, &n.value)) {
@@ -285,6 +288,12 @@ pub(crate) fn field_written(ctx: &mut Context, before: &crate::FieldState, after
         ("lineWidth", before.line_width.to_bits() != after.line_width.to_bits()),
         ("borderStyle", before.border_style != after.border_style),
         ("userName", before.user_name != after.user_name),
+        // `setItems` (above), `setAction`; `charLimit` and `defaultValue` have no setter on the
+        // field object, and would not be applied either.
+        ("items", items),
+        ("actions", before.actions != after.actions),
+        ("charLimit", before.char_limit != after.char_limit),
+        ("defaultValue", before.default != after.default || before.default_known != after.default_known),
         // `buttonSetCaption` / `buttonSetIcon`: a push button's caption and icon are its XFA
         // caption and image, not written here.
         ("caption", before.caption != after.caption || before.caption_written != after.caption_written),
