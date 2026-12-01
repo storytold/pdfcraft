@@ -5230,7 +5230,7 @@ fn the_format_panel_takes_any_scale_and_character_spacing() {
     assert_eq!(extras(&h), Some((80.0, 0.0)));
     type_in(&mut h, "Horizontal scale", "250");
     assert_eq!(extras(&h), Some((250.0, 0.0)));
-    type_in(&mut h, "Character spacing", "0.25");
+    type_in(&mut h, "Character spacing", &crate::support::typed_decimal(0.25, 2));
     assert_eq!(extras(&h), Some((250.0, 0.25)));
     type_in(&mut h, "Character spacing", "-2");
     assert_eq!(extras(&h), Some((250.0, -2.0)));
@@ -5267,7 +5267,7 @@ fn typed_small_coloured_text_size_survives_save_and_reopen() {
     h.get_by_role_and_label(Role::SpinButton, "Font size").focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text("6.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(6.5, 1)));
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(4);
