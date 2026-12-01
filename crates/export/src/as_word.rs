@@ -1878,7 +1878,7 @@ impl<'a> Builder<'a> {
         let runs_on = runs_on_columns(split);
         // Whether Word balances the columns: a band below them, or a continuous break after
         // columns the PDF balanced, ends their section on the page.
-        let even = !split.entries && balanced(&split.columns, f64::from(sec.margin_bottom));
+        let even = !split.entries && balanced(&split.columns, f64::from(sec.margin_bottom), &runs_on);
         let balances = has(&split.bottom) || even;
         // Each column flows as a page with that column's margins, so its text is measured from
         // the column's own left edge.
@@ -1964,12 +1964,27 @@ fn ends_short(column: &Page, foot: f64) -> bool {
 /// Whether `columns` were balanced: the first ends short of `foot` ([`ends_short`]) and every
 /// other ends within a line of it ([`ONE_LINE`](crate::typo::ONE_LINE) of the first's last
 /// text): columns of one height above the page's foot, as a setter balances the columns of a
-/// section that ends on its page. Columns of which one ends lower or higher were filled in turn.
-fn balanced(columns: &[Page], foot: f64) -> bool {
+/// section that ends on its page. Columns of which one ends lower or higher were filled in turn,
+/// unless a column that ends short of the foot ends inside a paragraph the next one goes on with
+/// (`runs_on`, per column, as [`runs_on_columns`] gives it): a setter that fills columns in turn
+/// ends one short only between paragraphs (a heading kept with its text, a break), so a paragraph
+/// cut short of the foot was cut where balancing ends the column, and the last column, which
+/// balancing leaves the shortest, may end higher than the others. No column ends lower than the
+/// first.
+fn balanced(columns: &[Page], foot: f64, runs_on: &[Option<String>]) -> bool {
     let Some((first, rest)) = columns.split_first() else { return false };
     let Some(head) = lowest_text(first) else { return false };
     let line = crate::typo::ONE_LINE * head.size;
-    ends_short(first, foot) && !rest.is_empty() && rest.iter().all(|c| lowest_text(c).is_some_and(|b| (b.rect[1] - head.rect[1]).abs() <= line))
+    if !ends_short(first, foot) || rest.is_empty() {
+        return false;
+    }
+    let ends = |c: &Page| lowest_text(c).map(|b| b.rect[1] - head.rect[1]);
+    if rest.iter().all(|c| ends(c).is_some_and(|d| d.abs() <= line)) {
+        return true;
+    }
+    let cut_short = columns.iter().enumerate().any(|(k, c)| ends_short(c, foot) && runs_on.get(k + 1).is_some_and(Option::is_some));
+    let Some((last, others)) = rest.split_last() else { return false };
+    cut_short && others.iter().all(|c| ends(c).is_some_and(|d| d.abs() <= line)) && ends(last).is_some_and(|d| d >= -line)
 }
 
 /// Per column of `split`, whether its first paragraph goes on with the paragraph the column

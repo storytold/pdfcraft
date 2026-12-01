@@ -4209,6 +4209,56 @@ fn balanced_columns_end_on_their_page_and_others_keep_their_division() {
     }
 }
 
+/// A first column that ends short of the foot inside a paragraph the second goes on with (one
+/// element of a Tagged PDF) was ended there by balancing, not by a break between paragraphs: the
+/// columns end with a continuous section break, so Word balances them too, though balancing left
+/// the last column shorter. Without the paragraph running on, the same columns were filled in
+/// turn.
+#[test]
+fn a_paragraph_cut_short_of_the_foot_shows_balanced_columns() {
+    use craft_wordmodel::section::SectionStart;
+    let size = 10.0;
+    let pitch = 2.6 * size;
+    let columns = |run_on: bool| {
+        let mut blocks = Vec::new();
+        for (c, (x0, x1, rows, name)) in [(72.0, 297.0, 10_u32, "Left"), (315.0, 540.0, 7, "Right")].into_iter().enumerate() {
+            for k in 0..rows {
+                let y = 700.0 - pitch * f64::from(k);
+                // Elements 0.. for the left column's paragraphs, 100.. for the right's; the right's
+                // first is the left's last when the paragraph runs on.
+                let element = if run_on && c == 1 && k == 0 { 9 } else { 100 * c as u32 + k };
+                blocks.push(Block {
+                    size,
+                    element: Some(element),
+                    ..block(&format!("{name} paragraph {k} runs across the whole of its column and wraps."), x0, y - 2.2 * size, x1, y)
+                });
+            }
+        }
+        Page { width: 612.0, height: 792.0, blocks, ..Page::default() }
+    };
+    // A page of one column that runs to the foot sets the margins.
+    let full = Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: (0..24)
+            .map(|k| {
+                let y = 72.0 + 26.0 * f64::from(k);
+                Block { size, ..block(&format!("Line {k} of a page set in one column."), 72.0, y, 540.0, y + size) }
+            })
+            .collect(),
+        ..Page::default()
+    };
+    let after = |run_on: bool| {
+        let doc = craft_docx::read(&docx(&[columns(run_on), full.clone()], "Columns")).unwrap();
+        let mut secs: Vec<(u32, SectionStart)> =
+            body_paragraphs(&doc).iter().filter_map(|p| p.section.as_ref()).map(|s| (s.columns.count, s.start)).collect();
+        secs.push((doc.last_section.columns.count, doc.last_section.start));
+        secs.windows(2).find(|w| w[0].0 == 2).map(|w| w[1].1)
+    };
+    assert_eq!(after(true), Some(SectionStart::Continuous), "cut short by balancing");
+    assert_eq!(after(false), Some(SectionStart::NextPage), "filled in turn");
+}
+
 /// A page set in two columns is a Word section of two columns as wide as the PDF's, the left
 /// column's text before the right's with no forced break between them, and the title above them
 /// in a section of one column.
