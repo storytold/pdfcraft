@@ -203,16 +203,9 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   template. Numbering starts again in a named area while what the area holds binds under the
   area's container (an area is no data scope), so a field in a named area and a same-named
   field beside the area have paths of their own and one data value. An unnamed exclusion group's buttons are named under `group[n]` by the layout and
-  the Tab order, as scripts name them. An event's work
-  doesn't grow with the changes the form already keeps: the template keeps (`memo`) the changes
-  last read, with the object they came from, the property tree each changed object was given,
-  and each field whose changes reach more than its tree (its validation, pictures or items), so
-  the next event neither checks the changes one by one nor builds those trees or reads those
-  fields again (two generations of each at most, each within 20,000 entries and 16 MiB, so a
-  script that gives an object new values event after event doesn't grow it without end). A
+  the Tab order, as scripts name them. A
   change makes at most what one object's budget allows; an item list's entries, outside that
-  budget, are the template's, as a change sets an entry but never adds one, and the memo counts
-  each copy of them.
+  budget, are the template's, as a change sets an entry but never adds one.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, `execEvent`, or

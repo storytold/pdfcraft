@@ -899,8 +899,8 @@ pub struct Template {
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
-    /// What this crate keeps for as long as the template lives (see [`crate::memo`]).
-    pub(crate) memo: crate::memo::Memo,
+    /// Who owns each SOM path the live form names, made once (see [`crate::script::OwnersOnce`]).
+    pub(crate) owners: crate::script::OwnersOnce,
     /// The objects are numbered as PdfCraft numbered them before it counted through unnamed
     /// subforms and areas: each container's children among themselves. So it reads a document
     /// it laid out then, whose saved paths are numbered so ([`crate::numbering::as_saved`]).

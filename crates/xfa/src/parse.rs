@@ -1521,7 +1521,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded,
         embedded_paths: Default::default(),
         cache: Default::default(),
-        memo: Default::default(),
+        owners: Default::default(),
         numbered_by_container: false,
     };
     tpl.embedded_paths = embedded_paths(&tpl);

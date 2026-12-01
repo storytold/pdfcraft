@@ -239,7 +239,7 @@ fn exactly_at<'a>(nodes: &'a [Node], name: &str, index: usize, depth: usize, rep
 /// call looks up the segments of `som`. `false` when the template has no object at `som`, and
 /// for the root and a page area themselves.
 pub fn som_is_shared(tpl: &Template, som: &str) -> bool {
-    tpl.memo.som_owners(tpl).shared(som)
+    tpl.owners.of(tpl).shared(som)
 }
 
 /// Whether the form keeps what scripts change about the properties of the object at the SOM
@@ -270,7 +270,7 @@ pub fn som_is_shared(tpl: &Template, som: &str) -> bool {
 /// out once per template ([`crate::script::SomOwners`]); each call looks up the segments of
 /// `som` once.
 pub fn som_made_once(tpl: &Template, som: &str) -> bool {
-    tpl.memo.som_owners(tpl).made_once(som)
+    tpl.owners.of(tpl).made_once(som)
 }
 
 /// [`som_made_once`] for one template, to ask away from it: on the thread scripts run on, by
@@ -283,7 +283,7 @@ pub struct SomPaths(std::sync::Arc<crate::script::SomOwners>);
 impl SomPaths {
     /// The paths of `tpl`.
     pub fn of(tpl: &Template) -> SomPaths {
-        SomPaths(std::sync::Arc::clone(tpl.memo.som_owners(tpl)))
+        SomPaths(std::sync::Arc::clone(tpl.owners.of(tpl)))
     }
 
     /// [`som_made_once`] of the template and `som`.

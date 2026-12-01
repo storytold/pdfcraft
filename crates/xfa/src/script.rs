@@ -85,6 +85,9 @@ pub struct LiveForm {
     pub truncated: bool,
 }
 
+/// The property changes as kept, by SOM path then property key (see [`Overrides::props`]).
+pub(crate) type PropMap = BTreeMap<String, BTreeMap<String, String>>;
+
 /// What scripts changed about the template's objects, by SOM path.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
@@ -94,9 +97,8 @@ pub struct Overrides {
     /// ([`crate::restyle::prop_key`]), the value set. Bounded by
     /// [`crate::restyle::MAX_PROP_OVERRIDES`] changes and
     /// [`crate::restyle::MAX_PROP_OVERRIDE_BYTES`] bytes; changed only through
-    /// [`Overrides::set_prop`], which keeps the count. Shared with the template's memo (see
-    /// [`overrides_of`]) until changed.
-    props: Arc<crate::memo::PropMap>,
+    /// [`Overrides::set_prop`], which keeps the count. Shared by clones until changed.
+    props: Arc<PropMap>,
     prop_count: usize,
     /// The copies of drawn edges and corners kept (`=` keys), at most
     /// [`crate::restyle::MAX_PROP_OVERRIDES`] too, so a file holds no more entries than reading
@@ -216,16 +218,15 @@ pub fn overrides(doc: &Document) -> Overrides {
     read_overrides(doc, None)
 }
 
-/// [`overrides`] for a document of the form `tpl`: when its property changes are the object this
-/// template's memo last read them from, they are taken from the memo rather than checked one by
-/// one again, so an event costs the same however many changes the form keeps.
+/// [`overrides`] for a document of the form `tpl`: a property change is kept only for an object
+/// `tpl` makes once ([`crate::som_made_once`]).
 pub fn overrides_of(doc: &Document, tpl: &Template) -> Overrides {
     read_overrides(doc, Some(tpl))
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Property changes read from documents (rather than taken from a memo), on this thread.
+    /// Property changes read from documents, on this thread.
     static KEPT_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Entries of documents' property changes looked at, kept or not, on this thread.
     static ENTRIES_LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -245,7 +246,6 @@ pub(crate) fn take_kept_read() -> usize {
 }
 
 fn read_overrides(doc: &Document, tpl: Option<&Template>) -> Overrides {
-    let memo = tpl.map(|t| &t.memo);
     let mut out = Overrides::default();
     let Some((_, acro)) = acroform(doc) else { return out };
     let Some(o) = acro.get(OVERRIDES_KEY).map(|o| doc.resolve(o)) else { return out };
@@ -265,18 +265,10 @@ fn read_overrides(doc: &Document, tpl: Option<&Template>) -> Overrides {
     // no more than a script could have made, and nothing a script couldn't have set. They are
     // read as [`set_overrides`] writes them, a dictionary for each path holding its strings: a
     // reference in their place is followed nowhere, so what is read is what the object itself
-    // holds, and the object can stand for it in the memo.
+    // holds.
     if let Some(object) = d.get(b"Props").map(|m| doc.resolve(m))
         && let Some(m) = object.as_dict()
     {
-        if let Some(kept) = memo.and_then(|memo| memo.kept(&object)) {
-            out.props = kept.props;
-            out.prop_count = kept.count;
-            out.prop_copies = kept.copies;
-            out.prop_bytes = kept.bytes;
-            out.dropped = kept.dropped;
-            return out;
-        }
         // An entry refused (invalid, or past a limit) is counted in `dropped` for a note. No
         // more entries than the limits allow (changes and copies, each up to the limit) are
         // looked at, and no more bytes decoded than those could take; the rest is counted
@@ -330,16 +322,6 @@ fn read_overrides(doc: &Document, tpl: Option<&Template>) -> Overrides {
                     out.dropped = out.dropped.saturating_add(1);
                 }
             }
-        }
-        if let Some(memo) = memo {
-            let kept = crate::memo::KeptProps {
-                props: Arc::clone(&out.props),
-                count: out.prop_count,
-                copies: out.prop_copies,
-                bytes: out.prop_bytes,
-                dropped: out.dropped,
-            };
-            memo.read(&object, kept);
         }
     }
     out
@@ -517,11 +499,11 @@ impl Walker<'_> {
         let mut props = None;
         let f = match self.ov.props.get(&som) {
             Some(sets) if crate::restyle::live_field_changes(sets) => {
-                changed = crate::memo::restyled_field(&self.tpl.memo, f, sets);
-                &*changed
+                changed = crate::restyle::restyled_field(f, sets);
+                &changed
             }
             Some(sets) => {
-                props = Some(crate::memo::applied(&self.tpl.memo, &f.common.props, sets));
+                props = Some(Arc::new(crate::restyle::apply_props(&f.common.props, sets).0));
                 f
             }
             None => f,
@@ -584,7 +566,7 @@ impl Walker<'_> {
         match self.sets(named, som) {
             // The tree is what restyling would give it (the changes applied to it), without
             // reading the object again.
-            Some(sets) => crate::memo::applied(&self.tpl.memo, &node.common().props, sets),
+            Some(sets) => Arc::new(crate::restyle::apply_props(&node.common().props, sets).0),
             None => Arc::clone(&node.common().props),
         }
     }
@@ -835,7 +817,7 @@ pub(crate) const MAX_REACHED: usize = 64;
 type Reached = (Vec<(usize, u8)>, String, usize);
 
 /// Who owns each SOM path the live form ([`form_tree_paged`]) names, made once per template
-/// and kept in its memo, so [`crate::som_made_once`] costs one look-up a segment of the path
+/// and kept with it ([`OwnersOnce`]), so [`crate::som_made_once`] costs one look-up a segment of the path
 /// and [`crate::som_is_shared`] one in each container a segment reaches (no more than
 /// [`MAX_REACHED`] a segment), however large the form is and however many paths are asked
 /// about.
@@ -868,9 +850,43 @@ pub(crate) struct SomOwners {
     bracketed: bool,
 }
 
+/// A template's [`SomOwners`], made the first time it is asked for and kept with the template:
+/// whether a path names an object made once is asked for every kept property change a file
+/// holds and every write a script makes, and working it out again each time would cost a walk
+/// of the whole template for each. Shared with those who ask away from the template
+/// ([`crate::SomPaths`]). Not part of the template: a clone starts empty, and two compare
+/// equal.
+#[derive(Default)]
+pub(crate) struct OwnersOnce(std::sync::OnceLock<Arc<SomOwners>>);
+
+impl OwnersOnce {
+    /// The owners of every path the live form of `tpl` (the template holding this) names.
+    pub(crate) fn of(&self, tpl: &Template) -> &Arc<SomOwners> {
+        self.0.get_or_init(|| Arc::new(SomOwners::of(tpl)))
+    }
+}
+
+impl Clone for OwnersOnce {
+    fn clone(&self) -> Self {
+        OwnersOnce::default()
+    }
+}
+
+impl PartialEq for OwnersOnce {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for OwnersOnce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnersOnce")
+    }
+}
+
 #[cfg(test)]
 thread_local! {
-    /// [`SomOwners`] made (rather than taken from a template's memo), on this thread.
+    /// [`SomOwners`] made (rather than taken from the template's [`OwnersOnce`]), on this thread.
     static OWNERS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Owners [`SomOwners::shared`] and [`SomOwners::made_once`] looked at, on this thread.
     static OWNERS_LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1423,13 +1439,11 @@ pub fn apply_overrides_split(tpl: &Template, ov: &Overrides) -> Applied {
 /// validation's format test, its calculation's override), for checks after the user changes
 /// its value; `None` when no template field is there. Only the field's own changes, kept by its
 /// SOM path, apply to it (what [`apply_overrides_split`] gives it in the template), so this
-/// restyles one field, not the form, and only once for the same changes:
-/// the field is taken from the template's memo ([`crate::memo::restyled_field`]), as the live
-/// form takes it, so the checks of later events don't read it again.
+/// restyles one field, not the form.
 pub fn field_now(tpl: &Template, ov: &Overrides, som: &str) -> Option<Field> {
     let f = crate::data::template_field(tpl, som)?;
     Some(match ov.props().get(som) {
-        Some(sets) => Field::clone(&crate::memo::restyled_field(&tpl.memo, f, sets)),
+        Some(sets) => crate::restyle::restyled_field(f, sets),
         None => f.clone(),
     })
 }

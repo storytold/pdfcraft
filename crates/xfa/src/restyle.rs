@@ -120,6 +120,8 @@ fn charged_size(list: &[Prop]) -> (usize, usize) {
 /// change to an entry the list doesn't have is left out, and the lists hold no more entries
 /// than the template's. Keys that are no property path are skipped.
 pub fn apply_props(base: &Props, sets: &BTreeMap<String, String>) -> (Props, bool) {
+    #[cfg(test)]
+    APPLIED.with(|c| c.set(c.get().saturating_add(1)));
     let mut out = base.clone();
     let mut bytes = charged_size(&out.elements).1;
     let mut cut = false;
@@ -364,6 +366,14 @@ pub(crate) fn restyle(node: &mut Node, sets: &BTreeMap<String, String>) -> bool 
 thread_local! {
     /// Objects [`restyle`] read again, on this thread.
     static RESTYLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Property trees [`apply_props`] made, on this thread.
+    static APPLIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many property trees [`apply_props`] has made on this thread, since the last call.
+#[cfg(test)]
+pub(crate) fn take_applied() -> usize {
+    APPLIED.with(|c| c.replace(0))
 }
 
 /// How many objects [`restyle`] has read again on this thread, since the last call.

@@ -12,7 +12,6 @@ pub mod fixtures;
 pub mod image;
 pub mod layout;
 pub mod linked_images;
-mod memo;
 pub mod model;
 mod numbering;
 pub mod packets;

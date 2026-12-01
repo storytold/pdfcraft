@@ -737,12 +737,13 @@ fn hostile_property_changes_stay_bounded() {
     assert!(ov.set_prop("form[0].plain[0]", "extras#8", Some("x"), "1").is_err(), "an occurrence past the limit");
     assert!(ov.set_prop("form[0].plain[0]", &["extras#0"; 9].join("/"), Some("x"), "1").is_err(), "deeper than the reader keeps");
     let objects = ov.props().len();
-    let _ = (take_restyled(), crate::memo::take_applied_made());
+    let _ = take_restyled();
     let applied = crate::apply_overrides_split(&t, &ov);
     assert_eq!(take_restyled(), objects, "each changed object read again once");
     let form = crate::layout::layout_with_overrides(&applied.template, None, &ov).unwrap();
+    let _ = take_applied();
     let live = crate::form_tree(&t, None, &ov);
-    assert!(crate::memo::take_applied_made() <= objects, "the live form makes each changed tree at most once");
+    assert!(take_applied() <= objects, "the live form makes each changed tree at most once");
     assert!(!form.pages.is_empty());
     let plain = live.root.children.iter().find(|n| n.name == "plain").unwrap();
     assert!(size_of(&plain.props.elements, 0).0 <= crate::parse::MAX_OBJECT_PROPS);
@@ -959,8 +960,8 @@ fn caption_and_item_changes_take_effect() {
 
 /// Review: the field a check after the user's entry reads (`field_now`) is restyled alone, not
 /// the whole form: on a form with 5,000 changed fields, 200 look-ups read that one field again
-/// once (counted; they rebuilt every field's properties each time before), and the field still
-/// has its own changes.
+/// once each (counted; they rebuilt every field's properties each time before), and the field
+/// still has its own changes.
 #[test]
 fn checks_after_an_entry_restyle_only_the_field() {
     let fields: String = (0..5_000).map(|i| format!(r#"<field name="f{i}" w="1in" h="0.3in"><ui><textEdit/></ui></field>"#)).collect();
@@ -971,12 +972,12 @@ fn checks_after_an_entry_restyle_only_the_field() {
         ov.set_prop(&format!("form[0].f{i}[0]"), "border#0/fill#0/color#0", Some("value"), "1,2,3").unwrap();
     }
     ov.set_prop("form[0].plain[0]", "validate#0/message#0/text#0", None, "Own message").unwrap();
-    let _ = (take_restyled(), crate::memo::take_fields_made());
+    let _ = take_restyled();
     for _ in 0..200 {
         let f = crate::field_now(&t, &ov, "form[0].plain[0]").unwrap();
         assert_eq!(f.validate_message.as_deref(), Some("Own message"));
     }
-    assert_eq!((take_restyled(), crate::memo::take_fields_made()), (1, 1), "the one field, read again once");
+    assert_eq!(take_restyled(), 200, "the one field, read again once a look-up");
 }
 
 /// Review: changes the pages don't show (a screen-reader text, metadata, named values) are kept
@@ -1089,8 +1090,8 @@ fn a_change_names_only_an_entry_the_list_holds() {
 
 /// Review r2 (H1): a form holding as many changes as it keeps, each to entry 999 of an item
 /// list of a field that has none (two to each of 5,000 fields), adds no entry: the live form's
-/// trees stay small and the fields' lists empty, the memo keeps every field for the next build
-/// (none made again), and each changed field is read again once (counted, not timed).
+/// trees stay small and the fields' lists empty, and each changed field is read again once for
+/// the layout and once for each build of the live form (counted, not timed).
 #[test]
 fn changes_to_far_list_entries_make_nothing() {
     let fields: String = (0..5_000).map(|i| format!(r#"<field name="f{i}" w="1in" h="0.2in"><ui><choiceList/></ui></field>"#)).collect();
@@ -1107,12 +1108,11 @@ fn changes_to_far_list_entries_make_nothing() {
     assert_eq!(take_restyled(), 5_000, "each changed field read again once");
     let form = crate::layout::layout_with_overrides(&applied.template, None, &ov).unwrap();
     assert!(!form.pages.is_empty());
-    let _ = crate::memo::take_fields_made();
+    let _ = take_restyled();
     let live = crate::form_tree(&t, None, &ov);
-    let made = crate::memo::take_fields_made();
+    let made = take_restyled();
     let live_again = crate::form_tree(&t, None, &ov);
-    assert_eq!(made, 5_000);
-    assert_eq!(crate::memo::take_fields_made(), 0, "the memo keeps every field for the next build");
+    assert_eq!((made, take_restyled()), (5_000, 5_000), "each changed field read again once a build");
     let elements: usize = live.root.children.iter().map(|n| size_of(&n.props.elements, 0).0).sum();
     assert!(elements <= 5_000 * 4, "{elements}");
     let items: usize = applied.template.root.children.iter().map(|n| if let Node::Field(f) = n { f.items.len() } else { 0 }).sum();
@@ -1120,21 +1120,151 @@ fn changes_to_far_list_entries_make_nothing() {
     assert_eq!(live_again.root.children.len(), live.root.children.len());
 }
 
-/// Review r2 (L1): the checks after an entry take the field from the template's memo
-/// (`field_now`): made once, then handed back; and building the live form again reads no
-/// object again.
+/// Review r2 (L1): the live form takes a change the field gives scripts only through its tree
+/// with that tree alone: building it reads no object again.
 #[test]
-fn checks_and_the_live_form_restyle_nothing_again() {
+fn the_live_form_reads_no_object_again_for_a_change_to_its_tree() {
     let t = template();
-    let mut ov = overrides("form[0].plain[0]", &[("validate#0/message#0/text#0", None, "Own message")]);
-    let _ = (crate::memo::take_fields_made(), take_restyled());
-    for _ in 0..3 {
-        assert!(crate::field_now(&t, &ov, "form[0].plain[0]").is_some());
-    }
-    assert_eq!(crate::memo::take_fields_made(), 1, "made once, then handed back");
-    ov.set_prop("form[0].later[0]", "border#0/edge#0/color#0", Some("value"), "1,2,3").unwrap();
-    let _ = crate::form_tree(&t, None, &ov);
+    let ov = overrides("form[0].later[0]", &[("border#0/edge#0/color#0", Some("value"), "1,2,3")]);
     let _ = take_restyled();
     let _ = crate::form_tree(&t, None, &ov);
-    assert_eq!(take_restyled(), 0, "the live form built again reads no object again");
+    assert_eq!(take_restyled(), 0, "the live form reads no object again");
+}
+
+/// A form of `n` fields and its document, each field with a kept tooltip change.
+fn form_with_kept_changes(n: usize) -> (pdfcraft_cos::Document, crate::model::Template, crate::script::Overrides) {
+    let fields: String = (0..n).map(|i| format!(r#"<field name="f{i}" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#)).collect();
+    let xdp = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+{fields}</subform></template></xdp:xdp>"#
+    );
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(crate::fixtures::shell(&xdp))).unwrap();
+    let tpl = crate::script::template_of(&doc).unwrap();
+    let mut ov = crate::script::Overrides::default();
+    for i in 0..n {
+        assert_eq!(ov.set_prop(&format!("form[0].f{i}[0]"), "assist#0/toolTip#0", None, &format!("Tip {i}")), Ok(true));
+    }
+    crate::script::set_overrides(&mut doc, &ov).unwrap();
+    (doc, tpl, ov)
+}
+
+/// Who owns which SOM path is worked out once per template, not for each path asked about
+/// or each property change read from a file: asking about 10,000 of the 20,000 fields of
+/// one unnamed subform takes one look-up per segment of each path, however wide the form,
+/// and each is its template object's alone (named, none is shared). Counted, not timed.
+#[test]
+fn who_owns_which_path_is_worked_out_once_per_template() {
+    let fields: String = (0..20_000).map(|i| format!(r#"<field name="f{i}" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#)).collect();
+    let xdp = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform layout="tb">{fields}</subform></subform></template></xdp:xdp>"#
+    );
+    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(crate::fixtures::shell(&xdp))).unwrap();
+    let tpl = crate::script::template_of(&doc).unwrap();
+    let _ = (crate::script::take_owners_made(), crate::script::take_owners_looked());
+    for i in 0..10_000 {
+        assert!(crate::som_made_once(&tpl, &format!("form[0].f{i}[0]")), "f{i}");
+    }
+    assert!(!crate::som_is_shared(&tpl, "form[0].f19999[0]"));
+    assert_eq!(crate::script::take_owners_made(), 1, "made once for the template");
+    // One owner per path: each field's name is its own.
+    assert_eq!(crate::script::take_owners_looked(), 10_000 + 1);
+    // A clone of the template (a template laid out again) starts its own.
+    let again = tpl.clone();
+    assert!(!crate::som_is_shared(&again, "form[0].f0[0]"));
+    assert_eq!(crate::script::take_owners_made(), 1);
+}
+
+/// The object of property changes is written over only when it is one the document added
+/// for them: one the file names (the catalog here) or another object added since is left
+/// alone, and the changes go in an object of their own.
+#[test]
+fn a_props_reference_to_another_object_is_never_written_over() {
+    use pdfcraft_cos::{Dict, Object};
+    let (mut doc, _, mut ov) = form_with_kept_changes(2);
+    let props_ref = |d: &pdfcraft_cos::Document| {
+        let root = d.root().unwrap();
+        let acro = d.get(root).as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| d.resolve(a)).unwrap();
+        let kept = acro.as_dict().and_then(|a| a.get(crate::script::OVERRIDES_KEY)).map(|o| d.resolve(o)).unwrap();
+        kept.as_dict().and_then(|k| k.get(b"Props")).and_then(Object::as_ref).unwrap()
+    };
+    // Its own object, written again in place.
+    let own = props_ref(&doc);
+    assert_eq!(ov.set_prop("form[0].f0[0]", "assist#0/toolTip#0", None, "Again"), Ok(true));
+    crate::script::set_overrides(&mut doc, &ov).unwrap();
+    assert_eq!(props_ref(&doc), own);
+    let annot = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::Name(b"Annot".to_vec()))])));
+    let catalog = doc.root().unwrap();
+    for target in [catalog, annot] {
+        let before = doc.get(target);
+        // The file's /Props names `target`.
+        let root = doc.root().unwrap();
+        let mut acro = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).unwrap();
+        let mut kept = acro.get(crate::script::OVERRIDES_KEY).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap();
+        kept.set(b"Props".to_vec(), Object::Ref(target));
+        acro.set(crate::script::OVERRIDES_KEY.to_vec(), Object::Dict(kept));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+        crate::script::set_overrides(&mut doc, &ov).unwrap();
+        if target == catalog {
+            assert!(doc.get(target).as_dict().is_some_and(|c| c.get(b"Pages").is_some()), "the catalog is whole");
+        } else {
+            assert_eq!(doc.get(target), before);
+        }
+        assert_ne!(props_ref(&doc), target);
+        assert_eq!(crate::script::overrides(&doc), ov);
+    }
+}
+
+/// The object of property changes this document added is freed when no change is left, so
+/// an incremental save doesn't write the changes nothing refers to any more.
+#[test]
+fn no_changes_left_frees_the_object_that_held_them() {
+    let (mut doc, _, _) = form_with_kept_changes(2);
+    let mut ov = crate::script::Overrides::default();
+    ov.presence.insert("form[0].f1[0]".into(), "hidden".into());
+    crate::script::set_overrides(&mut doc, &ov).unwrap();
+    let written = pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    assert!(!written.windows(5).any(|w| w == b"Tip 0"), "the changes are written though nothing refers to them");
+}
+
+/// Review r5 (D1): a path's changes named by reference, or a value named by one, are not
+/// followed (they are written in the object of changes itself): each is counted as refused,
+/// and the ones the object holds are read, whatever the referenced objects become.
+#[test]
+fn changes_named_by_reference_are_not_followed() {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+    let (mut doc, tpl, _) = form_with_kept_changes(3);
+    let tip = |tip: &str| Object::String(PdfString::text(tip));
+    let sets = |value: Object| Object::Dict(Dict::from_iter([(b"assist#0/toolTip#0".to_vec(), value)]));
+    let entry = doc.add(sets(tip("By reference")));
+    let value = doc.add(tip("Value by reference"));
+    let root = doc.root().unwrap();
+    let mut acro = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).unwrap();
+    let mut kept = acro.get(crate::script::OVERRIDES_KEY).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap();
+    let props = doc.add(Object::Dict(Dict::from_iter([
+        (b"form[0].f0[0]".to_vec(), Object::Ref(entry)),
+        (b"form[0].f1[0]".to_vec(), sets(Object::Ref(value))),
+        (b"form[0].f2[0]".to_vec(), sets(tip("Held"))),
+    ])));
+    kept.set(b"Props".to_vec(), Object::Ref(props));
+    acro.set(crate::script::OVERRIDES_KEY.to_vec(), Object::Dict(kept));
+    doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+    let _ = crate::script::take_kept_read();
+    let read = crate::script::overrides_of(&doc, &tpl);
+    let tips: Vec<_> = read.props().iter().map(|(som, m)| (som.as_str(), m.get("assist#0/toolTip#0").map(String::as_str))).collect();
+    assert_eq!(tips, [("form[0].f2[0]", Some("Held"))]);
+    assert_eq!(read.dropped, 2, "the two named by reference, counted for a note");
+    assert_eq!(crate::script::take_kept_read(), 1);
+    // The referenced objects change: the object of changes is the same, and so is what it
+    // gives.
+    doc.set(entry, sets(tip("Changed")));
+    doc.set(value, tip("Changed"));
+    assert_eq!(crate::script::overrides_of(&doc, &tpl), read);
+    assert_eq!(crate::script::overrides(&doc), read);
 }
