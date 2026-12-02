@@ -825,6 +825,9 @@ pub struct Attachment {
     pub has_description: bool,
     pub size: Option<usize>,
     pub source: AttachmentSource,
+    /// The annotation's object, or the document attachment's file specification object.
+    /// `None` for direct dictionaries, which have no stable identity across edits.
+    pub object: Option<(u32, u16)>,
 }
 
 /// Where an attachment lives (so its bytes can be fetched on demand).

@@ -94,6 +94,7 @@ impl Session {
         let id = DocId(self.next_id);
         let mut document = prepared.document;
         document.id = id;
+        document.source_id = id;
         // Trust or the interface language may have changed while it was prepared on another
         // thread.
         if !Arc::ptr_eq(&document.trust, &self.trust) {
@@ -378,6 +379,7 @@ impl Session {
         }
         Document {
             id: DocId(0),
+            source_id: DocId(0),
             name,
             path,
             bytes,

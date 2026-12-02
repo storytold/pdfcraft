@@ -14,8 +14,32 @@ use crate::{
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
 
+/// Identity of one embedded file in one loaded version of its parent PDF.
+/// Annotation positions can move; indirect object references remain stable across edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentIdentity {
+    document: DocId,
+    key: AttachmentKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AttachmentKey {
+    Document {
+        key: String,
+        object: (u32, u16),
+    },
+    Annotation((u32, u16)),
+    /// A direct dictionary has no stable reference; never reuse its position after an edit.
+    Indexed {
+        source: pdfcraft_render::AttachmentSource,
+        generation: u64,
+    },
+}
+
 pub struct Document {
     pub id: DocId,
+    /// The original open identity; a reload keeps `id` but receives a new source identity.
+    pub(crate) source_id: DocId,
     pub name: String,
     pub path: Option<String>,
     /// The working file: what Save writes.
@@ -426,6 +450,17 @@ impl Document {
             let cos = cos.ok_or("the document can't be read")?;
             measure::snap::geometry(&cos, page).map_err(|e| e.to_string())
         }
+    }
+
+    /// Identifies an attachment across parent edits, without aliasing a shifted annotation
+    /// index or an object number reused by a reloaded PDF.
+    pub fn attachment_identity(&self, attachment: &pdfcraft_render::Attachment) -> AttachmentIdentity {
+        let key = match (&attachment.source, attachment.object) {
+            (pdfcraft_render::AttachmentSource::Document { key }, Some(object)) => AttachmentKey::Document { key: key.clone(), object },
+            (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
+            (source, None) => AttachmentKey::Indexed { source: source.clone(), generation: self.generation },
+        };
+        AttachmentIdentity { document: self.source_id, key }
     }
 
     /// A counter that changes with every edit (for caches of derived data).

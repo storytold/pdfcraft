@@ -378,7 +378,14 @@ impl<'a> Inspector<'a> {
             .or_else(|| fallback(text_budget))
             .unwrap_or_else(|| "attachment".into());
         let has_description = d.is_some_and(|d| d.get(b"Desc").is_ok());
-        Attachment { name: display, description: d.and_then(|d| self.budgeted_text(d, b"Desc", text_budget)), has_description, size, source }
+        Attachment {
+            name: display,
+            description: d.and_then(|d| self.budgeted_text(d, b"Desc", text_budget)),
+            has_description,
+            size,
+            source,
+            object: self.resolved_id(spec),
+        }
     }
 }
 
