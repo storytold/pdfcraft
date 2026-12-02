@@ -419,6 +419,8 @@ impl PdfCraftApp {
             progress_requests: Vec::new(),
             progress_cards: Default::default(),
             password_prompt: None,
+            open_commands: Default::default(),
+            running_open_commands: false,
             unlock_prompt: None,
             screen_mode: Default::default(),
             host_dirty: None,
@@ -883,6 +885,7 @@ impl PdfCraftApp {
         }
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
+        self.resume_open_commands(ctx);
         self.sync_titles(ctx);
     }
 

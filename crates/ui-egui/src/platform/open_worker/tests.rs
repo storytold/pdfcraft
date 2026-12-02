@@ -747,7 +747,12 @@ fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_bac
             assert!(rig.password_dialog());
         }
         let ctx = rig.h.ctx.clone();
-        rig.h.state_mut().open_path_then(&ctx, &file.path(), command);
+        if command.is_some() {
+            rig.h.state_mut().open_path_then(&ctx, &file.path(), command);
+        } else {
+            let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
+            rig.h.state_mut().reopen_path(&file.path(), destination, false);
+        }
         if restore_again {
             let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
             rig.h.state_mut().reopen_path(&file.path(), destination, false);
@@ -816,5 +821,42 @@ fn commands_joining_an_open_keep_their_order_through_password_retries() {
         let original_doc = app.session.get(original).unwrap();
         assert_eq!(original_doc.info.pages.len(), original_pages);
         assert!(!original_doc.dirty, "the queued commands stay on their requested PDF");
+        let opened = doc.id;
+        assert!(rig.h.state_mut().execute(&ctx, "edit.redo"));
+        assert_eq!(
+            rig.h.state().session.get(opened).unwrap().info.pages.len(),
+            input_pages + 2,
+            "Redo restores the second insertion; a later edit would have cleared it"
+        );
+    }
+}
+
+#[test]
+fn open_commands_wait_for_their_dialog_or_picker_before_closing_the_pdf() {
+    for first in ["export.text", "file.open"] {
+        let mut rig = Rig::new();
+        let original = rig.h.state().active_ids().unwrap().1;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("operation-owner.pdf");
+        std::fs::write(&path, fixture(2)).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let ctx = rig.h.ctx.clone();
+        rig.h.state_mut().open_path_then(&ctx, &path, Some(first));
+        rig.h.state_mut().open_path_then(&ctx, &path, Some("file.close"));
+        rig.release();
+        let owner = rig.h.state().active_ids().unwrap().1;
+        assert_ne!(owner, original);
+        assert!(rig.h.state().session.get(owner).is_some(), "Close must wait while the first operation owns the PDF");
+        if first == "export.text" {
+            assert!(rig.export_open());
+            rig.press("Cancel");
+        } else {
+            assert!(rig.h.state().picks_pending());
+            assert!(rig.files.answer(Picked::Cancelled).is_some());
+        }
+        rig.h.run_steps(3);
+        assert!(rig.h.state().session.get(owner).is_none(), "the retained Close resumes after the operation finishes");
+        assert!(rig.h.state().session.get(original).is_some(), "the other PDF remains open");
+        assert!(rig.h.state().open_commands.is_empty());
     }
 }

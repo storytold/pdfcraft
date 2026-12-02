@@ -162,7 +162,7 @@ pub struct DocView {
     pub id: DocId,
     /// The document and attached file this tab was opened from, when a form or the Attachments
     /// panel opened it: asking for that attachment again comes back to this tab.
-    pub from_attachment: Option<(DocId, pdfcraft_render::AttachmentSource)>,
+    pub from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
     /// Everything the page body touches: the tools' and editors' state, the text selection, the pages placed.
