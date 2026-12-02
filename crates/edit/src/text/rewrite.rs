@@ -275,7 +275,9 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
     let mut drop = std::collections::HashSet::new();
     for line in lines {
         let copy = targets.iter().any(|target| {
-            let same_text = line.text.trim() == target.text.trim() || (line.origin.state.render_mode == 3) != (target.origin.state.render_mode == 3);
+            let same_text = line.text.trim() == target.text.trim()
+                || (line.origin.state.render_mode == 3) != (target.origin.state.render_mode == 3)
+                || redraws_part(line, target, area);
             same_text && overlaps_half(line.rect, target.rect, area) && on_same_baseline(line, target)
         });
         if copy {
@@ -283,6 +285,18 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
         }
     }
     drop
+}
+
+/// Whether `line` draws a piece of `target` again over the same glyphs: a date or a word a tool
+/// re-shows on its own over a line that already has it. Its text is part of the target's, and
+/// every word of it lies on one of the target's words. Left in place, the old piece would print
+/// over the new text.
+fn redraws_part(line: &TextLine, target: &TextLine, area: impl Fn([f64; 4]) -> f64 + Copy) -> bool {
+    let part = line.text.trim();
+    !part.is_empty()
+        && !line.ink.is_empty()
+        && target.text.contains(part)
+        && line.ink.iter().all(|word| target.ink.iter().any(|on| overlaps_half(*word, *on, area)))
 }
 
 fn overlaps_half(a: [f64; 4], b: [f64; 4], area: impl Fn([f64; 4]) -> f64) -> bool {

@@ -7267,6 +7267,25 @@ fn a_line_drawn_twice_is_replaced_everywhere() {
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Hello there", "world"]);
 }
 
+/// A tool that re-shows one piece of a line on its own (the date of "Approximate start:
+/// ____01/15/2026" drawn a second time over the first) left that piece behind when the line was
+/// edited: the old date printed over the new one, in doubled, interleaved characters. The same
+/// date elsewhere on the page is not a copy and stays.
+#[test]
+fn a_piece_of_a_line_drawn_again_goes_with_the_line() {
+    let src = "BT /F1 12 Tf 72 700 Td (Approximate start: ) Tj ET BT /F1 12 Tf 174.7 700 Td (____) Tj ET \
+               BT /F1 12 Tf 201.4 700 Td (01/15/2026) Tj ET BT /F1 12 Tf 201.4 700 Td (01/15/2026) Tj ET \
+               BT /F1 12 Tf 72 600 Td (01/15/2026) Tj ET";
+    let mut doc = text_page(src);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let line = blocks.iter().position(|b| b.text.starts_with("Approximate")).unwrap();
+    text::replace_block(&mut doc, 0, line, "Approximate start: ____02/20/2099").unwrap();
+    let doc = reopen(&doc);
+    let mut texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["01/15/2026", "Approximate start: ____02/20/2099"], "the redrawn date went with its line; the other stayed");
+}
+
 #[test]
 fn replacing_a_line_keeps_a_distinct_nearby_line() {
     // 12 pt lines 6 pt apart: the glyph boxes overlap by more than half the smaller box,
