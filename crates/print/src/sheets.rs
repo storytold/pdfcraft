@@ -379,25 +379,24 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
             for &p in &pages {
                 let d = sizes[p];
                 let size = oriented(paper, settings.orientation, d.0 > d.1);
-                // Each tile shows `step` of the scaled page plus `overlap` shared with the next.
                 let (tw, th) = (size.0 - 2.0 * MARGIN, size.1 - 2.0 * MARGIN);
-                if overlap * 2.0 >= tw.min(th) {
-                    return Err(PrintError::Invalid("the overlap is larger than the tile".into()));
-                }
-                let (sw, sh) = (d.0 * s, d.1 * s);
-                let (stepx, stepy) = (tw - overlap, th - overlap);
-                let nx = (((sw - overlap) / stepx).ceil() as usize).max(1);
-                let ny = (((sh - overlap) / stepy).ceil() as usize).max(1);
-                // The counts saturate at usize::MAX for a huge scale, so their product can overflow.
-                if nx.checked_mul(ny).is_none_or(|n| n > 1024) {
-                    return Err(PrintError::Invalid("the poster would need more than 1024 sheets".into()));
-                }
-                // Tiles from the top-left, row by row.
-                for ty in 0..ny {
-                    for tx in 0..nx {
-                        // The window into the scaled page (scaled display space, y up).
-                        let wx0 = tx as f64 * stepx;
-                        let wy1 = sh - ty as f64 * stepy;
+                let sh = d.1 * s;
+                let grid = craft_pages::poster::PosterGrid::new([d.0 * s, sh], [tw, th], overlap, None, 1024).map_err(|error| {
+                    use craft_pages::poster::PosterError;
+                    PrintError::Invalid(
+                        match error {
+                            PosterError::Geometry => "invalid tile scale or overlap",
+                            PosterError::Overlap => "the overlap is larger than the tile",
+                            PosterError::SheetLimit => "the poster would need more than 1024 sheets",
+                        }
+                        .into(),
+                    )
+                })?;
+                for ty in 0..grid.rows {
+                    for tx in 0..grid.columns {
+                        // Poster offsets start at the top left. PDF display space has y pointing up.
+                        let [wx0, top] = grid.offset(tx, ty);
+                        let wy1 = sh - top;
                         let matrix = Matrix([s, 0.0, 0.0, s, MARGIN - wx0, size.1 - MARGIN - wy1]);
                         let clip = [wx0 / s, (wy1 - th) / s, (wx0 + tw) / s, wy1 / s];
                         let mut sheet = Sheet { size, placed: vec![Placement { page: p, matrix, clip }], ..Sheet::default() };

@@ -1,7 +1,7 @@
-name: Verify shared page order with PdfCraft
+name: Verify shared poster tiling with PdfCraft
 on:
   push:
-    branches: [verify/pdfcraft-print-sheet-order-ubuntu]
+    branches: [verify/pdfcraft-poster-4859]
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_NET_GIT_FETCH_WITH_CLI: true
-      SHARED_REV: 15b31f021a03d7fa2cfa31998c6f752304e70482
+      SHARED_REV: 8a51cabc3c58cf2f0ccc7b82b6d886f646753e87
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -30,6 +30,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p craft-pages 2>&1 | tee "$RUNNER_TEMP/shared-page-tests.log"
+          grep -E 'exact_edges_overlap_and_offset_origin_select_the_expected_poster_sheets.*ok' "$RUNNER_TEMP/shared-page-tests.log"
           grep -E 'reading_the_folded_booklet_or_cut_piles_recovers_the_selection.*ok' "$RUNNER_TEMP/shared-page-tests.log"
       - name: Run the PdfCraft print suite with the same shared revision
         if: ${{ !cancelled() }}
@@ -49,5 +50,7 @@ jobs:
               path.write_text(original.replace(baseline, os.environ["SHARED_REV"]))
           PY
           cargo test --locked -p pdfcraft-print --lib 2>&1 | tee "$RUNNER_TEMP/pdf-print-tests.log"
+          grep -E 'posters_tile_with_overlap.*ok' "$RUNNER_TEMP/pdf-print-tests.log"
+          grep -E 'huge_posters_are_refused_at_the_sheet_limit.*ok' "$RUNNER_TEMP/pdf-print-tests.log"
           grep -E 'booklets_pair_pages_for_folding.*ok' "$RUNNER_TEMP/pdf-print-tests.log"
           grep -E 'cut_stack_keeps_piles_in_order_and_blanks_in_place.*ok' "$RUNNER_TEMP/pdf-print-tests.log"
