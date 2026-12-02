@@ -70,6 +70,9 @@ pub struct XfaEvent {
     /// a message asks the user when the viewer can ask ([`crate::xfa_session::XfaSession::with_prompts`]),
     /// and otherwise gets its buttons' safe default.
     pub answers: Vec<Option<String>>,
+    /// The form's datasets packet as text, for `saveXML` and `loadXML` on the data (`None`: the
+    /// form has none, and its data reads as empty). Read only when a script asks for it.
+    pub datasets: Option<std::sync::Arc<str>>,
 }
 
 /// About the document.
@@ -128,6 +131,11 @@ pub enum XfaEffect {
     Relayout,
     /// `app.runtimeHighlight = on`.
     Highlight(bool),
+    /// `xfa.datasets.data.loadXML(…)`: the form's data is now this data element (XML, the
+    /// XFA data namespace declared on it), and the form is merged with it again.
+    LoadData {
+        xml: String,
+    },
 }
 
 /// What running a script did.
@@ -237,6 +245,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
+        XfaEffect::LoadData { xml } => xml.len(),
         XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
         XfaEffect::Print
         | XfaEffect::SaveAs

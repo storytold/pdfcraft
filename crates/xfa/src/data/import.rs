@@ -278,6 +278,14 @@ pub(super) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError
     }
 }
 
+/// The `xfa:datasets` element as written (the namespaces it uses declared on it), as scripts
+/// read it (`xfa.datasets.saveXML()`), whether the XFA is split in packets or one XDP stream:
+/// `None` when the form has none or it can't be read.
+pub fn datasets_text(doc: &Document) -> Option<String> {
+    let packet = datasets_packet(doc).ok().flatten()?;
+    datasets_markup(&packet).ok().flatten().map(|(datasets, _)| datasets)
+}
+
 /// The data to export, as Acrobat's Export Data writes it: `xdp` false gives an XML document
 /// holding the data alone (the form's root data node at the root, or the data element when
 /// there are several); true gives an XDP holding the whole datasets and a reference to the

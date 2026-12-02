@@ -1242,7 +1242,7 @@ fn prop_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 }
 
 /// An error a script can catch, named `GeneralError` as the object model's own failures are.
-fn general_error(ctx: &mut Context, message: &str) -> JsError {
+pub(super) fn general_error(ctx: &mut Context, message: &str) -> JsError {
     let e = JsNativeError::error().with_message(message.to_string()).into_opaque(ctx);
     // Setting a data property on a fresh ordinary error object cannot fail; if it ever did, the
     // error keeps the name `Error` and is still thrown.
