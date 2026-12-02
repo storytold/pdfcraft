@@ -120,9 +120,9 @@ fn without_subset_tag(name: &str) -> &str {
     }
 }
 
-/// Installed Windows faces an Identity CID font may name, by the name a PDF gives them and the
-/// file in the Fonts folder that holds them. The file is only where to look: the face drawn is
-/// the one in it that carries the name ([`named_face_in`]).
+/// Installed Windows faces an Identity CID font, or one of a producer's own collection, may name,
+/// by the name a PDF gives them and the file in the Fonts folder that holds them. The file is only
+/// where to look: the face drawn is the one in it that carries the name ([`named_face_in`]).
 const WINDOWS_NAMED_FACES: &[(&str, &str)] = &[
     ("SimSun", "simsun.ttc"),
     ("NSimSun", "simsun.ttc"),
@@ -146,14 +146,34 @@ const WINDOWS_NAMED_FACES: &[(&str, &str)] = &[
     ("MalgunGothic", "malgun.ttf"),
     ("Gulim", "gulim.ttc"),
     ("Batang", "batang.ttc"),
+    ("ArialMT", "arial.ttf"),
+    ("Arial", "arial.ttf"),
+    ("Arial-BoldMT", "arialbd.ttf"),
+    ("Arial-ItalicMT", "ariali.ttf"),
+    ("Arial-BoldItalicMT", "arialbi.ttf"),
+    ("TimesNewRomanPSMT", "times.ttf"),
+    ("TimesNewRoman", "times.ttf"),
+    ("TimesNewRomanPS-BoldMT", "timesbd.ttf"),
+    ("TimesNewRomanPS-ItalicMT", "timesi.ttf"),
+    ("TimesNewRomanPS-BoldItalicMT", "timesbi.ttf"),
 ];
 
 /// Listed families whose bold is a face of its own, in a file of its own. Windows draws a bold
 /// request for such a family (a PDF writes it as `MicrosoftJhengHei,Bold`) with that face when its
 /// file is installed, so the font's CIDs are the bold face's glyph ids, which differ from the
 /// regular face's. For the other listed families, bold is the regular face emboldened.
-const WINDOWS_BOLD_FACES: &[(&str, &str)] =
-    &[("MicrosoftYaHei", "msyhbd.ttc"), ("MicrosoftJhengHei", "msjhbd.ttc"), ("MalgunGothic", "malgunbd.ttf")];
+const WINDOWS_BOLD_FACES: &[(&str, &str)] = &[
+    ("MicrosoftYaHei", "msyhbd.ttc"),
+    ("MicrosoftJhengHei", "msjhbd.ttc"),
+    ("MalgunGothic", "malgunbd.ttf"),
+    ("Arial", "arialbd.ttf"),
+    ("TimesNewRoman", "timesbd.ttf"),
+];
+
+/// Listed names whose italic is a face of its own that a `,Italic`-style suffix asks for. The
+/// italic face numbers its glyphs differently and is drawn slanted, so such a request gets no
+/// installed face here and keeps the standard substitute.
+const WINDOWS_SEPARATE_ITALIC: &[&str] = &["Arial", "ArialMT", "TimesNewRoman", "TimesNewRomanPSMT"];
 
 /// How a font name is compared with a face's names: without a subset tag or a `,Bold`-style
 /// suffix (which [`asks_for_bold`] reads), ASCII letters and digits only, in lower case, so
@@ -169,6 +189,12 @@ fn face_key(name: &str) -> Option<String> {
 /// Whether `name` asks for its face in bold with a `,Bold`-style suffix (`,Bold`, `,BoldItalic`).
 fn asks_for_bold(name: &str) -> bool {
     without_subset_tag(name).split_once(',').is_some_and(|(_, style)| style.to_ascii_lowercase().contains("bold"))
+}
+
+/// Whether `name` asks for its face in italic with a `,Italic`-style suffix (`,Italic`,
+/// `,BoldItalic`).
+fn asks_for_italic(name: &str) -> bool {
+    without_subset_tag(name).split_once(',').is_some_and(|(_, style)| style.to_ascii_lowercase().contains("italic"))
 }
 
 /// The face, in `dir`, that the Identity CID font named `name` was made with, as `(bytes, face
@@ -211,13 +237,14 @@ fn face_named(bytes: &[u8], wanted: impl Fn(StringId, &str) -> bool) -> Option<u
 
 /// The installed face to draw a CID font of `query`'s collection with, as `(data, face index)`.
 /// `None` when it is turned off, the collection isn't one of the four, or nothing fits; for the
-/// Identity collection, when the font doesn't name an installed Windows face ([`named_face_in`]).
+/// Identity collection or a producer's own, whose CIDs are glyph ids of the font they name, when
+/// the font doesn't name an installed Windows face ([`named_face_in`]).
 pub(crate) fn fallback(query: &FallbackFontQuery) -> Option<(FontData, u32)> {
     if cfg!(target_arch = "wasm32") || std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
         return None;
     }
     let collection = &query.character_collection.as_ref()?.family;
-    if *collection == CidFamily::AdobeIdentity {
+    if matches!(collection, CidFamily::AdobeIdentity | CidFamily::Custom { .. }) {
         if !cfg!(windows) {
             return None;
         }
@@ -225,7 +252,10 @@ pub(crate) fn fallback(query: &FallbackFontQuery) -> Option<(FontData, u32)> {
         let key = face_key(name)?;
         // Keyed by a name the table lists and whether it asks for bold, so the cache holds at
         // most two entries per listed face, and a bold face is never taken for the regular one.
-        if !WINDOWS_NAMED_FACES.iter().any(|(listed, _)| face_key(listed).as_deref() == Some(key.as_str())) {
+        let is_key = |listed: &str| face_key(listed).as_deref() == Some(key.as_str());
+        if !WINDOWS_NAMED_FACES.iter().any(|(listed, _)| is_key(listed))
+            || (asks_for_italic(name) && WINDOWS_SEPARATE_ITALIC.iter().any(|listed| is_key(listed)))
+        {
             return None;
         }
         type Named = HashMap<(String, bool), Option<(Arc<Vec<u8>>, u32)>>;

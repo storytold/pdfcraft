@@ -24,6 +24,11 @@ fn page(embed: bool) -> Vec<u8> {
 /// `/Identity-H`, its descendant a CIDFontType2 of the Adobe-Identity collection named `name`,
 /// without `/ToUnicode`, and with `file` as its `/FontFile2` when given.
 fn identity_page(name: &str, gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
+    collection_page(name, ("Adobe", "Identity"), gids, file)
+}
+
+/// [`identity_page`] with the descendant's CIDs of `(registry, ordering)`.
+fn collection_page(name: &str, (registry, ordering): (&str, &str), gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
     let codes: String = gids.iter().map(|g| format!("{g:04X}")).collect();
     let body = format!("BT /F1 60 Tf 10 20 Td <{codes}> Tj ET");
     let mut objects = vec![
@@ -34,7 +39,7 @@ fn identity_page(name: &str, gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
         format!("<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [6 0 R] >>"),
         format!(
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} \
-             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /DW 700 >>"
+             /CIDSystemInfo << /Registry ({registry}) /Ordering ({ordering}) /Supplement 0 >> /FontDescriptor 7 0 R /DW 700 >>"
         ),
         format!(
             "<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [-700 -300 2600 1100] \
@@ -136,4 +141,51 @@ fn windows_draws_an_identity_simsun_font_on_screen_only() {
     };
     assert!(ink(RenderConfig::default().on_screen()) > 100, "the installed SimSun draws it on screen");
     assert_eq!(ink(RenderConfig::default()), 0, "exports use no installed face");
+}
+
+/// Through the viewer's own font resolver, on Windows: an Arial or a Times New Roman Identity font
+/// the document doesn't embed, its CIDs the installed face's glyph ids for Vietnamese letters,
+/// draws on screen as it does with that face embedded, with Identity CIDs or a producer's own
+/// collection. Before, a standard font stood in and drew the letters past its own glyphs blank.
+/// An `,Italic` request keeps the standard font. Skipped where a face isn't installed or installed faces are turned off.
+#[cfg(windows)]
+#[test]
+fn windows_draws_a_non_embedded_arial_or_times_font_with_the_installed_face() {
+    use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
+    if std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
+        eprintln!("installed faces are turned off: skipped");
+        return;
+    }
+    let fonts = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from)
+        .join("Fonts");
+    let render = |bytes: Vec<u8>, config: RenderConfig| {
+        let mut renderer = PageRenderer::new(Arc::new(bytes), config);
+        let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(image.error.is_none(), "{:?}", image.error);
+        image.rgba
+    };
+    for (name, file) in [("ArialMT", "arial.ttf"), ("TimesNewRomanPSMT", "times.ttf")] {
+        let Ok(face) = std::fs::read(fonts.join(file)) else {
+            eprintln!("{file} is not installed here: skipped");
+            continue;
+        };
+        let font = skrifa::FontRef::new(&face).unwrap();
+        // "Người", by the installed face's own glyph ids.
+        let gids: Vec<u32> = "Ng\u{1B0}\u{1EDD}i".chars().map(|c| font.charmap().map(c).expect("the face maps it").to_u32()).collect();
+        for collection in [("Adobe", "Identity"), ("Producer", "Custom")] {
+            let embedded = render(collection_page(name, collection, &gids, Some(&face)), RenderConfig::default().on_screen());
+            let page = collection_page(name, collection, &gids, None);
+            assert!(render(page.clone(), RenderConfig::default().on_screen()) == embedded, "{name} {collection:?}: drawn as embedded");
+            assert!(render(page, RenderConfig::default()) != embedded, "{name} {collection:?}: exports use no installed face");
+        }
+        // An italic request names a face of its own, numbered and slanted otherwise, so it is
+        // drawn on screen as in an export, not with the regular face.
+        let italic = collection_page(&format!("{name},Italic"), ("Adobe", "Identity"), &gids, None);
+        assert!(
+            render(italic.clone(), RenderConfig::default().on_screen()) == render(italic, RenderConfig::default()),
+            "{name},Italic: not the regular face"
+        );
+    }
 }
