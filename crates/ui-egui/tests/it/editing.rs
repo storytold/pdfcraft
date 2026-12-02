@@ -3100,6 +3100,7 @@ fn replace_pages_dialog_swaps_page_content() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Dialog, "Replace Pages");
     type_spin(&mut h, "Replacement: pages of other.pdf", "5");
+    type_spin(&mut h, "to (of 5)", "5");
     egui_kittest::kittest::Queryable::get_by_label(&h, "OK").click();
     h.run_steps(3);
     let s = h.state();
@@ -3205,7 +3206,7 @@ fn replace_split_selection_keeps_the_unchecked_page() {
     egui_kittest::kittest::Queryable::get_by_label(&fewer, "OK").click();
     fewer.run_steps(3);
     assert_eq!(texts_of(fewer.state(), 0), ["Single 1"]);
-    assert_eq!(fewer.state().views[0].selected.iter().copied().collect::<Vec<_>>(), [0]);
+    assert_eq!(fewer.state().views[0].selected.items.to_vec(), [0]);
 
     // Replacing 1 page with a 3-page replacement range inserts the extra 2 pages right after it and selects all 3.
     let mut more = open(&[1]);
@@ -3218,7 +3219,7 @@ fn replace_split_selection_keeps_the_unchecked_page() {
     egui_kittest::kittest::Queryable::get_by_label(&more, "OK").click();
     more.run_steps(3);
     assert_eq!(texts_of(more.state(), 0), ["Original 1", "Replacement 2", "Replacement 3", "Replacement 4", "Original 3"]);
-    assert_eq!(more.state().views[0].selected.iter().copied().collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(more.state().views[0].selected.items.to_vec(), [1, 2, 3]);
     more.state_mut().undo(&egui::Context::default());
     more.run_steps(2);
     assert_eq!(texts_of(more.state(), 0), ["Original 1", "Original 2", "Original 3"]);
