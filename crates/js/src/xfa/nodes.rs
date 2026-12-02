@@ -264,7 +264,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "getAttribute" => node_method(ctx, idx, props::get_attribute),
         "getElement" => node_method(ctx, idx, props::get_element),
         "isPropertySpecified" => node_method(ctx, idx, props::is_property_specified),
-        "setAttribute" | "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
+        "execEvent" => node_method(ctx, idx, super::events::exec_event),
+        "setAttribute" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
             function(ctx, NativeFunction::from_fn_ptr(noop)).into()
         }
         "toString" | "valueOf" | "toJSON" => function(ctx, NativeFunction::from_fn_ptr(node_to_string)).into(),
@@ -273,6 +274,14 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             if let Some(child) = other.strip_prefix('_') {
                 let exists = child_named(&host(ctx)?.borrow(), idx, child).is_some();
                 return if exists { instance_manager(ctx, idx, child) } else { Ok(JsValue::undefined()) };
+            }
+            // An `<event>` by its name (`event__click`), after a child of that name.
+            let event = match child_named(&host(ctx)?.borrow(), idx, other) {
+                Some(_) => None,
+                None => props::named_event(&host(ctx)?.borrow(), idx, other),
+            };
+            if let Some(path) = event {
+                return props::prop_object(ctx, idx, &path);
             }
             // `#border`: the property, whatever the children are called.
             if let Some(prop) = other.strip_prefix('#').filter(|p| props::NODE_PROPS.contains(p)) {

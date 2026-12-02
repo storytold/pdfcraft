@@ -5,8 +5,8 @@ use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
 use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
 use super::{
-    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
-    printf, printx, s, scand, text,
+    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, Source, arg, data_object, function, js_string, platform,
+    printd, printf, printx, s, scand, text,
 };
 
 // ── xfa.host, xfa.layout, xfa.event, app, console ───────────────────────────────────────────
@@ -328,62 +328,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         }
         out
     };
-    // Names that stay what JavaScript (or this host) means by them: a field called `Date`
-    // is reached as `this.parent.Date` or by resolveNode.
-    const RESERVED: &[&str] = &[
-        "xfa",
-        "event",
-        "app",
-        "console",
-        "util",
-        "this",
-        "__xfa_this",
-        "__xfa_src",
-        "eval",
-        "arguments",
-        "globalThis",
-        "window",
-        "undefined",
-        "NaN",
-        "Infinity",
-        "Object",
-        "Function",
-        "Array",
-        "Number",
-        "String",
-        "Boolean",
-        "Symbol",
-        "Date",
-        "RegExp",
-        "Error",
-        "TypeError",
-        "RangeError",
-        "SyntaxError",
-        "Math",
-        "JSON",
-        "Map",
-        "Set",
-        "WeakMap",
-        "WeakSet",
-        "Promise",
-        "Proxy",
-        "Reflect",
-        "parseInt",
-        "parseFloat",
-        "isNaN",
-        "isFinite",
-        "encodeURIComponent",
-        "decodeURIComponent",
-        "encodeURI",
-        "decodeURI",
-        "escape",
-        "unescape",
-        "BigInt",
-        "ArrayBuffer",
-        "DataView",
-        "Intl",
-    ];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
+    let mut named: HashSet<String> = HashSet::new();
     for scope in scopes {
         let kids: Vec<(usize, String, bool)> = {
             let h = host(ctx)?.borrow();
@@ -402,11 +348,77 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 let im = instance_manager(ctx, scope, &name)?;
                 ctx.register_global_property(JsString::from(format!("_{name}").as_str()), im, rw)?;
             }
+            if repeatable {
+                named.insert(format!("_{name}"));
+            }
+            named.insert(name.clone());
             defined.insert(name);
         }
     }
+    // What `execEvent` runs a JavaScript handler with, and the names given above, which a
+    // handler on another node sees only where its own scope has them.
+    let exec = ctx.eval(Source::from_bytes(super::events::EXEC_SOURCE))?;
+    ctx.register_global_property(JsString::from(super::events::EXEC), exec, Attribute::CONFIGURABLE)?;
+    host(ctx)?.borrow_mut().exec.globals = named;
     Ok(())
 }
+
+/// Names that stay what JavaScript (or this host) means by them: a field called `Date` is reached
+/// as `this.parent.Date` or by resolveNode. A handler `execEvent` runs keeps them too.
+pub(super) const RESERVED: &[&str] = &[
+    "xfa",
+    "event",
+    "app",
+    "console",
+    "util",
+    "this",
+    "__xfa_this",
+    "__xfa_src",
+    super::events::EXEC,
+    "eval",
+    "arguments",
+    "globalThis",
+    "window",
+    "undefined",
+    "NaN",
+    "Infinity",
+    "Object",
+    "Function",
+    "Array",
+    "Number",
+    "String",
+    "Boolean",
+    "Symbol",
+    "Date",
+    "RegExp",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "Math",
+    "JSON",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "Promise",
+    "Proxy",
+    "Reflect",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "escape",
+    "unescape",
+    "BigInt",
+    "ArrayBuffer",
+    "DataView",
+    "Intl",
+];
 
 fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
