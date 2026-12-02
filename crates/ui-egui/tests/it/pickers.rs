@@ -926,9 +926,15 @@ fn attachment_fixture() -> Vec<u8> {
 
 /// A one-page PDF with one embedded file whose /UF name is `name`.
 fn attachment_pdf(name: &str, data: &[u8]) -> Vec<u8> {
+    attachment_pdf_with("", name, data)
+}
+
+/// [`attachment_pdf`] with `catalog` (say a `/Collection`) added to its catalog; the embedded
+/// file's key in the name tree is `notes.txt`.
+fn attachment_pdf_with(catalog: &str, name: &str, data: &[u8]) -> Vec<u8> {
     let uf = std::iter::once(0xfeffu16).chain(name.encode_utf16()).map(|c| format!("{c:04X}")).collect::<String>();
     let objs: [Vec<u8>; 5] = [
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 5 0 R] >> >> >>".to_vec(),
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} /Names << /EmbeddedFiles << /Names [(notes.txt) 5 0 R] >> >> >>").into_bytes(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_vec(),
         [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat(),
@@ -1090,31 +1096,42 @@ fn a_saved_attachment_carries_the_documents_zone() {
     }
 }
 
-/// Windows: a PDF attachment opened in a tab keeps the Mark-of-the-Web of the document it came
-/// from, so what Split, Extract and Save As write from that tab carries it, or the Internet zone
-/// when the document has none (#7888).
+/// Windows: a PDF attachment opened in a tab, by the reader or as the document a portfolio
+/// presents first, keeps the Mark-of-the-Web of the document it came from, so what Split, Extract
+/// and Save As write from that tab carries it, or the Internet zone when the document has none
+/// (#7888).
 #[cfg(windows)]
 #[test]
 fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
     let dir = AttachmentDir::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/outer.pdf\r\n";
     let outer = attachment_pdf("inner.pdf", &fixture(2));
     let mail = dir.0.join("from mail.pdf");
     std::fs::write(&mail, &outer).unwrap();
-    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/outer.pdf\r\n";
     std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
     let local = dir.0.join("local.pdf");
     std::fs::write(&local, &outer).unwrap();
+    // A portfolio opens the document its `/Collection /D` names in a tab on its own.
+    let portfolio = attachment_pdf_with("/Collection << /D (notes.txt) >>", "inner.pdf", &fixture(2));
+    let mailed_portfolio = dir.0.join("portfolio from mail.pdf");
+    std::fs::write(&mailed_portfolio, &portfolio).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mailed_portfolio.display()), zone).unwrap();
     let files = Arc::new(ScriptedFiles::held());
     let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
-    for (i, (parent, expected)) in [(&mail, zone), (&local, pdfcraft_platform::zone::INTERNET_ZONE)].into_iter().enumerate() {
+    let parents =
+        [(&mail, &outer, zone, false), (&local, &outer, pdfcraft_platform::zone::INTERNET_ZONE, false), (&mailed_portfolio, &portfolio, zone, true)];
+    for (i, (parent, bytes, expected, presents)) in parents.into_iter().enumerate() {
         let ctx = h.ctx.clone();
-        h.state_mut().open_bytes(&ctx, &format!("outer{i}.pdf"), Some(parent.to_string_lossy().into_owned()), outer.clone()).unwrap();
-        h.steps(2);
-        let parent_id = h.state().views.last().unwrap().id;
         let tabs = h.state().views.len();
-        h.state_mut().attachment_action(&ctx, parent_id, 0, true);
-        h.steps(2);
-        assert_eq!(h.state().views.len(), tabs + 1, "parent {i}: the attachment opens as a tab");
+        h.state_mut().open_bytes(&ctx, &format!("outer{i}.pdf"), Some(parent.to_string_lossy().into_owned()), bytes.clone()).unwrap();
+        h.steps(4);
+        if !presents {
+            let parent_id = h.state().views.last().unwrap().id;
+            h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+            h.steps(2);
+        }
+        assert_eq!(h.state().views.len(), tabs + 2, "parent {i}: the attachment opens as a tab");
+        assert_eq!(h.state().active, Some(tabs + 1), "parent {i}: the attachment's tab is in front");
         let written_into = |folder: &std::path::Path| std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
 
         let split = dir.0.join(format!("split{i}"));
