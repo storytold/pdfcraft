@@ -2025,6 +2025,53 @@ fn padded_runs_stay_one_reading_block() {
     assert_eq!(blocks, ["AB        CD"], "reading keeps the row it always grouped");
 }
 
+/// #7086: a negative numeric cell is not a dash list marker, so the tight cross-object cap still
+/// keeps it apart from its neighbour.
+#[test]
+fn a_negative_numeric_cell_is_not_a_list_marker() {
+    let w = |s: &str| pdfcraft_fonts::helvetica_width(s, 10.0);
+    let gutter = w(" ") + 0.9 * 10.0;
+    let rhs = 72.0 + w("-10") + gutter;
+    let content = format!(
+        "BT /F1 10 Tf 1 0 0 1 72 700 Tm (-10) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 {rhs:.4} 700 Tm (AB) Tj ET"
+    );
+    let doc = text_page(&content);
+    let blocks: Vec<_> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.editor_text).collect();
+    assert_eq!(blocks, ["-10", "AB"], "a negative value does not open a list item");
+}
+
+/// #7086: the join boundary is the previous line's last run, not where the line began: a line
+/// that starts in one BT and ends in the next joins the following run in that same BT widely.
+#[test]
+fn a_mixed_origin_line_joins_by_its_last_run() {
+    let w = |s: &str| pdfcraft_fonts::helvetica_width(s, 10.0);
+    let mid = 72.0 + w("AB") + w(" ");
+    let rhs = mid + w("CD") + 8.0;
+    let content = format!(
+        "BT /F1 10 Tf 1 0 0 1 72 700 Tm (AB) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 {mid:.4} 700 Tm (CD) Tj 1 0 0 1 {rhs:.4} 700 Tm (ef) Tj ET"
+    );
+    let doc = text_page(&content);
+    let blocks: Vec<_> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.editor_text).collect();
+    assert_eq!(blocks, ["AB CD ef"], "the boundary BT matches even though the line started elsewhere");
+}
+
+/// #7086: `Tz` widens a word space, so the cross-object window follows the horizontal scale.
+#[test]
+fn a_scaled_word_space_widens_the_cross_object_window() {
+    let w = |s: &str| pdfcraft_fonts::helvetica_width(s, 10.0);
+    let rhs = 72.0 + w("AB") + 8.0;
+    let content = format!(
+        "BT /F1 10 Tf 200 Tz 1 0 0 1 72 700 Tm (AB) Tj ET \
+         BT /F1 10 Tf 200 Tz 1 0 0 1 {rhs:.4} 700 Tm (CD) Tj ET"
+    );
+    let doc = text_page(&content);
+    let blocks: Vec<_> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.editor_text).collect();
+    assert_eq!(blocks.len(), 1, "8 pt is inside 0.6 em of 20 pt-wide text: {blocks:?}");
+    assert!(blocks[0].contains("AB") && blocks[0].contains("CD"), "both cells in one block: {blocks:?}");
+}
+
 fn descriptor_text_page() -> Document {
     let content = "BT /F1 12 Tf 72 700 Td (ab) Tj ET";
     let objs: Vec<String> = vec![

@@ -530,6 +530,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
             l.runs.push((s.text.clone(), l.ink.len(), spaced));
+            l.run_bts.push(s.bt_op);
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
@@ -564,6 +565,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 clips: s.state.render_mode >= 4,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
                 runs: vec![(s.text.clone(), s.ink.len(), false)],
+                run_bts: vec![s.bt_op],
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
@@ -595,6 +597,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
         // The runs hold the text in drawing order, which no longer reads as the line does.
         if l.text != shown {
             l.runs.clear();
+            l.run_bts.clear();
         }
     }
     // Lines of only spaces aren't editable text.
@@ -681,6 +684,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
         l.runs.push((s.text.clone(), l.ink.len(), spaced));
+        l.run_bts.push(s.bt_op);
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
@@ -714,6 +718,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             clips: s.state.render_mode >= 4,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
             runs: vec![(s.text.clone(), s.ink.len(), false)],
+            run_bts: vec![s.bt_op],
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
@@ -963,6 +968,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         l.text = crate::indic::to_logical(&l.text);
         if l.text != shown {
             l.runs.clear();
+            l.run_bts.clear();
         }
     }
     lines.retain(|l| !l.text.trim().is_empty());

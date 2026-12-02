@@ -206,8 +206,13 @@ fn same_style(a: &TextLine, b: &TextLine) -> bool {
 /// `1.5` or `Dr. Smith` is left alone.
 fn opens_with_marker(text: &str) -> bool {
     let Some(first) = text.chars().next() else { return false };
-    if matches!(first, '•' | '◦' | '▪' | '‣' | '⁃' | '*' | '-' | '–' | '—') {
+    if matches!(first, '•' | '◦' | '▪' | '‣' | '⁃' | '*') {
         return true;
+    }
+    // A dash opens a list item only as a marker, at a word boundary: `-10` in a numeric cell is a
+    // negative value, not a bullet, and the cells must stay separate.
+    if matches!(first, '-' | '–' | '—') {
+        return text[first.len_utf8()..].chars().next().is_none_or(char::is_whitespace);
     }
     if !first.is_ascii_digit() && !first.is_ascii_alphabetic() {
         return false;
@@ -257,7 +262,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // tab stop apart, which an edit must select on its own. A row that opens with a list
             // marker, and runs a text object split off across their own padding spaces (the
             // boxes touch), keep the wider row they always grouped. Reading keeps it too.
-            let tight = mixed && !marker && prev.origin.bt_op != line.origin.bt_op;
+            let tight = mixed && !marker && prev.last_bt() != line.origin.bt_op;
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
             let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
@@ -279,8 +284,11 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && frame_gap >= -prev.size.min(line.size) * 0.2
                 // Neighbouring lines share a row across about one word space; a wider gap is a
                 // table cell or a tab stop, which an edit must select on its own (#7086). Reading
-                // keeps the wider row it always grouped.
-                && gap < prev.size.max(line.size) * if tight { 0.6 } else { 1.5 }
+                // keeps the wider row it always grouped. A word space is as wide as the text is
+                // scaled, so `Tz` widens the window too.
+                && gap < prev.size.max(line.size)
+                    * prev.origin.state.scale.abs().max(line.origin.state.scale.abs()).max(0.01)
+                    * if tight { 0.6 } else { 1.5 }
                 // Separate same-style text objects that merely touch or overlap, with no space
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.
