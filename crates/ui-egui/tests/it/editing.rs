@@ -911,11 +911,12 @@ fn opening_the_same_path_again_focuses_its_tab() {
 fn opening_a_missing_file_fails_and_tells_the_user() {
     let mut h = session_harness(|_| {});
     let missing = std::env::temp_dir().join(format!("pdfcraft-no-such-file-{}.pdf", std::process::id()));
-    // The open is queued; its failure is reported once the read fails.
+    // The open is queued; its failure is reported once the read fails, which is not a fixed number
+    // of frames away on a loaded runner, so wait for the notice.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
-    h.run_steps(4);
+    let reported = support::step_until(&mut h, |h| support::shown_notice(h).is_some());
+    assert!(reported, "the failure is still reported to the user");
     assert!(h.state().views.is_empty());
-    assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
 
 #[test]
