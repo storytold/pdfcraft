@@ -30,15 +30,16 @@ const MAX_FLATTENED_BYTES: usize = 512 << 20;
 /// with `job`. Three things happen on Windows only, in this order; elsewhere the bytes go as they
 /// are.
 ///
-/// - A job in grayscale is made grey here first ([`greyed`]), and `job.grey_pages` says so.
-///   Windows has no colour conversion of its own, and a driver that lists no grey option (Microsoft
-///   Print to PDF, or one with only a vendor's own grey setting) refused the job outright
-///   (#5806). The driver is still asked for grey where it has it.
+/// - [`greyed`] makes the supported paint in a grayscale job grey first. craft-print checks the
+///   resulting PDF and requests driver grayscale for any job it cannot verify. The best-effort
+///   conversion may leave coloured paint and does not set `job.grey_pages`.
 /// - With `flatten_transparency`, each sheet that uses transparency becomes an opaque picture of
 ///   itself at [`FLATTEN_DPI`] ([`flattened`]). It is meant for GDI (v3) drivers, which get the
 ///   job through Windows' XPS-to-GDI conversion: that conversion fails on soft masks (#6155),
 ///   prints halos around them (#5838) or prints transparency as black boxes (#5940). It comes
-///   after greying, so the picture is of the grey sheet.
+///   after greying. For a grayscale job the tiles themselves are drawn in grayscale, even if the
+///   earlier conversion left coloured paint. When every sheet is replaced with those tiles, the
+///   job can be marked as fully grayscale.
 /// - Large images are drawn as tiles ([`pdfcraft_optimize::tile_large_images`], #5131): Windows'
 ///   PDF renderer prints an image of more than 2²² pixels from a shrunk copy, so a scan comes out
 ///   at the printer's resolution. A flattened sheet's tiles are already under that.
@@ -51,18 +52,15 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
         return bytes;
     }
     let mut bytes = Arc::new(bytes);
-    if job.grayscale {
-        match greyed(bytes.clone()) {
-            Some(Some(grey)) => {
-                bytes = Arc::new(grey);
-                job.grey_pages = true;
-            }
-            Some(None) => job.grey_pages = true,
-            None => {}
-        }
+    if job.grayscale
+        && !job.grey_pages
+        && let Some(Some(grey)) = greyed(bytes.clone())
+    {
+        bytes = Arc::new(grey);
     }
-    if flatten_transparency && let Some(flat) = flattened(bytes.clone(), FLATTEN_DPI) {
-        bytes = Arc::new(flat);
+    if flatten_transparency && let Some(flat) = flattened_for_job(bytes.clone(), FLATTEN_DPI, job.grayscale) {
+        job.grey_pages |= job.grayscale && flat.every_sheet;
+        bytes = Arc::new(flat.pdf);
     }
     // Once `tiled` returns, its document is gone and `bytes` is the only owner left: no copy.
     tiled(bytes.clone()).unwrap_or_else(|| Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone()))
@@ -74,7 +72,8 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
 ///
 /// Convert colours leaves shadings, patterns, inline images and pictures it can't re-encode
 /// (indexed, CMYK, JPEG 2000 …) as they are; the driver is still asked for grey, so a driver with a
-/// grey option makes those grey too, and one without prints them as they are.
+/// grey option can make those grey too. A job that still needs driver conversion requires
+/// the driver to retain the grayscale request.
 pub fn greyed(bytes: Arc<Vec<u8>>) -> Option<Option<Vec<u8>>> {
     guard(|| {
         let mut doc = pdfcraft_cos::Document::open(bytes).ok()?;
@@ -121,6 +120,15 @@ pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
 /// A page whose picture can't be rendered keeps its vectors, as does one whose picture would take
 /// the pictures past 512 MB encoded.
 pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
+    flattened_for_job(bytes, dpi, false).map(|result| result.pdf)
+}
+
+struct Flattened {
+    pdf: Vec<u8>,
+    every_sheet: bool,
+}
+
+fn flattened_for_job(bytes: Arc<Vec<u8>>, dpi: f64, grayscale: bool) -> Option<Flattened> {
     guard(|| {
         let mut doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
         let pages = pdfcraft_model::pages(&doc);
@@ -143,7 +151,7 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         let mut done = 0usize;
         for i in transparent {
             let Some(page) = pages.get(i) else { continue };
-            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget) else { continue };
+            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget, grayscale) else { continue };
             let mut xobjects = Dict::new();
             for (name, image) in picture.tiles {
                 xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
@@ -161,7 +169,10 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
                 done += 1;
             }
         }
-        (done > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()
+        if done == 0 {
+            return None;
+        }
+        write_full(&doc, &SaveOptions::default()).ok().map(|pdf| Flattened { pdf, every_sheet: done == pages.len() })
     })
     .ok()
     .flatten()
@@ -191,6 +202,7 @@ fn sheet_picture(
     index: usize,
     dpi: f64,
     budget: &mut usize,
+    grayscale: bool,
 ) -> Option<Picture> {
     // The renderer draws the page as displayed (crop box, `/UserUnit`, `/Rotate`), y down; the
     // view matrix takes that display space (y up) back to the page's user space.
@@ -214,16 +226,18 @@ fn sheet_picture(
                 return None;
             }
             let mut rgba = r.rgba.to_vec();
-            crate::print_raster::over_white(&mut rgba, false);
-            let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+            crate::print_raster::over_white(&mut rgba, grayscale);
+            let pixels = rgba.as_chunks::<4>().0;
+            let samples: Vec<u8> =
+                if grayscale { pixels.iter().map(|p| p[0]).collect() } else { pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect() };
             let mut image = Dict::new();
             image.set("Type", Object::name("XObject"));
             image.set("Subtype", Object::name("Image"));
             image.set("Width", Object::Int(i64::from(tw)));
             image.set("Height", Object::Int(i64::from(th)));
-            image.set("ColorSpace", Object::name("DeviceRGB"));
+            image.set("ColorSpace", Object::name(if grayscale { "DeviceGray" } else { "DeviceRGB" }));
             image.set("BitsPerComponent", Object::Int(8));
-            let image = Stream::flate(image, &rgb);
+            let image = Stream::flate(image, &samples);
             used = used.saturating_add(image.raw.len());
             if used > *budget {
                 return None;
@@ -354,7 +368,7 @@ mod tests {
         }
     }
 
-    /// #5806: a page in colour is made grey for a grayscale job, which says so.
+    /// #5806: the best-effort copy replaces supported device colours.
     #[test]
     fn a_colour_page_is_made_grey_for_a_grayscale_job() {
         let grey = greyed(Arc::new(red_page())).expect("readable").expect("converted");
@@ -366,20 +380,19 @@ mod tests {
         assert_eq!(greyed(Arc::new(b"not a PDF".to_vec())), None);
     }
 
-    /// On Windows a grayscale job's copy is grey and the job says its pages are; elsewhere the
-    /// bytes go as they are and the driver is asked, as before. A colour job is never converted.
+    /// The app's vector conversion leaves final grayscale verification to craft-print.
     #[test]
-    fn a_grayscale_job_sends_grey_pages_on_windows_only() {
+    fn a_grayscale_vector_job_preserves_the_drivers_grayscale_request() {
         let red = red_page();
         let mut job = Job { grayscale: true, ..Job::default() };
         let sent = spooler_copy(red.clone(), &mut job, false);
         if cfg!(windows) {
-            assert!(job.grey_pages);
             assert!(!first_page_content(sent).contains(" rg"));
         } else {
-            assert!(!job.grey_pages);
             assert_eq!(sent, red);
         }
+        assert!(job.grayscale);
+        assert!(!job.grey_pages);
         let mut colour = Job::default();
         assert_eq!(spooler_copy(red.clone(), &mut colour, false), red);
         assert!(!colour.grey_pages);
@@ -467,6 +480,61 @@ mod tests {
         let mut resources = Dict::new();
         resources.set("XObject", Object::Dict(xobjects));
         page(doc, resources, b"0 0 1 rg 100 100 200 200 re f q 300 0 0 300 150 150 cm /Im Do Q")
+    }
+
+    #[test]
+    fn a_partial_vector_conversion_keeps_driver_grayscale_required() {
+        let source = pdf_of(|doc| {
+            // A colored inline image stays in the vector copy while the fill operator changes.
+            vec![page(doc, Dict::new(), b"1 0 0 rg 0 0 20 20 re f q BI /W 1 /H 1 /BPC 8 /CS /RGB ID xyz EI Q")]
+        });
+        let mut job = Job { grayscale: true, ..Job::default() };
+        let sent = spooler_copy(source.clone(), &mut job, false);
+        if cfg!(windows) {
+            let content = first_page_content(sent);
+            assert!(content.contains(" g"));
+            assert!(content.contains("xyz"), "the coloured inline image is still on the page");
+        } else {
+            assert_eq!(sent, source);
+        }
+        assert!(job.grayscale);
+        assert!(!job.grey_pages);
+    }
+
+    #[test]
+    fn a_gray_v3_copy_is_certified_only_when_every_sheet_was_flattened() {
+        // Keep enough of the coloured original on the page for a nonwhite tile.
+        let transparent = |doc: &mut Document| {
+            let mut page = soft_masked_page(doc);
+            page.set("MediaBox", Object::Array([0, 0, 310, 310].map(Object::Int).to_vec()));
+            page
+        };
+        let all = pdf_of(|doc| vec![transparent(doc)]);
+        let mixed = pdf_of(|doc| vec![transparent(doc), vector_page(doc)]);
+        for (pdf, all_sheets) in [(all, true), (mixed, false)] {
+            let flat = flattened_for_job(Arc::new(pdf.clone()), 72.0, true).expect("a transparent sheet was flattened");
+            assert_eq!(flat.every_sheet, all_sheets);
+            let doc = Document::open(Arc::new(flat.pdf)).unwrap();
+            let (page, _) = page_of(&doc, 0);
+            let resources = doc.dict(page.get(b"Resources").unwrap()).unwrap();
+            let xobjects = doc.dict(resources.get(b"XObject").unwrap()).unwrap();
+            assert!(!xobjects.is_empty());
+            for (_, image) in xobjects.iter() {
+                let image = doc.resolve(image);
+                let Object::Stream(image) = image.as_ref() else { panic!("expected an image stream") };
+                assert_eq!(image.dict.name(b"ColorSpace"), Some(b"DeviceGray".as_slice()));
+                assert!(!image.dict.contains(b"SMask"));
+                let pixels = image.decoded().unwrap();
+                assert_eq!(pixels.len(), (image.dict.int(b"Width").unwrap() * image.dict.int(b"Height").unwrap()) as usize);
+                assert!(pixels.iter().any(|&grey| grey < 128), "the original paint survives");
+            }
+            if !all_sheets {
+                assert_eq!(page_of(&doc, 1).1.as_bytes(), BLUE_SQUARE);
+            }
+            let mut job = Job { grayscale: true, ..Job::default() };
+            spooler_copy(pdf, &mut job, true);
+            assert_eq!(job.grey_pages, cfg!(windows) && all_sheets);
+        }
     }
 
     /// Page `n`'s dictionary, inherited entries filled in, and the operators of its content.
