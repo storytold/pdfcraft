@@ -8895,6 +8895,30 @@ fn an_xfa_fixed_length_field_moves_on_when_full() {
     }
 }
 
+/// #8633 review: a form saved with a PdfCraft layout from before `/PCXfaAdvance` is reused as it
+/// is when it opens, so its generated fields with a `/MaxLen` advance too.
+#[test]
+fn a_fixed_length_field_from_an_older_xfa_layout_moves_on_when_full() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fixed_length_template()));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("saved".into()) }).unwrap();
+    let mut saved = s.save_bytes(id).unwrap().to_vec();
+    // The older layout: the same file without the key, blanked in place so offsets still hold.
+    let key = b"/PCXfaAdvance true";
+    let mut blanked = 0;
+    while let Some(at) = saved.windows(key.len()).position(|w| w == key) {
+        saved[at..at + key.len()].fill(b' ');
+        blanked += 1;
+    }
+    assert!(blanked > 0, "the layout wrote the key where this test can blank it");
+    let old = s.open("older.pdf", None, Arc::new(saved), None).expect("opens");
+    let d = s.get(old).unwrap();
+    let field = |n: &str| d.form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}"));
+    assert!(field("ssn1").actions.xfa_advance, "a generated field with a limit still moves on");
+    assert!(!field("note").actions.xfa_advance, "one without a limit doesn't");
+}
+
 /// Same-named date fields are each written in their own data picture, and a data picture
 /// without a day keeps the ISO date.
 #[test]

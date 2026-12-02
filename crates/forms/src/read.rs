@@ -177,8 +177,11 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
     let mut out = af::Actions {
         // A date field the XFA layout generated: what its format doesn't read is kept as typed.
         xfa_date: matches!(d.get(b"PCXfaDate").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
-        // An XFA text field with a maximum length: filling it moves on to the next field.
-        xfa_advance: matches!(d.get(b"PCXfaAdvance").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
+        // An XFA text field with a maximum length: filling it moves on to the next field. A layout
+        // saved before `/PCXfaAdvance` existed is reused as it is when the form opens, so a field it
+        // generated (`/PCSom`) with a `/MaxLen` advances too (#8633 review).
+        xfa_advance: matches!(d.get(b"PCXfaAdvance").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true)))
+            || (d.contains(b"PCSom") && d.contains(b"MaxLen")),
         ..af::Actions::default()
     };
     let Some(aa) = aa else { return out };
