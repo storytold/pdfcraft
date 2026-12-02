@@ -2261,7 +2261,16 @@ mod tests {
         assert_eq!(tip(&doc), None);
         let tpl = template_of_doc(&doc);
         let mut out = JsOutput::default();
-        let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, time_scale: 1, highlight: false, answers: Default::default(), relaid: false };
+        let mut run = XfaRun {
+            page_count: 1,
+            out: &mut out,
+            datasets: None,
+            ran_away: false,
+            time_scale: 1,
+            highlight: false,
+            answers: Default::default(),
+            relaid: false,
+        };
         let changes = on_open(&mut doc, &tpl, &mut run).unwrap();
         assert_eq!(changes.properties, 1, "{changes:?}");
         assert!(changes.describe().contains("1 changed property"));
@@ -3104,7 +3113,16 @@ page1.note.presence = "visible""#);
         pdfcraft_xfa::render_into(&mut doc).unwrap();
         let tpl = template_of_doc(&doc);
         let mut out = JsOutput::default();
-        let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, time_scale: 1000, highlight: false, answers: Default::default(), relaid: false };
+        let mut run = XfaRun {
+            page_count: 1,
+            out: &mut out,
+            datasets: None,
+            ran_away: false,
+            time_scale: 1000,
+            highlight: false,
+            answers: Default::default(),
+            relaid: false,
+        };
         let _ = counts::take();
         let changes = on_open(&mut doc, &tpl, &mut run).unwrap();
         assert_eq!(changes.properties, properties, "{changes:?} {:?}", out.console);
