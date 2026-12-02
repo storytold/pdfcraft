@@ -71,7 +71,8 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Vec<ObjRef
     }
     let mut order: Vec<u32> = reachable.into_iter().collect();
     order.sort_unstable();
-    let mut cleaner = Cleaner { doc, removed, emptied: HashMap::new(), followed: Cell::new(0) };
+    let removed: HashSet<u32> = removed.iter().map(|r| r.num).collect();
+    let mut cleaner = Cleaner { doc, removed: &removed, emptied: HashMap::new(), followed: Cell::new(0) };
     for &num in &order {
         if let Some(d) = doc.get(ObjRef::new(num, doc.generation(num))).as_dict()
             && cleaner.acts_on_none(d)
@@ -120,7 +121,9 @@ fn refuse_kept(doc: &Document, removed: &HashSet<ObjRef>) -> Result<(), RedactEr
 /// What one pass drops: the removed objects, and the indirect actions left acting on no field.
 struct Cleaner<'a> {
     doc: &'a Document,
-    removed: &'a HashSet<ObjRef>,
+    /// The removed objects by number: a reference under another generation reaches them too in
+    /// a full save, as [`refuse_kept`] counts it.
+    removed: &'a HashSet<u32>,
     /// Indirect actions that reset or submit only removed fields, by number, with their `/Next`.
     emptied: HashMap<u32, Option<Object>>,
     /// `/Next` entries followed so far (see [`MAX_SUCCESSORS`]).
@@ -129,7 +132,7 @@ struct Cleaner<'a> {
 
 impl Cleaner<'_> {
     fn gone(&self, o: &Object) -> bool {
-        o.as_ref().is_some_and(|r| self.removed.contains(&r))
+        o.as_ref().is_some_and(|r| self.removed.contains(&r.num))
     }
 
     /// `o` without the references to removed objects it can lose, or `None` when it has none.

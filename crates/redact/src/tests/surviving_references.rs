@@ -1019,13 +1019,46 @@ fn a_redacted_comment_a_hide_action_names_leaves_the_saved_file() {
 /// link reachable through the generation the page uses.
 #[test]
 fn an_action_whose_generations_disagree_stays_reachable_by_both() {
-    let objects: [(u32, u16, &str); 5] = [
+    let mut doc = with_generations(&[
         (1, 0, "<< /Type /Catalog /Pages 2 0 R >>"),
         (2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
         (3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> /Annots [4 0 R 5 1 R] >>"),
         (4, 0, "<< /Type /Annot /Subtype /FreeText /Rect [10 50 100 70] /Contents (GENSECRETNOTE) /DA (/Helv 10 Tf 0 g) >>"),
         (5, 1, "<< /Type /Annot /Subtype /Link /Rect [200 200 250 220] /A << /S /Hide /T 4 0 R >> >>"),
-    ];
+    ]);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    apply(&mut doc, None).unwrap();
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let links = annots_of(&doc, &page.dict).iter().filter(|a| doc.resolve(a).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Link"))).count();
+    assert_eq!(links, 1, "the link the mark misses stays on the page");
+    assert!(!full_save_holds(&doc, b"GENSECRETNOTE"), "the hide action kept the redacted comment");
+}
+
+/// The redacted field is written as `4 1 obj` while the cross-reference table says generation 0;
+/// the page and the form name it `4 1 R`, a reset button the mark misses `4 0 R`. Both reach it in
+/// a full save, so the button's reference is dropped like the others and Apply succeeds.
+#[test]
+fn a_reset_button_naming_a_redacted_field_by_another_generation_is_cleaned() {
+    let mut doc = with_generations(&[
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 1 R 5 0 R] >> >>"),
+        (2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> /Annots [4 1 R 5 0 R] >>"),
+        (4, 1, "<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (GENSECRETV09) /Rect [10 50 100 70] /P 3 0 R >>"),
+        (
+            5,
+            0,
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (reset) /Rect [200 200 250 220] /P 3 0 R /A << /S /ResetForm /Fields [4 0 R] >> >>",
+        ),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    assert!(pdfcraft_forms::fields(&doc).iter().any(|f| f.name == "reset"), "the button the mark misses stays");
+    assert!(!full_save_holds(&doc, b"GENSECRETV09"), "the reset action kept the redacted field");
+}
+
+/// A file of `objects` (number, generation written in the object's header, body), its
+/// cross-reference table giving every object generation 0, with object 1 as the catalog.
+fn with_generations(objects: &[(u32, u16, &str)]) -> Document {
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (num, generation, body) in objects {
@@ -1033,18 +1066,13 @@ fn an_action_whose_generations_disagree_stays_reachable_by_both() {
         bytes.extend_from_slice(format!("{num} {generation} obj\n{body}\nendobj\n").as_bytes());
     }
     let xref = bytes.len();
-    bytes.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+    let size = objects.len() + 1;
+    bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
     for offset in offsets {
         bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
-    bytes.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
-    let mut doc = Document::open(Arc::new(bytes)).unwrap();
-    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
-    apply(&mut doc, None).unwrap();
-    let page = pdfcraft_model::pages(&doc).swap_remove(0);
-    let links = annots_of(&doc, &page.dict).iter().filter(|a| doc.resolve(a).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Link"))).count();
-    assert_eq!(links, 1, "the link the mark misses stays on the page");
-    assert!(!full_save_holds(&doc, b"GENSECRETNOTE"), "the hide action kept the redacted comment");
+    bytes.extend_from_slice(format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    Document::open(Arc::new(bytes)).unwrap()
 }
 
 /// A figure tags the form the mark covers through an object reference (`/OBJR`, #7885): the
