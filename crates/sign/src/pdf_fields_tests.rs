@@ -446,3 +446,23 @@ fn a_widget_shows_with_a_box_over_half_a_point_unless_hidden_or_noview() {
     endless.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Real(f64::INFINITY), Object::Int(10)]));
     assert!(!widget_shown(&doc, &endless), "a box needs finite corners");
 }
+
+/// Many fields, each with a widget of its own, that all name one signature dictionary that can't
+/// be parsed: listing them parses it again once to say why, not once for every field and widget,
+/// so a hostile form can't make the listing hang. Every field is still an invalid signature.
+#[test]
+fn a_malformed_value_many_fields_share_is_parsed_again_once() {
+    const FIELDS: usize = 200;
+    let broken = FIELDS + 3;
+    let refs: Vec<String> = (3..broken).map(|n| format!("{n} 0 R")).collect();
+    let mut objects: Vec<String> = (0..FIELDS)
+        .map(|i| format!("<< /T (f{i}) /FT /Sig /V {broken} 0 R /Kids [<< /Type /Annot /Subtype /Widget /V {broken} 0 R /Rect [0 0 1 1] >>] >>"))
+        .collect();
+    objects.push("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <30G1> >>".into());
+    let doc = form(&refs.join(" "), &objects);
+    let before = unreadable_reparses();
+    let rows = list(&doc, doc.bytes(), &TrustStore::default());
+    assert_eq!(unreadable_reparses() - before, 1, "one parse for the shared value");
+    assert_eq!(rows.len(), FIELDS);
+    assert!(rows.iter().all(|r| r.signed && r.status == Status::Invalid), "{:?}", rows.first());
+}

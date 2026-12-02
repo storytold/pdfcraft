@@ -237,7 +237,7 @@ fn sign_inner(
         Some(f) => {
             let f = f?;
             // A signature dictionary that can't be read is still the field's signature.
-            if f.signature(&doc).is_some() || f.unreadable_value(&doc).is_some() {
+            if f.signature(&doc).is_some() || f.unreadable_value().is_some() {
                 return Err(SignError::Pdf(format!("the field {:?} is already signed", f.name)));
             }
             if f.has_foreign_value(&doc) {
