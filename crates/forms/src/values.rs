@@ -514,8 +514,12 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
 }
 
 /// Redraw a script-set value through its Format script without running input validation or
-/// calculation again.
+/// calculation again. Only text and combo boxes have a Format script to show; a check box's or
+/// radio button's on and off appearances stay as the value's write left them.
 pub(crate) fn redraw_calculated_value(doc: &mut Document, f: &Field, values: &[String], scripts: &mut dyn Scripts) -> Result<(), FormError> {
+    if !matches!(f.kind, FieldKind::Text | FieldKind::Combo) {
+        return Ok(());
+    }
     redraw(doc, f, values, scripts)
 }
 
