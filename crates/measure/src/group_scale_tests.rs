@@ -66,11 +66,14 @@ fn listed(d: &Document, id: u32) -> crate::groups::GroupListing {
 #[test]
 fn a_group_scale_measures_every_member_again_and_no_one_else() {
     let mut d = doc("");
-    let (a, b, other) = (measure(&mut d, 10.0), measure(&mut d, 20.0), measure(&mut d, 30.0));
+    let (a, b, other, elsewhere) = (measure(&mut d, 10.0), measure(&mut d, 20.0), measure(&mut d, 30.0), measure(&mut d, 40.0));
     let g = group(&mut d, "Plan", vec![a, b]);
+    let site = group(&mut d, "Site", vec![elsewhere]);
+    set(&mut d, site, calibrated(0.25, Unit::Metre));
     let (before, ap_before) = (text(&d, a, b"PCMeasureValue"), appearance(&d, a));
-    let other_before = annot(&d, other).1;
-    set(&mut d, g, calibrated(0.5, Unit::Metre));
+    let (other_before, elsewhere_before) = (annot(&d, other).1, annot(&d, elsewhere).1);
+    let later = Meta { date: Some("D:20261203120000Z".into()), ..meta() };
+    apply(&mut d, &GroupEdit::SetScale { group: g, scale: calibrated(0.5, Unit::Metre) }, &later).unwrap();
     for m in [a, b] {
         let (v, unit) = value(&d, m);
         assert!((v - 45.0).abs() < 1e-9 && unit == "m", "90 pt at 0.5 m per point");
@@ -78,7 +81,8 @@ fn a_group_scale_measures_every_member_again_and_no_one_else() {
     }
     assert_ne!(text(&d, a, b"PCMeasureValue"), before);
     assert_ne!(appearance(&d, a), ap_before, "the drawn value is redrawn");
-    assert_eq!(annot(&d, other).1, other_before, "a measurement in another group is untouched");
+    assert_eq!(annot(&d, other).1, other_before, "a measurement in the default group is untouched");
+    assert_eq!(annot(&d, elsewhere).1, elsewhere_before, "a measurement in another scaled group is untouched");
 }
 
 #[test]
@@ -222,7 +226,7 @@ fn the_scale_is_saved_in_the_shared_record_layout() {
     assert_eq!(listed(&d, g).scale, Some(scale));
     let mut d = d;
     set(&mut d, g, GroupScale { state: ScaleState::One, ..scale });
-    assert_eq!(listed(&reopen(&d), g).scale.map(|s| s.state), Some(ScaleState::One), "a scale value is not left behind");
+    assert_eq!(listed(&reopen(&d), g).scale.map(|s| s.state), Some(ScaleState::One), "the new state replaces the old one");
 }
 
 #[test]
@@ -237,6 +241,8 @@ fn a_scale_that_cant_be_shown_is_refused() {
     ] {
         assert!(apply(&mut d, &GroupEdit::SetScale { group: g, scale: bad }, &meta()).is_err(), "{bad:?}");
     }
+    let too_small = ScaleEntry::Ratio { paper: 1.0, real: 1e-20, unit: Unit::Metre };
+    assert!(preview(too_small, 1.0).is_err(), "a preview refuses what setting would refuse");
     assert_eq!(listed(&d, g).scale, Some(GroupScale::default()));
 }
 
@@ -247,7 +253,11 @@ fn a_stored_scale_that_cant_be_read_is_none_so_nothing_is_measured_with_a_guess(
     calibrated_without_value.set(b"Scale".to_vec(), Object::name("calibrated"));
     let mut unknown_unit = Dict::new();
     unknown_unit.set(b"Unit".to_vec(), PdfString::text("furlong"));
-    for stored in [calibrated_without_value, unknown_unit] {
+    let mut unknown_state = Dict::new();
+    unknown_state.set(b"Scale".to_vec(), Object::name("sometimes"));
+    let mut unknown_format = Dict::new();
+    unknown_format.set(b"Frac".to_vec(), Object::name("roman"));
+    for stored in [calibrated_without_value, unknown_unit, unknown_state, unknown_format] {
         assert_eq!(GroupScale::read(&d, &stored), None, "{stored:?}");
     }
 }
