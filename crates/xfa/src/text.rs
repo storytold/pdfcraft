@@ -292,6 +292,8 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             if w.text == TAB {
                 // To the next tab stop, counted from the line's start; it always stays on the line.
                 w.width = tab_width(para, &w, line.width + indent(line.first));
+                // Its font size counts in the line's height, as a space's does.
+                line.size = line.size.max(w.face.size);
                 line.width += w.width;
                 line.words.push(w);
                 first_in_para = false;

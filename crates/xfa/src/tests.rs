@@ -5414,6 +5414,27 @@ fn traversal_links_are_parsed() {
     assert_eq!(f.common.traversal, Traversal { first: Some("#draw[2]".into()), next: Some("n[0]".into()) });
 }
 
+/// A run that holds only a tab sets the height of its line by its font size, as a space in that
+/// run does: a large tab after small text makes the line as tall as a large space would.
+#[test]
+fn a_tab_run_counts_its_font_size_in_the_line_height() {
+    let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
+    let height = |runs: Vec<Run>| {
+        let rich = RichText { paragraphs: vec![Paragraph { runs, h_align: None }] };
+        text::measure_height(&rich, 500.0, &Para::default(), &face, &|_, _| String::new())
+    };
+    let run = |t: &str, size: Option<f64>| Run { text: t.into(), size, ..Run::default() };
+    let small = height(vec![run("a", None)]);
+    let with_space = height(vec![run("a", None), run(" ", Some(40.0))]);
+    assert!(with_space > small, "{with_space} {small}");
+    assert_eq!(height(vec![run("a", None), run("	", Some(40.0))]), with_space);
+    // A line holding the tab alone, with tab stops or without.
+    assert_eq!(height(vec![run("	", Some(40.0))]), height(vec![run(" ", Some(40.0))]));
+    let stops = Para { tab_default: Some(72.0), ..Para::default() };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run("a", None), run("	", Some(40.0))], h_align: None }] };
+    assert_eq!(text::measure_height(&rich, 500.0, &stops, &face, &|_, _| String::new()), with_space);
+}
+
 /// A word longer than its line is broken by character in work linear in its length.
 #[test]
 fn a_long_word_breaks_in_linear_work() {
