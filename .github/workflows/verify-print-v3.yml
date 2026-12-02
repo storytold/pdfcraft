@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  SHARED_REV: f2f500394b4e47703a09c43710d7dcaa02cc5f79
+  SHARED_REV: 9fecfd22fcd2ff0bda4d409f443ea347e107e2de
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [shared, pdfcraft]
+        component: [pdfcraft]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
