@@ -153,6 +153,12 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   script's snapshot) with the spec's defaults for what forms read, `getElement`,
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
   colour shorthands; writes to them are read back in the same script but change nothing yet.
+  The same holds for the property elements a script makes and moves: `xfa.form.createNode`
+  (property classes; containers and data nodes are an error the script can catch), a
+  property list's `append`, `insert` and `remove` (a node's own `nodes` too, for its
+  properties), and a property's `clone(deep)`. `setAttribute` on an object sets its `presence`
+  and `access` as the members do (shown and saved); its other attributes are read back by
+  `getAttribute` in the same script.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads
