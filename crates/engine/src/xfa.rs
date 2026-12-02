@@ -1688,14 +1688,16 @@ pub(crate) fn on_changes(
             exited.push(som.clone());
         }
         // The script test when the user leaves the field (XFA 3.3 p. 396); the value stays as
-        // typed. The field as its change and exit scripts left it: one may have set its message.
+        // typed.
         let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
-        let field = pdfcraft_xfa::field_now(r.tpl, &r.ov, &som);
         for ev in r.events_of(&som, "validate") {
             let Some(o) = r.run(&ev, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
-                // The script test's message as those scripts left it too: the live form's events
-                // carry the one it was built with, which a message change alone doesn't rebuild.
+                // The script test's message as the scripts left it, read after the test ran: the
+                // field's change and exit scripts may have set it, and so may the test itself
+                // before it failed. The live form's events carry the message it was built with,
+                // which a message change alone doesn't rebuild.
+                let field = pdfcraft_xfa::field_now(r.tpl, &r.ov, &som);
                 let message = match &field {
                     Some(f) => f.validate_message.clone(),
                     None => ev.message.clone(),
@@ -2843,6 +2845,38 @@ $host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row
             s.take_js_output(id).alerts.into_iter().map(|m| m.text).collect::<Vec<_>>()
         };
         assert_eq!((said(), said()), (vec!["New message".to_string()], vec!["New message".to_string()]));
+    }
+
+    /// The script test's message is the one the test itself sets before it fails, as forms do
+    /// in FormCalc (`this.validationMessage = "…"` then `0`): the message is read after the
+    /// test runs, so an entry that passes says nothing and one that fails says what the test set.
+    #[test]
+    fn the_script_tests_message_is_the_one_the_test_sets() {
+        let template = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="s" layout="tb">
+  <field name="M1" w="2in" h="0.3in"><ui><textEdit/></ui><validate><script contentType="application/x-formcalc">if ($.rawValue == "bad") then
+  $.validationMessage = "Set by the test"
+  0
+else
+  1
+endif</script><message><text name="scriptTest">Old message</text></message></validate></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+        let mut s = crate::Session::new();
+        let id = s.open("message.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(template)), None).unwrap();
+        let _ = s.take_js_output(id);
+        let mut said = |value: &str| {
+            type_into(&mut s, id, "M1", value);
+            s.take_js_output(id).alerts.into_iter().map(|m| m.text).collect::<Vec<_>>()
+        };
+        assert_eq!((said("good"), said("bad")), (Vec::<String>::new(), vec!["Set by the test".to_string()]));
     }
 
     /// A script that hides every object and gives a field a tooltip, saved and opened again,
