@@ -457,7 +457,7 @@ impl Component for PageParts<'_> {
             if part.focusable {
                 builder.focusable();
             } else {
-                builder.pointer_only("the comments, links and fields panels and the selected object's commands reach page content");
+                builder.pointer_only("the comments and fields panels and the selected object's commands reach page content");
             }
         }
     }

@@ -158,10 +158,16 @@ impl<'a> PageLinks<'a> {
         self.on_page(placed).read(press)
     }
 
-    /// What Enter on the focused link part `owner` of `page` does: what a click on it does.
+    /// What Enter on the focused link part `owner` of `page` does: what a click on it does under Select, and what a
+    /// double click on it does under the Link tool.
     pub(crate) fn activate(&self, owner: Owner, page: usize) -> Option<LinkEvent> {
         let placed = self.pages.iter().find(|placed| placed.page == page)?;
-        self.on_page(placed).follow(owner)
+        let on_page = self.on_page(placed);
+        match (self.mode, owner) {
+            (LinkMode::Follow, _) => on_page.follow(owner),
+            (LinkMode::Edit, Owner::Link { index }) => Some(LinkEvent::Select { page, index, clicks: 2 }),
+            (LinkMode::Edit, _) => None,
+        }
     }
 }
 
@@ -203,6 +209,7 @@ impl LinksOnPage<'_> {
         }
     }
 
+    /// The Link tool's links, each a Tab stop: the one with the focus is selected, and Enter edits it.
     fn edit_parts(&self, out: &mut Vec<PagePart>) {
         for item in self.engine.iter().filter(|l| l.page == self.page) {
             // A margin round each, so a thin link can be picked; a press off the page is no page's.
@@ -215,7 +222,7 @@ impl LinksOnPage<'_> {
                 .then(|| self.info.links.iter().find(|l| l.page == self.page && l.index == item.index))
                 .flatten()
                 .map(|l| target_label(self.info, &l.target));
-            out.push(link_part(Owner::Link { index: item.index }, self.page, HitShape::Rect(rect), tip));
+            out.push(link_part(Owner::Link { index: item.index }, self.page, HitShape::Rect(rect), tip).focusable());
         }
     }
 
