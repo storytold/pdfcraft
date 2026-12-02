@@ -141,8 +141,8 @@ impl Automation {
         // Reject a bad tolerance before the page's geometry is extracted: it is the argument
         // that decides how much of it is read.
         let tolerance = a.opt_num("tolerance")?.unwrap_or(6.0);
-        if !tolerance.is_finite() || !(0.0..=1e9).contains(&tolerance) {
-            return Err(ToolError::InvalidArgs("tolerance must be finite, 0 or more, and no more than 1e9 points".into()));
+        if !tolerance.is_finite() || !(0.0..=10_000.0).contains(&tolerance) {
+            return Err(ToolError::InvalidArgs("tolerance must be finite, 0 or more, and no more than 10000 points".into()));
         }
         let [x, y] = self.doc(a)?.measurement_to_user(page, at).map_err(failed)?;
         let geometry = self.doc(a)?.measurement_paths(page).map_err(failed)?;
