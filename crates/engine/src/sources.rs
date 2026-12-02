@@ -25,6 +25,16 @@ pub fn office_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, E
     Ok(pdf)
 }
 
+/// What the user is told about an Office document converted with no sandbox, `{name}` being
+/// its file name: English, and the translation key the app looks it up by.
+pub const OFFICE_UNSANDBOXED: &str = "{name} was converted without a sandbox, because none works on this computer: links in it can't reach the web, but could reach this computer's own services and shared folders.";
+
+/// The notice ([`OFFICE_UNSANDBOXED`], in English) for the Office document `name` just
+/// converted, when conversions here run with no sandbox; `None` when they run in one.
+pub fn office_unsandboxed_notice(name: &str) -> Option<String> {
+    pdfcraft_create::office_unsandboxed().then(|| OFFICE_UNSANDBOXED.replace("{name}", name))
+}
+
 /// Parse another PDF to copy pages from.
 pub(crate) fn open_source(name: &str, bytes: &Arc<Vec<u8>>) -> Result<pdfcraft_cos::Document, EditError> {
     open_source_with(name, bytes, None)

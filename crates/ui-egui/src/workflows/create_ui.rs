@@ -95,11 +95,21 @@ impl PdfCraftApp {
     /// worker instead ([`Self::open_converted_pdf`]), leaving this for startup and inline opens.
     pub(crate) fn open_converted(&mut self, name: &str, bytes: &[u8]) -> Option<Result<(), String>> {
         use pdfcraft_engine::SourceKind;
-        if !matches!(pdfcraft_engine::source_kind(name, bytes), Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
+        let Some(kind @ (SourceKind::Image | SourceKind::Text | SourceKind::Office)) = pdfcraft_engine::source_kind(name, bytes) else {
             return None;
+        };
+        let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf).map_err(|e| e.to_string());
+        Some(if kind == SourceKind::Office { self.open_office_pdf(name, created) } else { self.open_converted_pdf(name, created) })
+    }
+
+    /// [`Self::open_converted_pdf`] for an Office document, and when LibreOffice converted it
+    /// with no sandbox (none works on this computer), the user is told so (#6953).
+    pub(crate) fn open_office_pdf(&mut self, name: &str, created: Result<Arc<Vec<u8>>, String>) -> Result<(), String> {
+        self.open_converted_pdf(name, created)?;
+        if pdfcraft_engine::office_unsandboxed() {
+            self.notify_fmt(pdfcraft_engine::OFFICE_UNSANDBOXED, &[("name", name)]);
         }
-        let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf);
-        Some(self.open_converted_pdf(name, created.map_err(|e| e.to_string())))
+        Ok(())
     }
 
     /// Open `created`, the PDF converted from the file `name`, as a new, unsaved tab named after

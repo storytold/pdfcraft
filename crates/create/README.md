@@ -60,7 +60,9 @@ the text document). So LibreOffice is started with no network where the system h
 Which one works is found out once per LibreOffice, by converting a small document of PdfCraft's
 own inside each (a few seconds on the first conversion): user namespaces can be turned off, and
 a tool can start and LibreOffice still fail inside it. `libreoffice_sandbox()` names the tool in
-use. Where none works, the conversion still runs, under the profile alone.
+use. Where none works, the conversion still runs, under the profile alone: that is logged (a
+`log` warning, without the document's name), and `office_unsandboxed()` tells callers, so the
+user is told too (a notice in the app, `warnings` in the automation results; #6953).
 
 On every system the profile also sends web requests to a proxy that isn't there (127.0.0.1:9), so
 a linked picture on another machine isn't fetched even without a sandbox. LibreOffice doesn't use

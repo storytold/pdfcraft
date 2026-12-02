@@ -76,6 +76,22 @@ pub fn libreoffice_sandbox() -> Option<String> {
     Some(sandbox.program.file_name()?.to_string_lossy().into_owned())
 }
 
+/// Whether Office documents convert here with no sandbox: LibreOffice is installed and no
+/// sandbox tool works on this machine (always the case on Windows and the BSDs). Such a
+/// conversion still runs, under the profile's settings alone, and the user is to be told so.
+/// The answer is the one conversions use, found once ([`libreoffice_sandbox`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn office_unsandboxed() -> bool {
+    native::libreoffice().is_some_and(|program| native::sandbox_for(&program).is_none())
+}
+
+/// Whether Office documents convert here with no sandbox: never on the web, which doesn't
+/// convert them at all.
+#[cfg(target_arch = "wasm32")]
+pub fn office_unsandboxed() -> bool {
+    false
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{CreateError, MAX_PDF, office_extension};
@@ -393,9 +409,17 @@ mod native {
 
     /// Convert with the LibreOffice at `program`, off the network where this machine has a
     /// sandbox for it ([`sandbox_for`]). Without one the conversion still runs, under the
-    /// profile's settings alone, as it did before there were sandboxes.
+    /// profile's settings alone, as it did before there were sandboxes, and that is logged; the
+    /// caller tells the user ([`super::office_unsandboxed`]).
     pub(super) fn convert(program: &Path, name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
-        convert_in(program, name, bytes, super::TIMEOUT, MAX_PDF, sandbox_for(program).as_ref())
+        let sandbox = sandbox_for(program);
+        if sandbox.is_none() {
+            // The document's name and LibreOffice's path stay out of the log: either can be personal.
+            log::warn!(
+                "converting an Office document with no sandbox: no sandbox tool works for LibreOffice on this machine, so it runs with the profile's settings alone (links go to a proxy that isn't there)"
+            );
+        }
+        convert_in(program, name, bytes, super::TIMEOUT, MAX_PDF, sandbox.as_ref())
     }
 
     /// Convert with the LibreOffice at `program`, giving up after `timeout`. No sandbox.

@@ -227,6 +227,33 @@ fn office_files() -> Option<(tempfile::TempDir, Automation)> {
     }
 }
 
+/// A conversion LibreOffice ran with no sandbox (none works on this machine, as on Windows)
+/// still succeeds, and every tool that converts says so in its warnings, naming the file; with
+/// a sandbox, none of them warns (#6953). A PDF or text file converted alongside is never named.
+#[test]
+fn a_conversion_with_no_sandbox_is_reported_by_every_tool_that_converts() {
+    let Some((dir, mut a)) = office_files() else { return };
+    std::fs::write(dir.path().join("cover.txt"), "Cover").unwrap();
+    let unsandboxed = pdfcraft_engine::office_unsandboxed();
+    let warned = |result: &Value| -> Vec<String> {
+        result["warnings"].as_array().map(|w| w.iter().map(|w| w.as_str().unwrap().to_string()).collect()).unwrap_or_default()
+    };
+    let check = |tool: &str, warnings: Vec<String>| {
+        if unsandboxed {
+            assert_eq!(warnings.len(), 1, "{tool}: one warning, for the Office document: {warnings:?}");
+            assert!(warnings[0].contains("notes.rtf") && warnings[0].contains("without a sandbox"), "{tool}: {warnings:?}");
+        } else {
+            assert!(warnings.is_empty(), "{tool}: a sandboxed conversion is a plain success: {warnings:?}");
+        }
+    };
+    let paths = ["cover.txt", "notes.rtf"];
+    check("doc_create_multiple", warned(&ok(&mut a, "doc_create_multiple", json!({ "paths": paths, "out": "made.pdf" }))));
+    let separate = ok(&mut a, "doc_create_multiple", json!({ "paths": paths, "mode": "separate", "out_dir": "separate" }));
+    assert!(separate["files"].as_array().unwrap().iter().all(|f| f.get("output").is_some()), "{separate}");
+    check("doc_create_multiple separate", warned(&separate));
+    check("doc_combine", warned(&ok(&mut a, "doc_combine", json!({ "paths": ["made.pdf", "notes.rtf"], "out": "combined.pdf" }))));
+}
+
 /// Each Office format converts to a PDF of its own that holds the document's text (and, for
 /// the spreadsheet, the formula's value).
 #[test]

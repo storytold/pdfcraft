@@ -223,16 +223,22 @@ impl Automation {
         };
         // Each file is read, converted and copied in turn, so a long list holds one file at a time.
         let page = Self::image_page(a)?;
+        let mut warnings = Vec::new();
         let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<pdfcraft_engine::CombineSource, ToolError> {
             let path = self.resolve(p, false)?;
             let bytes = read_input(&path)?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let (_, pdf) = self.session.convert_to_pdf_with(&name, &Arc::new(bytes), page).map_err(failed)?;
+            let (kind, pdf) = self.session.convert_to_pdf_with(&name, &Arc::new(bytes), page).map_err(failed)?;
+            warnings.extend(office_notice(kind, &name));
             let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok((title, pdf, range))
         });
         let bytes = self.session.combine_each(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
-        self.deliver(a, "Combined", bytes)
+        let mut out = self.deliver(a, "Combined", bytes)?;
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     }
 
     /// One PDF per file, written into `out_dir`; a file that fails doesn't stop the others.
@@ -241,13 +247,14 @@ impl Automation {
         // Checked before the folder is made, so a bad page_size leaves nothing behind.
         let page = Self::image_page(a)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let mut out = Vec::new();
+        let (mut out, mut warnings) = (Vec::new(), Vec::new());
         for &p in paths {
             let converted = self.resolve(p, false).map_err(|e| e.to_string()).and_then(|src| {
                 let bytes = read_input_bytes(&src).map_err(|e| format!("{}: {e}", src.display()))?;
                 let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let stem = src.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
                 let (kind, pdf) = self.session.convert_to_pdf_with(&name, &Arc::new(bytes), page).map_err(|e| e.to_string())?;
+                warnings.extend(office_notice(kind, &name));
                 Ok((kind, stem, pdf))
             });
             out.push(match converted {
@@ -260,7 +267,11 @@ impl Automation {
                 Err(e) => json!({ "path": p, "error": e }),
             });
         }
-        Ok(json!({ "files": out }))
+        let mut result = json!({ "files": out });
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
+        }
+        Ok(result)
     }
 
     /// `page_extract`: the chosen pages as one new PDF, or with `separate` one file per page in
@@ -366,6 +377,7 @@ impl Automation {
         };
         let mut sources: Vec<CombineSource> = Vec::new();
         let mut firsts: Vec<(u64, PathBuf, usize)> = Vec::new();
+        let mut warnings = Vec::new();
         for (i, (p, range)) in paths.into_iter().zip(ranges).enumerate() {
             let path = self.resolve(p, false)?;
             let group = groups.as_ref().and_then(|g| g.get(i).copied().flatten());
@@ -384,7 +396,11 @@ impl Automation {
                     let bytes = Arc::new(read_input(&path)?);
                     // Images and text files are made into PDFs first (#569), as in the Combine files tab.
                     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.session.as_pdf(&file_name, &bytes).map_err(failed)?
+                    let pdf = self.session.as_pdf(&file_name, &bytes).map_err(failed)?;
+                    if let Some(kind) = pdfcraft_engine::source_kind(&file_name, &bytes) {
+                        warnings.extend(office_notice(kind, &file_name));
+                    }
+                    pdf
                 }
             };
             let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -414,6 +430,9 @@ impl Automation {
         let mut result = self.deliver(a, "Combined", combined.bytes)?;
         if !combined.renamed_fields.is_empty() {
             result["renamed_fields"] = json!(combined.renamed_fields.iter().map(|(old, new)| json!([old, new])).collect::<Vec<_>>());
+        }
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
         }
         Ok(result)
     }
@@ -479,4 +498,10 @@ impl Automation {
         }
         Ok(json!({ "files": files }))
     }
+}
+
+/// The notice for a file just converted as `kind`: an Office document LibreOffice converted with
+/// no sandbox, because none works on this machine, is reported, not passed off as a plain success.
+fn office_notice(kind: pdfcraft_engine::SourceKind, name: &str) -> Option<String> {
+    if kind == pdfcraft_engine::SourceKind::Office { pdfcraft_engine::office_unsandboxed_notice(name) } else { None }
 }

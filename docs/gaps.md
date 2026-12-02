@@ -212,9 +212,10 @@ update the numbers.
   `soffice` therefore runs in a network namespace of its own (bubblewrap, or `unshare`),
   where nothing is reachable; on macOS under `sandbox-exec` with the network denied, which
   has not been run on a Mac yet. On Windows and FreeBSD, and on a Linux with user
-  namespaces turned off, there is no sandbox: web requests go to a proxy that isn't there,
-  which stops links to other machines but not to this machine's own services or to file
-  shares. A Windows sandbox (an AppContainer) is what is left of
+  namespaces turned off, there is no sandbox: the conversion still runs, is logged, and the
+  user is told (a notice in the app, `warnings` in automation results); web requests go to a
+  proxy that isn't there, which stops links to other machines but not to this machine's own
+  services or to file shares. A Windows sandbox (an AppContainer) is what is left of
   [#6953](https://github.com/storytold/pdfcraft/issues/6953).
 - **Impact:** "Export PDF" and "Create PDF" are two of Acrobat's most used tools.
 - **Gate:** lossy or missing sub-cases of the convert-and-share workflow (partial, not blocking).
