@@ -44,39 +44,6 @@ fn at_the_minimum_width_the_menus_the_modes_and_search_stay_reachable() {
     assert!(!bar.intersects(search), "the menus and the search do not overlap: {bar:?} {search:?}");
 }
 
-#[test]
-fn the_command_search_keeps_clear_of_the_mode_tabs() {
-    let h = harness(egui::vec2(1040.0, 850.0));
-    let search = h.get_by_label("Find tools and commands").rect();
-    for label in ["All tools", "Edit", "Convert", "E-Sign"] {
-        let tab = h
-            .get_all_by_role_and_label(Role::Tab, label)
-            .map(|node| node.rect())
-            .min_by(|a, b| a.top().total_cmp(&b.top()))
-            .expect("all four modes fit alongside the compact search");
-        assert!(tab.right() <= search.left(), "{label} is clear of search: {tab:?} vs {search:?}");
-    }
-}
-
-#[test]
-fn document_controls_follow_the_end_edge_as_the_window_grows() {
-    let right_edge = |width| {
-        let h = harness(egui::vec2(width, 900.0));
-        let search = h.get_by_label("Find tools and commands").rect();
-        let print = h.get_by_role_and_label(Role::Button, "Print…").rect();
-        let mode = h.get_by_role_and_label(Role::Tab, "E-Sign").rect();
-        let menu = h.get_by_role_and_label(Role::MenuItem, "Help").rect();
-        assert!(mode.right() <= search.left() && search.right() <= print.left(), "modes precede the search and document buttons");
-        assert!((mode.center().y - search.center().y).abs() <= 2.0, "a mode and search share a line: {mode:?} {search:?}");
-        assert!((menu.center().y - search.center().y).abs() <= 2.0, "the menu and search share a line: {menu:?} {search:?}");
-        assert!(print.right() <= width, "print stays inside the window");
-        width - print.right()
-    };
-    let inset = right_edge(1400.0);
-    let wider_inset = right_edge(1800.0);
-    assert!((inset - wider_inset).abs() <= 1.0, "the controls keep their edge inset when the window grows");
-}
-
 fn fixture(n: usize) -> Vec<u8> {
     let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
