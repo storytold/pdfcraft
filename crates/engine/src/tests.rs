@@ -4534,6 +4534,51 @@ fn update_previews_on_the_page_without_the_marks_it_replaces() {
     assert_eq!((doc.edit_generation(), doc.dirty, doc.can_undo()), (generation, dirty, Some("Add watermark")), "the document is unchanged");
 }
 
+/// #5785: Update of one header and footer previews the page without that one alone, so a second
+/// header and footer on the same page, which OK keeps, is still drawn in the preview.
+#[test]
+fn update_of_one_header_previews_the_page_with_the_others() {
+    let (mut s, id) = session_with(2);
+    let header = |text: &str, color: [f64; 3]| {
+        let mut hf = pdfcraft_edit::HeaderFooter { color, font_size: 24.0, ..pdfcraft_edit::HeaderFooter::default() };
+        hf.text[1] = text.into();
+        hf
+    };
+    let (red, blue) = (header("REDREDRED", [1.0, 0.0, 0.0]), header("BLUEBLUEBLUE", [0.0, 0.0, 1.0]));
+    s.apply(id, Edit::AddHeaderFooter { pages: vec![0, 1], settings: red.clone(), replace: false }).unwrap();
+    let mut footer = blue.clone();
+    footer.text.swap(1, 4);
+    s.apply(id, Edit::AddHeaderFooter { pages: vec![0], settings: footer.clone(), replace: false }).unwrap();
+    let doc = s.get(id).unwrap();
+    let generation = doc.edit_generation();
+    let count =
+        |p: &pdfcraft_render::RenderedPage, f: fn(u8, u8, u8) -> bool| p.rgba.as_chunks::<4>().0.iter().filter(|[r, g, b, _]| f(*r, *g, *b)).count();
+    let reds = |p: &pdfcraft_render::RenderedPage| count(p, |r, g, b| r > 200 && g < 80 && b < 80);
+    let blues = |p: &pdfcraft_render::RenderedPage| count(p, |r, g, b| b > 200 && r < 80 && g < 80);
+
+    let mut without_red = doc.without_header_footer(&red).unwrap().expect("the red header is on the pages");
+    let page = without_red.render_page(0, 1.0).unwrap();
+    assert_eq!(reds(&page), 0, "the header Update replaces is gone");
+    assert_eq!(blues(&page), 0, "the footer added after it is drawn over the new one, so not under it");
+    assert_eq!(reds(&without_red.render_page(1, 1.0).unwrap()), 0, "from every page it is on");
+    // The footer OK keeps over the new header, alone.
+    let mut over_red = doc.over_header_footer(&red).unwrap().expect("the blue footer is over the red header");
+    let page = over_red.render_page(0, 1.0).unwrap();
+    let opaque = |p: &pdfcraft_render::RenderedPage| p.rgba.as_chunks::<4>().0.iter().filter(|[.., a]| *a > 0).count();
+    assert!(blues(&page) > 20 && reds(&page) == 0, "the other header and footer on the page stays, as OK keeps it");
+    assert!(opaque(&page) < page.rgba.len() / 8, "on a transparent page: the draft under it shows");
+    assert_eq!(opaque(&over_red.render_page(1, 1.0).unwrap()), 0, "nothing is over it where it is alone");
+    assert!(doc.over_header_footer(&footer).unwrap().is_none(), "nothing is over the newest");
+
+    let page = doc.without_header_footer(&footer).unwrap().expect("the blue footer is on page 1").render_page(0, 1.0).unwrap();
+    assert!(reds(&page) > 20 && blues(&page) == 0, "and the other way round");
+    // Every header and footer goes for a page-wide replace, and a header no page records has nothing to prepare.
+    let page = doc.without_marks(MarkKind::HeaderFooter).unwrap().expect("there are headers").render_page(0, 1.0).unwrap();
+    assert_eq!((reds(&page), blues(&page)), (0, 0));
+    assert!(doc.without_header_footer(&header("GONE", [0.0, 1.0, 0.0])).unwrap().is_none());
+    assert_eq!(s.get(id).unwrap().edit_generation(), generation, "the document is unchanged");
+}
+
 #[test]
 fn marker_indexes_match_after_open_and_save_when_requested() {
     let (mut source, source_id) = session_with(1);

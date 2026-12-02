@@ -3275,6 +3275,11 @@ fn copy_restricted_text_stays_in_the_document() {
     }
     let restyled = ok(&mut a, "text_edit", json!({ "doc": re, "page": 1, "paragraph": 1, "size": 30 }));
     assert!(!restyled.to_string().contains("Page"), "{restyled}");
+    // A header's text is listed only where copying is allowed: its index and pages still are.
+    ok(&mut a, "doc_header_footer", json!({ "doc": re, "pages": [1], "header_left": "HEADERTEXT" }));
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": re }));
+    assert!(!listed.to_string().contains("HEADERTEXT") && listed["text_withheld"].is_string(), "{listed}");
+    assert_eq!(listed["header_footers"][0]["pages"], json!([1]));
     // A path that would carry the page's words OUT of the document — the editable output, or
     // the review word list — is refused on a copy-restricted document (no engines needed).
     match a.call("ocr_recognize", &json!({ "doc": re, "output_mode": "editable", "out": "copy.pdf" })) {
@@ -3912,6 +3917,127 @@ fn duplicating_and_cropping_through_tools() {
     assert_eq!(r["page_sizes"][0], json!([200.0, 300.0]));
     assert!(matches!(a.call("page_set_box", &json!({ "doc": doc, "margins": [150, 0, 150, 0] })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("page_set_box", &json!({ "doc": doc, "rect": [0, 0, 10, 10] })), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
+fn header_footer_update_changes_the_one_named() {
+    let dir = workdir("marks-update");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [1], "header_left": "FIRST" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [2, 3], "header_left": "SECOND" }));
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(listed["header_footers"][0]["pages"], json!([1]));
+    let second = &listed["header_footers"][1];
+    assert_eq!((&second["pages"], &second["text"]), (&json!([2, 3]), &json!({ "header_left": "SECOND" })));
+    assert!(second["id"].as_str().is_some_and(|id| !id.is_empty()), "{second}");
+    let first = listed["header_footers"][0]["id"].clone();
+    assert_ne!(first, second["id"]);
+    // THIRD shares page 1 with FIRST and must stay.
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [1], "footer_left": "THIRD" }));
+    let updated = ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": first, "header_left": "CHANGED" }));
+    assert_eq!(updated["header_footers"], ok(&mut a, "doc_header_footers", json!({ "doc": doc }))["header_footers"], "the ids as they are now");
+    let texts = page_text(&mut a, doc);
+    assert!(texts[0].contains("CHANGED") && !texts[0].contains("FIRST"), "{texts:?}");
+    assert!(texts[0].contains("THIRD"), "the other one on that page stays: {texts:?}");
+    assert!(texts[1].contains("SECOND") && !texts[1].contains("CHANGED"), "{texts:?}");
+    // Given pages, the update goes there instead: it leaves every page the old one was on, and
+    // the other header and footer on those pages stays.
+    let changed = header_footer_id(&updated, "CHANGED");
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": changed, "pages": [2], "header_left": "MOVED" }));
+    let texts = page_text(&mut a, doc);
+    assert!(!texts[0].contains("CHANGED") && !texts[0].contains("MOVED") && texts[0].contains("THIRD"), "{texts:?}");
+    assert!(texts[1].contains("MOVED") && texts[1].contains("SECOND"), "{texts:?}");
+    assert!(!texts[2].contains("MOVED") && texts[2].contains("SECOND"), "{texts:?}");
+    let moved = header_footer_id(&ok(&mut a, "doc_header_footers", json!({ "doc": doc })), "MOVED");
+    for bad in [
+        json!({ "doc": doc, "update": "no-such-id", "header_left": "X" }),
+        json!({ "doc": doc, "update": 1, "header_left": "X" }),
+        json!({ "doc": doc, "update": moved, "replace": true, "header_left": "X" }),
+    ] {
+        assert!(matches!(a.call("doc_header_footer", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    // The Update command runs the update, and only with an id: without one, the tool would add
+    // a header and footer instead.
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    let no_id = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "header_left": "NO ID" } });
+    assert!(matches!(a.call("command_run", &no_id), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), listed, "nothing changed");
+    let third = header_footer_id(&listed, "");
+    let by_command = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "update": third, "header_left": "VIA COMMAND" } });
+    ok(&mut a, "command_run", by_command);
+    let texts = page_text(&mut a, doc);
+    assert!(texts[0].contains("VIA COMMAND") && !texts[0].contains("THIRD"), "{texts:?}");
+    assert!(texts[1].contains("MOVED") && texts[1].contains("SECOND"), "the others stay: {texts:?}");
+}
+
+/// The `id` a `doc_header_footers` (or update) result lists for the header and footer whose
+/// header_left is `text` ("" for one without).
+fn header_footer_id(listed: &Value, text: &str) -> Value {
+    let marks = listed["header_footers"].as_array().unwrap();
+    let mark = marks.iter().find(|m| m["text"]["header_left"].as_str().unwrap_or("") == text).unwrap_or_else(|| panic!("no {text:?} in {listed}"));
+    mark["id"].clone()
+}
+
+/// A selection names its header and footer, never a place in the list (#5785). After the list
+/// changes under it (another one added in front, another moved to other pages), an update with an
+/// id taken earlier changes only that one; with the id of one changed since, it is refused and
+/// nothing changes. With list indices, both would have reached a different header and footer.
+/// Equal settings don't make the same one either: an id taken before its header and footer was
+/// removed is refused after one with the same settings is added again.
+#[test]
+fn header_footer_update_never_reaches_another_one() {
+    let dir = workdir("marks-update-stale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [2], "header_left": "EARLY" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [3], "header_left": "LATE" }));
+    // The selection: both ids, as listed (in page order, EARLY first).
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    let (early, late) = (header_footer_id(&listed, "EARLY"), header_footer_id(&listed, "LATE"));
+    assert_eq!((&listed["header_footers"][0]["id"], &listed["header_footers"][1]["id"]), (&early, &late));
+
+    // The list changes: a new one comes first, and LATE moves to page 1 (a new id, and now listed
+    // ahead of EARLY too).
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [1], "footer_left": "NEW" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": late, "pages": [1], "header_left": "LATE MOVED" }));
+    let now = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(now["header_footers"].as_array().unwrap().len(), 3, "{now}");
+    assert_eq!(now["header_footers"][2]["id"], early, "EARLY is listed last, and NEW where EARLY was: {now}");
+
+    // LATE's id is stale: refused, and no header and footer changes.
+    let before = page_text(&mut a, doc);
+    let stale = a.call("doc_header_footer", &json!({ "doc": doc, "update": late, "header_left": "WRONG" }));
+    assert!(matches!(&stale, Err(ToolError::InvalidArgs(m)) if m.contains("list them again")), "{stale:?}");
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), now, "nothing changed");
+    assert_eq!(page_text(&mut a, doc), before);
+
+    // EARLY's id still names EARLY alone, though another now sits where it was listed.
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": early, "header_left": "EARLY CHANGED" }));
+    let texts = page_text(&mut a, doc);
+    assert!(texts[1].contains("EARLY CHANGED"), "{texts:?}");
+    assert!(texts[0].contains("LATE MOVED") && texts[0].contains("NEW") && !texts[0].contains("EARLY"), "{texts:?}");
+    assert!(!texts[2].contains("EARLY") && !texts[2].contains("LATE"), "{texts:?}");
+
+    // Removed, and then added again with the same settings on another page, without a listing in
+    // between: that is a new header and footer. The id taken before the removal names none, so it
+    // is refused and the new one stays as it is.
+    let gone = header_footer_id(&ok(&mut a, "doc_header_footers", json!({ "doc": doc })), "EARLY CHANGED");
+    ok(&mut a, "doc_remove_marks", json!({ "doc": doc, "kind": "header_footer" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [3], "header_left": "EARLY CHANGED" }));
+    let recreated = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(recreated["header_footers"].as_array().unwrap().len(), 1, "{recreated}");
+    assert_ne!(header_footer_id(&recreated, "EARLY CHANGED"), gone, "a new id: {recreated}");
+    let before = page_text(&mut a, doc);
+    assert!(before[2].contains("EARLY CHANGED") && !before[1].contains("EARLY"), "{before:?}");
+    let stale = a.call("doc_header_footer", &json!({ "doc": doc, "update": gone, "header_left": "WRONG" }));
+    assert!(matches!(&stale, Err(ToolError::InvalidArgs(m)) if m.contains("list them again")), "{stale:?}");
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), recreated, "the recreated one is unchanged");
+    assert_eq!(page_text(&mut a, doc), before);
+    // Its own id, listed after it was added, reaches it.
+    let fresh = header_footer_id(&recreated, "EARLY CHANGED");
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": fresh, "header_left": "RECREATED CHANGED" }));
+    assert!(page_text(&mut a, doc)[2].contains("RECREATED CHANGED"));
 }
 
 #[test]
