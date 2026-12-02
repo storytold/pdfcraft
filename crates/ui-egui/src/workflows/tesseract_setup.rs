@@ -12,7 +12,7 @@ const DIALOG_KEY: &str = "ocr.install_tesseract";
 
 #[derive(Default)]
 pub(crate) struct TesseractSetup {
-    result: Option<Receiver<Result<(), String>>>,
+    result: Option<Receiver<Result<pdfcraft_engine::ocr::TesseractInstallResult, String>>>,
 }
 
 fn dialog<'a>() -> ParamDialog<'a> {
@@ -20,7 +20,7 @@ fn dialog<'a>() -> ParamDialog<'a> {
         Param::read_only_text(
             "install_notice",
             String::new(),
-            tl!("This downloads and installs Tesseract and its Homebrew dependencies on this Mac. Language data is installed separately."),
+            tl!("If the external OCR engine is missing, this downloads and installs Tesseract and its Homebrew dependencies on this Mac. Language data must be installed in Tesseract's data folder separately."),
         )
         .full_width(),
     ];
@@ -50,7 +50,10 @@ impl PdfCraftApp {
         self.tesseract_setup.result = None;
         notices::end_progress(self, ProgressKey::TesseractInstall);
         match result {
-            Ok(()) => self.notify_tr("The external OCR engine is ready for use"),
+            Ok(result) if result.installed => {
+                self.notify(format!("Tesseract was installed at {}. OCR availability may take up to 30 seconds to refresh.", result.path))
+            }
+            Ok(result) => self.notify(format!("The external OCR engine is already installed at {}.", result.path)),
             Err(message) => self.notify(message),
         }
     }

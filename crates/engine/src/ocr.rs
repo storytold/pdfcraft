@@ -78,11 +78,19 @@ impl EngineChoice {
 ///
 /// The OCR dialog asks the user to confirm this system package installation before calling
 /// this function. Homebrew remains the source of the executable and its native dependencies;
-/// PdfCraft downloads language data separately through its language-pack manager.
+/// language data must be installed separately in Tesseract's data directory.
 #[cfg(target_os = "macos")]
-pub fn install_tesseract() -> Result<(), String> {
-    if pdfcraft_ocr::tesseract::TesseractCli::find().is_some() {
-        return Ok(());
+pub struct TesseractInstallResult {
+    /// The executable path PdfCraft can use.
+    pub path: String,
+    /// Whether this call installed the Homebrew formula or found an existing engine.
+    pub installed: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_tesseract() -> Result<TesseractInstallResult, String> {
+    if let Some(tesseract) = pdfcraft_ocr::tesseract::TesseractCli::find() {
+        return Ok(TesseractInstallResult { path: tesseract.program().to_string_lossy().into_owned(), installed: false });
     }
     let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .into_iter()
@@ -111,11 +119,10 @@ pub fn install_tesseract() -> Result<(), String> {
     if !status.success() {
         return Err(format!("Homebrew could not install Tesseract (exit code {}).", status.code().unwrap_or(-1)));
     }
-    *TESSERACT_PROBE.lock().unwrap_or_else(|error| error.into_inner()) = None;
-    if pdfcraft_ocr::tesseract::TesseractCli::find().is_none() {
-        return Err("Homebrew finished, but PdfCraft could not find Tesseract. Restart PdfCraft and try again.".into());
-    }
-    Ok(())
+    let tesseract = pdfcraft_ocr::tesseract::TesseractCli::find().ok_or_else(|| {
+        "Homebrew reported success, but the Tesseract executable was not found in the standard Homebrew paths or PATH. Check `brew --prefix` and configure PDFCRAFT_TESSERACT if Homebrew uses a custom prefix.".to_string()
+    })?;
+    Ok(TesseractInstallResult { path: tesseract.program().to_string_lossy().into_owned(), installed: true })
 }
 
 /// What to produce from a recognition. **Searchable** (the default) adds the existing

@@ -3,16 +3,16 @@ use super::{Args, Automation, Result, ToolError, Value, child, failed, json, wit
 impl Automation {
     #[cfg(target_os = "macos")]
     pub(crate) fn ocr_install_tesseract(&self, a: &Args) -> Result<Value> {
+        if self.has_file_roots() {
+            return Err(ToolError::InvalidArgs(
+                "system software installation is unavailable when automation file roots are configured; use the desktop command instead".into(),
+            ));
+        }
         if !a.opt_bool("confirm")?.unwrap_or(false) {
             return Err(ToolError::InvalidArgs("set confirm to true to install Tesseract with Homebrew".into()));
         }
-        pdfcraft_engine::ocr::install_tesseract().map_err(failed)?;
-        let engine = pdfcraft_engine::ocr::engines_status().into_iter().find(|e| e.id == "tesseract");
-        Ok(json!({
-            "installed": true,
-            "path": engine.as_ref().and_then(|e| e.program.as_deref()),
-            "version": engine.as_ref().and_then(|e| e.version.as_deref()),
-        }))
+        let result = pdfcraft_engine::ocr::install_tesseract().map_err(failed)?;
+        Ok(json!({"installed": result.installed, "path": result.path}))
     }
 
     /// The settings every OCR tool shares: dpi, language, the engine/strategy choice, the four
