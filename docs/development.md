@@ -148,6 +148,10 @@ integrations at the pinned egui revision, and reads and writes the same `app.ron
 paced there: at most 60 a second, 30 in a Remote Desktop session. `egui::PaintCallback`s, which
 need a GPU, are skipped; PdfCraft has none.
 
+In a Remote Desktop session, whatever the renderer, Preferences ▸ Animation effects set to *Use
+system setting* means no animations, so a wheel notch scrolls in one frame rather than a dozen and
+zoom doesn't ease (`crates/ui-egui/src/platform/remote.rs`). *On* animates.
+
 ## Back up or recover preferences on Windows
 
 Close PdfCraft before copying its settings. For an installed copy, paste `%APPDATA%\PdfCraft` into File Explorer and back up `config.toml`. For a portable copy, back up `PdfCraftData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen PdfCraft. Settings may contain recent paths, comment authors and other personal information.
