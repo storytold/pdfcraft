@@ -35,6 +35,7 @@ mod pattern_guard;
 pub mod patterns;
 pub mod sanitize;
 mod tags;
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -70,6 +71,12 @@ pub enum RedactError {
         "{0} redaction mark(s) have no readable area (neither usable QuadPoints nor a usable Rect), so the text under them can't be known; nothing was redacted. Remove those marks or mark the text again, then apply again"
     )]
     UnreadableMark(usize),
+    /// An annotation's position cannot be judged. Keeping it could leave its text or appearance
+    /// in a supposedly redacted file, so the caller must repair or remove it before applying.
+    #[error(
+        "annotation {annotation} on page {page} has no readable Rect of four finite numbers, so its overlap with the redaction marks can't be checked; repair or remove that annotation, then apply again (nothing was changed)"
+    )]
+    UnreadableAnnotation { page: usize, annotation: usize },
     #[error("redaction could not be verified: {0} item(s) were still found under the marks, so nothing was changed")]
     Residue(usize),
     /// A mark's overlay text has a character Helvetica can't draw; nothing was redacted.
@@ -125,12 +132,57 @@ pub enum RedactError {
         "finding and storing again what shares JBIG2 symbol data with something being removed would read more of this file than one run allows, so it can't be shown that the data leaves with it; this was refused"
     )]
     SharedJbig2Budget,
+    /// What cleaning a page needs to read whole, or to find, isn't there to read: content with
+    /// bytes the parser can't read, or past what one page may read or is followed, forms nesting
+    /// past what is followed, a form whose placement can't be told. What it holds can't be shown
+    /// gone.
+    #[error("page {page} can't be redacted safely: {reason}; the operation was refused")]
+    PageRefused { page: usize, reason: String },
+    /// [`RedactError::PageRefused`] where no one page is the cause: a Type 3 font's own entries,
+    /// glyphs or forms, forms and resources shared across the document, or a page the page tree
+    /// doesn't list.
+    #[error("the document can't be redacted safely: {0}; the operation was refused")]
+    Refused(String),
     #[error(transparent)]
     Edit(#[from] pdfcraft_edit::EditError),
     #[error(transparent)]
     Form(#[from] pdfcraft_forms::FormError),
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
+}
+
+/// What a `DecodeBudget` said when it refused: a filter's message as it stands, another error as
+/// it displays.
+fn budget_detail(error: pdfcraft_cos::CosError) -> String {
+    match error {
+        pdfcraft_cos::CosError::Filter(detail) => detail,
+        other => other.to_string(),
+    }
+}
+
+impl RedactError {
+    /// The refusal of content and forms that go past what one page may read, from what the page's
+    /// `DecodeBudget` said.
+    pub(crate) fn past_allowance(error: pdfcraft_cos::CosError) -> Self {
+        RedactError::Refused(format!("content and forms go past what one page may read ({})", budget_detail(error)))
+    }
+
+    /// The refusal of the glyph programs the document's Type 3 fonts keep, which the cleanup
+    /// reads under one allowance the size of a page's, when together they go past it.
+    pub(crate) fn past_glyph_allowance(error: pdfcraft_cos::CosError) -> Self {
+        RedactError::Refused(format!(
+            "the glyph programs the document's Type 3 fonts keep go, together, past what one page may read ({})",
+            budget_detail(error)
+        ))
+    }
+
+    /// This error as met while cleaning page `page` (1-based): a refusal names the page.
+    pub(crate) fn on_page(self, page: usize) -> Self {
+        match self {
+            RedactError::Refused(reason) => RedactError::PageRefused { page, reason },
+            other => other,
+        }
+    }
 }
 
 /// [`RedactError::SharedJbig2Globals`]'s text, which says what keeps the data.
@@ -231,8 +283,11 @@ pub struct Report {
 }
 
 pub(crate) fn rect_of(doc: &Document, o: Option<&Object>) -> Option<[f64; 4]> {
-    let v: Vec<f64> = doc.resolve(o?).as_array()?.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-    (v.len() == 4 && v.iter().all(|x| x.is_finite())).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+    let obj = doc.resolve(o?);
+    let [x0, y0, x1, y1] = obj.as_array()?.as_slice() else { return None };
+    let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|x| doc.resolve(x).as_f64());
+    let (x0, y0, x1, y1) = (x0?, y0?, x1?, y1?);
+    [x0, y0, x1, y1].iter().all(|x| x.is_finite()).then(|| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
 }
 
 /// A mark's usable `/QuadPoints` quads ([`pdfcraft_geom::quad_points::usable_quads`]), the set the
@@ -261,6 +316,47 @@ pub(crate) fn annots_of(doc: &Document, page: &Dict) -> Vec<Object> {
 /// and the audit reads it that way, so a mark it reports must not be one [`apply`] passes over.
 pub(crate) fn subtype(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
     d.get(b"Subtype").and_then(|s| doc.resolve(s).as_name().map(<[u8]>::to_vec))
+}
+
+/// The annotation types (ISO 32000-2 Table 171).
+const ANNOTATION_SUBTYPES: [&[u8]; 28] = [
+    b"Text",
+    b"Link",
+    b"FreeText",
+    b"Line",
+    b"Square",
+    b"Circle",
+    b"Polygon",
+    b"PolyLine",
+    b"Highlight",
+    b"Underline",
+    b"Squiggly",
+    b"StrikeOut",
+    b"Caret",
+    b"Stamp",
+    b"Ink",
+    b"Popup",
+    b"FileAttachment",
+    b"Sound",
+    b"Movie",
+    b"Screen",
+    b"Widget",
+    b"PrinterMark",
+    b"TrapNet",
+    b"Watermark",
+    b"3D",
+    b"Redact",
+    b"Projection",
+    b"RichMedia",
+];
+
+/// Whether `d`, an entry of `/Annots` with `/Subtype` `kind`, says it is something other than an
+/// annotation: its `/Type` is a name that isn't `/Annot` (an annotation's, "if present, shall be
+/// Annot": ISO 32000-2 Table 166) and `kind` is no annotation type. A dictionary with an
+/// annotation type is an annotation whatever its `/Type` says, since a viewer may still show it.
+fn names_another_type(doc: &Document, d: &Dict, kind: &[u8]) -> bool {
+    let other = d.get(b"Type").is_some_and(|t| doc.resolve(t).as_name().is_some_and(|n| n != b"Annot".as_slice()));
+    other && !ANNOTATION_SUBTYPES.contains(&kind)
 }
 
 /// The pop-up `d` names (`/Popup`), when it is one: it goes with `d`. Anything else it might name
@@ -574,8 +670,8 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     for &(pi, page_marks) in &groups {
         let page = pdfcraft_model::pages(doc).swap_remove(pi);
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
-        redact_page_content(doc, &mut applying, pi, &page, &rects)?;
-        remove_page_annotations(doc, &mut applying, &page, &rects, page_marks)?;
+        redact_page_content(doc, &mut applying, pi, &page, &rects).map_err(|e| e.on_page(pi + 1))?;
+        remove_page_annotations(doc, &mut applying, pi, &page, &rects, page_marks)?;
     }
     if applying.images.refused() > 0 {
         return Err(RedactError::ImagesPastAllowance);
@@ -825,6 +921,13 @@ struct Applying {
     pruned_patterns: Vec<ObjRef>,
 }
 
+/// Whether a stream's `/PCHeaderFooter` entry `v` records the same header and footer as one of
+/// the entries taken off redacted streams (`raw`, and those of them that decode, `decoded`).
+fn same_settings(doc: &Document, raw: &[Object], decoded: &[pdfcraft_edit::HeaderFooter], v: &Object) -> bool {
+    let value = doc.resolve(v);
+    raw.iter().any(|r| *doc.resolve(r) == *value) || pdfcraft_edit::recorded_header_footer(doc, v).is_some_and(|hf| decoded.contains(&hf))
+}
+
 /// Step 1 for one page: rewrites its content so nothing readable stays under a mark, and cleans the tags it no longer shows.
 fn redact_page_content(
     doc: &mut Document,
@@ -854,7 +957,7 @@ fn redact_page_content(
     // document). The error does not claim the text was under the mark. Full vertical-text
     // removal is a future enhancement.
     if let Some(error) = out.error {
-        return Err(error.into());
+        return Err(error);
     }
     if out.vertical {
         return Err(RedactError::VerticalText(pi + 1));
@@ -874,6 +977,8 @@ fn redact_page_content(
     retired_properties.extend(out.retired_properties);
     let mut new_list = list.clone();
     let mut changed = false;
+    // Header and footer settings taken off a redacted stream (see below).
+    let mut redacted_settings: Vec<Object> = Vec::new();
     for (i, new) in out.streams.into_iter().enumerate() {
         let Some(bytes) = new else { continue };
         let mut dict = match &*doc.resolve(&list[i]) {
@@ -885,9 +990,31 @@ fn redact_page_content(
         // are redacted, keeping it would leave the redacted text in the file. The item stays
         // as plain drawn content but is no longer editable.
         dict.remove(b"PCAdded");
+        // A header and footer keeps its text templates in `/PCHeaderFooter` (#5785): the same goes.
+        // The mark stays as drawn content, which Update can only replace page-wide.
+        redacted_settings.extend(dict.remove(b"PCHeaderFooter"));
         // A new object: the original may be shared with other pages.
         new_list[i] = Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes))));
         changed = true;
+    }
+    // A shrinking header's `cm` stream records the same settings but draws no text, so it is
+    // never rewritten above: take its copy of the templates away too.
+    // Matched by what the settings say, not how they are stored: a rewriting tool may make the
+    // entry indirect on one stream and leave it direct on the other.
+    // Only the entry goes: the stream's content is still what was read for it above.
+    let mut settings_only = Vec::new();
+    if !redacted_settings.is_empty() {
+        let decoded: Vec<pdfcraft_edit::HeaderFooter> =
+            redacted_settings.iter().filter_map(|v| pdfcraft_edit::recorded_header_footer(doc, v)).collect();
+        for (i, o) in new_list.iter_mut().enumerate() {
+            let mut stream = match &*doc.resolve(o) {
+                Object::Stream(s) if s.dict.get(b"PCHeaderFooter").is_some_and(|v| same_settings(doc, &redacted_settings, &decoded, v)) => s.clone(),
+                _ => continue,
+            };
+            stream.dict.remove(b"PCHeaderFooter");
+            *o = Object::Ref(doc.add(Object::Stream(stream)));
+            settings_only.push(i);
+        }
     }
     if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() {
         let mut res = resources.clone();
@@ -904,14 +1031,17 @@ fn redact_page_content(
                 .iter()
                 .zip(&list)
                 .zip(&data)
-                .map(|((now, was), read)| match &*doc.resolve(now) {
-                    // Left as it was: what was read above, with its parameters by reference.
-                    _ if now == was => read.clone(),
-                    // Written above by `Stream::flate`, which leaves no `/DecodeParms`.
-                    Object::Stream(s) => s.decoded().unwrap_or_default(),
-                    _ => Vec::new(),
+                .enumerate()
+                .map(|(i, ((now, was), read))| match &*doc.resolve(now) {
+                    // Left as it was, or only its header settings taken off (keeping its
+                    // `/Filter` and `/DecodeParms`, perhaps by reference): what was read above.
+                    _ if now == was || settings_only.contains(&i) => Ok(read.clone()),
+                    // Written above by `Stream::flate`. One that won't decode is an error, not
+                    // empty content: `prune` would take that as drawing nothing.
+                    Object::Stream(s) => doc.with_direct_parms(s).decoded(),
+                    _ => Ok(Vec::new()),
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             interp::prune(doc, &mut budget, &mut xo, &out.replaced, &page_content)?;
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
@@ -953,6 +1083,7 @@ fn redact_page_content(
 fn remove_page_annotations(
     doc: &mut Document,
     applying: &mut Applying,
+    pi: usize,
     page: &pdfcraft_model::Page,
     rects: &[[f64; 4]],
     page_marks: &[&Mark],
@@ -1004,7 +1135,15 @@ fn remove_page_annotations(
         if kind == b"Popup" {
             continue;
         }
-        if rect_of(doc, d.get(b"Rect")).is_some_and(|b| rects.iter().any(|x| pdfcraft_content::overlaps(*x, b, 0.0))) {
+        // A graphics state or a font that a writer listed in `/Annots` is not an annotation:
+        // it has no `/Rect` to read and nothing a viewer shows, so it stays and Apply goes on.
+        if names_another_type(doc, d, &kind) {
+            continue;
+        }
+        // Unknown geometry is not evidence that the annotation misses every mark. Refuse rather
+        // than keep potentially sensitive annotation text or appearances after a successful apply.
+        let bounds = rect_of(doc, d.get(b"Rect")).ok_or(RedactError::UnreadableAnnotation { page: pi + 1, annotation: i + 1 })?;
+        if rects.iter().any(|x| pdfcraft_content::overlaps(*x, bounds, 0.0)) {
             match r {
                 Some(r) => removed.push(r),
                 None => inline_gone[i] = true,
