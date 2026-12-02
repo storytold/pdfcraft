@@ -114,6 +114,13 @@ pub(crate) struct XHost {
     pub(crate) answers: Vec<Option<String>>,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
+    /// The data document as the caller handed it in, flattened into [`XHost::data`] the first
+    /// time a script reaches the data (most scripts never do).
+    pub(super) data_src: Option<Arc<super::model::XfaData>>,
+    /// The data document's nodes, the `xfa:data` element first; empty until reached.
+    pub(crate) data: Vec<super::data::DNode>,
+    /// Data nodes `assignNode` made in this run, against [`super::data::MAX_MADE`].
+    pub(super) data_made: usize,
 }
 
 impl XHost {
@@ -122,6 +129,7 @@ impl XHost {
     /// With `reuse`, the flattened form is kept on this thread for the next script given the
     /// same `root` (the scripts of one event, [`crate::xfa_session`]).
     pub(crate) fn new(root: Arc<XfaNode>, reuse: bool, target: &str, doc: &XfaDoc) -> XHost {
+        let data_src = root.data.clone();
         let nodes = if !reuse {
             flattened(&root)
         } else {
@@ -159,6 +167,9 @@ impl XHost {
             copied: 0,
             answers: Vec::new(),
             messages: 0,
+            data_src,
+            data: Vec::new(),
+            data_made: 0,
         }
     }
 

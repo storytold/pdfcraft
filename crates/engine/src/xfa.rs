@@ -279,7 +279,45 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         children: if depth > 256 { Vec::new() } else { n.children.iter().map(|c| to_js_with(c, copies, depth + 1)).collect() },
         props: copies.get(&(Arc::as_ptr(&n.props) as usize)).cloned().unwrap_or_else(|| Arc::new(convert_props(&n.props))),
         formatted: n.display_picture.as_deref().and_then(|p| pdfcraft_xfa::formatted_value(p, &n.value)),
+        data: None,
     }
+}
+
+/// The data document as scripts get it ([`XfaNode::data`]): at most
+/// [`pdfcraft_xfa::MAX_FORM_NODES`] nodes, 64 levels deep, without recursion.
+fn to_js_data(d: &pdfcraft_xfa::DataNode) -> pdfcraft_js::xfa::XfaData {
+    use pdfcraft_js::xfa::XfaData;
+    fn leaf(d: &pdfcraft_xfa::DataNode) -> XfaData {
+        XfaData { name: d.name.clone(), value: d.text.clone(), children: Vec::new(), group: d.group }
+    }
+    // Built bottom-up: each node's children are converted before the node is closed.
+    let mut budget = pdfcraft_xfa::MAX_FORM_NODES;
+    let mut stack: Vec<(&pdfcraft_xfa::DataNode, XfaData, usize)> = vec![(d, leaf(d), 0)];
+    let mut next_child: Vec<usize> = vec![0];
+    while let Some((node, _, depth)) = stack.last() {
+        let (node, depth) = (*node, *depth);
+        let at = next_child.last().copied().unwrap_or(usize::MAX);
+        match node.children.get(at) {
+            Some(c) if depth < 64 && budget > 0 => {
+                budget -= 1;
+                if let Some(n) = next_child.last_mut() {
+                    *n += 1;
+                }
+                stack.push((c, leaf(c), depth + 1));
+                next_child.push(0);
+            }
+            _ => {
+                let Some((_, done, _)) = stack.pop() else { break };
+                next_child.pop();
+                match stack.last_mut() {
+                    Some((_, parent, _)) => parent.children.push(done),
+                    None => return done,
+                }
+            }
+        }
+    }
+    // Not reached: the root is closed (and returned) when the stack empties.
+    leaf(d)
 }
 
 /// The names of a run of `resetData` calls, applied together: each name once, in the order
@@ -527,6 +565,8 @@ struct Runner<'a, 'b> {
     focus_requests: Vec<(usize, Option<String>)>,
     /// Widget names by the data node they bind to (built with `by_som`).
     by_path: Option<HashMap<pdfcraft_xfa::DataPath, Vec<String>>>,
+    /// The first SOM (in text order) of a widget bound to each data node (built with `by_som`).
+    som_at: HashMap<pdfcraft_xfa::DataPath, String>,
     fields: Option<HashMap<String, FieldInfo>>,
     /// The live form as last built; dropped when a script changed the form.
     cached: Option<LiveForm>,
@@ -576,6 +616,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             objects_by_som: HashMap::new(),
             focus_requests: Vec::new(),
             by_path: None,
+            som_at: HashMap::new(),
             fields: None,
             cached: None,
             js_root: None,
@@ -653,8 +694,17 @@ impl<'a, 'b> Runner<'a, 'b> {
                 by_som.insert(som, name);
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
+            self.som_at.clear();
             for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                let path = pdfcraft_xfa::data_path(self.tpl, som);
+                match self.som_at.get_mut(&path) {
+                    Some(first) if *first <= *som => {}
+                    Some(first) => *first = som.clone(),
+                    None => {
+                        self.som_at.insert(path.clone(), som.clone());
+                    }
+                }
+                by_path.entry(path).or_default().push(name.clone());
             }
             for names in by_path.values_mut() {
                 names.sort();
@@ -928,6 +978,26 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
     }
 
+    /// `assignNode` put `value` in the data node at `path` (made with the nodes above it where
+    /// missing): a field bound to the node takes it as a script setting the field's value would,
+    /// so the form shows it; a node no field shows is written to the data, which is saved with
+    /// the document.
+    fn assign_data(&mut self, path: &pdfcraft_xfa::DataPath, value: &str) {
+        self.by_som();
+        if let Some(som) = self.som_at.get(path).cloned() {
+            if !self.numbered.contains(&som) {
+                self.set_value(&som, value);
+            }
+            return;
+        }
+        if self.data.as_ref().and_then(|d| d.get(path)).is_some_and(|n| n.text == value) {
+            return;
+        }
+        self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, path);
+        self.data_op(pdfcraft_xfa::DataOp::Value { path: path.clone(), text: value.to_string() });
+        self.changes.values += 1;
+    }
+
     /// Apply what a script of `ev` did. Returns whether the form has to be laid out again.
     fn apply_effects(&mut self, ev: &ScriptEvent, effects: &[XfaEffect]) -> Result<bool, String> {
         let mut relayout = false;
@@ -1005,6 +1075,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     self.changes.rows += 1;
                     relayout = true;
                 }
+                XfaEffect::AssignData { path, value } => self.assign_data(path, value),
                 XfaEffect::MessageBox(m) => self.alert(m.clone()),
                 XfaEffect::ResetData(names) => {
                     // A script resetting several subforms in a row (`resetData` once for each)
@@ -1067,7 +1138,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         let root = match &self.js_root {
             Some(r) => Arc::clone(r),
             None => {
-                let r = Arc::new(to_js(&self.live().root, tpl));
+                let mut r = to_js(&self.live().root, tpl);
+                r.data = self.data.as_ref().map(|d| Arc::new(to_js_data(d)));
+                let r = Arc::new(r);
                 self.js_root = Some(Arc::clone(&r));
                 r
             }
@@ -1923,6 +1996,40 @@ mod tests {
         );
         assert!(s.take_js_output(id).errors.is_empty());
         assert_eq!(fields(&s), before, "a property write changes nothing yet");
+    }
+
+    /// `assignNode` from a click script: a data node no field shows is written to the datasets,
+    /// a later script reads it back, a node a field binds to shows in the field, and both are
+    /// in the saved file and read again when it is reopened.
+    #[test]
+    fn assign_node_writes_the_data_and_survives_save_and_reopen() {
+        let template = pdfcraft_xfa::fixtures::scripted_template().replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"var d = xfa.datasets.data.form; if (d.vars) { xfa.host.messageBox(d.vars.flag.value + "|" + xfa.resolveNode("xfa.datasets.data.form.vars.flag[1]").value); } else { d.assignNode("vars.flag", "on", 0); d.assignNode("vars.flag", "two", 3); d.assignNode("page1.qty", "7", 0); xfa.host.messageBox("made"); }"#,
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("assign.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let _ = s.take_js_output(id);
+        let qty = |s: &crate::Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()).unwrap_or_default();
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        assert_eq!(out.alerts, [pdfcraft_js::Message::plain("made")]);
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(qty(&s, id), ["7"], "a field bound to the node shows the value");
+        // A later script finds what the first one made.
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert_eq!(out.alerts, [pdfcraft_js::Message::plain("on|two")], "{out:?}");
+        let saved = s.save_bytes(id).unwrap();
+        let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+        let d = pdfcraft_xfa::data_of(&cos).unwrap();
+        assert_eq!(d.text_at(&pdfcraft_xfa::som_to_path("form[0].vars[0].flag[0]")), Some("on"));
+        assert_eq!(d.text_at(&pdfcraft_xfa::som_to_path("form[0].vars[0].flag[1]")), Some("two"));
+        assert_eq!(d.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].qty[0]")), Some("7"));
+        let id2 = s.open("again.pdf", None, saved, None).unwrap();
+        let _ = s.take_js_output(id2);
+        assert_eq!(qty(&s, id2), ["7"]);
+        let out = s.run_javascript(id2, "", Some("hello")).unwrap();
+        assert_eq!(out.alerts, [pdfcraft_js::Message::plain("on|two")], "{out:?}");
     }
 
     fn field(obj: pdfcraft_cos::ObjRef, kind: pdfcraft_forms::FieldKind, value: &[&str]) -> pdfcraft_forms::Field {

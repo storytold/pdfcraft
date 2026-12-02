@@ -1062,7 +1062,7 @@ pub(crate) fn prop_object(ctx: &mut Context, node: usize, path: &str) -> JsResul
 }
 
 /// The node and path a property object (or its Proxy target) stands for.
-fn prop_ref(o: &JsObject, ctx: &mut Context) -> JsResult<(usize, String)> {
+pub(crate) fn prop_ref(o: &JsObject, ctx: &mut Context) -> JsResult<(usize, String)> {
     let n = o.get(JsString::from(NODE), ctx)?.to_number(ctx)?;
     if !n.is_finite() || n < 0.0 {
         return Err(error("not an XFA property"));
@@ -1242,7 +1242,7 @@ fn prop_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
 }
 
 /// An error a script can catch, named `GeneralError` as the object model's own failures are.
-fn general_error(ctx: &mut Context, message: &str) -> JsError {
+pub(crate) fn general_error(ctx: &mut Context, message: &str) -> JsError {
     let e = JsNativeError::error().with_message(message.to_string()).into_opaque(ctx);
     // Setting a data property on a fresh ordinary error object cannot fail; if it ever did, the
     // error keeps the name `Error` and is still thrown.
