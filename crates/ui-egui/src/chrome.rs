@@ -1,6 +1,6 @@
 //! Window composition: the shell's title bar, mode bar, view rail, dock and page area.
 
-use craft::behavior::IconId;
+use craft::behavior::{Cursor, CursorIcon, CursorPriority, IconId};
 use craft::keymap::CommandRef;
 use craft::menu::ThemeChoice;
 use craft::theme::ModeChoice;
@@ -8,6 +8,7 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
+use craft::ui::runtime::cursor;
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 
@@ -111,7 +112,12 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
-            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+            let home = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
+            // The integrated title bar in the current craft-libs pin also requests its move cursor here.
+            if home.response().hovered() {
+                cursor::request(ui.ctx(), Cursor::System(CursorIcon::Default), CursorPriority::Part);
+            }
+            if home.clicked() {
                 app.active = None;
                 app.combine_tab.focused = false;
             }

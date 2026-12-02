@@ -2216,6 +2216,11 @@ fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
         crate::control::new_app()
     });
     h.run_steps(6);
+    let home = h.get_by_role_and_label(egui::accesskit::Role::Button, "Home").rect();
+    h.hover_at(home.center());
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "Home shows the arrow on hover");
+
     let strip = h.get_by_label("Documents").rect();
     let open = h.get_by_label("Open…").rect();
     let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
@@ -2223,6 +2228,7 @@ fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
     let button = |pressed| egui::Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
     h.hover_at(empty);
     h.run_steps(1);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Grab, "the free title band shows the move cursor");
     for _ in 0..2 {
         support::input::one_frame(&mut h, [button(true)]);
         support::input::one_frame(&mut h, [button(false)]);
