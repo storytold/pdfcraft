@@ -449,6 +449,11 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             let (accepted, reread);
             let (f, value) = match picked {
                 Some((current, picked_at)) if !resetting => {
+                    // Picking an item first runs Keystroke uncommitted, with the item's text and
+                    // export value, as Acrobat does; dependent drop-downs refill there (#8688).
+                    if let Some((export, text)) = picked_at.and_then(|i| f.options.get(i)) {
+                        scripting::pick(doc, f, text, export, scripts)?;
+                    }
                     let (v, refresh_field) = scripting::accept(doc, f, &current, scripts)?;
                     let before = f;
                     // A script that changed this field is read again, for what it changed.

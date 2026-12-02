@@ -667,7 +667,100 @@ impl Scripts for JsRunner {
     /// Run field `target`'s script for `event` over the form's fields, keeping what it showed and
     /// asked for; a refusal carries its last message.
     fn run(&mut self, event: FieldEvent, script: &str, target: &Field, value: &str, fields: &[Field], doc: &pdfcraft_cos::Document) -> ScriptResult {
-        let unchanged = || ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None };
+        let ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
+        self.run_field_event(ev, script, target, fields, doc)
+    }
+
+    /// Run field `target`'s Keystroke script as its value changes (`event.willCommit` false), so
+    /// `event.change` is the item's text and `event.changeEx` its export value (#8688).
+    fn run_change(
+        &mut self,
+        script: &str,
+        target: &Field,
+        value: &str,
+        (change, change_ex): (&str, &str),
+        fields: &[Field],
+        doc: &pdfcraft_cos::Document,
+    ) -> ScriptResult {
+        let ev = pdfcraft_js::Event {
+            change: change.into(),
+            change_ex: Some(change_ex.into()),
+            will_commit: false,
+            ..pdfcraft_js::Event::field(FieldEvent::Keystroke.name(), &target.name, value)
+        };
+        self.run_field_event(ev, script, target, fields, doc)
+    }
+
+    /// Retry appearance formatting in isolation so the font fallback cannot replay persistent side effects.
+    fn rerun_with_english_dates(
+        &mut self,
+        event: FieldEvent,
+        script: &str,
+        target: &Field,
+        value: &str,
+        fields: &[Field],
+        doc: &pdfcraft_cos::Document,
+    ) -> Option<ScriptResult> {
+        if self.stopped() {
+            return None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.callback_time_left().is_zero() {
+            self.refused = Some("form script callbacks exceeded their shared execution budget".into());
+            return None;
+        }
+        let states = self.callback_fields(doc, fields);
+        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
+        ev.target_id = Some(field_object_id(target.obj));
+        let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields));
+        #[cfg(target_arch = "wasm32")]
+        let o = pdfcraft_js::with_english_printd(true, || {
+            pdfcraft_js::run_shared_calculations(script, &ev, &self.doc, states, &self.doc_scripts, calculations, Limits::default())
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let o = {
+            let job = pdfcraft_js::session::Job {
+                script: script.into(),
+                event: ev,
+                doc: self.doc.clone(),
+                fields: states,
+                doc_scripts: self.doc_scripts.clone(),
+                calculations: calculations.clone(),
+                timer: None,
+            };
+            let remaining = self.callback_time_left();
+            let outcome = if remaining.is_zero() {
+                Outcome { execution_refused: true, ..Default::default() }
+            } else if let Ok(mut runtime) = self.runtime.lock() {
+                runtime.run_english_retry(job, remaining)
+            } else {
+                Outcome { execution_refused: true, error: Some("document script runtime is unavailable".into()), ..Default::default() }
+            };
+            if outcome.execution_refused {
+                self.refused = Some(outcome.error.unwrap_or_else(|| "form script callbacks exceeded their shared execution budget".into()));
+                return None;
+            }
+            outcome
+        };
+        if o.error.is_some() || o.reset_limit_exceeded || o.calculation_limit_exceeded {
+            return None;
+        }
+        Some(ScriptResult { rc: o.rc, value: o.value.clone(), value_set: o.value_set, changes: Vec::new(), message: None })
+    }
+}
+
+impl JsRunner {
+    /// [`Scripts::run`] for an event already built: its value is `ev.value`.
+    fn run_field_event(
+        &mut self,
+        mut ev: pdfcraft_js::Event,
+        script: &str,
+        target: &Field,
+        fields: &[Field],
+        doc: &pdfcraft_cos::Document,
+    ) -> ScriptResult {
+        let value = ev.value.clone();
+        let unchanged = || ScriptResult { rc: true, value: value.clone(), value_set: false, changes: Vec::new(), message: None };
         if self.stopped() {
             return unchanged();
         }
@@ -677,7 +770,6 @@ impl Scripts for JsRunner {
             return unchanged();
         }
         let states = self.callback_fields(doc, fields);
-        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
         ev.target_id = Some((u64::from(target.obj.num) << 16) | u64::from(target.obj.generation));
         let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields)).clone();
         let job = pdfcraft_js::session::Job {
@@ -739,63 +831,6 @@ impl Scripts for JsRunner {
             changes,
             message: (!o.rc).then(|| o.alerts.last().map(|m| m.text.clone())).flatten(),
         }
-    }
-
-    /// Retry appearance formatting in isolation so the font fallback cannot replay persistent side effects.
-    fn rerun_with_english_dates(
-        &mut self,
-        event: FieldEvent,
-        script: &str,
-        target: &Field,
-        value: &str,
-        fields: &[Field],
-        doc: &pdfcraft_cos::Document,
-    ) -> Option<ScriptResult> {
-        if self.stopped() {
-            return None;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.callback_time_left().is_zero() {
-            self.refused = Some("form script callbacks exceeded their shared execution budget".into());
-            return None;
-        }
-        let states = self.callback_fields(doc, fields);
-        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
-        ev.target_id = Some(field_object_id(target.obj));
-        let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields));
-        #[cfg(target_arch = "wasm32")]
-        let o = pdfcraft_js::with_english_printd(true, || {
-            pdfcraft_js::run_shared_calculations(script, &ev, &self.doc, states, &self.doc_scripts, calculations, Limits::default())
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        let o = {
-            let job = pdfcraft_js::session::Job {
-                script: script.into(),
-                event: ev,
-                doc: self.doc.clone(),
-                fields: states,
-                doc_scripts: self.doc_scripts.clone(),
-                calculations: calculations.clone(),
-                timer: None,
-            };
-            let remaining = self.callback_time_left();
-            let outcome = if remaining.is_zero() {
-                Outcome { execution_refused: true, ..Default::default() }
-            } else if let Ok(mut runtime) = self.runtime.lock() {
-                runtime.run_english_retry(job, remaining)
-            } else {
-                Outcome { execution_refused: true, error: Some("document script runtime is unavailable".into()), ..Default::default() }
-            };
-            if outcome.execution_refused {
-                self.refused = Some(outcome.error.unwrap_or_else(|| "form script callbacks exceeded their shared execution budget".into()));
-                return None;
-            }
-            outcome
-        };
-        if o.error.is_some() || o.reset_limit_exceeded || o.calculation_limit_exceeded {
-            return None;
-        }
-        Some(ScriptResult { rc: o.rc, value: o.value.clone(), value_set: o.value_set, changes: Vec::new(), message: None })
     }
 }
 
