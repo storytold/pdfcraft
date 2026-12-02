@@ -130,15 +130,17 @@ pub enum XfaEffect {
     Relayout,
     /// `app.runtimeHighlight = on`.
     Highlight(bool),
-    /// A script set attribute `attr` (`min`, `max` or `initial`) of the `occur` property of the
-    /// repeating subform at `som` to `value` (`-1`: no maximum). The instance manager's `occur`
+    /// A script changed the `occur` property of the subform at `som`: its limits are now `min`,
+    /// `max` (`-1`: no maximum) and `initial`, resolved as the template's attributes are (XFA 3.3
+    /// p. 786). The instance manager's `occur`
     /// is the template's, and each instance's `occur` is a synonym for it (XFA 3.3 ch. 9,
     /// "Instance Manager", p. 354), so `som` names the subform as the template does: its first
     /// instance, under the first instance of every repeating subform around it.
     SetOccur {
         som: String,
-        attr: String,
-        value: i64,
+        min: i64,
+        max: i64,
+        initial: i64,
     },
 }
 
@@ -235,7 +237,7 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
         XfaEffect::SetValue { som, .. } => Some((0, som.clone())),
         XfaEffect::SetPresence { som, .. } => Some((1, som.clone())),
         XfaEffect::SetAccess { som, .. } => Some((2, som.clone())),
-        XfaEffect::SetOccur { som, attr, .. } => Some((3, format!("{som}/{attr}"))),
+        XfaEffect::SetOccur { som, .. } => Some((3, som.clone())),
         _ => None,
     }
 }
@@ -247,7 +249,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
             som.len().saturating_add(s.len())
         }
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
-        XfaEffect::SetOccur { som, attr, .. } => som.len().saturating_add(attr.len()),
+        XfaEffect::SetOccur { som, .. } => som.len(),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),

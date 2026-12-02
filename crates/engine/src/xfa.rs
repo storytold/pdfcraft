@@ -1011,11 +1011,11 @@ impl<'a, 'b> Runner<'a, 'b> {
                     self.changes.rows += 1;
                     relayout = true;
                 }
-                XfaEffect::SetOccur { som, attr, value } => {
+                XfaEffect::SetOccur { som, min, max, initial } => {
                     // Kept with the form's other script changes, and laid out from now on as
                     // the template's own limits would be.
-                    let mut change = self.ov.occur.get(som).copied().unwrap_or_default();
-                    if change.set(attr, *value) && self.ov.occur.get(som) != Some(&change) {
+                    let change = pdfcraft_xfa::OccurChange { min: Some(*min), max: Some(*max), initial: Some(*initial) };
+                    if self.ov.occur.get(som) != Some(&change) {
                         self.ov.occur.insert(som.clone(), change);
                         self.ov_dirty = true;
                         self.changes.limits += 1;

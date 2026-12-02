@@ -4,7 +4,9 @@ use super::host::{HNode, XHost, host};
 use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect, payload};
 use super::nodes::{instances, node_object};
 use super::props::{OCCUR, prop_object};
-use super::{Attribute, Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer, arg, function, js_string, s, text};
+use super::{
+    Attribute, Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer, XfaKind, arg, function, js_string, s, text,
+};
 
 pub(super) fn list_object(ctx: &mut Context, items: &[usize]) -> JsResult<JsValue> {
     let vals: Vec<JsValue> = items.iter().map(|i| JsValue::from(*i as f64)).collect();
@@ -344,36 +346,39 @@ impl XHost {
     /// paths), and an unnamed subform, which has no instance manager.
     pub(crate) fn write_occur(&mut self, node: usize, attr: &str, value: &str) {
         let Some(n) = self.nodes.get(node) else { return };
-        let (parent, name, repeats) = (n.parent, n.name.to_string(), n.repeatable);
-        let limits = (n.occur_min, n.occur_max, n.occur_initial);
+        let (name, repeats) = (n.name.to_string(), n.repeatable);
+        let to_i64 = |c: usize| i64::try_from(c).unwrap_or(MAX_OCCUR);
+        let mut raw = (to_i64(n.occur_min), n.occur_max.map_or(-1, to_i64), to_i64(n.occur_initial));
         let named = !name.is_empty() && !name.starts_with('#');
         let v = value.trim().parse::<i64>().ok().filter(|_| named);
-        let v = match (attr, v) {
-            ("max", Some(-1)) if repeats => Some(-1),
-            ("max", Some(m)) if m >= 1 && (m == 1) != repeats => Some(m.min(MAX_OCCUR)),
-            ("min" | "initial", Some(m)) if m >= 0 => Some(m.min(MAX_OCCUR)),
+        let slot = match (attr, v) {
+            ("max", Some(m)) if m == -1 || m >= 1 => Some((&mut raw.1, m)),
+            ("min", Some(m)) if m >= 0 => Some((&mut raw.0, m)),
+            ("initial", Some(m)) if m >= 0 => Some((&mut raw.2, m)),
             _ => None,
         };
-        let Some(v) = v else {
+        let written = slot.map(|(slot, m)| *slot = m).is_some();
+        // The limits the change gives, read as a template's attributes are: the maximum never
+        // below the minimum, the initial count between them. They must leave the subform
+        // repeating as it did.
+        let limits = occur_of(raw);
+        let Some(limits) = Some(limits).filter(|l| written && (l.1 != Some(1)) == repeats) else {
             self.refused_occur = self.refused_occur.saturating_add(1);
             return;
         };
-        let count = usize::try_from(v).ok();
-        let now = match attr {
-            "min" => limits.0 == count.unwrap_or(0),
-            "max" => limits.1 == count,
-            _ => Some(limits.2) == count,
-        };
-        if now {
+        let now = self.nodes.get(node).map(|n| (n.occur_min, n.occur_max, n.occur_initial));
+        if now == Some(limits) {
             return;
         }
-        // A subform that occurs once is its own; the instances of a repeating one share theirs.
-        let live: Vec<usize> = match parent {
-            Some(p) if repeats => instances(self, p, &name).into_iter().filter(|&i| self.nodes.get(i).is_some_and(|n| n.repeatable)).collect(),
-            _ => vec![node],
-        };
-        let text = v.to_string();
-        let effect = XfaEffect::SetOccur { som: self.template_som(node), attr: attr.to_string(), value: v };
+        // Every live instance of the template's subform takes the change, under every instance
+        // of the subforms around it.
+        let som = self.template_som(node);
+        let live: Vec<usize> = (0..self.nodes.len())
+            .filter(|&i| self.nodes.get(i).is_some_and(|c| !c.gone && c.kind == XfaKind::Subform && *c.name == *name))
+            .filter(|&i| i == node || self.template_som(i) == som)
+            .collect();
+        let effect = XfaEffect::SetOccur { som, min: to_i64(limits.0), max: limits.1.map_or(-1, to_i64), initial: to_i64(limits.2) };
+        let text = value.trim().to_string();
         // The effect and each instance's copy of the attribute are charged together.
         let each = OCCUR.len().saturating_add(attr.len()).saturating_add(text.len());
         if !self.reserve(&effect, payload(&effect).saturating_add(each.saturating_mul(live.len()))) {
@@ -382,11 +387,7 @@ impl XHost {
         for i in live {
             self.put_prop(i, OCCUR, Some(attr), text.clone());
             if let Some(n) = self.nodes.get_mut(i) {
-                match attr {
-                    "min" => n.occur_min = count.unwrap_or(0),
-                    "max" => n.occur_max = count,
-                    _ => n.occur_initial = count.unwrap_or(0),
-                }
+                (n.occur_min, n.occur_max, n.occur_initial) = limits;
             }
         }
         self.record(effect);
@@ -425,6 +426,17 @@ impl XHost {
         }
         self.nodes.get(rep).map(|n| n.som.to_string()).unwrap_or_else(own)
     }
+}
+
+/// The limits `occur`'s `min`, `max` (`-1`: none) and `initial` give, read as the template's
+/// are (XFA 3.3 p. 786): counts within [`MAX_OCCUR`], the maximum never below the minimum, the
+/// initial count between them.
+fn occur_of((min, max, initial): (i64, i64, i64)) -> (usize, Option<usize>, usize) {
+    let count = |v: i64| usize::try_from(v.clamp(0, MAX_OCCUR)).unwrap_or(0);
+    let min = count(min);
+    let max = (max >= 0).then(|| count(max).max(min));
+    let initial = count(initial).max(min);
+    (min, max, max.map_or(initial, |m| initial.min(m)))
 }
 
 #[cfg(test)]
