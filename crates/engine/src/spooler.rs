@@ -2,29 +2,14 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use craft_pdf::spool_raster::flatten_scale;
+use craft_pdf::spool_raster::{self, MAX_FLATTENED_BYTES};
+pub use craft_pdf::spool_raster::{FLATTEN_DPI, FLATTEN_TILE, MAX_FLATTENED_PIXELS, MAX_FLATTENED_SIDE};
 use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_full};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, Tile};
 
 use crate::guard;
-
-/// The resolution [`spooler_copy`] flattens a sheet at, unless the sheet is too large for it
-/// ([`MAX_FLATTENED_PIXELS`], [`MAX_FLATTENED_SIDE`]).
-pub const FLATTEN_DPI: f64 = 300.0;
-/// The side of the largest tile a flattened sheet is drawn with, in pixels: 2000 × 2000 stays
-/// under the 2²² pixels past which Windows' PDF renderer shrinks an image (#5131), so [`tiled`]
-/// leaves the tiles alone, and under the renderer's own tile limit.
-pub const FLATTEN_TILE: u32 = 2000;
-/// The most pixels one flattened sheet has. A 24 × 36 in sheet at 300 dpi (78 MP) keeps its
-/// resolution; a larger one is drawn at a lower one. The sheet is rendered and encoded a tile at
-/// a time, so this bounds the encoded picture (240 MB as raw RGB) and the time it takes, not the
-/// memory one render needs.
-pub const MAX_FLATTENED_PIXELS: f64 = 80.0e6;
-/// The most pixels along a flattened sheet's longer side: a long banner gets a lower resolution
-/// rather than hundreds of tiles, each of which interprets the whole sheet's content again.
-pub const MAX_FLATTENED_SIDE: f64 = 16_000.0;
-/// The most bytes of encoded pictures one copy holds. A sheet whose picture would pass it keeps
-/// its vectors and prints as it would have without flattening.
-const MAX_FLATTENED_BYTES: usize = 512 << 20;
 
 /// The print-ready PDF `bytes` ([`crate::Session::print_pdf`]) as they go to the system spooler
 /// with `job`. Three things happen on Windows only, in this order; elsewhere the bytes go as they
@@ -146,7 +131,6 @@ fn flattened_for_job(bytes: Arc<Vec<u8>>, dpi: f64, grayscale: bool) -> Option<F
         if renderer.page_count() != pages.len() {
             return None;
         }
-        let dpi = if dpi.is_finite() { dpi.clamp(72.0, 600.0) } else { FLATTEN_DPI };
         let mut budget = MAX_FLATTENED_BYTES;
         let mut done = 0usize;
         for i in transparent {
@@ -184,13 +168,6 @@ struct Picture {
     tiles: Vec<(Vec<u8>, Stream)>,
 }
 
-/// The scale (pixels per point) a `w` × `h` pt sheet is flattened at for `dpi`: lowered so the
-/// sheet stays within [`MAX_FLATTENED_PIXELS`] and [`MAX_FLATTENED_SIDE`].
-fn flatten_scale(w: f64, h: f64, dpi: f64) -> f64 {
-    let (w, h) = (w.max(1.0), h.max(1.0));
-    (dpi / 72.0).min((MAX_FLATTENED_PIXELS / (w * h)).sqrt()).min(MAX_FLATTENED_SIDE / w.max(h))
-}
-
 /// Page `index` of `doc` rendered by `renderer` as tiles at `dpi` (see [`flattened`]), with the
 /// content that draws them where the page shows. `None` when a tile doesn't render, or the
 /// tiles' encoded size would pass what is left of `budget`, which a page that succeeds is
@@ -204,68 +181,38 @@ fn sheet_picture(
     budget: &mut usize,
     grayscale: bool,
 ) -> Option<Picture> {
-    // The renderer draws the page as displayed (crop box, `/UserUnit`, `/Rotate`), y down; the
-    // view matrix takes that display space (y up) back to the page's user space.
+    // The PdfCraft print renderer and page geometry retain their print-layer, annotation
+    // and font policies. The shared helper handles placement and encoding of successful tiles.
     let (w, h) = page.display_size(doc);
-    let scale = flatten_scale(w, h, dpi) as f32;
-    if !(scale.is_finite() && scale > 0.0) {
-        return None;
-    }
-    let (width, height) = (pdfcraft_render::device_pixels(w as f32, scale), pdfcraft_render::device_pixels(h as f32, scale));
-    let s = f64::from(scale);
-    let mut content = format!("q {} cm\n", matrix(page.view_matrix(doc)));
-    let mut tiles = Vec::new();
-    let mut used = 0usize;
-    for y in (0..height).step_by(FLATTEN_TILE as usize) {
-        for x in (0..width).step_by(FLATTEN_TILE as usize) {
-            let (tw, th) = (FLATTEN_TILE.min(width - x), FLATTEN_TILE.min(height - y));
-            let r =
-                renderer.render(RenderRequest { page: index, scale, tile: Some(Tile { x, y, w: tw, h: th }), tag: PRINT_TAG, ..Default::default() });
-            let pixels = (tw as usize) * (th as usize);
-            if r.error.is_some() || r.width != tw || r.height != th || r.rgba.len() != pixels * 4 {
-                return None;
-            }
-            let mut rgba = r.rgba.to_vec();
-            crate::print_raster::over_white(&mut rgba, grayscale);
-            let pixels = rgba.as_chunks::<4>().0;
-            let samples: Vec<u8> =
-                if grayscale { pixels.iter().map(|p| p[0]).collect() } else { pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect() };
+    let sheet = spool_raster::Sheet { size: [w, h], display_to_user: page.view_matrix(doc), dpi, grayscale };
+    let picture = spool_raster::rasterize(
+        sheet,
+        budget,
+        || false,
+        |request| {
+            let tile = Tile { x: request.x, y: request.y, w: request.width, h: request.height };
+            let rendered =
+                renderer.render(RenderRequest { page: index, scale: request.scale, tile: Some(tile), tag: PRINT_TAG, ..Default::default() });
+            (rendered.error.is_none() && rendered.width == tile.w && rendered.height == tile.h).then_some(rendered.rgba)
+        },
+    )
+    .ok()?;
+    let tiles = picture
+        .tiles
+        .into_iter()
+        .map(|tile| {
             let mut image = Dict::new();
             image.set("Type", Object::name("XObject"));
             image.set("Subtype", Object::name("Image"));
-            image.set("Width", Object::Int(i64::from(tw)));
-            image.set("Height", Object::Int(i64::from(th)));
+            image.set("Width", Object::Int(i64::from(tile.width)));
+            image.set("Height", Object::Int(i64::from(tile.height)));
             image.set("ColorSpace", Object::name(if grayscale { "DeviceGray" } else { "DeviceRGB" }));
             image.set("BitsPerComponent", Object::Int(8));
-            let image = Stream::flate(image, &samples);
-            used = used.saturating_add(image.raw.len());
-            if used > *budget {
-                return None;
-            }
-            // The tile's place in display space, y up: its top edge is `y` pixels below the top.
-            // The last row and column may reach past the page by under a pixel, which the crop
-            // box clips.
-            let name = format!("PCFlat{}", tiles.len());
-            let place = [f64::from(tw) / s, 0.0, 0.0, f64::from(th) / s, f64::from(x) / s, h - f64::from(y + th) / s];
-            content.push_str(&format!("q {} cm /{name} Do Q\n", matrix(place)));
-            tiles.push((name.into_bytes(), image));
-        }
-    }
-    content.push_str("Q\n");
-    *budget -= used;
-    Some(Picture { content: content.into_bytes(), tiles })
-}
-
-/// `m` as the six operands of `cm`, at full precision.
-fn matrix(m: [f64; 6]) -> String {
-    let mut out = Vec::new();
-    for (i, v) in m.into_iter().enumerate() {
-        if i > 0 {
-            out.push(b' ');
-        }
-        pdfcraft_cos::serialize(&Object::Real(v), &mut out);
-    }
-    String::from_utf8_lossy(&out).into_owned()
+            image.set("Filter", Object::name("FlateDecode"));
+            (tile.name, Stream::from_raw(image, tile.flate_samples))
+        })
+        .collect();
+    Some(Picture { content: picture.content, tiles })
 }
 
 #[cfg(test)]
