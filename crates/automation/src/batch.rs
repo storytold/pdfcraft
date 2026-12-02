@@ -226,17 +226,17 @@ impl Automation {
         file_stamp(path)
     }
 
-    fn check_hot_folder_output(&self, target: &Path) -> Result<()> {
+    fn resolve_hot_folder_output(&self, target: &Path) -> Result<PathBuf> {
         let resolved = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
         if absolute(&resolved)? != target {
             return Err(failed("hot folder output must not follow a link"));
         }
-        Ok(())
+        Ok(resolved)
     }
 
     fn hot_folder_candidate(&self, path: &Path, out: &Path, relative: &Path) -> Result<HotFolderCandidate> {
         let target = hot_folder_target(out, relative)?;
-        self.check_hot_folder_output(&target)?;
+        let target = self.resolve_hot_folder_output(&target)?;
         match target.symlink_metadata() {
             Ok(meta) if !linked(&meta) && meta.is_file() => return Ok(HotFolderCandidate::Skip("output already exists")),
             Ok(_) => return Err(failed("hot folder output is occupied by a link or non-file")),
@@ -364,10 +364,13 @@ impl Automation {
                         return Err(failed("hot folder input changed during processing; retry on the next pass"));
                     }
                     let (bytes, log) = processed?;
-                    self.check_hot_folder_output(target)?;
-                    let temp = stage_output(target, &bytes)?;
-                    return match temp.persist_noclobber(target) {
-                        Ok(_) => Ok(Some((target.clone(), bytes.len(), log))),
+                    let target = self.resolve_hot_folder_output(target)?;
+                    let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+                    std::fs::create_dir_all(dir).map_err(failed)?;
+                    let temp = stage_output(dir, &bytes)?;
+                    let target = self.resolve_hot_folder_output(&target)?;
+                    return match temp.persist_noclobber(&target) {
+                        Ok(_) => Ok(Some((target, bytes.len(), log))),
                         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
                         Err(e) => Err(failed(e.error)),
                     };
@@ -400,9 +403,7 @@ impl Automation {
     }
 }
 
-fn stage_output(target: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
-    let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
-    std::fs::create_dir_all(dir).map_err(failed)?;
+fn stage_output(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
@@ -411,8 +412,9 @@ fn stage_output(target: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> 
 
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
-    let mut temp = stage_output(target, bytes)?;
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let mut temp = stage_output(dir, bytes)?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
     for n in 1..=10_000 {
         let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
