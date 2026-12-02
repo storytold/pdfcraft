@@ -508,7 +508,22 @@ fn detect_windows() -> DefaultMail {
     let olk = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft\\WindowsApps\\olk.exe")).filter(|p| p.exists());
     // Classic Outlook's "New Outlook" switch: on, classic Outlook hands over to the new one.
     let moved = query(&["HKCU\\Software\\Microsoft\\Office\\16.0\\Outlook\\Preferences", "/v", "UseNewOutlook"]).is_some_and(|out| reg_flag(&out));
-    windows_default(prog_id.as_deref(), handler.as_deref(), mapi, olk, moved)
+    let default = windows_default(prog_id.as_deref(), handler.as_deref(), mapi, olk, moved);
+    // The WindowsApps execution alias can start Outlook while discarding the file activation.
+    // Prefer the installed executable, whose file argument opens the prepared message.
+    if matches!(default, DefaultMail::NewOutlook(_))
+        && let Some(powershell) = system_program(std::env::var_os("SystemRoot").as_deref(), "WindowsPowerShell\\v1.0\\powershell.exe")
+        && let Some(location) = output(Command::new(powershell).args([
+            "-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); (Get-AppxPackage -Name Microsoft.OutlookForWindows | Select-Object -First 1).InstallLocation",
+        ]))
+    {
+        let executable = PathBuf::from(location.trim()).join("olk.exe");
+        if executable.is_absolute() && executable.is_file() {
+            return DefaultMail::NewOutlook(executable);
+        }
+    }
+    default
 }
 
 /// Windows' default from what the registry says: the `mailto:` handler's ProgId and what is
