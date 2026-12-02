@@ -46,7 +46,7 @@ pub(crate) enum WindowOpenTarget {
 pub(crate) struct WindowOpenRequest {
     pub target: WindowOpenTarget,
     pub destination: Option<pdfcraft_render::RemoteDestination>,
-    pub command: Option<&'static str>,
+    pub commands: Vec<&'static str>,
     pub display: Option<(crate::canvas::PageDisplay, bool)>,
     pub activate: bool,
 }
@@ -454,7 +454,7 @@ mod native {
                                 .is_some_and(|open| crate::app::same_file(open, path))
                     }
                 });
-                let focused = request.activate;
+                let focused = request.activate || !request.commands.is_empty();
                 let owner = owner.unwrap_or(source);
                 if owner != source
                     && let super::WindowOpenTarget::Pending { group, .. } = &mut request.target
@@ -464,7 +464,7 @@ mod native {
                 }
                 if owner == 0 {
                     self.root.accept_window_open(ctx, request);
-                    if focused {
+                    if focused && !self.root_hidden {
                         raise(ctx, ViewportId::ROOT);
                     }
                 } else if let Some(window) = self.windows.get_mut(owner - 1) {
@@ -1706,7 +1706,7 @@ mod native {
             }));
             host.route_opens(&ctx);
             assert_eq!(host.root.pending_opens.len(), 1);
-            assert_eq!(host.root.pending_opens[0].then, Some("view.rotate.cw"));
+            assert_eq!(host.root.pending_opens[0].then, ["view.rotate.cw"]);
             assert_eq!(host.root.pending_opens[0].target_group, Some((destination, crate::panes::Place::Main)));
             assert!(host.windows[0].app.pending_opens.is_empty());
             jobs.run_all();
@@ -1722,6 +1722,45 @@ mod native {
             host.route_opens(&ctx);
             assert_eq!(host.root.session.docs().len(), count + 1);
             std::fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn a_hidden_root_stays_hidden_until_its_pending_document_can_be_drawn() {
+            let ctx = egui::Context::default();
+            PdfCraftApp::install_runtime(&ctx);
+            let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
+            let services = std::sync::Arc::new(craft::host::Host::builder(crate::APP_INFO).jobs(jobs.clone()).build());
+            let mut root = PdfCraftApp::for_unit_tests_on(services);
+            let bytes = root.session.create_blank(300.0, 400.0, 3).unwrap();
+            root.open_bytes(&ctx, "child.pdf", None, bytes.as_ref().clone()).unwrap();
+            let mut host = NativeWindows::new(root);
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            host.root_hidden = true;
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("pending-root.pdf").to_string_lossy().into_owned();
+            std::fs::write(&path, bytes.as_slice()).unwrap();
+            assert_eq!(host.root.open_path(&path), crate::OpenOutcome::Pending);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert_eq!(child.open_path(&path), crate::OpenOutcome::Pending);
+            }));
+            let output = ctx.run_logic(&egui::RawInput::default(), |ctx| host.route_opens(ctx));
+            assert!(host.root_hidden);
+            assert!(host.root.views.is_empty());
+            assert!(
+                output.viewport_commands.get(&ViewportId::ROOT).is_none_or(|commands| {
+                    !commands.iter().any(|command| matches!(command, egui::ViewportCommand::Visible(true) | egui::ViewportCommand::Focus))
+                }),
+                "a pending open must not reveal a window whose UI is still skipped"
+            );
+            jobs.run_all();
+            host.root.poll_pending_opens(&ctx);
+            let output = ctx.run_logic(&egui::RawInput::default(), |ctx| host.reveal_root(ctx));
+            assert!(!host.root_hidden);
+            assert_eq!(host.root.views.len(), 1);
+            assert!(output.viewport_commands[&ViewportId::ROOT].contains(&egui::ViewportCommand::Visible(true)));
+            assert!(output.viewport_commands[&ViewportId::ROOT].contains(&egui::ViewportCommand::Focus));
         }
 
         #[test]

@@ -774,3 +774,47 @@ fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_bac
         }
     }
 }
+
+#[test]
+fn commands_joining_an_open_keep_their_order_through_password_retries() {
+    for (encrypted, join_prompt) in [(false, false), (true, false), (true, true)] {
+        let mut rig = Rig::new();
+        let original = rig.h.state().active_ids().unwrap().1;
+        let original_pages = rig.h.state().session.get(original).unwrap().info.pages.len();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("queued-commands.pdf");
+        let bytes = if encrypted { encrypted_fixture() } else { fixture(2) };
+        let mut input = pdfcraft_engine::Session::new();
+        let input_id = input.open("input.pdf", None, Arc::new(bytes.clone()), encrypted.then_some("tool-password")).unwrap();
+        let input_pages = input.get(input_id).unwrap().info.pages.len();
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let ctx = rig.h.ctx.clone();
+        rig.h.state_mut().open_path_then(&ctx, &path, Some("page.insert_blank"));
+        if join_prompt {
+            rig.release();
+            assert!(rig.password_dialog());
+        }
+        rig.h.state_mut().open_path_then(&ctx, &path, Some("page.insert_blank"));
+        rig.h.state_mut().open_path(&path);
+        rig.h.state_mut().open_path_then(&ctx, &path, Some("edit.undo"));
+        if !join_prompt {
+            rig.release();
+        }
+        if encrypted {
+            assert!(rig.password_dialog());
+            rig.enter_password("wrong-test-password");
+            rig.release();
+            assert!(rig.password_dialog(), "a wrong password keeps the requested command sequence");
+            rig.enter_password("tool-password");
+            rig.release();
+        }
+        let app = rig.h.state();
+        let doc = app.session.docs().iter().find(|doc| doc.path.as_deref() == Some(path.as_str())).unwrap();
+        assert_eq!(doc.info.pages.len(), input_pages + 1, "both insertions run before Undo removes only the second");
+        assert!(doc.dirty);
+        let original_doc = app.session.get(original).unwrap();
+        assert_eq!(original_doc.info.pages.len(), original_pages);
+        assert!(!original_doc.dirty, "the queued commands stay on their requested PDF");
+    }
+}
