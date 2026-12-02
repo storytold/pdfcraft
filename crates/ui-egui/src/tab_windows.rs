@@ -1194,6 +1194,19 @@ mod native {
             assert!(host.windows[0].focus_requested, "the shifted attachment must return to its own window, not the deleted annotation's live view");
             assert_eq!(host.root.session.docs().len(), count);
             assert!(host.root.session.get(first).unwrap().dirty, "the removed attachment's open document keeps its edits");
+            host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments.is_empty());
+            host.root.session.undo(parent).unwrap();
+            let document = host.root.session.get(parent).unwrap();
+            assert!(!document.info.attachments.is_empty(), "undo restores the last deleted attachment to the inspection");
+            assert_eq!(document.attachment_identity(&document.info.attachments[0]), origin.1);
+            host.root.session.redo(parent).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments.is_empty(), "redo removes the restored attachment again");
+            host.root.session.undo(parent).unwrap();
+            host.windows[0].focus_requested = false;
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            assert!(host.windows[0].focus_requested, "undo returns the restored attachment to its live window");
             host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             let bytes = host.root.session.get(parent).unwrap().bytes.clone();
             host.root.session.reload(parent, bytes).unwrap();
@@ -2355,7 +2368,6 @@ mod native {
 
         #[test]
         fn quitting_freezes_the_reopen_list_but_keeps_current_preferences() {
-            let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
             host.root.reopen_last_session = true;
             host.root.set_theme_preference(craft::theme::ModeChoice::Light);

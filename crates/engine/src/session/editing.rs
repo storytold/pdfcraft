@@ -182,7 +182,14 @@ impl Session {
         doc.edit_notices.clear();
         let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
-        let scope = scope_of(&edit);
+        let mut scope = scope_of(&edit);
+        // Keep attachment inspection and /Annots positions current, including when undo
+        // restores the last deleted attachment. The snapshot must retain the full scope.
+        if scope == Scope::Comments
+            && doc.info.attachments.iter().any(|attachment| matches!(&attachment.source, pdfcraft_render::AttachmentSource::Annotation { .. }))
+        {
+            scope = Scope::Full;
+        }
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
