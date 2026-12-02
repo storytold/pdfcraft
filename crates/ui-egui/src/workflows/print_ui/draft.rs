@@ -73,6 +73,55 @@ mod private_driver_tests {
         assert!(draft.job("fixture").driver_settings.is_none());
         assert!(PrintDraft::default().driver_settings.is_none());
     }
+
+    /// Settings whose public colour (`dmColor`) and two-sided (`dmDuplex`) fields are set.
+    fn chosen(printer: &str, color: i16, duplex: i16) -> spool::DriverSettings {
+        let mut bytes = vec![0; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        bytes[72..76].copy_from_slice(&(0x800u32 | 0x1000).to_le_bytes());
+        bytes[92..94].copy_from_slice(&color.to_le_bytes());
+        bytes[94..96].copy_from_slice(&duplex.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    /// storytold/craft-libs#4867: the colour and two-sided chosen in the driver's dialog show in
+    /// the Print dialog, so its Grayscale box and Two-sided say what the job prints.
+    #[test]
+    fn the_driver_dialogs_colour_and_two_sided_show_in_the_print_dialog() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), grayscale: true, duplex: Some(spool::Duplex::Off), ..PrintDraft::default() };
+        let colour = chosen("Office", 2, 2);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(colour.clone());
+                Ok(true)
+            })
+            .unwrap();
+        assert!(!draft.grayscale, "colour chosen in the dialog unchecks grayscale");
+        assert_eq!(draft.duplex, Some(spool::Duplex::LongEdge));
+        let grey = chosen("Office", 1, 3);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(grey.clone());
+                Ok(true)
+            })
+            .unwrap();
+        assert!(draft.grayscale);
+        assert!(draft.job("fixture").grayscale, "the job asks for the grey the dialog shows");
+        assert_eq!(draft.duplex, Some(spool::Duplex::ShortEdge));
+        // Cancel changes nothing; the printer's default two-sided stays the default.
+        draft.driver_dialog_with(|_| Ok(false)).unwrap();
+        assert!(draft.grayscale);
+        let mut default_sides = PrintDraft { printer: Some("Office".into()), ..PrintDraft::default() };
+        default_sides
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(grey.clone());
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(default_sides.duplex, None);
+        assert!(default_sides.grayscale);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +308,10 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 
 impl PrintDraft {
     /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
+    /// Accepted settings also set Print in grayscale, and a Two-sided choice the dialog's own
+    /// replaces, so the dialog shows what the job prints: while grayscale is checked the job
+    /// prints grey whatever the driver's settings hold, and a chosen Two-sided wins over theirs
+    /// (storytold/craft-libs#4867).
     pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
         let Some(printer) = self.printer.as_deref() else { return Ok(false) };
         let mut job = self.job("");
@@ -267,6 +320,14 @@ impl PrintDraft {
                 .driver_settings
                 .filter(|s| s.printer() == printer)
                 .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
+            let chosen = settings.choices();
+            if let Some(grey) = chosen.grayscale {
+                self.grayscale = grey;
+            }
+            // The printer's default (no Two-sided choice) already follows the dialog.
+            if let (Some(duplex), Some(_)) = (chosen.duplex, self.duplex) {
+                self.duplex = Some(duplex);
+            }
             self.driver_settings = Some(PrivateDriverSettings(settings));
             return Ok(true);
         }
