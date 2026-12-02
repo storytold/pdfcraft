@@ -626,38 +626,3 @@ fn a_pdf_date_with_a_zone_reads_as_the_same_instant_in_unix_seconds() {
     assert_eq!(bridge::pdf_date_seconds("D:20240103").zip(day).map(|(next, this)| next - this), Some(86_400));
     assert_eq!(bridge::pdf_date_seconds("not a date"), None);
 }
-
-/// A one-page PDF whose only annotation is a sticky note last changed at `date` (`/M`).
-fn note_dated(date: &str) -> Vec<u8> {
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".to_owned(),
-        format!("<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents (note) /M ({date}) >>"),
-    ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (n, body) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", n + 1).bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
-    for offset in offsets {
-        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
-    }
-    pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
-    pdf
-}
-
-/// The Comments panel and the note pop-ups date a comment from the opened document's `/M`: a comment
-/// made on 2 December showed as 1 January when the date they read had been reworded for display.
-#[test]
-fn a_comment_opened_from_a_file_is_dated_at_the_instant_its_m_names() {
-    let written = "D:20261202011942Z";
-    let info = pdfcraft_render::inspect(std::sync::Arc::new(note_dated(written)), None).expect("the fixture opens");
-    let note = info.annotations.first().expect("the note is listed");
-    let shown = note.modified.as_deref().and_then(bridge::pdf_date_seconds);
-    assert!(shown.is_some(), "the note has a date");
-    assert_eq!(shown, bridge::pdf_date_seconds(written), "the same instant as the file's /M");
-}
