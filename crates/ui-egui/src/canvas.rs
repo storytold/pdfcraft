@@ -45,6 +45,7 @@ pub(crate) mod page_parts;
 pub(crate) mod page_tools;
 pub(crate) mod pictures;
 mod presenter;
+mod rulers;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
@@ -926,6 +927,8 @@ struct PageBodyCx<'a> {
     form: &'a Arc<Vec<pdfcraft_engine::FormField>>,
     today: (i64, u32, u32),
     units: crate::units::Unit,
+    /// The rulers shown over the page view this pass, `None` with View ▸ Show/Hide ▸ Rulers off.
+    rulers: Option<rulers::RulerCx>,
     find_marks: &'a [TextMark],
     table_preview: Option<&'a crate::field_table_ui::Preview>,
 }
@@ -973,6 +976,8 @@ struct BodyOut {
     over_part: bool,
     /// The page a primary press started on in this pass, so clicking a page in continuous view makes it current.
     pressed_page: Option<usize>,
+    /// The unit picked from the rulers' menu.
+    ruler_unit: Option<craft::ui::runtime::env::UnitKind>,
 }
 
 /// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
@@ -1404,8 +1409,17 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     tool_view
 }
 
-#[allow(clippy::cognitive_complexity)]
+/// The body of the page view: the pages' overlays, then the rulers over the strips the page view left free, last so
+/// they cover a page scrolled under them.
 fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbacks<'_, '_>) {
+    page_overlays_of(ui, body, callbacks);
+    if let Some(cx) = callbacks.cx.rulers {
+        callbacks.out.ruler_unit = rulers::show(ui, body, cx);
+    }
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn page_overlays_of(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbacks<'_, '_>) {
     let PageCallbacks { session, cx, out, parts, field_arrived, .. } = callbacks;
     session.placed.clear();
     session.placed.extend_from_slice(body.pages);
@@ -1705,6 +1719,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     // The room under the notice bars, inside the rect the caller gave.
     let rect = rect.intersect(ui.available_rect_before_wrap());
+    // View ▸ Show/Hide ▸ Rulers: the page view leaves their strips free and the pages lie inside them.
+    let rulers_on = app.show_rulers && !app.views[index].presenting() && !app.full_screen();
+    let viewport = if rulers_on { rulers::inset(ui, rect) } else { rect };
 
     let preparing = app.is_preparing();
     // Prepare a form ▸ Calculation order: the order's steps and links on the page.
@@ -1850,6 +1867,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         form: &form,
         today: app.session.today(),
         units: app.units,
+        rulers: rulers_on.then_some(rulers::RulerCx { unit: app.units, current: state.current, display: state.display }),
         find_marks: &find_marks,
         table_preview: table_preview.as_ref(),
     };
@@ -1868,6 +1886,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
                 .fill_screen(fill_screen)
+                .rulers(rulers_on)
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
@@ -1932,9 +1951,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // The records readers between frames take; no pass reads them back.
     view.textures = out.textures;
     view.spacing = Some(out.spacing);
-    view.viewport = rect;
+    view.viewport = viewport;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    // A unit picked from the rulers' menu is the measurement unit (Preferences ▸ Units).
+    if let Some(unit) = body_out.ruler_unit.and_then(rulers::unit_of) {
+        app.units = unit;
+    }
     // Addresses written as plain text are found once per text layer that has arrived; the link parts read them.
     if app.text_links {
         for page in out.visible.clone() {
@@ -1952,7 +1975,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);
 
-    find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
+    find_bar(view, info.pages.len(), viewport, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
     let can_paste_image = true;
     let doc = app.session.get(doc_id)?;

@@ -1630,11 +1630,14 @@ title = "Rulers"
 area = "B"
 tier = "P2"
 milestone = "M12"
-status = "planned"
-commands = []
+status = "shipped"
+commands = ["view.rulers"]
 tools = []
-evidence = []
-notes = ""
+evidence = [
+    "crates/ui-egui/src/canvas/rulers.rs::a_picked_unit_is_the_app_unit_offered",
+    "crates/ui-egui/tests/it/viewer.rs::rulers_toggle_reserves_space_and_reports_state",
+]
+notes = "View ▸ Show/Hide ▸ Rulers (Ctrl+R / ⌘R): craft-pages PageViewRulers (the shared ticks of craft-ui-canvas Rulers, tested in craft-libs) along the top and left of the page area in the configured measurement units, counting from the page under the pointer (or the current page) in its displayed orientation and from the spine in Two Page view, with a units menu on the rulers, cursor marks while hovering a page, persistence, and control channel support"
 
 [[feature]]
 id = "view.grid"
