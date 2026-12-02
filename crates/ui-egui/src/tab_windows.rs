@@ -1496,6 +1496,232 @@ mod native {
         }
 
         #[test]
+        fn attachment_live_documents_and_pending_opens_survive_full_save_and_history() {
+            use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+            use pdfcraft_render::AttachmentSource;
+
+            fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
+                let mut out = Dict::new();
+                for (key, value) in entries {
+                    out.set(key.as_bytes().to_vec(), value);
+                }
+                out
+            }
+
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            // Original generated PDFs; unreachable objects force a real renumbering on
+            // Full Save instead of accidentally exercising an unchanged object namespace.
+            let mut pdf = pdfcraft_cos::Document::open(host.root.session.get(parent).unwrap().bytes.clone()).unwrap();
+            for _ in 0..64 {
+                pdf.add(Object::Null);
+            }
+            let mut annotations = Vec::new();
+            for pages in 1..=3 {
+                let bytes = host.root.session.create_blank(300.0, 400.0, pages).unwrap();
+                let file = pdf.add(Object::Stream(Stream::from_raw(dict([("Type", Object::name("EmbeddedFile"))]), bytes.as_ref().clone())));
+                let spec = pdf.add(Object::Dict(dict([
+                    ("Type", Object::name("Filespec")),
+                    ("F", Object::String(PdfString::text("same.pdf"))),
+                    ("EF", Object::Dict(dict([("F", Object::Ref(file))]))),
+                ])));
+                if pages < 3 {
+                    let annotation = pdf.add(Object::Dict(dict([
+                        ("Type", Object::name("Annot")),
+                        ("Subtype", Object::name("FileAttachment")),
+                        ("Rect", Object::Array([10, 10, 30, 30].map(Object::Int).to_vec())),
+                        ("FS", Object::Ref(spec)),
+                    ])));
+                    annotations.push(Object::Ref(annotation));
+                } else {
+                    let tree = dict([("Names", Object::Array(vec![Object::String(PdfString::text("document.pdf")), Object::Ref(spec)]))]);
+                    let names = dict([("EmbeddedFiles", Object::Dict(tree))]);
+                    pdf.update_dict(pdf.root().unwrap(), |catalog| catalog.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+                }
+            }
+            let pages = pdf.get(pdf.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+            let pages = pdf.get(pages).as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap().clone();
+            for (page, annotation) in pages.iter().zip(annotations) {
+                pdf.update_dict(page.as_ref().unwrap(), |page| page.set(b"Annots".to_vec(), Object::Array(vec![annotation]))).unwrap();
+            }
+            // Incremental writing preserves the intentionally sparse object numbers.
+            let bytes = std::sync::Arc::new(pdfcraft_cos::write_incremental(&pdf, &Default::default()).unwrap());
+            host.root.session.reload(parent, bytes).unwrap();
+            let origins = {
+                let doc = host.root.session.get(parent).unwrap();
+                assert_eq!(doc.info.attachments.len(), 3);
+                doc.info.attachments.iter().map(|a| (a.source.clone(), doc.attachment_identity(a), a.object)).collect::<Vec<_>>()
+            };
+            let mut live = Vec::new();
+            for (source, identity, _) in &origins {
+                if matches!(source, AttachmentSource::Document { .. }) {
+                    continue;
+                }
+                let index = host.root.session.get(parent).unwrap().info.attachments.iter().position(|a| a.source == *source).unwrap();
+                host.root.attachment_action(&ctx, parent, index, true);
+                host.route_opens(&ctx);
+                let view =
+                    host.root.views.iter().find(|view| view.from_attachment.as_ref().is_some_and(|origin| origin.1.matches(identity))).unwrap();
+                let (id, key) = (view.id, view.view_key());
+                assert!(host.root.request_detach_tab(key, None));
+                host.collect(&ctx);
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                live.push((source.clone(), id));
+            }
+            assert_ne!(live[0].1, live[1].1, "same-named annotation attachments own different live edits");
+            // Metadata scopes used to leave attachment object numbers cached across undo
+            // of a rewrite, even though they belonged to a different COS byte base.
+            host.root.session.apply(parent, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Before rewrite".into() }).unwrap();
+            let index = host
+                .root
+                .session
+                .get(parent)
+                .unwrap()
+                .info
+                .attachments
+                .iter()
+                .position(|a| matches!(a.source, AttachmentSource::Document { .. }))
+                .unwrap();
+            host.root.attachment_action(&ctx, parent, index, true);
+            assert!(!host.root.window_open_requests.is_empty(), "the document attachment is pending across Full Save");
+            let bytes = host.root.session.save_full_bytes(parent).unwrap();
+            host.root.session.mark_saved(parent, bytes, None).unwrap();
+            let rewritten = host.root.session.get(parent).unwrap().info.attachments.iter().map(|a| (a.source.clone(), a.object)).collect::<Vec<_>>();
+            for (source, _, object) in &origins {
+                let new_object = rewritten.iter().find(|(candidate, _)| candidate == source).unwrap().1;
+                assert_ne!(*object, new_object, "the fixture must renumber each annotation and document Filespec");
+            }
+            host.route_opens(&ctx);
+            let view = host
+                .root
+                .views
+                .iter()
+                .find(|view| {
+                    view.from_attachment.as_ref().is_some_and(|origin| {
+                        origins.iter().any(|(source, identity, _)| matches!(source, AttachmentSource::Document { .. }) && origin.1.matches(identity))
+                    })
+                })
+                .unwrap();
+            let (id, key) = (view.id, view.view_key());
+            let source = origins.iter().find(|(source, _, _)| matches!(source, AttachmentSource::Document { .. })).unwrap().0.clone();
+            assert!(
+                live.iter().all(|(_, annotation)| host.root.session.get(id).unwrap().info.pages.len()
+                    > host.root.session.get(*annotation).unwrap().info.pages.len())
+            );
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            live.push((source, id));
+            let count = host.root.session.docs().len();
+            for step in 0..6 {
+                match step {
+                    1 => {
+                        host.root
+                            .session
+                            .apply(parent, pdfcraft_engine::Edit::SetInfo { key: "Author".into(), value: "After rewrite".into() })
+                            .unwrap();
+                    }
+                    2 | 3 => {
+                        host.root.session.undo(parent).unwrap();
+                    }
+                    4 | 5 => {
+                        host.root.session.redo(parent).unwrap();
+                    }
+                    _ => {}
+                }
+                for (source, identity, old_object) in &origins {
+                    let doc = host.root.session.get(parent).unwrap();
+                    let index = doc.info.attachments.iter().position(|a| a.source == *source).unwrap();
+                    let attachment = &doc.info.attachments[index];
+                    let expected_object =
+                        if step == 3 { *old_object } else { rewritten.iter().find(|(candidate, _)| candidate == source).unwrap().1 };
+                    assert_eq!(attachment.object, expected_object, "step {step}: attachment cache follows the restored COS base");
+                    assert!(doc.attachment_identity(attachment).matches(identity), "step {step}: identity survives rewrite and history");
+                    let id = live.iter().find(|(candidate, _)| candidate == source).unwrap().1;
+                    for window in &mut host.windows {
+                        window.focus_requested = false;
+                    }
+                    host.root.attachment_action(&ctx, parent, index, true);
+                    host.route_opens(&ctx);
+                    assert_eq!(host.root.session.docs().len(), count, "step {step}: reopening must reuse the live attachment");
+                    assert!(host.windows.iter().any(|window| window.focus_requested && window.app.views.iter().any(|view| view.id == id)));
+                    assert!(
+                        host.windows.iter().filter(|window| window.focus_requested).all(|window| window.app.views.iter().any(|view| view.id == id))
+                    );
+                    assert!(host.root.session.get(id).unwrap().dirty, "step {step}: reopening retains live edits");
+                }
+            }
+            // Delete the first annotation's page. The surviving annotation moves into
+            // its old source slot, and inspection rewrites bytes BEFORE mark_saved.
+            let survivor_source = AttachmentSource::Annotation { page: 1, index: 0 };
+            let survivor = live.iter().find(|(source, _)| *source == survivor_source).unwrap().1;
+            let survivor_identity = &origins.iter().find(|(source, _, _)| *source == survivor_source).unwrap().1;
+            let survivor_object = rewritten.iter().find(|(source, _)| *source == survivor_source).unwrap().1;
+            host.root.session.apply(parent, pdfcraft_engine::Edit::DeletePages { pages: vec![0] }).unwrap();
+            {
+                let doc = host.root.session.get(parent).unwrap();
+                let displayed = pdfcraft_render::inspect(doc.bytes.clone(), None).unwrap();
+                assert!(
+                    doc.info.attachments.iter().any(|attachment| displayed
+                        .attachments
+                        .iter()
+                        .any(|shown| { shown.source == attachment.source && shown.object != attachment.object })),
+                    "the temporary serialized view must really use another object namespace"
+                );
+            }
+            for step in 0..4 {
+                match step {
+                    1 => {
+                        host.root.session.undo(parent).unwrap();
+                    }
+                    2 => {
+                        host.root.session.redo(parent).unwrap();
+                    }
+                    3 => {
+                        let bytes = host.root.session.save_bytes(parent).unwrap();
+                        host.root.session.mark_saved(parent, bytes, None).unwrap();
+                    }
+                    _ => {}
+                }
+                let source = if step == 1 { survivor_source.clone() } else { AttachmentSource::Annotation { page: 0, index: 0 } };
+                let doc = host.root.session.get(parent).unwrap();
+                let index = doc.info.attachments.iter().position(|a| a.source == source).unwrap();
+                let attachment = &doc.info.attachments[index];
+                if step != 3 {
+                    assert_eq!(attachment.object, survivor_object, "step {step}: cached attachment references stay in the edit-COS namespace");
+                }
+                assert!(
+                    doc.attachment_identity(attachment).matches(survivor_identity),
+                    "step {step}: deleting a page must not alias its orphaned live attachment"
+                );
+                for window in &mut host.windows {
+                    window.focus_requested = false;
+                }
+                host.root.attachment_action(&ctx, parent, index, true);
+                host.route_opens(&ctx);
+                assert_eq!(host.root.session.docs().len(), count, "step {step}: reopen the surviving live attachment without duplicating it");
+                assert!(host.windows.iter().any(|window| window.focus_requested && window.app.views.iter().any(|view| view.id == survivor)));
+                assert!(
+                    host.windows.iter().filter(|window| window.focus_requested).all(|window| window.app.views.iter().any(|view| view.id == survivor))
+                );
+                assert!(host.root.session.get(survivor).unwrap().dirty);
+                // The document-level Filespec is also renumbered by the temporary rewrite.
+                let doc = host.root.session.get(parent).unwrap();
+                let index = doc.info.attachments.iter().position(|a| matches!(a.source, AttachmentSource::Document { .. })).unwrap();
+                let identity = &origins.iter().find(|(source, _, _)| matches!(source, AttachmentSource::Document { .. })).unwrap().1;
+                assert!(doc.attachment_identity(&doc.info.attachments[index]).matches(identity));
+                for window in &mut host.windows {
+                    window.focus_requested = false;
+                }
+                host.root.attachment_action(&ctx, parent, index, true);
+                host.route_opens(&ctx);
+                assert_eq!(host.root.session.docs().len(), count);
+                assert!(host.windows.iter().any(|window| window.focus_requested && window.app.views.iter().any(|view| view.id == id)));
+            }
+        }
+
+        #[test]
         fn detached_last_views_survive_closing_without_session_reopen() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());

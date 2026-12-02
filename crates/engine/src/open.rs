@@ -377,9 +377,14 @@ impl Session {
             };
             e.cos.note_repair(line);
         }
+        if let Some(editor) = &editor {
+            crate::document::sync_attachment_objects(&editor.cos, &mut info.attachments);
+        }
         Document {
             id: DocId(0),
             source_id: DocId(0),
+            attachment_ids: Default::default(),
+            attachment_basis: Arc::downgrade(editor.as_ref().map_or(&bytes, |editor| editor.cos.bytes())),
             name,
             path,
             bytes,
