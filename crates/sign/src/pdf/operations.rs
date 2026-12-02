@@ -10,7 +10,7 @@
 //! | Add or change a comment | 3, approval | a non-widget, non-link annotation added to a page's `/Annots` (with its appearance and pop-up), an existing one changed, removed, moved or restacked |
 //! | Document timestamp | all | an invisible field, or a standalone dictionary, holding a `/DocTimeStamp` that signs the revision that writes it |
 //! | Validation data | all | the document security store, its data and `/VRI`, only added to |
-//! | Housekeeping | all | the signed `/Info` and XMP, the catalog's `/Metadata`, `/NeedsRendering` and developer extensions, cross-reference and object streams |
+//! | Housekeeping | all | the signed `/Info` and XMP, the catalog's `/Metadata` and developer extensions, cross-reference and object streams |
 //!
 //! A new object is claimed by the operation that claims what refers to it, through the entries
 //! that operation changed, unless it plays a role of its own (an annotation, a field, a
@@ -483,7 +483,7 @@ impl Recogniser<'_> {
         }
         let (Some(b), Some(d)) = (c.before.as_deref().and_then(Object::as_dict), c.now.as_dict()) else { return };
         let mut ops = vec![];
-        for key in [b"AcroForm".as_slice(), b"DSS", b"Perms", b"Metadata", b"NeedsRendering", b"Extensions"] {
+        for key in [b"AcroForm".as_slice(), b"DSS", b"Perms", b"Metadata", b"Extensions"] {
             if same_entry(d.get(key), b.get(key)) {
                 continue;
             }
