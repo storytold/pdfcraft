@@ -131,6 +131,7 @@ mod native {
         command_window: Option<u64>,
         /// The last observed OS focus transition, independent of queued frame commands.
         focus_window: Option<u64>,
+        focus_event_seen: bool,
         closing_settings: Option<crate::settings::PdfCraftSettings>,
         #[cfg(target_os = "linux")]
         restoring_root: bool,
@@ -183,6 +184,7 @@ mod native {
                 root_hidden: false,
                 command_window: None,
                 focus_window: None,
+                focus_event_seen: false,
                 closing_settings: None,
                 #[cfg(target_os = "linux")]
                 restoring_root: false,
@@ -277,6 +279,19 @@ mod native {
             for window in &mut self.windows {
                 window.app.document_window_count = self.root.document_window_count;
                 window.app.open_document_window_count = self.root.open_document_window_count;
+            }
+        }
+
+        /// Deliver queued commands before changing the app that owns their viewport.
+        fn drain_frame_output(&mut self, ctx: &egui::Context) {
+            let output = craft::ui::runtime::frame::take_output(ctx);
+            if let Some(key) = self.command_window {
+                if let Some(window) = self.windows.iter_mut().find(|window| window.key == key) {
+                    let viewport = window.viewport.unwrap_or(ViewportId::ROOT);
+                    with_shared(&mut self.root, &mut window.app, |app| app.handle_frame_output(ctx, output, viewport));
+                }
+            } else {
+                self.root.handle_frame_output(ctx, output, ViewportId::ROOT);
             }
         }
 
@@ -413,6 +428,16 @@ mod native {
             if self.windows.is_empty() {
                 return;
             }
+            // A root UI command may have arrived after its close was approved. Apply it
+            // to its original owner while those views still exist, then ask again if needed.
+            self.drain_frame_output(ctx);
+            self.recheck_closes(ctx);
+            if !self.root.window_close_ready {
+                return;
+            }
+            for index in (0..self.root.views.len()).rev() {
+                self.root.close_tab(index);
+            }
             let mut window = self.windows.remove(0);
             std::mem::swap(&mut self.root, &mut window.app);
             // These services belong to the process, while the rest of the app follows
@@ -445,6 +470,9 @@ mod native {
             }
             if self.command_window == Some(window.key) {
                 self.command_window = None;
+            }
+            if self.focus_window == Some(window.key) {
+                self.focus_window = None;
             }
             self.update_window_count();
             self.sync_pending_paths();
@@ -653,7 +681,7 @@ mod native {
                 view.pane.place = crate::panes::Place::Main;
                 view.pane.placed = true;
             }
-            self.active = active.and_then(|key| self.tab_with_key(key)).or_else(|| self.views.len().checked_sub(1).map(|last| index.min(last)));
+            self.active = active.and_then(|key| self.tab_with_key(key).or_else(|| self.views.len().checked_sub(1).map(|last| index.min(last))));
             self.tab_groups.retain(|group| self.views.iter().any(|view| view.group == Some(group.id)));
             self.panes.tab_menu = None;
             if self.recovered_paths.remove(&id) {
@@ -675,42 +703,37 @@ mod native {
             {
                 if input.viewport_id == ViewportId::ROOT {
                     self.focus_window = None;
+                    self.focus_event_seen = true;
                 } else if let Some(window) = self.windows.iter().find(|window| window.viewport == Some(input.viewport_id)) {
                     self.focus_window = Some(window.key);
+                    self.focus_event_seen = true;
                 }
             }
             if input.viewport_id == ViewportId::ROOT {
                 // Output belongs to the preceding frame, even if OS focus moved meanwhile.
-                let output = craft::ui::runtime::frame::take_output(ctx);
-                if let Some(key) = self.command_window {
-                    if let Some(window) = self.windows.iter_mut().find(|window| window.key == key) {
-                        let viewport = window.viewport.unwrap_or(ViewportId::ROOT);
-                        with_shared(&mut self.root, &mut window.app, |app| app.handle_frame_output(ctx, output, viewport));
+                self.drain_frame_output(ctx);
+                // Viewport snapshots can lag a focus event by several passes. Use them
+                // only at startup, before the OS has identified a command owner.
+                if !self.focus_event_seen {
+                    let root_focused = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.focused == Some(true));
+                    if root_focused {
+                        self.focus_window = None;
+                    } else {
+                        let mut focused = self.windows.iter().filter(|window| {
+                            window
+                                .viewport
+                                .filter(|viewport| *viewport != ViewportId::ROOT)
+                                .and_then(|viewport| input.viewports.get(&viewport))
+                                .is_some_and(|info| info.focused == Some(true))
+                        });
+                        if let Some(window) = focused.next()
+                            && focused.next().is_none()
+                        {
+                            self.focus_window = Some(window.key);
+                        }
                     }
-                } else {
-                    self.root.handle_frame_output(ctx, output, ViewportId::ROOT);
                 }
-                // Cached focus flags may simultaneously report two children. Only
-                // a unique report or a new focus event changes the remembered owner.
-                let root_focused = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.focused == Some(true));
-                if root_focused {
-                    self.focus_window = None;
-                    self.command_window = None;
-                } else {
-                    let mut focused = self.windows.iter().filter(|window| {
-                        window
-                            .viewport
-                            .filter(|viewport| *viewport != ViewportId::ROOT)
-                            .and_then(|viewport| input.viewports.get(&viewport))
-                            .is_some_and(|info| info.focused == Some(true))
-                    });
-                    if let Some(window) = focused.next()
-                        && focused.next().is_none()
-                    {
-                        self.focus_window = Some(window.key);
-                    }
-                    self.command_window = self.focus_window.or(self.command_window);
-                }
+                self.command_window = self.focus_window;
                 self.command_window = self.command_owner();
                 if let Some(index) = self.command_owner().and_then(|key| self.windows.iter().position(|window| window.key == key)) {
                     self.root.control_before_input(ctx);
@@ -805,6 +828,7 @@ mod native {
                 window.viewport = viewport;
                 if gained_focus {
                     self.focus_window = Some(window.key);
+                    self.focus_event_seen = true;
                     ctx.request_repaint();
                 }
                 #[cfg(target_os = "linux")]
@@ -846,13 +870,13 @@ mod native {
                     self.root.managed_windows = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else if !self.root_hidden {
-                    for index in (0..self.root.views.len()).rev() {
-                        self.root.close_tab(index);
-                    }
                     #[cfg(target_os = "linux")]
                     if self.require_native && !WindowHost::of(&ctx).positions_reported() {
                         self.rehome_to_root(&ctx);
                         return;
+                    }
+                    for index in (0..self.root.views.len()).rev() {
+                        self.root.close_tab(index);
                     }
                     self.root_hidden = true;
                     self.update_window_count();
@@ -983,7 +1007,16 @@ mod native {
             host.root.attachment_action(&ctx, parent, 0, true);
             host.route_opens(&ctx);
             let view = host.root.views.iter().find(|view| view.from_attachment.as_ref().is_some_and(|origin| origin.0 == parent)).unwrap();
-            let (id, key) = (view.id, view.view_key());
+            let id = view.id;
+            let original = host.root.tab_with_key(view.view_key()).unwrap();
+            host.root.active = Some(original);
+            host.root.split_tab(&ctx, original, false);
+            assert_eq!(host.root.views.iter().filter(|view| view.id == id).count(), 2);
+            host.root.close_tab(original);
+            let remaining = host.root.views.iter().position(|view| view.id == id).unwrap();
+            // A split view can outlive its original, then rebuild after an edit or reload.
+            host.root.views[remaining].document_replaced(&ctx, &host.root.session.get(id).unwrap().info);
+            let key = host.root.views[remaining].view_key();
             host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
@@ -1029,37 +1062,66 @@ mod native {
         }
 
         #[test]
-        fn the_latest_focus_event_wins_over_two_cached_child_focus_reports() {
+        fn explicit_focus_events_win_over_stale_root_and_child_reports() {
             use eframe::App as _;
+            for stale_root in [false, true] {
+                for stale_latest in [false, true] {
+                    let ctx = egui::Context::default();
+                    PdfCraftApp::install_runtime(&ctx);
+                    let mut host = NativeWindows::new(app());
+                    for _ in 0..2 {
+                        let key = host.root.views[0].view_key();
+                        assert!(host.root.request_detach_tab(key, None));
+                        host.collect(&ctx);
+                    }
+                    let ids = [host.windows[0].app.views[0].id, host.windows[1].app.views[0].id];
+                    let root_id = host.root.views[0].id;
+                    let viewports = [ViewportId::from_hash_of("earlier-focus"), ViewportId::from_hash_of("latest-focus")];
+                    let mut input = egui::RawInput::default();
+                    input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(stale_root);
+                    for (window, viewport) in host.windows.iter_mut().zip(viewports) {
+                        window.viewport = Some(viewport);
+                        input.viewports.entry(viewport).or_default().focused = Some(true);
+                    }
+                    input.viewports.get_mut(&viewports[1]).unwrap().focused = Some(stale_latest);
+                    for id in ids.into_iter().chain([root_id]) {
+                        host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                    }
+                    input.viewport_id = viewports[1];
+                    input.events.push(Event::WindowFocused(true));
+                    host.raw_input_hook(&ctx, &mut input);
+                    input.viewport_id = ViewportId::ROOT;
+                    input.events.clear();
+                    host.raw_input_hook(&ctx, &mut input);
+                    assert!(craft::ui::runtime::commands::fire(&ctx, "edit.undo", craft::ui::runtime::commands::FireSource::Automation));
+                    host.raw_input_hook(&ctx, &mut input);
+                    assert!(host.root.session.get(ids[0]).unwrap().dirty);
+                    assert!(!host.root.session.get(ids[1]).unwrap().dirty, "Undo belongs to the most recently focused window");
+                    assert!(host.root.session.get(root_id).unwrap().dirty);
+                    // A later explicit root transition must also win over the same stale snapshot.
+                    input.events.push(Event::WindowFocused(true));
+                    host.raw_input_hook(&ctx, &mut input);
+                    input.events.clear();
+                    assert!(craft::ui::runtime::commands::fire(&ctx, "edit.undo", craft::ui::runtime::commands::FireSource::Automation));
+                    host.raw_input_hook(&ctx, &mut input);
+                    assert!(!host.root.session.get(root_id).unwrap().dirty);
+                    assert!(host.root.session.get(ids[0]).unwrap().dirty);
+                }
+            }
+        }
+
+        #[test]
+        fn detaching_a_background_document_keeps_home_selected() {
             let ctx = egui::Context::default();
-            PdfCraftApp::install_runtime(&ctx);
             let mut host = NativeWindows::new(app());
-            for _ in 0..2 {
-                let key = host.root.views[0].view_key();
-                assert!(host.root.request_detach_tab(key, None));
-                host.collect(&ctx);
-            }
-            let ids = [host.windows[0].app.views[0].id, host.windows[1].app.views[0].id];
-            let viewports = [ViewportId::from_hash_of("earlier-focus"), ViewportId::from_hash_of("latest-focus")];
-            let mut input = egui::RawInput::default();
-            input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(false);
-            for (window, viewport) in host.windows.iter_mut().zip(viewports) {
-                window.viewport = Some(viewport);
-                input.viewports.entry(viewport).or_default().focused = Some(true);
-            }
-            for id in ids {
-                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-            }
-            input.viewport_id = viewports[1];
-            input.events.push(Event::WindowFocused(true));
-            host.raw_input_hook(&ctx, &mut input);
-            input.viewport_id = ViewportId::ROOT;
-            input.events.clear();
-            host.raw_input_hook(&ctx, &mut input);
-            assert!(craft::ui::runtime::commands::fire(&ctx, "edit.undo", craft::ui::runtime::commands::FireSource::Automation));
-            host.raw_input_hook(&ctx, &mut input);
-            assert!(host.root.session.get(ids[0]).unwrap().dirty);
-            assert!(!host.root.session.get(ids[1]).unwrap().dirty, "Undo belongs to the most recently focused window");
+            host.root.active = None;
+            let key = host.root.views[0].view_key();
+            let kept = host.root.views[1].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            assert!(host.root.active.is_none(), "moving a background tab must not navigate away from Home");
+            assert!(host.root.tab_with_key(kept).is_some());
+            assert!(host.windows[0].app.tab_with_key(key).is_some());
         }
 
         #[test]
@@ -1297,6 +1359,40 @@ mod native {
             assert!(host.root.views.iter().any(|view| host.root.session.get(view.id).unwrap().name == "after-close.pdf"));
             host.root.open_bytes(&ctx, "closed-in-child.pdf", Some(remembered), bytes.as_ref().clone()).unwrap();
             assert!(host.root.views.last().unwrap().current() > host.root.views[0].current(), "the closed file's remembered page survives rehoming");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn wayland_rehome_applies_queued_root_edits_before_rechecking_close() {
+            use eframe::App as _;
+            let ctx = native_context(craft::host::target::Backend::Wayland, craft::host::target::WindowState::Normal);
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            let (child_id, key) = (host.root.views[0].id, host.root.views[0].view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let root_id = host.root.views[host.root.active.unwrap()].id;
+            for id in [root_id, child_id] {
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                host.root.session.undo(id).unwrap();
+            }
+            host.raw_input_hook(&ctx, &mut egui::RawInput::default());
+            host.root.window_close_ready = true;
+            // The UI can queue Redo after logic has approved closing a clean window.
+            assert!(craft::ui::runtime::commands::fire(&ctx, "edit.redo", craft::ui::runtime::commands::FireSource::Automation));
+            host.rehome_to_root(&ctx);
+            assert!(!host.root.window_close_ready, "new work needs another save decision before replacing the root");
+            assert!(host.root.window_close_requested);
+            assert!(host.root.views.iter().any(|view| view.id == root_id));
+            assert!(host.root.session.get(root_id).unwrap().dirty);
+            assert!(!host.root.session.get(child_id).unwrap().dirty, "the queued edit must not reach the remaining document");
+            host.raw_input_hook(&ctx, &mut egui::RawInput::default());
+            assert!(!host.root.session.get(child_id).unwrap().dirty);
+            host.root.session.undo(root_id).unwrap();
+            host.root.window_close_ready = true;
+            host.rehome_to_root(&ctx);
+            assert!(host.windows.is_empty());
+            assert_eq!(host.root.views[0].id, child_id);
+            assert!(!host.root.session.get(child_id).unwrap().dirty);
         }
 
         #[cfg(target_os = "linux")]

@@ -715,6 +715,7 @@ impl DocView {
         fresh.revisions = std::mem::take(&mut self.revisions);
         fresh.viewport = self.viewport;
         fresh.group = self.group;
+        fresh.from_attachment = self.from_attachment.take();
         fresh.pinned = self.pinned;
         // Same view key (`pane`): the page view's remembered state and the grid's press id are still this view's.
         fresh.pane = self.pane.clone();
@@ -740,6 +741,7 @@ impl DocView {
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
         v.group = self.group;
+        v.from_attachment.clone_from(&self.from_attachment);
         v.pinned = self.pinned;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
