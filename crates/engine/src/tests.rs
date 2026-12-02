@@ -2051,6 +2051,38 @@ fn low_resolution_printing_prints_pictures_of_at_most_150_dpi() {
     assert!(page_texts(&s2, id2).iter().any(|t| !t.trim().is_empty()), "the owner prints the pages themselves");
 }
 
+/// A long plot needs a lower sampling resolution than the small sheet beside it. Adding it
+/// to an actual-size job must not change the first sheet's printed dimensions or artwork.
+#[test]
+fn print_as_image_keeps_the_first_sheet_at_actual_size_beside_a_long_plot() {
+    let source = pdfcraft_create::from_contents(&[
+        (96.0, 120.0, pdfcraft_cos::Dict::new(), b"1 0 0 rg 10 20 15 30 re f".to_vec()),
+        (10_000.0, 12.0, pdfcraft_cos::Dict::new(), b"0 0 1 rg 0 0 10000 12 re f".to_vec()),
+    ])
+    .unwrap();
+    let bytes = pdfcraft_cos::write_full(&source, &Default::default()).unwrap();
+    let mut session = Session::new();
+    let id = session.open("mixed-stock.pdf", None, Arc::new(bytes), None).unwrap();
+    let mut settings = print::Settings {
+        pages: vec![0],
+        paper: (96.0, 120.0),
+        orientation: print::Orientation::Portrait,
+        layout: print::Layout::Size(print::SizeMode::Actual),
+        raster: Some(print::Raster { dpi: 144.0, ..Default::default() }),
+        ..Default::default()
+    };
+    let single = printed_pixels(session.print_pdf(id, &settings).unwrap());
+    assert_eq!((single.0, single.1), (96, 120));
+    assert!(single.2.chunks_exact(4).any(|p| p[0] > 230 && p[1] < 25 && p[2] < 25));
+    settings.pages.push(1);
+    let combined = session.print_pdf(id, &settings).unwrap();
+    let document = pdfcraft_cos::Document::open(combined.clone()).unwrap();
+    assert_eq!(pdfcraft_model::pages(&document).len(), 2);
+    let first = printed_pixels(combined);
+    assert_eq!((first.0, first.1), (single.0, single.1));
+    assert!(first.2 == single.2, "adding the long plot changed the small sheet's rendered pixels");
+}
+
 /// A 100 × 400 pt page with one band per kind of thing that prints, top to bottom: page content
 /// (blue), a filled text field (green), a stamp (red) and a square comment (yellow).
 fn print_content_pdf() -> Vec<u8> {
