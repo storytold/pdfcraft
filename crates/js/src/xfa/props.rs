@@ -399,7 +399,7 @@ fn default_attr(h: &XHost, node: usize, path: &str, name: &str) -> Option<&'stat
 /// What a script wrote to one property in this run.
 #[derive(Default)]
 pub(crate) struct PropWrite {
-    pub(super) attrs: Vec<(String, String)>,
+    attrs: Vec<(String, String)>,
     text: Option<String>,
 }
 

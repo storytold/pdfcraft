@@ -109,8 +109,8 @@ pub(crate) struct XHost {
     pub(crate) prop_writes: super::props::PropWrites,
     /// Attributes written to a property past [`super::props::MAX_WRITTEN_ATTRS`], left out.
     pub(super) dropped_prop_writes: usize,
-    /// `occur` writes left out: not a count, or one that would make a subform start or stop
-    /// repeating ([`XHost::write_occur`]).
+    /// `occur` writes left out: not a count, one that would make a subform start or stop
+    /// repeating, or one on an unnamed subform ([`XHost::write_occur`]).
     pub(super) refused_occur: usize,
     /// Bytes of edges and corners copied when a script reached sides a border doesn't list,
     /// against [`super::props::MAX_COPIED`].
@@ -337,7 +337,7 @@ impl XHost {
         }
         if self.refused_occur > 0 {
             out.push(format!(
-                "the script set `occur` to a value that is not a count, or that would make a subform start or stop repeating, {} time(s); left out",
+                "the script set `occur` {} time(s) to a value that is not a count, that would make a subform start or stop repeating, or on an unnamed subform; left out",
                 self.refused_occur
             ));
         }
