@@ -20,7 +20,7 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit
 `0dfcec0eb62fda5904137a63a6dd0c3d83295f45` and the egui crates to storytold/egui
-`f5025284445ea19c35f746d96fc0b75468b3f560`. Neither `vendor/winit` nor
+`861d60a65c50850e995bbb3dcee7c1f3b06815f6`. Neither `vendor/winit` nor
 `vendor/egui-wgpu` is a root `[patch.crates-io]` path entry. The retained copies
 record the app's earlier patches; their source-reading tests establish provenance,
 while the resolved forks and their behavioral tests establish runtime behavior.
