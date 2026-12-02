@@ -195,6 +195,7 @@ impl PdfCraftApp {
             full_screen_escape_exits: Some(self.full_screen_escape_exits),
             units: Some(self.units),
             always_default_view: Some(self.always_default_view),
+            show_form_field_reminder: Some(self.show_form_field_reminder),
             highlight_fields: Some(self.highlight_fields),
             comments_panel_closed: Some(self.comments_panel_closed),
             right_panel_closed: Some(self.right_panel_closed),
@@ -242,6 +243,7 @@ impl PdfCraftApp {
             self.comment_prefs.font_sizes().map(|(t, size)| serde_json::json!({ "tool": t.command(), "font_size": size })).collect();
         let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
         let signature = settings::Signature {
+            pad_coordinates: Some(true),
             // The active entries also go where versions without the lists read them.
             signatures: Some({
                 let mut slots = craft::review::ui::signature::SignatureSettings::default();
@@ -498,6 +500,9 @@ impl PdfCraftApp {
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;
         }
+        if let Some(show) = b.show_form_field_reminder {
+            self.show_form_field_reminder = show;
+        }
         if let Some(on) = b.highlight_fields {
             self.highlight_fields = on;
         }
@@ -637,7 +642,9 @@ impl PdfCraftApp {
     /// Saved signatures, stamps, actions and trusted certificates.
     fn apply_signature(&mut self, s: &settings::Signature) {
         if s.signatures.is_some() || s.signature_list.is_some() || s.initials_list.is_some() {
-            let slots = s.signatures.clone().unwrap_or_default();
+            // Repaired as 0.23.0's slots need, before a slot becomes the first entry of a list
+            // that is absent.
+            let slots = s.restored_slots().unwrap_or_default();
             self.signatures = restored_list(false, s.signature_list.clone(), s.active_signature, slots.signature);
             self.initials = restored_list(true, s.initials_list.clone(), s.active_initials, slots.initials);
         }
