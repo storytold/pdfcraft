@@ -762,7 +762,16 @@ impl PdfCraftApp {
             }
             "edit.bates" => {
                 // Bates numbering ▸ Add: the header & footer dialog with a Bates number in the
-                // bottom-right box (6 digits from 1), ready to edit.
+                // bottom-right box (6 digits from 1), ready to edit. Add draws a header & footer
+                // beside any the pages have, so on a document that has one the number goes alone:
+                // the boxes the last header & footer filled would be drawn a second time over it.
+                let has_header_footer = self
+                    .active_ids()
+                    .and_then(|(_, id)| self.session.get(id))
+                    .is_some_and(|d| d.marks().contains(&pdfcraft_engine::MarkKind::HeaderFooter));
+                if has_header_footer {
+                    self.marks_draft.hf.text.iter_mut().for_each(String::clear);
+                }
                 if self.marks_draft.hf.text.iter().all(|t| !t.contains("<<Bates")) {
                     self.marks_draft.hf.text[5] = "<<Bates Number#6#1##>>".into();
                 }

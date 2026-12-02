@@ -184,6 +184,51 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
     assert!(marks(&h).is_empty());
 }
 
+/// How many times the document's streams draw `text` as one literal string.
+fn drawn(h: &Rig, text: &str) -> usize {
+    use std::io::Read as _;
+    let s = h.state();
+    let bytes = s.session.get(s.views[0].id).unwrap().bytes.clone();
+    let needle = format!("({text})");
+    let count = |data: &[u8]| data.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count();
+    let mut total = count(&bytes);
+    let mut rest = &bytes[..];
+    while let Some(at) = rest.windows(7).position(|w| {
+        w == b"stream
+"
+    }) {
+        rest = &rest[at + 7..];
+        let mut data = Vec::new();
+        if flate2::read::ZlibDecoder::new(rest).read_to_end(&mut data).is_ok() || !data.is_empty() {
+            total += count(&data);
+        }
+    }
+    total
+}
+
+#[test]
+fn bates_numbering_adds_only_the_number_to_a_document_with_a_header() {
+    // Bates ▸ Add after Add Header and Footer offered the header's own text again, and OK drew
+    // that header a second time over the first.
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[0], "Heading");
+    h.get_by_label("OK").click();
+    h.steps(4);
+    let once = drawn(&h, "Heading");
+    assert!(once > 0, "the header is drawn");
+    assert!(h.execute("edit.bates"));
+    h.steps(3);
+    let f = fields(&h, MarkKind::HeaderFooter);
+    assert!(f.text("hf.text.0").unwrap_or_default().is_empty(), "the header's text is not offered again");
+    assert!(f.text("hf.text.5").is_some_and(|t| t.contains("<<Bates")), "the Bates number is");
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert!(!is_open(&h));
+    assert_eq!(drawn(&h, "Heading"), once, "the header is drawn as often as before");
+}
+
 #[test]
 fn header_and_footer_dialog_draws_in_the_chosen_face() {
     // #3754: the dialog offers Helvetica, Times and Courier (it only said "Font: Helvetica"),
