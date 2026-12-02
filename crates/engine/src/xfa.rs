@@ -67,6 +67,8 @@ struct Clock {
     #[cfg(not(target_arch = "wasm32"))]
     started: std::time::Instant,
     budget_ms: u64,
+    /// Time the scripts spent waiting for the user: not counted.
+    waited: std::time::Duration,
 }
 
 impl Clock {
@@ -75,17 +77,23 @@ impl Clock {
             #[cfg(not(target_arch = "wasm32"))]
             started: std::time::Instant::now(),
             budget_ms,
+            waited: std::time::Duration::ZERO,
         }
+    }
+
+    /// Leave `waited` out of the time spent: the time the scripts waited for the user isn't theirs.
+    fn extend(&mut self, waited: std::time::Duration) {
+        self.waited = self.waited.saturating_add(waited);
     }
 
     fn spent(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.started.elapsed() >= std::time::Duration::from_millis(self.budget_ms)
+            self.started.elapsed().saturating_sub(self.waited) >= std::time::Duration::from_millis(self.budget_ms)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = self.budget_ms;
+            let _ = (self.budget_ms, self.waited);
             false
         }
     }
@@ -140,9 +148,31 @@ pub(crate) struct XfaRun<'a> {
     /// start and each script's own): 1, unless the session was given another
     /// ([`crate::Session::with_xfa_time_scale`]).
     pub time_scale: u32,
+    /// The answers to the event's message boxes.
+    pub answers: XfaAnswers,
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
     /// must rebuild the document's page and field lists, not only refresh their values.
     pub relaid: bool,
+}
+
+/// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
+/// `app.alert`): its click script and the calculations after it take them in order, each
+/// script starting after the ones the scripts before it took. Past them, a message box asks the
+/// user when `prompts` is set (an app's button click, run on a worker:
+/// [`crate::Session::start_javascript_target`]), and otherwise gets its buttons' safe default.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct XfaAnswers {
+    /// The answers, in order (`None`: closed without picking a button).
+    pub given: Vec<Option<String>>,
+    /// Message boxes the event's scripts have shown so far.
+    pub used: usize,
+    /// Where the scripts' questions go, for the viewer to ask.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub prompts: Option<std::sync::mpsc::Sender<crate::js::InteractiveEvent>>,
+    /// Questions the event has asked, across the script sessions it uses
+    /// ([`XfaSession::with_prompts`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub asked: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The script engine's copies of a form's property trees, by the address of the tree each was
@@ -654,10 +684,18 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// any other object is refused there before it is read back.
     fn session(&mut self) -> &mut XfaSession {
         let (page_count, highlight, scale, tpl) = (self.run.page_count, self.run.highlight, self.run.time_scale, self.tpl);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
         self.session.get_or_insert_with(|| {
             let paths = pdfcraft_xfa::SomPaths::of(tpl);
             let unkept = UnkeptSoms::new(move |som| !paths.made_once(som));
-            XfaSession::new(XfaDoc { file_name: String::new(), page: 0, page_count, highlight, unkept }).with_time_scale(scale)
+            let session = XfaSession::new(XfaDoc { file_name: String::new(), page: 0, page_count, highlight, unkept }).with_time_scale(scale);
+            #[cfg(not(target_arch = "wasm32"))]
+            let session = match prompts {
+                Some(p) => session.with_prompts(p, asked),
+                None => session,
+            };
+            session
         })
     }
 
@@ -1196,7 +1234,14 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.runs += 1;
         #[cfg(test)]
         self.check_live();
-        let event = XfaEvent { activity: ev.activity.clone(), target: ev.som.clone(), new_text: new_text.to_string(), prev_text: String::new() };
+        let used = self.run.answers.used;
+        let event = XfaEvent {
+            activity: ev.activity.clone(),
+            target: ev.som.clone(),
+            new_text: new_text.to_string(),
+            prev_text: String::new(),
+            answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
+        };
         let tpl = self.tpl;
         let root = match &self.js_root {
             Some(r) => Arc::clone(r),
@@ -1227,6 +1272,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             // The thread is left to the runaway script: nothing more is sent to it.
             self.session = None;
         }
+        self.clock.extend(o.waited);
+        self.run.answers.used = used.saturating_add(o.messages);
         self.console(o.console.iter().cloned());
         for n in &o.notes {
             self.error(format!("{} ({}): {n}", ev.som, ev.activity));
@@ -2216,7 +2263,16 @@ mod tests {
         assert!(!page_ops(&pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).contains(FILL));
         let tpl = template_of_doc(&doc);
         let mut out = JsOutput::default();
-        let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, time_scale: 1, highlight: false, relaid: false };
+        let mut run = XfaRun {
+            page_count: 1,
+            out: &mut out,
+            datasets: None,
+            ran_away: false,
+            time_scale: 1,
+            highlight: false,
+            answers: Default::default(),
+            relaid: false,
+        };
         let changes = on_open(&mut doc, &tpl, &mut run).unwrap();
         assert_eq!(changes.properties, 1, "{changes:?}");
         assert!(changes.describe().contains("1 changed property"));
@@ -3145,7 +3201,16 @@ page1.note.presence = "visible""#);
         pdfcraft_xfa::render_into(&mut doc).unwrap();
         let tpl = template_of_doc(&doc);
         let mut out = JsOutput::default();
-        let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, time_scale: 1000, highlight: false, relaid: false };
+        let mut run = XfaRun {
+            page_count: 1,
+            out: &mut out,
+            datasets: None,
+            ran_away: false,
+            time_scale: 1000,
+            highlight: false,
+            answers: Default::default(),
+            relaid: false,
+        };
         let _ = counts::take();
         let changes = on_open(&mut doc, &tpl, &mut run).unwrap();
         assert_eq!(changes.properties, properties, "{changes:?} {:?}", out.console);
