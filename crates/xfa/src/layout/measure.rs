@@ -117,29 +117,29 @@ impl Layouter<'_> {
             Node::Subform(s) => match s.layout {
                 Layout::Positioned => self.positioned_height(&s.children, inner_w, ctx, depth),
                 // Each instance of a repeating child takes its own height.
-                Layout::Tb => {
-                    let sibs = SomIndices::of(&s.children);
-                    s.children
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, k)| k.common().presence.occupies())
-                        .map(|(i, k)| self.instances_height(k, inner_w, ctx, depth + 1, som, sibs.at(i)))
-                        .sum()
-                }
+                Layout::Tb => s
+                    .children
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, k)| k.common().presence.occupies())
+                    .map(|(i, k)| self.instances_height(k, inner_w, ctx, depth + 1, som, self.som_base(&s.children, som, i)))
+                    .sum(),
                 Layout::LrTb | Layout::RlTb => self.pack_instances(&s.children, inner_w, ctx, depth, som).1,
                 Layout::Table => {
                     let cols = self.columns(s, inner_w);
-                    let sibs = SomIndices::of(&s.children);
                     s.children
                         .iter()
                         .enumerate()
                         .filter(|(_, k)| k.common().presence.occupies())
-                        .map(|(i, k)| match k {
-                            // Each instance of a repeating row takes its own height, as drawn.
-                            Node::Subform(r) if r.layout == Layout::Row => (0..self.instances(k, som))
-                                .map(|n| self.row_height(r, &cols, inner_w, ctx, depth + 1, sibs.at(i).saturating_add(n)))
-                                .sum(),
-                            _ => self.size_at(k, inner_w, ctx, depth + 1, sibs.at(i)).1,
+                        .map(|(i, k)| {
+                            let base = self.som_base(&s.children, som, i);
+                            match k {
+                                // Each instance of a repeating row takes its own height, as drawn.
+                                Node::Subform(r) if r.layout == Layout::Row => (0..self.instances(k, som))
+                                    .map(|n| self.row_height(r, &cols, inner_w, ctx, depth + 1, base.saturating_add(n)))
+                                    .sum(),
+                                _ => self.size_at(k, inner_w, ctx, depth + 1, base).1,
+                            }
                         })
                         .sum()
                 }
@@ -409,23 +409,23 @@ impl Layouter<'_> {
         if depth > MAX_DEPTH {
             return;
         }
-        let sibs = SomIndices::of(children);
         for (i, k) in children.iter().enumerate() {
             if !k.common().presence.occupies() {
                 continue;
             }
+            let base = self.som_base(children, som, i);
             if let Node::Subform(s) = k
                 && s.set
             {
                 for instance in 0..self.instances(k, som) {
-                    let set_ctx = ctx.with_som(&s.common, sibs.at(i).saturating_add(instance));
+                    let set_ctx = ctx.with_som(&s.common, base.saturating_add(instance));
                     let at: Vec<(usize, usize)> = path.iter().copied().chain([(i, instance)]).collect();
                     self.pack_into(&s.children, inner_w, &set_ctx, depth + 1, &set_ctx.som, &at, line, out);
                 }
                 continue;
             }
             for instance in 0..self.instances(k, som) {
-                let (w, h) = self.size_at(k, inner_w, ctx, depth + 1, sibs.at(i).saturating_add(instance));
+                let (w, h) = self.size_at(k, inner_w, ctx, depth + 1, base.saturating_add(instance));
                 let (x, y, line_h) = line;
                 if *x > 0.0 && *x + w > inner_w + 0.05 {
                     *y += *line_h;

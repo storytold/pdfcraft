@@ -305,19 +305,31 @@ impl Walker<'_> {
         if depth > MAX_DEPTH {
             return out;
         }
-        let sibs = SomIndices::of(nodes);
-        for (i, n) in nodes.iter().enumerate() {
-            if !self.take() {
-                break;
-            }
-            let sib = sibs.at(i);
-            match n {
+        // How many instances each child lays out (what the data holds, else its `occur`): the
+        // same-named children before a child lay theirs out first, so the child's first
+        // instance takes their count, not its place among the template's children.
+        let counts: Vec<usize> = nodes
+            .iter()
+            .map(|n| match n {
                 Node::Subform(sf) => {
                     let from_data = match (&sf.common.name, self.data) {
                         (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(self.tpl, parent_som), name),
                         _ => 0,
                     };
-                    let instances = crate::layout::instance_count(&sf.occur, from_data);
+                    crate::layout::instance_count(&sf.occur, from_data)
+                }
+                _ => 1,
+            })
+            .collect();
+        for (i, n) in nodes.iter().enumerate() {
+            if !self.take() {
+                break;
+            }
+            let name = n.common().name.as_deref();
+            let sib = name.map_or(0, |name| (0..i).filter(|&j| nodes[j].common().name.as_deref() == Some(name)).map(|j| counts[j]).sum());
+            match n {
+                Node::Subform(sf) => {
+                    let instances = counts[i];
                     for k in 0..instances {
                         // The first instance was counted above.
                         if k > 0 && !self.take() {

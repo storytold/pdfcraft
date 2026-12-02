@@ -149,7 +149,7 @@ impl Layouter<'_> {
                             // reported as there.
                             let instances = self.laid_out_instances(k, &ctx.som);
                             for instance in 0..instances {
-                                let sib = sibs.at(i).saturating_add(instance);
+                                let sib = self.som_base(&s.children, &ctx.som, i).saturating_add(instance);
                                 let (w, h) = self.size_at(k, inner.w, &ctx, depth + 1, sib);
                                 self.draw_node(k, Rect::new(inner.x, y, w, h), &ctx, depth + 1, sib)?;
                                 y += h;
@@ -163,20 +163,17 @@ impl Layouter<'_> {
                             self.laid_out_instances(k, &ctx.som);
                         }
                         let (placed, _) = self.pack_instances(&s.children, inner.w, &ctx, depth, &ctx.som);
-                        // The sibling indices of each `subformSet` the steps go into, found once per
-                        // set (known by where its children are); the subform's own are `sibs`.
-                        let mut set_sibs: std::collections::HashMap<usize, SomIndices> = std::collections::HashMap::new();
+                        // The SOM base indices of each container the steps go into, found once
+                        // per container (known by where its children are): the subform's own
+                        // for the first step, each `subformSet`'s for the ones after.
+                        let mut bases: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
                         for (at, r) in placed {
                             // Down the steps: a member of a `subformSet` takes the set's SOM path.
                             let (mut nodes, mut node_ctx, mut node_depth) = (s.children.as_slice(), ctx.clone(), depth + 1);
                             let mut target = None;
                             for (step, &(i, instance)) in at.iter().enumerate() {
                                 let Some(k) = nodes.get(i) else { break };
-                                let index = if step == 0 {
-                                    sibs.at(i)
-                                } else {
-                                    set_sibs.entry(nodes.as_ptr() as usize).or_insert_with(|| SomIndices::of(nodes)).at(i)
-                                };
+                                let index = bases.entry(nodes.as_ptr() as usize).or_insert_with(|| self.som_bases(nodes, &node_ctx.som))[i];
                                 let sib = index + instance;
                                 match k {
                                     Node::Subform(set) if set.set && step + 1 < at.len() => {
@@ -200,7 +197,7 @@ impl Layouter<'_> {
                             if !k.common().presence.occupies() {
                                 continue;
                             }
-                            let csib = sibs.at(i);
+                            let csib = self.som_base(&s.children, &ctx.som, i);
                             if let Node::Subform(r) = k
                                 && r.layout == Layout::Row
                             {
