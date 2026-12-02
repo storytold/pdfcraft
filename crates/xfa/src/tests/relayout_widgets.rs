@@ -234,3 +234,98 @@ fn generated_ownership_wins_when_a_widget_is_shared_with_ordinary_fields() {
         assert!(!annots(&doc, pages(&doc)[0]).contains(&shared), "a generated-owned widget is not carried from an older layout");
     }
 }
+
+fn deep_page_subtree(hidden_page: bool) -> (Document, Template, ObjRef, Dict, ObjRef, Dict) {
+    let body: String = (0..6).map(|i| format!(r#"<field name="row{i}" w="4in" h="4in"><ui><textEdit/></ui></field>"#)).collect();
+    let xdp = one_area_form("layout=\"tb\"", &body);
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let old = pages(&doc);
+    assert_eq!(old.len(), 3, "the fixture has a first, middle and last page");
+    let prefix = widget(&mut doc, old[0], None, Some("before-depth-cut"));
+    let tail = widget(&mut doc, old[2], None, Some("after-depth-cut"));
+    add_field(&mut doc, prefix);
+    add_field(&mut doc, tail);
+    attach(&mut doc, old[0], &[prefix]);
+    attach(&mut doc, old[2], &[tail]);
+    let prefix_before = doc.get(prefix).as_dict().unwrap().clone();
+    let tail_before = doc.get(tail).as_dict().unwrap().clone();
+    let catalog = doc.get(doc.root().unwrap());
+    let root = catalog.as_dict().unwrap().get(b"Pages").and_then(Object::as_ref).unwrap();
+    let mut child = hidden_page.then_some(old[1]);
+    // The innermost /Pages reaches the capture depth limit. It either has one page or is
+    // empty, so only the first case makes the following leaf's old index unknowable.
+    for _ in 0..32 {
+        let mut branch = Dict::new();
+        branch.set(b"Type".to_vec(), Object::name("Pages"));
+        branch.set(b"Count".to_vec(), Object::Int(i64::from(hidden_page)));
+        branch.set(b"Kids".to_vec(), Object::Array(child.into_iter().map(Object::Ref).collect()));
+        let parent = doc.add(Object::Dict(branch));
+        if let Some(child) = child {
+            doc.update_dict(child, |d| d.set(b"Parent".to_vec(), Object::Ref(parent))).unwrap();
+        }
+        child = Some(parent);
+    }
+    let branch = child.unwrap();
+    doc.update_dict(branch, |d| d.set(b"Parent".to_vec(), Object::Ref(root))).unwrap();
+    doc.update_dict(root, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(old[0]), Object::Ref(branch), Object::Ref(old[2])]));
+        d.set(b"Count".to_vec(), Object::Int(if hidden_page { 3 } else { 2 }));
+    })
+    .unwrap();
+    let tpl = crate::script::template_of(&doc).unwrap();
+    (doc, tpl, prefix, prefix_before, tail, tail_before)
+}
+
+#[test]
+fn a_depth_cut_never_relocates_a_later_widget_to_a_guessed_page() {
+    let (mut doc, tpl, prefix, prefix_before, tail, _) = deep_page_subtree(true);
+    let report = rerender(&mut doc, &tpl).unwrap();
+    assert_eq!(report.pages, 3, "all replacement pages still exist");
+    ordinary_widget_stays(&doc, prefix, prefix, 0, &prefix_before);
+    let destination = pages(&doc).iter().position(|page| annots(&doc, *page).contains(&tail));
+    assert!(
+        destination.is_none() || destination == Some(2),
+        "an uncounted earlier subtree must not shift the later widget to an earlier page: {destination:?}"
+    );
+    assert!(report.warnings.iter().any(|w| w.contains("widget scan") && w.contains("limit")), "incomplete capture remains disclosed");
+}
+
+#[test]
+fn an_empty_deep_page_subtree_keeps_the_later_page_index_known() {
+    let (mut doc, tpl, prefix, prefix_before, tail, tail_before) = deep_page_subtree(false);
+    let report = rerender(&mut doc, &tpl).unwrap();
+    ordinary_widget_stays(&doc, prefix, prefix, 0, &prefix_before);
+    ordinary_widget_stays(&doc, tail, tail, 1, &tail_before);
+    assert!(!report.warnings.iter().any(|w| w.contains("widget scan")), "an empty subtree hides no pages");
+}
+
+#[test]
+fn a_child_budget_cut_never_relocates_a_later_widget_to_a_guessed_page() {
+    let (mut doc, tpl, prefix, prefix_before, tail, _) = deep_page_subtree(true);
+    let catalog = doc.get(doc.root().unwrap());
+    let root = catalog.as_dict().unwrap().get(b"Pages").and_then(Object::as_ref).unwrap();
+    let tree = doc.get(root);
+    let kids = tree.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+    let first = kids[0].as_ref().unwrap();
+    let hidden = kids[1].as_ref().unwrap();
+    let last = kids[2].as_ref().unwrap();
+    // Shared references fill the bounded queue without creating thousands of page objects.
+    // The omitted tail holds a distinct page. /Count is deliberately untrustworthy.
+    let mut shared = vec![Object::Ref(first); 20_000];
+    shared.push(Object::Ref(hidden));
+    let mut branch = Dict::new();
+    branch.set(b"Type".to_vec(), Object::name("Pages"));
+    branch.set(b"Count".to_vec(), Object::Int(0));
+    branch.set(b"Kids".to_vec(), Object::Array(shared));
+    branch.set(b"Parent".to_vec(), Object::Ref(root));
+    let branch = doc.add(Object::Dict(branch));
+    doc.update_dict(hidden, |d| d.set(b"Parent".to_vec(), Object::Ref(branch))).unwrap();
+    doc.update_dict(root, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(branch), Object::Ref(last)]))).unwrap();
+    let report = rerender(&mut doc, &tpl).unwrap();
+    assert_eq!(report.pages, 3);
+    ordinary_widget_stays(&doc, prefix, prefix, 0, &prefix_before);
+    let destination = pages(&doc).iter().position(|page| annots(&doc, *page).contains(&tail));
+    assert!(destination.is_none() || destination == Some(2), "a skipped child-array tail must not shift the later widget: {destination:?}");
+    assert!(report.warnings.iter().any(|w| w.contains("widget scan") && w.contains("limit")));
+}

@@ -114,12 +114,17 @@ pub(super) fn capture(doc: &Document, catalog: &Dict, pages: ObjRef) -> Kept {
             page_index += 1;
         } else if let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)) {
             let Some(kids) = kids.as_array() else { continue };
-            if depth >= MAX_FIELD_DEPTH {
-                truncated |= !kids.is_empty();
-                continue;
+            // An unvisited subtree has an unknown leaf count. Continuing with later siblings
+            // would attach their widgets to guessed page indices; keep only the known prefix.
+            if depth >= MAX_FIELD_DEPTH && !kids.is_empty() {
+                truncated = true;
+                break;
             }
             let room = MAX_PAGE_NODES.saturating_sub(nodes + stack.len());
-            truncated |= kids.len() > room;
+            if kids.len() > room {
+                truncated = true;
+                break;
+            }
             stack.extend(kids.iter().take(room).rev().filter_map(Object::as_ref).map(|r| (r, depth + 1)));
         }
     }
