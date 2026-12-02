@@ -302,6 +302,51 @@ pub fn static_scripted_template() -> String {
     )
 }
 
+/// A static XFA form whose subform `form1.page1.details` is hidden, holding the text fields `helper` (hidden itself),
+/// `locked` (read-only) and `shown`, laid out as Designer writes it: every widget in `details` has the Hidden flag and
+/// `locked` the ReadOnly flag. The check box `reveal`'s click script sets `details` visible and open; the push button
+/// `lock`'s sets it read-only.
+pub fn static_reveal_shell() -> Vec<u8> {
+    let js = |code: &str| format!("<event activity=\"click\"><script contentType=\"application/x-javascript\">{code}</script></event>");
+    let text = |attrs: &str, name: &str| format!("<field name=\"{name}\" w=\"2in\" h=\"0.3in\"{attrs}><ui><textEdit/></ui></field>");
+    let xdp = format!(
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\" layout=\"tb\"><subform name=\"page1\" layout=\"tb\">\
+         <field name=\"reveal\" w=\"0.2in\" h=\"0.2in\"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items>{}</field>\
+         <field name=\"lock\" w=\"1in\" h=\"0.3in\"><ui><button/></ui>{}</field>\
+         <subform name=\"details\" layout=\"tb\" presence=\"hidden\">{}{}{}</subform>\
+         </subform></subform></template></xdp:xdp>",
+        js("details.presence = &quot;visible&quot;; details.access = &quot;open&quot;;"),
+        js("details.access = &quot;readOnly&quot;;"),
+        text(" presence=\"hidden\"", "helper"),
+        text(" access=\"readOnly\"", "locked"),
+        text("", "shown"),
+    );
+    let text = |name: &str, y: u32, ff: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}[0]) /Ff {ff} /F 6 /Parent 10 0 R /Rect [72 {y} 300 {}] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>",
+            y + 20
+        )
+        .into_bytes()
+    };
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 5 0 R /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [8 0 R 9 0 R 11 0 R 12 0 R 13 0 R] >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+        b"<< /T (form1[0]) /Kids [7 0 R] >>".to_vec(),
+        b"<< /T (page1[0]) /Parent 6 0 R /Kids [8 0 R 9 0 R 10 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (reveal[0]) /Parent 7 0 R /Rect [72 700 84 712] /P 3 0 R /V /Off /AS /Off /MK << /BC [0 0 0] >> /AP << /N << /1 14 0 R /Off 14 0 R >> >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (lock[0]) /Parent 7 0 R /Rect [72 660 160 680] /P 3 0 R /MK << /BC [0 0 0] /CA (Lock) >> >>".to_vec(),
+        b"<< /T (details[0]) /Parent 7 0 R /Kids [11 0 R 12 0 R 13 0 R] >>".to_vec(),
+        text("helper", 620, 0),
+        text("locked", 580, 1),
+        text("shown", 540, 0),
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length 0 >>\nstream\n\nendstream".to_vec(),
+    ];
+    assemble(objs)
+}
+
 /// A static XFA form with one exclusion group `form1[0].page1[0].lang[0]` (items `1` English,
 /// `2` French) bound to the data by name, laid out as an AcroForm radio group whose `/Opt` holds
 /// the items and whose on states are the buttons' positions `/0` and `/1` (ISO 32000-2 Table 230),
