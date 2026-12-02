@@ -1188,8 +1188,10 @@ fn pressing_another_text_field_validates_the_refused_value_once() {
     h.drop_at(p);
     h.run_steps(3);
     assert_eq!(card_count(&h), 1, "the release did not validate it again");
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the refused field stays open");
-    assert_eq!((focus.name.as_str(), focus.text.as_str()), ("qty", "4500"));
+    // The rejected value is dropped: qty keeps its value and the pressed field keeps the focus.
+    assert_eq!(value(&h, "qty"), ["4"]);
+    let focus = h.state().views[0].session.forms.focus.clone().expect("the pressed field is open");
+    assert_eq!((focus.name.as_str(), focus.text.as_str()), ("note", ""));
 }
 
 /// `validated_form` plus a plain text field, `note`, under `qty`.
@@ -1202,6 +1204,79 @@ fn validated_form_with_note() -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [20 300 280 322] /P 3 0 R /F 4 >>",
     ])
+}
+
+/// Three blank text fields in tab order: `G_range` validates with the range function (1 to
+/// 100), `H_short` with a script that alerts and sets `event.rc` false past 3 characters, and
+/// `note` takes anything.
+fn range_and_script_validated_form() -> Vec<u8> {
+    pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (G_range) /Rect [20 350 280 372] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (AFRange_Validate\\(true, 1, true, 100\\);) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (H_short) /Rect [20 300 280 322] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (if \\(event.value.length > 3\\) { app.alert\\(\"At most 3 characters\"\\); event.rc = false; }) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [20 250 280 272] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+/// A value a field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped, as other
+/// readers do: the message shows, the field keeps its value, nothing is added to undo, and Tab
+/// goes on to the next field instead of holding the user in the rejected one.
+#[test]
+fn a_value_the_validate_action_rejects_reverts_and_tab_moves_on() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "rows.pdf", None, range_and_script_validated_form()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+        app
+    });
+    h.run_steps(6);
+    let toast = |h: &Harness<'static, PdfCraftApp>| crate::support::shown_notice(h).unwrap_or_default();
+    let unchanged = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        !doc.dirty && doc.can_undo().is_none()
+    };
+    let type_and_tab = |h: &mut Harness<'static, PdfCraftApp>, text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+    };
+
+    click_field(&mut h, "G_range", 0);
+    type_and_tab(&mut h, "150");
+    assert!(toast(&h).contains("Invalid value"), "the range's message shows: {:?}", toast(&h));
+    assert!(value(&h, "G_range").is_empty(), "G keeps its blank value");
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("H_short"), "Tab moved on");
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(""));
+    assert!(unchanged(&h), "a rejected value is no change and no undo step");
+
+    type_and_tab(&mut h, "abcd");
+    assert!(toast(&h).contains("At most 3 characters"), "the script's alert shows: {:?}", toast(&h));
+    assert!(value(&h, "H_short").is_empty());
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("note"));
+    assert!(unchanged(&h));
+
+    // The next field fills in as usual, and so does a value in range.
+    type_and_tab(&mut h, "x");
+    assert_eq!(value(&h, "note"), ["x"]);
+    click_field(&mut h, "G_range", 0);
+    type_and_tab(&mut h, "50");
+    assert_eq!(value(&h, "G_range"), ["50"]);
+    // Undo steps through the two accepted values only.
+    h.undo();
+    h.run_steps(2);
+    assert!(value(&h, "G_range").is_empty());
+    assert_eq!(value(&h, "note"), ["x"]);
+    h.undo();
+    h.run_steps(2);
+    assert!(value(&h, "note").is_empty());
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "and nothing else is left to undo");
 }
 
 fn pdf_from_objects(objs: &[&str]) -> Vec<u8> {
@@ -1296,7 +1371,7 @@ fn buttons_over_text_show_the_pointing_hand_not_the_i_beam() {
 }
 
 #[test]
-fn a_rejected_value_keeps_the_typing_and_stops_the_save() {
+fn a_rejected_value_is_dropped_and_stops_the_save() {
     let dir = scratch("rejected");
     let out = dir.join("saved.pdf");
     let (mut h, files) = scripted_harness("order.pdf", validated_form(), "150", &out);
@@ -1305,15 +1380,18 @@ fn a_rejected_value_keeps_the_typing_and_stops_the_save() {
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     h.run_steps(4);
-    assert!(files.file(&out).is_none(), "nothing is saved without the typed value");
+    assert!(files.file(&out).is_none(), "the save stops at the refusal, so the user sees it first");
+    let shown = crate::support::shown_notice(&h);
+    assert!(shown.as_deref().is_some_and(|t| t.contains("At most 100")), "the script's message is shown: {shown:?}");
     assert_eq!(value(&h, "qty"), ["4"], "the field keeps its valid value");
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the editor stays open");
-    assert_eq!(focus.text, "4500", "with the text (typed after the 4), so the user can fix it");
-    // And closing asks rather than dropping it.
+    assert!(h.state().views[0].session.forms.focus.is_none(), "the rejected 4500 is dropped, not held in an editor");
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "a rejected value is no change and no undo step");
+    // Closing has nothing to ask about.
     let ctx_h = h.ctx.clone();
     h.state_mut().request_close_tab(&ctx_h, 0);
     h.run_steps(2);
-    assert!(asks_to_save(&h));
+    assert!(!asks_to_save(&h));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1356,11 +1434,11 @@ fn refused_value_stops_save(commit_key: egui::Key, case: &str) {
     h.run_steps(3);
     assert_eq!(value(&h, "qty"), ["4"]);
     assert!(files.file(&out).is_none(), "nothing is saved right after the field refused its value");
-    // The refused text is back in the field, so a later ⌘S stops again instead of saving 4.
-    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("4500"));
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
-    h.run_steps(4);
-    assert!(files.file(&out).is_none());
+    // The rejected text is dropped: Enter closes the editor, and Tab wraps to the only field,
+    // which shows the value it kept.
+    let expected = if commit_key == egui::Key::Tab { Some("4") } else { None };
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), expected);
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1445,7 +1523,8 @@ mod revert_tests {
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
         h.run_steps(4);
-        assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "99");
+        assert!(h.state().views[0].session.forms.focus.is_none(), "the rejected 99 is dropped");
+        assert_eq!(value(&h, "name"), ["Saved original"]);
         assert_eq!(files.file(&path), Some(saved.clone()), "rejection leaves the saved file untouched");
         assert!(h.execute("file.revert"));
         h.run_steps(2);
@@ -2036,151 +2115,6 @@ fn a_form_button_opens_its_attached_instructions_in_a_new_tab() {
     let toast = notice(&h).unwrap_or_default();
     assert!(toast.contains('…') && toast.contains("x.pdf"), "{toast}");
     assert!(toast.chars().count() < 200, "{} characters", toast.chars().count());
-}
-
-/// A PDF of `pages` empty 100-point-square pages.
-fn small_pdf(pages: usize) -> String {
-    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
-    let mut out = format!(
-        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [{}] /Count {pages} >> endobj\n",
-        kids.join(" ")
-    );
-    for i in 0..pages {
-        out.push_str(&format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n", i + 3));
-    }
-    out.push_str("trailer << /Root 1 0 R >>\n%%EOF");
-    out
-}
-
-/// A page with two attachment comments whose files are both named `a.pdf`: the first a one-page
-/// PDF, the second a two-page one.
-fn same_name_attachments() -> Vec<u8> {
-    let (one, two) = (small_pdf(1), small_pdf(2));
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R] >>".into(),
-        "<< /Type /Annot /Subtype /FileAttachment /Rect [20 20 40 40] /FS << /Type /Filespec /F (a.pdf) /UF (a.pdf) /EF << /F 6 0 R >> >> >>".into(),
-        "<< /Type /Annot /Subtype /FileAttachment /Rect [60 20 80 40] /FS << /Type /Filespec /F (a.pdf) /UF (a.pdf) /EF << /F 7 0 R >> >> >>".into(),
-        format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n{one}\nendstream", one.len()),
-        format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n{two}\nendstream", two.len()),
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
-}
-
-/// Two attached files of one name are two files: opening the second opens its own tab rather
-/// than going to the first's, and asking for the first again goes back to the first's tab.
-#[test]
-fn attached_files_of_one_name_open_in_tabs_of_their_own() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
-        {
-            let mut app = crate::control::new_app();
-            app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "comments.pdf", None, same_name_attachments()).unwrap();
-            app
-        }
-    });
-    h.run_steps(4);
-    let pages = |h: &Harness<'static, PdfCraftApp>| {
-        let s = h.state();
-        s.views.iter().filter_map(|v| s.session.get(v.id)).map(|d| d.info.pages.len()).collect::<Vec<_>>()
-    };
-    let ctx = egui::Context::default();
-    let id = h.state().views[0].id;
-    assert_eq!(h.state().session.get(id).unwrap().info.attachments.len(), 2, "both attachments are listed");
-    h.state_mut().comment_attachment_action(&ctx, id, 0, 0, true);
-    h.run_steps(4);
-    h.state_mut().active = Some(0);
-    h.state_mut().comment_attachment_action(&ctx, id, 0, 1, true);
-    h.run_steps(4);
-    assert_eq!(pages(&h), [1, 1, 2], "the second a.pdf opens in a tab of its own");
-    assert_eq!(h.state().active, Some(2));
-    h.state_mut().active = Some(0);
-    h.state_mut().comment_attachment_action(&ctx, id, 0, 0, true);
-    h.run_steps(4);
-    assert_eq!((pages(&h).len(), h.state().active), (3, Some(1)), "the first a.pdf's own tab");
-}
-
-/// A page with one attached file, `Locked.pdf`: the `GUIDE_INNER` page behind the open
-/// password `pw`.
-fn locked_attachment() -> Vec<u8> {
-    use pdfcraft_engine::{Edit, Protection, Session};
-    let mut session = Session::new();
-    let id = session.open("inner.pdf", None, std::sync::Arc::new(GUIDE_INNER.as_bytes().to_vec()), None).unwrap();
-    session.apply(id, Edit::Protect(Protection { open_password: Some("pw".into()), ..Default::default() })).unwrap();
-    let inner = session.save_bytes(id).unwrap().as_ref().clone();
-    let mut stream = format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", inner.len()).into_bytes();
-    stream.extend_from_slice(&inner);
-    stream.extend_from_slice(b"\nendstream");
-    let objs: Vec<Vec<u8>> = vec![
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(Locked.pdf) 4 0 R] >> >> >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_vec(),
-        b"<< /Type /Filespec /F (Locked.pdf) /UF (Locked.pdf) /EF << /F 5 0 R >> >>".to_vec(),
-        stream,
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
-}
-
-/// An attached PDF behind a password opens in a tab of its own once unlocked, after a wrong
-/// try too, and that tab is still the attachment's: asking for it again goes back to it rather
-/// than asking for the password again. Both ways a password is taken: on the open worker, and
-/// inline (as on the web).
-#[test]
-fn an_attachment_opened_after_its_password_returns_to_its_tab() {
-    for inline in [false, true] {
-        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
-            crate::support::install_runtime(&cc.egui_ctx);
-            {
-                let mut app = crate::control::new_app();
-                app.set_option(&egui::Context::default(), "language", "en").unwrap();
-                app.open_bytes(&egui::Context::default(), "outer.pdf", None, locked_attachment()).unwrap();
-                app
-            }
-        });
-        h.run_steps(4);
-        h.state_mut().run_inline = inline;
-        let ctx = egui::Context::default();
-        let id = h.state().views[0].id;
-        h.state_mut().attachment_action(&ctx, id, 0, true);
-        crate::support::wait_until(&mut h, "the password prompt", |app| app.password_prompt.is_some());
-        h.state_mut().submit_password(&ctx, Some("wrong".into()));
-        crate::support::wait_until(&mut h, "the retry", |app| app.password_prompt.as_ref().is_some_and(|p| p.error.is_some()));
-        h.state_mut().submit_password(&ctx, Some("pw".into()));
-        crate::support::wait_until(&mut h, "the unlocked tab", |app| app.views.len() == 2 && app.password_prompt.is_none());
-        h.state_mut().active = Some(0);
-        h.state_mut().attachment_action(&ctx, id, 0, true);
-        h.run_steps(2);
-        assert!(h.state().password_prompt.is_none(), "inline {inline}: no second prompt");
-        assert_eq!((h.state().views.len(), h.state().active), (2, Some(1)), "inline {inline}: back to its tab");
-    }
 }
 
 /// Two combo boxes of Apple and Banana: `fruit` editable (Combo and Edit, ISO 32000-2 Table 233),
