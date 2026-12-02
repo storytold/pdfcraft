@@ -326,7 +326,13 @@ impl PdfCraftApp {
         if chain.id != id || chain.rest.is_empty() {
             return;
         }
-        let Some((index, _)) = self.active_ids().filter(|(_, active)| *active == id) else { return };
+        // The chain runs through the active document's view. When another tab took over while its script ran, the
+        // script's own changes stay and the rest is skipped; say so rather than leave the form half done unexplained
+        // (#8601 review).
+        let Some((index, _)) = self.active_ids().filter(|(_, active)| *active == id) else {
+            self.notify_tr("The document's tab changed while its button script ran; the button's remaining actions were not run");
+            return;
+        };
         run_button(self, ctx, index, &chain.name, chain.identity, pdfcraft_engine::form_scripts::ButtonAction::Chain(chain.rest));
     }
 }
