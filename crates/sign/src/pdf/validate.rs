@@ -268,6 +268,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         None => cache.digest(s.digest, bytes, l0, o1, covered),
     };
+    if let Some(why) = ambiguous_signed_message(&sd) {
+        return invalid(info, why);
+    }
     // With signed attributes the signature is made over them, not over the document: their
     // message digest is what ties it to the signed bytes, and their content type says what those
     // bytes are (data, for a document). RFC 5652 §5.3 requires both.
@@ -329,6 +332,44 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
+}
+
+/// What every PDF's signed bytes hold: this verifier takes only a byte range that starts at the
+/// file's first byte, where the `%PDF-` header is (ISO 32000-2 §7.5.2), and one that runs to the
+/// end of the file covers its last `%%EOF` marker (§7.5.5).
+const PDF_MARKERS: [&[u8]; 2] = [b"%PDF-", b"%%EOF"];
+
+/// Why the message a signature value was made over is ambiguous, when it is (#9110).
+///
+/// A CMS signature value is made over the DER signed attributes when the optional `signedAttrs`
+/// field is there, and over the content itself when it is not (RFC 5652 §5.4); nothing in the
+/// value says which. For a PDF signature over the document's own bytes that lets one value serve
+/// two messages: a signer that signs a document without attributes has signed bytes another file
+/// can present as its signed attributes (with a message digest of that file among them), and a
+/// signature over attributes can be presented, without them, as one over a file whose signed bytes
+/// are those attributes. So, failing closed:
+///
+/// - A detached signature (`adbe.pkcs7.detached`, `ETSI.CAdES.detached`: no encapsulated content,
+///   the signature covers the byte ranges) must have signed attributes. CAdES and PAdES require
+///   them (ETSI EN 319 122-1, EN 319 142-1), mainstream PDF signers write them, and this crate's
+///   own signer always does.
+/// - Signed attributes must not hold a PDF's signed bytes: an attribute-less signature of another
+///   document presented as signed attributes holds that document's header.
+///
+/// An `adbe.pkcs7.sha1` signature without attributes is kept: its signed message is the
+/// encapsulated 20-byte document digest, which is checked against this file and can't be read as
+/// a set of signed attributes, nor any document's signed bytes. A document timestamp is checked
+/// apart (`validate_doc_timestamp`), and an RFC 3161 token always has signed attributes.
+fn ambiguous_signed_message(sd: &SignedData) -> Option<Detail> {
+    match (&sd.signer.signed_attrs, &sd.content) {
+        (None, None) => Some(Detail::plain(
+            "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
+        )),
+        (Some(attrs), _) if PDF_MARKERS.iter().any(|m| attrs.windows(m.len()).any(|w| w == *m)) => Some(Detail::plain(
+            "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
+        )),
+        _ => None,
+    }
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time
