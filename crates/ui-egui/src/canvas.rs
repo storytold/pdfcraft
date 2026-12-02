@@ -1676,7 +1676,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();
-    let notice = notices(view, app.show_form_field_reminder, doc, secured, repaired, lock_offer, crate::sign_ui::banner(&doc.signatures), ui);
+    let notice = notices(
+        view,
+        doc,
+        bars::NoticeFlags { show_form_field_reminder: app.show_form_field_reminder, secured, repaired, lock_offer },
+        crate::sign_ui::banner(&doc.signatures),
+        ui,
+    );
     // The notice bars' height keeps the floating toolbar below them (the dock's top inset, next pass).
     let inset = (ui.available_rect_before_wrap().top() - bars_top).max(0.0);
     if (inset - app.notice_inset).abs() > 0.5 {

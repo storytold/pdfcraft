@@ -282,5 +282,5 @@ fn control_form_reminder_is_persistent_and_rejects_invalid_values() {
     assert!(h.query_by_label(REMINDER).is_none());
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "form-reminder", "off").unwrap();
-    assert_eq!(app.settings_snapshot().behavior.show_form_field_reminder.unwrap(), false);
+    assert!(!app.settings_snapshot().behavior.show_form_field_reminder.unwrap());
 }
