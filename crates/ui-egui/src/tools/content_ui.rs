@@ -534,13 +534,20 @@ pub(crate) struct AddTextTool<'a> {
     doc: &'a Document,
     pages: &'a [PlacedPage],
     style: &'a AddedText,
+    font_page: Option<(pdfcraft_engine::DocId, usize)>,
 }
 
 impl<'a> AddTextTool<'a> {
     /// The tool over the session's content, writing the text kept by a click to `session.pending_edit`, with
     /// `pages` as the body placed them and `style` for the new text.
-    pub(crate) fn new(session: &'a mut PageSession, doc: &'a Document, pages: &'a [PlacedPage], style: &'a AddedText) -> Self {
-        AddTextTool { session, doc, pages, style }
+    pub(crate) fn new(
+        session: &'a mut PageSession,
+        doc: &'a Document,
+        pages: &'a [PlacedPage],
+        style: &'a AddedText,
+        font_page: Option<(pdfcraft_engine::DocId, usize)>,
+    ) -> Self {
+        AddTextTool { session, doc, pages, style, font_page }
     }
 
     /// The box a click at `at` (screen) on `page` starts.
@@ -559,6 +566,9 @@ impl<'a> AddTextTool<'a> {
         (cv.selected, cv.select_added) = (None, None);
         let at = frame.display(at);
         let mut style = self.style.clone();
+        if self.font_page != Some((self.doc.id, page)) {
+            style.font_resource = None;
+        }
         style.text.clear();
         let page_width = self.doc.info.pages.get(page).map_or(f64::INFINITY, |p| p.width as f64);
         let rect = [at[0], at[1] - style.size * 1.2, (at[0] + 200.0).min(page_width), at[1]];
