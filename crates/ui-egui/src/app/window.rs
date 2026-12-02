@@ -51,6 +51,11 @@ impl PdfCraftApp {
     /// Enter or leave full-screen reading (Acrobat: View ▸ Full Screen Mode, ⌘L). Leaving it goes
     /// back to the mode it was entered from.
     pub fn set_full_screen(&mut self, on: bool) {
+        // Leaving a mode the window is not in changes nothing: the remembered mode belongs to
+        // full screen mode, and taking it here would drop an F11 window to Standard.
+        if !on && !self.full_screen() {
+            return;
+        }
         if on && !self.full_screen() {
             self.screen_mode_before_full_screen = self.screen_mode;
         }

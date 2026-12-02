@@ -458,6 +458,8 @@ fn escape_leaves_full_screen(h: &mut Harness<'static, PdfCraftApp>, _c: &Control
 fn f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode() {
     use craft::ui::shell::ScreenMode;
     let mut h = harness();
+    // F11 is the Windows and Linux binding; macOS has none, so pin the bindings to those.
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Windows);
     h.key_press(Key::F11);
     h.run_steps(2);
     assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "F11 fills the screen");
