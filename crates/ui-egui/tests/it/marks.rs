@@ -184,6 +184,122 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
     assert!(marks(&h).is_empty());
 }
 
+/// Adds the header and footer `settings` to `pages`, as an earlier session would have.
+fn add_header(h: &mut Rig, pages: Vec<usize>, settings: pdfcraft_engine::HeaderFooter) {
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddHeaderFooter { pages, settings, replace: false }));
+    h.steps(2);
+}
+
+fn centre_header(text: &str) -> pdfcraft_engine::HeaderFooter {
+    let mut settings = pdfcraft_engine::HeaderFooter::default();
+    settings.text[1] = text.into();
+    settings
+}
+
+/// The headers and footers in the document: each one's centre header text and its pages.
+fn header_texts(h: &Rig) -> Vec<(String, Vec<usize>)> {
+    let s = h.state();
+    s.session.get(s.views[0].id).unwrap().header_footers().into_iter().map(|m| (m.settings.text[1].clone(), m.pages)).collect()
+}
+
+/// #5785: with several headers and footers, Update reaches any of them, on the page it opens on
+/// or through the list, and changes that one alone.
+#[test]
+fn update_can_change_an_earlier_header_and_footer() {
+    let mut h = harness();
+    add_header(&mut h, vec![0, 1], centre_header("Earlier"));
+    add_header(&mut h, vec![2], centre_header("Later"));
+    add_header(&mut h, vec![0, 1, 2], centre_header("Over all"));
+
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(3);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("Over all"), "the newest on the page shown");
+    // Chosen through the list, as a user would: open it, then click the earlier one.
+    h.query_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.value().is_some_and(|v| v.ends_with(": Over all")))
+        .expect("the list of headers and footers, showing the newest")
+        .click();
+    h.steps(2);
+    h.get_by_label_contains(": Earlier").click();
+    h.steps(3);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("Earlier"), "the dialog fills in from the one chosen");
+    assert_eq!(h.state().marks_draft.pages(3, 0, &[]), [0, 1], "on its own pages");
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Changed"));
+    h.steps(2);
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert_eq!(
+        header_texts(&h),
+        [("Changed".to_string(), vec![0, 1]), ("Over all".to_string(), vec![0, 1, 2]), ("Later".to_string(), vec![2])],
+        "the others are as they were, and the changed one is still under the one added after it"
+    );
+}
+
+/// Update shows a header and footer's size and start number as they are, even past the range
+/// the dialog's own controls step through, so changing only its text keeps them.
+#[test]
+fn update_keeps_a_size_and_start_number_the_controls_do_not_reach() {
+    let mut h = harness();
+    add_header(&mut h, vec![0], pdfcraft_engine::HeaderFooter { font_size: 100.0, start_number: 1_000_000, ..centre_header("Big") });
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(3);
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Bigger"));
+    h.steps(2);
+    h.get_by_label("OK").click();
+    h.steps(4);
+    let s = h.state();
+    let found = s.session.get(s.views[0].id).unwrap().header_footers();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].settings.text[1].as_str(), found[0].settings.font_size, found[0].settings.start_number), ("Bigger", 100.0, 1_000_000));
+}
+
+/// FredApps on #6352: with two headers and footers on one page, Update of either previews the
+/// page with the other still on it, as OK leaves it, so a replacement that would overlap it shows
+/// as overlapping. Choosing the other one draws the page again, without that one instead.
+#[test]
+fn update_previews_the_other_header_and_footer_on_the_page() {
+    let mut h = harness_with(content_fixture());
+    let red = |c: egui::Color32| c.r() > 200 && c.g() < 80 && c.b() < 80;
+    let blue = |c: egui::Color32| c.b() > 150 && c.r() < 100 && c.g() < 100;
+    let mut header = centre_header("RED HEADER");
+    (header.color, header.font_size) = ([1.0, 0.0, 0.0], 40.0);
+    let mut footer = pdfcraft_engine::HeaderFooter { color: [0.0, 0.0, 1.0], font_size: 40.0, ..Default::default() };
+    footer.text[4] = "BLUE FOOTER".into();
+    add_header(&mut h, vec![0], header);
+    add_header(&mut h, vec![0], footer);
+
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(2);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.4"), Some("BLUE FOOTER"), "the newest on the page");
+    let page = wait_for_preview(&mut h, "the page without the blue footer", |i| count(i, blue) == 0).image;
+    assert!(count(&page, red) > 40, "the red header OK keeps is in the preview");
+    assert!(preview_over(&h).is_none(), "nothing is drawn over the newest");
+    assert!(h.query_by_label("Replaces this header and footer, and no other.").is_some(), "the note says so");
+
+    let at = h.state().marks_draft.header_footers.iter().position(|m| m.settings.text[1] == "RED HEADER").unwrap();
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.which", json!(format!("recorded.{at}")));
+    h.steps(2);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("RED HEADER"));
+    // OK puts the new header where the red one is, under the blue footer added after it: the preview draws the
+    // draft on the page without either, and the blue footer over the draft.
+    let under = wait_for_preview(&mut h, "the page without the red header", |i| count(i, red) == 0 && count(i, blue) == 0);
+    let over = (0..200)
+        .find_map(|_| {
+            h.steps(1);
+            preview_over(&h)
+        })
+        .expect("the blue footer is painted over the draft");
+    assert!(count(&over.image, blue) > 40 && count(&over.image, red) == 0, "now the blue footer stays in the preview, over the new header");
+    assert!(over.at > under.at, "painted after the page and the draft");
+    near(over.rect.left(), under.rect.left(), "at the page's place, across");
+    near(over.rect.top(), under.rect.top(), "at the page's place, down");
+    near(over.rect.width(), under.rect.width(), "at the page's size");
+    h.get_by_label("Cancel").click();
+    h.steps(2);
+    assert_eq!(header_texts(&h).len(), 2, "previewing changed nothing");
+}
+
 #[test]
 fn header_and_footer_dialog_draws_in_the_chosen_face() {
     // #3754: the dialog offers Helvetica, Times and Courier (it only said "Font: Helvetica"),
@@ -456,13 +572,25 @@ fn frame_shapes(h: &Rig) -> Vec<&egui::Shape> {
 }
 
 /// The picture of the preview pane: the largest uploaded texture painted beside the pager (the small page picture
-/// stands at its left, as in production).
+/// stands at its left, as in production), the first painted where Update draws one over the marks too.
 fn preview_picture(h: &Rig) -> Option<Picture> {
-    let caption = h.query_by(is_pager)?;
-    let row = caption.parent()?;
-    let pager_rect = caption.rect().union(row.query_by_label("Previous")?.rect()).union(row.query_by_label("Next")?.rect());
+    preview_layers(h).into_iter().next()
+}
+
+/// The picture Update paints over the marks in the preview: what OK keeps drawn over the header and footer it
+/// replaces, at the page picture's place.
+fn preview_over(h: &Rig) -> Option<Picture> {
+    preview_layers(h).into_iter().nth(1)
+}
+
+/// The largest uploaded textures painted beside the pager, in paint order.
+fn preview_layers(h: &Rig) -> Vec<Picture> {
+    let Some(caption) = h.query_by(is_pager) else { return Vec::new() };
+    let Some(row) = caption.parent() else { return Vec::new() };
+    let (Some(previous), Some(next)) = (row.query_by_label("Previous"), row.query_by_label("Next")) else { return Vec::new() };
+    let pager_rect = caption.rect().union(previous.rect()).union(next.rect());
     let uploads = h.uploads.0.lock().unwrap();
-    frame_shapes(h)
+    let pictures: Vec<Picture> = frame_shapes(h)
         .into_iter()
         .enumerate()
         .filter_map(|(at, s)| {
@@ -498,7 +626,9 @@ fn preview_picture(h: &Rig) -> Option<Picture> {
                 image: uploads.get(&m.texture_id).cloned()?,
             })
         })
-        .max_by(|a, b| (a.rect.area()).total_cmp(&b.rect.area()))
+        .collect();
+    let largest = pictures.iter().map(|p| p.rect.area()).fold(0.0, f32::max);
+    pictures.into_iter().filter(|p| p.rect.area() >= largest * 0.99).collect()
 }
 
 /// [`preview_picture`], waiting until `ready` accepts its image: the jobs are released each frame.
