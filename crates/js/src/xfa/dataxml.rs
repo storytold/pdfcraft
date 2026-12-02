@@ -50,12 +50,12 @@ pub(crate) enum DataNode {
     Record,
 }
 
+/// How XML is read: `strict` for what a script loads, lenient for the form's own packet, whose
+/// `datasets` element sits one level above the data (so data as deep as a load may make reads
+/// back).
 fn options(strict: bool) -> Options<'static> {
-    Options {
-        limits: Limits { max_input: MAX_DATA_XML, max_depth: MAX_DATA_DEPTH, max_nodes: MAX_DATA_NODES, ..Limits::DEFAULT },
-        strict,
-        ..Options::default()
-    }
+    let max_depth = if strict { MAX_DATA_DEPTH } else { MAX_DATA_DEPTH.saturating_add(1) };
+    Options { limits: Limits { max_input: MAX_DATA_XML, max_depth, max_nodes: MAX_DATA_NODES, ..Limits::DEFAULT }, strict, ..Options::default() }
 }
 
 /// A datasets element holding an empty data element: what a form with no data has.
@@ -230,9 +230,11 @@ impl DataXml {
     }
 
     /// Make `data` (from [`DataXml::load`]) the data element here.
+    /// Data that couldn't be read is readable once replaced.
     pub(crate) fn commit(&mut self, next: El) {
         if let Some((data, _)) = self.data() {
             *data = next;
+            self.unreadable = false;
         }
     }
 }

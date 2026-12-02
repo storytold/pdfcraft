@@ -151,6 +151,10 @@ fn data_that_cannot_be_read_is_neither_saved_nor_added_to() {
         assert!(loaded(&o).is_empty(), "{datasets:?}");
         let o = go("xfa.data.loadXML('<form1/>', true, true)", Some(datasets));
         assert_eq!(loaded(&o), [format!("<xfa:data {NS}/>").as_str()], "{datasets:?}");
+        // Replaced, the data reads and takes appends again in the same script.
+        let o =
+            go("xfa.data.loadXML('<x><a>1</a></x>', true, true); xfa.data.loadXML('<x><b>2</b></x>'); xfa.data.saveXML().length > 0", Some(datasets));
+        assert_eq!((o.error.as_deref(), o.result.as_deref(), loaded(&o).len()), (None, Some("true"), 2), "{datasets:?}");
     }
 }
 
@@ -185,6 +189,10 @@ fn load_xml_refuses_data_deeper_than_the_importer_takes() {
     // Under the data element: 63 levels make 64.
     let o = go(&format!("xfa.data.loadXML('{}', false, true)", nested(63)), Some(DATASETS));
     assert_eq!(loaded(&o).len(), 1, "{:?}", o.error);
+    // Stored under the datasets element, that data reads back in the next script.
+    let packet = format!("<xfa:datasets {NS}><xfa:data>{}</xfa:data></xfa:datasets>", nested(63));
+    let o = go("xfa.data.saveXML().length > 0", Some(&packet));
+    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("true")));
     for script in [
         format!("xfa.data.loadXML('{}', false, true)", nested(64)),
         // Under the record, one level further down, with the root left out: 64 make 65.
