@@ -1,12 +1,14 @@
 //! The toolbar: a tool rail in the dock, with a searchable drawer that edits which commands sit on it.
+use craft::behavior::overlay::Side;
 use craft::behavior::{DockSide, IconId};
 use craft::keymap::CommandRef;
 use craft::theme::Srgba;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, Props as _, Show, Tracked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Tracked};
 use craft::ui::docking::{DockGrid, PanelSpec};
 use craft::ui::form::SliderField;
+use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::rails::{DrawerGroup, DrawerKind, LastUsed, RailTool, SlotId, ToolRail, ToolSlot, ToolbarDrawer, apply_toolbar_edit};
 use craft::ui::runtime::env::UnitKind;
@@ -51,6 +53,9 @@ pub(crate) struct Hotbar {
     /// The floating toolbar's size, as last shown.
     #[serde(skip)]
     pub shown_size: Option<egui::Vec2>,
+    /// Where the toolbar shows while it lies across the top.
+    #[serde(skip)]
+    pub flat: Option<egui::Rect>,
     /// The tool each slot showed last.
     #[serde(skip)]
     last_used: LastUsed<String>,
@@ -194,9 +199,14 @@ pub(crate) fn panel_spec(title: &str, cells: usize) -> PanelSpec {
         .command(CommandRef::with_params("view.panel", serde_json::json!({ "panel": "toolbar" })))
 }
 
-/// The number of cells the toolbar's rail shows.
+/// The number of cells the toolbar's rail shows: its slots and the Edit toolbar button.
 pub(crate) fn rail_cells(app: &PdfCraftApp) -> usize {
-    slots(app).len()
+    slots(app).len() + 1
+}
+
+/// The side of the toolbar its flyouts open on: under it while it lies across the top of the pages.
+fn opens(app: &PdfCraftApp) -> Side {
+    if app.hotbar.snap.is_some_and(Snap::lies) { Side::Below } else { Side::End }
 }
 
 /// The rail's slots and last-used tools as `app` stands, taken out of the app while the rail's footer borrows it
@@ -230,7 +240,7 @@ pub(crate) fn measure_rail(app: &mut PdfCraftApp, ui: &egui::Ui, width: f32) -> 
     if app.hotbar.drawer_open {
         rail = rail.editing();
     }
-    let height = rail.measure_rail(ui, width, |ui, _footer| footer_controls(ui, app)).y;
+    let height = rail.measure_rail(ui, width, |ui, footer| footer_row(ui, app, footer.columns)).y;
     keep_rail_model(app, model);
     height
 }
@@ -273,7 +283,8 @@ fn show_rail_over(app: &mut PdfCraftApp, ui: &mut egui::Ui, toolbar: &Tracked<Ve
     if editing {
         rail = rail.editing();
     }
-    let output = rail.show_rail(ui, |ui, _footer| footer_controls(ui, app));
+    rail = rail.opens(opens(app));
+    let output = rail.show_rail(ui, |ui, footer| footer_row(ui, app, footer.columns));
     if let Some(next) = output.last_used {
         app.hotbar.last_used = next;
     }
@@ -331,7 +342,16 @@ fn selected_fill_text(app: &PdfCraftApp) -> Option<(usize, usize)> {
         .then_some((page, annotation))
 }
 
-/// The controls of the active tool under the rail's slots.
+/// The controls of the active tool under the rail's slots: in a row under a rail of several columns.
+fn footer_row(ui: &mut egui::Ui, app: &mut PdfCraftApp, columns: usize) {
+    if columns > 2 {
+        Row::new().show(ui, |ui, _| footer_controls(ui, app));
+    } else {
+        footer_controls(ui, app);
+    }
+}
+
+/// The controls of the active tool.
 fn footer_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
     match app.quick_tool {
         QuickTool::Fill(FillTool::Text | FillTool::Date) => fill_text_controls(ui, app),

@@ -11,6 +11,7 @@ pub(crate) mod bookmarks;
 pub(super) mod comments_panel;
 mod edit;
 mod fields;
+mod flat_toolbar;
 pub(super) mod format_text_ui;
 mod layers;
 pub(super) mod organize_panel;

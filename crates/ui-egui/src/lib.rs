@@ -324,8 +324,16 @@ pub struct PdfCraftApp {
     /// The continuations of the colour pickers open on the dialog host.
     pub(crate) colour_picks: colour_picker::ColourPicks,
     pub(crate) hotbar: hotbar::Hotbar,
+    /// The Print dialog just opened (`print_keeps_copies_unfocused`).
+    pub(crate) print_opened: bool,
+    /// The fingers on a touch screen.
+    pub(crate) touch: app::touch::Touch,
     /// Preferences ▸ Appearance: light, dark, or as the system says.
     pub theme_preference: craft::theme::ModeChoice,
+    /// The interface theme of the light mode.
+    pub theme_light: craft::theme::ThemeId,
+    /// The interface theme of the dark mode.
+    pub theme_dark: craft::theme::ThemeId,
     /// The suite the Appearance page reads its themes from: an in-memory one, as PdfCraft keeps
     /// its own appearance in its settings rather than in the suite's shared selection.
     pub(crate) suite: craft::theme_store::SuiteClient,

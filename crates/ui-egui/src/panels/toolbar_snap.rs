@@ -53,13 +53,22 @@ impl Snap {
     /// The top left corner of the page area, where a new toolbar stands.
     pub(crate) const CORNER: Self = Self { x: Some(Hold::Low), y: Some(Hold::Low) };
 
-    /// What holds a toolbar dropped at `toolbar` in `page`. It keeps to the sides across the page, never to its
-    /// middle, which is the text's.
+    /// The top right corner.
+    pub(crate) const FAR_CORNER: Self = Self { x: Some(Hold::High), y: Some(Hold::Low) };
+
+    /// What holds a toolbar dropped at `toolbar` in `page`. A side holds it upright; the top, away from the sides, lays
+    /// it across the page's middle.
     pub(crate) fn of(toolbar: Rect, page: Rect) -> Self {
-        Self {
-            x: nearest(toolbar.left(), travel(page.left(), page.right(), toolbar.width()), &[Hold::Low, Hold::High]),
-            y: nearest(toolbar.top(), travel(page.top(), page.bottom(), toolbar.height()), &[Hold::Low, Hold::Middle, Hold::High]),
-        }
+        let x = nearest(toolbar.left(), travel(page.left(), page.right(), toolbar.width()), &[Hold::Low, Hold::High]);
+        // Only a toolbar by a side stands by the middle or the foot of it.
+        let y = nearest(toolbar.top(), travel(page.top(), page.bottom(), toolbar.height()), &[Hold::Low, Hold::Middle, Hold::High]);
+        let top = (toolbar.top() - page.top() - MARGIN) <= REACH;
+        if x.is_none() && top { Self { x: Some(Hold::Middle), y: Some(Hold::Low) } } else { Self { x, y } }
+    }
+
+    /// Whether the toolbar lies across the top: its tools stand in a row.
+    pub(crate) fn lies(self) -> bool {
+        self.x == Some(Hold::Middle)
     }
 
     /// Where a toolbar of `size` at `position` stands in `page`: by what holds it, and inside the page area.
@@ -99,6 +108,17 @@ mod tests {
         assert_eq!(wide.right() - place.x, narrow.right() - moved.x, "it follows the edge that holds it");
         let free = Pos2::new(700.0, 180.0);
         assert_eq!(dropped(free, wide).1, free);
+    }
+
+    /// The top lays the toolbar across the page, in its middle; a side, and the corner of both, stands it upright.
+    #[test]
+    fn the_top_lays_the_toolbar_and_a_side_stands_it() {
+        let page = page(270.0, 1000.0);
+        let (top, place) = dropped(Pos2::new(600.0, 95.0), page);
+        assert!(top.lies() && place.y < 120.0);
+        for at in [Pos2::new(285.0, 95.0), Pos2::new(285.0, 400.0), Pos2::new(1200.0, 95.0), Pos2::new(700.0, 180.0)] {
+            assert!(!dropped(at, page).0.lies(), "{at:?}");
+        }
     }
 
     /// Dropped over a panel, or left outside a page area that shrank, the toolbar comes back inside.

@@ -5,6 +5,7 @@ use craft_ui::contract::CaptionColumn;
 use craft_ui::patterns::form_dialogs::PagerStep;
 use craft_ui::primitives::{ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::env::{Label, Overrides, WordRows, WordsOverride};
+use craft_ui::runtime::focus;
 use pdfcraft_engine::print::{self, spool};
 
 use super::draft::{Handling, PrintDraft, Which};
@@ -63,9 +64,24 @@ impl PdfCraftApp {
         })
     }
 
+    /// Keeps the Print dialog from opening with the caret in Copies, its first field: it opens with no field edited,
+    /// and Enter prints. Runs after the dialog each pass; `print_opened` holds until the field took the focus.
+    pub(crate) fn print_keeps_copies_unfocused(&mut self, ctx: &egui::Context) {
+        if !self.print_opened {
+            return;
+        }
+        if self.dialogs.get::<HostedPrint>().is_none() {
+            self.print_opened = false;
+        } else if let Some(stop) = focus::focused_rec(ctx).filter(|rec| rec.stop.text) {
+            self.print_opened = false;
+            ctx.memory_mut(|memory| memory.surrender_focus(stop.stop.root));
+        }
+    }
+
     /// Open the Print dialog, preselecting the default printer and reading papers in the background.
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
+        self.print_opened = true;
         #[cfg(not(target_arch = "wasm32"))]
         let (printers, listening) = if self.printer_source.is_some() {
             // The list from the last time the dialog opened, until the fresh one arrives.

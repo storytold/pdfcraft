@@ -1,8 +1,8 @@
-//! PdfCraft's look over the suite's Graphite theme: the sizes every control follows, and the theme's own shape.
+//! PdfCraft's look over the suite's themes: the sizes every control follows, and the shape each theme takes.
 
 use std::sync::{Arc, OnceLock};
 
-use craft::theme::{AppSizes, ColorToken, GripSeed, ShapeSeed, SizeValue, ThemeDef, ThemeId};
+use craft::theme::{AppSizes, ColorToken, GripSeed, Mode, ShapeSeed, SizeValue, ThemeDef, ThemeId};
 
 /// The height of a menu row, a field, a button and a rail button, in points.
 const CONTROL_HEIGHT: f32 = 28.0;
@@ -53,28 +53,51 @@ pub(crate) fn sizes() -> &'static Arc<AppSizes> {
     })
 }
 
-/// Graphite with PdfCraft's shape, `None` when the suite has no Graphite.
-pub(crate) fn theme() -> Option<&'static Arc<ThemeDef>> {
-    static THEME: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
-    THEME
-        .get_or_init(|| {
-            let mut theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite")?.clone();
-            theme.id = ThemeId::parse("pdfcraft.graphite").ok()?;
-            // The rails are dragged by their bars; a row of ticks on top of each group says nothing more.
-            let grip = GripSeed { count: Some(1), length: Some(0.0), width: Some(0.0), gap: Some(0.0), ..GripSeed::default() };
-            theme.shape =
-                Some(ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None, grip: Some(grip) });
-            // A column's bar and header are part of its panel, not a band of the page's surround above it.
-            for pins in [&mut theme.pins.light, &mut theme.pins.dark] {
-                if let Some(surround) = pins.get(ColorToken::SurfaceBackground) {
-                    pins.colors.insert(ColorToken::SurfaceCanvas, surround);
-                }
-                if let Some(panel) = pins.get(ColorToken::SurfacePanel) {
-                    pins.colors.insert(ColorToken::SurfaceBackground, panel);
-                    pins.colors.insert(ColorToken::LineGrip, panel);
-                }
-            }
-            Some(Arc::new(theme))
-        })
-        .as_ref()
+/// The theme PdfCraft opens with.
+pub(crate) fn default_theme() -> ThemeId {
+    ThemeId::parse("craft.graphite").unwrap_or_else(|_| ThemeId::suite_default())
+}
+
+/// The theme called `id` when the suite has it for the light mode, or (`dark`) the dark one.
+pub(crate) fn known_theme(id: &str, dark: bool) -> Option<ThemeId> {
+    let theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == id)?;
+    let mode = if dark { Mode::Dark } else { Mode::Light };
+    (theme.variants.mode_for(mode) == mode).then(|| theme.id.clone())
+}
+
+/// Each theme with PdfCraft's shape, in the suite's order; built once, so the token cache keeps one of each.
+fn themes() -> &'static [Arc<ThemeDef>] {
+    static THEMES: OnceLock<Vec<Arc<ThemeDef>>> = OnceLock::new();
+    THEMES.get_or_init(|| craft::theme::builtins().iter().filter_map(shaped).map(Arc::new).collect())
+}
+
+/// The theme `id` with PdfCraft's shape, or the one PdfCraft opens with when the suite has none of that id.
+pub(crate) fn theme(id: &ThemeId) -> Option<Arc<ThemeDef>> {
+    let named = |id: &ThemeId| themes().iter().find(|theme| theme.id.as_str().strip_prefix("pdfcraft.") == Some(bare(id))).cloned();
+    named(id).or_else(|| named(&default_theme()))
+}
+
+/// The id without the suite's own prefix, which only its themes may carry.
+fn bare(id: &ThemeId) -> &str {
+    let id = id.as_str();
+    id.strip_prefix(craft::theme::RESERVED_PREFIX).unwrap_or(id)
+}
+
+/// `theme` with PdfCraft's shape.
+fn shaped(theme: &ThemeDef) -> Option<ThemeDef> {
+    let mut theme = theme.clone();
+    theme.id = ThemeId::parse(&format!("pdfcraft.{}", bare(&theme.id))).ok()?;
+    // The rails are dragged by their bars; a row of ticks on top of each group says nothing more.
+    let none = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None, grip: None };
+    let grip = GripSeed { count: Some(1), length: Some(0.0), width: Some(0.0), gap: Some(0.0), ..GripSeed::default() };
+    theme.shape = Some(ShapeSeed { grip: Some(grip), ..theme.shape.unwrap_or(none) });
+    for pins in [&mut theme.pins.light, &mut theme.pins.dark] {
+        pins.refs.insert(ColorToken::LineGrip, ColorToken::SurfacePanel);
+        // A column's bar and header are part of its panel, not a band of the page's surround above it.
+        if let (Some(surround), Some(panel)) = (pins.get(ColorToken::SurfaceBackground), pins.get(ColorToken::SurfacePanel)) {
+            pins.colors.entry(ColorToken::SurfaceCanvas).or_insert(surround);
+            pins.colors.insert(ColorToken::SurfaceBackground, panel);
+        }
+    }
+    Some(theme)
 }

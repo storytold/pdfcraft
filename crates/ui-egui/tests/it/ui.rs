@@ -103,6 +103,76 @@ fn the_toolbar_is_held_by_the_edge_it_is_dropped_near() {
     assert!((after - near).abs() <= 1.0, "in a smaller window it stands {after} from the edge, not {near}");
 }
 
+/// Dropped at the top, away from the sides, the toolbar lies in a row; dropped by a side it stands up again.
+#[test]
+fn the_toolbar_lies_at_the_top_and_stands_at_a_side() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    h.run_steps(6);
+    let drop_at = |h: &mut Harness<'static, PdfCraftApp>, to: egui::Pos2| {
+        let from = h.get_by_label("Move panel window").rect().center();
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(2);
+        for step in 1..=4 {
+            h.hover_at(from + (to - from) * (step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(to);
+        h.run_steps(8);
+        let hand = h.get_by_role_and_label(egui::accesskit::Role::Button, "Hand").rect();
+        let select = h.get_by_role_and_label(egui::accesskit::Role::Button, "Select").rect();
+        hand.center() - select.center()
+    };
+    let middle = h.ctx.content_rect().center().x;
+    let lying = drop_at(&mut h, egui::pos2(middle, 95.0));
+    assert!(lying.x > 0.0 && lying.y.abs() < 1.0, "the tools stand in a row: {lying:?}");
+    let standing = drop_at(&mut h, egui::pos2(300.0, 400.0));
+    assert!(standing.y > 0.0 && standing.x.abs() < 1.0, "the tools stand upright: {standing:?}");
+}
+
+/// Moving the navigation rail leaves the toolbar on the pages: it makes no second rail.
+#[test]
+fn the_rails_side_does_not_dock_the_toolbar() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    for label in ["Dock navigation rail on Left", "Dock navigation rail on Right"] {
+        h.get_by_label(label).click();
+        h.run_steps(6);
+        assert!(h.query_by_label("Move panel window").is_some(), "after {label}, the toolbar floats");
+    }
+}
+
+/// The Print dialog opens with no field being typed in.
+#[test]
+fn print_opens_with_no_field_focused() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    h.state_mut().open_print();
+    h.run_steps(8);
+    let copies: Vec<_> = h.query_all_by_label("Copies").collect();
+    assert!(!copies.is_empty() && copies.iter().all(|node| !node.accesskit_node().is_focused()), "Copies is focused");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    assert!(h.query_by_label("Copies").is_none(), "Escape still closes the dialog");
+}
+
+/// The theme picked for the mode shown is the theme shown, and it is kept.
+#[test]
+fn the_chosen_theme_shows_and_is_kept() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "a.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap());
+    let panel = |h: &Harness<'static, PdfCraftApp>| craft::ui::runtime::env::Env::of_root(&h.ctx).tokens.color.surface.chrome;
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "theme", "light").unwrap();
+    h.run_steps(3);
+    let before = panel(&h);
+    h.state_mut().set_theme(craft::theme::ThemeId::parse("craft.classic").unwrap(), false);
+    h.run_steps(3);
+    assert_ne!(panel(&h), before);
+    let saved = h.state().settings_snapshot();
+    let mut fresh = crate::control::new_app();
+    fresh.apply_settings(&saved);
+    assert_eq!(fresh.theme_light.as_str(), "craft.classic");
+}
+
 /// A menu's submenu rows are as tall as its command rows.
 #[test]
 fn menu_rows_are_one_height() {

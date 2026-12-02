@@ -38,6 +38,7 @@ mod prefs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod reload;
 pub mod settings;
+pub(crate) mod touch;
 mod window;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
@@ -320,6 +321,10 @@ impl PdfCraftApp {
             hotbar: Default::default(),
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: craft::theme::ModeChoice::System,
+            print_opened: false,
+            touch: Default::default(),
+            theme_light: crate::look::default_theme(),
+            theme_dark: crate::look::default_theme(),
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
@@ -562,8 +567,13 @@ impl PdfCraftApp {
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
             .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
-        if let Some(theme) = crate::look::theme() {
-            root = root.library_theme(Arc::clone(theme));
+        let dark = match self.theme_preference {
+            craft::theme::ModeChoice::Light => false,
+            craft::theme::ModeChoice::Dark => true,
+            craft::theme::ModeChoice::System => craft::ui::runtime::env::system_appearance(ctx).appearance.mode == Some(craft::theme::Mode::Dark),
+        };
+        if let Some(theme) = crate::look::theme(if dark { &self.theme_dark } else { &self.theme_light }) {
+            root = root.library_theme(theme);
         }
         root.sizes = Arc::clone(crate::look::sizes());
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.

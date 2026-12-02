@@ -16,6 +16,7 @@ pub(crate) fn run(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Some(scope) => craft::ui::runtime::env::with_env(ui, scope, |ui| app.dialogs.run(ui)),
         None => app.dialogs.run(ui),
     }
+    app.print_keeps_copies_unfocused(&ctx);
     windows(app, ui);
     results(app, &ctx);
 }

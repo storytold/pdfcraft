@@ -25,6 +25,7 @@ use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::flat_toolbar;
 use super::toolbar_snap::Snap;
 use crate::{LeftPanel, Mode, PdfCraftApp, RightPanel};
 
@@ -156,7 +157,8 @@ impl From<LeftPanel> for PanelId {
 fn permissions(panel: &PanelId) -> Permissions {
     match panel {
         PanelId::Document => Permissions::PROTECTED,
-        PanelId::Tools | PanelId::Toolbar => Permissions::ALL.collapses(false).shares_column(false),
+        PanelId::Tools => Permissions::ALL.collapses(false).shares_column(false),
+        PanelId::Toolbar => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
         _ => Permissions::ALL,
     }
 }
@@ -197,18 +199,79 @@ pub fn default_workspace(rail_side: DockSide) -> Workspace<PanelId> {
     Workspace::new(Layout::new(Some(root), vec![floating]))
 }
 
-/// Keeps the floating toolbar where the edges that hold it are now: they move as the panels beside the page open and
-/// close, as a notice comes and goes over the page, and with the window.
-fn keep_toolbar_held(app: &mut PdfCraftApp) {
-    let (Some(rect), Some(page)) = (toolbar_rect(&app.dock), toolbar_room(app)) else { return };
+/// The toolbar floats over the pages, held by their edges; it is no column of a dock. One a layout docked (an older
+/// one, or a drag of its grip strip onto a dock) floats by the side it was docked to.
+fn float_toolbar(app: &mut PdfCraftApp) {
+    if toolbar_rect(&app.dock).is_some() || !app.dock.layout().contains(&PanelId::Toolbar) {
+        return;
+    }
+    let snap = if edge_of(&app.dock, PanelId::Toolbar) == Some(DockEdge::End) { Snap::FAR_CORNER } else { Snap::CORNER };
+    // A refused float (a locked layout) leaves it docked.
+    if Arc::make_mut(&mut app.dock).apply(Action::float(PanelId::Toolbar, TOOLBAR_PLACE), false, permissions).is_ok() {
+        app.hotbar.snap = Some(snap);
+    }
+}
+
+/// Where the floating toolbar shows, `None` while it is hidden.
+pub(crate) fn toolbar_shown(app: &PdfCraftApp) -> Option<egui::Rect> {
+    if app.hotbar.flat.is_some() {
+        return app.hotbar.flat;
+    }
+    let shown = app.active.is_some() && app.dock_shown.contains(&PanelKey::of(&PanelId::Toolbar));
+    let rect = toolbar_rect(&app.dock).filter(|_| shown)?;
+    Some(egui::Rect::from_min_size(rect.min, app.hotbar.shown_size.unwrap_or(rect.size())))
+}
+
+/// Puts the toolbar back on the pages when it was closed; a document opens with its tools.
+pub(crate) fn show_toolbar(app: &mut PdfCraftApp) {
+    if !app.dock.layout().contains(&PanelId::Toolbar) {
+        set_panel_visible(app, PanelId::Toolbar, true);
+    }
+}
+
+/// Keeps the upright toolbar where the edges that hold it are now: they move as the panels beside the page open and
+/// close, as a notice comes and goes over the page, and with the window. Returns whether it lies across the top
+/// instead, and so shows as the row [`flat_toolbar`] is; a page area too narrow for the row stands it up. `sizes` are
+/// the dock's.
+fn keep_toolbar_held(app: &mut PdfCraftApp, sizes: &DockSizes) -> bool {
+    float_toolbar(app);
+    let (Some(rect), Some(page)) = (toolbar_rect(&app.dock), toolbar_room(app)) else { return false };
     let size = app.hotbar.shown_size.unwrap_or(rect.size());
     let snap = *app
         .hotbar
         .snap
         .get_or_insert_with(|| if rect == TOOLBAR_PLACE { Snap::CORNER } else { Snap::of(egui::Rect::from_min_size(rect.min, size), page) });
+    if snap.lies() && page.width() > flat_toolbar::tools_width(app, sizes) + 2.0 * sizes.rail_first {
+        return true;
+    }
+    let snap = if snap.lies() { Snap::CORNER } else { snap };
     let to = snap.place(rect.min, size, page);
     if (to - rect.min).length() > 0.5 {
         move_toolbar(app, rect.translate(to - rect.min));
+    }
+    false
+}
+
+/// Shows the toolbar lying across the top of the pages. Dropped by a side, or over the page, it stands up there, under
+/// its grip.
+fn show_flat_toolbar(app: &mut PdfCraftApp, ui: &mut Ui, sizes: &DockSizes) {
+    let (Some(snap), Some(page)) = (app.hotbar.snap, toolbar_room(app)) else { return };
+    let size = app.hotbar.flat.map_or_else(|| egui::vec2(flat_toolbar::tools_width(app, sizes), sizes.rail_first), |flat| flat.size());
+    let at = snap.place(page.min, size, page);
+    let (shown, moved) = flat_toolbar::show(app, ui, at, page, sizes);
+    // It is centred by its size, on the next pass.
+    if app.hotbar.flat.replace(shown).is_none_or(|before| before.size() != shown.size()) {
+        ui.ctx().request_repaint();
+    }
+    if let Some(dropped) = moved {
+        let snap = Snap::of(dropped, page);
+        app.hotbar.snap = Some(snap);
+        if !snap.lies()
+            && let Some(rect) = toolbar_rect(&app.dock)
+        {
+            move_toolbar(app, egui::Rect::from_min_size(dropped.min, rect.size()));
+        }
+        ui.ctx().request_repaint();
     }
 }
 
@@ -475,7 +538,11 @@ impl DockPanels<PanelId> for Panels<'_> {
             GroupAt::Measure(width) if panels.contains(&PanelId::Toolbar) => Some(crate::hotbar::measure_rail(self.app, ui, width)),
             GroupAt::Show(rect) if panels.contains(&PanelId::Toolbar) => {
                 let sizes = DockSizes::of_scope(ui);
-                self.app.hotbar.shown_size = Some(rect.size() + egui::vec2(0.0, sizes.grip + sizes.title_row + sizes.top_band));
+                let size = rect.size() + egui::vec2(0.0, sizes.grip + sizes.title_row + sizes.top_band);
+                // What holds it is kept by its size, on the next pass.
+                if self.app.hotbar.shown_size.replace(size) != Some(size) {
+                    ui.ctx().request_repaint();
+                }
                 crate::hotbar::show_rail(self.app, ui);
                 Some(rect.height())
             }
@@ -609,7 +676,8 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let toolbar = active && !app.hotbar_hidden() && !organizing && !expanded;
     let anchor = rail_anchor(app);
     fit_tools_to_window(app, ui.ctx().content_rect().width());
-    keep_toolbar_held(app);
+    let sizes = DockSizes::of_scope(ui);
+    let flat = keep_toolbar_held(app, &sizes) && toolbar;
     refresh_specs(app);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
@@ -628,7 +696,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // hides it (`hotbar_hidden`), and so does the expanded All tools view, which takes the pages' place.
     let shown = |panel: &PanelId| match panel {
         PanelId::Document => true,
-        PanelId::Toolbar => toolbar,
+        PanelId::Toolbar => toolbar && !flat,
         _ if bare => false,
         PanelId::Tools => !read && !expanded,
         _ => active && !expanded && listed(panel),
@@ -664,6 +732,11 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     }
     app.dock_specs = specs;
     app.dock_shown = shown;
+    if flat {
+        show_flat_toolbar(app, ui, &sizes);
+    } else {
+        app.hotbar.flat = None;
+    }
     let before = right_of(&app.dock);
     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).collect();
     if !actions.is_empty() {
@@ -673,7 +746,9 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
             // The area drops what the workspace refuses; one refused here is stale, not the user's mistake.
             drop(dock.apply(action, false, permissions));
         }
-        if toolbar_rect(&app.dock) != toolbar {
+        if toolbar_rect(&app.dock).is_none() {
+            float_toolbar(app);
+        } else if toolbar_rect(&app.dock) != toolbar {
             toolbar_dropped(app);
         }
     }
@@ -759,10 +834,10 @@ fn move_to_edge(app: &mut PdfCraftApp, panel: PanelId, edge: DockEdge) -> Result
     Arc::make_mut(&mut app.dock).apply(Action::move_column(panel, to), false, permissions).map(drop).map_err(|_| refused())
 }
 
-/// Puts the rail, and the side panels that share its edge, on `side`.
+/// Puts the rail of the side panels on `side`. The toolbar is on the pages and stays there.
 pub(crate) fn set_rail_side(app: &mut PdfCraftApp, side: DockSide) -> Result<(), String> {
     let edge = rail_edge(side);
-    for panel in [PanelId::Toolbar].into_iter().chain(SIDE) {
+    for panel in SIDE {
         if app.dock.layout().contains(&panel) {
             move_to_edge(app, panel, edge)?;
         }
@@ -1244,6 +1319,18 @@ mod tests {
         assert!(toolbar_x(&closed) > TOOLS_WIDTH, "left open again: the toolbar at {}", toolbar_x(&closed));
         let open = harness(|_| {});
         assert!(toolbar_x(&open) > TOOLS_WIDTH, "the default arrangement keeps the toolbar beside the Tools pane");
+    }
+
+    /// A layout that docked the toolbar (a saved one, or a request) floats it again by the side it was docked to, so it
+    /// is no second rail beside the navigation rail.
+    #[test]
+    fn a_docked_toolbar_floats_by_its_side() {
+        for (edge, far) in [("left", false), ("right", true)] {
+            let mut h = harness(move |app| move_to_edge(app, PanelId::Toolbar, if far { DockEdge::End } else { DockEdge::Start }).unwrap());
+            h.run_steps(4);
+            let x = toolbar_x(&h);
+            assert_eq!(x > 700.0, far, "docked {edge}, the toolbar floats at {x}");
+        }
     }
 
     fn tools_x(h: &Harness<'static, PdfCraftApp>) -> f32 {

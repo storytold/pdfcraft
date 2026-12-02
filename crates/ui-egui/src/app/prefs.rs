@@ -72,6 +72,11 @@ impl PdfCraftApp {
         self.theme_preference = preference;
     }
 
+    /// Sets the interface theme of the light mode, or of the dark one; the next frame's [`Self::root_env`] carries it.
+    pub fn set_theme(&mut self, theme: craft::theme::ThemeId, dark: bool) {
+        *(if dark { &mut self.theme_dark } else { &mut self.theme_light }) = theme;
+    }
+
     /// Sets Preferences ▸ Animation effects; the next frame's [`Self::root_env`] carries it and
     /// the next [`Self::save_settings`] keeps it.
     pub fn set_motion(&mut self, motion: craft::theme::MotionChoice) {
@@ -83,6 +88,8 @@ impl PdfCraftApp {
     pub(crate) fn suite_view(&self) -> craft::theme_store::SuiteView {
         let mut view = self.suite.view();
         view.shown.mode = Some(self.theme_preference);
+        view.shown.theme_light = Some(self.theme_light.clone());
+        view.shown.theme_dark = Some(self.theme_dark.clone());
         view.shown.motion = Some(self.animation_effects);
         view
     }
@@ -91,6 +98,11 @@ impl PdfCraftApp {
     pub(crate) fn apply_selection(&mut self, change: craft::theme_store::SelectionChange) {
         if let Some(mode) = change.mode {
             self.set_theme_preference(mode);
+        }
+        for (theme, dark) in [(change.theme_light, false), (change.theme_dark, true)] {
+            if let Some(theme) = theme.and_then(|id| crate::look::known_theme(id.as_str(), dark)) {
+                self.set_theme(theme, dark);
+            }
         }
         if let Some(motion) = change.motion {
             self.set_motion(motion);
@@ -146,6 +158,8 @@ impl PdfCraftApp {
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
+            theme_light: Some(self.theme_light.as_str().to_owned()),
+            theme_dark: Some(self.theme_dark.as_str().to_owned()),
             scroll_speed: Some(self.scroll_speed),
             invert_middle_drag: Some(self.invert_middle_drag),
             animation_effects: Some(self.animation_effects),
@@ -252,7 +266,8 @@ impl PdfCraftApp {
             recent_view: name_of(&self.recent_view),
             recent_sort: name_of(&self.recent_sort),
         };
-        let hotbar = settings::Hotbar { tools: Some(self.hotbar.tools.clone()) };
+        let hotbar =
+            settings::Hotbar { tools: Some(self.hotbar.tools.clone()), snap: self.hotbar.snap.and_then(|snap| serde_json::to_string(&snap).ok()) };
         // Kept only while the preference is on.
         let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
         PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }
@@ -281,6 +296,9 @@ impl PdfCraftApp {
     fn apply_hotbar(&mut self, s: &settings::Hotbar) {
         if let Some(tools) = &s.tools {
             self.hotbar.tools = tools.clone();
+        }
+        if let Some(snap) = s.snap.as_deref().and_then(|text| serde_json::from_str(text).ok()) {
+            self.hotbar.snap = Some(snap);
         }
     }
 
@@ -367,6 +385,11 @@ impl PdfCraftApp {
         }
         if let Some(preference) = s.theme {
             self.set_theme_preference(preference);
+        }
+        for (saved, dark) in [(&s.theme_light, false), (&s.theme_dark, true)] {
+            if let Some(theme) = saved.as_deref().and_then(|id| crate::look::known_theme(id, dark)) {
+                self.set_theme(theme, dark);
+            }
         }
         if let Some(speed) = s.scroll_speed {
             self.scroll_speed = speed;
