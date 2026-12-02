@@ -4329,6 +4329,23 @@ fn the_organize_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down() {
     assert_edit_text_put_down_and_the_paragraph_applied(s);
 }
 
+/// The Measure command picks Distance; leaving Edit text & images for it applies a paragraph
+/// still open in the editor instead of leaving it unapplied under Measure.
+#[test]
+fn opening_measure_applies_an_open_paragraph() {
+    use pdfcraft_ui_egui::QuickTool;
+    let mut h = harness(1, |_| {});
+    edit_tab_with_an_open_paragraph(&mut h);
+    assert!(h.execute("measure.scale"));
+    h.run_steps(3);
+    let s = h.state();
+    assert!(matches!(s.quick_tool, QuickTool::Measure(_)), "{:?}", s.quick_tool);
+    assert!(s.views[0].session.line_editor.is_none(), "no paragraph editor is left open under Measure");
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!(doc.can_undo(), Some("Edit text"), "the open paragraph's edit is applied");
+    assert_eq!(doc.text_lines(0)[0].text, "Chapter One");
+}
+
 #[test]
 fn text_tool_clicking_source_text_edits_instead_of_adding_a_copy() {
     let mut h = harness(1, |_| {});
