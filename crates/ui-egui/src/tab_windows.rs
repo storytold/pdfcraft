@@ -498,11 +498,13 @@ mod native {
                     request.group = None;
                 }
                 if owner == 0 {
+                    let Some(request) = self.root.hold_window_open(request) else { continue };
                     self.root.accept_window_open(ctx, request);
                     if focused && !self.root_hidden {
                         raise(ctx, ViewportId::ROOT);
                     }
                 } else if let Some(window) = self.windows.get_mut(owner - 1) {
+                    let Some(request) = window.app.hold_window_open(request) else { continue };
                     with_shared(&mut self.root, &mut window.app, |app| app.accept_window_open(ctx, request));
                     if focused {
                         window.focus_requested = true;
@@ -1889,6 +1891,24 @@ mod native {
             assert!(doc.dirty, "the edit made before the queued requests remains");
             host.root.session.redo(owner).unwrap();
             assert!(host.root.session.get(owner).unwrap().info.pages.len() > before);
+            let next_path = directory.path().join("next.pdf").to_string_lossy().into_owned();
+            host.root.open_bytes(&ctx, "next.pdf", Some(next_path.clone()), bytes.as_ref().clone()).unwrap();
+            let next = host.root.views.last().unwrap().id;
+            host.root.session.apply(next, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            host.root.active = host.root.tab_showing(&path);
+            assert!(host.root.execute(&ctx, "export.text"));
+            assert!(host.root.modal_open());
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert_eq!(child.open_path_then(&ctx, &next_path, Some("edit.undo")), crate::OpenOutcome::Focused);
+            }));
+            host.route_opens(&ctx);
+            assert_eq!(host.root.active_ids().unwrap().1, owner, "a routed open must not change an Export dialog's source");
+            assert!(host.root.session.get(next).unwrap().dirty);
+            host.root.set_option(&ctx, "dialog", "none").unwrap();
+            host.route_opens(&ctx);
+            assert_eq!(host.root.active_ids().unwrap().1, next);
+            assert!(!host.root.session.get(next).unwrap().dirty);
+            assert!(host.root.session.get(owner).unwrap().dirty);
         }
 
         #[test]
