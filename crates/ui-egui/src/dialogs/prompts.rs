@@ -25,6 +25,8 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The question about redaction marks that aren't applied before a save (`pending_redact_save`).
     pub(crate) redact_save: Option<DialogId>,
+    /// The confirmation question before deleting pages.
+    pub(crate) delete_pages: Option<DialogId>,
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and
@@ -92,7 +94,7 @@ impl PdfCraftApp {
         };
         let mut prompt = StandardPrompt::custom(crate::i18n::fmt(template, &[("who", tl!(pending.origin.noun()))]))
             .title(title)
-            .icon(IconId::new("external-link"))
+            .icon(IconId::new("open"))
             .button(PromptChoice::Proceed, open)
             .button(PromptChoice::Cancel, tl!("Cancel"))
             .default_choice(PromptChoice::Cancel)
@@ -130,6 +132,23 @@ impl PdfCraftApp {
             .default_choice(PromptChoice::Cancel)
             .instance("remote-link");
         self.prompts.remote_link = Some(self.dialogs.open(prompt));
+    }
+
+    /// Ask before deleting pages.
+    pub(crate) fn ask_delete_pages(&mut self, pages: &[usize]) {
+        let n = pages.len();
+        let message = if n == 1 {
+            tl!("Are you Sure you want to delete this page?").to_string()
+        } else {
+            crate::i18n::fmt(tl!("Are you Sure you want to delete these {n} pages?"), &[("n", &n.to_string())])
+        };
+        let prompt = StandardPrompt::custom(message)
+            .title(tl!("Delete page?"))
+            .button(PromptChoice::Proceed, tl!("Delete"))
+            .button(PromptChoice::Cancel, tl!("Cancel"))
+            .default_choice(PromptChoice::Proceed)
+            .instance("delete-pages");
+        self.prompts.delete_pages = Some(self.dialogs.open(prompt));
     }
 
     /// One pass over the document prompts: takes each open prompt's answer, cancels a prompt whose question is
@@ -203,6 +222,20 @@ impl PdfCraftApp {
         {
             self.prompts.redact_save = None;
             super::redact::finish_ask(ctx, self, result);
+        }
+        if let Some(dialog) = self.prompts.delete_pages {
+            if let Some(go) = proceeded(self.dialogs.take_by_id::<StandardPrompt>(dialog)) {
+                self.prompts.delete_pages = None;
+                if go {
+                    self.confirm_delete_pages(ctx);
+                } else {
+                    self.delete_pages_draft = None;
+                }
+            } else if self.delete_pages_draft.as_ref().is_none_or(|d| self.session.get(d.doc).is_none()) {
+                self.dialogs.cancel_by_id(ctx, dialog);
+                self.prompts.delete_pages = None;
+                self.delete_pages_draft = None;
+            }
         }
         if self.pending_link.is_some() && self.prompts.link.is_none() {
             self.ask_link();
