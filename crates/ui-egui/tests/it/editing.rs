@@ -540,29 +540,85 @@ fn save_as_to_a_new_file_drops_earlier_revisions() {
     let _ = std::fs::remove_file(out);
 }
 
-/// #7887: a document from the internet keeps its Mark-of-the-Web when saved in place, and its
-/// Save As copy gets the same zone.
+/// A file service whose pickers answer from a script and whose reads and writes go to disk, for
+/// a test that checks what a save leaves on the file itself.
+#[cfg(windows)]
+#[derive(Default)]
+struct DiskSaves {
+    picks: craft::host::ScriptedFiles,
+    disk: craft::host::NoPickFiles,
+}
+
+#[cfg(windows)]
+impl craft::host::Files for DiskSaves {
+    fn pick(&self, request: craft::host::PickRequest) -> craft::host::PickId {
+        self.picks.pick(request)
+    }
+    fn take_answer(&self, id: craft::host::PickId) -> Option<craft::host::Picked> {
+        self.picks.take_answer(id)
+    }
+    fn forget(&self, id: craft::host::PickId) {
+        self.picks.forget(id);
+    }
+    fn pick_pending(&self) -> bool {
+        self.picks.pick_pending()
+    }
+    fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {
+        self.disk.read(path)
+    }
+    fn write(&self, path: &std::path::Path, bytes: &[u8], intent: craft::host::WriteIntent) -> Result<bool, craft::host::FileError> {
+        self.disk.write(path, bytes, intent)
+    }
+    fn exists(&self, path: &std::path::Path) -> bool {
+        self.disk.exists(path)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
+        self.picks.last_folder(purpose)
+    }
+    fn save(&self, request: craft::host::PickRequest, bytes: Vec<u8>) -> craft::host::PickId {
+        self.picks.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        self.picks.can_pick()
+    }
+    fn browser_saves(&self) -> bool {
+        false
+    }
+}
+
+/// #7887: a Save As copy of a document from the internet gets the same zone. A save in place
+/// replaces the file through craft's atomic writer, which keeps the zone there; this test's file
+/// service is not that writer, so the in-place half is tested with that writer, in craft-atomic.
 #[cfg(windows)]
 #[test]
-fn save_and_save_as_keep_the_documents_zone() {
+fn save_as_keeps_the_documents_zone() {
+    use craft::host::Files as _;
     use pdfcraft_platform::zone::read_zone;
     let mail = temp_path("zone-from-mail.pdf");
     let copy = temp_path("zone-copy.pdf");
     let _ = std::fs::remove_file(&copy);
     std::fs::write(&mail, fixture(2)).unwrap();
-    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/x.pdf\r\n";
+    let zone = "[ZoneTransfer]
+ZoneId=3
+HostUrl=https://example.test/x.pdf
+";
     std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let files = std::sync::Arc::new(DiskSaves::default());
+    let host = support::host_with(std::sync::Arc::new(craft::host::InlineJobs), files.clone());
     let opened = mail.to_string_lossy().into_owned();
-    let mut h = harness(2, move |app| {
-        app.open_bytes("zone-from-mail.pdf", Some(opened), fixture(2)).expect("fixture opens");
-        app.set_option("organize", "on").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "zone-from-mail.pdf", Some(opened), fixture(2)).expect("fixture opens");
+        app
     });
-    h.get_by_label("Rotate clockwise").click();
+    h.run_steps(2);
+    files.picks.queue(craft::host::Picked::Paths(vec![copy.clone()]));
+    let ctx_h = h.ctx.clone();
+    assert!(!h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
     h.run_steps(3);
-    assert!(h.state_mut().save_active(pdfcraft_ui_egui::SaveTarget::InPlace));
-    assert_eq!(read_zone(&mail).as_deref(), Some(zone.as_bytes()), "the saved file keeps its zone");
-    h.state_mut().save_override = Some(copy.to_string_lossy().into_owned());
-    assert!(h.state_mut().save_active(pdfcraft_ui_egui::SaveTarget::As));
+    assert!(files.exists(&copy), "the copy is written to disk");
     assert_eq!(read_zone(&copy).as_deref(), Some(zone.as_bytes()), "the copy carries the document's zone");
     let _ = std::fs::remove_file(mail);
     let _ = std::fs::remove_file(copy);

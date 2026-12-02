@@ -428,9 +428,10 @@ fn invalid_save_bytes_never_reach_publication_or_mark_saved() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// #7887: a document from the internet keeps its Mark-of-the-Web through doc_save in place, with
-/// no edits and with one, and a copy saved under another name gets the same zone; a local
-/// document's copy gets none.
+/// #7887: a copy of a document from the internet, saved under another name with doc_save, gets
+/// the same zone; a local document's copy gets none. A save in place replaces the file through
+/// craft's atomic writer, which keeps the zone there (storytold/craft-libs#4854), so that half is
+/// tested in craft-atomic.
 #[cfg(windows)]
 #[test]
 fn doc_save_keeps_the_documents_zone() {
@@ -443,11 +444,7 @@ fn doc_save_keeps_the_documents_zone() {
     std::fs::write(&mail, numbered_pages(2)).unwrap();
     std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
     let id = a.session.open("from mail.pdf", Some(mail.to_string_lossy().into_owned()), Arc::new(numbered_pages(2)), None).unwrap();
-    json(&mut a, "doc_save", json!({"doc": id.0}));
-    assert_eq!(read_zone(&mail).as_deref(), Some(zone.as_bytes()), "a save with no edits keeps the zone");
     json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
-    json(&mut a, "doc_save", json!({"doc": id.0}));
-    assert_eq!(read_zone(&mail).as_deref(), Some(zone.as_bytes()), "a save with an edit keeps the zone");
     json(&mut a, "doc_save", json!({"doc": id.0, "path": "copy.pdf"}));
     assert_eq!(read_zone(&root.join("copy.pdf")).as_deref(), Some(zone.as_bytes()), "a copy carries the zone");
     let local = root.join("local.pdf");

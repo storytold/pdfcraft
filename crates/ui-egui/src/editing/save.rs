@@ -467,6 +467,8 @@ impl PdfCraftApp {
     fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
         let dest_text = dest.to_string_lossy().into_owned();
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
+        // A copy in another file: Save As, or Save of an email attachment's temporary copy.
+        let copied_from = self.session.get(id).and_then(|d| d.path.clone()).filter(|p| !crate::same_file(p, &dest_text));
         let intent = if target == SaveTarget::InPlace { WriteIntent::Save } else { WriteIntent::SaveAs };
         let to_page = match self.host.files().write(dest, &bytes, intent) {
             Ok(to_page) => to_page,
@@ -475,6 +477,12 @@ impl PdfCraftApp {
                 return false;
             }
         };
+        // A copy of a document from the internet keeps its Mark-of-the-Web (#7887). Best effort,
+        // as for a saved attachment: some volumes keep no zone. A save in place replaces the file
+        // through the atomic writer, which is where the file's own zone has to be kept.
+        if let Some(source) = copied_from.filter(|_| !to_page) {
+            let _ = pdfcraft_platform::zone::copy_zone(dest, Path::new(&source));
+        }
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
