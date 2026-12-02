@@ -1295,3 +1295,18 @@ fn draws_names_the_property_elements_restyle_from_reads() {
         assert!(draws(&key), "{key}");
     }
 }
+
+/// Review: a carriage return a script writes is read back as written when the object is read
+/// again from its property tree: it goes into the XML as a character reference, which XML 1.0
+/// keeps, where a literal one would come back as a line feed (XML 1.0 2.11). So the field's
+/// tool tip is the text the script set.
+#[test]
+fn a_carriage_return_a_script_writes_is_read_again_as_written() {
+    let t = template();
+    for tip in ["A\rB", "A\r\nB", "A\tB\nC"] {
+        let mut n = Node::Field(Box::new(field(&t, "plain").clone()));
+        restyle(&mut n, &sets(&[("assist#0/toolTip#0", None, tip)]));
+        let Node::Field(f) = n else { panic!("restyle keeps a field a field") };
+        assert_eq!(f.tooltip.as_deref(), Some(tip), "{tip:?}");
+    }
+}
