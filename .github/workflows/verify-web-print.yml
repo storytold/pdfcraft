@@ -1,0 +1,59 @@
+name: PdfCraft browser print output
+on:
+  push:
+    branches: [verify/pdfcraft-web-print-4859]
+permissions:
+  contents: read
+jobs:
+  print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      VERIFY_FRAMEWORK: e230bc3f3154d0075e76e6fb43c76f8966f4d5b1
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: xvfb xauth xdotool tesseract-ocr poppler-utils qpdf python3-selenium python3-reportlab python3-pil
+      - name: Build PdfCraft's web entry point with its baseline plus the shared HTML handoff
+        run: |
+          set -euo pipefail
+          old=6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8
+          git grep -lz -F "$old" -- Cargo.toml Cargo.lock ':(glob)**/Cargo.toml' | xargs -0 sed -i "s/$old/$VERIFY_FRAMEWORK/g"
+          python3 - <<'PY'
+          from pathlib import Path
+          lock = Path("Cargo.lock")
+          s = lock.read_text()
+          start = s.index('name = "craft-print"\n')
+          end = s.index('[[package]]', start)
+          block = s[start:end]
+          assert '"wasm-bindgen-futures"' not in block
+          lock.write_text(s[:start] + block.replace(' "wasm-bindgen",\n', ' "wasm-bindgen",\n "wasm-bindgen-futures",\n') + s[end:])
+          PY
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --target wasm32-unknown-unknown -p pdfcraft-web --config 'profile.dev.package."*".opt-level=1'
+          archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          curl --fail --location --silent --show-error https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz -o "$archive"
+          echo "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  $archive" | sha256sum --check
+          tar -xf "$archive" -C "$RUNNER_TEMP" wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen
+          mkdir qa-site
+          "$RUNNER_TEMP/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen" --target web --out-name pdfcraft --out-dir qa-site target/wasm32-unknown-unknown/debug/pdfcraft-web.wasm
+          sed '/data-trunk/d; s|</body>|<script type="module">import init from "./pdfcraft.js"; init();</script></body>|' apps/pdfcraft-web/index.html >qa-site/index.html
+      - name: Exercise selected low-resolution pages and a denied print through the app
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s '-screen 0 1440x1100x24' /usr/bin/python3 .github/qa/verify-web-print.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-browser-print-output
+          path: browser-capture/
+          if-no-files-found: warn
