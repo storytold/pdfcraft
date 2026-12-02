@@ -63,7 +63,7 @@ pub use model::{
 use run::SCRIPT_STACK;
 use run::refuse;
 pub(crate) use run::{CheckedCodeFromStrings, MAX_SCRIPT_BYTES, install_intrinsic_limits};
-pub use run::{MAX_ALERTS, MAX_CONSOLE, MAX_HOST_BYTES, MAX_REQUESTS, run, run_shared, run_shared_calculations};
+pub use run::{run, run_shared, run_shared_calculations};
 
 pub mod formcalc;
 pub mod xfa;

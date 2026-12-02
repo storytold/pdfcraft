@@ -3,7 +3,7 @@ use super::host::{Host, Shared, arg, error, host, text};
 use super::model::{DocInfo, Event, FieldState, Limits, Outcome};
 use super::{
     Arc, BTreeSet, Context, FunctionObjectBuilder, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell,
-    Source, js_string, xfa,
+    Source, js_string,
 };
 
 /// Longest script, in bytes.
@@ -22,14 +22,6 @@ pub(crate) const MAX_ARRAY_LENGTH: u64 = 1 << 20;
 /// Longest string converted to the host or built by `repeat` / `padStart` / `padEnd` / `join`, in
 /// UTF-16 code units.
 pub(crate) const MAX_STRING_UNITS: usize = 64 << 20;
-/// Most string bytes copied into a host collection (`strings()`, `alerts`, `console`, `requests`).
-pub const MAX_HOST_BYTES: usize = 1 << 20;
-/// Most alerts one script run may record.
-pub const MAX_ALERTS: usize = xfa::MAX_ALERTS;
-/// Most console lines one script run may record.
-pub const MAX_CONSOLE: usize = xfa::MAX_CONSOLE;
-/// Most viewer requests one script run may record.
-pub const MAX_REQUESTS: usize = 1_000;
 /// Largest `ArrayBuffer` or `SharedArrayBuffer` a script may allocate, in bytes.
 const MAX_BUFFER_BYTES: u64 = 16 << 20;
 
@@ -196,31 +188,10 @@ impl HostHooks for CheckedCodeFromStrings {
         if units > MAX_SCRIPT_BYTES {
             return Err(JsNativeError::range().with_message("the code is too long to compile").into());
         }
-        let mut total_bytes = 0usize;
-        let mut params = Vec::with_capacity(parameters.len());
-        for p in parameters {
-            let s = p.to_std_string_lossy();
-            total_bytes = total_bytes.saturating_add(s.len());
-            if total_bytes > MAX_SCRIPT_BYTES {
-                return Err(JsNativeError::range().with_message("the code is too long to compile").into());
-            }
-            if let Some(why) = refuse(&s) {
-                return Err(JsNativeError::range().with_message(why).into());
-            }
-            params.push(s);
-        }
-        let body_str = body.to_std_string_lossy();
-        total_bytes = total_bytes.saturating_add(body_str.len());
-        if total_bytes > MAX_SCRIPT_BYTES {
-            return Err(JsNativeError::range().with_message("the code is too long to compile").into());
-        }
-        if let Some(why) = refuse(&body_str) {
-            return Err(JsNativeError::range().with_message(why).into());
-        }
         // As one text: brackets left open in one parameter carry into the next.
-        let mut source = params.join(",");
+        let mut source = parameters.iter().map(JsString::to_std_string_lossy).collect::<Vec<_>>().join(",");
         source.push('\n');
-        source.push_str(&body_str);
+        source.push_str(&body.to_std_string_lossy());
         match refuse(&source) {
             Some(why) => Err(JsNativeError::range().with_message(why).into()),
             None => Ok(()),
@@ -238,13 +209,20 @@ fn string_repeat(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     }
     let s = this.to_string(ctx)?;
     let n = arg(args, 0).to_number(ctx)?;
-    if n < 0.0 || n.is_infinite() {
+    if n.is_infinite() {
         return Err(JsNativeError::range().with_message("repeat count must be non-negative and finite").into());
     }
-    let count = if n.is_nan() { 0usize } else { n.trunc() as usize };
-    if count == 0 || s.is_empty() {
+    let n = if n.is_nan() { 0.0 } else { n.trunc() };
+    if n < 0.0 {
+        return Err(JsNativeError::range().with_message("repeat count must be non-negative and finite").into());
+    }
+    if n == 0.0 || s.is_empty() {
         return Ok(js_string!().into());
     }
+    if n > MAX_STRING_UNITS as f64 {
+        return Err(JsNativeError::range().with_message(format!("string length exceeds {MAX_STRING_UNITS}")).into());
+    }
+    let count = n as usize;
     let total = s.len().checked_mul(count).ok_or_else(|| JsNativeError::range().with_message(format!("string length exceeds {MAX_STRING_UNITS}")))?;
     if total > MAX_STRING_UNITS {
         return Err(JsNativeError::range().with_message(format!("string length exceeds {MAX_STRING_UNITS}")).into());
@@ -339,8 +317,19 @@ fn array_join(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
     Ok(JsString::from(&units[..]).into())
 }
 
-fn array_to_locale_string(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    array_join(this, &[], ctx)
+struct OriginalToLocaleString(JsObject);
+
+fn array_to_locale_string(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if this.is_null_or_undefined() {
+        return Err(error("Array.prototype.toLocaleString called on null or undefined"));
+    }
+    let o = this.to_object(ctx)?;
+    let len = o.get(js_string!("length"), ctx)?.to_length(ctx)?;
+    if len > MAX_ARRAY_LENGTH {
+        return Err(JsNativeError::range().with_message(format!("array length exceeds {MAX_ARRAY_LENGTH}")).into());
+    }
+    let orig = ctx.get_data::<OriginalToLocaleString>().map(|h| h.0.clone()).ok_or_else(|| error("Array.prototype.toLocaleString is unavailable"))?;
+    orig.call(this, args, ctx)
 }
 
 pub(crate) fn install_intrinsic_limits(ctx: &mut Context) -> JsResult<()> {
@@ -354,6 +343,13 @@ pub(crate) fn install_intrinsic_limits(ctx: &mut Context) -> JsResult<()> {
         str_proto.set(JsString::from(name), func, false, ctx)?;
     }
     let arr_proto = ctx.intrinsics().constructors().array().prototype();
+    if ctx.get_data::<OriginalToLocaleString>().is_none() {
+        let orig = arr_proto.get(js_string!("toLocaleString"), ctx)?;
+        let Some(orig_obj) = orig.as_object() else {
+            return Err(error("Array.prototype.toLocaleString is not callable"));
+        };
+        ctx.insert_data(OriginalToLocaleString(orig_obj.clone()));
+    }
     for (name, len, f) in
         [("join", 1, NativeFunction::from_fn_ptr(array_join)), ("toLocaleString", 0, NativeFunction::from_fn_ptr(array_to_locale_string))]
     {

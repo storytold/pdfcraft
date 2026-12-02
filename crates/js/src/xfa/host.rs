@@ -84,7 +84,6 @@ pub(crate) struct XHost {
     pub(crate) nodes: Vec<HNode>,
     pub(crate) effects: Vec<XfaEffect>,
     pub(crate) console: Vec<String>,
-    console_bytes: usize,
     pub(crate) doc: XfaDoc,
     pub(super) added: usize,
     /// Index of `this`.
@@ -97,6 +96,7 @@ pub(crate) struct XHost {
     barrier: usize,
     alerts: usize,
     dropped_effects: usize,
+    dropped_reset_names: usize,
     clipped_values: usize,
     dropped_alerts: usize,
     dropped_console: usize,
@@ -143,7 +143,6 @@ impl XHost {
             nodes,
             effects: Vec::new(),
             console: Vec::new(),
-            console_bytes: 0,
             doc: doc.clone(),
             added: 0,
             current,
@@ -151,6 +150,7 @@ impl XHost {
             barrier: 0,
             alerts: 0,
             dropped_effects: 0,
+            dropped_reset_names: 0,
             clipped_values: 0,
             dropped_alerts: 0,
             dropped_console: 0,
@@ -252,7 +252,10 @@ impl XHost {
             XfaEffect::LaunchUrl(u) => XfaEffect::LaunchUrl(clip(u)),
             XfaEffect::SetFocus(s) => XfaEffect::SetFocus(clip(s)),
             XfaEffect::ResetData(mut names) => {
-                names.truncate(MAX_EFFECTS);
+                if names.len() > MAX_EFFECTS {
+                    self.dropped_reset_names = self.dropped_reset_names.saturating_add(names.len() - MAX_EFFECTS);
+                    names.truncate(MAX_EFFECTS);
+                }
                 for n in &mut names {
                     *n = clip(std::mem::take(n));
                 }
@@ -305,10 +308,9 @@ impl XHost {
     }
 
     pub(crate) fn print(&mut self, line: String) {
-        if self.console.len() >= MAX_CONSOLE || self.console_bytes.saturating_add(line.len()) > crate::MAX_HOST_BYTES {
+        if self.console.len() >= MAX_CONSOLE {
             self.dropped_console += 1;
         } else if self.room(line.len()) {
-            self.console_bytes = self.console_bytes.saturating_add(line.len());
             self.console.push(line);
         }
     }
@@ -318,6 +320,9 @@ impl XHost {
         let mut out = Vec::new();
         if self.dropped_effects > 0 {
             out.push(format!("the script made more than {MAX_EFFECTS} changes; {} more were left out", self.dropped_effects));
+        }
+        if self.dropped_reset_names > 0 {
+            out.push(format!("the script passed more than {MAX_EFFECTS} field names to resetData; {} more were left out", self.dropped_reset_names));
         }
         if self.dropped_alerts > 0 {
             out.push(format!("the script showed more than {MAX_ALERTS} messages; {} more were left out", self.dropped_alerts));

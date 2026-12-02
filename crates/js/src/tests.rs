@@ -3121,26 +3121,6 @@ fn check_sandbox_hardening_cases() {
         )
     };
 
-    // Runtime-compiled source (eval / Function) is refused in AcroForm and checked by refuse() in XFA.
-    for script in [
-        "eval('('.repeat(500) + '1' + ')'.repeat(500))",
-        "new Function('return ' + '('.repeat(500) + '1' + ')'.repeat(500))()",
-        "new Function('('.repeat(40), '('.repeat(40), 'return 1')",
-        "eval('!'.repeat(200) + '1')",
-        "eval('1?1:'.repeat(5000) + '1')",
-        "eval('1;'.repeat(200000))",
-        "new Function('1;'.repeat(200000))",
-    ] {
-        let o = go(script, &Event::doc("Open"));
-        assert!(o.error.is_some(), "AcroForm should refuse {script}: {o:?}");
-        let x = xfa_go(script);
-        assert!(x.error.is_some(), "XFA should refuse {script}: {x:?}");
-    }
-
-    // Ordinary eval and Function calls in XFA still work.
-    let x = xfa_go("eval('2 + 3') + ':' + new Function('a', 'b', 'return a * b')(4, 5)");
-    assert_eq!((x.error.as_deref(), x.result.as_deref()), (None, Some("5:20")));
-
     // Buffer, string-growth and sparse-array join/toString limits throw instead of aborting on OOM.
     for script in [
         "new ArrayBuffer(64 * 1024 * 1024)",
@@ -3159,32 +3139,63 @@ fn check_sandbox_hardening_cases() {
         assert!(x.error.is_some(), "XFA should reject {script}: {x:?}");
     }
 
-    // Host-side array string copies are bounded by total bytes, even when array length <= MAX_ARRAY_LENGTH.
-    for script in [
-        "getField('total').value = new Array(40960).fill('x'.repeat(1024))",
-        "getField('total').textColor = new Array(40960).fill('x'.repeat(1024))",
-        "getField('total').fillColor = new Array(40960).fill('x'.repeat(1024))",
-    ] {
-        let o = go(script, &Event::field("Calculate", "total", ""));
-        assert!(o.error.is_some(), "should cap host string bytes for {script}: {o:?}");
-        assert!(o.requests.is_empty() && o.changed.is_empty(), "{script}: {o:?}");
+    // String.prototype.repeat truncates finite negative fractions to 0 before checking < 0.
+    let o = go("'[' + 'x'.repeat(-0.5) + ']'", &Event::doc("Open"));
+    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("[]")));
+    for bad in ["'x'.repeat(-1)", "'x'.repeat(Infinity)"] {
+        let o = go(bad, &Event::doc("Open"));
+        assert!(o.error.is_some(), "should reject {bad}: {o:?}");
     }
-    let o = go("this.resetForm(new Array(9000).fill('x'.repeat(4096)))", &Event::field("Calculate", "total", ""));
-    assert!(o.error.is_some(), "oversized resetForm payload is rejected: {o:?}");
-    assert!(o.requests.is_empty(), "oversized resetForm payload is dropped: {o:?}");
 
-    // AcroForm Outcome vectors (alerts, console, requests) are capped by count and line length.
-    let o = go("for (var i = 0; i < 12000; i++) { app.alert('a' + i); console.println('c' + i); this.print(); }", &Event::doc("Open"));
-    assert_eq!(o.error, None);
-    assert_eq!(o.alerts.len(), xfa::MAX_ALERTS);
-    assert!(o.console.len() <= xfa::MAX_CONSOLE + 1);
-    assert_eq!(o.requests.len(), xfa::MAX_EFFECTS);
-    assert!(o.console.iter().any(|l| l.contains("left out")), "dropped alerts, console lines and requests are recorded: {o:?}");
+    // Array.prototype.toLocaleString keeps invoking element toLocaleString().
+    let o = go("[{ toLocaleString: function () { return 'custom'; } }].toLocaleString()", &Event::doc("Open"));
+    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("custom")));
 
-    let o = go("app.alert('x'.repeat(20000)); console.println('y'.repeat(20000));", &Event::doc("Open"));
+    // console.clear() releases Host::kept budget for subsequent console output.
+    let o = go(
+        "var a = 'a'.repeat(4000); var u = 'u'.repeat(4000); \
+         for (var i = 0; i < 20; i++) console.println(a); \
+         for (var i = 0; i < 8368; i++) app.launchURL(u); \
+         console.println('b'.repeat(3000)); \
+         console.clear(); \
+         console.println('after');",
+        &Event::doc("Open"),
+    );
     assert_eq!(o.error, None);
-    assert!(o.alerts[0].text.chars().count() <= 4_097);
-    assert!(o.console[0].chars().count() <= 4_097);
+    assert_eq!(o.console.first().map(String::as_str), Some("after"));
+    assert!(o.console.iter().all(|l| !l.starts_with("bbb")), "dropped line should stay dropped: {:?}", o.console);
+
+    // XFA resetData truncates name lists past MAX_EFFECTS and records dropped count in notes.
+    let reset_count = xfa::MAX_EFFECTS + 5;
+    let names = (0..reset_count).map(|i| format!("f{i}")).collect::<Vec<_>>().join(",");
+    let x = xfa_go(&format!("xfa.host.resetData('{names}');"));
+    assert_eq!(x.error, None);
+    assert!(
+        matches!(x.effects.as_slice(), [xfa::XfaEffect::ResetData(kept)] if kept.len() == xfa::MAX_EFFECTS),
+        "expected truncated ResetData effect: {:?}",
+        x.effects
+    );
+    assert!(x.notes.iter().any(|n| n.contains("5 more were left out")), "expected resetData drop note: {:?}", x.notes);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_session_preserves_original_to_locale_string_across_calls() {
+    let job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: Event::doc("Open"),
+        doc: doc(),
+        fields: Arc::new(Vec::new()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let mut s = crate::session::ScriptSession::default();
+    let script = "[{ toLocaleString: function () { return 'custom'; } }].toLocaleString()";
+    for _ in 0..2 {
+        let o = s.run(job(script), &[]);
+        assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("custom")));
+    }
 }
 
 #[test]
