@@ -1,0 +1,42 @@
+name: PdfCraft per-job printer Properties
+on:
+  push:
+    branches: [verify/pdfcraft-windows-properties-4859]
+permissions:
+  contents: read
+jobs:
+  properties:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Choose build volume and check printer dependencies
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          $dir = Join-Path $disk.Root "pdf-properties-$env:GITHUB_RUN_ID"
+          "CARGO_TARGET_DIR=$dir" >> $env:GITHUB_ENV
+          $env:CARGO_TARGET_DIR = $dir
+          cargo metadata --format-version 1 > graph.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $graph = Get-Content -Raw graph.json | ConvertFrom-Json
+          foreach ($name in 'craft-pdf','craft-print','winprint') {
+            $copies = @($graph.packages | Where-Object name -eq $name)
+            if ($copies.Count -ne 1) { throw "Expected one resolved $name" }
+            Write-Host "$name $($copies[0].source)"
+          }
+      - name: Test the printer draft and Properties controls in one build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pdfcraft-ui-egui --lib --test it driver_ -- --test-threads=1 2>&1 | tee properties-tests.log
+          for name in driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel the_driver_dialogs_colour_and_two_sided_show_in_the_print_dialog driver_properties_are_private_to_the_draft_and_reach_the_spooler failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission; do
+            grep -E "${name}.*ok" properties-tests.log
+          done
