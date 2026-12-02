@@ -84,7 +84,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             }
             ThumbnailEvent::Delete(_) => {
                 // The menu bar owns keys while its menu is open, even over the thumbnails.
-                if editable && !craft::ui::menu::bar::is_open(ui.ctx()) {
+                if editable && !crate::menus::is_open(ui.ctx()) {
                     delete_pages(view, count, doc.edit_generation());
                 }
             }
