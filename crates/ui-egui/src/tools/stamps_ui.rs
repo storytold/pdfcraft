@@ -159,7 +159,10 @@ impl<'a> StampTool<'a> {
 impl CanvasTool for StampTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(placed) = self.map.pages.iter().find(|p| p.rect.contains(pointer.pos)) else { return ToolAction::Ignored };
-        let at = placed.to_page(pointer.pos);
+        // The document point under the pointer, which `to_user` takes: the page's own units, as `PlacedPage::to_page`
+        // gives them, would be mapped a second time and land the stamp away from the click at most zooms.
+        let screen = craft::behavior::kurbo::Point::new(f64::from(pointer.pos.x), f64::from(pointer.pos.y));
+        let Some(at) = self.map.to_page(placed.page, screen) else { return ToolAction::Ignored };
         let user = self.map.to_user(placed.page, at);
         *self.press = Some(StampPress { page: placed.page, pos: pointer.pos, user });
         ToolAction::Claimed

@@ -41,6 +41,41 @@ fn choosing_and_placing_stamps() {
     assert_eq!(s.quick_tool, QuickTool::Select, "back to selecting after one stamp");
 }
 
+/// A stamp lands centred on the click. It landed up and to the left of it whenever the canvas's
+/// document space was not the page's own units (most zooms).
+#[test]
+fn a_stamp_lands_centred_on_the_click() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    h.state_mut().quick_tool = QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved);
+    h.run_steps(4);
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    let click = page.min + egui::vec2(page.width() * 0.6, page.height() * 0.4);
+    h.hover_at(click);
+    h.run_steps(1);
+    h.drag_at(click);
+    h.run_steps(1);
+    h.drop_at(click);
+    h.run_steps(4);
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let stamp = doc.info.annotations.iter().find(|a| a.subtype == "Stamp").expect("a stamp is placed");
+    let info = &doc.info.pages[0];
+    let (a, b) = (info.user_to_view(stamp.rect[0], stamp.rect[1]), info.user_to_view(stamp.rect[2], stamp.rect[3]));
+    let k = page.width() / info.width;
+    let centre = page.min + egui::vec2((a[0] + b[0]) / 2.0 * k, (a[1] + b[1]) / 2.0 * k);
+    assert!(centre.distance(click) < 2.0, "the stamp's centre {centre:?} is at the click {click:?}");
+}
+
 #[test]
 fn natural_image_stamps_keep_displayed_bounds_on_rotated_pages() {
     for degrees in [0, 90, 180, 270] {
