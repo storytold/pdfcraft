@@ -1,8 +1,8 @@
 //! The data document for scripts, and `assignNode`.
 //!
 //! The Data DOM (XFA 3.3 ch. 4, "Exchanging Data Between an External Application and a Basic
-//! XFA Form": data values p. 137, data groups p. 142) is a tree of data groups and data values under the `xfa:data`
-//! element. Scripts reach it as `xfa.datasets.data`, which here is the form's own tree first
+//! XFA Form": data values p. 137, data groups p. 142) is a tree of data groups and data values
+//! under the `xfa:data` element. Scripts reach it as `xfa.datasets.data`, which here is the form's own tree first
 //! (a field's value is its data value) and the data document past it: a name the form has no
 //! object for, and a `resolveNode("xfa.datasets.data…")` the form can't answer, are looked up
 //! in the data. The data is flattened from the snapshot the caller hands in
@@ -205,7 +205,11 @@ enum Mode {
 /// Run `assignNode` from data node `base` along `levels`: the node it names, made with any
 /// missing nodes above it (and empty same-named siblings before a named index) unless `mode`
 /// says otherwise, holding `value`. Nothing changes unless every node it needs can be made
-/// within [`MAX_MADE`] and its effect is kept.
+/// within [`MAX_MADE`] and [`MAX_LEVELS`] and its effect is kept.
+///
+/// This changes the data only: a field bound to the node takes the value when the engine
+/// applies the effect, after the script, so the field's own `rawValue` reads the new value from
+/// the next script on (data reads, `….vars.flag.value`, see it at once).
 fn assign(h: &mut XHost, base: usize, levels: &[Level], value: String, mode: Mode) -> Result<usize, String> {
     if levels.is_empty() {
         return match mode {
@@ -234,6 +238,10 @@ fn assign(h: &mut XHost, base: usize, levels: &[Level], value: String, mode: Mod
         }
         at = found;
         path.push((name.clone(), index));
+    }
+    // The snapshot the next script gets holds no deeper nodes than this.
+    if path.len() > MAX_LEVELS {
+        return Err(format!("the node would be more than {MAX_LEVELS} levels deep"));
     }
     if let Some(found) = at {
         return match mode {
@@ -343,10 +351,35 @@ pub(crate) fn data_of_form_node(h: &mut XHost, node: usize) -> Option<usize> {
     resolve(h, 0, &levels).first().copied()
 }
 
-/// The levels of form node `node`'s SOM.
+/// The levels of the data node form node `node` binds to: its SOM's, without the areas on the
+/// way. An area is part of SOM expressions but not a data scope ("Nodes representing area
+/// elements are also transparent to data binding", XFA 3.3 p. 194): what it holds binds under
+/// the area's parent, as the engine's data paths have it.
 fn form_levels(h: &XHost, node: usize) -> Option<Vec<Level>> {
     let som = h.nodes.get(node)?.som.to_string();
-    parse(&som, false).ok()
+    // The SOMs of the areas above (and at) the node, to tell their segments.
+    let mut areas = std::collections::HashSet::new();
+    let mut at = Some(node);
+    for _ in 0..h.nodes.len() {
+        let Some(n) = at.and_then(|i| h.nodes.get(i)) else { break };
+        if n.kind == super::XfaKind::Area {
+            areas.insert(n.som.to_string());
+        }
+        at = n.parent;
+    }
+    let levels = parse(&som, false).ok()?;
+    let mut out = Vec::with_capacity(levels.len());
+    let mut prefix = String::new();
+    for (part, level) in som.split('.').zip(levels) {
+        if !prefix.is_empty() {
+            prefix.push('.');
+        }
+        prefix.push_str(part);
+        if !areas.contains(&prefix) {
+            out.push(level);
+        }
+    }
+    Some(out)
 }
 
 /// A data node's object: `name`, `value`, `isNull`, `className`, `somExpression`, `parent`,

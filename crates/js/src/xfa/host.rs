@@ -94,6 +94,12 @@ pub(crate) struct XHost {
     set_at: HashMap<(u8, String), usize>,
     /// Effects before this index are behind an order-dependent effect.
     barrier: usize,
+    /// Where the latest value written to a field (`SetValue`) and to a data node
+    /// (`AssignData`) are in `effects`: the two can name the same value (a field and the data
+    /// node it binds to), so one of them is never merged into a slot before the other, which
+    /// would put the later write first.
+    last_field_value: Option<usize>,
+    last_data_value: Option<usize>,
     alerts: usize,
     dropped_effects: usize,
     clipped_values: usize,
@@ -155,6 +161,8 @@ impl XHost {
             current,
             set_at: HashMap::new(),
             barrier: 0,
+            last_field_value: None,
+            last_data_value: None,
             alerts: 0,
             dropped_effects: 0,
             clipped_values: 0,
@@ -230,7 +238,7 @@ impl XHost {
     /// effects leave out. An effect that replaces an earlier one needs no new slot. A drop is
     /// counted when there is no room.
     pub(super) fn reserve(&mut self, e: &XfaEffect, bytes: usize) -> bool {
-        let replaces = effect_key(e).and_then(|k| self.set_at.get(&k)).is_some_and(|&at| at >= self.barrier && at < self.effects.len());
+        let replaces = effect_key(e).and_then(|k| self.merge_slot(&k)).is_some();
         if !replaces && self.effects.len() >= MAX_EFFECTS {
             self.dropped_effects += 1;
             return false;
@@ -272,11 +280,22 @@ impl XHost {
         }
     }
 
+    /// The slot an effect with `key` replaces: the earlier one of the same key, unless an
+    /// order-dependent effect came after it, or (a value) a value write of the other kind did.
+    fn merge_slot(&self, key: &(u8, String)) -> Option<usize> {
+        let at = *self.set_at.get(key)?;
+        let crossed = match key.0 {
+            0 => self.last_data_value,
+            3 => self.last_field_value,
+            _ => None,
+        };
+        (at >= self.barrier && at < self.effects.len() && crossed.is_none_or(|c| c < at)).then_some(at)
+    }
+
     /// Keep `e`, whose bytes are already charged, against the count limits.
     pub(super) fn record(&mut self, e: XfaEffect) {
         if let Some(key) = effect_key(&e) {
-            if let Some(&at) = self.set_at.get(&key)
-                && at >= self.barrier
+            if let Some(at) = self.merge_slot(&key)
                 && let Some(slot) = self.effects.get_mut(at)
             {
                 *slot = e;
@@ -285,6 +304,11 @@ impl XHost {
             if self.effects.len() >= MAX_EFFECTS {
                 self.dropped_effects += 1;
                 return;
+            }
+            match key.0 {
+                0 => self.last_field_value = Some(self.effects.len()),
+                3 => self.last_data_value = Some(self.effects.len()),
+                _ => {}
             }
             self.set_at.insert(key, self.effects.len());
             self.effects.push(e);

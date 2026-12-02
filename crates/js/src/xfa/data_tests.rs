@@ -189,3 +189,74 @@ fn a_data_expression_names_each_node_once() {
     assert_eq!(o.error, None, "{o:?}");
     assert_eq!(o.result.as_deref(), Some("10"));
 }
+
+/// `assignNode` on a data node at the depth limit makes nothing below it: the next script's
+/// snapshot would not hold the node.
+#[test]
+fn assign_node_makes_no_node_past_the_depth_limit() {
+    let mut d = value("leaf", "v");
+    for _ in 0..100 {
+        d = group("g", vec![d]);
+    }
+    let mut root = form(false);
+    root.data = Some(Arc::new(group("data", vec![group("form1", vec![d])])));
+    let o = run(
+        &root,
+        r#"var deepest = xfa.resolveNode("$data.form1" + new Array(64).join(".g")), r = "";
+           try { deepest.assignNode("child", "x"); } catch (e) { r = e.name; }
+           [deepest.somExpression.split(".").length - 3, r, deepest.parent.assignNode("child", "y").value].join("|")"#,
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("64|GeneralError|y"));
+    assert_eq!(assigned(&o).len(), 1);
+}
+
+/// A form object inside an area binds under the area's parent, as the engine's data paths
+/// have it: `assignNode` and data reads from it leave the area out.
+#[test]
+fn assign_node_from_an_object_in_an_area_leaves_the_area_out() {
+    let flag = XfaNode {
+        name: "flag".into(),
+        som: "form1[0].row[1].flag[0]".into(),
+        kind: Some(XfaKind::Field),
+        presence: "visible".into(),
+        ..Default::default()
+    };
+    let row = XfaNode {
+        name: "row".into(),
+        som: "form1[0].row[1]".into(),
+        kind: Some(XfaKind::Area),
+        index: 1,
+        children: vec![flag],
+        ..Default::default()
+    };
+    let mut root = form(true);
+    root.children.push(row);
+    let o = run(&root, r#"xfa.form.form1.row.flag.assignNode("note", "n", 0).somExpression"#);
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("xfa[0].datasets[0].data[0].form1[0].flag[0].note[0]"));
+    assert_eq!(assigned(&o), [(path(&[("form1", 0), ("flag", 0), ("note", 0)]), "n".to_string())]);
+}
+
+/// Writes to a data node and to a field (which may be bound to it) keep their order: a later
+/// write of one kind is never merged into a slot before a write of the other, while repeated
+/// writes of one kind with nothing between still merge.
+#[test]
+fn data_and_field_value_writes_keep_their_order() {
+    let o = run(
+        &form(true),
+        r#"var d = xfa.datasets.data.form1;
+           d.assignNode("qty", "1"); go.rawValue = "2"; d.assignNode("qty", "3"); d.assignNode("qty", "4");"#,
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    let order: Vec<String> = o
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            XfaEffect::AssignData { value, .. } => Some(format!("data:{value}")),
+            XfaEffect::SetValue { value, .. } => Some(format!("field:{value}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["data:1", "field:2", "data:4"]);
+}

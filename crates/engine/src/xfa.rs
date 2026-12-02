@@ -985,17 +985,42 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn assign_data(&mut self, path: &pdfcraft_xfa::DataPath, value: &str) {
         self.by_som();
         if let Some(som) = self.som_at.get(path).cloned() {
-            if !self.numbered.contains(&som) {
-                self.set_value(&som, value);
+            if self.numbered.contains(&som) {
+                return;
             }
+            self.set_value(&som, value);
+            // An empty field the data has no node for yet: its value is unchanged, so
+            // `set_value` wrote nothing, but the script made the node.
+            self.make_data_node(path);
             return;
         }
         if self.data.as_ref().and_then(|d| d.get(path)).is_some_and(|n| n.text == value) {
             return;
         }
+        if value.is_empty() {
+            // An empty value written to a missing node makes no node in the packet; the
+            // script made one, so it is made as an instance is.
+            if !self.make_data_node(path) {
+                self.data_op(pdfcraft_xfa::DataOp::Value { path: path.clone(), text: String::new() });
+            }
+            self.changes.values += 1;
+            return;
+        }
         self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, path);
         self.data_op(pdfcraft_xfa::DataOp::Value { path: path.clone(), text: value.to_string() });
         self.changes.values += 1;
+    }
+
+    /// Make the empty data node at `path` (with the empty same-named siblings before it and
+    /// the nodes above it) when the data has none: a script's `assignNode` made it. Returns
+    /// whether it was missing.
+    fn make_data_node(&mut self, path: &pdfcraft_xfa::DataPath) -> bool {
+        if self.data.as_ref().and_then(|d| d.get(path)).is_some() {
+            return false;
+        }
+        let Some(((name, index), parent)) = path.split_last() else { return false };
+        self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.to_vec(), name: name.clone(), count: index.saturating_add(1) });
+        true
     }
 
     /// Apply what a script of `ev` did. Returns whether the form has to be laid out again.
@@ -1183,12 +1208,19 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Every calculate script, in document order: the field takes the script's result unless
-    /// the script set a value itself.
+    /// the script set a value itself (on the field, or on its data node with `assignNode`).
     fn calculates(&mut self) -> Result<(), String> {
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
             let Some(o) = self.run(ev, "")? else { continue };
-            if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
+            // A value the script set itself, on the field or (`assignNode`) on its data node.
+            let own = pdfcraft_xfa::data_path(self.tpl, &ev.som);
+            let set_itself = o.effects.iter().any(|e| match e {
+                XfaEffect::SetValue { som, .. } => *som == ev.som,
+                XfaEffect::AssignData { path, .. } => *path == own,
+                _ => false,
+            });
+            if o.error.is_some() || set_itself {
                 continue;
             }
             if let Some(result) = o.result {
@@ -2030,6 +2062,46 @@ mod tests {
         assert_eq!(qty(&s, id2), ["7"]);
         let out = s.run_javascript(id2, "", Some("hello")).unwrap();
         assert_eq!(out.alerts, [pdfcraft_js::Message::plain("on|two")], "{out:?}");
+    }
+
+    /// `assignNode` with an empty value on a data node that is missing (an empty field's, or
+    /// one no field shows) still makes the node: it is in the saved datasets.
+    #[test]
+    fn assign_node_makes_an_empty_bound_node() {
+        let template = pdfcraft_xfa::fixtures::scripted_template().replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"xfa.datasets.data.form.assignNode("page1.details.note", "", 0); xfa.datasets.data.form.assignNode("vars.empty", "", 0);"#,
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("empty.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let _ = s.take_js_output(id);
+        let note = pdfcraft_xfa::som_to_path("form[0].page1[0].details[0].note[0]");
+        let saved = s.save_bytes(id).unwrap();
+        let before = pdfcraft_xfa::data_of(&pdfcraft_cos::Document::open(saved).unwrap());
+        assert!(before.as_ref().and_then(|d| d.get(&note)).is_none(), "no data node before the click");
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        let saved = s.save_bytes(id).unwrap();
+        let d = pdfcraft_xfa::data_of(&pdfcraft_cos::Document::open(saved).unwrap()).unwrap();
+        assert_eq!(d.text_at(&note), Some(""));
+        assert_eq!(d.text_at(&pdfcraft_xfa::som_to_path("form[0].vars[0].empty[0]")), Some(""), "a node no field shows");
+    }
+
+    /// A calculate script that gives its own field's data node a value with `assignNode` keeps
+    /// that value, as one that sets the field does: its completion value is not applied over it.
+    #[test]
+    fn a_calculate_that_assigns_its_own_data_node_keeps_that_value() {
+        let template = pdfcraft_xfa::fixtures::scripted_template().replace(
+            "<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>",
+            "<calculate><script contentType=\"application/x-javascript\">xfa.datasets.data.form.assignNode(\"page1.total\", \"99\", 0); 5</script></calculate>",
+        );
+        assert!(template.contains("page1.total"));
+        let mut s = crate::Session::new();
+        let id = s.open("calc.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{out:?}");
+        let total = s.get(id).unwrap().form.iter().find(|f| f.name == "total").map(|f| f.value.clone()).unwrap_or_default();
+        assert_eq!(total, ["99"]);
     }
 
     fn field(obj: pdfcraft_cos::ObjRef, kind: pdfcraft_forms::FieldKind, value: &[&str]) -> pdfcraft_forms::Field {
