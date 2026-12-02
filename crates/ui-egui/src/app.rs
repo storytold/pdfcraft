@@ -287,6 +287,10 @@ impl PdfCraftApp {
             status_captions_lang: None,
             views: Vec::new(),
             closed_tabs: Vec::new(),
+            tab_groups: Vec::new(),
+            next_group_id: 1,
+            editing_group: None,
+            group_title_draft: String::new(),
             rename_draft: None,
             rename_returned: rename_ui::Returned::default(),
             active: None,
@@ -329,6 +333,7 @@ impl PdfCraftApp {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
             title_bar_choice: Default::default(),
+            applied_title_bar: None,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
@@ -366,6 +371,8 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            at_exit: None,
+            startup_time: None,
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -401,6 +408,7 @@ impl PdfCraftApp {
             unlock_prompt: None,
             screen_mode: Default::default(),
             host_dirty: None,
+            os_events: None,
             close_guard: None,
             close_guard_dialog: None,
             props_session: None,
@@ -464,6 +472,7 @@ impl PdfCraftApp {
             last_copied_file: None,
             clipboard,
             page_props_draft: None,
+            delete_pages_draft: None,
             form_preview: false,
             #[cfg(not(target_arch = "wasm32"))]
             recovery: store,
@@ -502,6 +511,7 @@ impl PdfCraftApp {
             hidden_draft: None,
             print_draft: PrintDraft::default(),
             text_style: content_ui::default_style(),
+            text_font_page: None,
             edit_more: false,
             replace_source: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -549,8 +559,21 @@ impl PdfCraftApp {
         static SIZES: std::sync::OnceLock<Arc<craft::theme::AppSizes>> = std::sync::OnceLock::new();
         let sizes = SIZES.get_or_init(|| {
             let mut sizes = craft::theme::AppSizes::default();
-            sizes.all.insert("typography.display.size".into(), craft::theme::SizeValue::Number(24.0));
-            sizes.all.insert("typography.display.line_height".into(), craft::theme::SizeValue::Number(29.0));
+            // PdfCraft's shapes and sizes from before the framework port (v0.22.0's `theme.rs`), over the
+            // framework's Comfortable set: buttons with 6-point corners rather than pills, windows with 10-point
+            // corners, 13-point button labels, 11-point small text and 8 points between neighbouring controls.
+            // They go in the Comfortable section only, so Compact keeps the framework's own tighter set.
+            for (path, value) in [
+                ("typography.display.size", 24.0),
+                ("typography.display.line_height", 29.0),
+                ("radius.button", 6.0),
+                ("radius.window", 10.0),
+                ("typography.label.size", 13.0),
+                ("typography.caption.size", 11.0),
+                ("space.gap.item", 8.0),
+            ] {
+                sizes.comfortable.insert(path.into(), craft::theme::SizeValue::Number(value));
+            }
             Arc::new(sizes)
         });
         let lang = i18n::Lang::from_pref(&self.language);
@@ -706,7 +729,12 @@ impl eframe::App for PdfCraftApp {
     /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.updater.start_pending_update();
+        if !crate::settings::is_nightly() {
+            self.updater.start_pending_update();
+        }
+        if let Some(at_exit) = self.at_exit.take() {
+            at_exit();
+        }
     }
 
     /// Each frame's work before drawing: the update check, opens, control-channel requests, the
@@ -736,6 +764,11 @@ impl eframe::App for PdfCraftApp {
         let ctx = ui.ctx().clone();
         self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
         self.end_ui();
+        if !self.frame_panicked
+            && let Some(start) = self.startup_time.take()
+        {
+            log::info!(target: "pdfcraft::startup", "+{} ms: first UI pass finished", start.elapsed().as_millis());
+        }
     }
 }
 
@@ -743,6 +776,10 @@ impl PdfCraftApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
+        // Files the operating system asked to open reach the intake before this frame opens it.
+        if let Some(poll) = &self.os_events {
+            poll();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
         // Notices raised outside `ui` (opened files, the control channel) translate too.
