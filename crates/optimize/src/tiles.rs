@@ -13,6 +13,7 @@ use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
 use pdfcraft_filters::Filter;
 
 use crate::images::{self, MAX_PIXELS};
+use crate::pool;
 
 /// Images of more pixels than this are printed from a smaller copy on Windows: every larger image
 /// in #5131 came out at 4,194,304 pixels.
@@ -31,6 +32,10 @@ const TILE: u32 = 2000;
 /// which this can't tell from the image: a faint line one pixel wide, against a seam on paper for
 /// every tiled image on such a driver.
 const OVERLAP: u32 = 1;
+
+/// Each worker can hold a full raw tile while compressing it. Use up to four at once to limit
+/// the working copies on top of the decoded scan and the compressed tiles.
+const MAX_TILE_WORKERS: usize = 4;
 
 /// What [`tile_large_images`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -224,22 +229,33 @@ fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Til
         None | Some(Object::Null) => None,
         Some(_) => return None,
     };
-    let mut tiles = Vec::new();
+    let image_dict = tile_dict(doc, &image.dict, dims, samples.bits_per_component);
+    let mask = mask.map(|(stream, samples)| (tile_dict(doc, &stream.dict, dims, samples.bits_per_component), samples));
+
     // Overlapping tiles blend a see-through pixel twice ([`OVERLAP`]).
     let overlap = if soft { 0 } else { OVERLAP };
-    for y in spans(dims.1, overlap) {
-        for x in spans(dims.0, overlap) {
-            let tile = |s: &Stream, samples: &StoredSamples| -> Option<Stream> {
-                let dict = tile_dict(doc, &s.dict, (x.1.saturating_sub(x.0), y.1.saturating_sub(y.0)), samples.bits_per_component);
+    let positions: Vec<_> = spans(dims.1, overlap).flat_map(|y| spans(dims.0, overlap).map(move |x| (x, y))).collect();
+    let results = pool::map(
+        &positions,
+        pool::workers(None).min(MAX_TILE_WORKERS),
+        |&(x, y)| {
+            let tile = |dict: &Dict, samples: &StoredSamples| -> Option<Stream> {
+                let mut dict = dict.clone();
+                dict.set("Width", Object::Int(i64::from(x.1.saturating_sub(x.0))));
+                dict.set("Height", Object::Int(i64::from(y.1.saturating_sub(y.0))));
                 Some(Stream::flate(dict, &samples.cut(dims.0, x, y)?))
             };
             let mask_tile = match &mask {
-                Some((m, samples)) => Some(tile(m, samples)?),
+                Some((dict, samples)) => Some(tile(dict, samples)?),
                 None => None,
             };
-            tiles.push(Tile { x, y, image: tile(image, &samples)?, mask: mask_tile });
-        }
-    }
+            Some(Tile { x, y, image: tile(&image_dict, &samples)?, mask: mask_tile })
+        },
+        &mut |_| true,
+    )
+    .ok()?;
+    // Keep the original unless all its tile pairs could be prepared.
+    let tiles = results.into_iter().map(Option::flatten).collect::<Option<_>>()?;
     Some(Tiles { size: dims, tiles, mask_key })
 }
 
