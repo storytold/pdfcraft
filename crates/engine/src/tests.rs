@@ -13479,6 +13479,29 @@ fn a_static_xfa_forms_template_scripts_run_on_its_own_fields() {
     assert_eq!(hidden(&s), [true, true], "the group hides the button set visible in it");
 }
 
+/// A script that shows or opens a static form's subform leaves what the template hides or locks inside it as it is: a
+/// field hidden itself stays hidden and a read-only field stays read-only, while the others show and open. A subform a
+/// script makes read-only makes every field in it read-only.
+#[test]
+fn a_static_xfa_container_a_script_reveals_keeps_its_hidden_and_read_only_fields() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_reveal_shell()), None).expect("opens");
+    let field = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == format!("form1[0].page1[0].details[0].{n}[0]")).cloned().expect("the field")
+    };
+    let hidden = |s: &Session, n: &str| field(s, n).widgets.iter().all(|w| w.hidden);
+    assert!(["helper", "locked", "shown"].iter().all(|n| hidden(&s, n)), "hidden with their subform");
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].reveal[0]".into(), value: FieldValue::Check(true) }).expect("checks it");
+    assert!(hidden(&s, "helper"), "the template hides it: {:?}", s.take_js_output(id));
+    assert!(!hidden(&s, "locked") && !hidden(&s, "shown"));
+    assert!(field(&s, "locked").read_only(), "the template locks it");
+    assert!(!field(&s, "shown").read_only());
+    let out = s.run_javascript(id, "", Some("form1[0].page1[0].lock[0]")).expect("clicks");
+    assert_eq!(out.error, None, "{out:?}");
+    assert!(field(&s, "shown").read_only() && field(&s, "locked").read_only(), "a read-only subform locks its fields");
+    assert!(hidden(&s, "helper") && !hidden(&s, "shown"));
+}
+
 /// A static form's opening scripts read a value its AcroForm field holds without its data having it (filled in a viewer
 /// that writes only the fields).
 #[test]

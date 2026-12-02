@@ -913,70 +913,49 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// What scripts set on a static form's objects, shown on its own fields: presence as the widget's hidden flag, access
-    /// as the field's read-only flag. A subform's setting reaches every field inside it: hidden anywhere up the chain
-    /// hides, and the nearest access wins. A radio group's buttons each take their own presence, on their own widget.
+    /// as the field's read-only flag. Decided from the live form, which holds the template's settings with the scripts':
+    /// a field a script's setting reaches is hidden when it or a container above it is not visible, read-only when it or
+    /// a container is not open, and its flags change only where they differ. A radio group's buttons each take their own
+    /// presence, on their own widget.
     fn show_static_overrides(&mut self) -> Result<(), String> {
         self.by_som();
-        // `Some(true)` when `som` or a container of it is hidden, invisible or inactive (XFA 3.3: hidden, no events),
-        // `Some(false)` when only shown ones are set, `None` when nothing up the chain is set.
-        let hidden = |map: &std::collections::BTreeMap<String, String>, som: &str| -> Option<bool> {
-            let mut at = som;
-            let mut set = false;
-            loop {
-                if let Some(p) = map.get(at) {
-                    if p == "hidden" || p == "invisible" || p == "inactive" {
-                        return Some(true);
-                    }
-                    set = true;
-                }
-                match at.rsplit_once('.') {
-                    Some((up, _)) => at = up,
-                    None => return set.then_some(false),
-                }
-            }
-        };
-        let nearest = |map: &std::collections::BTreeMap<String, String>, som: &str| -> Option<String> {
-            let mut at = som;
-            loop {
-                if let Some(v) = map.get(at) {
-                    return Some(v.clone());
-                }
-                at = at.rsplit_once('.')?.0;
-            }
-        };
-        // A radio group's buttons, in widget order.
-        let buttons: HashMap<String, Vec<String>> = {
-            let entries: Vec<String> = self.static_entries.iter().map(|(som, _, _)| som.clone()).collect();
+        let entries = self.static_entries.clone();
+        let (presence, access) = (self.ov.presence.clone(), self.ov.access.clone());
+        // per entry: hidden, read-only, and each radio button's hidden; `None` where no script's setting reaches
+        type Decided = (Option<bool>, Option<bool>, Vec<Option<bool>>);
+        let decided: Vec<Decided> = {
             let live = self.live();
+            let mut chains = HashMap::new();
+            live_chains(&live.root, &mut Vec::new(), &mut chains, 0);
+            let reached = |map: &std::collections::BTreeMap<String, String>, chain: &[&FormNode]| chain.iter().any(|n| map.contains_key(&n.som));
+            let hides = |chain: &[&FormNode]| reached(&presence, chain).then(|| chain.iter().any(|n| n.presence != "visible"));
             entries
-                .into_iter()
-                .filter_map(|som| {
-                    let n = find_node(&live.root, &som, 0).filter(|n| n.kind == Some(NodeKind::ExclGroup))?;
-                    Some((som, n.children.iter().filter(|c| c.kind == Some(NodeKind::Field)).map(|c| c.som.clone()).collect()))
+                .iter()
+                .map(|(som, _, _)| {
+                    let Some(chain) = chains.get(som.as_str()) else { return (None, None, Vec::new()) };
+                    let read_only = reached(&access, chain).then(|| chain.iter().any(|n| n.access != "open"));
+                    match chain.last().filter(|n| n.kind == Some(NodeKind::ExclGroup)) {
+                        Some(group) => {
+                            let buttons = group.children.iter().filter(|c| c.kind == Some(NodeKind::Field));
+                            (None, read_only, buttons.map(|b| hides(&[chain.as_slice(), &[b]].concat())).collect())
+                        }
+                        None => (hides(chain), read_only, Vec::new()),
+                    }
                 })
                 .collect()
         };
-        let widgets: HashMap<String, Vec<pdfcraft_cos::ObjRef>> = if buttons.is_empty() {
-            HashMap::new()
-        } else {
-            pdfcraft_forms::fields(self.doc).into_iter().map(|f| (f.name, f.widgets.iter().map(|w| w.obj).collect())).collect()
-        };
+        let fields: HashMap<pdfcraft_cos::ObjRef, pdfcraft_forms::Field> = pdfcraft_forms::fields(self.doc).into_iter().map(|f| (f.obj, f)).collect();
         let mut changes = Vec::new();
         let mut widget_flags: Vec<(pdfcraft_cos::ObjRef, bool)> = Vec::new();
-        for (som, name, object) in &self.static_entries {
-            let read_only = nearest(&self.ov.access, som).map(|a| a != "open");
-            let display = match buttons.get(som) {
-                Some(items) => {
-                    let objs = widgets.get(name).map(Vec::as_slice).unwrap_or_default();
-                    for (item, obj) in items.iter().zip(objs) {
-                        if let Some(h) = hidden(&self.ov.presence, item) {
-                            widget_flags.push((*obj, h));
-                        }
-                    }
-                    None
+        for ((_, name, object), (hidden, read_only, buttons)) in entries.iter().zip(decided) {
+            let Some(f) = fields.get(object) else { continue };
+            for (w, h) in f.widgets.iter().zip(buttons) {
+                if let Some(h) = h.filter(|h| *h != w.hidden) {
+                    widget_flags.push((w.obj, h));
                 }
-                None => hidden(&self.ov.presence, som).map(i32::from),
-            };
+            }
+            let display = hidden.filter(|h| f.widgets.iter().any(|w| w.hidden != *h)).map(i32::from);
+            let read_only = read_only.filter(|r| *r != f.read_only());
             if display.is_none() && read_only.is_none() {
                 continue;
             }
@@ -1435,6 +1414,20 @@ impl Runner<'_, '_> {
             std::process::abort();
         }
     }
+}
+
+/// Each field and exclusion group of the live form by SOM path, with the nodes from the root down to it.
+fn live_chains<'a>(n: &'a FormNode, above: &mut Vec<&'a FormNode>, out: &mut HashMap<&'a str, Vec<&'a FormNode>>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    above.push(n);
+    if matches!(n.kind, Some(NodeKind::Field | NodeKind::ExclGroup)) {
+        out.entry(n.som.as_str()).or_insert_with(|| above.clone());
+    } else {
+        n.children.iter().for_each(|c| live_chains(c, above, out, depth + 1));
+    }
+    above.pop();
 }
 
 /// The node at SOM path `som` under `n`, searched at most 64 levels deep.
