@@ -40,7 +40,7 @@ pub(crate) struct Type2 {
     c1: Vec<f64>,
     n: f64,
     domain: [f64; 2],
-    range: Vec<[f64; 2]>,
+    range: Vec<Option<[f64; 2]>>,
 }
 
 impl Space {
@@ -158,14 +158,37 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
                         c0.resize(out_n, 0.0);
                         let mut c1 = d.get(b"C1").map(|v| nums(doc, v)).unwrap_or_default();
                         c1.resize(out_n, 1.0);
-                        let dom_vals = d.get(b"Domain").map(|v| nums(doc, v)).unwrap_or_default();
-                        let domain = match dom_vals.as_slice() {
-                            [lo, hi, ..] if lo <= hi => [*lo, *hi],
-                            _ => [0.0, 1.0],
-                        };
-                        let range_vals = d.get(b"Range").map(|v| nums(doc, v)).unwrap_or_default();
-                        let range: Vec<[f64; 2]> =
-                            range_vals.as_chunks::<2>().0.iter().map(|&[lo, hi]| if lo <= hi { [lo, hi] } else { [hi, lo] }).collect();
+                        let domain = d
+                            .get(b"Domain")
+                            .and_then(|v| match &*doc.resolve(v) {
+                                Object::Array(a) => match a.as_slice() {
+                                    [lo, hi, ..] => {
+                                        let lo = doc.resolve(lo).as_f64().filter(|x| x.is_finite())?;
+                                        let hi = doc.resolve(hi).as_f64().filter(|x| x.is_finite())?;
+                                        (lo <= hi).then_some([lo, hi])
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
+                            .unwrap_or([0.0, 1.0]);
+                        let range: Vec<Option<[f64; 2]>> = d
+                            .get(b"Range")
+                            .and_then(|v| match &*doc.resolve(v) {
+                                Object::Array(a) => Some(
+                                    a.as_chunks::<2>()
+                                        .0
+                                        .iter()
+                                        .map(|[lo, hi]| {
+                                            let lo = doc.resolve(lo).as_f64().filter(|x| x.is_finite())?;
+                                            let hi = doc.resolve(hi).as_f64().filter(|x| x.is_finite())?;
+                                            Some(if lo <= hi { [lo, hi] } else { [hi, lo] })
+                                        })
+                                        .collect(),
+                                ),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
                         // ISO 32000-2 §7.10.3: N <= 0 is valid when Domain excludes 0; fractional
                         // N requires Domain >= 0.
                         let domain_excludes_zero = domain[0] > 0.0 || domain[1] < 0.0;
@@ -256,8 +279,8 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
                         .map(|(j, (a, b))| {
                             let y = if k.is_finite() { a + k * (b - a) } else { *a };
                             let y = if y.is_finite() { y } else { 0.0 };
-                            match f.range.get(j) {
-                                Some(&[lo, hi]) => y.clamp(lo, hi),
+                            match f.range.get(j).and_then(|r| *r) {
+                                Some([lo, hi]) => y.clamp(lo, hi),
                                 None => y,
                             }
                         })
@@ -344,5 +367,31 @@ mod tests {
         let lab = Space::Lab { white: [0.9505, 1.0, 1.089], range: [-100.0, 100.0, -100.0, 100.0] };
         assert!(rgb(&lab, &[f64::NAN, f64::NAN, f64::NAN]).iter().all(|v| v.is_finite()));
         assert!(rgb(&sep_space, &[f64::NAN]).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn type2_non_finite_range_entry_does_not_shift_later_channel_bounds() {
+        let doc = Document::new_empty();
+        let cs_res = Dict::new();
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(1.0), Object::Real(1.0), Object::Real(1.0)]));
+        tint.set(b"N".to_vec(), Object::Real(1.0));
+        tint.set(
+            b"Range".to_vec(),
+            Object::Array(vec![
+                Object::Real(0.0),
+                Object::Real(f64::INFINITY),
+                Object::Real(0.2),
+                Object::Real(0.3),
+                Object::Real(0.6),
+                Object::Real(0.7),
+            ]),
+        );
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint)]);
+        let space = space_of(&doc, &sep, &cs_res, 0);
+        let c = rgb(&space, &[0.5]);
+        assert!((c[0] - 0.5).abs() < 1e-6 && (c[1] - 0.3).abs() < 1e-6 && (c[2] - 0.6).abs() < 1e-6, "{c:?}");
     }
 }
