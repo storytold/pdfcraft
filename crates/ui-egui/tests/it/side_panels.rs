@@ -141,3 +141,19 @@ fn the_current_mode_tab_reopens_its_closed_tool_panel() {
     click_mode_tab(&mut h, "Edit");
     h.get_by_label("Close Edit a PDF");
 }
+
+/// #8526 review: the keyboard reaches the same tab. With Edit a PDF closed, Enter on the focused Edit tab opens the
+/// panel again.
+#[test]
+fn enter_on_the_current_mode_tab_reopens_its_closed_tool_panel() {
+    let mut h = harness(|_| {});
+    click_mode_tab(&mut h, "Edit");
+    h.get_by_label("Close Edit a PDF").click();
+    h.run_steps(4);
+    assert!(!h.state().left_open());
+    h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("a mode tab").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().left_open(), "Enter on the Edit tab opens the closed panel again");
+}

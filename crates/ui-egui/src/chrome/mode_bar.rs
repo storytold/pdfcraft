@@ -98,10 +98,18 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     app.switch_mode(ui.ctx(), app.mode, true);
                 }
                 for event in out.response.events {
-                    if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
-                        && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
-                    {
-                        app.switch_mode(ui.ctx(), *mode, true);
+                    match event {
+                        CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+                            if let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at)) {
+                                app.switch_mode(ui.ctx(), *mode, true);
+                            }
+                        }
+                        // Enter on the focused workspace tab is the keyboard's click on it: it reopens a closed
+                        // Tools panel too, so Shift+F4 is not the only way back without a mouse (#8526 review).
+                        CollectionEvent::Activate(at) if Some(at) == shown && !app.left_open() => {
+                            app.switch_mode(ui.ctx(), app.mode, true);
+                        }
+                        _ => {}
                     }
                 }
             });
