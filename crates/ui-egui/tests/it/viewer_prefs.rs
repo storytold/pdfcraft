@@ -74,6 +74,37 @@ fn shown(h: &Harness<'static, PdfCraftApp>) -> (bool, bool, bool) {
 }
 
 #[test]
+fn returning_from_home_respects_the_documents_window_controls() {
+    let mut h = harness(|_| {}, &["", HIDE_ALL]);
+    let max_passes = h.ctx.options(|options| options.max_passes);
+    let number_field = std::any::type_name::<craft::ui::text::NumberField<'static>>();
+    for (label, hidden) in [("0.pdf", false), ("1.pdf", true)] {
+        h.get_by_label("Home").click();
+        h.run_steps(3);
+        assert!(h.state().active.is_none());
+
+        let pos = h.get_by_label(label).rect().center();
+        h.hover_at(pos);
+        h.step();
+
+        // Check the tab press before a layout rerun can replace its window controls.
+        h.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+        crate::support::input::one_frame(&mut h, [press]);
+        assert!(h.state().active.is_some());
+        assert_eq!(h.state().hidden_interface().window_ui, hidden);
+
+        // The zoom control is the only number field in this layout, including during measurement.
+        let zoom_built = craft::ui::testing::last_pass_runs(&h.ctx).into_iter().any(|(name, _)| name == number_field);
+        assert_eq!((shown(&h).2, zoom_built), (!hidden, !hidden), "navigation on returning to {label}");
+
+        h.ctx.options_mut(|options| options.max_passes = max_passes);
+        let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+        crate::support::input::one_frame(&mut h, [release]);
+    }
+}
+
+#[test]
 fn a_document_that_hides_the_interface_opens_without_it_and_f8_brings_it_back() {
     let mut h = harness(|_| {}, &["", HIDE_ALL]);
     assert_eq!(shown(&h), (false, false, false), "the toolbar, menu and rail are hidden");
