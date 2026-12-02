@@ -1,4 +1,5 @@
 use super::{DocInfo, HashSet, LayerOp, PageXform, PdfCraftApp, Pos2, Rect, Vec2, pos2, vec2};
+use crate::workflows::js_ui::ScriptRun;
 
 /// Whether what the pages show of the signatures differs between `before` and `after`: a verdict,
 /// or whether a signature's appearance draws it.
@@ -173,7 +174,8 @@ pub(crate) fn sign_tab_on_page(field: Rect, page: Rect, label_width: f32) -> Opt
     sign_tab_layout(field.intersect(page), label_width)
 }
 
-/// Run a push button's action (the ones that need no JavaScript engine).
+/// Run a push button's action. A script's says how it went; any other action is
+/// [`ScriptRun::Done`].
 pub(super) fn run_button(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -181,7 +183,7 @@ pub(super) fn run_button(
     name: &str,
     identity: u64,
     action: pdfcraft_engine::form_scripts::ButtonAction,
-) {
+) -> ScriptRun {
     use pdfcraft_engine::form_scripts::ButtonAction as B;
     let pages = app.session.get(app.views[index].id).map_or(0, |d| d.info.pages.len());
     match action {
@@ -260,8 +262,72 @@ pub(super) fn run_button(
         B::ImportIcon => app.choose_field_image_target(app.views[index].id, name, Some(identity)),
         B::Script(js) => {
             let id = app.views[index].id;
-            app.run_button_script_target(ctx, id, name, Some(identity), &js);
+            return app.run_button_script_target(ctx, id, name, Some(identity), &js);
         }
+        // Each action runs in turn (#8104); what they change is one undo step, in their order.
+        // A script reads the document, so the steps before it go in first: it runs on what they
+        // made, and its own changes and the steps after it are undone apart from them.
+        B::Chain(actions) => {
+            let mut edits: Vec<pdfcraft_engine::Edit> = app.views[index].session.pending_edit.take().into_iter().collect();
+            let mut actions = actions.into_iter();
+            while let Some(action) = actions.next() {
+                if !matches!(action, B::Script(_)) {
+                    run_button(app, ctx, index, name, identity, action);
+                    edits.extend(app.views[index].session.pending_edit.take());
+                    continue;
+                }
+                // The script commits what is queued before it reads the fields.
+                app.views[index].session.pending_edit = joined_edits(std::mem::take(&mut edits));
+                let run = run_button(app, ctx, index, name, identity, action);
+                edits.extend(app.views[index].session.pending_edit.take());
+                match run {
+                    ScriptRun::Done => {}
+                    // A script that didn't start or failed ends the chain; the steps before it stay.
+                    ScriptRun::Failed => break,
+                    // On a worker, the script finishes in a later frame; the rest of the chain
+                    // runs then, on its result (an edit before that would make the result stale).
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ScriptRun::Started => {
+                        app.button_chain = Some(ButtonChain { id: app.views[index].id, name: name.to_owned(), identity, rest: actions.collect() });
+                        break;
+                    }
+                }
+            }
+            app.views[index].session.pending_edit = joined_edits(edits);
+        }
+    }
+    ScriptRun::Done
+}
+
+/// `edits` as one undo step: none, the one, or a batch of them in their order.
+fn joined_edits(mut edits: Vec<pdfcraft_engine::Edit>) -> Option<pdfcraft_engine::Edit> {
+    match edits.len() {
+        0 | 1 => edits.pop(),
+        _ => Some(pdfcraft_engine::Edit::Batch { label: "Button actions".into(), edits }),
+    }
+}
+
+/// The actions of a push button's chain after a script step that runs on a worker: they run when
+/// it has finished (#8104).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ButtonChain {
+    id: pdfcraft_engine::DocId,
+    name: String,
+    identity: u64,
+    rest: Vec<pdfcraft_engine::form_scripts::ButtonAction>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PdfCraftApp {
+    /// Run the rest of the button chain that waited on the script that just finished in document
+    /// `id`. A chain waiting on another document's script, or one whose tab isn't active, is dropped.
+    pub(crate) fn continue_button_chain(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) {
+        let Some(chain) = self.button_chain.take() else { return };
+        if chain.id != id || chain.rest.is_empty() {
+            return;
+        }
+        let Some((index, _)) = self.active_ids().filter(|(_, active)| *active == id) else { return };
+        run_button(self, ctx, index, &chain.name, chain.identity, pdfcraft_engine::form_scripts::ButtonAction::Chain(chain.rest));
     }
 }
 

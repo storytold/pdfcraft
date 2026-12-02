@@ -311,31 +311,37 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
 
 impl PdfCraftApp {
     /// Start one explicit button interaction with captured document/view state and leave egui responsive.
-    pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
-        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity));
+    /// Whether it started; when not, the user has been told why.
+    pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) -> bool {
+        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity))
     }
     /// Start link `index` on page `page`'s JavaScript action (0-based) as a button's runs: its
     /// menus and questions are asked without blocking the window (#2081).
     pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
         self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
     }
+    /// Starts a script on a worker; whether it started (when not, the user has been told why).
     fn start_script_with(
         &mut self,
         id: DocId,
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,
-    ) {
+    ) -> bool {
         if self.script_pending.is_some() {
             self.notify("Another form script is active; this click was not run");
-            return;
+            return false;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
+        let Some(view) = self.views.iter().find(|v| v.id == id) else { return false };
         let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
                 self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page });
+                true
             }
-            Err(e) => self.notify(e.to_string()),
+            Err(e) => {
+                self.notify(e.to_string());
+                false
+            }
         }
     }
 
@@ -389,6 +395,8 @@ impl PdfCraftApp {
         if !current {
             self.close_script_prompt(ctx, &pending);
             self.session.discard_javascript(&pending.run);
+            // A button chain waiting on a dropped script stops there.
+            self.button_chain = None;
             return;
         }
         if (pending.dialog.is_none() && pending.started.elapsed() > Duration::from_secs(10))
@@ -396,6 +404,7 @@ impl PdfCraftApp {
         {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
+            self.button_chain = None;
             self.notify("The form script timed out; its result was discarded");
             return;
         }
@@ -424,6 +433,8 @@ impl PdfCraftApp {
                     let id = pending.run.id;
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
+                            // A script that threw ends its button chain; what it changed stays.
+                            let failed = out.error.is_some();
                             if let Some(i) = self.views.iter().position(|v| v.id == id)
                                 && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                             {
@@ -440,13 +451,22 @@ impl PdfCraftApp {
                                     doc_errors: Vec::new(),
                                 },
                             );
+                            if failed {
+                                self.button_chain = None;
+                            } else {
+                                self.continue_button_chain(ctx, id);
+                            }
                         }
-                        Err(e) => self.notify(e.to_string()),
+                        Err(e) => {
+                            self.button_chain = None;
+                            self.notify(e.to_string());
+                        }
                     }
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.session.discard_javascript(&pending.run);
+                    self.button_chain = None;
                     self.notify("The form script stopped unexpectedly");
                     return;
                 }
