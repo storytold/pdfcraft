@@ -1310,3 +1310,20 @@ fn a_carriage_return_a_script_writes_is_read_again_as_written() {
         assert_eq!(f.tooltip.as_deref(), Some(tip), "{tip:?}");
     }
 }
+
+/// Review: a check button's on value a script sets with a carriage return in it is the on value
+/// the widget gets: the item list is read again from XML that keeps the carriage return.
+#[test]
+fn a_check_buttons_on_value_keeps_a_carriage_return() {
+    let tpl = TEMPLATE.replace(
+        r#"<draw name="label""#,
+        r#"<field name="chk" w="1in" h="0.3in"><ui><checkButton/></ui><items><text>1</text><text>0</text></items></field><draw name="label""#,
+    );
+    let t = crate::parse(&tpl).unwrap().0;
+    for on in ["A\rB", "A\r\nB"] {
+        let mut n = Node::Field(Box::new(field(&t, "chk").clone()));
+        restyle(&mut n, &sets(&[("items#0/text#0", None, on)]));
+        let Node::Field(f) = n else { panic!("restyle keeps a field a field") };
+        assert_eq!(f.items.first().map(String::as_str), Some(on), "{on:?}");
+    }
+}
