@@ -2091,6 +2091,32 @@ fn added_hebrew_text_is_drawn_right_to_left_and_stays_searchable() {
     assert!(mapped.contains("<05E905"), "{mapped}");
 }
 
+/// #9016: Greek text is drawn with the bundled Inter face (embedded), not the WinAnsi
+/// standard font. Without the face, it's refused with a clear message.
+#[test]
+fn added_greek_text_is_drawn_with_the_embedded_face() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Καλημέρα".into(), size: 14.0, ..AddedText::default() };
+    if pdfcraft_fonts::document_latin_fonts(false).is_empty() {
+        eprintln!("skipping the Greek drawing checks: built without a craft-fonts Latin face (set CRAFT_FONTS_DIR)");
+        let err = add_content(&mut doc, 0, &Content::Text(text)).unwrap_err();
+        assert!(err.to_string().contains("U+039A"), "{err}");
+        assert!(!doc.is_modified(), "nothing is written when the font is missing");
+        return;
+    }
+    assert_eq!(first_undrawable(&text), None);
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let doc = reopen(&doc);
+    let added = list_added(&doc);
+    let Content::Text(t) = &added[0].content else { panic!() };
+    assert_eq!(t.text, "Καλημέρα", "the logical text is kept for editing");
+    // The Greek glyphs come from the embedded face, not the WinAnsi standard font.
+    let s = streams(&doc, 0);
+    let item = s.iter().find(|s| s.contains("Tj")).unwrap();
+    assert!(!item.contains("WinAnsiEncoding"), "Greek is not drawn with the WinAnsi standard font: {item}");
+    assert!(item.contains("Tf"), "the embedded face is set: {item}");
+}
+
 #[test]
 fn odd_hebrew_text_never_panics() {
     let mut doc = fixture();

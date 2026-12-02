@@ -189,6 +189,71 @@ pub(super) struct DrawnItem {
     pub custom_rect: Option<[f64; 4]>,
 }
 
+/// Whether `t` has a character the standard font (WinAnsi) can't draw, which the bundled Inter
+/// face draws: the text is set in the embedded face, as `doc_create` does. Arabic, Hebrew and
+/// Thai go to their own shaped face (or are drawn as `?` when it's missing), not the Inter face.
+fn needs_inter_face(t: &AddedText) -> bool {
+    t.text.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+}
+
+/// Draw `t` with the bundled Inter face, embedded: its real outlines, for the Latin, Greek and
+/// Cyrillic letters WinAnsiEncoding lacks. A soft hyphen is drawn as a hyphen, as the face has
+/// no glyph for it.
+fn draw_inter_face(doc: &mut Document, t: &AddedText, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
+    let face = pdfcraft_fonts::document_latin_fonts(t.bold)
+        .into_iter()
+        .next()
+        .ok_or_else(|| EditError::Invalid("this build has no bundled Latin, Greek and Cyrillic face".into()))?;
+    let mut fonts = Dict::new();
+    let name = pdfcraft_fonts::embedding::embed(doc, &mut fonts, face.bytes, face.family).map_err(EditError::Invalid)?;
+    let font = fonts.reference(name.as_bytes()).ok_or_else(|| EditError::Invalid("the bundled face could not be added".into()))?;
+    let dict = doc.dict(&Object::Ref(font)).ok_or_else(|| EditError::Invalid("the bundled face could not be read".into()))?;
+    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &dict);
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    // A soft hyphen is drawn as a hyphen: the face has no glyph for it.
+    let show = |s: &str| s.chars().map(|c| if c == '\u{ad}' { '-' } else { c }).collect::<String>();
+    let all = wrap_measured(t, |s| {
+        let encoded = metrics.encode(&show(s)).ok_or_else(|| {
+            let missing = s.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
+            EditError::Invalid(format!("the bundled Inter face can't show U+{:04X}", u32::from(missing)))
+        })?;
+        Ok(metrics.codes(&encoded).iter().map(|(code, _)| metrics.width(*code) * t.size).sum::<f64>() + t.char_spacing * s.chars().count() as f64)
+    })?;
+    let norm_r = norm(t.rect);
+    let h = all.len().max(1) as f64 * t.size * 1.2;
+    let r = [norm_r[0], norm_r[3] - h, norm_r[2], norm_r[3]];
+    // Painted like standard-font text: its gray or CMYK ink when it has one, else RGB.
+    out.extend_from_slice(b"BT ");
+    out.extend(pdfcraft_content::serialize_ops(&[pdfcraft_content::Op::new("Tf", vec![Object::name(name.as_str()), Object::Real(t.size)])]));
+    out.extend(format!("{}\n", t.fill_op()).bytes());
+    if t.char_spacing != 0.0 {
+        out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
+    }
+    let paragraphs: Vec<usize> = all.iter().map(|(_, p)| *p).collect();
+    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    for (i, (line, _)) in all.iter().enumerate() {
+        let encoded = metrics.encode(&show(line)).ok_or_else(|| {
+            let unencodable = line.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
+            EditError::Invalid(format!("the bundled Inter face cannot show '{unencodable}' (U+{:04X})", u32::from(unencodable)))
+        })?;
+        let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
+        let w = glyph_w + t.char_spacing * line.chars().count() as f64;
+        let spaces = line.matches(' ').count();
+        let (x, tw) = placed(t, r, &paragraphs, i, w, spaces, false);
+        let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
+        out.extend(format!("1 0 0 1 {} {} Tm {} Tw <", n(x), n(y), n(tw)).bytes());
+        for &b in &encoded {
+            out.push(HEX_DIGITS[(b >> 4) as usize]);
+            out.push(HEX_DIGITS[(b & 0x0F) as usize]);
+        }
+        out.extend_from_slice(b"> Tj\n");
+    }
+    out.extend_from_slice(b"ET\n");
+    out.extend_from_slice(b"Q\n");
+    Ok(DrawnItem { stream: out, resources: res, custom_rect: Some(r) })
+}
+
 /// Content and resources for an item; `view` maps display space to user space. `taken` holds the
 /// page's font names. `existing`: the item is being replaced, so a build without the Arabic or
 /// Hebrew face keeps drawing that text as `?`, as before it was supported, rather than refusing to
@@ -291,6 +356,9 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 res.set(b"Font".to_vec(), Object::Dict(fonts));
                 out.extend_from_slice(b"Q\n");
                 return Ok(DrawnItem { stream: out, resources: res, custom_rect: None });
+            }
+            if needs_inter_face(t) {
+                return draw_inter_face(doc, t, out);
             }
             res.set(b"Font".to_vec(), Object::Dict(fonts));
             let r = text_rect(t);
