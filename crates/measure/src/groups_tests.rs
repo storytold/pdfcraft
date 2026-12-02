@@ -115,6 +115,20 @@ fn a_record_larger_than_this_build_reads_is_not_rewritten() {
 }
 
 #[test]
+fn pages_with_more_annotations_than_are_read_are_not_rewritten() {
+    let mut d = doc("", &[]);
+    let a = measure(&mut d, 10.0);
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![a] }, &meta()).unwrap();
+    let page = ObjRef::new(3, 0);
+    let mut annots = d.get(page).as_dict().and_then(|p| p.get(b"Annots").cloned()).and_then(|a| a.as_array().cloned()).unwrap();
+    annots.extend(std::iter::repeat_n(Object::Ref(ObjRef::new(9, 0)), crate::MAX_ANNOTATIONS));
+    d.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(annots))).unwrap();
+    assert!(groups(&d).read_only);
+    assert!(apply(&mut d, &GroupEdit::Add { name: "Elevation".into() }, &meta()).is_err(), "entries past the read annotations would be dropped");
+}
+
+#[test]
 fn an_edit_without_a_date_keeps_the_stored_one() {
     let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:20250101) /Private << /Version 3 >> >> >>";
     let mut d = doc(catalog, &[]);

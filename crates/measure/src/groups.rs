@@ -82,7 +82,7 @@ impl Default for Record {
 }
 
 /// A measurement's place on the pages, as [`crate::list`] numbers it (0-based).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct At {
     pub page: usize,
     pub index: usize,
@@ -226,16 +226,19 @@ fn clip(name: &str) -> &str {
 struct OnPages {
     all: HashSet<ObjRef>,
     measurements: Vec<(ObjRef, At)>,
+    /// The pages hold more annotations than are read; entries can't be proven off the pages.
+    truncated: bool,
 }
 
 fn on_pages(doc: &Document) -> OnPages {
-    let mut out = OnPages { all: HashSet::new(), measurements: Vec::new() };
+    let mut out = OnPages { all: HashSet::new(), measurements: Vec::new(), truncated: false };
     let mut count = 0usize;
     for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
         let Some(list) = p.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
         for (index, a) in list.as_array().into_iter().flatten().enumerate() {
             count = count.saturating_add(1);
             if count > MAX_ANNOTATIONS {
+                out.truncated = true;
                 return out;
             }
             let Some(r) = a.as_ref() else { continue };
@@ -264,18 +267,13 @@ pub fn groups(doc: &Document) -> Groups {
     let record = read(doc);
     let mut listing: Vec<GroupListing> = record.groups.iter().map(|g| GroupListing { id: g.id, name: g.name.clone(), members: Vec::new() }).collect();
     let slot: HashMap<u32, usize> = listing.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
-    for (r, at) in on_pages(doc).measurements {
+    let pages = on_pages(doc);
+    for (r, at) in pages.measurements {
         if let Some(g) = slot.get(&record.group_of(r)).and_then(|i| listing.get_mut(*i)) {
             g.members.push(at);
         }
     }
-    Groups { groups: listing, read_only: record.read_only() }
-}
-
-/// The measurement an [`At`] names, refusing anything else.
-fn member_ref(doc: &Document, at: At) -> Result<ObjRef> {
-    let (r, _) = super::annot(doc, at.page, at.index)?;
-    kind_token(doc, r).map(|_| r).ok_or_else(|| invalid("that annotation is not a measurement"))
+    Groups { groups: listing, read_only: record.read_only() || pages.truncated }
 }
 
 /// Apply `edit` and write the record back. Returns the new group's id for [`GroupEdit::Add`],
@@ -285,8 +283,8 @@ pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
     if record.newer {
         return Err(invalid("the measurement groups were saved by a newer version of PdfCraft and can't be changed here"));
     }
-    if record.capped {
-        return Err(invalid("the document has more measurement groups or entries than PdfCraft can change"));
+    if record.capped || on_pages(doc).truncated {
+        return Err(invalid("the document has more measurement groups or annotations than PdfCraft can change"));
     }
     let id = match edit {
         GroupEdit::Add { name } => add_group(&mut record, name)?,
@@ -374,7 +372,11 @@ fn assign(doc: &Document, record: &mut Record, group: u32, members: &[At]) -> Re
     if members.len() > MAX_ANNOTATIONS {
         return Err(invalid("too many measurements in one move"));
     }
-    let refs = members.iter().map(|at| member_ref(doc, *at)).collect::<Result<Vec<_>>>()?;
+    let at_pages: HashMap<At, ObjRef> = on_pages(doc).measurements.into_iter().map(|(r, at)| (at, r)).collect();
+    let refs = members
+        .iter()
+        .map(|at| at_pages.get(at).copied().ok_or_else(|| invalid("there is no measurement at that place")))
+        .collect::<Result<Vec<_>>>()?;
     for r in refs {
         match record.by_annot.get(&r).copied().and_then(|i| record.entries.get_mut(i)) {
             Some(e) => e.group = group,
@@ -409,8 +411,8 @@ fn stored_date(doc: &Document) -> Option<Object> {
     let catalog = doc.get(doc.root()?);
     let pieces = doc.resolve(catalog.as_dict()?.get(b"PieceInfo")?);
     let piece = doc.resolve(pieces.as_dict()?.get(PIECE)?);
-    let date = piece.as_dict()?.get(b"LastModified")?;
-    Some(doc.resolve(date).as_ref().clone())
+    let date = doc.resolve(piece.as_dict()?.get(b"LastModified")?);
+    date.as_string().map(|s| Object::String(s.clone()))
 }
 
 fn private_object(doc: &Document, record: &Record) -> Object {
