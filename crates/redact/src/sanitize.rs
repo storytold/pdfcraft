@@ -427,14 +427,26 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
 /// The page tree's leaves come from the page walk, which also finds leaves without `/Type /Page`.
 /// That walk stops at its limits and skips pages outside the tree, and a full save still keeps
 /// such a page when something else names it (a destination), so every object of the file that
-/// says it is a page is looked at as well.
+/// says it is a page is looked at as well, and so is every leaf that a `/Kids` array names, which
+/// keeps one the walk cut off before reaching (a limit) when it has no `/Type`.
 fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
     let mut found: std::collections::BTreeSet<ObjRef> =
         pdfcraft_model::pages(doc).into_iter().filter(|p| p.dict.contains(b"Thumb")).map(|p| p.obj).collect();
+    let has_thumb = |d: &Dict| d.contains(b"Thumb");
     for num in doc.object_numbers() {
         let r = ObjRef::new(num, doc.generation(num));
-        if doc.get(r).as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page") && d.contains(b"Thumb")) {
+        let obj = doc.get(r);
+        let Some(d) = obj.as_dict() else { continue };
+        if d.name(b"Type") == Some(b"Page") && has_thumb(d) {
             found.insert(r);
+        }
+        let Some(kids) = d.get(b"Kids") else { continue };
+        let kids = doc.resolve(kids);
+        for kid in kids.as_array().into_iter().flatten().filter_map(|k| k.as_ref()) {
+            let leaf = doc.get(kid);
+            if leaf.as_dict().is_some_and(|k| !k.contains(b"Kids") && k.name(b"Type") != Some(b"Pages") && has_thumb(k)) {
+                found.insert(kid);
+            }
         }
     }
     found.into_iter().collect()
