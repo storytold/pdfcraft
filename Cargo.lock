@@ -6565,6 +6565,7 @@ name = "pdfcraft-print"
 version = "0.23.1"
 dependencies = [
  "craft-cms",
+ "craft-pages",
  "craft-print",
  "log",
  "pdfcraft-content",
