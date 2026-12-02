@@ -57,7 +57,8 @@ impl PdfCraftApp {
         // Production's autoscroll: the speed grows with the pointer's whole distance from the mark, a release inside a
         // short hold keeps it running, and it ends when the page view loses the keys.
         options.middle_autoscroll = craft::ui::canvas::MiddleAutoscrollFeel::Reader;
-        let eased = !self.animation_effects.reduced(None);
+        // Over Remote Desktop, *Use system setting* doesn't ease (`platform::remote`).
+        let eased = !crate::platform::remote::shown_motion(self.animation_effects).reduced(None);
         options.animated_zoom = eased;
         options.eased_wheel = eased;
         // A ⌘/Ctrl-wheel notch zooms over about a quarter of a second, as production's egui wheel did, whatever the
