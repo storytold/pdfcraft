@@ -1347,6 +1347,15 @@ fn field_names_with_more_parts_than_the_import_reads_still_round_trip() {
     }
 }
 
+#[test]
+fn xfdf_keeps_leading_periods_in_field_names() {
+    let fields = [(".notes", "leading"), ("notes", "plain"), ("equipment.notes", "nested")];
+    let values = fields.map(|(name, value)| (name.to_owned(), vec![value.to_owned()])).to_vec();
+    let xml = export_xfdf_values(values.clone(), "form.pdf");
+    assert_eq!(xfdf_values(xml.as_bytes()), Ok(values));
+    assert!(xml.contains(r#"<field name="equipment"><field name="notes">"#));
+}
+
 /// A name of a hundred thousand parts nested as deep, and writing it out recursed once per level
 /// until the stack overflowed, which aborts the process.
 #[test]

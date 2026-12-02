@@ -559,11 +559,26 @@ pub fn add_bookmark_at(
         return Err(OutlineError::EmptyTitle);
     }
     let dest = destination_at(doc, page, left, top)?;
+    add_bookmark_item(doc, parent_path, index, title, b"Dest", dest)
+}
+
+/// Insert an outline item whose action is a document JavaScript expression.
+pub fn add_script_bookmark(doc: &mut Document, parent_path: &[usize], index: usize, title: &str, script: &str) -> Result<Vec<usize>> {
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("JavaScript"));
+    action.set(b"JS".to_vec(), Object::String(PdfString::text(script)));
+    add_bookmark_item(doc, parent_path, index, title, b"A", Object::Dict(action))
+}
+
+fn add_bookmark_item(doc: &mut Document, parent_path: &[usize], index: usize, title: &str, key: &[u8], value: Object) -> Result<Vec<usize>> {
+    if title.trim().is_empty() {
+        return Err(OutlineError::EmptyTitle);
+    }
     let parent = container(doc, parent_path)?;
     let mut kids = children_of(doc, parent, &mut HashSet::from([parent]));
     let mut d = Dict::new();
     d.set(b"Title".to_vec(), Object::String(PdfString::text(title)));
-    d.set(b"Dest".to_vec(), dest);
+    d.set(key.to_vec(), value);
     let item = doc.add(Object::Dict(d));
     let at = index.min(kids.len());
     kids.insert(at, item);

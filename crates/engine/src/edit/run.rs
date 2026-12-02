@@ -9,6 +9,17 @@ use pdfcraft_content::Matrix;
 /// Whether the opening password allows an edit (§7.6.4.2, Table 22).
 pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Result<(), EditError> {
     match edit {
+        Edit::ScriptPages { changes }
+            if changes.iter().any(|change| matches!(change, pdfcraft_js::templates::Change::RemoveFields { .. })) =>
+        {
+            if !p.modify() {
+                Err(EditError::NotPermitted("removing form fields"))
+            } else if !p.assemble() && changes.iter().any(|change| !matches!(change, pdfcraft_js::templates::Change::RemoveFields { .. })) {
+                Err(EditError::NotPermitted("page changes"))
+            } else {
+                Ok(())
+            }
+        }
         Edit::RotatePages { .. }
         | Edit::DeletePages { .. }
         | Edit::MovePages { .. }
@@ -24,6 +35,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         // "Assemble the document: insert, rotate or delete pages and create bookmarks" (Table 22).
         | Edit::AddBookmark { .. }
         | Edit::RenameBookmark { .. }
+        | Edit::ScriptBookmarks { .. }
+        | Edit::ScriptPages { .. }
         | Edit::DeleteBookmark { .. }
         | Edit::MoveBookmark { .. }
         | Edit::SetBookmarkPage { .. }
@@ -554,7 +567,71 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+fn template_redaction_error() -> EditError {
+    EditError::Invalid(
+        "a batch that applies redactions can't also spawn template pages: the copies can't be checked against the marks; the document was not changed"
+            .into(),
+    )
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
+fn import_script_icons(
+    doc: &mut pdfcraft_cos::Document,
+    bytes: &std::sync::Arc<Vec<u8>>,
+    changes: &[pdfcraft_forms::FieldChange],
+) -> Result<Vec<pdfcraft_forms::FieldChange>, EditError> {
+    use pdfcraft_cos::{ObjRef, Object};
+    use pdfcraft_js::selected_pdf::SOURCE_ICON;
+
+    let ids: std::collections::BTreeSet<_> = changes.iter().filter_map(|change| change.icon.flatten()).filter(|id| id & SOURCE_ICON != 0).collect();
+    if ids.is_empty() {
+        return Ok(changes.to_vec());
+    }
+    let source = crate::sources::source_document_if(bytes, None, |d| d.permissions().is_none_or(|p| p.copy()))
+        .map_err(|problem| EditError::Source(format!("selected PDF: {problem}")))?;
+    let refs = ids
+        .iter()
+        .map(|id| {
+            let id = id & !SOURCE_ICON;
+            let reference = ObjRef::new((id >> 16) as u32, id as u16);
+            match &*source.get(reference) {
+                Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form") => Ok(Object::Ref(reference)),
+                _ => Err(EditError::Invalid("selected button icon is not a form".into())),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let copied = pdfcraft_organize::import_value(doc, &source, &Object::Array(refs))?;
+    let refs = copied.as_array().filter(|refs| refs.len() == ids.len()).ok_or_else(|| EditError::Invalid("could not copy button icons".into()))?;
+    let mapping = ids.into_iter().zip(refs).collect::<std::collections::BTreeMap<_, _>>();
+    let mut changes = changes.to_vec();
+    for change in &mut changes {
+        if let Some(id) = change.icon.flatten().filter(|id| id & SOURCE_ICON != 0) {
+            let reference =
+                mapping.get(&id).and_then(|object| object.as_ref()).ok_or_else(|| EditError::Invalid("could not copy button icon".into()))?;
+            change.icon = Some(Some((u64::from(reference.num) << 16) | u64::from(reference.generation)));
+        }
+    }
+    Ok(changes)
+}
+
+fn run_script_changes(
+    doc: &mut pdfcraft_cos::Document,
+    changes: &[pdfcraft_forms::FieldChange],
+    selected_icon_source: Option<&std::sync::Arc<Vec<u8>>>,
+    cx: &mut EditCtx,
+) -> Result<(), EditError> {
+    let imported = selected_icon_source.map(|bytes| import_script_icons(doc, bytes, changes)).transpose()?;
+    let changes = imported.as_deref().unwrap_or(changes);
+    match cx.js.as_mut() {
+        Some(js) => {
+            js.invalidate_field_snapshots();
+            pdfcraft_forms::apply_script_changes(doc, changes, js)?;
+        }
+        None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
+    }
+    Ok(())
+}
+
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
         Edit::RotatePages { pages, degrees } => pdfcraft_organize::rotate_pages(doc, pages, *degrees)?,
@@ -576,6 +653,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             pdfcraft_organize::duplicate_pages(doc, pages, *at)?
         }
+        // Spawned pages have new identities, so the batch's redaction marks cannot check
+        // text subsequently written onto those copies.
+        Edit::SpawnTemplate { .. } if !cx.redaction_marks.is_empty() => return Err(template_redaction_error()),
         Edit::SpawnTemplate { name, at, rename } => {
             pdfcraft_organize::spawn_template(doc, name, *at, *rename)?;
         }
@@ -602,6 +682,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::add_bookmark_at(doc, parent, *index, title, *page, *left, *top)?;
         }
         Edit::RenameBookmark { path, title } => pdfcraft_organize::rename_bookmark(doc, path, title)?,
+        Edit::ScriptPages { changes } => {
+            if !cx.redaction_marks.is_empty() && changes.iter().any(|c| matches!(c, pdfcraft_js::templates::Change::Spawn { .. })) {
+                return Err(template_redaction_error());
+            }
+            crate::js::apply_page_changes(doc, changes)?;
+        }
+        Edit::ScriptBookmarks { changes } => crate::js::apply_bookmark_changes(doc, changes)?,
         Edit::DeleteBookmark { path } => pdfcraft_organize::delete_bookmark(doc, path)?,
         Edit::MoveBookmark { from, to_parent, index } => {
             pdfcraft_organize::move_bookmark(doc, from, to_parent, *index)?;
@@ -778,13 +865,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let typed = if laid_out { xfa::typed_date(doc, cx.xfa.as_deref(), name, value) } else { None };
             set(doc, typed.as_ref().unwrap_or(value))?;
         }
-        Edit::ApplyScriptChanges { changes } => match cx.js.as_mut() {
-            Some(js) => {
-                js.invalidate_field_snapshots();
-                pdfcraft_forms::apply_script_changes(doc, changes, js)?;
-            }
-            None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
-        },
+        Edit::ApplyScriptChanges { changes, selected_icon_source } => run_script_changes(doc, changes, selected_icon_source.as_ref(), cx)?,
         Edit::XfaEvent { som, activity } => {
             let tpl = cx.xfa.clone().ok_or_else(|| EditError::Invalid("this is not a laid-out XFA form, or JavaScript is off".into()))?;
             let highlight = cx.highlight();
@@ -1204,7 +1285,7 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
     for (index, edit) in edits.iter().enumerate().rev() {
         match edit {
             Edit::ResetForm { .. } => script_writeback[index] = writes_values,
-            Edit::ApplyScriptChanges { changes } => writes_values = changes.iter().any(|change| change.value.is_some()),
+            Edit::ApplyScriptChanges { changes, .. } => writes_values = changes.iter().any(|change| change.value.is_some()),
             _ => writes_values = false,
         }
     }

@@ -12,7 +12,9 @@ its separate stack policy). Document scripts initialize once with `Doc/Open`, be
 button, console, format, validate and calculate scripts then share that context. Field objects
 read the latest snapshot supplied by the engine, including objects retained by earlier scripts.
 Exposed Field objects are cached by PDF object identity; synthetic fields use name keys. Separate documents cannot share globals or
-icon objects. `eval` and dynamic Function construction remain disabled.
+icon objects. Retained document sessions allow `eval` and dynamic Function construction with
+the same parser, loop and recursion guards, an 8 MiB per-source limit and a 16 MiB
+per-event compilation budget. Stateless runners continue to refuse dynamic compilation.
 
 Changing the document-script sources recreates the context. Closing, reopening, reloading,
 Revert, disabling JavaScript, and saving a full rewrite release/reset the context. Incremental saves retain it. A rewrite can reuse PDF object numbers, so old Field and icon objects must not be carried across it. PDF Undo/Redo restores PDF state;
@@ -24,7 +26,10 @@ and comma-separated sibling expressions reset only their own level; comparisons 
 Keyword unary/new chains share the prefix
 depth bound of 64. These conservative limits protect recursive parser/compiler paths before
 execution on the smaller worker stack. Boundary and refusal cases run in subprocess regressions.
-These bounds do not establish a hard JavaScript heap quota.
+These bounds do not establish a hard JavaScript heap quota. Native operations have
+a shared 10-second deadline, increased to 30 seconds for more than 1,024 fields
+or more than 1 MiB of document libraries. Explicit shorter callback deadlines
+remain authoritative; the native viewer uses the same operation allowance.
 
 `calculateNow()` evaluates the current calculation list synchronously, in `/CO` order, using
 pending writes. Later statements in the same invocation see the new values. The caller's
@@ -134,6 +139,28 @@ a page action or timer is one undoable edit.
 
 `this.getOCGs()` lists the document's layers (`name`, `state`, `initState`); setting
 `ocg.state` turns a layer as the Layers panel does.
+
+## Standalone documents
+
+The standalone spell sheet and adventure log use a console handoff. The source runs
+`extractPages({nStart: 0, nEnd: 4})` for the spell sheet or ends at index 3 for the adventure
+log. The viewer opens the inclusive range in a new unsaved tab with its fields and document
+libraries. The next console script runs against that tab's own document, where it can remove
+unused libraries, set document information, turn pages into hidden templates, and fill fields.
+
+`importDataObject({cName: "Guide.pdf", cDIPath: ...})` asks the viewer to select the file to
+embed under the supplied attachment name. The picker owns the path. Cancelling skips the
+attachment, and the generated tab remains available. Use Save As on that tab after the follow-up.
+Both calls return JavaScript `undefined`. The host carries out the requested file operation
+after the console invocation. Source preparation can remove fields by name or
+group with `removeField`. The follow-up can add JavaScript bookmarks with
+`bookmarkRoot.createChild`, including nested children and their styles.
+
+With `js_run`, the extraction result is in `standalone[0].document`. Pass its document ID to
+the follow-up invocation. Supply `attachment_input` on that call to select a file under the read
+root, or omit it to cancel the import. Save the finished document with `doc_save` under the write
+root. When a call only needs the extracted pages, `out` writes the extract directly under the
+write root and `open: true` also opens it for further editing.
 
 ## Automation
 

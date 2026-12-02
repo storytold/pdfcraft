@@ -108,6 +108,13 @@ pub enum Edit {
         path: Vec<usize>,
         title: String,
     },
+    /// Property changes made through JavaScript's live bookmark objects.
+    ScriptBookmarks {
+        changes: Vec<pdfcraft_js::bookmarks::Change>,
+    },
+    ScriptPages {
+        changes: Vec<pdfcraft_js::templates::Change>,
+    },
     /// Delete a bookmark and the bookmarks under it.
     DeleteBookmark {
         path: Vec<usize>,
@@ -476,6 +483,7 @@ pub enum Edit {
     /// read-only, required and visibility.
     ApplyScriptChanges {
         changes: Vec<pdfcraft_forms::FieldChange>,
+        selected_icon_source: Option<std::sync::Arc<Vec<u8>>>,
     },
     /// An XFA form's scripted event (a button's `click`, say) on the object at `som`: what the
     /// script changes (values, rows, visibility) is applied and the form laid out again.

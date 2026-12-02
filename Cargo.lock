@@ -6447,6 +6447,7 @@ version = "0.23.1"
 dependencies = [
  "boa_engine",
  "chrono",
+ "serde_json",
 ]
 
 [[package]]

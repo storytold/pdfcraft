@@ -527,6 +527,28 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// Extract a standalone AcroForm for the second stage of a console workflow.
+    pub fn extract_script_pages(&self, id: DocId, start: usize, end: usize) -> Result<Arc<Vec<u8>>, EditError> {
+        let src = self.cos(id)?;
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::NotPermitted("extracting pages"));
+        }
+        let count = pdfcraft_organize::page_count(src)?;
+        if start > end || end >= count {
+            return Err(EditError::Write("invalid extraction page range".into()));
+        }
+        let mut out = pdfcraft_organize::extract_pages(src, &(start..=end).collect::<Vec<_>>())?;
+        for (key, value) in pdfcraft_organize::custom_info(src) {
+            if pdfcraft_organize::check_custom_key(&key).is_ok() {
+                pdfcraft_organize::set_info(&mut out, &key, &value)?;
+            }
+        }
+        for (name, script) in pdfcraft_forms::document_scripts_named(src) {
+            pdfcraft_forms::set_document_script(&mut out, &name, Some(&script))?;
+        }
+        self.write_new(&out)
+    }
+
     /// Split the document into several new PDFs.
     pub fn split(&self, id: DocId, by: &pdfcraft_organize::SplitBy) -> Result<Vec<SplitPart>, EditError> {
         let src = self.cos(id)?;

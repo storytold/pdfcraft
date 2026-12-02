@@ -74,7 +74,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSBundle", "NSURL", "NSString", "NSError"] }
 block2 = "0.6"
 plist = "1.10"
-# Query and read Finder association attributes without following symbolic links.
+
+[target.'cfg(unix)'.dependencies]
+# Read Finder attributes and open script-selected files without waiting on FIFOs.
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]

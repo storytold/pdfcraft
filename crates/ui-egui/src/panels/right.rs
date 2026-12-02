@@ -134,6 +134,17 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
             Some(doc) => app.views[index].go_to_dest(p, dest, &doc.info),
             None => app.views[index].go_to_page(p),
         },
+        Some(Nav::Action(pdfcraft_render::LinkTarget::JavaScript(script))) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if app.commit_form_typing(ui.ctx()) {
+                app.start_script_with(id, |session| session.start_bookmark_javascript(id, &script));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = script;
+                app.notify_tr("Scripted bookmarks require the desktop app");
+            }
+        }
         Some(Nav::Action(target)) => {
             if let Some((source, file, destination)) = crate::canvas::follow_link(app, index, Some(target)) {
                 app.open_remote_link(source, file, destination);

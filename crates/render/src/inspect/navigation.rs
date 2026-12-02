@@ -210,6 +210,7 @@ impl<'a> Inspector<'a> {
         let mut seen = HashSet::new();
         // The listed bookmarks in outline order, with their depth.
         let mut listed: Vec<(usize, OutlineItem)> = Vec::new();
+        let mut scripts = super::annotations::LinkScripts::default();
         // One entry per open level: its next sibling, or `None` once that run of siblings has ended.
         let mut levels: Vec<Option<&'a Object>> = vec![Some(first)];
         let mut more = false;
@@ -236,6 +237,9 @@ impl<'a> Inspector<'a> {
             let action = match d.get(b"Dest").ok().and_then(|dest| self.dest(dest, 0)) {
                 Some((page, view)) => Some(LinkTarget::Page(page, view)),
                 None => d.get(b"A").ok().and_then(|a| self.dict(a)).and_then(|a| match a.get(b"S") {
+                    Ok(_) if self.name(a, b"S").as_deref() == Some("JavaScript") => {
+                        Some(self.link_script(a, &mut scripts).map_or_else(|| LinkTarget::Other("JavaScript".into()), LinkTarget::JavaScript))
+                    }
                     Ok(_) => self.action_target(a, text_budget),
                     Err(_) => a.get(b"D").ok().and_then(|dest| self.dest(dest, 0)).map(|(page, view)| LinkTarget::Page(page, view)),
                 }),
