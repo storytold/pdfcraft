@@ -432,7 +432,7 @@ fn shift_click_selects_a_range_and_moves_it() {
     h.run_steps(3);
     assert_eq!(page_texts(h.state()), ["Page 3", "Page 1", "Page 2", "Page 4"]);
     // The moved pages stay selected at their new position, so repeated clicks keep moving them.
-    assert_eq!(h.state().views[0].selected.items.iter().copied().collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(h.state().views[0].selected.items.to_vec(), [1, 2]);
     // The pointer still rests on the button, whose tooltip carries its name too.
     h.get_by_role_and_label(Role::Button, "Move later").click();
     h.run_steps(3);
@@ -813,6 +813,7 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
             app.open_path(f);
         })
     });
+    support::wait_until(&mut h, "opened files", |app| app.views.len() == 3);
     h.state_mut().views[1].go_to_page(3);
     h.state_mut().active = Some(1);
     h.run_steps(4);
@@ -822,7 +823,7 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
         app.apply_settings(&settings);
         app.reopen_last_files(&[]);
     });
-    h.run_steps(4);
+    support::wait_until(&mut h, "reopened files", |app| app.views.len() == 3);
     let app = h.state();
     assert_eq!(open_paths(app), files, "the same files, in the same order");
     assert_eq!(app.active, Some(1), "b.pdf is in front again");
@@ -914,7 +915,7 @@ fn opening_a_missing_file_fails_and_tells_the_user() {
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
     h.run_steps(4);
     assert!(h.state().views.is_empty());
-    assert!(support::shown_notice(&mut h).is_some(), "the failure is still reported to the user");
+    assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
 
 #[test]
@@ -944,7 +945,7 @@ fn opening_a_file_whose_copy_vanished_from_disk_focuses_its_tab() {
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1, "no second tab");
     assert_eq!(h.state().active, Some(0), "the open tab is focused");
-    assert!(support::shown_notice(&mut h).is_none(), "no read error: the file is never read again");
+    assert!(support::shown_notice(&h).is_none(), "no read error: the file is never read again");
 }
 
 #[test]
@@ -1220,8 +1221,8 @@ fn a_custom_property_whose_name_the_tools_refuse_is_listed_and_left_alone() {
         }
     });
     h.run_steps(4);
-    for name in ["Client name", "Project ", "Dept\u{FFFD}"] {
-        h.get_by_label(name).click();
+    for (name, value) in [("Client name", "Acme"), ("Project ", "Padded"), ("Dept\u{FFFD}", "Sales")] {
+        h.get_by_label(&format!("{name}, {value}")).click();
         h.run_steps(3);
         for button in ["Update", "Delete"] {
             assert!(h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled(), "{button} is off for {name:?}");
@@ -1231,7 +1232,7 @@ fn a_custom_property_whose_name_the_tools_refuse_is_listed_and_left_alone() {
     type_into(&mut h, "Name:", "Revision");
     assert!(h.get_by_role_and_label(Role::Button, "Add").accesskit_node().is_disabled(), "Add would overwrite the number");
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Value:").value().as_deref(), Some("Sales"));
-    h.get_by_label_contains("Project").click();
+    h.get_by_label("Project, Apollo").click();
     h.run_steps(3);
     clear(&mut h, "Value:");
     type_into(&mut h, "Value:", "Gemini");
@@ -2802,7 +2803,7 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         }
     }
     // Wide: one line. Narrower: wrapped. Narrowest: actions stack below the message.
-    for (width, wraps) in [(1700.0, false), (1600.0, true), (1250.0, false), (900.0, false)] {
+    for (width, wraps) in [(1700.0, false), (1550.0, true), (1250.0, false), (900.0, false)] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 800.0)).build_eframe(|cc| {
             crate::support::install_runtime(&cc.egui_ctx);
             {
@@ -3063,20 +3064,20 @@ fn copying_out_of_a_document_honours_its_security() {
 
     let (mut h, copies) = open("pw");
     assert!(!copy(&mut h, &copies), "⌘C copies nothing");
-    assert_eq!(support::shown_notice(&mut h).as_deref(), refused);
+    assert_eq!(support::shown_notice(&h).as_deref(), refused);
     for command in ["edit.snapshot", "export.image", "export.text", "export.docx", "export.pptx", "export.html", "export.rtf", "export.all_images"] {
         // A fresh window per command: the notice of the one before would still be showing.
         let (mut h, _) = open("pw");
         assert!(!h.execute(command), "{command} is refused");
         h.run_steps(2);
-        assert_eq!(support::shown_notice(&mut h).as_deref(), refused, "{command} says why");
+        assert_eq!(support::shown_notice(&h).as_deref(), refused, "{command} says why");
         assert!(h.state().dialogs.is_empty(), "no export dialog");
     }
     // The snapshot tool, chosen on another tab, takes nothing here either.
     h.set_option("quick", "snapshot").unwrap();
     snapshot(&mut h);
     assert!(h.state().last_snapshot.is_none());
-    assert_eq!(support::shown_notice(&mut h).as_deref(), refused);
+    assert_eq!(support::shown_notice(&h).as_deref(), refused);
 
     let (mut h, copies) = open("owner");
     assert!(copy(&mut h, &copies), "the owner may copy");
@@ -3279,7 +3280,7 @@ fn dragging_thumbnails_reorders_pages() {
     let after = page_texts(h.state());
     assert_eq!(after, vec![before[1].clone(), before[2].clone(), before[0].clone(), before[3].clone()], "{after:?}");
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Move page"));
-    let sel: Vec<usize> = h.state().views[0].selected.items.iter().copied().collect();
+    let sel: Vec<usize> = h.state().views[0].selected.items.to_vec();
     assert_eq!(sel, vec![2], "the moved page stays selected");
 }
 
@@ -3325,7 +3326,7 @@ fn dragging_with_the_copy_modifier_copies_the_pages_into_the_gap() {
     let after = page_texts(h.state());
     assert_eq!(after, vec![before[0].clone(), before[1].clone(), before[2].clone(), before[0].clone()], "{after:?}");
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Duplicate page"));
-    let sel: Vec<usize> = h.state().views[0].selected.items.iter().copied().collect();
+    let sel: Vec<usize> = h.state().views[0].selected.items.to_vec();
     assert_eq!(sel, vec![3], "the copy is selected");
 }
 
@@ -3355,7 +3356,7 @@ fn option_copies_and_ctrl_moves_when_the_context_reports_macos() {
     page_drag(&mut h, from, to, Modifiers::ALT);
     assert_eq!(page_texts(h.state()), vec![before[0].clone(), before[1].clone(), before[2].clone(), before[0].clone()], "Option copies on macOS");
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Duplicate page"));
-    let sel: Vec<usize> = h.state().views[0].selected.items.iter().copied().collect();
+    let sel: Vec<usize> = h.state().views[0].selected.items.to_vec();
     assert_eq!(sel, vec![3], "the copy is selected");
 }
 
@@ -3370,7 +3371,7 @@ fn copying_cutting_and_pasting_pages() {
     h.run_steps(2);
     let after = page_texts(h.state());
     assert_eq!(after, vec![before[0].clone(), before[1].clone(), before[2].clone(), before[0].clone(), before[3].clone()], "pasted after page 3");
-    let sel: Vec<usize> = h.state().views[0].selected.items.iter().copied().collect();
+    let sel: Vec<usize> = h.state().views[0].selected.items.to_vec();
     assert_eq!(sel, vec![3], "the pasted page is selected");
     // Cut page 2 and paste it at the end.
     h.state_mut().views[0].select_pages(&[1]);
@@ -3895,7 +3896,7 @@ fn a_paragraph_whose_edit_fails_stays_open_with_its_typing() {
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
     h.run_steps(3);
-    let notice = support::shown_notice(&mut h);
+    let notice = support::shown_notice(&h);
     let s = h.state();
     assert!(notice.as_ref().is_some_and(|m| m.starts_with("Edit text failed")), "the failure is said: {notice:?}");
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), None, "nothing was applied");
@@ -6022,7 +6023,7 @@ fn an_ordinary_paragraph_drag_refusal_never_rewrites_the_text() {
     assert!(doc.can_undo().is_none());
     assert!(!doc.dirty);
     assert_dragged_paragraphs(&dragged_paragraphs(&h), &before);
-    assert!(support::shown_notice(&mut h).unwrap().contains("Text used as a clipping path cannot be moved with this selection."));
+    assert!(support::shown_notice(&h).unwrap().contains("Text used as a clipping path cannot be moved with this selection."));
 }
 
 /// A delete the engine refuses (text used as a clipping path) leaves the document as it was and
@@ -6045,7 +6046,7 @@ fn a_refused_delete_keeps_the_object_selection() {
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.edit_generation(), &doc.bytes), (generation, &bytes), "the refused delete changed nothing");
     assert!(doc.can_undo().is_none());
-    assert!(support::shown_notice(&mut h).is_some(), "the refusal is reported");
+    assert!(support::shown_notice(&h).is_some(), "the refusal is reported");
     h.get_by_label("1 object selected");
 }
 
@@ -6274,6 +6275,9 @@ fn pages_panel_escape_clears_and_deleted_pages_leave_the_selection() {
     h.state_mut().views[0].select_pages(&[3, 4]);
     assert!(h.execute("page.delete"));
     h.run_steps(3);
+    // The command's ask opens the dialog; Delete confirms the deletion.
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
     assert_eq!(page_texts(h.state()).len(), 3);
     assert!(picked(&h).iter().all(|p| *p < 3), "{:?}", picked(&h));
 }
@@ -6310,7 +6314,7 @@ fn dragging_pages_panel_thumbnails_reorders_pages() {
     assert_eq!(after, vec![before[2].clone(), before[0].clone(), before[1].clone(), before[3].clone()], "{after:?}");
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Move page"));
     let view = &h.state().views[0];
-    assert_eq!(view.selected.items.iter().copied().collect::<Vec<_>>(), vec![0], "the moved page stays selected");
+    assert_eq!(view.selected.items.to_vec(), vec![0], "the moved page stays selected");
 }
 
 #[test]
@@ -6396,6 +6400,9 @@ fn deleting_pages_from_the_pages_panel_menu() {
     let at = panel_thumb(&h, "Page 2");
     right_click_at(&mut h, at);
     h.get_by_label("Delete pages").click();
+    h.run_steps(3);
+    // The ask opens the dialog; Delete confirms the deletion.
+    h.get_by_label("Delete").click();
     h.run_steps(4);
     assert_eq!(page_texts(h.state()), ["Page 1", "Page 3", "Page 4"]);
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Delete page"));
@@ -6416,7 +6423,7 @@ fn the_delete_key_deletes_pages_picked_in_the_pages_panel_but_never_every_page()
     let (p1, p3) = (panel_thumb(&h, "Page 1"), panel_thumb(&h, "Page 3"));
     h.hover_at(p3);
     h.run_steps(1);
-    assert_eq!(h.state().views[0].selected.items.iter().copied().collect::<Vec<_>>(), vec![0, 1, 2]);
+    assert_eq!(h.state().views[0].selected.items.to_vec(), vec![0, 1, 2]);
     // Every page picked: Delete does nothing, and the menu item is off.
     h.key_press(Key::Delete);
     h.run_steps(3);
@@ -6431,6 +6438,9 @@ fn the_delete_key_deletes_pages_picked_in_the_pages_panel_but_never_every_page()
     h.run_steps(1);
     h.key_press(Key::Delete);
     h.run_steps(4);
+    // The ask opens the dialog; Delete confirms the deletion of pages 2 and 3.
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
     assert_eq!(page_texts(h.state()), ["Page 1"]);
     assert_eq!(h.state().views[0].current(), 0);
 }
@@ -6459,7 +6469,7 @@ fn host_dirty_hears_when_unsaved_work_appears_and_goes() {
 fn one_editor_contains_mixed_styles_and_visual_rows() {
     let _gpu = gpu();
     let bytes = source_font_fixture_with_text(
-        "BT 0 0.2 0.5 rg /F1 1 Tf 18 0 0 18 20 240 Tm (Heading) Tj ET \
+        "BT 0 0.2 0.5 rg /F2 1 Tf 18 0 0 18 20 240 Tm (Heading) Tj ET \
          BT 0 g /F2 12 Tf 20 215 Td (Plain ) Tj /F1 12 Tf 0 0.2 0.5 rg (bold) Tj /F2 12 Tf 0 g ( words) Tj ET \
          BT /F2 10 Tf 20 195 Td (Last row) Tj ET",
     );
@@ -6546,7 +6556,7 @@ fn one_editor_contains_mixed_styles_and_visual_rows() {
 fn the_caret_on_a_small_row_is_as_tall_as_that_row() {
     // It was one row of the region's first (18 pt) size tall, reaching into the row below.
     let bytes = source_font_fixture_with_text(
-        "BT 0 0.2 0.5 rg /F1 1 Tf 18 0 0 18 20 240 Tm (Heading) Tj ET \
+        "BT 0 0.2 0.5 rg /F2 1 Tf 18 0 0 18 20 240 Tm (Heading) Tj ET \
          BT 0 g /F2 12 Tf 20 215 Td (Plain ) Tj /F1 12 Tf 0 0.2 0.5 rg (bold) Tj /F2 12 Tf 0 g ( words) Tj ET \
          BT /F2 10 Tf 20 195 Td (Last row) Tj ET",
     );
@@ -8220,7 +8230,151 @@ fn delete_with_the_pointer_on_the_pages_panel_deletes_a_page() {
     h.run_steps(2);
     h.key_press(egui::Key::Delete);
     h.run_steps(4);
+    // The ask opens the dialog; Delete confirms the page goes.
+    h.get_by_label("Delete").click();
+    h.run_steps(4);
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "a page goes");
+}
+
+/// An edit that runs between the Pages panel capturing the pages and the ask being processed
+/// makes those indices stale: the ask is dropped, so it never names the newer document.
+#[test]
+fn an_edit_before_the_pages_delete_ask_is_processed_drops_the_ask() {
+    let mut h = pages_panel(5);
+    let id = h.state().views[0].id;
+    let generation = h.state().session.get(id).unwrap().edit_generation();
+    // A queued move runs before the ask is processed, and the move succeeds: the captured pages
+    // no longer name the moved-to document.
+    h.state_mut().views[0].session.pending_edit = Some(pdfcraft_engine::Edit::MovePages { pages: vec![0], to: 5 });
+    h.state_mut().views[0].pending_action = Some(pdfcraft_ui_egui::canvas::ViewAction::ConfirmDeletePages { pages: vec![0], generation });
+    h.run_steps(4);
+    assert_eq!(page_texts(h.state()), ["Page 2", "Page 3", "Page 4", "Page 5", "Page 1"], "the move ran");
+    assert!(!crate::support::dialog_open(&h), "the stale ask is dropped");
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 5);
+}
+
+/// Cancel in the pages delete ask deletes nothing: the ask closes, the pages stay, and the ask
+/// carries nothing after it — confirming again queues no deletion either.
+#[test]
+fn cancel_in_the_pages_delete_ask_deletes_nothing() {
+    let mut h = pages_panel(5);
+    let ctx = h.ctx.clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!crate::support::dialog_open(&h), "the ask is closed");
+    assert_eq!(page_texts(h.state()).len(), 5, "cancel deletes nothing");
+    // The draft went with it: a confirm after the cancel queues nothing.
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// Dismissing the pages delete ask (Escape) deletes nothing and drops the ask with it.
+#[test]
+fn dismissing_the_pages_delete_ask_deletes_nothing() {
+    let mut h = pages_panel(5);
+    let ctx = h.ctx.clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!crate::support::dialog_open(&h), "the ask is dismissed");
+    assert_eq!(page_texts(h.state()).len(), 5, "dismissing deletes nothing");
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// A document that changed while the pages delete ask was open deletes nothing: those indices
+/// would name the newer document's pages.
+#[test]
+fn a_document_changed_behind_the_open_pages_delete_ask_deletes_nothing() {
+    let mut h = pages_panel(5);
+    let ctx = h.ctx.clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    // An edit runs behind the open ask: confirming must not apply the captured pages to it.
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![1], degrees: 90 });
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).len(), 5, "the changed document deletes nothing");
+    // The draft went with it: a second confirm queues nothing either.
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// After deleting pages through the confirmation, the selection and Shift-click anchor are
+/// cleared, so a subsequent Shift-click ranges from the new current page.
+#[test]
+fn shift_click_anchor_resets_after_page_deletion() {
+    let mut h = harness(6, |_| {});
+    let ctx = h.ctx.clone();
+
+    // Click Page 2 (idx 1).
+    h.state_mut().views[0].view.current = 1;
+    h.state_mut().views[0].clear_page_selection(Some(1));
+    // Select Page 2 and Page 3.
+    h.state_mut().views[0].selected = craft::behavior::Selection::new(vec![1, 2], Some(2), Some(1));
+    assert_eq!(h.state().views[0].selected.items, vec![1, 2]);
+
+    // Request deletion of pages 1 and 2, then confirm.
+    h.state_mut().request_delete_pages(0, vec![1, 2]);
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().info.pages.len(), 4);
+    assert_eq!(h.state().views[0].current(), 1);
+    assert!(h.state().views[0].selected.items.is_empty(), "selection is cleared");
+
+    // Shift-click original Page 6 (now index 3 in the 4-page doc):
+    // In craft framework Selection, extend_to extends from anchor (which clear_page_selection(None) reset)
+    // or falls back to current.
+    let anchor = h.state().views[0].selected.anchor.unwrap_or(h.state().views[0].current());
+    let low = anchor.min(3);
+    let high = anchor.max(3);
+    h.state_mut().views[0].selected = craft::behavior::Selection::new((low..=high).collect(), Some(3), Some(anchor));
+    // Range must be from current (1) to 3: [1, 2, 3] (original Pages 4, 5, 6), not [2, 3].
+    assert_eq!(h.state().views[0].selected.items, vec![1, 2, 3]);
+}
+
+/// When page deletion fails (e.g. disallowed by permissions or signed rewrite guard), the
+/// current page is preserved instead of remapping as if pages were removed.
+#[test]
+fn preserve_current_page_when_deletion_fails() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = scripted_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, protected("", "owner", 0b0100)).expect("fixture opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().info.pages.len(), 2);
+
+    // Navigate to Page 2 (idx 1).
+    h.state_mut().views[0].view.current = 1;
+
+    // Request deleting Page 2 and confirm.
+    h.state_mut().request_delete_pages(0, vec![1]);
+    h.state_mut().confirm_delete_pages(&ctx);
+    h.run_steps(3);
+
+    // Deletion was rejected: both pages remain, and view stays on Page 2.
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().info.pages.len(), 2);
+    assert_eq!(h.state().views[0].current(), 1);
 }
 
 /// In crop mode, a right-click on another picture selects it for its menu, as without crop mode. It
@@ -8644,7 +8798,7 @@ fn page_properties_does_not_apply_after_the_document_changes() {
     h.run_steps(3);
     assert!(h.state().dialogs.is_empty());
     assert_eq!(
-        support::shown_notice(&mut h).as_deref(),
+        support::shown_notice(&h).as_deref(),
         Some("The document changed while the dialog was open, so nothing was changed. Open Page properties again to set the tab order.")
     );
     let doc = h.state().session.get(id).unwrap();
@@ -9620,7 +9774,7 @@ fn printer_marks_are_added_from_the_dialog_and_removed() {
     assert!(doc.marks().contains(&pdfcraft_engine::MarkKind::PrinterMarks));
     // No trim box: the whole page is the trim box, so the page grew 36 pt a side for the marks.
     assert!((doc.info.pages[0].width - (before + 72.0)).abs() < 0.5, "{} → {}", before, doc.info.pages[0].width);
-    assert_eq!(support::shown_notice(&mut h).unwrap(), "Printer marks added");
+    assert_eq!(support::shown_notice(&h).unwrap(), "Printer marks added");
     assert!(h.execute("prepress.marks.remove"));
     h.run_steps(3);
     let doc = h.state().session.get(id).unwrap();
@@ -9658,13 +9812,13 @@ fn convert_colours_from_the_dialog() {
     // The mode bar has a "Convert" too: the dialog's button is the last one.
     h.query_all_by_label("Convert").last().unwrap().click();
     h.run_steps(3);
-    assert_eq!(support::shown_notice(&mut h).unwrap(), "Converted 2 colours and 0 pictures on 1 pages");
+    assert_eq!(support::shown_notice(&h).unwrap(), "Converted 2 colours and 0 pictures on 1 pages");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Convert colours"));
     assert!(h.execute("prepress.convert_colors"));
     h.run_steps(2);
     h.query_all_by_label("Convert").last().unwrap().click();
     h.run_steps(3);
-    assert_eq!(support::shown_notice(&mut h).unwrap(), "Nothing on those pages needed converting");
+    assert_eq!(support::shown_notice(&h).unwrap(), "Nothing on those pages needed converting");
 }
 
 /// Print production ▸ Fix hairlines: the dialog widens zero-width and too-thin
@@ -9695,14 +9849,14 @@ fn fix_hairlines_from_the_dialog() {
     h.get_by_label("Type 3 font glyphs");
     h.get_by_label("Fix").click();
     h.run_steps(3);
-    assert_eq!(support::shown_notice(&mut h).unwrap(), "Fixed 1 hairline on 1 page");
+    assert_eq!(support::shown_notice(&h).unwrap(), "Fixed 1 hairline on 1 page");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Fix hairlines"));
     // Nothing left: told, and no new undo step.
     assert!(h.execute("prepress.hairlines"));
     h.run_steps(2);
     h.get_by_label("Fix").click();
     h.run_steps(3);
-    assert_eq!(support::shown_notice(&mut h).unwrap(), "No hairlines found on those pages");
+    assert_eq!(support::shown_notice(&h).unwrap(), "No hairlines found on those pages");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Fix hairlines"));
 }
 
@@ -9731,7 +9885,7 @@ fn fix_hairlines_notice_uses_singular_and_plural() {
     h.run_steps(2);
     h.get_by_label("Fix").click();
     h.run_steps(3);
-    assert_eq!(support::shown_notice(&mut h).unwrap(), "Fixed 2 hairlines on 1 page");
+    assert_eq!(support::shown_notice(&h).unwrap(), "Fixed 2 hairlines on 1 page");
 }
 
 /// The Read mode command (not the mode bar) applies a paragraph still open in the editor, as
@@ -10368,7 +10522,10 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".into(),
     ];
-    let body = "BT /F1 24 Tf 20 200 Td (Heading) Tj /F1 12 Tf 0 -25 Td (Paragraph) Tj ET";
+    // The heading is close enough in size to stay in the paragraph (a much larger one is a block
+    // of its own), and Times goes on one word of the second row: a row set wholly in another
+    // family is a paragraph of its own.
+    let body = "BT /F1 16 Tf 20 200 Td (Heading) Tj /F1 12 Tf 0 -25 Td (Body text in a Paragraph) Tj ET";
     objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
     let mut pdf = Vec::from(b"%PDF-1.7\n");
     let mut xref = Vec::new();
@@ -11488,6 +11645,83 @@ fn affine_review_cropped_rotation_preview_matches_saved_corners() {
             "the saved corners are the original corners turned a quarter about the centre: clip={clip:?} rotation={rotation}: {turned:?} != {committed:?}"
         );
     }
+}
+
+/// Edit text & images: a click through the transparent margin of a picture selects the picture
+/// below it, and a click where it shows selects it. Once selected, a picture keeps its whole frame.
+#[test]
+fn a_click_through_a_pictures_transparent_margin_selects_the_picture_below() {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8";
+    // The top picture's soft mask shows its top-right quarter only.
+    let mask: Vec<u8> = [[0, 0, 255, 255], [0, 0, 255, 255], [0; 4], [0; 4]].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Low 5 0 R /Top 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q"),
+        stream(&format!("{image} /ColorSpace /DeviceRGB"), &[0x80; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceRGB /SMask 7 0 R"), &[0x40; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceGray"), &mask),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        bytes.extend_from_slice(o);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let harness = || {
+        let bytes = bytes.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 800.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "overlap.pdf", None, bytes).unwrap();
+            app
+        });
+        h.run_steps(4);
+        assert!(h.execute("edit.edit_text"));
+        h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::Page;
+        h.run_steps(4);
+        h
+    };
+    let click = |h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32| {
+        let id = h.state().views[0].id;
+        let info = h.state().session.get(id).unwrap().info.pages[0].clone();
+        let page = h.state().views[0].page_screen_rect(0).unwrap();
+        let v = info.user_to_view(x, y);
+        let p = page.min + egui::vec2(v[0], v[1]) * (page.width() / info.width);
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(3);
+        h.state().views[0].session.image_selection.as_ref().map(|s| s.index)
+    };
+    // With nothing selected: where the top picture shows, it is picked; through its transparent
+    // three quarters, the picture below is.
+    for ((x, y), want) in [((70.0, 70.0), 0), ((150.0, 150.0), 1), ((100.0, 100.0), 0), ((115.0, 145.0), 1)] {
+        let mut h = harness();
+        assert_eq!(click(&mut h, x, y), Some(want), "click at {x}, {y}");
+    }
+    // The selected picture's frame is its own, its transparent parts included.
+    let mut h = harness();
+    assert_eq!(click(&mut h, 150.0, 150.0), Some(1));
+    assert_eq!(click(&mut h, 100.0, 100.0), Some(1), "the selected picture keeps its frame");
 }
 
 /// The Escape that closes a dialog opened from a menu while a paragraph is being typed is the

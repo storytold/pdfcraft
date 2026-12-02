@@ -30,6 +30,9 @@ pub const AUTOSAVE_SECS: f64 = 60.0;
 /// `%LOCALAPPDATA%\PdfCraft\Recovery` on Windows, `$XDG_DATA_HOME/pdfcraft/recovery` elsewhere).
 /// What a crash left there is adopted into the current folder.
 pub fn default_dir() -> Option<PathBuf> {
+    if let Some(root) = crate::settings::nightly_profile_root() {
+        return Some(root.join("autosave"));
+    }
     if let Some(dir) = crate::settings::portable_dir() {
         return Some(dir.join("Recovery"));
     }
@@ -47,6 +50,9 @@ pub fn default_dir() -> Option<PathBuf> {
 /// into it. The app's constructor takes it through its services.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prepare_platform_recovery_dir() -> Option<PathBuf> {
+    if let Some(root) = crate::settings::nightly_profile_root() {
+        return Some(root.join("autosave"));
+    }
     let portable = crate::settings::portable_dir();
     let mode = if portable.is_some() { SettingsMode::SelfContained } else { SettingsMode::Platform };
     let dir = recovery_dir("PdfCraft", "pdfcraft", portable.as_deref(), mode, |k| std::env::var_os(k))?;
@@ -61,6 +67,9 @@ pub(crate) fn prepare_platform_recovery_dir() -> Option<PathBuf> {
 /// `…/PdfCraft/Dictionary` in the platform's per-user data folder. `None` where files are not
 /// kept (the web build).
 pub fn default_dictionary_dir() -> Option<PathBuf> {
+    if let Some(root) = crate::settings::nightly_profile_root() {
+        return Some(root.join("dictionary"));
+    }
     if let Some(dir) = crate::settings::portable_dir() {
         return Some(dir.join("Dictionary"));
     }
@@ -231,6 +240,7 @@ impl PdfCraftApp {
                 recovered: Some(entry.clone()),
                 then: None,
                 priority: craft::host::queue::Priority::VISIBLE,
+                target_group: None,
             });
         }
         #[cfg(target_arch = "wasm32")]
@@ -307,7 +317,6 @@ mod idle_tests {
     use std::time::Duration;
 
     use craft::host::{AppInfo, Host, ManualJobs, ScriptedFiles};
-    use craft::platform::autosave::RecoveryStore;
 
     pub(super) struct TestDir(PathBuf);
 
@@ -373,6 +382,8 @@ mod idle_tests {
     #[cfg(unix)]
     #[test]
     fn a_snapshot_that_is_not_a_regular_file_is_refused_at_once() {
+        use craft::platform::autosave::RecoveryStore;
+
         let dir = TestDir::new();
         let folder = dir.path().join("recovery");
         let meta = |name: &str| craft::platform::autosave::RecoveryMeta {
@@ -440,7 +451,7 @@ mod idle_tests {
         frame(&mut app, &ctx, base + Duration::from_secs(119));
         assert_eq!(std::fs::read(&copy).unwrap(), first);
         frame(&mut app, &ctx, base + Duration::from_secs(120));
-        assert_eq!(copies(&folder), [copy.clone()], "the same document replaces its existing snapshot");
+        assert_eq!(copies(&folder), std::slice::from_ref(&copy), "the same document replaces its existing snapshot");
         let second = std::fs::read(&copy).unwrap();
         assert_ne!(second, first);
         let mut recovered = pdfcraft_engine::Session::new();
@@ -480,7 +491,7 @@ mod idle_tests {
 #[cfg(test)]
 mod sidecar_tests {
     use super::idle_tests::{TestDir, app_in};
-    use super::*;
+
     use crate::SaveTarget;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -491,7 +502,7 @@ mod sidecar_tests {
     /// the document's file from then on.
     #[test]
     fn the_first_save_after_recovering_asks_instead_of_writing_the_sidecars_path() {
-        let ctx = &egui::Context::default();
+        let _ctx = &egui::Context::default();
         let ctx = &egui::Context::default();
         let dir = TestDir::new();
         let folder = dir.path().join("recovery");

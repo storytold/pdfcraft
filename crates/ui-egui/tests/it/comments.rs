@@ -339,7 +339,7 @@ trailer << /Root 1 0 R >>
     h.get_by_label("Blue").click();
     h.run_steps(3);
 
-    let notice = support::shown_notice(&mut h);
+    let notice = support::shown_notice(&h);
     let state = h.state();
     let doc = state.session.get(id).expect("document");
     assert_eq!(doc.comment_props(0, 0).and_then(|props| props.color), Some([1.0, 0.94, 0.0]), "the comment keeps its colour");
@@ -515,6 +515,143 @@ fn selected_text_shows_actions_and_underlines_without_changing_tools() {
     assert_eq!(c[0].subtype, "Underline");
     assert!(h.state().views[0].selected_text().is_none());
     assert_eq!(h.state().quick_tool, QuickTool::Select);
+}
+
+#[test]
+fn selected_text_menu_uses_compact_icon_buttons_for_actions() {
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+    for label in ["Add comment", "Highlight", "Underline", "Strikethrough", "Replace text", "Copy"] {
+        let btn = toolbar.get_by_label(label);
+        let rect = btn.rect();
+        assert!(rect.width() <= 32.0, "button '{label}' should be a compact icon button, got width {}", rect.width());
+    }
+    toolbar.get_by_label("Underline").click();
+    h.run_steps(3);
+    let c = comments(&h);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].subtype, "Underline");
+}
+
+#[test]
+fn selected_text_menu_opens_at_the_end_of_selected_text() {
+    let mut h = harness(|_| {});
+    // Select from glyph 0 ("The") to 18 ("fox").
+    h.state_mut().views[0].select_text(0, 0, 18);
+    h.run_steps(3);
+    let start_rect = h.state().views[0].glyph_screen_rect(0, 0).unwrap();
+    let end_rect = h.state().views[0].glyph_screen_rect(0, 18).unwrap();
+    let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+    let bar_rect = toolbar.rect();
+    let add_comment_btn = toolbar.get_by_label("Add comment").rect();
+    assert!(add_comment_btn.left() > start_rect.left(), "bar should open towards the end of the text, not at the start");
+    assert!(
+        (bar_rect.center().x - end_rect.right()).abs() < 16.0,
+        "bar center x {} should be at the forward selection endpoint {}",
+        bar_rect.center().x,
+        end_rect.right()
+    );
+}
+
+/// A backward same-page multiline selection (anchor on a lower line, head on an upper line)
+/// must anchor the toolbar to the head's line, not the last line of the selection.
+/// Regression for the bug where `bar_anchor` only recognised backward as cross-page.
+#[test]
+fn selected_text_menu_anchors_to_head_on_backward_same_page_multiline_selection() {
+    // Two lines on one page: "The quick brown fox" (glyphs 0-18) then "jumps over the dog" (19+).
+    let content = "BT /F1 14 Tf 20 150 Td (The quick brown fox) Tj 0 -24 Td (jumps over the dog) Tj ET";
+    let two_line_pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    )
+    .into_bytes();
+    let mut h = harness_with_bytes(two_line_pdf, |_| {});
+    // Wait for the second line's glyphs to be available.
+    crate::support::wait_until(&mut h, "text layer with two lines", |app| app.views[0].glyph_screen_pos(0, 20).is_some());
+    // Backward drag: anchor=25 (on "over", second line), head=4 (on "quick", first line).
+    // The toolbar should follow the head — the first line — not the last line of the selection.
+    let head_glyph = 4; // "quick" on the first line
+    let anchor_glyph = 25; // "over" on the second line
+    h.state_mut().views[0].select_text(0, anchor_glyph, head_glyph);
+    h.run_steps(3);
+    let head_rect = h.state().views[0].glyph_screen_rect(0, head_glyph).unwrap();
+    let anchor_rect = h.state().views[0].glyph_screen_rect(0, anchor_glyph).unwrap();
+    let bar_btn = h.get_by_label("Add comment").rect();
+    // The bar must be near the head (first line), above the anchor (second line).
+    assert!(
+        bar_btn.top() < anchor_rect.top(),
+        "bar top {} should be above the anchor line top {} (bar must follow the head, not anchor)",
+        bar_btn.top(),
+        anchor_rect.top()
+    );
+    assert!(
+        (bar_btn.bottom() - head_rect.bottom()).abs() < 48.0,
+        "bar bottom {} should be near the head line bottom {}",
+        bar_btn.bottom(),
+        head_rect.bottom()
+    );
+}
+
+#[test]
+fn selected_text_menu_does_not_spawn_when_using_comment_box() {
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    assert!(h.query_by_label("Replace text").is_some(), "selection bar appears on text select");
+
+    // Click Add comment to open the comment composer
+    h.get_by_label("Add comment").click();
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_some(), "composer is open");
+    assert!(h.query_by_label("Replace text").is_none(), "selection bar is hidden while composer is open");
+
+    // Type text into the composer and select text inside it
+    let composer_field = h.get_by_role_and_label(Role::MultilineTextInput, "Add a comment");
+    composer_field.type_text("Note text");
+    h.run_steps(2);
+
+    assert!(h.ctx.text_edit_focused());
+    assert!(h.query_by_label("Replace text").is_none(), "selection bar must not spawn when using comment box");
+}
+
+#[test]
+fn focusing_selection_toolbar_button_does_not_hide_the_toolbar() {
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    assert!(h.query_by_label("Replace text").is_some(), "selection bar appears on text select");
+
+    let add_comment_btn = h.get_by_label("Add comment");
+    add_comment_btn.focus();
+    h.run_steps(3);
+
+    assert!(h.ctx.memory(|m| m.focused().is_some()), "a widget is focused");
+    assert!(h.query_by_label("Replace text").is_some(), "toolbar remains visible when toolbar buttons are focused");
+}
+
+#[test]
+fn interacting_with_comment_box_does_not_select_page_text() {
+    let mut h = harness(|_| {});
+    h.set_option("quick", "note").unwrap();
+    click_pt(&mut h, (250.0, 180.0));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_some());
+    assert!(h.state().views[0].selected_text().is_none());
+
+    let composer_field = field(&h, "Add a comment");
+    composer_field.type_text("Hello comment world");
+    h.run_steps(2);
+
+    assert!(h.query_by_label("Replace text").is_none(), "selection actions bar is not shown");
+    assert!(h.state().views[0].selected_text().is_none(), "no page text is selected underneath comment box");
 }
 
 #[test]
@@ -1283,7 +1420,6 @@ fn panel_posts_comment_and_reply_row() {
 // `PdfCraftApp::dialogs.get_mut_by_id::<HostedParamDialog>(id)` for the hosted Comment Properties
 // dialog (pdf-comments-w11); the row keys are the dialog's own (`comment.props.colour`, ...).
 const PROP_COLOUR: &str = "comment.props.colour";
-const PROP_BORDER: &str = "comment.props.border";
 const PROP_FILL: &str = "comment.props.fill";
 
 /// Write the row `key` of the open Comment Properties dialog; the dialog shows it in its next pass.
@@ -1827,7 +1963,7 @@ fn delete_one_reply_row() {
     h.event(egui::Event::Text("Right reply, reworded".into()));
     h.run_steps(2);
     // The document's own Save sits earlier in the tree than the editor's.
-    h.query_all_by_label("Save").filter(|n| !n.accesskit_node().is_disabled()).last().expect("the editor's Save").click();
+    h.query_all_by_label("Save").rfind(|n| !n.accesskit_node().is_disabled()).expect("the editor's Save").click();
     h.run_steps(3);
     assert_eq!(texts(&h), ["The comment", "Right reply, reworded", "Accepted set by Ben"]);
 

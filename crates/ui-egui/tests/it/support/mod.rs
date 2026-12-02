@@ -147,14 +147,16 @@ pub fn app_with_clipboard(clipboard: RecordingClipboard) -> PdfCraftApp {
 pub fn install_runtime(ctx: &egui::Context) {
     let spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows));
     embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
+    pin_shell_os(ctx);
 }
 
-pub fn host_harness(host: Arc<Host>, clipboard: RecordingClipboard) -> Harness<'static, PdfCraftApp> {
-    let app = PdfCraftApp::with_host(host, services(clipboard));
-    Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
-        app
-    })
+/// Runs every test on the same shell whatever machine runs it: Linux's key table, chords, menu layout
+/// and capabilities. Without it a macOS runner gave the tests its own shell (⌘ chords, the macOS
+/// menu layout), so tests written for the in-window menu bar and Ctrl failed there and passed on
+/// Linux and Windows. A test of another platform's behaviour sets it with
+/// `craft::ui::testing::windows::set_os` (the shell) or `ctx.set_os` (egui's OS only), as before.
+pub fn pin_shell_os(ctx: &egui::Context) {
+    craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
 }
 
 /// A clipboard backend the tests share: what the app writes is read back through the clone the test keeps.
@@ -341,7 +343,6 @@ pub trait AppHarness {
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String>;
     fn undo(&mut self);
     fn redo(&mut self);
-    fn run_command(&mut self, id: &str);
     fn submit_password(&mut self, password: Option<String>);
     fn run_button_script(&mut self, id: pdfcraft_engine::DocId, field: &str, script: &str);
     fn snapshot(&mut self, index: usize, page: usize, view_rect: [f32; 4]) -> Result<(u32, u32), String>;
@@ -367,11 +368,6 @@ impl AppHarness for Harness<'_, PdfCraftApp> {
     fn redo(&mut self) {
         let ctx = self.ctx.clone();
         self.state_mut().redo(&ctx);
-    }
-
-    fn run_command(&mut self, id: &str) {
-        let ctx = self.ctx.clone();
-        self.state_mut().run_command(&ctx, id);
     }
 
     fn submit_password(&mut self, password: Option<String>) {

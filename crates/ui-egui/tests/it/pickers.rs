@@ -101,8 +101,12 @@ fn harness(docs: &[usize]) -> Rig {
 
 fn rig(docs: &[usize], files: ScriptedFiles) -> Rig {
     let files = Arc::new(files);
+    rig_with_file_service(docs, files.clone(), files)
+}
+
+fn rig_with_file_service(docs: &[usize], files: Arc<ScriptedFiles>, file_service: Arc<dyn craft::host::Files>) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
-    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).files(files.clone()).build());
+    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).files(file_service).build());
 
     let (intake, sender) = FileIntake::new(Wake::none());
     let services = AppServices::new(
@@ -211,7 +215,7 @@ fn a_pick_for_a_document_that_is_no_longer_active_is_dropped() {
     h.answer(Picked::Paths(vec![file]));
     assert_eq!(pages(h.state(), 0), 3, "the document the pick was for is unchanged");
     assert_eq!(pages(h.state(), 1), 4, "the newly active document is unchanged");
-    assert!(support::shown_notice(&mut h).is_some(), "the user is told why nothing happened");
+    assert!(support::shown_notice(&h).is_some(), "the user is told why nothing happened");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -330,17 +334,12 @@ fn type_into(r: &mut Rig, label: &str, text: &str) {
 }
 
 /// What the Extract dialog is filled with; `None` leaves a field as the dialog opened it.
+#[derive(Default)]
 struct Extract<'a> {
     name: Option<&'a str>,
     pages: Option<&'a str>,
     separate: bool,
     delete: bool,
-}
-
-impl Default for Extract<'_> {
-    fn default() -> Self {
-        Self { name: None, pages: None, separate: false, delete: false }
-    }
 }
 
 /// Opens Extract pages through its command and fills it in; leaves the dialog open.
@@ -532,7 +531,7 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
     h.answer(Picked::Paths(vec![dir.clone()]));
     assert!(h.files.file(&dir.join("doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
     assert_eq!(pages(h.state(), 0), 2, "nothing more is deleted");
-    assert!(support::shown_notice(&mut h).is_some(), "the user is told");
+    assert!(support::shown_notice(&h).is_some(), "the user is told");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -609,7 +608,7 @@ fn a_browser_insert_that_arrives_after_switching_documents_changes_neither() {
     h.answer(Picked::Contents(vec![("b.pdf".into(), fixture(1))]));
     assert_eq!(pages(h.state(), 0), 3, "A is unchanged");
     assert_eq!(pages(h.state(), 1), 1, "C is unchanged");
-    assert!(support::shown_notice(&mut h).is_some(), "the user is told why nothing happened");
+    assert!(support::shown_notice(&h).is_some(), "the user is told why nothing happened");
 }
 
 #[test]
@@ -632,7 +631,7 @@ fn replace_pages_applies_only_to_the_document_its_dialog_was_opened_on() {
         press(&mut h, "OK");
         if switch {
             assert!(!dirty(h.state(), 0) && !dirty(h.state(), 1), "neither document is changed");
-            assert!(support::shown_notice(&mut h).is_some(), "the user is told why");
+            assert!(support::shown_notice(&h).is_some(), "the user is told why");
         } else {
             assert!(dirty(h.state(), 0) && !dirty(h.state(), 1), "the first document's page is replaced");
         }
@@ -647,7 +646,7 @@ fn a_failed_startup_url_is_reported_in_the_app() {
     let mut h = harness(&[]);
     h.deliver("missing.pdf", b"HTTP 404".to_vec());
     h.steps(2);
-    assert!(support::shown_notice(&mut h).is_some(), "the failure is reported");
+    assert!(support::shown_notice(&h).is_some(), "the failure is reported");
     assert!(h.state().views.is_empty(), "no document was opened");
 }
 
@@ -769,7 +768,7 @@ fn a_broken_late_startup_file_reports_its_error_without_changing_the_active_docu
     h.steps(2);
     assert_eq!(h.state().active, Some(0));
     assert_eq!(h.state().views.len(), 1);
-    let notice = support::shown_notice(&mut h).expect("the failure is reported");
+    let notice = support::shown_notice(&h).expect("the failure is reported");
     assert!(notice.contains("broken.pdf"), "{notice}");
 }
 
@@ -895,10 +894,10 @@ fn a_background_startup_forms_script_notice_waits_until_its_tab_is_selected() {
     h.deliver("late-form.pdf", pdfcraft_xfa::fixtures::shell(&template));
     h.steps(2);
     assert_eq!(h.state().active, Some(0));
-    assert!(support::shown_notice(&mut h).is_none(), "the background form must not interrupt the current document");
+    assert!(support::shown_notice(&h).is_none(), "the background form must not interrupt the current document");
     h.get_by_label("late-form.pdf").click();
     h.steps(2);
-    let notice = support::shown_notice(&mut h).expect("the form's message shows once its tab is selected");
+    let notice = support::shown_notice(&h).expect("the form's message shows once its tab is selected");
     assert!(notice.contains("Late form opened"), "{notice}");
 }
 
@@ -994,16 +993,16 @@ fn attachment_save_preserves_bytes_metadata_and_selected_destination() {
     let ctx_h = h.ctx.clone();
     h.state_mut().attachment_action(&ctx_h, id, index, false);
     h.answer(Picked::Paths(vec![chosen.clone()]));
-    assert_eq!(std::fs::read(&chosen).unwrap(), b"hello notes");
+    assert_eq!(h.files.file(&chosen).as_deref(), Some(b"hello notes".as_slice()));
     let doc = h.state().session.get(id).unwrap();
     assert_eq!(doc.info.attachments[index].name, raw_name);
     assert_eq!(doc.bytes.as_ref(), &original);
-    assert!(!dir.0.join("invoicefdp.exe").exists());
-    std::fs::remove_file(&chosen).unwrap();
+    assert_eq!(h.files.written(), vec![chosen.clone()], "only the chosen destination was written");
     let ctx_h = h.ctx.clone();
     h.state_mut().attachment_action(&ctx_h, id, index, false);
     h.answer(Picked::Cancelled);
-    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(h.files.written(), vec![chosen], "cancel did not write anything");
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "the scripted file service must not fall back to native writes");
     let doc = h.state().session.get(id).unwrap();
     assert_eq!(doc.info.attachments[index].name, raw_name);
     assert_eq!(doc.bytes.as_ref(), &original);
@@ -1022,14 +1021,61 @@ fn a_saved_attachment_carries_the_documents_zone() {
     std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
     let local = dir.0.join("local.pdf");
     std::fs::write(&local, attachment_fixture()).unwrap();
-    let mut h = harness(&[]);
+    // Hold the native picker at the host boundary but save through the real filesystem,
+    // so the production callback can attach an actual NTFS alternate data stream.
+    struct DiskWrites(Arc<ScriptedFiles>);
+    impl craft::host::Files for DiskWrites {
+        fn pick(&self, request: craft::host::PickRequest) -> craft::host::PickId {
+            self.0.pick(request)
+        }
+
+        fn save(&self, request: craft::host::PickRequest, bytes: Vec<u8>) -> craft::host::PickId {
+            self.0.save(request, bytes)
+        }
+
+        fn can_pick(&self) -> bool {
+            self.0.can_pick()
+        }
+
+        fn browser_saves(&self) -> bool {
+            self.0.browser_saves()
+        }
+
+        fn take_answer(&self, id: craft::host::PickId) -> Option<Picked> {
+            self.0.take_answer(id)
+        }
+
+        fn forget(&self, id: craft::host::PickId) {
+            self.0.forget(id);
+        }
+
+        fn pick_pending(&self) -> bool {
+            self.0.pick_pending()
+        }
+
+        fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {
+            craft::host::NoPickFiles::default().read(path)
+        }
+
+        fn write(&self, path: &std::path::Path, bytes: &[u8], intent: craft::host::WriteIntent) -> Result<bool, craft::host::FileError> {
+            craft::host::NoPickFiles::default().write(path, bytes, intent)
+        }
+
+        fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
+            self.0.last_folder(purpose)
+        }
+    }
+
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let ctx = h.ctx.clone();
     let opened = [(Some(&mail), zone), (Some(&local), pdfcraft_platform::zone::INTERNET_ZONE), (None, pdfcraft_platform::zone::INTERNET_ZONE)];
     for (i, (path, expected)) in opened.into_iter().enumerate() {
-        h.state_mut().open_bytes(&format!("doc{i}.pdf"), path.map(|p| p.to_string_lossy().into_owned()), attachment_fixture()).unwrap();
+        h.state_mut().open_bytes(&ctx, &format!("doc{i}.pdf"), path.map(|p| p.to_string_lossy().into_owned()), attachment_fixture()).unwrap();
         h.steps(2);
         let id = h.state().views.last().unwrap().id;
         let chosen = dir.0.join(format!("saved{i}.exe"));
-        h.state_mut().attachment_action(id, 0, false);
+        h.state_mut().attachment_action(&ctx, id, 0, false);
         h.answer(Picked::Paths(vec![chosen.clone()]));
         assert_eq!(std::fs::read(&chosen).unwrap(), b"hello notes");
         assert_eq!(zone_of(&chosen).as_deref(), Some(expected.as_bytes()), "document {i}");
@@ -1070,7 +1116,7 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         open_extract(&mut h, Extract { separate: true, ..Default::default() });
         confirm_extract(&mut h);
         h.answer(Picked::Paths(vec![out.clone()]));
-        assert!(support::shown_notice(&mut h).is_some(), "{name}: Extract reports what it wrote");
+        assert!(support::shown_notice(&h).is_some(), "{name}: Extract reports what it wrote");
         assert_eq!(files_written(&h), written, "{name}");
         std::fs::remove_dir_all(dir.0.join("a")).unwrap();
     }
