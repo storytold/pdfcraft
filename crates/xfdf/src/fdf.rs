@@ -524,31 +524,44 @@ pub(crate) fn fdf_body(fdf: &Document) -> Result<Dict, DataError> {
         .ok_or(DataError::UnknownFormat)
 }
 
+/// At most this many files of one comment are listed in the report; the rest are counted.
+const MAX_LISTED_FILES: usize = 16;
+/// A comment or file name in the report is cut to this many characters.
+const MAX_NAME_CHARS: usize = 200;
+
 /// The files a `FileAttachment` comment carries (its `/FS` file specification with embedded files
-/// in `/EF`), one per distinct stream: `deep` copies every stream `/EF` holds, not only `/F`. The
-/// size is the file's `/Params /Size` when it gives one, else the stored length of its stream
-/// (`stored`): the data is not decoded to measure it.
-fn attachments_of(fdf: &Document, comment: &Dict) -> Vec<Attachment> {
+/// in `/EF`), one per distinct stream: `deep` copies every stream `/EF` holds, whatever its key,
+/// so every entry is looked at, not only `/F`. Up to [`MAX_LISTED_FILES`] are listed (names cut to
+/// [`MAX_NAME_CHARS`]); the second value counts the distinct streams beyond that, so a crowded
+/// `/EF` is not under-reported. The size is the file's `/Params /Size` when it gives one, else the
+/// stored length of its stream (`stored`): the data is not decoded to measure it.
+fn attachments_of(fdf: &Document, comment: &Dict) -> (Vec<Attachment>, usize) {
+    let none = (Vec::new(), 0);
     if comment.get(b"Subtype").is_none_or(|s| fdf.resolve(s).as_name() != Some(b"FileAttachment".as_slice())) {
-        return Vec::new();
+        return none;
     }
-    let Some(fs) = comment.get(b"FS").map(|f| fdf.resolve(f)) else { return Vec::new() };
-    let Some(fs) = fs.as_dict() else { return Vec::new() };
-    let Some(ef) = fs.get(b"EF").map(|e| fdf.resolve(e)) else { return Vec::new() };
-    let Some(ef) = ef.as_dict() else { return Vec::new() };
-    let name = text_of(fdf, comment, b"NM").unwrap_or_else(|| "comment".to_string());
-    let file = text_of(fdf, fs, b"UF").or_else(|| text_of(fdf, fs, b"F")).unwrap_or_else(|| "unnamed file".to_string());
-    let mut seen: Vec<ObjRef> = Vec::new();
+    let Some(fs) = comment.get(b"FS").map(|f| fdf.resolve(f)) else { return none };
+    let Some(fs) = fs.as_dict() else { return none };
+    let Some(ef) = fs.get(b"EF").map(|e| fdf.resolve(e)) else { return none };
+    let Some(ef) = ef.as_dict() else { return none };
+    let cut = |t: String| t.chars().take(MAX_NAME_CHARS).collect::<String>();
+    let name = cut(text_of(fdf, comment, b"NM").unwrap_or_else(|| "comment".to_string()));
+    let file = cut(text_of(fdf, fs, b"UF").or_else(|| text_of(fdf, fs, b"F")).unwrap_or_else(|| "unnamed file".to_string()));
+    let mut seen: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
     let mut out = Vec::new();
+    let mut omitted = 0;
     for (_, entry) in ef.iter() {
-        if let Some(r) = entry.as_ref() {
-            if seen.contains(&r) {
-                continue;
-            }
-            seen.push(r);
+        if let Some(r) = entry.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
         }
         let stream = fdf.resolve(entry);
         let Object::Stream(stream) = &*stream else { continue };
+        if out.len() >= MAX_LISTED_FILES {
+            omitted += 1;
+            continue;
+        }
         let declared = stream
             .dict
             .get(b"Params")
@@ -557,7 +570,7 @@ fn attachments_of(fdf: &Document, comment: &Dict) -> Vec<Attachment> {
             .and_then(|n| usize::try_from(n).ok());
         out.push(Attachment { comment: name.clone(), file: file.clone(), size: declared.unwrap_or(stream.raw.len()), stored: declared.is_none() });
     }
-    out
+    (out, omitted)
 }
 
 pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
@@ -613,7 +626,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         // A file attachment brings its file specification and the embedded file into the document.
         // They are kept (they are the comment's content) but said in the report, not slipped in.
-        let attached = attachments_of(&fdf, &src);
+        let (attached, unlisted) = attachments_of(&fdf, &src);
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
@@ -642,6 +655,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         report.comments += 1;
         report.attachments.extend(attached);
+        report.attachments_unlisted += unlisted;
     }
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.

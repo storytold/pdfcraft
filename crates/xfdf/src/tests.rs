@@ -1978,6 +1978,29 @@ fn fdf_import_reports_the_files_its_comments_bring_in() {
     assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
 }
 
+/// A comment with very many embedded streams and a very long name: the report lists a bounded
+/// number of files with bounded names, and counts the rest.
+#[test]
+fn fdf_import_report_of_a_crowded_attachment_stays_bounded() {
+    let streams = 200;
+    let mut ef = String::new();
+    let mut objs = String::new();
+    for n in 0..streams {
+        ef.push_str(&format!("/K{n} {} 0 R ", n + 2));
+        objs.push_str(&format!("{} 0 obj\n<< /Length 1 >>\nstream\nx\nendstream\nendobj\n", n + 2));
+    }
+    let long = "N".repeat(50_000);
+    let fdf = format!(
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM ({long}) /Page 0 /Rect [10 10 30 30] /FS << /UF ({long}) /EF << {ef}>> >> >>] >> >>\nendobj\n{objs}trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    );
+    let mut doc = blank();
+    let report = import(&mut doc, fdf.as_bytes()).unwrap();
+    assert_eq!(report.comments, 1);
+    assert!(!report.attachments.is_empty() && report.attachments.len() < streams, "{}", report.attachments.len());
+    assert!(report.attachments.iter().all(|a| a.comment.len() < long.len() && a.file.len() < long.len()));
+    assert_eq!(report.attachments.len() + report.attachments_unlisted, streams, "a file was left out of the report");
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;

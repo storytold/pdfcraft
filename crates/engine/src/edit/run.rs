@@ -201,7 +201,7 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
 /// The files an imported comment brought into the document (an FDF file-attachment comment
 /// carries its file), in the repair log as one line: the file is kept, and said, not slipped in.
 fn note_attachments(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
-    if report.attachments.is_empty() {
+    if report.attachments.is_empty() && report.attachments_unlisted == 0 {
         return;
     }
     let shown: Vec<String> = report
@@ -218,12 +218,12 @@ fn note_attachments(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Re
             )
         })
         .collect();
-    let more = report.attachments.len().saturating_sub(shown.len());
+    let total = report.attachments.len() + report.attachments_unlisted;
+    let more = total.saturating_sub(shown.len());
     let more = if more > 0 { format!("; and {more} more") } else { String::new() };
     doc.note_repair(format!(
-        "imported {} embedded file{} the file's comments carry into the document: {}{more}",
-        report.attachments.len(),
-        if report.attachments.len() == 1 { "" } else { "s" },
+        "imported {total} embedded file{} the file's comments carry into the document: {}{more}",
+        if total == 1 { "" } else { "s" },
         shown.join("; ")
     ));
 }

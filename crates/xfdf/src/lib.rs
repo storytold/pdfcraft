@@ -103,6 +103,9 @@ pub struct Report {
     /// carries its file along). Imported, not skipped: listed so the user knows the document
     /// now holds them.
     pub attachments: Vec<Attachment>,
+    /// Files beyond the few `attachments` lists per comment (a comment crowding its file
+    /// specification with streams): imported too, counted here so they are not silent.
+    pub attachments_unlisted: usize,
 }
 
 /// An embedded file a comment import brought into the document.
