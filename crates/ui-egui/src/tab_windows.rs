@@ -262,6 +262,31 @@ mod native {
                 .or_else(|| self.root_hidden.then(|| self.windows.last().map(|window| window.key)).flatten())
         }
 
+        fn release_finished_root_quit(&mut self) {
+            // A hidden or still-closing root needs its first close's session snapshot.
+            // Only a reopened, live window can hold the stale completed guard.
+            #[cfg(any(target_os = "macos", target_os = "linux", test))]
+            let quitting = self.quitting;
+            #[cfg(not(any(target_os = "macos", target_os = "linux", test)))]
+            let quitting = false;
+            if self.root_hidden || self.root.window_close_ready || (!quitting && self.root.window_close_requested) {
+                return;
+            }
+            if self.root.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Quit && guard.is_finished()) {
+                #[cfg(any(target_os = "macos", target_os = "linux", test))]
+                if quitting && self.quit_window == Some(0) {
+                    // This stage is restarting, not being cancelled. Other stages
+                    // keep the root waiting until their own question is answered.
+                    self.root.window_close_requested = true;
+                }
+                self.root.close_guard = None;
+                self.root.close_guard_dialog = None;
+                // The host's closing_settings keeps the original combined snapshot
+                // during application Quit. A fresh root guard needs a fresh keeper.
+                self.root.session_keeper.quit_cancelled();
+            }
+        }
+
         fn reveal_root(&mut self, ctx: &egui::Context) {
             if !self.root_hidden || self.root.views.is_empty() {
                 return;
@@ -270,17 +295,11 @@ mod native {
             let quitting = self.quitting;
             #[cfg(not(any(target_os = "macos", target_os = "linux", test)))]
             let quitting = false;
+            self.root_hidden = false;
+            self.release_finished_root_quit();
             if !quitting {
-                if self.root.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Quit && guard.is_finished()) {
-                    // The preceding close already saved its quit-time session. This
-                    // reopened window starts a new close operation with its new work.
-                    self.root.close_guard = None;
-                    self.root.close_guard_dialog = None;
-                    self.root.session_keeper.quit_cancelled();
-                }
                 self.closing_settings = None;
             }
-            self.root_hidden = false;
             self.update_window_count();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -316,6 +335,7 @@ mod native {
                         self.quitting = false;
                         self.quit_window = None;
                         self.closing_settings = None;
+                        self.release_finished_root_quit();
                     }
                     return;
                 }
@@ -425,6 +445,11 @@ mod native {
                 if app.window_close_ready && app.work_at_risk() {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
+                    if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Quit && guard.is_finished()) {
+                        app.close_guard = None;
+                        app.close_guard_dialog = None;
+                        app.session_keeper.quit_cancelled();
+                    }
                     ctx.request_repaint();
                 }
             }
@@ -908,14 +933,30 @@ mod native {
                 host.root_hidden = true;
                 host.quitting = application_quit_pending;
                 host.closing_settings = Some(first_close.clone());
+                if application_quit_pending {
+                    let child = host.windows[0].app.views[0].id;
+                    host.root.session.apply(child, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                    host.advance_application_quit(&ctx);
+                    assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                        child.run_close_path(&ctx);
+                        assert!(child.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+                    }));
+                }
                 host.root.open_bytes(&ctx, "new.pdf", None, bytes.as_ref().clone()).unwrap();
                 let new = host.root.views[0].id;
                 host.reveal_root(&ctx);
                 if application_quit_pending {
                     assert!(!host.root_hidden, "new work remains visible to the application quit orchestrator");
-                    assert!(host.root.close_guard.is_some(), "an application quit still owns the completed guard");
+                    assert!(host.root.close_guard.is_none(), "the reopened root no longer retains its completed guard");
+                    assert!(!host.root.window_close_requested, "the child's close question keeps its turn");
                     assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, first_close.session.last_session);
-                    continue;
+                    assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                        let dialog = child.close_guard_dialog.unwrap();
+                        assert!(child.dialogs.cancel_by_id(&ctx, dialog));
+                        child.close_guard_pass(&ctx);
+                    }));
+                    host.advance_application_quit(&ctx);
+                    assert!(!host.quitting, "the child's Cancel stops the application quit");
                 }
                 assert!(!host.root_hidden);
                 assert!(host.root.close_guard.is_none());
@@ -924,6 +965,85 @@ mod native {
                 assert_eq!(host.root.close_requested(&ctx), craft::ui::shell::embed::CloseDecision::Hold);
                 assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&new));
                 assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "the new edits get a save question");
+            }
+        }
+
+        #[test]
+        fn a_reopened_root_rejoins_application_quit_with_a_fresh_save_question() {
+            use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
+            for root_is_current in [false, true] {
+                let ctx = egui::Context::default();
+                let mut root = PdfCraftApp::for_unit_tests();
+                root.reopen_last_session = true;
+                let bytes = root.session.create_blank(300.0, 400.0, 1).unwrap();
+                root.open_bytes(&ctx, "detached.pdf", Some("/tmp/detached.pdf".to_owned()), bytes.as_ref().clone()).unwrap();
+                root.open_bytes(&ctx, "original.pdf", Some("/tmp/original.pdf".to_owned()), bytes.as_ref().clone()).unwrap();
+                let mut host = NativeWindows::new(root);
+                let key = host.root.views[0].view_key();
+                assert!(host.root.request_detach_tab(key, None));
+                host.collect(&ctx);
+                let old = host.root.views[0].id;
+                let snapshot = host.root.open_session();
+                host.root.session_keeper.quit_started(|| snapshot);
+                let mut guard = CloseGuard::new(CloseScope::Quit, [old]);
+                assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(old));
+                host.root.close_tab(0);
+                assert_eq!(guard.discarded(), GuardStep::Finished);
+                host.root.close_guard = Some(guard);
+                let first_close = host.combined_settings();
+                host.root_hidden = true;
+                host.quitting = true;
+                host.closing_settings = Some(first_close.clone());
+                if root_is_current {
+                    host.quit_window = Some(0);
+                } else {
+                    let child = host.windows[0].app.views[0].id;
+                    host.root.session.apply(child, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                    host.advance_application_quit(&ctx);
+                    assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| child.run_close_path(&ctx)));
+                }
+                host.root.open_bytes(&ctx, "new.pdf", None, bytes.as_ref().clone()).unwrap();
+                let new = host.root.views[0].id;
+                host.root.session.apply(new, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+                host.reveal_root(&ctx);
+                host.advance_application_quit(&ctx);
+                assert!(host.quitting, "a reopened root starts another close instead of cancelling Quit");
+                if !root_is_current {
+                    assert_eq!(host.quit_window, Some(host.windows[0].key));
+                    assert!(!host.root.window_close_requested, "the child keeps the only active close question");
+                    assert!(host.root.close_guard.is_none());
+                    assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                        let dialog = child.close_guard_dialog.unwrap();
+                        child.dialogs.set_json_field(&ctx, dialog, "choice", serde_json::json!("dontSave")).unwrap();
+                        assert!(child.dialogs.confirm_by_id(&ctx, dialog));
+                        child.close_guard_pass(&ctx);
+                        child.run_close_path(&ctx);
+                        assert!(child.window_close_ready);
+                    }));
+                    host.advance_application_quit(&ctx);
+                }
+                assert_eq!(host.quit_window, Some(0));
+                assert!(host.root.window_close_requested);
+                host.root.run_close_path(&ctx);
+                host.advance_application_quit(&ctx);
+                assert!(host.quitting);
+                assert!(!host.root.window_close_ready);
+                assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&new));
+                assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "the reopened edits receive a fresh save question");
+                assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, first_close.session.last_session);
+                assert!(
+                    first_close
+                        .session
+                        .last_session
+                        .as_deref()
+                        .is_some_and(|session| session.contains("original.pdf") && session.contains("detached.pdf"))
+                );
+                let dialog = host.root.close_guard_dialog.unwrap();
+                assert!(host.root.dialogs.cancel_by_id(&ctx, dialog));
+                host.root.close_guard_pass(&ctx);
+                host.advance_application_quit(&ctx);
+                assert!(!host.quitting);
+                assert!(host.root.session.get(new).unwrap().dirty);
             }
         }
 
@@ -1166,6 +1286,15 @@ mod native {
                 assert!(child.window_close_ready);
             }));
             assert!(host.root.window_close_ready);
+            // A completed save/discard flow can leave its finished Quit guard behind.
+            // New work in the same frame must receive another question in either window.
+            for (app, id) in [(&mut host.root, root_id), (&mut host.windows[0].app, child_id)] {
+                use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
+                let mut guard = CloseGuard::new(CloseScope::Quit, [id]);
+                assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(id));
+                assert_eq!(guard.discarded(), GuardStep::Finished);
+                app.close_guard = Some(guard);
+            }
             for id in [root_id, child_id] {
                 host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             }
@@ -1173,10 +1302,12 @@ mod native {
             assert!(!host.root.window_close_ready);
             assert!(!host.windows[0].app.window_close_ready);
             host.root.run_close_path(&ctx);
-            assert!(host.root.close_guard.is_some());
+            assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&root_id));
+            assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 child.run_close_path(&ctx);
-                assert!(child.close_guard.is_some());
+                assert_eq!(child.close_guard.as_ref().unwrap().current(), Some(&child_id));
+                assert!(child.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
                 assert!(child.session.get(child_id).unwrap().dirty);
             }));
             assert!(host.root.session.get(root_id).unwrap().dirty);
