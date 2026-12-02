@@ -320,11 +320,13 @@ mod native {
             requests.sort_by_key(|(_, request)| request.order);
             for (source, mut request) in requests {
                 if let super::WindowOpenTarget::Attachment { doc, identity } = &request.target {
-                    let origin = (*doc, identity.clone());
                     if let Some(id) = std::iter::once(&self.root)
                         .chain(self.windows.iter().map(|window| &window.app))
                         .flat_map(|app| &app.views)
-                        .find(|view| view.from_attachment.as_ref() == Some(&origin) && self.root.session.get(view.id).is_some())
+                        .find(|view| {
+                            view.from_attachment.as_ref().is_some_and(|(parent, origin)| parent == doc && origin.matches(identity))
+                                && self.root.session.get(view.id).is_some()
+                        })
                         .map(|view| view.id)
                     {
                         request.target = super::WindowOpenTarget::Document(id);
@@ -1012,6 +1014,81 @@ mod native {
             assert!(host.windows[0].focus_requested);
             assert_eq!(host.windows[0].app.views[0].id, id);
             assert!(host.root.session.get(id).unwrap().dirty, "reopening retains the attachment's live edits");
+        }
+
+        #[test]
+        fn direct_attachment_comments_keep_their_live_window_after_edits_and_index_shifts() {
+            use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+
+            fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
+                let mut out = Dict::new();
+                for (key, value) in entries {
+                    out.set(key.as_bytes().to_vec(), value);
+                }
+                out
+            }
+
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            // Original synthetic PDFs from the app's blank-page generator, embedded in
+            // direct file-attachment annotations (ISO 32000-2 section 12.5.6.15).
+            let mut pdf = pdfcraft_cos::Document::open(host.root.session.get(parent).unwrap().bytes.clone()).unwrap();
+            let annotations = (1..=2)
+                .map(|pages| {
+                    let bytes = host.root.session.create_blank(300.0, 400.0, pages).unwrap();
+                    let file = pdf.add(Object::Stream(Stream::from_raw(dict([("Type", Object::name("EmbeddedFile"))]), bytes.as_ref().clone())));
+                    let spec = dict([
+                        ("Type", Object::name("Filespec")),
+                        ("F", Object::String(PdfString::text("same.pdf"))),
+                        ("EF", Object::Dict(dict([("F", Object::Ref(file))]))),
+                    ]);
+                    Object::Dict(dict([
+                        ("Type", Object::name("Annot")),
+                        ("Subtype", Object::name("FileAttachment")),
+                        ("Rect", Object::Array([10, 10, 30, 30].map(Object::Int).to_vec())),
+                        ("FS", Object::Dict(spec)),
+                    ]))
+                })
+                .collect();
+            let pages = pdf.get(pdf.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+            let page = pdf.get(pages).as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].as_ref().unwrap();
+            pdf.update_dict(page, |page| page.set(b"Annots".to_vec(), Object::Array(annotations))).unwrap();
+            host.root.session.reload(parent, std::sync::Arc::new(pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap())).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments.iter().all(|attachment| attachment.object.is_none()));
+            host.root.attachment_action(&ctx, parent, 1, true);
+            host.route_opens(&ctx);
+            let view = host.root.views.iter().find(|view| view.from_attachment.as_ref().is_some_and(|origin| origin.0 == parent)).unwrap();
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            host.root.session.apply(parent, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            let first = host.root.active_ids().unwrap().1;
+            assert_ne!(first, id, "same-named direct annotations with different embedded files must stay distinct");
+            assert!(host.root.session.get(first).unwrap().info.pages.len() < host.root.session.get(id).unwrap().info.pages.len());
+            let count = host.root.session.docs().len();
+            for step in 0..3 {
+                let index = if step == 0 { 1 } else { 0 };
+                if step == 1 {
+                    host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+                } else if step == 2 {
+                    host.root
+                        .session
+                        .apply(parent, pdfcraft_engine::Edit::SetAnnotationContents { page: 0, index: 0, text: "Updated note".into() })
+                        .unwrap();
+                    assert!(host.root.session.get(parent).unwrap().info.attachments[0].object.is_some(), "editing promotes the direct annotation");
+                }
+                host.windows[0].focus_requested = false;
+                host.root.attachment_action(&ctx, parent, index, true);
+                host.route_opens(&ctx);
+                assert_eq!(host.root.session.docs().len(), count, "reopening after edit {step} must not create another copy");
+                assert!(host.windows[0].focus_requested, "reopening after edit {step} returns to the owning window");
+                assert_eq!(host.windows[0].app.views[0].id, id);
+                assert!(host.root.session.get(id).unwrap().dirty, "the attachment retains its live edits");
+            }
         }
 
         #[test]
