@@ -169,6 +169,10 @@ debug = "line-tables-only"
 [profile.dev.package.pdfcraft-js]
 opt-level = 1
 
+# Recursion-guarded import/copy tests in pdfcraft-organize hit 2 MiB stack overflow at opt-level = 0.
+[profile.dev.package.pdfcraft-organize]
+opt-level = 1
+
 [profile.low-disk]
 inherits = "dev"
 incremental = false
