@@ -209,6 +209,9 @@ fn a_text_fields_editor_is_named_by_its_tooltip() {
     };
     click_field(&mut h, "name", 0);
     assert!(named(&h, "Your name"), "form.pdf's name field has the tooltip Your name");
+    // Close the editor first, so this test does not depend on the click-to-click focus handoff.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
     click_field(&mut h, "city", 0);
     assert!(named(&h, "city"), "no tooltip: the field name");
     h.key_press(egui::Key::Escape);
