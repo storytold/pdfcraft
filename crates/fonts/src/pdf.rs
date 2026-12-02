@@ -216,11 +216,17 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
             continue;
         }
         let own_cmap = face.charmap().mappings().next().is_some();
+        // A simple font's program whose cmap the editor reads is a (3,0) symbol one maps codes (at
+        // 0xF000 + code), not characters, and a character up to U+00FF is looked up as a code:
+        // LibreOffice gives its subsets' codes out in order of first use, so the editor would show
+        // code 0x41's glyph for a typed `A`. Its copy is mapped from the PDF's own reading of its
+        // codes, as for a program without a cmap.
+        let symbol_codes = own_cmap && font.name(b"Subtype") != Some(b"Type0") && face.charmap().is_symbol();
         let single_gid = only_outlined_gid(&face);
         // A legacy THSarabunPSK subset may keep a Latin-only cmap beside its Thai glyphs, which
         // only the PDF's verified maps reach (`composite_glyph_maps`); other programs keep theirs.
         let base_font = font.name(b"BaseFont").map(String::from_utf8_lossy).unwrap_or_default();
-        if own_cmap && !base_font.rsplit('+').next().is_some_and(|f| f.starts_with("THSarabunPSK")) {
+        if own_cmap && !symbol_codes && !base_font.rsplit('+').next().is_some_and(|f| f.starts_with("THSarabunPSK")) {
             if let Some(gid) = single_gid
                 && stream_shares_single_gid(doc, descendant.as_ref(), gid, budget) != Some(false)
             {
@@ -273,7 +279,7 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
                     && skrifa::FontRef::new(&merged).is_ok_and(|font| font.charmap().mappings().next().is_some());
                 return Some(if usable { merged } else { bytes });
             }
-        } else if own_cmap {
+        } else if own_cmap && !symbol_codes {
             return Some(bytes);
         } else if let Ok(cmap) = face.cmap() {
             for code in 0..=255 {
@@ -286,11 +292,16 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
                 }
             }
         }
+        // A symbol program whose codes read as nothing stays as it is, as before.
+        let unadapted = symbol_codes.then(|| bytes.clone());
         if !mappings.is_empty()
             && append_editor_cmap(&mut bytes, &mappings).is_some()
             && skrifa::FontRef::new(&bytes).is_ok_and(|font| font.charmap().mappings().next().is_some())
         {
             return Some(bytes);
+        }
+        if unadapted.is_some() {
+            return unadapted;
         }
     }
     None
