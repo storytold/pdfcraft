@@ -71,7 +71,8 @@ finished file into the inbox, because an interrupted copy can pause for longer
 than five seconds. Source files stay in the inbox.
 
 The full input name is the job key. For example, `scan.png` produces
-`scan.png.pdf`. Use a new input name for each job and keep the output in place
+`scan.png.pdf`. Rename inputs whose names contain colons, backslashes or
+control characters. Use a new input name for each job and keep the output in place
 as long as you want subsequent passes to skip that job. Existing outputs are
 never overwritten. Document JavaScript is disabled for this mode. OCR uses the
 installed models if requested.

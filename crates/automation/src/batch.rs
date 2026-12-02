@@ -26,9 +26,15 @@ fn file_stamp(path: &Path) -> Result<(SystemTime, u64)> {
 
 /// The complete source filename is the job key: `scan.png` and `scan.pdf` are separate jobs.
 fn hot_folder_target(out: &Path, relative: &Path) -> Result<PathBuf> {
-    let mut name = relative.file_name().ok_or_else(|| failed("input has no filename"))?.to_os_string();
-    name.push(".pdf");
-    Ok(out.join(relative).with_file_name(name))
+    let input = relative.file_name().and_then(std::ffi::OsStr::to_str).ok_or_else(|| failed("input name is not UTF-8"))?;
+    let name = format!("{input}.pdf");
+    let dir = out.join(relative.parent().ok_or_else(|| failed("input has no parent"))?);
+    let target = crate::paths::child(&dir, &name);
+    // Replacing characters would merge distinct jobs, for example scan:1 and scan_1.
+    if target.file_name().and_then(std::ffi::OsStr::to_str) != Some(name.as_str()) {
+        return Err(failed("rename the hot folder input to remove separators, colons or control characters"));
+    }
+    Ok(target)
 }
 
 struct Recipe<'a> {

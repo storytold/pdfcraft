@@ -50,8 +50,10 @@ fn hot_folder_pass_skips_recent_and_already_published_inputs() {
     use std::fs::{FileTimes, OpenOptions};
     use std::time::{Duration, SystemTime};
 
-    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-hot-folder-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let run_id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-hot-folder-{}-{run_id}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("in")).unwrap();
     let input = dir.join("in/scan.txt");
     std::fs::write(&input, "Hot folder source text").unwrap();
     let file = OpenOptions::new().write(true).open(&input).unwrap();
