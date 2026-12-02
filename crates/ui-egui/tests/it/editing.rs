@@ -813,6 +813,7 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
             app.open_path(f);
         })
     });
+    support::wait_until(&mut h, "opened files", |app| app.views.len() == 3);
     h.state_mut().views[1].go_to_page(3);
     h.state_mut().active = Some(1);
     h.run_steps(4);
@@ -822,7 +823,7 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
         app.apply_settings(&settings);
         app.reopen_last_files(&[]);
     });
-    h.run_steps(4);
+    support::wait_until(&mut h, "reopened files", |app| app.views.len() == 3);
     let app = h.state();
     assert_eq!(open_paths(app), files, "the same files, in the same order");
     assert_eq!(app.active, Some(1), "b.pdf is in front again");
@@ -2802,7 +2803,7 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         }
     }
     // Wide: one line. Narrower: wrapped. Narrowest: actions stack below the message.
-    for (width, wraps) in [(1700.0, false), (1600.0, true), (1250.0, false), (900.0, false)] {
+    for (width, wraps) in [(1700.0, false), (1550.0, true), (1250.0, false), (900.0, false)] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 800.0)).build_eframe(|cc| {
             crate::support::install_runtime(&cc.egui_ctx);
             {

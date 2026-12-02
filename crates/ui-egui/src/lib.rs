@@ -355,6 +355,10 @@ pub struct PdfCraftApp {
     pub ui_scale: Option<f32>,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
+    /// The title-bar choice last handed to the window host, so the frame policy runs only when the
+    /// choice changes. The policy reads the platform (on Linux a fresh Wayland connection, config
+    /// files and, on GNOME, a `gsettings` process), which is far too slow to repeat every frame.
+    pub(crate) applied_title_bar: Option<craft::window::policy::TitleBarPref>,
     /// Preferences: bake Fill & Sign marks into the page when saving. Off, so a normal save stays editable.
     pub flatten_fill_sign_on_save: bool,
     /// Ask on the first save after Fill & Sign places a signature or initials whether to lock
@@ -438,6 +442,10 @@ pub struct PdfCraftApp {
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
     /// asks only from Help ▸ Check for updates.
     pub update_check_at_start: bool,
+    /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
+    pub at_exit: Option<Box<dyn FnOnce()>>,
+    /// Native launch time, consumed after the first UI pass for startup diagnostics.
+    pub startup_time: Option<std::time::Instant>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
@@ -726,6 +734,8 @@ pub struct PdfCraftApp {
     pub print_draft: PrintDraft,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
+    /// PDF font resource names are local to a document and page.
+    pub(crate) text_font_page: Option<(DocId, usize)>,
     /// Edit a PDF shows its More tools.
     pub(crate) edit_more: bool,
     /// The file Replace pages takes its pages from, once picked.
