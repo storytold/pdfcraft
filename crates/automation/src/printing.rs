@@ -506,9 +506,7 @@ impl Automation {
         }
         Ok(out)
     }
-}
 
-impl Automation {
     /// The sheets `settings` lay the pages of `id` (displayed `sizes`) out on, as the print
     /// copy has them: with `marks`, the pages are measured on a scratch copy the marks widen, so a
     /// page the marks turn landscape lays out, and is spooled, as a landscape sheet. Marks that
