@@ -69,6 +69,12 @@ pub struct XfaEvent {
     pub change: String,
     pub sel_start: usize,
     pub sel_end: usize,
+    /// Answers to the script's message boxes, in order: each `xfa.host.messageBox`,
+    /// `$host.messageBox` or `app.alert` takes the next (`None`: closed without picking a
+    /// button), checked against its buttons by [`crate::MessageButtons::reply`]. Past the end,
+    /// a message asks the user when the viewer can ask ([`crate::xfa_session::XfaSession::with_prompts`]),
+    /// and otherwise gets its buttons' safe default.
+    pub answers: Vec<Option<String>>,
 }
 
 /// About the document.
@@ -149,6 +155,12 @@ pub struct XfaOutcome {
     /// A change script's `xfa.event.change` when it ended: the text a keystroke enters, which the
     /// script may have rewritten (cut to the length a value keeps).
     pub change: Option<String>,
+    /// How many message boxes the script showed: the answers it took from
+    /// [`XfaEvent::answers`], so the next script of the event starts after them.
+    pub messages: usize,
+    /// How long the script waited for the user to answer its message boxes: not counted
+    /// against its time limit, nor the event's.
+    pub waited: std::time::Duration,
 }
 
 /// Most nodes a snapshot may hold.
