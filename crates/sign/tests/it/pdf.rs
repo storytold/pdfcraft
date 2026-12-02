@@ -1714,7 +1714,8 @@ fn xfa_page_swap(doc: &mut Document) {
     .unwrap();
 }
 
-/// A second widget that reuses the signed field's name and `/V` is not that signature.
+/// A second widget that reuses the signed field's name and `/V` is not that signature, and adding
+/// it is a change the original signature does not permit.
 #[test]
 fn a_later_field_with_the_same_name_does_not_inherit_the_signature() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
@@ -1754,7 +1755,10 @@ fn a_later_field_with_the_same_name_does_not_inherit_the_signature() {
     let listed = signatures(&open(&edited), &edited, &trust);
     let original = listed.iter().find(|s| s.rect == Some([150.0, 20.0, 280.0, 70.0])).expect("original field");
     let planted = listed.iter().find(|s| s.rect == Some([10.0, 10.0, 80.0, 40.0])).expect("planted field");
-    assert_eq!(original.status, Status::Valid, "{:?}", original.details);
+    // Planting the field is a change no permitted operation explains, so the signer's own
+    // signature is not Valid either (decided on #7041, issuecomment-7347165547).
+    assert_ne!(original.status, Status::Valid, "the planted field passed as a permitted change: {:?}", original.details);
+    assert!(matches!(&original.modification, Modification::Disallowed(k) if k.contains(&kind::OTHER)), "{:?}", original.modification);
     assert_ne!(planted.status, Status::Valid, "the planted widget inherited the signature: {:?}", planted.details);
 }
 
