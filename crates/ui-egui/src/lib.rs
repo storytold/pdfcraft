@@ -355,6 +355,10 @@ pub struct PdfCraftApp {
     pub ui_scale: Option<f32>,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
+    /// The title-bar choice last handed to the window host, so the frame policy runs only when the
+    /// choice changes. The policy reads the platform (on Linux a fresh Wayland connection, config
+    /// files and, on GNOME, a `gsettings` process), which is far too slow to repeat every frame.
+    pub(crate) applied_title_bar: Option<craft::window::policy::TitleBarPref>,
     /// Preferences: bake Fill & Sign marks into the page when saving. Off, so a normal save stays editable.
     pub flatten_fill_sign_on_save: bool,
     /// Ask on the first save after Fill & Sign places a signature or initials whether to lock
