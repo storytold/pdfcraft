@@ -149,6 +149,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "out_dir": {"type":"string"},
                 "steps": {"type":"array","items":{"type":"string","enum":["convert","ocr","optimize"]},"minItems":1,"maxItems":3,"uniqueItems":true},
                 "recursive": {"type":"boolean"}, "stop_on_error": {"type":"boolean"}, "dry_run": {"type":"boolean"},
+                "hot_folder": {"type":"boolean","description":"One polling pass over one input directory. Skip recent inputs and existing output names. Output names append .pdf to the full input filename."},
                 "ppi": {"type":"number","minimum":9,"maximum":1600},
                 "quality": {"type":"integer","minimum":1,"maximum":100},
                 "dpi": {"type":"number","minimum":72,"maximum":600},
