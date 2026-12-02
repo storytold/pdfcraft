@@ -417,6 +417,29 @@ fn update_keeps_the_header_and_footer_in_its_place_among_the_others() {
     assert!(at(&doc, 1, "(New)") > at(&doc, 1, "(Over)"), "on a page it was not on, it goes on top");
 }
 
+/// A header and footer with Bates numbers is two streams; updated, both new streams take the old
+/// one's place among the page's marks, and Remove Bates numbering still finds the new numbers.
+#[test]
+fn update_puts_both_streams_of_a_bates_header_in_its_place() {
+    let mut doc = fixture();
+    let (old, over) = (shrinking("Under", "<<Bates Number#6#1#X-#>>"), with_text("Over"));
+    add_header_footer(&mut doc, &[0], &old, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0], &over, false, &cx()).unwrap();
+    let new = shrinking("New", "<<Bates Number#6#1#Y-#>>");
+    update_header_footer(&mut doc, &old, &[0], &new, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    let at = |text: &str| s.iter().position(|x| x.contains(text));
+    assert!(at("(New)").is_some() && at("Y-000001").is_some(), "{s:?}");
+    assert!(at("(New)") < at("(Over)") && at("Y-000001") < at("(Over)"), "both under the header added after: {s:?}");
+    assert!(!s.iter().any(|x| x.contains("(Under)") || x.contains("X-000001")), "the old streams are gone: {s:?}");
+    let found: Vec<_> = header_footers(&doc).into_iter().map(|m| (m.settings, m.pages)).collect();
+    assert_eq!(found, [(new.clone(), vec![0]), (over.clone(), vec![0])], "its two streams list as one");
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the new Bates footer and its shrink");
+    let s = streams(&doc, 0);
+    assert!(s.iter().any(|x| x.contains("(New)")) && s.iter().any(|x| x.contains("(Over)")), "{s:?}");
+}
+
 /// Update's preview draws its draft between the two: the page under the header and footer it
 /// replaces, and what is drawn over it.
 #[test]

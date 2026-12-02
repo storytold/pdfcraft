@@ -304,8 +304,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             doc.update_dict(mark, |d| mark_header_footer(d, &settings, b))?;
         }
         if let Some(Some(m)) = shrinks.get(k) {
-            let cm = format!("{} cm
-", m.map(matrix_number).join(" "));
+            let cm = format!("{} cm\n", m.map(matrix_number).join(" "));
             let page = &page_list(doc)[i];
             // The shrink goes with its header: it records the same settings, so Update takes it
             // too, and it makes room for the Bates numbers when there are any, so it goes with them.
