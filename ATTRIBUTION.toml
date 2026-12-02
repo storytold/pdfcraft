@@ -627,17 +627,6 @@ usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "eaad0af0779c6ef7816f2468017b3a1aa58338486dc85aa1ba6b276a6b1454b0"
 
 [[asset]]
-path = "assets/icons/mic.svg"
-title = "Lucide icon \"mic\""
-author = "Lucide Contributors (portions Cole Bemis, Feather)"
-source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/mic.svg)"
-licence = "ISC AND MIT"
-licence_file = "assets/icons/LICENSE-lucide.txt"
-kind = "icon"
-usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
-sha256 = "b1be29238f563ba7e3623ad8e0e0bc51285f17c8bd5d4c37aa5c6b6263e2dbf8"
-
-[[asset]]
 path = "assets/icons/minimize.svg"
 title = "Lucide icon \"minimize\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
