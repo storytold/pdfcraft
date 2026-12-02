@@ -534,6 +534,9 @@ pub struct PdfCraftApp {
     /// The progress card of each background job that shows one.
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
+    /// Commands requested while opening files, retained across dialogs and native pickers.
+    pub(crate) open_commands: std::collections::VecDeque<(DocId, &'static str)>,
+    pub(crate) running_open_commands: bool,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
     pub(crate) text_copies: Queue<DocId, String>,
     /// Reveal-in-file-manager calls, which can block on a slow mount; their failures are shown by `drain_reveals`.

@@ -27,6 +27,12 @@ pub(crate) fn same_file(open: &str, path: &str) -> bool {
     craft::platform::open::same_file(std::path::Path::new(open), std::path::Path::new(path), None)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct OpenPolicy {
+    activate: bool,
+    route: bool,
+}
+
 impl PdfCraftApp {
     /// Shows `panel` as the right panel, or closes the one showing for `None`.
     pub(crate) fn set_right(&mut self, panel: Option<RightPanel>) {
@@ -553,15 +559,17 @@ impl PdfCraftApp {
     pub fn attachment_action(&mut self, ctx: &egui::Context, doc: DocId, index: usize, open: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         if open && self.managed_windows {
-            let Some(source) =
-                self.session.get(doc).and_then(|parent| parent.info.attachments.get(index)).map(|attachment| attachment.source.clone())
+            let Some(identity) =
+                self.session.get(doc).and_then(|parent| parent.info.attachments.get(index).map(|attachment| parent.attachment_identity(attachment)))
             else {
                 return;
             };
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
-                target: crate::tab_windows::WindowOpenTarget::Attachment { doc, source },
+                order: self.window_open_paths.next_request(),
+                target: crate::tab_windows::WindowOpenTarget::Attachment { doc, identity },
                 destination: None,
                 commands: Vec::new(),
+                group: None,
                 display: None,
                 activate: true,
             });
@@ -584,7 +592,7 @@ impl PdfCraftApp {
                 let name = safe_file_name(&att.name, "attachment");
                 // Already open: the tab opened from this attachment of this document (its bytes
                 // may have grown since, as a form laid out on open appends its layout).
-                let origin = (doc, att.source.clone());
+                let origin = (doc, d.attachment_identity(&att));
                 let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
                 if let Some(i) = open_in {
                     self.active = Some(i);
@@ -911,8 +919,9 @@ impl PdfCraftApp {
         // A file that was open already is focused at once, and the tool it was opened for runs on it.
         if let (OpenOutcome::Focused, Some(command)) = (&outcome, then)
             && self.window_open_requests.len() == routed_before
+            && let Some((_, doc)) = self.active_ids()
         {
-            self.execute(ctx, command);
+            self.run_open_commands(ctx, doc, vec![command]);
         }
         outcome
     }
@@ -929,8 +938,10 @@ impl PdfCraftApp {
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
-            Some((file, destination)) => self.open_file_request(&file, Some(destination), then, display_override, target_group, true),
-            None => self.open_file_request(path, None, then, display_override, target_group, true),
+            Some((file, destination)) => {
+                self.open_file_request(&file, Some(destination), then, display_override, target_group, OpenPolicy { activate: true, route: true })
+            }
+            None => self.open_file_request(path, None, then, display_override, target_group, OpenPolicy { activate: true, route: true }),
         }
     }
 
@@ -944,9 +955,33 @@ impl PdfCraftApp {
         then: Vec<&'static str>,
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
-        activate: bool,
+        policy: OpenPolicy,
     ) -> OpenOutcome {
-        let activate = activate || !then.is_empty();
+        let activate = policy.activate || !then.is_empty();
+        if self.managed_windows && policy.route {
+            let doc = self.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|open| same_file(open, path))).map(|doc| doc.id);
+            let pending = self.window_open_paths.contains(path)
+                || self.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|open| same_file(open, path)))
+                || self.password_prompt.as_ref().and_then(|prompt| prompt.path.as_deref()).is_some_and(|open| same_file(open, path));
+            if doc.is_some() || pending {
+                let outcome = if doc.is_some() { OpenOutcome::Focused } else { OpenOutcome::Pending };
+                let target = doc.map_or_else(
+                    || crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned() },
+                    crate::tab_windows::WindowOpenTarget::Document,
+                );
+                self.startup_superseded = true;
+                self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
+                    order: self.window_open_paths.next_request(),
+                    target,
+                    destination: after_open,
+                    commands: then,
+                    group: target_group,
+                    display: display_override,
+                    activate,
+                });
+                return outcome;
+            }
+        }
         // One file, one tab (#2166): a file that is open already comes to the front instead,
         // and the tool it was opened for runs on it. One still being opened is left to that.
         if let Some(i) = self.tab_showing(path) {
@@ -964,19 +999,6 @@ impl PdfCraftApp {
                 self.apply_destination_at(i, destination);
             }
             self.attach_tab_to_target_group(i, target_group);
-            return OpenOutcome::Focused;
-        }
-        if self.managed_windows
-            && let Some(doc) = self.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|open| same_file(open, path))).map(|doc| doc.id)
-        {
-            self.startup_superseded = true;
-            self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
-                target: crate::tab_windows::WindowOpenTarget::Document(doc),
-                destination: after_open,
-                commands: then,
-                display: display_override,
-                activate,
-            });
             return OpenOutcome::Focused;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
@@ -1011,12 +1033,14 @@ impl PdfCraftApp {
             }
             return OpenOutcome::Pending;
         }
-        if self.managed_windows && !self.window_open_paths.reserve(path) {
+        if self.managed_windows && policy.route && !self.window_open_paths.reserve(path) {
             self.startup_superseded = true;
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
-                target: crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned(), group: target_group },
+                order: self.window_open_paths.next_request(),
+                target: crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned() },
                 destination: after_open,
                 commands: then,
+                group: target_group,
                 display: display_override,
                 activate,
             });
@@ -1050,17 +1074,28 @@ impl PdfCraftApp {
     pub(crate) fn accept_window_open(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
         let doc = match request.target {
             crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
-            crate::tab_windows::WindowOpenTarget::Attachment { doc, source } => {
-                if let Some(index) =
-                    self.session.get(doc).and_then(|parent| parent.info.attachments.iter().position(|attachment| attachment.source == source))
+            crate::tab_windows::WindowOpenTarget::Attachment { doc, identity } => {
+                if let Some(index) = self
+                    .session
+                    .get(doc)
+                    .and_then(|parent| parent.info.attachments.iter().position(|attachment| parent.attachment_identity(attachment) == identity))
                 {
                     self.attachment_action_here(ctx, doc, index, true);
+                } else {
+                    self.notify_tr("The attachment changed before it could be opened; select it again");
                 }
                 return;
             }
-            crate::tab_windows::WindowOpenTarget::Pending { path, group } => {
+            crate::tab_windows::WindowOpenTarget::Pending { path } => {
                 let commands = request.commands;
-                let outcome = self.open_file_request(&path, request.destination, commands.clone(), request.display, group, request.activate);
+                let outcome = self.open_file_request(
+                    &path,
+                    request.destination,
+                    commands.clone(),
+                    request.display,
+                    request.group,
+                    OpenPolicy { activate: request.activate, route: false },
+                );
                 if outcome == OpenOutcome::Focused
                     && let Some(id) = self.tab_showing(&path).map(|index| self.views[index].id)
                 {
@@ -1082,25 +1117,50 @@ impl PdfCraftApp {
         if let Some(destination) = request.destination {
             self.apply_destination_at(index, destination);
         }
+        self.attach_tab_to_target_group(index, request.group);
         self.run_open_commands(ctx, doc, request.commands);
     }
 
-    /// Keep a sequence of open-then commands on its PDF even if one command changes tabs.
+    /// Keep a sequence of open-then commands on its PDF even across dialogs and pickers.
     fn run_open_commands(&mut self, ctx: &egui::Context, doc: DocId, commands: Vec<&'static str>) {
-        for command in commands {
+        self.open_commands.extend(commands.into_iter().map(|command| (doc, command)));
+        self.resume_open_commands(ctx);
+    }
+
+    pub(crate) fn resume_open_commands(&mut self, ctx: &egui::Context) {
+        if self.running_open_commands {
+            return;
+        }
+        self.running_open_commands = true;
+        while !self.modal_open()
+            && !self.picks_pending()
+            && self.pending_save.is_none()
+            && self.prompts.full_screen.is_none()
+            && self.export_status.is_none()
+            && self.action_run.is_none()
+            && self.optimize_run.is_none()
+            && self.scan_clean_run.is_none()
+            && self.image_import.is_none()
+            && self.ocr_run.is_none()
+            && self.ocr_batch.is_none()
+            && !self.ocr_verify.open
+        {
+            let Some((doc, command)) = self.open_commands.pop_front() else { break };
             let Some(index) = self.views.iter().position(|view| view.id == doc) else {
+                self.open_commands.retain(|(queued, _)| *queued != doc);
                 self.notify_tr("The document was closed before all requested commands could run");
-                break;
+                continue;
             };
             self.active = Some(index);
             self.execute(ctx, command);
         }
+        self.running_open_commands = false;
     }
 
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reopen_path(&mut self, path: &str, place: pdfcraft_render::RemoteDestination, front: bool) {
-        self.open_file_request(path, Some(place), Vec::new(), None, None, front);
+        self.open_file_request(path, Some(place), Vec::new(), None, None, OpenPolicy { activate: front, route: true });
     }
 
     /// Apply an explicit launch layout after the command-line display overrides settle.
