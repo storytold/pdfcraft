@@ -98,6 +98,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     // The button names the choice it shows; a click steps to the next one.
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
+    let mut home_hovered = false;
     let out = TitleBar::new()
         .trailing(|ui, _| {
             Button::command("help.discord").label("Discord").icon(IconId::new("messages-square")).tooltip(tl!("Join the ArtCraft Discord")).show(ui);
@@ -113,10 +114,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
             let home = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
-            // The integrated title bar in the current craft-libs pin also requests its move cursor here.
-            if home.response().hovered() {
-                cursor::request(ui.ctx(), Cursor::System(CursorIcon::Default), CursorPriority::Part);
-            }
+            home_hovered = home.response().hovered();
             if home.clicked() {
                 app.active = None;
                 app.combine_tab.focused = false;
@@ -124,6 +122,10 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
+    // On the current craft-libs pin, the title bar reports its move cursor after drawing its buttons.
+    if home_hovered {
+        cursor::request(&ctx, Cursor::System(CursorIcon::Default), CursorPriority::Part);
+    }
     if out.close_requested {
         app.request_quit(&ctx);
     }
