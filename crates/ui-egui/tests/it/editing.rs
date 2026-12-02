@@ -911,11 +911,12 @@ fn opening_the_same_path_again_focuses_its_tab() {
 fn opening_a_missing_file_fails_and_tells_the_user() {
     let mut h = session_harness(|_| {});
     let missing = std::env::temp_dir().join(format!("pdfcraft-no-such-file-{}.pdf", std::process::id()));
-    // The open is queued; its failure is reported once the read fails.
+    // The open is queued; its failure is reported once the read fails, which is not a fixed number
+    // of frames away on a loaded runner, so wait for the notice.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
-    h.run_steps(4);
+    let reported = support::step_until(&mut h, |h| support::shown_notice(h).is_some());
+    assert!(reported, "the failure is still reported to the user");
     assert!(h.state().views.is_empty());
-    assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
 
 #[test]
@@ -10578,6 +10579,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
     assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
 
+    // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
+    // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Helvetica"), "initial font is Helvetica");
 
