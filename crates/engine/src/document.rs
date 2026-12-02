@@ -26,10 +26,10 @@ pub struct AttachmentIdentity {
 enum AttachmentKey {
     Document {
         key: String,
-        object: (u32, u16),
+        object: Option<(u32, u16)>,
     },
     Annotation((u32, u16)),
-    /// A direct dictionary has no stable reference; never reuse its position after an edit.
+    /// A direct annotation has no stable reference; never reuse its position after an edit.
     Indexed {
         source: pdfcraft_render::AttachmentSource,
         generation: u64,
@@ -456,7 +456,8 @@ impl Document {
     /// index or an object number reused by a reloaded PDF.
     pub fn attachment_identity(&self, attachment: &pdfcraft_render::Attachment) -> AttachmentIdentity {
         let key = match (&attachment.source, attachment.object) {
-            (pdfcraft_render::AttachmentSource::Document { key }, Some(object)) => AttachmentKey::Document { key: key.clone(), object },
+            // The name-tree key also identifies a direct file specification across edits.
+            (pdfcraft_render::AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
             (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
             (source, None) => AttachmentKey::Indexed { source: source.clone(), generation: self.generation },
         };

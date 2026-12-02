@@ -826,7 +826,7 @@ pub struct Attachment {
     pub size: Option<usize>,
     pub source: AttachmentSource,
     /// The annotation's object, or the document attachment's file specification object.
-    /// `None` for direct dictionaries, which have no stable identity across edits.
+    /// `None` for direct dictionaries, which have no object reference.
     pub object: Option<(u32, u16)>,
 }
 
