@@ -252,20 +252,24 @@ fn a_change_script_rewrites_what_is_typed_in_the_app() {
 }
 
 /// Two keys that land in one frame (fast typing, key repeat) each run through the field's change
-/// script, in order: the letter is rejected and the digit after it is kept.
+/// script, in order: the letter is rejected and the digit after it is kept. (The harness's own
+/// `event` delivers one event per frame, so both go into the frame's input together.)
 #[test]
 fn two_keys_in_one_frame_each_run_the_change_script() {
     let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::keystroke_template()));
     crate::support::settle(&mut h);
     let editor = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+    let in_one_frame = |h: &mut Harness<'static, PdfCraftApp>, keys: [&str; 2]| {
+        for k in keys {
+            h.input_mut().events.push(egui::Event::Text(k.into()));
+        }
+        h.step();
+        h.run_steps(3);
+    };
     click_field(&mut h, "digits");
-    h.event(egui::Event::Text("a".into()));
-    h.event(egui::Event::Text("1".into()));
-    h.run_steps(3);
+    in_one_frame(&mut h, ["a", "1"]);
     assert_eq!(editor(&h), "1", "the letter was rejected, the digit after it kept");
-    h.event(egui::Event::Text("2".into()));
-    h.event(egui::Event::Text("b".into()));
-    h.run_steps(3);
+    in_one_frame(&mut h, ["2", "b"]);
     assert_eq!(editor(&h), "12");
 }
 
