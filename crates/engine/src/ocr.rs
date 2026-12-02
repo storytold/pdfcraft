@@ -2388,4 +2388,23 @@ mod tests {
         let errors = row[want.len()];
         assert!(errors * 100 <= want.len(), "{errors} word errors in {} words:\n{read}", want.len());
     }
+
+    /// #8749: a scanned engineering drawing whose vertical dimensions are written turned 90°
+    /// (read bottom to top) beside the upright text. The ocrs engine read the upright text
+    /// and left the sideways dimensions out (or a few stray characters); the sideways pass
+    /// reads them turned. Needs the OCR models (`cargo xtask models`).
+    #[test]
+    fn sideways_dimensions_on_an_upright_page_are_read() {
+        if Models::find().is_none() {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        }
+        let scan = std::sync::Arc::new(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dims-scan.pdf")).unwrap());
+        let mut s = Session::new();
+        let id = s.open("dims-scan.pdf", None, scan, None).unwrap();
+        let read = s.recognize_text(id, &[], OcrSettings { force_ocr: true, ..Default::default() }).unwrap()[0].text();
+        for want in ["3.990", "1.250"] {
+            assert!(read.contains(want), "missing {want} in:\n{read}");
+        }
+    }
 }

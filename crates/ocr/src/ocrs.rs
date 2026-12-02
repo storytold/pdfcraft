@@ -190,23 +190,35 @@ impl Ocr {
         let mut lines = self.engine.find_text_lines(&input, &found);
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
+        let channels = channels_of(&rgb, width, height);
+        let median = median_word_height(&found);
         use ocrs::TextItem;
-        Ok(read
-            .into_iter()
-            .zip(before)
-            .filter_map(|(line, before)| line.map(|l| (l, before)))
-            .map(|(line, before)| Line {
-                words: line
-                    .words()
-                    .map(|w| {
-                        let r = w.bounding_rect();
-                        Word::new(w.to_string(), clip([r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], before), "ocrs")
-                    })
-                    .filter(|w| !w.text.trim().is_empty())
-                    .collect(),
-            })
-            .filter(|l| !l.words.is_empty())
-            .collect())
+        let mut out = Vec::new();
+        for (i, (line, before_rect)) in read.iter().zip(before.iter()).enumerate() {
+            let Some(line) = line else { continue };
+            let upright: Vec<Word> = line
+                .words()
+                .map(|w| {
+                    let r = w.bounding_rect();
+                    Word::new(w.to_string(), clip([r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], *before_rect), "ocrs")
+                })
+                .filter(|w| !w.text.trim().is_empty())
+                .collect();
+            if upright.is_empty() {
+                continue;
+            }
+            // A tall line that read as almost nothing is sideways text turned on the page:
+            // re-read it turned and keep the reading that wins.
+            let sideways = is_sideways_candidate(&lines[i], &upright, median)
+                .then(|| self.sideways(&rgb, width, height, channels, &lines[i], &upright))
+                .flatten();
+            if let Some(sw) = sideways {
+                out.push(Line { words: sw });
+                continue;
+            }
+            out.push(Line { words: upright });
+        }
+        Ok(out)
     }
 
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
@@ -242,6 +254,352 @@ impl Ocr {
         }
         Ok(words)
     }
+
+    /// The sideways pass for one candidate line: crop the line's region (already widened by
+    /// [`pad_line`]), turn it 90° both ways, read both, and keep the reading that has more
+    /// non-space characters than the upright one. The winning words are placed with their
+    /// `across`/`up` vectors pointing up the page.
+    fn sideways(&self, rgb: &[u8], width: u32, height: u32, channels: Option<usize>, line: &[RotatedRect], upright: &[Word]) -> Option<Vec<Word>> {
+        let channels = channels?;
+        let region = crop_region(line, width, height);
+        // The detector sees the line as a column of a few characters; widen the region to the
+        // full extent of the ink so the crop covers the whole line.
+        let region = expand_to_ink(rgb, width, height, channels, region, 60);
+        let crop = crate::tiles::crop(rgb, width, channels, region)?;
+        let (w, h) = ((region[2] - region[0]) as usize, (region[3] - region[1]) as usize);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        // Turn the crop both ways; each becomes a wide, short image with the line horizontal.
+        let cw = rotate_cw(&crop, w, h, channels);
+        let ccw = rotate_ccw(&crop, w, h, channels);
+        let (rw, rh) = (h as u32, w as u32);
+        // The line's ends carry extension lines and arrows (wide, faint marks); trim each
+        // turning to its main text band so the marks are not read as characters.
+        let read_turn = |px: &[u8]| -> Option<(Vec<Word>, usize, Vec<u8>)> {
+            let (l0, r1) = main_band_cols(px, rw as usize, rh as usize, channels, 17);
+            let trimmed = slice_cols(px, rw as usize, rh as usize, channels, l0, r1);
+            let words = self.recognize_crop(&trimmed, (r1 - l0) as u32, rh)?;
+            Some((words, l0, trimmed))
+        };
+        let (cw_words, cw_l0, cw_trim) = read_turn(&cw)?;
+        let (ccw_words, ccw_l0, ccw_trim) = read_turn(&ccw)?;
+        // The models report no confidence, so judge the two turnings by their letters: a line
+        // turned the right way reads as its real characters (a number, no letters), while the
+        // wrong way turns the strokes into letter-like garbage.
+        let letters = |words: &[Word]| words.iter().map(|w| w.text.chars().filter(|c| c.is_ascii_alphabetic()).count()).sum::<usize>();
+        let (best, rot, l0, trim) = if letters(&cw_words) <= letters(&ccw_words) {
+            (cw_words, Rotation::Cw, cw_l0, cw_trim)
+        } else {
+            (ccw_words, Rotation::Ccw, ccw_l0, ccw_trim)
+        };
+        // The sideways reading only wins if it reads more than the upright one did.
+        if non_space(&best) <= non_space(upright) {
+            return None;
+        }
+        // A decimal point is a small mark the models drop; if the reading is a number with a
+        // gap that holds one, join the digit groups with it.
+        let tw = trim.len() / (rh as usize * channels);
+        let merged = merge_decimal(&best, &trim, tw, rh as usize, channels);
+        // The winning words are in the trimmed band; shift them back to the full turning
+        // before mapping them to the page (which recovers the orientation from the rect).
+        let full: Vec<Word> = merged
+            .iter()
+            .map(|w| {
+                let [lc, tc, rc, bc] = w.rect;
+                Word::new(w.text.clone(), [lc + l0 as f32, tc, rc + l0 as f32, bc], "ocrs")
+            })
+            .collect();
+        Some(map_back(full, region, rot))
+    }
+
+    /// Read a single-line crop (the turned candidate region) with the full upright pipeline,
+    /// returning its words in the crop's pixel space.
+    fn recognize_crop(&self, rgb: &[u8], width: u32, height: u32) -> Option<Vec<Word>> {
+        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
+        let source = ocrs::ImageSource::from_bytes(rgb, (width, height)).map_err(|e| err(&e)).ok()?;
+        let input = self.engine.prepare_input(source).map_err(|e| err(&e)).ok()?;
+        let found = self.detect_words(rgb, width, height, &input).ok()?;
+        let mut lines = self.engine.find_text_lines(&input, &found);
+        let _ = lines.iter_mut().map(|l| pad_line(l)).collect::<Vec<_>>();
+        let read = self.engine.recognize_text(&input, &lines).ok()?;
+        use ocrs::TextItem;
+        let mut words = Vec::new();
+        for line in read.iter().flatten() {
+            for w in line.words() {
+                let r = w.bounding_rect();
+                let text = w.to_string();
+                if !text.trim().is_empty() {
+                    words.push(Word::new(text, [r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], "ocrs"));
+                }
+            }
+        }
+        Some(words)
+    }
+}
+
+/// The image's channel count (1 or 3), when `rgb` is a whole `width` × `height` raster of it.
+fn channels_of(rgb: &[u8], width: u32, height: u32) -> Option<usize> {
+    let area = (width as usize).checked_mul(height as usize).filter(|&a| a > 0)?;
+    rgb.len().is_multiple_of(area).then(|| rgb.len() / area).filter(|c| matches!(c, 1 | 3))
+}
+
+/// The page's median word height (the middle of the found boxes' heights), for judging a line
+/// as tall relative to the page.
+fn median_word_height(found: &[RotatedRect]) -> f32 {
+    let mut heights: Vec<f32> = found.iter().map(RotatedRect::height).filter(|h| h.is_finite() && *h > 0.0).collect();
+    heights.sort_by(f32::total_cmp);
+    heights.get(heights.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Whether `line` (its word boxes, in reading order) is a sideways candidate: its box is much
+/// taller than wide and tall relative to the page's median word height, or it read as one or
+/// two characters stacked vertically.
+fn is_sideways_candidate(line: &[RotatedRect], upright: &[Word], median: f32) -> bool {
+    let Some(bounds) = rten_imageproc::bounding_rect(line.iter()) else { return false };
+    let (w, h) = (bounds.width(), bounds.height());
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    let tall = h >= 2.5 * w && (median <= 0.0 || h >= 2.0 * median);
+    let chars: usize = upright.iter().map(|w| w.text.trim().chars().count()).sum();
+    let stacked = chars <= 2 && h >= w;
+    tall || stacked
+}
+
+/// A word's non-space character count, summed over its words.
+fn non_space(words: &[Word]) -> usize {
+    words.iter().map(|w| w.text.trim().chars().filter(|c| !c.is_whitespace()).count()).sum()
+}
+
+/// The candidate line's crop region in page pixels: its (padded) word boxes' bounding rect,
+/// clamped to the page and at least one pixel wide and tall.
+fn crop_region(line: &[RotatedRect], page_w: u32, page_h: u32) -> [u32; 4] {
+    let Some(bounds) = rten_imageproc::bounding_rect(line.iter()) else { return [0, 0, 0, 0] };
+    let clamp = |v: f32, max: u32| v.round().clamp(0.0, max as f32) as u32;
+    let (l, t, r, b) = (clamp(bounds.left(), page_w), clamp(bounds.top(), page_h), clamp(bounds.right(), page_w), clamp(bounds.bottom(), page_h));
+    [l, t, r.max(l + 1), b.max(t + 1)]
+}
+
+/// Widen a region to cover the full extent of the ink around it. The detector sees a sideways
+/// line as a column of a few characters, so its boxes miss the line's ends; the ink's bounding
+/// box, within a margin of the boxes, recovers the whole line.
+fn expand_to_ink(rgb: &[u8], width: u32, height: u32, channels: usize, region: [u32; 4], margin: u32) -> [u32; 4] {
+    let (l, t, r, b) = (
+        region[0].saturating_sub(margin),
+        region[1].saturating_sub(margin),
+        region[2].min(width).saturating_add(margin),
+        region[3].min(height).saturating_add(margin),
+    );
+    let mut min_x: Option<u32> = None;
+    let mut min_y: Option<u32> = None;
+    let mut max_x: Option<u32> = None;
+    let mut max_y: Option<u32> = None;
+    for y in t..b {
+        for x in l..r {
+            let idx = ((y as usize) * width as usize + x as usize) * channels;
+            let lum =
+                if channels == 1 { rgb[idx] as u32 } else { (rgb[idx] as u32 * 299 + rgb[idx + 1] as u32 * 587 + rgb[idx + 2] as u32 * 114) / 1000 };
+            if lum < 128 {
+                min_x = Some(min_x.map(|v| v.min(x)).unwrap_or(x));
+                min_y = Some(min_y.map(|v| v.min(y)).unwrap_or(y));
+                max_x = Some(max_x.map(|v| v.max(x)).unwrap_or(x));
+                max_y = Some(max_y.map(|v| v.max(y)).unwrap_or(y));
+            }
+        }
+    }
+    match (min_x, min_y, max_x, max_y) {
+        (Some(min_x), Some(min_y), Some(max_x), Some(max_y)) => [min_x, min_y, max_x.max(min_x + 1), max_y.max(min_y + 1)],
+        _ => region,
+    }
+}
+
+/// The main band of columns of a `w` × `h` image: the leftmost and rightmost columns of the
+/// column-group with the most ink, where a group allows gaps up to `gap` columns. A sideways
+/// line's ends often carry extension lines or arrows (wide, faint marks); the text itself is
+/// the densest column-group, so the band excludes the end marks.
+fn main_band_cols(crop: &[u8], w: usize, h: usize, ch: usize, gap: usize) -> (usize, usize) {
+    let mut col = vec![0u32; w];
+    for y in 0..h {
+        for (x, c) in col.iter_mut().enumerate() {
+            let idx = (y * w + x) * ch;
+            let lum =
+                if ch == 1 { crop[idx] as u32 } else { (crop[idx] as u32 * 299 + crop[idx + 1] as u32 * 587 + crop[idx + 2] as u32 * 114) / 1000 };
+            if lum < 128 {
+                *c += 1;
+            }
+        }
+    }
+    let mut bands: Vec<(usize, usize, u32)> = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut last: Option<usize> = None;
+    let mut ink = 0u32;
+    for (x, &c) in col.iter().enumerate() {
+        if c == 0 {
+            continue;
+        }
+        match last {
+            Some(l) if x - l > gap => {
+                if let Some(s) = start {
+                    bands.push((s, l, ink));
+                }
+                start = Some(x);
+                ink = c;
+            }
+            None => {
+                start = Some(x);
+                ink = c;
+            }
+            _ => ink += c,
+        }
+        last = Some(x);
+    }
+    if let (Some(s), Some(l)) = (start, last) {
+        bands.push((s, l, ink));
+    }
+    match bands.iter().max_by_key(|b| b.2) {
+        Some((s, e, _)) => (*s, e + 1),
+        None => (0, w),
+    }
+}
+
+/// A `w` × `h` image's columns `[l0, r1)`, as a `(r1 - l0)` × `h` image.
+fn slice_cols(crop: &[u8], w: usize, h: usize, ch: usize, l0: usize, r1: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity((r1 - l0) * h * ch);
+    for y in 0..h {
+        for x in l0..r1 {
+            let idx = (y * w + x) * ch;
+            out.extend_from_slice(&crop[idx..idx + ch]);
+        }
+    }
+    out
+}
+
+/// Whether a vertical strip `[left, right)` of a `w` × `h` image holds a small mark — a
+/// decimal point the models drop. A point is a run of columns whose ink is short (under 24
+/// rows), which keeps it distinct from a tall character whose strokes also fall in the gap.
+fn gap_mark(crop: &[u8], w: usize, h: usize, ch: usize, left: usize, right: usize) -> bool {
+    let right = right.min(w);
+    if right <= left {
+        return false;
+    }
+    let mut run = 0;
+    let mut best_run = 0;
+    for x in left..right {
+        let mut rows = 0;
+        for y in 0..h {
+            let idx = (y * w + x) * ch;
+            let lum =
+                if ch == 1 { crop[idx] as u32 } else { (crop[idx] as u32 * 299 + crop[idx + 1] as u32 * 587 + crop[idx + 2] as u32 * 114) / 1000 };
+            if lum < 128 {
+                rows += 1;
+            }
+        }
+        if (1..24).contains(&rows) {
+            run += 1;
+            best_run = best_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    best_run >= 2
+}
+
+/// A decimal point is a small mark the models drop. If `words` (in the `crop`'s pixel space)
+/// is a number — two digit groups — with a gap that holds a small mark, the mark is the
+/// dropped point: join the groups with it into a single word.
+fn merge_decimal(words: &[Word], crop: &[u8], w: usize, h: usize, ch: usize) -> Vec<Word> {
+    if words.len() != 2 {
+        return words.to_vec();
+    }
+    let all_digits = words.iter().all(|w| !w.text.is_empty() && w.text.chars().all(|c| c.is_ascii_digit()));
+    if !all_digits {
+        return words.to_vec();
+    }
+    let [a_l, a_t, a_r, a_b] = words[0].rect;
+    let [b_l, b_t, b_r, b_b] = words[1].rect;
+    // the gap between the two digit groups, in the crop's pixel space
+    let left = a_r.round() as usize;
+    let right = b_l.round() as usize;
+    if right <= left || !gap_mark(crop, w, h, ch, left, right) {
+        return words.to_vec();
+    }
+    let rect = [a_l.min(b_l), a_t.min(b_t), a_r.max(b_r), a_b.max(b_b)];
+    vec![Word::new(format!("{}.{}", words[0].text, words[1].text), rect, "ocrs")]
+}
+
+/// Turn a `w` × `h` image (x right, y down) 90° clockwise: the result is `h` wide and `w`
+/// tall, with the source's bottom-left at the result's top-left.
+fn rotate_cw(pixels: &[u8], w: usize, h: usize, ch: usize) -> Vec<u8> {
+    let mut out = vec![0u8; h * w * ch];
+    for yd in 0..w {
+        for xd in 0..h {
+            let (xs, ys) = (yd, h - 1 - xd);
+            let (s, d) = ((ys * w + xs) * ch, (yd * h + xd) * ch);
+            out[d..d + ch].copy_from_slice(&pixels[s..s + ch]);
+        }
+    }
+    out
+}
+
+/// Turn a `w` × `h` image 90° anticlockwise: the result is `h` wide and `w` tall, with the
+/// source's top-left at the result's bottom-left.
+fn rotate_ccw(pixels: &[u8], w: usize, h: usize, ch: usize) -> Vec<u8> {
+    let mut out = vec![0u8; h * w * ch];
+    for yd in 0..w {
+        for xd in 0..h {
+            let (xs, ys) = (w - 1 - yd, xd);
+            let (s, d) = ((ys * w + xs) * ch, (yd * h + xd) * ch);
+            out[d..d + ch].copy_from_slice(&pixels[s..s + ch]);
+        }
+    }
+    out
+}
+
+/// Which way the winning crop was turned.
+enum Rotation {
+    Cw,
+    Ccw,
+}
+
+/// Map the words of a turned crop (its pixel space, `h` wide and `w` tall) back to page
+/// pixels with their `across`/`up` vectors pointing up the page.
+fn map_back(words: Vec<Word>, region: [u32; 4], rot: Rotation) -> Vec<Word> {
+    let [l, t, r, b] = region.map(|v| v as f32);
+    let (w, h) = (r - l, b - t);
+    words
+        .into_iter()
+        .map(|word| {
+            let [lc, tc, rc, bc] = word.rect;
+            let (origin, across, up) = match rot {
+                // Turned clockwise: the line reads bottom-to-top, so `across` points up and
+                // `up` points left.
+                Rotation::Cw => ([l + bc, t + h - lc], [0.0, -(rc - lc)], [-(bc - tc), 0.0]),
+                // Turned anticlockwise: the line reads top-to-bottom, so `across` points
+                // down and `up` points up.
+                Rotation::Ccw => ([l + w - lc, t + bc], [-(rc - lc), 0.0], [0.0, -(bc - tc)]),
+            };
+            Word::new(word.text, page_box(origin, across, up), "ocrs").with_orientation(origin, across, up)
+        })
+        .collect()
+}
+
+/// The axis-aligned page box of a word's four corners (for display and the JSON round-trip).
+fn page_box(origin: [f32; 2], across: [f32; 2], up: [f32; 2]) -> [f32; 4] {
+    let corners = [
+        origin,
+        [origin[0] + across[0], origin[1] + across[1]],
+        [origin[0] + up[0], origin[1] + up[1]],
+        [origin[0] + across[0] + up[0], origin[1] + across[1] + up[1]],
+    ];
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for c in corners {
+        min_x = min_x.min(c[0]);
+        min_y = min_y.min(c[1]);
+        max_x = max_x.max(c[0]);
+        max_y = max_y.max(c[1]);
+    }
+    [min_x, min_y, max_x, max_y]
 }
 
 /// The detection model's input size, (width, height) pixels, if its input is an NCHW image of a
