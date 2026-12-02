@@ -229,7 +229,7 @@ mod tests {
         assert_ne!(app.input_epoch(), closed_input);
         assert_eq!(app.capture_epoch(), capture);
 
-        app.close_console();
+        app.close_console(&ctx);
         assert_eq!(app.input_epoch(), closed_input);
         assert_eq!(app.capture_epoch(), capture);
     }

@@ -607,6 +607,8 @@ pub struct PdfCraftApp {
     /// The JavaScript console.
     pub js_console: js_ui::JsConsole,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) deferred_console: Option<js_dialogs::DeferredConsole>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) script_pending: Option<script_dialog::Pending>,
     /// The JavaScript dialog open (the console, the document's scripts), if any.
     pub js_dialog: Option<js_dialogs::JsDialog>,

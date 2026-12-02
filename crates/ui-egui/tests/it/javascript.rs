@@ -88,7 +88,10 @@ fn console_runs_scripts_against_the_document() {
     h.get_by_label("Clear").click();
     h.run_steps(2);
     assert!(h.state().js_console.log.is_empty(), "{:?}", h.state().js_console.log);
-    h.get_by_label("Close").click();
+    h.query_all_by_label("Close")
+        .max_by(|a, b| a.rect().center().y.total_cmp(&b.rect().center().y))
+        .expect("the console has a footer Close button")
+        .click();
     h.run_steps(2);
     assert!(!h.state().console_open());
 }
@@ -121,7 +124,7 @@ fn console_alert_restores_and_focuses_the_document_window() {
     h.run_steps(2);
     h.get_by_label("Run").click();
     h.step();
-    let commands = &h.output().viewport_commands[&egui::ViewportId::ROOT];
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
     let restored = commands.iter().position(|command| matches!(command, egui::ViewportCommand::Minimized(false)));
     let focused = commands.iter().position(|command| matches!(command, egui::ViewportCommand::Focus));
     assert!(restored.zip(focused).is_some_and(|(restore, focus)| restore < focus), "{commands:?}");

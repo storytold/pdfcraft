@@ -67,6 +67,8 @@ existing console. Its header identifies the active document; input and Run are d
 without a document or while a document dialog or script prompt needs an answer. Closing
 the console leaves other dialogs open. Alerts and document dialogs requested by a console
 script restore and focus the document window. The web console keeps its modal presentation.
+The native console repaints on its own input or when the app publishes new output or a new
+document or prompt state. Run acts on the document the console showed when it was pressed.
 On desktop, Craft embeds the console as a movable window when native viewports are unavailable,
 when the document window is full screen, or when it is maximized on Wayland.
 

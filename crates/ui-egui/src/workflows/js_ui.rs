@@ -1,6 +1,8 @@
 //! Acrobat JavaScript in the shell: what scripts ask for (alerts, printing, navigation, links),
 //! and the JavaScript console's state.
 
+use std::sync::Arc;
+
 use craft::theme::variant::Tone;
 use craft::ui::notices::{NoticeEnd, PostedNotice};
 use craft::ui::runtime::{frame, toast::ToastId};
@@ -13,11 +15,21 @@ use crate::PdfCraftApp;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct JsConsole {
     pub input: String,
-    pub log: Vec<String>,
+    pub log: Arc<Vec<String>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) viewport: Option<egui::ViewportId>,
+}
+
+impl JsConsole {
+    fn log_mut(&mut self) -> &mut Vec<String> {
+        Arc::make_mut(&mut self.log)
+    }
+
+    pub(super) fn clear_log(&mut self) {
+        if !self.log.is_empty() {
+            self.log = Arc::default();
+        }
+    }
 }
 
 /// Most form script messages that wait for a notice; past it, more are left out and counted, and
@@ -105,9 +117,10 @@ impl PdfCraftApp {
         if empty && alerts.is_empty() {
             return;
         }
-        self.js_console.log.extend(out.console.iter().cloned());
-        for e in &out.errors {
-            self.js_console.log.push(format!("Error: {e}"));
+        if !out.console.is_empty() || !out.errors.is_empty() {
+            let log = self.js_console.log_mut();
+            log.extend(out.console.iter().cloned());
+            log.extend(out.errors.iter().map(|error| format!("Error: {error}")));
         }
         for r in out.requests {
             match r {
@@ -460,9 +473,14 @@ impl PdfCraftApp {
     /// The console's Run: evaluate the input in the active document.
     pub fn run_console(&mut self, ctx: &egui::Context) {
         let script = self.js_console.input.clone();
+        self.run_console_source(ctx, &script);
+    }
+
+    pub(super) fn run_console_source(&mut self, ctx: &egui::Context, script: &str) {
         if script.trim().is_empty() {
             return;
         }
+        let Some((_, document)) = self.active_ids() else { return };
         // The separate console can run before the document's editor commits its text.
         if !self.commit_form_typing(ctx) {
             return;
@@ -473,9 +491,9 @@ impl PdfCraftApp {
             super::js_dialogs::restore_and_focus(ctx, egui::ViewportId::ROOT);
             return;
         }
-        let Some((i, id)) = self.active_ids() else { return };
-        self.js_console.log.push(format!("> {}", script.trim()));
-        match self.session.run_javascript(id, &script, None) {
+        let Some((i, id)) = self.active_ids().filter(|(_, id)| *id == document) else { return };
+        self.js_console.log_mut().push(format!("> {}", script.trim()));
+        match self.session.run_javascript(id, script, None) {
             Ok(o) => {
                 if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {
                     self.views[i].document_changed(ctx, &info);
@@ -490,11 +508,11 @@ impl PdfCraftApp {
                     super::js_dialogs::restore_and_focus(ctx, egui::ViewportId::ROOT);
                 }
                 match error {
-                    Some(e) => self.js_console.log.push(format!("Error: {e}")),
-                    None => self.js_console.log.extend(result),
+                    Some(e) => self.js_console.log_mut().push(format!("Error: {e}")),
+                    None => self.js_console.log_mut().extend(result),
                 }
             }
-            Err(e) => self.js_console.log.push(format!("Error: {e}")),
+            Err(e) => self.js_console.log_mut().push(format!("Error: {e}")),
         }
     }
 }
@@ -620,13 +638,12 @@ mod tests {
             let mut app = console_with_form_typing(queued, Some("event.rc = false;"));
             let id = app.views[0].id;
             let before = app.session.get(id).unwrap().bytes.clone();
-            app.js_console.log.push("earlier output".into());
+            app.js_console.log_mut().push("earlier output".into());
             app.js_console.input = "getField('city').value = 'console ran'; console.println('console ran');".into();
             app.run_console(&egui::Context::default());
             assert!(app.session.get(id).unwrap().bytes == before, "a refused draft must prevent console edits, queued={queued}");
-            assert_eq!(app.js_console.log, ["earlier output"], "no console execution or input echo, queued={queued}");
-            let draft = app.views[0].session.forms.focus.as_ref().expect("the rejected text stays editable");
-            assert_eq!(draft.text, "typed", "queued={queued}");
+            assert_eq!(app.js_console.log.as_slice(), ["earlier output"], "no console execution or input echo, queued={queued}");
+            assert!(app.views[0].session.forms.focus.is_none(), "the rejected value is discarded, queued={queued}");
             assert!(!app.posted_notices.is_empty(), "the rejection is reported, queued={queued}");
         }
     }
@@ -636,7 +653,7 @@ mod tests {
             let mut app = console_with_form_typing(queued, Some("app.launchURL('https://example.com/confirm');"));
             app.js_dialog = dialog.clone();
             app.js_console.input = "getField('city').value = 'console ran'; console.println('console ran');".into();
-            app.js_console.log.push("earlier output".into());
+            app.js_console.log_mut().push("earlier output".into());
             let ctx = egui::Context::default();
             let output = ctx.run_logic(&egui::RawInput::default(), |ctx| app.run_console(ctx));
 
@@ -647,7 +664,7 @@ mod tests {
                 doc.form.iter().find(|field| field.name == "city").unwrap().value.iter().all(String::is_empty),
                 "the console waits, queued={queued}"
             );
-            assert_eq!(app.js_console.log, ["earlier output"], "no execution or input echo, queued={queued}");
+            assert_eq!(app.js_console.log.as_slice(), ["earlier output"], "no execution or input echo, queued={queued}");
             assert_eq!(app.js_dialog, dialog);
             if cfg!(not(target_arch = "wasm32")) {
                 assert_eq!(

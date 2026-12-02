@@ -442,6 +442,8 @@ impl PdfCraftApp {
             compare: None,
             js_console: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            deferred_console: None,
+            #[cfg(not(target_arch = "wasm32"))]
             script_pending: None,
             js_dialog: None,
             a11y: a11y_ui::A11yState::default(),
@@ -759,6 +761,8 @@ impl eframe::App for PdfCraftApp {
         self.update_logic(ctx);
         self.guarded_frame(ctx, |app| app.logic_unguarded(ctx));
         self.run_close_path(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.guarded_frame(ctx, |app| crate::js_dialogs::poll_deferred_console(app, ctx));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

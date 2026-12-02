@@ -61,7 +61,7 @@ impl PdfCraftApp {
         self.keep_active_valid();
         self.notify_fmt("That didn't work: an internal error stopped it ({m}).", &[("m", message)]);
         self.cancel_dialogs(ctx);
-        self.close_console();
+        self.close_console(ctx);
         ctx.request_repaint();
     }
 

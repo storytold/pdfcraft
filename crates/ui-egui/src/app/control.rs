@@ -112,7 +112,7 @@ impl PdfCraftApp {
             ("js-console", _) => match value {
                 "open" => crate::js_dialogs::open_console(self, ctx),
                 "closed" => {
-                    self.close_console();
+                    self.close_console(ctx);
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
                 _ => return Err("js-console must be open or closed".into()),
