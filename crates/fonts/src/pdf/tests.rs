@@ -1111,6 +1111,13 @@ fn type3_glyphs_are_as_high_as_what_they_paint() {
     let f = type3(&mut doc, unit, [0, 0, 0, 0], &[space]);
     let m = Metrics::from_dict(&doc, &f);
     assert!(m.ascent >= 10.0 && m.descent <= -10.0, "{} {}", m.ascent, m.descent);
+
+    // A point that overflows to NaN (inf − inf) isn't measured, so the glyph keeps its declared
+    // box rather than shrinking to the points that stayed finite.
+    let overflow = "1 0 -10 -10 10 10 d1\n5 5 m q 1e300 0 -1e300 1 0 0 cm 1e300 1e300 l Q f\n";
+    let f = type3(&mut doc, unit, [0, 0, 1, -1], &[overflow]);
+    let m = Metrics::from_dict(&doc, &f);
+    assert!(m.ascent >= 10.0 && m.descent <= -10.0, "{} {}", m.ascent, m.descent);
 }
 
 /// Glyph descriptions are untrusted: unreadable ones, a box of infinities, a degenerate matrix

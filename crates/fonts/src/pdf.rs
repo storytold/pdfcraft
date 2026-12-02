@@ -709,8 +709,14 @@ fn painted_extent(data: &[u8]) -> Painted {
         ]
     };
     let apply = |m: &M, x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    // `min` and `max` pass over NaN, which finite operands can still reach (`inf - inf` under a
+    // huge `cm`), so a point that isn't finite makes the box infinite for good: unmeasured.
     let grow = |b: &mut Option<[f64; 4]>, (x, y): (f64, f64)| {
-        *b = Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
+        *b = Some(if x.is_finite() && y.is_finite() {
+            b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)])
+        } else {
+            [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY]
+        });
     };
     let mut lexer = pdfcraft_cos::Lexer::new(data, 0);
     let mut ctm: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
