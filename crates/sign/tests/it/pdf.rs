@@ -1756,13 +1756,15 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     // its signature value over A's signed bytes. When those bytes are a DER SET of attributes with
     // this document's digest, starting the file and holding the rest of A in an attribute value,
     // the same value reads as a signature over this document's signed attributes. A needs no
-    // `%PDF-` header, `startxref` or `%%EOF`: readers open a bare body by its object headers.
+    // `%PDF-` header, `startxref` or `%%EOF`: readers open a bare body by its object headers, and
+    // take comments between a header's numbers for whitespace.
     let message_digest = attribute(MESSAGE_DIGEST, &der::octets(&DigestAlg::Sha256.digest(&[&covered(&signed)])));
     let headerless = &b"\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
-    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless] {
+    let commented = &b"\n1 %a\n0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 %b\n0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
+    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless, commented] {
         let a_signed_bytes =
             der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(rest_of_a))]);
-        if rest_of_a == headerless {
+        if rest_of_a == headerless || rest_of_a == commented {
             // A is a document to PdfCraft's own reader, as it stands.
             assert!(Document::open(Arc::new(a_signed_bytes.clone())).is_ok());
         }
@@ -1773,6 +1775,13 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
             "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
         );
     }
+
+    // A private attribute whose text holds the word `obj` but no object header (no numbers before
+    // it) is no PDF body: the signature stays valid.
+    let private = der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(b"my obj/file"))]);
+    let signature = id.key.sign(DigestAlg::Sha256, &private).unwrap();
+    let s = check(&with_cms(&signed, &id, Signer { attrs: Some(&private), signature: &signature, encap_type: DATA, econtent: None }));
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
 
     // adbe.pkcs7.sha1 without signed attributes: the signature covers the encapsulated SHA-1
     // digest of the document, which is no PDF and no attribute set. (The `/SubFilter` is

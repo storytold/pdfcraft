@@ -334,22 +334,68 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     );
 }
 
-/// Whether `bytes` hold the `obj` keyword of an indirect object header (`N G obj`, ISO 32000-2
-/// §7.3.10) as a PDF reader would read it: after whitespace or the generation number's last digit,
-/// and before whitespace, a delimiter or the end.
+/// Whether `bytes` hold an indirect object header, `N G obj` (ISO 32000-2 §7.3.10), in any form
+/// PdfCraft's reader takes for one when it starts reading at any offset, as a cross-reference
+/// entry lets it: a number (a run of regular characters from that offset, `+`? and digits), a
+/// separator, a number, a separator, and the `obj` keyword ending at a non-regular character or
+/// the end. A separator is any mix of whitespace and comments (`%` to the end of the line), as the
+/// reader skips them. Matching any such header is at least as wide as the reader's own header
+/// parse and its cross-reference rebuild, which look for the same shape.
 ///
 /// Every PDF holds one, whatever else it lacks: its trailer's `/Root` is an indirect reference
 /// (§7.5.5), and cross-reference and object streams are indirect objects themselves. A header,
 /// `startxref` and `%%EOF` are not needed: readers, this one included, open a body without them
-/// and rebuild its cross-reference table from the object headers. One pass, no backtracking.
+/// and rebuild its cross-reference table from the object headers. Text such as `my obj/file` is
+/// no header; in binary attribute values (revocation data) the whole shape is unlikely by chance.
+///
+/// One forward pass with a fixed set of states, no backtracking: once the reader has taken a
+/// number, what it reads next follows from the bytes alone, so every start that ends a number at
+/// the same place reads on alike, and the readings in progress are a few flags.
 fn holds_object_header(bytes: &[u8]) -> bool {
     let whitespace = |b: u8| matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
     let delimiter = |b: u8| matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
-    bytes.windows(3).enumerate().any(|(i, w)| {
-        w == b"obj"
-            && i.checked_sub(1).and_then(|p| bytes.get(p)).is_some_and(|&b| whitespace(b) || b.is_ascii_digit())
-            && bytes.get(i + 3).is_none_or(|&b| whitespace(b) || delimiter(b))
-    })
+    let regular = |b: u8| !whitespace(b) && !delimiter(b);
+    let line_end = |b: u8| b == b'\n' || b == b'\r';
+    /// Where readings in progress are, after the object number: in the separator (or a comment
+    /// in it), in the generation number (after its `+`, or in its digits), in the separator after
+    /// it (or a comment there), or part way through `obj`.
+    #[derive(Clone, Copy, Default)]
+    struct Reading {
+        sep: bool,
+        sep_comment: bool,
+        plus: bool,
+        generation: bool,
+        gap: bool,
+        gap_comment: bool,
+        o: bool,
+        ob: bool,
+        obj: bool,
+    }
+    let mut r = Reading::default();
+    for (i, &b) in bytes.iter().enumerate() {
+        if r.obj && !regular(b) {
+            return true;
+        }
+        // The generation number ends at this byte, which is the separator's first.
+        let gap = r.gap || (r.generation && !regular(b));
+        r = Reading {
+            sep: (r.sep && whitespace(b)) || (r.sep_comment && line_end(b)),
+            sep_comment: (r.sep && b == b'%') || (r.sep_comment && !line_end(b)),
+            plus: r.sep && b == b'+',
+            generation: (r.sep || r.plus || r.generation) && b.is_ascii_digit(),
+            gap: (gap && whitespace(b)) || (r.gap_comment && line_end(b)),
+            gap_comment: (gap && b == b'%') || (r.gap_comment && !line_end(b)),
+            o: gap && b == b'o',
+            ob: r.o && b == b'b',
+            obj: r.ob && b == b'j',
+        };
+        // A run of regular characters that ends in a digit: a reader starting at that digit
+        // takes it for an object number, and its separator starts at the next byte.
+        if b.is_ascii_digit() && bytes.get(i + 1).is_none_or(|&c| !regular(c)) {
+            r.sep = true;
+        }
+    }
+    r.obj
 }
 
 /// Why the message a signature value was made over is ambiguous, when it is (#9110).
@@ -369,7 +415,8 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 /// - Signed attributes must not hold a PDF body: an attribute-less signature of another document,
 ///   presented as signed attributes, holds that document's signed bytes, and so its object
 ///   headers ([`holds_object_header`]). Strict DER would not stop it, since an attribute value of a
-///   type nobody checks can carry any bytes; no genuine attribute holds an `obj` keyword.
+///   type nobody checks can carry any bytes, and no attribute type is exempt, since the attacker
+///   lays out the source document. Genuine attributes are unlikely to hold an object header.
 ///
 /// An `adbe.pkcs7.sha1` signature without attributes is kept: its signed message is the
 /// encapsulated 20-byte document digest, which is checked against this file and can't be read as
