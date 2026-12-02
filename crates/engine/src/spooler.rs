@@ -33,6 +33,17 @@ use crate::guard;
 /// and a grayscale job whose pages couldn't be made grey keeps asking the driver for grey,
 /// strictly, as before.
 pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Vec<u8> {
+    let bytes = compose_for_shared_spool(bytes, job, flatten_transparency);
+    if !cfg!(windows) {
+        return bytes;
+    }
+    // Custom spoolers and existing callers receive a fully prepared copy.
+    let bytes = Arc::new(bytes);
+    tiled(bytes.clone()).unwrap_or_else(|| Arc::unwrap_or_clone(bytes))
+}
+
+/// Compose the document-dependent print layers. The shared Windows spooler tiles images when it submits the job.
+pub fn compose_for_shared_spool(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Vec<u8> {
     if !cfg!(windows) {
         return bytes;
     }
@@ -47,8 +58,7 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
         job.grey_pages |= job.grayscale && flat.every_sheet;
         bytes = Arc::new(flat.pdf);
     }
-    // Once `tiled` returns, its document is gone and `bytes` is the only owner left: no copy.
-    tiled(bytes.clone()).unwrap_or_else(|| Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone()))
+    Arc::unwrap_or_clone(bytes)
 }
 
 /// `bytes` with every colour on every page, its comments and form fields included, turned grey by
@@ -349,6 +359,7 @@ mod tests {
     #[test]
     fn the_spooler_gets_tiles_on_windows_only() {
         let large = page_with_image(2100, 2100);
+        assert_eq!(compose_for_shared_spool(large.clone(), &mut Job::default(), false), large);
         let sent = spooler_copy(large.clone(), &mut Job::default(), false);
         if cfg!(windows) {
             assert_eq!(Some(&sent), tiled(Arc::new(large.clone())).as_ref());

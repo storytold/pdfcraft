@@ -592,20 +592,19 @@ impl PdfCraftApp {
         let spooler = self.spooler.clone();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
-                // On Windows grayscale makes the pages grey (#5806) and large pictures become tiles
-                // (#5131): work on the whole file, kept off the UI thread with the rest.
-                // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
-                // drivers print them as they are.
+                // Compose the document's print layers on the worker. The shared Windows spooler
+                // tiles large images after it has fitted the pages to the printer's paper.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
-                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                match &spooler {
-                    Some(submit) => submit(&bytes, &job),
-                    None => spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
-                        progress.set(sent, sheets);
-                        wake.wake();
-                    })
-                    .map_err(|e| e.to_string()),
+                if let Some(submit) = &spooler {
+                    let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
+                    return submit(&bytes, &job);
                 }
+                let bytes = pdfcraft_engine::spooler::compose_for_shared_spool(bytes, &mut job, flatten);
+                spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
+                    progress.set(sent, sheets);
+                    wake.wake();
+                })
+                .map_err(|e| e.to_string())
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
