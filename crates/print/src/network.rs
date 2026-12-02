@@ -1,4 +1,4 @@
-//! Network printing (WS-Print) on craft-print's `wsd` backend. Cargo feature `network-print`; not
+//! Network printing on craft-print's WS-Print and IPP backends. Cargo feature `network-print`; not
 //! built for wasm32.
 //!
 //! The protocol, the print ticket and the job classification are craft-print's; this module is the
@@ -34,13 +34,14 @@
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use craft_print::ipp::{IppBackend, PrinterUri};
 pub use craft_print::wsd;
 use craft_print::wsd::error::Op;
 use craft_print::wsd::{Client, PrinterElements, PrinterUrl, Reconciled, TicketShape, Transfer, WsdBackend};
 pub use craft_print::{
     CancelToken, ColourMode, Conversion, ConversionPolicy, ConvertContext, Document, DocumentConverter, DocumentFormat, Duplex, ErrorKind, Job,
-    JobId, JobOptions, JobSource, JobState, JobStatus, JobWatch, Orientation, OwnedDocument, Phase, PrintError, PrinterDetails, Progress, Quality,
-    Registry, Resolution, RetrySafety, Submitted, UserConfirmed, WaitPolicy, WatchOutcome, WatchStep, pwg,
+    JobId, JobOptions, JobSource, JobState, JobStatus, JobWatch, Orientation, OwnedDocument, Phase, PrintError, PrinterDetails, PrinterState,
+    Progress, Quality, Registry, Resolution, RetrySafety, Submitted, UserConfirmed, WaitPolicy, WatchOutcome, WatchStep, pwg,
 };
 use craft_print::{SubmitRequest, namespaced_id};
 
@@ -50,8 +51,43 @@ pub use pdf::PdfToRaster;
 /// A transport shared with worker threads: the plain-HTTP one of craft-wsd, or an in-memory fake.
 pub type Transport = Arc<dyn wsd::adapter::Transport + Send + Sync>;
 
-/// The registry name of the WS-Print backend (the prefix of its job ids).
-const BACKEND: &str = "wsd";
+const WSD: &str = "wsd";
+const IPP: &str = "ipp";
+
+enum Address {
+    Wsd(PrinterUrl),
+    Ipp(PrinterUri),
+}
+
+impl Address {
+    fn parse(text: &str) -> Result<Self, PrintError> {
+        let scheme = text.trim().split_once("://").map_or("", |(scheme, _)| scheme);
+        if scheme.eq_ignore_ascii_case("ipp") || scheme.eq_ignore_ascii_case("ipps") {
+            PrinterUri::parse(text).map(Self::Ipp).map_err(PrintError::from)
+        } else {
+            PrinterUrl::parse(text).map(Self::Wsd).map_err(PrintError::from)
+        }
+    }
+
+    fn canonical(&self) -> String {
+        match self {
+            Self::Wsd(url) => url.as_url(),
+            Self::Ipp(uri) => uri.canonical(),
+        }
+    }
+}
+
+/// Validate the typed address and return its exact queue identity without connecting.
+pub fn typed_address(text: &str) -> Result<String, PrintError> {
+    Address::parse(text).map(|address| address.canonical())
+}
+
+/// Capabilities read from the selected destination before a document is sent.
+#[derive(Clone)]
+pub enum DestinationInfo {
+    Wsd(Box<PrinterElements>),
+    Ipp(Box<PrinterDetails>),
+}
 
 /// The converter every [`Printer`] opened afterwards registers on its registry.
 static CONVERTER: RwLock<Option<Arc<dyn DocumentConverter>>> = RwLock::new(None);
@@ -99,7 +135,7 @@ impl Default for Settings {
 pub struct Sent {
     /// The registry's own record of the acceptance (message, warnings, what it can do afterwards).
     pub submitted: Submitted,
-    /// The accepted job (`wsd:<printer url>#<number>`).
+    /// The accepted job in the selected backend.
     pub job: JobId,
     /// The job's number on the printer.
     pub job_number: u32,
@@ -115,11 +151,23 @@ pub struct Sent {
 
 /// One network printer: checked address, transport and the registry that follows its jobs.
 pub struct Printer {
-    url: PrinterUrl,
-    client: Client<Transport>,
-    backend: WsdBackend,
+    endpoint: Endpoint,
     registry: Registry,
     known: Mutex<Option<Known>>,
+}
+
+enum Endpoint {
+    Wsd { url: PrinterUrl, client: Client<Transport>, backend: WsdBackend },
+    Ipp(PrinterUri),
+}
+
+impl Endpoint {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Wsd { .. } => WSD,
+            Self::Ipp(_) => IPP,
+        }
+    }
 }
 
 /// What a read of the printer left: the details the registry takes, the formats as the printer
@@ -152,10 +200,33 @@ impl Printer {
         let url = PrinterUrl::parse(&id).map_err(PrintError::from)?;
         let registry = Registry::new();
         registry.register(Box::new(backend.clone())).map_err(|e| PrintError::new(ErrorKind::Failed, e.to_string()))?;
+        Ok(Self::from_endpoint(Endpoint::Wsd { client: Client::new(transport, url.clone()), url, backend }, registry))
+    }
+
+    /// Open the exact destination entered in the dialog. An explicit IPP/IPPS scheme
+    /// selects IPP. The established WS-Print transport override applies to HTTP destinations.
+    pub fn open_typed(address: &str, wsd_transport: Option<Transport>) -> Result<Self, PrintError> {
+        match Address::parse(address)? {
+            Address::Wsd(url) => Self::open(&url.as_url(), wsd_transport),
+            Address::Ipp(uri) => {
+                let backend = IppBackend::new();
+                backend.add(&uri.canonical())?;
+                let registry = Registry::new();
+                registry.register(Box::new(backend)).map_err(|e| PrintError::new(ErrorKind::Failed, e.to_string()))?;
+                Ok(Self::from_endpoint(Endpoint::Ipp(uri), registry))
+            }
+        }
+    }
+
+    fn from_endpoint(endpoint: Endpoint, registry: Registry) -> Self {
         if let Some(converter) = registered_converter() {
             registry.set_converter(converter);
         }
-        Ok(Self { client: Client::new(transport, url.clone()), url, backend, registry, known: Mutex::new(None) })
+        Self { endpoint, registry, known: Mutex::new(None) }
+    }
+
+    fn id(&self) -> String {
+        namespaced_id(self.endpoint.name(), &self.address())
     }
 
     /// Use `converter` for this printer instead of the registered one (tests, embedding).
@@ -171,14 +242,20 @@ impl Printer {
 
     /// The canonical address.
     pub fn address(&self) -> String {
-        self.url.as_url()
+        match &self.endpoint {
+            Endpoint::Wsd { url, .. } => url.as_url(),
+            Endpoint::Ipp(uri) => uri.canonical(),
+        }
     }
 
     /// What the printer is and what it accepts (`GetPrinterElements`: description, status and
     /// capabilities). Sends no job. The answer is kept: [`Self::submit`] uses it instead of reading
     /// the printer again.
     pub fn info(&self) -> Result<PrinterElements, PrintError> {
-        let elements = wsd::printer_info(&self.client).map_err(|e| e.print_error(Op::Query))?;
+        let Endpoint::Wsd { client, .. } = &self.endpoint else {
+            return Err(PrintError::new(ErrorKind::Unsupported, "WS-Print elements are unavailable for this printer"));
+        };
+        let elements = wsd::printer_info(client).map_err(|e| e.print_error(Op::Query))?;
         self.remember(&elements);
         Ok(elements)
     }
@@ -187,7 +264,35 @@ impl Printer {
     /// so that the next [`Self::submit`] reads nothing before the registry decides on the format.
     /// Stale elements can only make that choice worse; the backend still checks against the printer.
     pub fn remember(&self, elements: &PrinterElements) {
-        *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some(known_from(&self.url.as_url(), elements));
+        if let Endpoint::Wsd { url, .. } = &self.endpoint {
+            *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some(known_from(&url.as_url(), elements));
+        }
+    }
+
+    /// Query the chosen destination, keeping its capabilities for a later confirmed job.
+    pub fn destination_info(&self) -> Result<DestinationInfo, PrintError> {
+        match &self.endpoint {
+            Endpoint::Wsd { .. } => self.info().map(Box::new).map(DestinationInfo::Wsd),
+            Endpoint::Ipp(_) => {
+                let info = DestinationInfo::Ipp(Box::new(self.registry.printer_details(&self.id())?));
+                self.remember_destination(&info);
+                Ok(info)
+            }
+        }
+    }
+
+    /// Use a dialog query result for this destination.
+    pub fn remember_destination(&self, info: &DestinationInfo) {
+        match info {
+            DestinationInfo::Wsd(elements) => self.remember(elements),
+            DestinationInfo::Ipp(details) if matches!(self.endpoint, Endpoint::Ipp(_)) && details.id == self.id() => {
+                let details = (**details).clone();
+                let name = Some(details.name.clone()).filter(|name| !name.is_empty());
+                let listed = details.formats.iter().map(|format| format.mime().to_owned()).collect();
+                *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some(Known { details, listed, name });
+            }
+            DestinationInfo::Ipp(_) => {}
+        }
     }
 
     fn remembered(&self) -> Option<Known> {
@@ -204,9 +309,8 @@ impl Printer {
     /// the job was created cancels it on the printer. An error says whether sending again is safe
     /// ([`PrintError::retry_safety`]). Set [`JobOptions::expected_pages`] to the document's page count.
     ///
-    /// The printer is read once (`GetPrinterElements`) before the registry decides, unless
-    /// [`Self::info`] or [`Self::remember`] already did; the backend then reads its capabilities
-    /// once more to plan the ticket.
+    /// The registry reuses capabilities from the dialog when it has them. The backend reads
+    /// its own capabilities to plan the job.
     pub fn submit(
         &self,
         document: Document<'_>,
@@ -222,18 +326,21 @@ impl Printer {
         let known = match self.remembered() {
             Some(known) => known,
             None => {
-                self.info()?;
+                self.destination_info()?;
                 self.remembered().ok_or_else(|| PrintError::new(ErrorKind::Failed, "the printer's details were not kept"))?
             }
         };
         let (format, len) = (document.format, document.bytes.len());
-        let job = Job { printer: Some(namespaced_id(BACKEND, &self.url.as_url())), ..job };
+        let job = Job { printer: Some(self.id()), ..job };
         let request =
             SubmitRequest::new(document, job).with_options(options).with_consent(consent).with_cancel(cancel.clone()).with_progress(progress);
         let submitted = self.registry.submit_job_with_details(request, Some(known.details.clone()))?;
         let job_id =
             submitted.job.clone().ok_or_else(|| PrintError::new(ErrorKind::Failed, "the printer accepted the document but gave no job handle"))?;
-        let job_number = WsdBackend::parse_job_id(&job_id)?.job_number;
+        let job_number = match &self.endpoint {
+            Endpoint::Wsd { .. } => WsdBackend::parse_job_id(&job_id)?.job_number,
+            Endpoint::Ipp(_) => IppBackend::parse_job_id(&job_id)?.job_number,
+        };
         let conversion = submitted.conversion.clone();
         let sent_as = conversion.as_ref().map_or(format, |c| c.to);
         // The printer's own spelling of the type, else the standard one.
@@ -245,7 +352,7 @@ impl Printer {
             format: spelled,
             bytes_sent: conversion.as_ref().map_or(len, |c| c.bytes),
             conversion,
-            printer_name: known.name.unwrap_or_else(|| self.url.as_url()),
+            printer_name: known.name.unwrap_or_else(|| self.address()),
             warnings: submitted.warnings.clone(),
             submitted,
         })
@@ -275,7 +382,10 @@ impl Printer {
     /// After an error with [`PrintError::outcome_unknown`]: look for a job titled `title` on the
     /// printer (reads only), before anything is sent again.
     pub fn reconcile(&self, title: &str) -> Result<Reconciled, PrintError> {
-        self.backend.reconcile(&self.url.as_url(), title)
+        let Endpoint::Wsd { url, backend, .. } = &self.endpoint else {
+            return Err(PrintError::new(ErrorKind::Unsupported, "legacy title-only reconciliation is available for WS-Print"));
+        };
+        backend.reconcile(&url.as_url(), title)
     }
 }
 

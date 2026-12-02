@@ -57,6 +57,12 @@ fn the_policy_refuses_what_it_should_before_anything_is_sent() {
     }
     assert!(validate(&net::normalize_url("192.168.1.50:5357/service")).is_ok());
     assert!(validate("http://[::1]:5357/x").is_ok());
+    for typed in ["ipp://127.0.0.1:8631/ipp/queue", "ipps://[::1]:8631/ipp/queue"] {
+        assert_eq!(typed_address(typed).as_deref().ok(), Some(typed));
+        assert!(validate(typed).is_ok());
+    }
+    assert!(validate("ipps://user:password@127.0.0.1/ipp/queue").is_err());
+    assert!(validate("ipp://127.0.0.1/ipp/queue?redirect=another").is_err());
 }
 
 #[test]

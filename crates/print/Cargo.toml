@@ -9,10 +9,10 @@ license.workspace = true
 workspace = true
 
 [features]
-# Network printing over WS-Print (`network`): turns on craft-print's `wsd` backend. Not built for
+# Network printing over WS-Print or explicit IPP/IPPS (`network`). Not built for
 # wasm32 (there is no socket to open). Nothing connects until the app adds a printer and a job is
 # confirmed.
-network-print = ["craft-print/wsd", "dep:pdfcraft-render"]
+network-print = ["craft-print/wsd", "craft-print/ipp", "dep:pdfcraft-render"]
 
 [dependencies]
 craft-print = { workspace = true }

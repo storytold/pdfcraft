@@ -1,5 +1,5 @@
-//! Print ▸ Network printer (WS-Print): the app's part of `craft_ui::printing::network`. The model,
-//! its rules and the widgets are craft-ui's; the printing is craft-print's WS-Print backend through
+//! Print ▸ Network printer: the app's part of `craft_ui::printing::network`. The model,
+//! rules and widgets are craft-ui's. Craft-print handles WS-Print and explicit IPP/IPPS through
 //! `pdfcraft_print::network`. This file supplies what a host supplies: the address check, the
 //! worker that asks a printer what it lists, the worker that sends a job and follows it, the
 //! mapping of craft-print's answers onto craft-ui's light types, and the wording.
@@ -28,8 +28,8 @@ use craft_ui::printing::network::{
 };
 use pdfcraft_print::network::wsd::{self as wsd, PrinterElements};
 use pdfcraft_print::network::{
-    CancelToken, ColourMode, Document, Duplex, ErrorKind, Job, JobOptions, JobState, JobStatus, Orientation, Phase, PrintError, Printer, Quality,
-    Resolution, UserConfirmed, WaitPolicy, WatchOutcome, WatchStep,
+    CancelToken, ColourMode, DestinationInfo, Document, Duplex, ErrorKind, Job, JobOptions, JobState, JobStatus, Orientation, Phase, PrintError,
+    Printer, PrinterDetails, PrinterState, Quality, Resolution, UserConfirmed, WaitPolicy, WatchOutcome, WatchStep, typed_address,
 };
 
 use crate::PdfCraftApp;
@@ -42,7 +42,7 @@ pub type Transport = pdfcraft_print::network::Transport;
 pub(crate) const FORMATS: &[&str] = &["application/pdf", "image/pwg-raster"];
 
 /// What the last query of each address read, so a job to that printer does not read it again.
-type Queried = Arc<Mutex<Option<(String, PrinterElements)>>>;
+type Queried = Arc<Mutex<Option<(String, DestinationInfo)>>>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -79,7 +79,7 @@ impl NetTasks {
     }
 
     /// What the last query read of the printer at `address`, when it is the same printer.
-    fn queried(&self, address: &str) -> Option<PrinterElements> {
+    fn queried(&self, address: &str) -> Option<DestinationInfo> {
         lock(&self.queried).as_ref().filter(|(a, _)| a == address).map(|(_, e)| e.clone())
     }
 
@@ -95,7 +95,7 @@ impl NetTasks {
 /// The address checked against the network policy (a numeric loopback, link-local or private
 /// address). The error is what the dialog shows under the field.
 pub(crate) fn validate(text: &str) -> Result<(), Failure> {
-    wsd::PrinterUrl::parse(text).map(|_| ()).map_err(|e| Failure::new(FailureKind::Policy, e.to_string()))
+    typed_address(text).map(|_| ()).map_err(|e| Failure::new(FailureKind::Policy, e.message()))
 }
 
 /// What went wrong, as craft-ui words it. `open`: the failure is the printer's address being refused.
@@ -135,25 +135,58 @@ fn summary(elements: PrinterElements) -> PrinterSummary {
     }
 }
 
+fn ipp_summary(details: PrinterDetails) -> PrinterSummary {
+    let (state, reasons) = details.status.map_or((String::new(), Vec::new()), |status| {
+        let state = match status.state {
+            PrinterState::Idle => "Idle",
+            PrinterState::Processing => "Processing",
+            PrinterState::Stopped => "Stopped",
+            PrinterState::Offline => "Offline",
+            _ => "",
+        };
+        (state.to_owned(), status.reasons)
+    });
+    let resolutions: Vec<_> = details.resolutions.iter().map(|r| net::Resolution::new(r.x_dpi, r.y_dpi)).collect();
+    let caps = Caps {
+        formats: details.formats.iter().map(|format| format.mime().to_owned()).collect(),
+        sides: if details.two_sided == Some(false) {
+            Capability::from_option_list(Some(&[net::Sides::OneSided.token().to_owned()]))
+        } else {
+            Capability::Unknown
+        },
+        color_modes: color_modes(details.colour),
+        media_sizes: tokens(&details.paper),
+        resolutions: if resolutions.is_empty() { Capability::Unknown } else { Capability::from_option_list(Some(&resolutions)) },
+        ..Caps::default()
+    };
+    PrinterSummary { name: details.name, color: details.colour, state, queued_jobs: None, reasons, caps }
+}
+
+fn tokens(list: &[String]) -> Capability<String> {
+    if list.is_empty() { Capability::Unknown } else { Capability::from_option_list(Some(list)) }
+}
+
+fn color_modes(color: Option<bool>) -> Capability<String> {
+    let mono = || net::ColorMode::Monochrome.token().to_owned();
+    match color {
+        None => Capability::Unknown,
+        Some(true) => Capability::from_option_list(Some(&[net::ColorMode::Color.token().to_owned(), mono()])),
+        Some(false) => Capability::from_option_list(Some(&[mono()])),
+    }
+}
+
 /// What the printer published, as craft-ui's three-state `Caps`. WS-Print cannot say "an empty
 /// list": a list the printer left out is empty here, which reads as unknown (not unsupported), so the
 /// control stays enabled with a note and the value is sent as a hint. WS-Print publishes no colour
 /// list, only whether the printer prints in colour.
 fn caps_of(caps: &wsd::Capabilities, color: Option<bool>) -> Caps {
-    let tokens = |list: &[String]| if list.is_empty() { Capability::Unknown } else { Capability::from_option_list(Some(list)) };
     let resolutions: Vec<net::Resolution> = caps.resolutions.iter().map(|&(x, y)| net::Resolution::new(x, y)).collect();
     Caps {
         formats: caps.formats.clone(),
         sides: tokens(&caps.sides),
         orientations: tokens(&caps.orientations),
         qualities: tokens(&caps.qualities),
-        color_modes: match color {
-            None => Capability::Unknown,
-            Some(true) => {
-                Capability::from_option_list(Some(&[net::ColorMode::Color.token().to_owned(), net::ColorMode::Monochrome.token().to_owned()]))
-            }
-            Some(false) => Capability::from_option_list(Some(&[net::ColorMode::Monochrome.token().to_owned()])),
-        },
+        color_modes: color_modes(color),
         media_sizes: tokens(&caps.media_sizes),
         resolutions: if resolutions.is_empty() { Capability::Unknown } else { Capability::from_option_list(Some(&resolutions)) },
         copies: Capability::from_option_range(caps.copies),
@@ -173,12 +206,15 @@ pub(crate) fn query_printer(transport: Option<Transport>, ctx: Option<egui::Cont
         let (tx, rx) = mpsc::channel();
         let (address, transport, ctx, queried) = (address.to_owned(), transport.clone(), ctx.clone(), Arc::clone(&queried));
         std::thread::spawn(move || {
-            let result = match Printer::open(&address, transport) {
+            let result = match Printer::open_typed(&address, transport) {
                 Ok(printer) => printer
-                    .info()
-                    .map(|elements| {
-                        *lock(&queried) = Some((printer.address(), elements.clone()));
-                        summary(elements)
+                    .destination_info()
+                    .map(|info| {
+                        *lock(&queried) = Some((printer.address(), info.clone()));
+                        match info {
+                            DestinationInfo::Wsd(elements) => summary(*elements),
+                            DestinationInfo::Ipp(details) => ipp_summary(*details),
+                        }
                     })
                     .map_err(|e| failure(&e, false)),
                 Err(e) => Err(failure(&e, true)),
@@ -298,7 +334,7 @@ pub(crate) fn send_job(
     ctx: Option<egui::Context>,
     name: String,
     pdf: Arc<Vec<u8>>,
-    queried: Option<PrinterElements>,
+    queried: Option<DestinationInfo>,
     confirmed: UserConfirmed,
 ) -> SendJob {
     Box::new(move |address: &str, request: Request| {
@@ -323,16 +359,16 @@ fn run_job(
     transport: Option<Transport>,
     (job, options): (Job, JobOptions),
     pdf: &Arc<Vec<u8>>,
-    queried: Option<&PrinterElements>,
+    queried: Option<&DestinationInfo>,
     confirmed: UserConfirmed,
     cancel: &CancelToken,
     updates: &mpsc::Sender<JobUpdate>,
     ctx: &Option<egui::Context>,
 ) -> Result<Report, Failure> {
-    let printer = Printer::open(address, transport).map_err(|e| failure(&e, true))?;
+    let printer = Printer::open_typed(address, transport).map_err(|e| failure(&e, true))?;
     // What the person was shown is what the registry decides on: no second read of the printer.
-    if let Some(elements) = queried {
-        printer.remember(elements);
+    if let Some(info) = queried {
+        printer.remember_destination(info);
     }
     // Phase one: the printer accepts the document. A cancel before that sends nothing, or cancels the job just made.
     let sent = match printer.submit(Document::pdf(pdf.as_slice()), job, options, confirmed, cancel, &mut |_| {}) {
@@ -371,8 +407,8 @@ fn run_job(
 pub(crate) fn labels() -> Labels<'static> {
     Labels {
         address: tl!("Printer address:"),
-        address_hint: "http://192.168.1.50:5357/service",
-        address_note: tl!("Only IP addresses on this network are accepted (private, link-local or loopback), not host names."),
+        address_hint: "ipps://192.168.1.50/ipp/print",
+        address_note: tl!("Use an IP address on this network. IPP uses ipp:// or ipps://. WS-Print uses http://."),
         query_printer: tl!("Query printer"),
         querying: tl!("Asking the printer…"),
         query_first: tl!("Query the printer first to see what it supports."),
@@ -456,7 +492,7 @@ impl PdfCraftApp {
         let address = net.state.draft.normalized_url();
         // The attestation comes from the ticked box and nothing else.
         let Ok(confirmed) = UserConfirmed::attest(Some(net.state.draft.confirmed)) else { return false };
-        let queried = pdfcraft_print::network::wsd::PrinterUrl::parse(&address).ok().and_then(|u| net.queried(&u.as_url()));
+        let queried = typed_address(&address).ok().and_then(|address| net.queried(&address));
         let send = send_job(net.transport(), self.ctx.clone(), name.to_owned(), Arc::new(pdf), queried, confirmed);
         let net = &mut self.print_tasks.net;
         // The sheets are the pages of the document sent: the total that progress shows until the printer reports one.
