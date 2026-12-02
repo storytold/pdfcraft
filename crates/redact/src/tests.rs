@@ -4845,6 +4845,31 @@ fn a_typeless_leaf_beyond_the_walk_limit_loses_its_thumbnail() {
     assert!(!holds(&doc), "private data leaves no thumbnail in the saved file");
 }
 
+/// A form field's `/Kids` names its widgets, not pages: a widget's own `/Thumb` entry is not a page
+/// thumbnail and stays.
+#[test]
+fn a_widget_under_a_field_keeps_its_thumb_entry() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    const KEEP: &[u8] = b"KEEP-WIDGET-THUMB";
+    let field = b"<< /FT /Tx /T (f) /Kids [8 0 R] >>".to_vec();
+    let widget = b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [0 0 1 1] /Thumb (KEEP-WIDGET-THUMB) >>".to_vec();
+    let mut doc = one_page(b"BT /F1 10 Tf 10 10 Td (Visible) Tj ET", "", vec![field, widget]);
+    doc.update_dict(doc.root().unwrap(), |d| {
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))]));
+        d.set(b"AcroForm".to_vec(), Object::Dict(form));
+    })
+    .unwrap();
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(KEEP.len()).any(|w| w == KEEP)
+    };
+    assert!(holds(&doc), "the control: a full save keeps the widget's entry");
+    assert!(scan_only(&doc, &[Hidden::PrivateData]).iter().all(|(_, n)| *n == 0), "it is not counted");
+    assert!(remove_hidden(&mut doc, &[Hidden::PrivateData]).is_err(), "there is nothing to remove");
+    assert!(holds(&doc), "private data leaves the widget's entry alone");
+}
+
 /// A one-page document whose catalog names an outline root (object 5). `items` are the outline
 /// items, objects 6 onward.
 fn outlined_document(items: Vec<Vec<u8>>) -> Document {
