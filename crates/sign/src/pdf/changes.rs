@@ -424,6 +424,13 @@ impl ChangedObjectClassifier<'_> {
     }
 
     fn classify(&self, r: ObjRef, new: &Object, before: Option<&Object>) -> Option<&'static str> {
+        // A signature value, as signed, keeps that role before any other the same object also
+        // held (the form, the document information, a comment, the security store): nothing a
+        // later revision may do rewrites one, so a change to it is never a fill, a comment or
+        // housekeeping (review of #7041).
+        if before.and_then(Object::as_dict).is_some_and(|b| b.contains(b"ByteRange")) {
+            return Some(kind::OTHER);
+        }
         if let Some(kind) = self.resource_kind(r, new, before) {
             return Some(kind);
         }
@@ -1332,12 +1339,6 @@ fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, snapshot: &S
         && !same_entries(d, b, &[])
     {
         return kind::PAGE_CONTENT;
-    }
-    // A signature value, as signed, keeps that role whatever annotation or field labels it also
-    // carried: nothing a later revision may do rewrites one, so its `/Reason` changed is no
-    // comment change (review of #7041).
-    if b.contains(b"ByteRange") {
-        return kind::OTHER;
     }
     // A signed form field or widget keeps that role: its value, appearance or signature may
     // change, but turning it into a comment, another kind of annotation or another type of
