@@ -190,20 +190,33 @@ fn row(doc: &pdfcraft_engine::Document, m: &Measurement) -> ListRow<'static> {
 
 /// One total per kind and unit, as the measurements' own scales give them: (kind, unit, sum, precision, count).
 fn sums(listing: &Listing, filter: Filter) -> Vec<(Kind, String, f64, u8, usize)> {
+    // Groups are found through a map, so a document with many distinct units stays linear per frame.
     let mut out: Vec<(Kind, String, f64, u8, usize)> = Vec::new();
+    let mut at: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::new();
     for m in listing.measurements.iter().filter(|m| filter.keeps(m.reading.kind) && m.reading.value.is_finite()) {
-        let unit = &m.reading.unit;
-        match out.iter_mut().find(|(k, u, ..)| *k == m.reading.kind && u == unit) {
+        let key = (kind_key(m.reading.kind), m.reading.unit.as_str());
+        match at.get(&key).and_then(|&i| out.get_mut(i)) {
             Some((_, _, sum, precision, n)) => {
                 *sum += m.reading.value;
                 *precision = (*precision).max(m.scale.precision);
                 *n = n.saturating_add(1);
             }
-            None => out.push((m.reading.kind, unit.clone(), m.reading.value, m.scale.precision, 1)),
+            None => {
+                at.insert(key, out.len());
+                out.push((m.reading.kind, m.reading.unit.clone(), m.reading.value, m.scale.precision, 1));
+            }
         }
     }
     out.retain(|(_, _, sum, _, _)| sum.is_finite());
     out
+}
+
+fn kind_key(kind: Kind) -> u8 {
+    match kind {
+        Kind::Distance => 0,
+        Kind::Perimeter => 1,
+        Kind::Area => 2,
+    }
 }
 
 #[cfg(test)]
