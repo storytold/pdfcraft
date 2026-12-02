@@ -62,7 +62,7 @@ fn dont_save() -> &'static str {
 
 /// The next Save's picker answers `path`.
 fn queue_save(path: &std::path::Path) {
-    FILES.with(|f| f.queue(craft::host::Picked::Paths(vec![path.to_path_buf()])));
+    FILES.with(|f| f.queue(craft::host::Picked::Saved { path: path.to_path_buf(), file_type: None }));
 }
 
 /// The next picker answers `paths`; a file among them is also put in the file service's memory, for what

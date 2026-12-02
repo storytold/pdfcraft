@@ -2301,7 +2301,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
     // The save after the answer doesn't ask twice in a row, but the failed one left the signature
     // unsaved: the next save asks again.
     // The refused file stays refused, so the retry is a Save As, answered with a file that writes.
-    files.queue(Picked::Paths(vec![good.clone()]));
+    files.queue(Picked::Saved { path: good.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::As), "asks again");
     h.run_steps(2);
