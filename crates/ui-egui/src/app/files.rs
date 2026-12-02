@@ -1127,24 +1127,46 @@ impl PdfCraftApp {
         self.resume_open_commands(ctx);
     }
 
+    pub(crate) fn open_commands_blocked(&self) -> bool {
+        self.modal_open()
+            || self.picks_pending()
+            || self.pending_save.is_some()
+            || self.prompts.full_screen.is_some()
+            || self.export_status.is_some()
+            || self.action_run.is_some()
+            || self.optimize_run.is_some()
+            || self.scan_clean_run.is_some()
+            || self.image_import.is_some()
+            || self.ocr_run.is_some()
+            || self.ocr_batch.is_some()
+            || self.ocr_verify.open
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hold_window_open(&mut self, request: crate::tab_windows::WindowOpenRequest) -> Option<crate::tab_windows::WindowOpenRequest> {
+        let joining = match &request.target {
+            crate::tab_windows::WindowOpenTarget::Pending { path } => {
+                self.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|open| same_file(open, path)))
+                    || self.password_prompt.as_ref().and_then(|prompt| prompt.path.as_deref()).is_some_and(|open| same_file(open, path))
+            }
+            _ => false,
+        };
+        if self.open_commands_blocked() && !joining {
+            // Focus and destinations must wait too: a dialog's confirmation reads its
+            // owning document. Joining that document's own open/password wait is safe.
+            self.window_open_requests.push(request);
+            None
+        } else {
+            Some(request)
+        }
+    }
+
     pub(crate) fn resume_open_commands(&mut self, ctx: &egui::Context) {
         if self.running_open_commands {
             return;
         }
         self.running_open_commands = true;
-        while !self.modal_open()
-            && !self.picks_pending()
-            && self.pending_save.is_none()
-            && self.prompts.full_screen.is_none()
-            && self.export_status.is_none()
-            && self.action_run.is_none()
-            && self.optimize_run.is_none()
-            && self.scan_clean_run.is_none()
-            && self.image_import.is_none()
-            && self.ocr_run.is_none()
-            && self.ocr_batch.is_none()
-            && !self.ocr_verify.open
-        {
+        while !self.open_commands_blocked() {
             let Some((doc, command)) = self.open_commands.pop_front() else { break };
             let Some(index) = self.views.iter().position(|view| view.id == doc) else {
                 self.open_commands.retain(|(queued, _)| *queued != doc);
