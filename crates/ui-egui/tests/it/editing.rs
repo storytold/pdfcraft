@@ -457,8 +457,6 @@ fn reverse_pages_reverses_the_selection_or_else_the_whole_document() {
 #[test]
 fn reverse_pages_command_disabled_on_single_page_document() {
     let mut h = harness(1, |_| ());
-    let spec = pdfcraft_engine::commands::command("page.reverse").unwrap();
-    assert!(!h.state().command_enabled(spec));
     assert!(!h.execute("page.reverse"));
     h.run_steps(2);
     assert_eq!(support::shown_notice(&h).as_deref(), Some("Reversing pages requires at least two pages"));

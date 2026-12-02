@@ -130,7 +130,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let crop = info.pages.get(last).map_or([0.0, 0.0, 612.0, 792.0], |p| p.crop);
     let (w, h) = ((crop[2] - crop[0]).abs().max(1.0) as f64, (crop[3] - crop[1]).abs().max(1.0) as f64);
     let row = |icon, label, act, enabled, later, space| Line::Row { icon, label, act, enabled, later, space };
-    let can_reverse = editable && (view.selected.items.len() >= 2 || n >= 2);
+    let can_reverse = editable && n >= 2;
     let mut lines = vec![
         // Production's Insert is one row that opens a menu of the three ways to insert.
         row("file-plus-2", "Insert", None, editable, false, false),

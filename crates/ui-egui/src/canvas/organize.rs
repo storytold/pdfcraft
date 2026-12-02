@@ -133,7 +133,7 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool, page_count: 
     if MenuItem::new(tl!("Replace pages…")).enabled(editable).show(ui).ran {
         view.pending_action = Some(ViewAction::ReplacePages);
     }
-    if MenuItem::new(tl!("Reverse pages")).enabled(editable && (view.selected.items.len() >= 2 || page_count >= 2)).show(ui).ran {
+    if MenuItem::new(tl!("Reverse pages")).enabled(editable && page_count >= 2).show(ui).ran {
         craft::ui::runtime::commands::fire(ui.ctx(), CommandRef::new("page.reverse"), craft::ui::runtime::commands::FireSource::Menu);
     }
     Divider::horizontal().show(ui);
