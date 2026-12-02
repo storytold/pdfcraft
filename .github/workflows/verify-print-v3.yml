@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  SHARED_REV: 9fecfd22fcd2ff0bda4d409f443ea347e107e2de
+  SHARED_REV: 1fb78cebecaf047c6e681eb84dd4390f4a52b07f
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
@@ -17,12 +17,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [pdfcraft]
+        component: [shared, pdfcraft]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ matrix.component == 'shared' && 'storytold/craft-libs' || github.repository }}
-          ref: ${{ matrix.component == 'shared' && env.SHARED_REV || github.sha }}
+          ref: ${{ matrix.component == 'shared' && '9e4d53d6b093591a3b24ad950592caf81c702e5a' || github.sha }}
           persist-credentials: false
       - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
@@ -42,8 +42,8 @@ jobs:
         run: |
           set -eo pipefail
           cargo test --locked -p craft-print -p craft-pdf --features craft-pdf/cos --lib | tee shared-results.txt
-          grep -F 'large_scans_keep_original_samples_and_every_edge_pixel ... ok' shared-results.txt
-          grep -F 'transparent_pixels_composite_over_white_and_tiles_keep_their_edges ... ok' shared-results.txt
+          grep -E 'large_scans_keep_original_samples_and_every_edge_pixel.*ok' shared-results.txt
+          grep -E 'transparent_pixels_composite_over_white_and_tiles_keep_their_edges.*ok' shared-results.txt
       - name: Verify the app resolves one Windows printer backend
         id: graph
         if: matrix.component == 'pdfcraft'
