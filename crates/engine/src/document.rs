@@ -28,12 +28,33 @@ enum AttachmentKey {
         key: String,
         object: Option<(u32, u16)>,
     },
-    Annotation((u32, u16)),
-    /// A direct annotation has no stable reference; never reuse its position after an edit.
+    Annotation {
+        object: (u32, u16),
+        embedded: Option<(u32, u16)>,
+    },
+    /// A direct annotation still names an indirect embedded file stream.
+    EmbeddedFile((u32, u16)),
+    /// A non-embedded or malformed direct annotation has no file reference to retain.
     Indexed {
         source: pdfcraft_render::AttachmentSource,
         generation: u64,
     },
+}
+
+impl AttachmentIdentity {
+    /// Also recognizes a direct annotation promoted to an indirect object by an edit.
+    /// Two indirect annotations retain their separate identities even if they share a file.
+    pub fn matches(&self, other: &Self) -> bool {
+        if self.document != other.document {
+            return false;
+        }
+        match (&self.key, &other.key) {
+            (AttachmentKey::Annotation { object: left, .. }, AttachmentKey::Annotation { object: right, .. }) => left == right,
+            (AttachmentKey::EmbeddedFile(left), AttachmentKey::Annotation { embedded: Some(right), .. })
+            | (AttachmentKey::Annotation { embedded: Some(left), .. }, AttachmentKey::EmbeddedFile(right)) => left == right,
+            _ => self.key == other.key,
+        }
+    }
 }
 
 pub struct Document {
@@ -455,11 +476,12 @@ impl Document {
     /// Identifies an attachment across parent edits, without aliasing a shifted annotation
     /// index or an object number reused by a reloaded PDF.
     pub fn attachment_identity(&self, attachment: &pdfcraft_render::Attachment) -> AttachmentIdentity {
-        let key = match (&attachment.source, attachment.object) {
+        let key = match (&attachment.source, attachment.object, attachment.embedded_object) {
             // The name-tree key also identifies a direct file specification across edits.
-            (pdfcraft_render::AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
-            (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
-            (source, None) => AttachmentKey::Indexed { source: source.clone(), generation: self.generation },
+            (pdfcraft_render::AttachmentSource::Document { key }, object, _) => AttachmentKey::Document { key: key.clone(), object },
+            (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object), embedded) => AttachmentKey::Annotation { object, embedded },
+            (pdfcraft_render::AttachmentSource::Annotation { .. }, None, Some(object)) => AttachmentKey::EmbeddedFile(object),
+            (source, None, None) => AttachmentKey::Indexed { source: source.clone(), generation: self.generation },
         };
         AttachmentIdentity { document: self.source_id, key }
     }
