@@ -16730,6 +16730,21 @@ fn calculate_now_applies_format_script_to_updated_appearance() {
     assert!(page_texts(&session, id)[0].contains("USD 6.00"), "the appearance uses the Format script");
 }
 
+/// A button script that copies a number into a field with a Format script shows it formatted, as
+/// typing it would: forms copy a looked-up rate into a currency field this way.
+#[test]
+fn a_value_a_script_assigns_is_shown_through_the_fields_format_script() {
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
+    let id = session.open("assign-format.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let format = Some("event.value = 'USD ' + util.printf('%.2f', event.value);".into());
+    session.apply(id, Edit::SetFieldScript { name: "price".into(), event: "format".into(), script: format }).unwrap();
+    let out = session.run_javascript(id, "getField('price').value = 138;", Some("go")).unwrap();
+
+    assert_eq!(out.error, None);
+    assert_eq!(session.get(id).unwrap().form.iter().find(|field| field.name == "price").unwrap().value, ["138"], "the value stays the number");
+    assert!(page_texts(&session, id)[0].contains("USD 138.00"), "{:?}", page_texts(&session, id));
+}
+
 #[test]
 fn javascript_non_rgb_field_colours_convert_and_keep_the_scripts_other_changes() {
     let fill_after = |colour: &str| {

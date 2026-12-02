@@ -513,7 +513,8 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
     }
 }
 
-/// Redraw a calculated value without running input validation or calculation again.
+/// Redraw a script-set value through its Format script without running input validation or
+/// calculation again.
 pub(crate) fn redraw_calculated_value(doc: &mut Document, f: &Field, values: &[String], scripts: &mut dyn Scripts) -> Result<(), FormError> {
     redraw(doc, f, values, scripts)
 }
