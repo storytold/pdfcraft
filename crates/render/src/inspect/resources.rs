@@ -378,11 +378,6 @@ impl<'a> Inspector<'a> {
             .or_else(|| fallback(text_budget))
             .unwrap_or_else(|| "attachment".into());
         let has_description = d.is_some_and(|d| d.get(b"Desc").is_ok());
-        let embedded_object = d
-            .and_then(|d| d.get(b"EF").ok())
-            .and_then(|o| self.dict(o))
-            .and_then(|ef| ef.get(b"UF").ok().or_else(|| ef.get(b"F").ok()))
-            .and_then(|file| self.resolved_id(file));
         Attachment {
             name: display,
             description: d.and_then(|d| self.budgeted_text(d, b"Desc", text_budget)),
@@ -390,7 +385,6 @@ impl<'a> Inspector<'a> {
             size,
             source,
             object: self.resolved_id(spec),
-            embedded_object,
         }
     }
 }
