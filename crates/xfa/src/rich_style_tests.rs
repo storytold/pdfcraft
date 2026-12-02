@@ -77,3 +77,19 @@ fn the_font_shorthand_reads_a_numeric_weight_needs_a_family_and_resets_what_it_l
         "the weight and style it leaves out go back to normal"
     );
 }
+
+/// #8634 review: an unquoted CSS-wide keyword names no family, so `font-family:inherit` keeps the
+/// container's and a `font` shorthand ending in one sets nothing; a quoted family keeps its comma.
+#[test]
+fn a_css_keyword_is_no_family_and_a_quoted_family_keeps_its_comma() {
+    let xml = template(concat!(
+        r#"<p style="font-family:Courier;font-weight:bold;font-style:italic"><span style="font-family:inherit">kept</span></p>"#,
+        r#"<p style="font-family:Courier;font-weight:bold;font-style:italic"><span style="font:12pt inherit">shorthand</span></p>"#,
+        r#"<p><span style="font-family:'Example, Times', Arial">quoted</span></p>"#,
+    ));
+    let outer = face_of(&xml, "kept");
+    assert_eq!(outer.family, Family::Courier, "inherit keeps the paragraph's family");
+    let short = face_of(&xml, "shorthand");
+    assert_eq!((short.family, short.bold, short.italic), (outer.family, outer.bold, outer.italic), "the shorthand changes nothing");
+    assert_eq!(face_of(&xml, "quoted").family, Family::Times, "the whole quoted name is read");
+}

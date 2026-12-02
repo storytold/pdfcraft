@@ -530,8 +530,6 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
-/// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
-/// embedded fields; the text of an `<a href>` keeps where it links to.
 /// A CSS colour as XFA rich text writes it: `#rrggbb` or `rgb(r,g,b)` with 0–255 components (XFA
 /// 3.3 p. 1200); also `#rgb` and the basic colour names, which other producers write.
 fn css_color(v: &str) -> Option<Color> {
@@ -574,10 +572,22 @@ fn css_color(v: &str) -> Option<Color> {
 }
 
 /// The first family of a CSS `font-family` list, unquoted (`'Myriad Pro', Arial` → `Myriad Pro`).
-/// Shared by every run in that family, not copied.
+/// A comma inside quotes is part of the name (`'Example, Times', Arial` → `Example, Times`). An
+/// unquoted CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`) names no family, so it sets
+/// none. Shared by every run in that family, not copied.
 fn css_family(v: &str) -> Option<Arc<str>> {
-    let first = v.split(',').next()?.trim();
-    let name = first.trim_matches(|c| c == '\'' || c == '"').trim();
+    let v = v.trim_start();
+    let name = match v.chars().next()? {
+        q @ ('\'' | '"') => &v[1..][..v[1..].find(q)?],
+        _ => {
+            let name = v.split(',').next()?.trim();
+            if ["inherit", "initial", "unset", "revert"].iter().any(|k| name.eq_ignore_ascii_case(k)) {
+                return None;
+            }
+            name
+        }
+    };
+    let name = name.trim();
     (!name.is_empty()).then(|| Arc::from(name))
 }
 
@@ -615,6 +625,8 @@ fn css_font(v: &str) -> Option<CssFont> {
     None
 }
 
+/// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
+/// embedded fields; the text of an `<a href>` keeps where it links to.
 fn parse_rich(body: XmlNode) -> RichText {
     #[derive(Clone, Default)]
     struct Style {
