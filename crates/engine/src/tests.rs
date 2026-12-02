@@ -13150,12 +13150,22 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+fn scan_pdf417(session: &Session, id: DocId) -> rxing::RXingResult {
+    use rxing::common::HybridBinarizer;
+    use rxing::pdf417::PDF417Reader;
+    use rxing::{BinaryBitmap, Luma8LuminanceSource, Reader};
+
+    let page = render_page(session, id);
+    let grayscale = page.rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[0]).collect();
+    let source = Luma8LuminanceSource::new(grayscale, page.width, page.height).unwrap();
+    let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(source));
+    PDF417Reader::new().decode(&mut bitmap).expect("rendered page contains a readable PDF417")
+}
+
 /// This invented XFA form exercises a barcode that a button updates after the initial layout.
 #[test]
 fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
-    use rxing::common::HybridBinarizer;
-    use rxing::pdf417::PDF417Reader;
-    use rxing::{BinaryBitmap, Luma8LuminanceSource, RXingResultMetadataType, RXingResultMetadataValue, Reader};
+    use rxing::{RXingResultMetadataType, RXingResultMetadataValue};
 
     let xdp = r#"
 <xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
@@ -13169,10 +13179,18 @@ fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
   <value><date>2026-10-20</date></value><format><picture>date{E D}</picture></format>
  </field>
  <field name="observed" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="cleared" w="3in" h="0.3in"><ui><textEdit/></ui>
+  <value><text>CLEARED FIELD DEFAULT</text></value></field>
+ <field name="untouched" w="3in" h="0.3in"><ui><textEdit/></ui>
+  <value><text>UNTOUCHED FIELD DEFAULT</text></value></field>
+ <field name="checkDate" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">
+   observed.rawValue = date.formattedValue;
+  </script></event>
+ </field>
  <field name="update" w="2in" h="0.3in"><ui><button/></ui>
   <event activity="click"><script contentType="application/x-javascript">
    code.rawValue = "DEMO UPDATED CAFÉ 67890";
-   observed.rawValue = date.formattedValue;
   </script></event>
  </field>
 </subform>
@@ -13181,11 +13199,7 @@ fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
     let mut session = Session::new();
     let id = session.open("synthetic-barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
     let scan = |session: &Session| {
-        let page = render_page(session, id);
-        let grayscale = page.rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[0]).collect();
-        let source = Luma8LuminanceSource::new(grayscale, page.width, page.height).unwrap();
-        let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(source));
-        let decoded = PDF417Reader::new().decode(&mut bitmap).expect("rendered page contains a readable PDF417");
+        let decoded = scan_pdf417(session, id);
         assert_eq!(
             decoded.getRXingResultMetadata().get(&RXingResultMetadataType::ERROR_CORRECTION_LEVEL),
             Some(&RXingResultMetadataValue::ErrorCorrectionLevel("5".into()))
@@ -13193,13 +13207,24 @@ fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
         decoded.getText().to_owned()
     };
     assert_eq!(scan(&session), "DEMO INVENTORY 12345");
+    let value = |session: &Session, name: &str| {
+        session.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.first().cloned().unwrap_or_default()
+    };
+    session.apply(id, Edit::XfaEvent { som: "demo[0].checkDate[0]".into(), activity: "click".into() }).unwrap();
+    assert_eq!(value(&session, "observed"), "20 20", "ordinary date fields retain their existing script-visible formatting");
+    assert_eq!(value(&session, "cleared"), "CLEARED FIELD DEFAULT");
+    session.apply(id, Edit::SetFieldValue { name: "cleared".into(), value: FieldValue::Text(String::new()) }).unwrap();
+    assert!(value(&session, "cleared").is_empty(), "the initial edit clears the field");
     session.apply(id, Edit::XfaEvent { som: "demo[0].update[0]".into(), activity: "click".into() }).unwrap();
     let updated = scan(&session);
     assert_eq!(updated, "DEMO UPDATED CAFÉ 67890");
-    let observed = session.get(id).unwrap().form.iter().find(|field| field.name == "observed").expect("the date readout field");
-    assert_eq!(observed.value, ["20 20"], "ordinary date fields retain their existing script-visible formatting");
+    assert!(value(&session, "cleared").is_empty(), "a barcode-only redraw preserves an explicit empty value");
+    assert_eq!(value(&session, "untouched"), "UNTOUCHED FIELD DEFAULT");
     session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
-    assert_eq!(scan(&session), updated, "the baked barcode changed");
+    assert_eq!(scan(&session), updated, "flattening preserves the updated barcode");
+    let flattened = page_texts(&session, id).join("\n");
+    assert!(!flattened.contains("CLEARED FIELD DEFAULT"), "{flattened}");
+    assert!(flattened.contains("UNTOUCHED FIELD DEFAULT"), "{flattened}");
 }
 
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
