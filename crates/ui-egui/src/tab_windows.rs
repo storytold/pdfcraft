@@ -1065,6 +1065,7 @@ mod native {
                 std::fs::write(&path, bytes.as_slice()).unwrap();
                 host.root.open_path(&path);
                 host.root.window_close_ready = true;
+                #[cfg(target_os = "linux")]
                 host.rehome_to_root(&ctx);
                 assert_eq!(host.windows.len(), 1, "the pending worker stays with its original app");
                 host.recheck_closes(&ctx);
@@ -1075,6 +1076,7 @@ mod native {
                 if encrypted {
                     assert!(host.root.password_prompt.is_some());
                     host.root.window_close_ready = true;
+                    #[cfg(target_os = "linux")]
                     host.rehome_to_root(&ctx);
                     assert_eq!(host.windows.len(), 1, "the waiting root must not be replaced");
                     host.recheck_closes(&ctx);
