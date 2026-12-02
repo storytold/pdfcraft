@@ -9,7 +9,8 @@ pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_render:
             subtype: s.subtype,
             author: s.author,
             contents: s.contents,
-            modified: s.modified.map(|m| pdfcraft_render::pretty_date(&m)),
+            // As written, as `inspect` keeps it; the summary formats it where it writes it.
+            modified: s.modified,
             name: s.name,
             in_reply_to: s.in_reply_to,
             parent: s.parent,
@@ -31,6 +32,11 @@ pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_render:
     pdfcraft_render::link_replies(&mut list);
     pdfcraft_render::fill_group_text(&mut list);
     list
+}
+
+/// A comment's `/M` as the summary writes it.
+fn shown_date(a: &pdfcraft_render::Annotation) -> String {
+    a.modified.as_deref().map(pdfcraft_render::pretty_date).unwrap_or_default()
 }
 
 /// Order of Summarize Comments.
@@ -124,8 +130,7 @@ pub fn comment_summary(name: &str, all: &[pdfcraft_render::Annotation], sort: Su
                 continue;
             }
             let indent = "    ".repeat(level + 1);
-            let _ =
-                writeln!(out, "{indent}Author: {}  Subject: Reply  Date: {}", r.author.as_deref().unwrap_or(""), r.modified.as_deref().unwrap_or(""));
+            let _ = writeln!(out, "{indent}Author: {}  Subject: Reply  Date: {}", r.author.as_deref().unwrap_or(""), shown_date(r));
             for line in r.contents.as_deref().unwrap_or("").lines() {
                 let _ = writeln!(out, "{indent}{line}");
             }
@@ -164,7 +169,7 @@ pub fn comment_summary(name: &str, all: &[pdfcraft_render::Annotation], sort: Su
         if sort != SummarySort::Page {
             let _ = write!(out, "  Page: {}", a.page + 1);
         }
-        let _ = writeln!(out, "  Date: {}", a.modified.as_deref().unwrap_or(""));
+        let _ = writeln!(out, "  Date: {}", shown_date(a));
         if let Some(c) = a.contents.as_deref().filter(|c| !c.is_empty()) {
             let _ = writeln!(out, "{c}");
         }
