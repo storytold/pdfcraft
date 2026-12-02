@@ -15,7 +15,7 @@ fn members(a: &Args) -> Result<Vec<At>> {
     let arr = a.get("members").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("members must be a list of {page, index}".into()))?;
     arr.iter()
         .map(|m| {
-            let n = |k: &str| m.get(k).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).filter(|v| *v >= 1).map(|v| v - 1);
+            let n = |k: &str| m.get(k).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).filter(|v| *v >= 1).map(|v| v.saturating_sub(1));
             match (n("page"), n("index")) {
                 (Some(page), Some(index)) => Ok(At { page, index }),
                 _ => Err(ToolError::InvalidArgs("each member needs a page and an index, both from 1".into())),

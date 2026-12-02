@@ -96,6 +96,33 @@ fn names_must_be_present_and_distinct() {
     assert!(apply(&mut d, &GroupEdit::Add { name: "  ".into() }, &meta()).is_err());
     assert!(apply(&mut d, &GroupEdit::Add { name: "plan".into() }, &meta()).is_err());
     assert!(apply(&mut d, &GroupEdit::Add { name: "x".repeat(MAX_NAME_BYTES + 1) }, &meta()).is_err());
+    let site = add_group(&mut d, "Ébauche");
+    assert!(apply(&mut d, &GroupEdit::Add { name: "ébauche".into() }, &meta()).is_err(), "case is ignored beyond ASCII");
+    assert!(apply(&mut d, &GroupEdit::Rename { group: site, name: "PLAN".into() }, &meta()).is_err());
+    let d = reopen(&d);
+    assert!(groups(&d).groups.iter().any(|g| g.name == "Ébauche"), "a name outside ASCII survives a save");
+}
+
+#[test]
+fn a_record_larger_than_this_build_reads_is_not_rewritten() {
+    let many: String = (0..=MAX_GROUPS).map(|i| format!("<< /Id {i} /Name (G{i}) >> ")).collect();
+    let catalog = format!("/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Groups [{many}] >> >> >>");
+    let mut d = doc(&catalog, &[]);
+    assert!(groups(&d).read_only);
+    let before = d.get(d.root().unwrap());
+    assert!(apply(&mut d, &GroupEdit::Rename { group: 1, name: "Plan".into() }, &meta()).is_err(), "a rewrite would drop the groups past the cap");
+    assert_eq!(d.get(d.root().unwrap()), before);
+}
+
+#[test]
+fn an_edit_without_a_date_keeps_the_stored_one() {
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:20250101) /Private << /Version 3 >> >> >>";
+    let mut d = doc(catalog, &[]);
+    apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &Meta { date: None, id: "m".into() }).unwrap();
+    let catalog = d.get(d.root().unwrap());
+    let pieces = d.resolve(catalog.as_dict().unwrap().get(b"PieceInfo").unwrap());
+    let piece = d.resolve(pieces.as_dict().unwrap().get(PIECE).unwrap());
+    assert!(piece.as_dict().unwrap().get(b"LastModified").is_some(), "the page-piece date is required");
 }
 
 #[test]
@@ -133,7 +160,7 @@ fn other_applications_piece_data_is_kept_and_a_shared_one_is_copied() {
     let pieces = pieces.as_dict().unwrap();
     assert!(pieces.get(b"Other").is_some() && pieces.get(PIECE).is_some());
     let data = d.resolve(pieces.get(PIECE).unwrap());
-    assert!(data.as_dict().unwrap().get(b"LastModified").is_some(), "Table 351 requires /LastModified");
+    assert!(data.as_dict().unwrap().get(b"LastModified").is_some(), "the page-piece date is required");
 }
 
 #[test]
@@ -175,7 +202,7 @@ fn int(d: &Dict, key: &[u8]) -> Option<i64> {
 }
 
 #[test]
-fn a_record_in_pdfcers_layout_keeps_what_this_build_does_not_use() {
+fn a_record_in_the_shared_layout_keeps_what_this_build_does_not_use() {
     let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 11         /Groups [<< /Id 0 /Name (Default) /Unit (ft) /Scale /calibrated /ScaleValue 48.0 /Frac /fraction /Denom 16 /Visible true >>                  << /Id 3 /Name (Site) /Unit (m) /Scale /never /Frac /decimal /Standard /iso >>]         /Dimensions [<< /Id 7 /Group 3 /Kind /angular /Apex [1 2] /Annot 5 0 R >> << /Id 8 /Group 3 /Kind /linear /Annot 999 0 R >>] >> >> >>";
     let mut d = doc(catalog, &["<< /Type /Annot /Subtype /FreeText /Rect [0 0 10 10] >>"]);
     d.update_dict(ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(5, 0))]))).unwrap();
@@ -202,7 +229,7 @@ fn a_record_in_pdfcers_layout_keeps_what_this_build_does_not_use() {
 }
 
 #[test]
-fn a_new_record_has_what_pdfcers_reader_requires() {
+fn a_new_record_has_what_the_shared_layout_requires() {
     let mut d = doc("", &[]);
     measure(&mut d, 10.0);
     shape(&mut d, Kind::Perimeter, vec![[0.0, 0.0], [50.0, 0.0], [50.0, 40.0]]);
@@ -210,7 +237,9 @@ fn a_new_record_has_what_pdfcers_reader_requires() {
     add_group(&mut d, "Plan");
     let d = reopen(&d);
     let private = private_dict(&d).unwrap();
-    assert!(int(&private, b"Version").unwrap() >= AREA_VERSION, "a closed area needs the layout that has areas");
+    // The shared layout's number for a record whose newest feature is a closed area: a reader of
+    // an older layout then refuses to rewrite it rather than drop the area.
+    assert_eq!(int(&private, b"Version"), Some(5), "a closed area needs the layout that has areas");
     let groups = stored(&d, b"Groups");
     assert!(groups.iter().any(|g| int(g, b"Id") == Some(i64::from(DEFAULT_GROUP))), "the default group is always written");
     for g in &groups {
