@@ -297,8 +297,14 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions::new(APP_NAME).label(&translate)
 }
 
-/// Whether a dialog, a prompt or the command palette holds the window: the one gate over commands
-/// and the menus.
+/// The platform the window's shell runs on, for menus drawn in the window.
+pub(crate) fn shell_target(ctx: &egui::Context) -> Target {
+    Target::of_shell(&craft::ui::runtime::windows::WindowHost::of(ctx).shell())
+}
+
+/// Whether a dialog, a prompt or the command palette holds the window: the gate over the menu bar's
+/// keys and the native menu. The command gate (`commands::catalog::command_input`) leaves the
+/// palette out, so the palette lists and runs the commands as the window under it has them.
 pub(crate) fn gated(app: &PdfCraftApp) -> bool {
     app.modal_open() || app.palette_open
 }
@@ -313,7 +319,7 @@ pub(crate) fn text_editing(ctx: &egui::Context) -> bool {
 impl PdfCraftApp {
     /// The app's menus for this frame, before the platform layout: every item's label, shortcut,
     /// enabled and checked state follow the item's command (`commands::catalog::command_input`). A
-    /// modal dialog doesn't grey anything here; that is the command gate's job ([`gated`]).
+    /// modal dialog doesn't grey anything here; the command gate there does.
     pub fn menu_bar(&self, ctx: &egui::Context) -> MenuBar {
         let mac = crate::commands::mac_shortcuts(ctx);
         let mut used: Vec<&str> = Vec::new();
@@ -519,12 +525,13 @@ impl PdfCraftApp {
     /// couldn't be installed), where the top bar starts. A chosen command fires through the board.
     pub(crate) fn menu_bar_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let bar = craft::menu::layout(&self.menu_bar(&ctx), Target::current(), &layout_options()).bar;
+        let target = shell_target(&ctx);
+        let bar = craft::menu::layout(&self.menu_bar(&ctx), target, &layout_options()).bar;
         let modal = gated(self);
         if *self.window_menu_bar != bar {
             *self.window_menu_bar = bar;
         }
-        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(Target::current()).keyboard(!modal).icons(false).compact(true).show(ui);
+        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
     }
 
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
@@ -547,6 +554,9 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     let gate = Gate::default().modal(gated(app)).text_editing(text_editing(ctx));
     let clicks = app.native_menu.as_mut().map(|native| {
+        // The menu events since the last frame, before the gate as craft-menu asks: clicks wait
+        // for `take_clicks`, key equivalents become the key presses they were.
+        native.poll(ctx);
         native.set_gate(gate);
         native.take_clicks(ctx)
     });

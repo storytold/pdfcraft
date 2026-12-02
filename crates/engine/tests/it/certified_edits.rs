@@ -593,7 +593,7 @@ fn display_only_shell() -> (Session, DocId, Arc<Vec<u8>>, usize) {
 /// The certification of `bytes`, validated on its own with the test certificate trusted.
 fn certification_of(bytes: &Arc<Vec<u8>>) -> sign::SignatureInfo {
     let cos = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
-    let trust = sign::TrustStore { certs: vec![digital_id().certificate] };
+    let trust = sign::TrustStore { certs: vec![digital_id().certificate], ..sign::TrustStore::default() };
     sign::signatures(&cos, bytes, &trust).into_iter().find(|x| x.certify == Some(1)).expect("the certification")
 }
 
