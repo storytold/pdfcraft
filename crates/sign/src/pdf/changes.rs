@@ -1333,6 +1333,12 @@ fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, snapshot: &S
     {
         return kind::PAGE_CONTENT;
     }
+    // A signature value, as signed, keeps that role whatever annotation or field labels it also
+    // carried: nothing a later revision may do rewrites one, so its `/Reason` changed is no
+    // comment change (review of #7041).
+    if b.contains(b"ByteRange") {
+        return kind::OTHER;
+    }
     // A signed form field or widget keeps that role: its value, appearance or signature may
     // change, but turning it into a comment, another kind of annotation or another type of
     // field is no form fill.

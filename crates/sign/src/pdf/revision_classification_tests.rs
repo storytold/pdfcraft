@@ -469,6 +469,31 @@ fn a_signature_value_named_as_info_is_not_rewritten_as_metadata() {
     }
 }
 
+/// From review on #7041: a signature value that also carries an annotation's `/Subtype` and
+/// `/Rect`, and that a signed page lists, is still the signature. Its `/Reason` rewritten is no
+/// comment change, which a P=3 or approval signature would permit.
+#[test]
+fn a_signature_value_shaped_as_a_comment_is_not_rewritten_as_one() {
+    let sig = |reason: &str| {
+        format!(
+            "<< /Type /Sig /Subtype /Text /Rect [20 20 40 40] /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <00> /Reason ({reason}) >>"
+        )
+    };
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots [5 0 R 6 0 R]"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+        (5, Row::Obj(0, 0, "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /V 6 0 R /Rect [150 20 280 70] /P 3 0 R >>")),
+        (6, Row::Obj(0, 0, &sig("Approved"))),
+    ]);
+    let forged = signed.clone().revision(&[(6, Row::Obj(0, 0, &sig("Forged")))]);
+    for p in [Some(1), Some(2), Some(3), None] {
+        let v = verdict(&forged.open(), signed.open(), p);
+        assert!(matches!(v, Modification::Disallowed(_)), "P={p:?}: {v:?}");
+    }
+}
+
 /// From review on #7041: the signed catalog's `/Perms`, also named as `/Info`, rewritten in place
 /// to name another signature as the certification, is no document information at any level.
 #[test]
