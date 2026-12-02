@@ -3995,7 +3995,7 @@ fn picking_a_combo_option_runs_its_validate_script() {
     let validated = |v: &str| (FieldEvent::Validate, v.to_string());
     assert_eq!(seen.0, [validated("fr"), validated("fr"), validated("ca")], "the script sees the export value, however the option is named");
     assert_eq!(field(&fields(&doc), "country").value, ["ca"]);
-    assert_eq!(set_value_with(&mut doc, "country", &FieldValue::Choice(vec!["no".into()]), &mut seen), Err(FormError::Invalid("refused".into())));
+    assert_eq!(set_value_with(&mut doc, "country", &FieldValue::Choice(vec!["no".into()]), &mut seen), Err(FormError::Rejected("refused".into())));
     assert_eq!(field(&fields(&doc), "country").value, ["ca"], "a refused pick keeps the value it had");
 }
 
