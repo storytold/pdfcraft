@@ -10578,6 +10578,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
     assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
 
+    // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
+    // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Helvetica"), "initial font is Helvetica");
 
