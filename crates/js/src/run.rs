@@ -272,8 +272,10 @@ pub(crate) fn run_in_context(
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
         calculation_work: 0,
         current_event: JsValue::undefined(),
+        event_stores: Vec::new(),
         reset_calls: setup.reset_calls,
         reset_limit_exceeded: false,
+        rollback_failed: None,
         kept: 0,
         retained: 0,
         dropped: 0,
@@ -287,7 +289,12 @@ pub(crate) fn run_in_context(
             install(ctx)?;
         }
         let (ev, value_store) = event_object(ctx, event)?;
-        host(ctx)?.borrow_mut().current_event = ev.clone().into();
+        {
+            let shared = host(ctx)?;
+            let mut h = shared.borrow_mut();
+            h.current_event = ev.clone().into();
+            h.event_stores.push((ev.clone(), value_store.clone()));
+        }
         if setup.initialize {
             let get = crate::host::function(ctx, NativeFunction::from_fn_ptr(get_event));
             let set = crate::host::function(ctx, NativeFunction::from_fn_ptr(set_event));
@@ -306,17 +313,27 @@ pub(crate) fn run_in_context(
                 super::jobs::reset_jobs(ctx);
             }
         }
-        let sync_rc = |ctx: &mut Context, out: &mut Outcome, read_accessor: bool| {
-            if let Some(rc) = super::host::rc_data(&ev) {
-                out.rc = rc;
-            } else if read_accessor && let Ok(rc) = ev.get(js_string!("rc"), ctx) {
-                out.rc = rc.to_boolean();
-            }
+        let rc_slot = RefCell::new(super::host::PropSlot::Data(JsValue::undefined()));
+        let sync_rc = |ctx: &mut Context, out: &mut Outcome, allow_accessor: bool, propagate: bool| -> JsResult<()> {
+            super::jobs::sync_rc_slot(ctx, &ev, &mut rc_slot.borrow_mut(), &mut out.rc, allow_accessor, propagate)
         };
         let drain_step = |ctx: &mut Context, out: &mut Outcome, rc_read: bool| -> JsResult<()> {
             let res = super::jobs::run_pending_jobs(ctx);
-            sync_rc(ctx, out, res.is_err() && !rc_read);
-            res
+            let sync_res = sync_rc(ctx, out, rc_read || res.is_err(), res.is_ok());
+            res?;
+            sync_res
+        };
+        let settle = |cache: &mut super::jobs::SettledProp,
+                      ctx: &mut Context,
+                      out: &mut Outcome,
+                      key,
+                      write_store: Option<&boa_engine::JsObject>|
+         -> JsResult<String> {
+            let res = cache.settle(ctx, &ev, key, write_store);
+            let sync_res = sync_rc(ctx, out, true, res.is_ok());
+            let val = res?;
+            sync_res?;
+            Ok(val)
         };
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
@@ -327,28 +344,38 @@ pub(crate) fn run_in_context(
             out.result = Some(text(&r, ctx)?);
             drain_step(ctx, &mut out, false)?;
         }
+        let before_rc = super::host::prop_slot(&ev, &js_string!("rc"));
         out.rc = ev.get(js_string!("rc"), ctx)?.to_boolean();
+        *rc_slot.borrow_mut() = before_rc;
         drain_step(ctx, &mut out, true)?;
-        out.value = match super::jobs::settled_text(ctx, &ev, js_string!("value")) {
-            Ok(value) => value,
-            Err(err) => {
-                sync_rc(ctx, &mut out, false);
-                return Err(err);
-            }
-        };
+        let mut value_cache = super::jobs::SettledProp::default();
+        let mut change_cache = super::jobs::SettledProp::default();
+        out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
-        drain_step(ctx, &mut out, true)?;
-        let c = ev.get(js_string!("change"), ctx)?;
-        out.change = text(&c, ctx)?;
-        drain_step(ctx, &mut out, true)?;
+        for refresh in 0..=super::jobs::MAX_VALUE_REFRESHES {
+            if !value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))? {
+                out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
+                out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
+            }
+            out.change = settle(&mut change_cache, ctx, &mut out, js_string!("change"), None)?;
+            if value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))? {
+                break;
+            }
+            if refresh == super::jobs::MAX_VALUE_REFRESHES {
+                return Err(JsNativeError::range().with_message("event value conversion did not settle").into());
+            }
+            out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
+            out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
+        }
         if let Some(err) = super::jobs::take_unhandled_rejection(ctx) {
             return Err(err);
         }
         Ok(())
     })();
+    let job_limit_exceeded = super::jobs::limit_exceeded(ctx);
     super::jobs::reset_jobs(ctx);
     if let Err(e) = result {
-        out.execution_refused = matches!(e.as_engine(), Some(boa_engine::error::EngineError::RuntimeLimit(_)));
+        out.execution_refused = matches!(e.as_engine(), Some(boa_engine::error::EngineError::RuntimeLimit(_))) || job_limit_exceeded;
         out.error = Some(e.to_string());
     }
     doc_errors.sort_by_key(|(i, _)| *i);
@@ -359,6 +386,10 @@ pub(crate) fn run_in_context(
         out.calculation_limit_exceeded = h.calculation_limit_exceeded;
         if h.calculation_limit_exceeded && out.error.is_none() {
             out.error = Some("script calculation work limit exceeded".into());
+        }
+        if let Some(reason) = h.rollback_failed.take() {
+            out.execution_refused = true;
+            out.error.get_or_insert(reason);
         }
         out.changed = h.changed.iter().filter_map(|i| h.fields.get(*i).cloned()).collect();
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
