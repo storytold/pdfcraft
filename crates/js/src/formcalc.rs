@@ -140,6 +140,7 @@ pub(crate) fn run_formcalc_at(
     let (root, preset) = form;
     let mut host = XHost::new(root, reuse, &event.target, doc);
     host.preset(preset);
+    host.answers = event.answers.clone();
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;
     let mut interp = Interp {
@@ -188,6 +189,7 @@ pub(crate) fn run_formcalc_at(
     out.notes = host.notes();
     out.effects = host.effects;
     out.console = host.console;
+    out.messages = host.messages;
     clip_result(&mut out);
     out
 }
