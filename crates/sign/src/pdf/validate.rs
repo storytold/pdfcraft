@@ -334,10 +334,23 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     );
 }
 
-/// What every PDF's signed bytes hold: this verifier takes only a byte range that starts at the
-/// file's first byte, where the `%PDF-` header is (ISO 32000-2 §7.5.2), and one that runs to the
-/// end of the file covers its last `%%EOF` marker (§7.5.5).
-const PDF_MARKERS: [&[u8]; 2] = [b"%PDF-", b"%%EOF"];
+/// Whether `bytes` hold the `obj` keyword of an indirect object header (`N G obj`, ISO 32000-2
+/// §7.3.10) as a PDF reader would read it: after whitespace or the generation number's last digit,
+/// and before whitespace, a delimiter or the end.
+///
+/// Every PDF holds one, whatever else it lacks: its trailer's `/Root` is an indirect reference
+/// (§7.5.5), and cross-reference and object streams are indirect objects themselves. A header,
+/// `startxref` and `%%EOF` are not needed: readers, this one included, open a body without them
+/// and rebuild its cross-reference table from the object headers. One pass, no backtracking.
+fn holds_object_header(bytes: &[u8]) -> bool {
+    let whitespace = |b: u8| matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+    let delimiter = |b: u8| matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    bytes.windows(3).enumerate().any(|(i, w)| {
+        w == b"obj"
+            && i.checked_sub(1).and_then(|p| bytes.get(p)).is_some_and(|&b| whitespace(b) || b.is_ascii_digit())
+            && bytes.get(i + 3).is_none_or(|&b| whitespace(b) || delimiter(b))
+    })
+}
 
 /// Why the message a signature value was made over is ambiguous, when it is (#9110).
 ///
@@ -353,8 +366,10 @@ const PDF_MARKERS: [&[u8]; 2] = [b"%PDF-", b"%%EOF"];
 ///   the signature covers the byte ranges) must have signed attributes. CAdES and PAdES require
 ///   them (ETSI EN 319 122-1, EN 319 142-1), mainstream PDF signers write them, and this crate's
 ///   own signer always does.
-/// - Signed attributes must not hold a PDF's signed bytes: an attribute-less signature of another
-///   document presented as signed attributes holds that document's header.
+/// - Signed attributes must not hold a PDF body: an attribute-less signature of another document,
+///   presented as signed attributes, holds that document's signed bytes, and so its object
+///   headers ([`holds_object_header`]). Strict DER would not stop it, since an attribute value of a
+///   type nobody checks can carry any bytes; no genuine attribute holds an `obj` keyword.
 ///
 /// An `adbe.pkcs7.sha1` signature without attributes is kept: its signed message is the
 /// encapsulated 20-byte document digest, which is checked against this file and can't be read as
@@ -365,7 +380,7 @@ fn ambiguous_signed_message(sd: &SignedData) -> Option<Detail> {
         (None, None) => Some(Detail::plain(
             "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
         )),
-        (Some(attrs), _) if PDF_MARKERS.iter().any(|m| attrs.windows(m.len()).any(|w| w == *m)) => Some(Detail::plain(
+        (Some(attrs), _) if holds_object_header(attrs) => Some(Detail::plain(
             "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
         )),
         _ => None,

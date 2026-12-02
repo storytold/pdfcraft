@@ -1754,13 +1754,18 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
 
     // The transfer: an attribute-less signer that signs a document A the attacker chose has made
     // its signature value over A's signed bytes. When those bytes are a DER SET of attributes with
-    // this document's digest, starting the file before A's `%PDF-` header and holding the rest of
-    // A in an attribute value, the same value reads as a signature over this document's signed
-    // attributes.
+    // this document's digest, starting the file and holding the rest of A in an attribute value,
+    // the same value reads as a signature over this document's signed attributes. A needs no
+    // `%PDF-` header, `startxref` or `%%EOF`: readers open a bare body by its object headers.
     let message_digest = attribute(MESSAGE_DIGEST, &der::octets(&DigestAlg::Sha256.digest(&[&covered(&signed)])));
-    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], b"endobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"] {
+    let headerless = &b"\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
+    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless] {
         let a_signed_bytes =
             der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(rest_of_a))]);
+        if rest_of_a == headerless {
+            // A is a document to PdfCraft's own reader, as it stands.
+            assert!(Document::open(Arc::new(a_signed_bytes.clone())).is_ok());
+        }
         let signature = id.key.sign(DigestAlg::Sha256, &a_signed_bytes).unwrap();
         let moved = with_cms(&signed, &id, Signer { attrs: Some(&a_signed_bytes), signature: &signature, encap_type: DATA, econtent: None });
         invalid_because(
