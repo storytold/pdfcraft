@@ -382,15 +382,20 @@ impl PrintDraft {
         }
     }
 
-    /// Remember this draft's paper, sizing and two-sided choice for its printer, after printing
-    /// to it (#2001). Save as PDF has none to remember.
+    /// Remember this draft's paper, sizing, two-sided and Reverse pages choices for its printer,
+    /// after printing to it (#2001). Save as PDF has none to remember.
     pub fn remember_setup(&mut self) {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
-        let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+        let setup = PrinterSetup {
+            paper: self.paper_name_at(paper).to_string(),
+            size: self.size,
+            custom_scale: self.custom_scale,
+            duplex: self.duplex,
+            reverse: self.reverse,
+        };
         setups::record(&mut self.setups, &printer, setup);
     }
 
@@ -404,6 +409,7 @@ impl PrintDraft {
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
+        self.reverse = setup.reverse;
         if let Some(paper) = self.paper_index(&setup.paper) {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
@@ -415,6 +421,17 @@ impl PrintDraft {
             self.paper_overridden = true;
         }
         self.sheet = 0;
+    }
+
+    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
+    /// the other remembered choices carry over from the session, but this one starts over with
+    /// each job, so the printer's own is what it opens with. A printer never printed to keeps
+    /// the dialog's.
+    pub fn apply_setup_reverse(&mut self) {
+        let Some(printer) = self.printer.as_deref() else { return };
+        if let Some((_, setup)) = self.setups.iter().find(|(name, _)| name == printer) {
+            self.reverse = setup.reverse;
+        }
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
