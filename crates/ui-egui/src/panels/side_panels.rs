@@ -522,6 +522,11 @@ impl DockPanels<PanelId> for Panels<'_> {
                 } else if crate::organize_panel::showing(self.app) {
                     IconButton::command(IconSpec::svg(IconId::new("chevron_left")), CommandRef::new("tools.all")).show(ui);
                     IconButton::command(IconSpec::svg(IconId::new("close")), CommandRef::new("page.organize")).label(tl!("Close panel")).show(ui);
+                } else if (self.app.left == LeftPanel::Tool("edit") && self.app.mode != Mode::Edit)
+                    || (self.app.mode == Mode::AllTools && matches!(self.app.left, LeftPanel::Tool(_)))
+                {
+                    // A tool opened from All tools returns to its list; workspace tabs keep their own panels.
+                    IconButton::command(IconSpec::svg(IconId::new("chevron_left")), CommandRef::new("tools.all")).show(ui);
                 } else if self.app.left == LeftPanel::AllTools {
                     IconButton::command(IconSpec::svg(IconId::new("maximize_2")), CommandRef::new("tools.expand")).show(ui);
                 }

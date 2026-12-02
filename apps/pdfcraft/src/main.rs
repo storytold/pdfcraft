@@ -708,7 +708,13 @@ fn app_creator<'a>(
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
-            window_placement::restore(window);
+            window_placement::restore(window, cc.storage, cc.egui_ctx.zoom_factor());
+            let root = std::sync::Arc::downgrade(window);
+            app.save_window_placement = Some(Box::new(move |storage| {
+                if let Some(window) = root.upgrade() {
+                    window_placement::save(&window, storage);
+                }
+            }));
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());

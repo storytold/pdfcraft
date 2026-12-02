@@ -414,6 +414,45 @@ fn a_search_flash_preserves_following_while_an_unrelated_drag_is_held() {
     );
 }
 
+/// #9001: the document thumb is visibly wide at rest and can be dragged from that width.
+#[test]
+fn document_scrollbar_is_wide_at_rest_and_draggable() {
+    fn painted_thumb(shape: &egui::Shape, bar: egui::Rect) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().find_map(|child| painted_thumb(child, bar)),
+            egui::Shape::Rect(paint)
+                if paint.fill.a() > 0
+                    && bar.expand(1.0).contains_rect(paint.rect)
+                    && paint.rect.width() >= bar.width() - 1.0
+                    && paint.rect.height() > paint.rect.width()
+                    && paint.rect.height() < bar.height() - 1.0 =>
+            {
+                Some(paint.rect)
+            }
+            _ => None,
+        }
+    }
+
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.run_steps(5);
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect();
+    assert!(bar.width() >= 14.0, "the document target is comfortably wide: {bar:?}");
+    let thumb = h.output().shapes.iter().find_map(|shape| painted_thumb(&shape.shape, bar)).expect("a full-width thumb is painted before hovering");
+    let start = egui::pos2(thumb.left() + 2.0, thumb.center().y);
+    let before = h.state().views[0].page_screen_rect(0).expect("first page visible").top();
+    h.hover_at(start);
+    h.run_steps(2);
+    h.drag_at(start);
+    h.run_steps(2);
+    h.hover_at(start + egui::vec2(0.0, bar.height() * 0.3));
+    h.run_steps(3);
+    h.drop_at(start + egui::vec2(0.0, bar.height() * 0.3));
+    h.run_steps(3);
+    let after = h.state().views[0].page_screen_rect(0).map(|r| r.top());
+    assert!(after.is_none_or(|top| top < before - 10.0), "dragging the visible thumb moves the document: {before} -> {after:?}");
+}
+
 /// The document scroll bar is its own scroll surface: a track click moves the offset with no
 /// pointer motion, and dragging from that press keeps moving it. Both are the reader scrolling,
 /// so automatic following ends. A global "any drag is scrolling" check would miss the click.
@@ -422,11 +461,9 @@ fn scroll_bar_track_click_and_drag_end_automatic_search_following() {
     let mut h = harness();
     let view = find_one_match_per_page(&mut h);
     h.run_steps(4);
-    let vp = h.state().views[view].viewport_rect();
-    // Floating bars sit in the outer few points of the document area (see theme). Aim 75% down
-    // the vertical track: below the handle at this scroll position, and clear of the corner
-    // where the horizontal bar's track overlaps.
-    let track = egui::pos2(vp.right() - 4.0, vp.top() + vp.height() * 0.75);
+    // Aim below the handle, clear of the horizontal bar and independent of the bar width.
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect();
+    let track = egui::pos2(bar.center().x, bar.top() + bar.height() * 0.75);
     let before = h.state().views[view].page_screen_rect(0).expect("page 1 is on screen").top();
     h.event(egui::Event::PointerMoved(track));
     h.run_steps(2);
@@ -440,7 +477,7 @@ fn scroll_bar_track_click_and_drag_end_automatic_search_following() {
     }
 
     // Keep dragging from the press: the scroll bar follows the pointer, still reader scrolling.
-    let dragged = egui::pos2(vp.right() - 4.0, vp.top() + vp.height() * 0.4);
+    let dragged = egui::pos2(bar.center().x, bar.top() + bar.height() * 0.4);
     h.event(egui::Event::PointerMoved(dragged));
     h.run_steps(2);
     assert!(late_match_leaves_current(&mut h, view), "the track drag is the reader scrolling");
@@ -2873,4 +2910,53 @@ fn the_accessible_window_has_the_window_title_as_its_name() {
     // Unsaved, so it carries the window title's mark too (#3640).
     assert_eq!(name(&h).as_deref(), Some("Quarterly report • — PdfCraft"));
     assert_eq!(name(&h), Some(h.state().window_title.clone()));
+}
+
+/// View ▸ Show/Hide ▸ Rulers (`view.rulers`, `Ctrl+R` / `⌘R`): toggles the top and left rulers,
+/// reports the state through the control channel, reserves `RULER_THICKNESS` so pages are not
+/// covered, and restores the full page area when turned off.
+#[test]
+fn rulers_toggle_reserves_space_and_reports_state() {
+    use pdfcraft_ui_egui::canvas::rulers::RULER_THICKNESS;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.attach_control(craft::automation::ControlChannel::new(rx), None);
+        app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(2)).unwrap();
+        app
+    });
+    h.run_steps(4);
+
+    let initial = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(initial["rulers"], false);
+    assert_eq!(initial["active"]["rulers"], false);
+    let before = h.state().views[0].viewport_rect();
+
+    // Toggle rulers on: state reports it and page viewport shrinks by RULER_THICKNESS on top and left.
+    assert!(h.execute("view.rulers"));
+    h.run_steps(3);
+    let shown = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(shown["rulers"], true);
+    assert_eq!(shown["active"]["rulers"], true);
+    let after = h.state().views[0].viewport_rect();
+    assert!((after.min.x - before.min.x - RULER_THICKNESS).abs() < 0.5, "left edge reserved: before={before:?} after={after:?}");
+    assert!((after.min.y - before.min.y - RULER_THICKNESS).abs() < 0.5, "top edge reserved: before={before:?} after={after:?}");
+    assert!((before.width() - after.width() - RULER_THICKNESS).abs() < 0.5, "width shrunk by ruler thickness");
+    assert!((before.height() - after.height() - RULER_THICKNESS).abs() < 0.5, "height shrunk by ruler thickness");
+
+    // Control option rejects invalid values with an error naming the allowed ones.
+    let err = h.set_option("rulers", "maybe").unwrap_err();
+    assert!(err.contains("on") && err.contains("off"), "unexpected error: {err}");
+
+    // Toggle rulers off: state reports false and viewport returns to its full area.
+    assert!(h.execute("view.rulers"));
+    h.run_steps(3);
+    let hidden = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(hidden["rulers"], false);
+    assert_eq!(hidden["active"]["rulers"], false);
+    let restored = h.state().views[0].viewport_rect();
+    assert!((restored.min.x - before.min.x).abs() < 0.5 && (restored.min.y - before.min.y).abs() < 0.5);
+    assert!((restored.width() - before.width()).abs() < 0.5 && (restored.height() - before.height()).abs() < 0.5);
 }

@@ -43,6 +43,11 @@ fn main() {
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    app.session = std::mem::take(&mut app.session).with_wall_clock(
+                        || (js_sys::Date::now() / 1000.0).floor() as i64,
+                        // JavaScript reports minutes west of UTC; the session uses seconds east.
+                        || (-js_sys::Date::new_0().get_timezone_offset() * 60.0) as i64,
+                    );
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
@@ -78,6 +83,7 @@ fn main() {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
                         bridge.listen(opens.clone());
+                        app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
@@ -167,8 +173,8 @@ fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
 ///   says `file: false` and a host sends `bytes`.
 /// - `pdfcraft:open` (from the host): `{ name, bytes }` holding a PDF. It opens in a tab, like a
 ///   `?file=` URL; a file over [`host::MAX_OPEN_BYTES`] is refused before it is copied.
-/// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes }` when the user saves, posted by the
-///   browser file service. The host stores the file (and reports its own errors).
+/// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes }` when the user saves through the
+///   connected bridge. The host stores the file and reports its own errors.
 /// - `pdfcraft:dirty` whenever unsaved work appears or goes away, `pdfcraft:failed` when the app
 ///   couldn't start.
 #[cfg(target_arch = "wasm32")]
@@ -218,6 +224,11 @@ mod host {
                     queue_open(&name, &data, &opens);
                 }
             });
+        }
+
+        pub fn save_fn(&self) -> pdfcraft_ui_egui::HostSaveFn {
+            let host = self.host.clone();
+            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
         }
 
         pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {

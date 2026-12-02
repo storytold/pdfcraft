@@ -365,6 +365,26 @@ fn a_picture_on_the_clipboard_is_pasted_onto_the_page() {
     assert_eq!(images(&h), 2, "Prepare Form pastes fields");
 }
 
+/// #9016: the default Add Text style accepts Greek and commits the typed text.
+#[test]
+fn add_text_accepts_greek_with_the_default_font() {
+    let _gpu = gpu();
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let point = at(&h, 40.0, 300.0);
+    click(&mut h, point);
+    let word = "Δοκιμή ελληνικού κειμένου";
+    h.event(egui::Event::Text(word.into()));
+    h.run_steps(3);
+    let draft = h.state().views[0].session.content.draft.as_ref().expect("Greek draft is open");
+    assert_eq!(draft.text, word);
+    assert!(draft.style.font_resource.is_none(), "the default style has no selected document font");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), [word]);
+}
+
 /// #125: text the standard fonts can't draw stays in the editor with a warning instead of being
 /// written to the page as `?` (or lost).
 #[test]
@@ -803,7 +823,7 @@ fn format_text_sets_character_spacing_for_added_text() {
     h.run_steps(3);
     h.get_by_label("Character spacing").click();
     h.run_steps(2);
-    h.event(egui::Event::Text("2.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(2.5, 1)));
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);

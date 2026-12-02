@@ -35,7 +35,7 @@ fn dialog_rect(h: &Harness<'_, PdfCraftApp>) -> egui::Rect {
 
 /// A copy of the measured rows, read through the lock the app's job fills them under.
 fn audit(app: &PdfCraftApp) -> Vec<pdfcraft_engine::optimize::SpaceUse> {
-    app.space_audit.read().map(|rows| rows.clone()).unwrap_or_default()
+    app.space_audit.read().ok().and_then(|rows| rows.clone()).unwrap_or_default()
 }
 
 /// An app with `doc.pdf` open and the Space Audit tab of Properties showing.

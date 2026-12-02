@@ -942,7 +942,16 @@ impl PdfCraftApp {
     /// field's typing and the field refused it (#166): the editor reopens with the text, and the
     /// user has been told why, so the typing isn't lost and the caller can stop.
     fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> bool {
-        let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else { return true };
+        let Some(view) = self.views.get_mut(i) else { return true };
+        let queued_text = view.session.content.queued.take();
+        let Some(edit) = view.session.pending_edit.take() else {
+            if let Some(queued) = queued_text {
+                queued.restore(&mut view.session.content);
+                return false;
+            }
+            return true;
+        };
+        let includes_text = queued_text.as_ref().is_some_and(|queued| queued.included_in(&edit));
         let signature_page = self.views.get_mut(i).and_then(|v| v.session.fill_signature.take());
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.session.forms.committed.take());
@@ -950,7 +959,23 @@ impl PdfCraftApp {
             (Edit::SetFieldValue { name, .. }, Some(draft)) => *name == draft.name,
             _ => false,
         };
-        if self.apply_edit(ctx, edit) {
+        let applied = self.apply_edit(ctx, edit);
+        if applied && includes_text && queued_text.as_ref().is_some_and(|queued| queued.done) {
+            self.quick_tool = crate::QuickTool::Select;
+        }
+        let mut text_ok = true;
+        if let Some(queued) = queued_text
+            && !(applied && includes_text)
+            && let Some(view) = self.views.get_mut(i)
+        {
+            queued.restore(&mut view.session.content);
+            view.session.pending_text_open = None;
+            if view.session.line_editor.as_ref().is_some_and(|ed| !ed.has_changes()) {
+                view.session.line_editor = None;
+            }
+            text_ok = false;
+        }
+        if applied {
             if signature_page.is_some()
                 && let Some(id) = doc_id
             {
@@ -985,10 +1010,10 @@ impl PdfCraftApp {
                 view.session.comments.reveal = true;
                 self.quick_tool = crate::QuickTool::Select;
             }
-            return true;
+            return text_ok;
         }
         if !typed {
-            return true;
+            return text_ok;
         }
         if let (Some(draft), Some(view)) = (committed, self.views.get_mut(i)) {
             view.session.forms.focus = Some(draft);

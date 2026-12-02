@@ -106,6 +106,10 @@ impl PdfCraftApp {
             printer_picked: picked,
             units: self.units,
             printer: printer.clone(),
+            driver_settings: None,
+            driver_error: None,
+            driver_settings_error: None,
+            pending_setup_paper: None,
             current_page: current,
             sheet: 0,
             selected,
@@ -115,6 +119,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
+            self.print_draft.change_printer_papers();
             self.print_draft.apply_setup();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -229,14 +234,15 @@ impl PdfCraftApp {
             d.printer_picked = true;
         }
         body::draft_from_fields(d, &fields, &edited);
-        let printer_changed = chosen.is_some() && d.printer != before;
+        let printer_changed = d.printer != before;
         if printer_changed {
+            d.driver_settings = None;
+            d.driver_settings_error = None;
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
+            d.change_printer_papers();
             d.apply_setup();
-            d.reset_unoverridden_custom_paper();
-            d.apply_printer_papers(Vec::new());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
@@ -282,7 +288,7 @@ impl PdfCraftApp {
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok();
+        let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
@@ -361,6 +367,7 @@ impl PdfCraftApp {
             }
             "paper.match" => {
                 if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
+                    d.pending_setup_paper = None;
                     d.paper = paper;
                     d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.
@@ -397,10 +404,22 @@ impl PdfCraftApp {
     /// Properties…: the driver's preferences on Windows, otherwise the driver's options for this print, read off the
     /// GUI thread (#1818).
     fn toggle_driver_options(&mut self) {
+        let dialog = self.driver_dialog.clone();
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
-        if spool::HAS_PRINTER_PREFERENCES {
-            d.driver_error = spool::open_printer_preferences(&p).err().map(|e| e.to_string());
+        if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {
+            #[cfg(windows)]
+            let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
+            #[cfg(not(windows))]
+            let parent = None;
+            match d.driver_dialog_with(|job| match dialog {
+                Some(dialog) => dialog(job, parent),
+                None => spool::driver_settings_dialog(job, parent).map_err(|e| e.to_string()),
+            }) {
+                Ok(true) => d.driver_settings_error = None,
+                Ok(false) => {}
+                Err(e) => d.driver_settings_error = Some(e),
+            }
             return;
         }
         let read = d.driver_options.as_ref().is_none_or(|(read_for, _)| *read_for != p) && d.driver_options_loading.as_deref() != Some(p.as_str());

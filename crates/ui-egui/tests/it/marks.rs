@@ -585,6 +585,24 @@ fn the_preview_shows_the_page_the_range_selects_under_the_marks() {
     assert_eq!(tint, egui::Color32::from_rgb(red, green, blue), "the default background colour, opaque");
 }
 
+/// #9009: the page sample is large enough to inspect placement and keeps its page geometry.
+#[test]
+fn header_footer_preview_is_larger_and_keeps_its_overlay_and_pager() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[1], "TOP");
+    let Picture { at, rect: page, .. } = wait_for_preview(&mut h, "header page", |_| true);
+    assert!(page.height() >= 170.0, "the page is readable at the normal window size: {page:?}");
+    assert!((page.width() / page.height() - 0.75).abs() < 0.02, "the whole page keeps its aspect: {page:?}");
+    let (text_at, top) = painted(&h, "TOP", page);
+    assert!(at < text_at, "the header is drawn above the page picture");
+    near(top.center().x, page.center().x, "centre header, across");
+    near(top.center().y, page.top() + 36.0 * page.width() / 300.0, "centre header, down");
+    show_page(&mut h, 1);
+    assert_eq!(pager(&h).0, 2, "the enlarged preview still steps pages");
+}
+
 #[test]
 fn the_preview_steps_through_the_pages_and_starts_at_the_current_one() {
     let mut h = harness();

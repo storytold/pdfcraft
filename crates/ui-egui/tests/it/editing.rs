@@ -470,6 +470,38 @@ fn command_click_toggles_and_rotation_applies_to_selection() {
     assert_eq!(rot, [90, 0, 90]);
 }
 
+/// #8983: each Organize delete path removes the intended original pages, not merely the
+/// thumbnail that happens to occupy their old positions after the page tree changes.
+#[test]
+fn organize_delete_targets_selected_range_and_the_clicked_tile() {
+    let expected =
+        |deleted: &[usize]| -> Vec<String> { (1..=28).filter(|page| !deleted.contains(page)).map(|page| format!("Page {page}")).collect() };
+
+    let mut range = organize(28);
+    type_selection(&mut range, "19-23");
+    range.key_press(Key::Enter);
+    range.run_steps(2);
+    assert_eq!(range.state().views[0].target_pages(), [18, 19, 20, 21, 22]);
+    range.get_by_label("Delete pages (Delete)").click();
+    range.run_steps(3);
+    assert_eq!(page_texts(range.state()), expected(&[19, 20, 21, 22, 23]), "sidebar deletes the selected originals in order");
+
+    // Open the grid on page 20 so its virtualized tile is already in view; a different
+    // selection must not redirect that tile's own delete action.
+    let mut tile = harness(28, |app| {
+        app.views[0].go_to_page(19);
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+    });
+    tile.state_mut().views[0].select_pages(&[0, 1]);
+    tile.run_steps(2);
+    assert_eq!(tile.state().views[0].target_pages(), [0, 1]);
+    tile.get_by_label("Page 20").hover();
+    tile.run_steps(2);
+    tile.get_by_label("Delete page 20").click();
+    tile.run_steps(3);
+    assert_eq!(page_texts(tile.state()), expected(&[20]), "tile deletes its own original, not the selection");
+}
+
 #[test]
 fn delete_is_refused_when_it_would_remove_every_page() {
     let mut h = organize(2);
@@ -3291,6 +3323,95 @@ fn dragging_thumbnails_reorders_pages() {
     assert_eq!(sel, vec![2], "the moved page stays selected");
 }
 
+/// Retain the actual textures painted by the thumbnail grid, including those replaced after an edit.
+#[derive(Clone, Default)]
+struct OrganizeUploads(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>>>);
+
+impl egui_kittest::TestRenderer for OrganizeUploads {
+    fn handle_delta(&mut self, delta: &mut egui::TexturesDelta) {
+        let mut images = self.0.lock().unwrap();
+        for (id, changes) in delta.set.drain() {
+            for change in changes.into_iter().filter(|c| c.pos.is_none()) {
+                let egui::ImageData::Color(image) = change.image;
+                images.insert(id, image);
+            }
+        }
+        delta.free.clear();
+    }
+
+    fn render(&mut self, _: &egui::Context, _: &egui::FullOutput) -> Result<image::RgbaImage, String> {
+        Err("this renderer records texture uploads".into())
+    }
+}
+
+/// The largest uploaded picture actually drawn inside a named Organize tile.
+fn organize_tile_image(h: &Harness<'static, PdfCraftApp>, uploads: &OrganizeUploads, label: &str) -> Option<std::sync::Arc<egui::ColorImage>> {
+    fn collect<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().for_each(|s| collect(s, out)),
+            _ => out.push(shape),
+        }
+    }
+    let tile = h.query_by_label(label)?.rect();
+    let images = uploads.0.lock().unwrap();
+    let mut shapes = Vec::new();
+    h.output().shapes.iter().for_each(|s| collect(&s.shape, &mut shapes));
+    shapes
+        .into_iter()
+        .filter_map(|s| {
+            let egui::Shape::Mesh(mesh) = s else { return None };
+            let bounds = mesh.calc_bounds();
+            let image = images.get(&mesh.texture_id)?;
+            (bounds.width() > 30.0 && bounds.height() > 30.0 && tile.contains(bounds.center()) && image.size[0] > 30 && image.size[1] > 30)
+                .then(|| (bounds.area(), image.clone()))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, image)| image)
+}
+
+#[test]
+fn moved_organize_page_updates_the_painted_thumbnail_in_the_same_session() {
+    use std::sync::Arc;
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let uploads = OrganizeUploads::default();
+    let on = jobs.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).renderer(uploads.clone()).build_eframe(move |cc| {
+        support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(support::host_with(on.clone(), Arc::new(craft::host::ScriptedFiles::new())));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(4)).unwrap();
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app
+    });
+    let mut before_images = None;
+    for _ in 0..200 {
+        jobs.run_all();
+        h.run_steps(1);
+        let pictures: Option<Vec<_>> = ["Page 1", "Page 2", "Page 3"].iter().map(|label| organize_tile_image(&h, &uploads, label)).collect();
+        if let Some(p) = pictures.filter(|p| p[0].pixels != p[1].pixels && p[1].pixels != p[2].pixels && p[0].pixels != p[2].pixels) {
+            before_images = Some(p);
+            break;
+        }
+    }
+    let before_images = before_images.expect("three visibly distinct page thumbnails are painted");
+    let before = page_texts(h.state());
+    let from = h.get_by_label("Page 1").rect().center();
+    let to = h.get_by_label("Page 3").rect().right_center() - egui::vec2(10.0, 0.0);
+    page_drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(page_texts(h.state()), vec![before[1].clone(), before[2].clone(), before[0].clone(), before[3].clone()]);
+    for _ in 0..200 {
+        jobs.run_all();
+        h.run_steps(1);
+        let after: Option<Vec<_>> = ["Page 1", "Page 2", "Page 3"].iter().map(|label| organize_tile_image(&h, &uploads, label)).collect();
+        if after.is_some_and(|p| {
+            p[0].pixels == before_images[1].pixels && p[1].pixels == before_images[2].pixels && p[2].pixels == before_images[0].pixels
+        }) {
+            return;
+        }
+    }
+    panic!("the painted thumbnails did not follow the committed reorder");
+}
+
 /// A page drag with the copy modifier held — Ctrl (Option on macOS) — instead of none.
 /// Modifiers are input state: `ModifiersChanged` once, as the column-select drag does.
 fn copy_drag(h: &mut Harness<'static, PdfCraftApp>, from: egui::Pos2, to: egui::Pos2) {
@@ -5230,7 +5351,7 @@ fn the_format_panel_takes_any_scale_and_character_spacing() {
     assert_eq!(extras(&h), Some((80.0, 0.0)));
     type_in(&mut h, "Horizontal scale", "250");
     assert_eq!(extras(&h), Some((250.0, 0.0)));
-    type_in(&mut h, "Character spacing", "0.25");
+    type_in(&mut h, "Character spacing", &crate::support::typed_decimal(0.25, 2));
     assert_eq!(extras(&h), Some((250.0, 0.25)));
     type_in(&mut h, "Character spacing", "-2");
     assert_eq!(extras(&h), Some((250.0, -2.0)));
@@ -5267,7 +5388,7 @@ fn typed_small_coloured_text_size_survives_save_and_reopen() {
     h.get_by_role_and_label(Role::SpinButton, "Font size").focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text("6.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(6.5, 1)));
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(4);

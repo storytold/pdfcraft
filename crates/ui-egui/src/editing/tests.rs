@@ -57,8 +57,11 @@ fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFil
 
 /// A one-page document with a proper xref table.
 fn one_page_pdf() -> Vec<u8> {
-    let objs =
-        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>", "<< /Type /Page /Parent 2 0 R >>"];
+    page_pdf("<< /Type /Page /Parent 2 0 R >>")
+}
+
+fn page_pdf(page: &str) -> Vec<u8> {
+    let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>", page];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -72,6 +75,41 @@ fn one_page_pdf() -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// #9005: a pathless host document sends the changed PDF to the page and keeps no invented path.
+#[test]
+fn host_save_delivers_pathless_document_and_preserves_failures() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "sample.pdf", None, one_page_pdf()).unwrap();
+    let id = app.views[0].id;
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert!(app.session.get(id).unwrap().dirty);
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), None, "unhosted saves still use the browser picker");
+    app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
+    assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
+    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let sink = received.clone();
+    app.host_save = Some(Box::new(move |name, bytes, as_copy| {
+        sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
+        Ok(())
+    }));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
+    assert!(!app.session.get(id).unwrap().dirty);
+    assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::As), Some(true));
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::Copy), Some(true));
+    assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
+    let saved = received.lock().unwrap();
+    assert_eq!(saved.len(), 3);
+    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
+    let mut reopened = pdfcraft_engine::Session::new();
+    let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
+    assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
 }
 
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
@@ -103,6 +141,43 @@ fn a_refused_text_box_is_put_back_whole() {
     let content = &app.views[0].session.content;
     assert_eq!(content.draft.as_ref().map(|d| d.text.as_str()), Some("Typed"), "the refused box stays open");
     assert_eq!(content.select_added, None, "nothing was added to select");
+}
+
+#[test]
+fn refused_greek_in_a_winansi_times_resource_stays_editable_and_can_be_retried() {
+    let ctx = egui::Context::default();
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.set_option(&ctx, "language", "en").unwrap();
+    let pdf = page_pdf(
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /R8 << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >> >> >> >>",
+    );
+    app.open_bytes(&ctx, "times.pdf", None, pdf).unwrap();
+    let text = "Δοκιμή ελληνικού κειμένου";
+    let rect = [20.0, 100.0, 180.0, 130.0];
+    let style = pdfcraft_engine::AddedText { font_resource: Some("R8".into()), ..crate::content_ui::default_style() };
+    let mut draft = crate::content_ui::TextDraft::new(0, None, rect, text.into(), style);
+    draft.focus = true;
+    let session = &mut app.views[0].session;
+    session.content.draft = Some(draft.clone());
+    session.pending_edit = session.content.queue_draft(&[]);
+    // Clicking elsewhere can have opened another, empty box by the time the original edit runs.
+    session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, [10.0; 4], String::new(), crate::content_ui::default_style()));
+    assert!(!app.process_pending_edits(&ctx));
+    assert!(app.last_edit_refusal.as_deref().is_some_and(|msg| msg.contains("/R8") && msg.contains("U+0394")));
+    let cv = &app.views[0].session.content;
+    assert_eq!(cv.draft.as_ref(), Some(&draft));
+    assert_eq!(cv.select_added, None);
+    assert!(app.session.get(app.views[0].id).unwrap().added().is_empty());
+
+    app.use_files(&ctx, crate::files::FilePurpose::TextFont { page: 0 }, vec![("Inter.ttf".into(), pdfcraft_fonts::INTER_REGULAR.to_vec())]);
+    let session = &mut app.views[0].session;
+    session.pending_edit = session.content.queue_draft(&[]);
+    assert!(app.process_pending_edits(&ctx));
+    assert!(app.views[0].session.content.draft.is_none());
+    let saved = app.session.get(app.views[0].id).unwrap().added();
+    assert!(
+        matches!(saved, [item] if matches!(&item.content, pdfcraft_engine::AddedContent::Text(t) if t.text == text && t.font_resource.as_deref().is_some_and(|font| font != "R8")))
+    );
 }
 
 /// Save commits the open text box before anything is written, even when it then asks where.

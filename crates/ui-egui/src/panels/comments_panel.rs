@@ -5,7 +5,7 @@
 //! back to engine edits, and draws the header's filter and "…" buttons for the chrome.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use craft::behavior::IconId;
 use craft::review::ui::comments::{CommentEdit, CommentsHeader, CommentsPanel, comments_filter_menu, comments_more_menu};
@@ -138,7 +138,7 @@ fn reviewer_statuses(states: &ReviewStates<'_>, a: &Annotation) -> Vec<ReviewerS
 fn message(a: &Annotation, deletable: bool) -> craft::review::CommentMessage {
     craft::review::CommentMessage {
         author: a.author.clone().unwrap_or_default(),
-        created: a.modified.as_deref().and_then(pdf_date_seconds).unwrap_or(0),
+        created: a.modified_pdf.as_deref().and_then(pdf_date_seconds).unwrap_or(0),
         modified: None,
         text: a.contents.clone().unwrap_or_default(),
         reactions: Vec::new(),
@@ -241,9 +241,8 @@ fn card_rows(doc: &pdfcraft_engine::Document, map: &ThreadMap, thread: &CommentT
     rows
 }
 
-// PLAN: the comments area has no shared clock yet (w10's note popups read one too); this is the only read here.
 fn now_seconds() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
+    crate::platform::wall_time().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
 }
 
 /// Draw the panel. Returns an edit to apply (posting, replying, deleting…).
@@ -460,6 +459,7 @@ mod tests {
             author: None,
             contents: None,
             modified: None,
+            modified_pdf: None,
             name: None,
             in_reply_to: None,
             parent: None,
@@ -477,6 +477,17 @@ mod tests {
             text_box: None,
             popup: None,
         }
+    }
+
+    #[test]
+    fn comment_messages_keep_the_seconds_from_the_pdf_date() {
+        let mut annotation = mock_annotation("Text", None);
+        annotation.modified = Some("2026-12-01 08:02".into());
+        annotation.modified_pdf = Some("D:20261201080217+08'00'".into());
+        let first = message(&annotation, false).created;
+        assert_eq!(first, chrono::DateTime::parse_from_rfc3339("2026-12-01T08:02:17+08:00").unwrap().timestamp());
+        annotation.modified_pdf = Some("D:20261201080218+08'00'".into());
+        assert_eq!(message(&annotation, false).created, first + 1);
     }
 
     #[test]

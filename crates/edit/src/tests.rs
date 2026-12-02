@@ -6748,6 +6748,24 @@ fn page_with_form(dict: &[(&str, Object)], content: &[u8], prefix: &str, page_st
     (reopen(&doc), artwork)
 }
 
+/// #8903: a Form's `/BBox` may name any two opposite corners (ISO 32000-2 §7.9.5), so artwork
+/// whose box is written top first, or right to left, is listed where its box puts it.
+#[test]
+fn form_artwork_is_listed_whichever_corners_its_box_names() {
+    let content = b"0 0 1 rg 0 0 100 50 re f";
+    let (doc, _) = page_with_form(&[], content, "", None);
+    let expected = images::page_images(&doc, 0).unwrap();
+    assert_eq!(expected.len(), 2);
+    for corners in [[0, 50, 100, 0], [100, 0, 0, 50], [100, 50, 0, 0]] {
+        let (doc, _) = page_with_form(&[("BBox", Object::Array(corners.map(Object::Int).to_vec()))], content, "", None);
+        let listed = images::page_images(&doc, 0).unwrap();
+        assert_eq!(listed.len(), expected.len(), "{corners:?}: both placements are listed");
+        for (got, want) in listed.iter().zip(&expected) {
+            assert!(got.is_form && close(got.rect, want.rect), "{corners:?}: {:?} where {:?} was expected", got.rect, want.rect);
+        }
+    }
+}
+
 /// #2964 / #3005: Ungroup draws a form's content in place of one of its `Do`s, so its text is the
 /// page's own and edits like any other. Its fonts are merged under fresh names where the page's
 /// clash, the form object and the other placement stay as they were, and a page sharing the
@@ -8606,6 +8624,39 @@ fn hostile_form_xobjects_are_read_once() {
     let texts: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
     assert_eq!(texts, ["once", "from b", "from a", "inherited", "bad matrix"]);
     assert!(images::reading_images(&doc, 0).unwrap().is_empty());
+}
+
+/// #1835 / #9016, adapted from dantnan's #7660: the standard-font path uses the bundled
+/// vector face for characters it cannot encode, without changing ordinary Latin or chosen fonts.
+#[test]
+fn added_greek_and_cyrillic_use_vector_fallback_and_survive_reopen() {
+    let mut doc = fixture();
+    let text = AddedText {
+        rect: [72.0, 600.0, 500.0, 700.0], text: "Καλημέρα Hello Привет A\u{301}".into(), size: 14.0, ..AddedText::default()
+    };
+    assert_eq!(first_undrawable(&text), None);
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let reopened = reopen(&doc);
+    let Content::Text(saved) = &list_added(&reopened)[0].content else { panic!("expected text") };
+    assert_eq!(saved.text, text.text, "the editable text survives save and reopen");
+    let extracted = crate::text::text_lines(&reopened, 0).unwrap();
+    assert!(extracted.iter().any(|line| line.text == text.text), "copy and search read the original Unicode line: {extracted:?}");
+    let logical: String = text.text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+    let item = streams(&reopened, 0).into_iter().find(|s| s.contains(&format!("/ActualText <FEFF{logical}>"))).expect("logical copy text");
+    assert!(item.contains("(Hello) Tj") || item.contains("( Hello ) Tj"), "ordinary Latin stays in the standard font: {item}");
+    let page = &pdfcraft_model::pages(&reopened)[0];
+    let resources = reopened.resolve(page.dict.get(b"Resources").unwrap());
+    let fonts = reopened.resolve(resources.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let fallback: Vec<_> =
+        fonts.iter().filter(|(k, _)| k.starts_with(b"PCAr")).map(|(_, v)| reopened.resolve(v).as_dict().unwrap().clone()).collect();
+    assert!(!fallback.is_empty());
+    assert!(fallback.iter().all(|font| font.name(b"Subtype") == Some(&b"Type3"[..]) && font.get(b"ToUnicode").is_some()));
+
+    let bad = AddedText { text: "Ελλάδα 日本".into(), ..text.clone() };
+    assert_eq!(first_undrawable(&bad), Some('日'));
+    assert!(add_content(&mut doc, 0, &Content::Text(bad)).is_err(), "unsupported glyphs are still refused");
+    let chosen = Content::Text(AddedText { font_resource: Some("MissingFont".into()), ..text });
+    assert!(add_content(&mut doc, 0, &chosen).is_err(), "an explicit font never silently falls back");
 }
 
 #[test]

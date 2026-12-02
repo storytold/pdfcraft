@@ -52,6 +52,8 @@ pub type PrinterPapersSource = std::sync::Arc<dyn Fn(&str) -> Vec<spool::Paper> 
 /// What takes a print job in place of the system spooler: a test's stand-in, which gets the
 /// print-ready PDF and the job and answers as the spooler would. Called off the GUI thread.
 pub type Spooler = std::sync::Arc<dyn Fn(&[u8], &spool::Job) -> Result<String, String> + Send + Sync>;
+/// A per-job driver dialog, replaceable by a host test.
+pub type DriverDialog = std::sync::Arc<dyn Fn(&mut spool::Job, Option<isize>) -> Result<bool, String> + Send + Sync>;
 
 /// The system spooler's printers, as the desktop app's [`PrinterSource`]: its queues only, with
 /// no driver asked anything, so the list never waits on a printer (#2192).
@@ -335,7 +337,8 @@ impl PdfCraftApp {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
                 d.apply_printer_papers(papers);
-                if !d.paper_overridden {
+                d.resolve_setup_paper();
+                if !d.paper_overridden && d.pending_setup_paper.is_none() {
                     d.apply_default_paper(default_paper);
                 }
             }
@@ -381,6 +384,8 @@ impl PdfCraftApp {
             if !papers.is_empty() {
                 d.apply_printer_papers(papers);
             }
+            d.resolve_setup_paper();
+            d.pending_setup_paper = None;
             if !d.paper_overridden && default_paper.is_some() {
                 d.apply_default_paper(default_paper);
             }
@@ -404,9 +409,12 @@ impl PdfCraftApp {
             return;
         }
         d.printer = printer;
+        d.driver_settings = None;
+        d.driver_settings_error = None;
+        d.driver_error = None;
+        d.show_driver_options = false;
+        d.change_printer_papers();
         d.apply_setup();
-        d.reset_unoverridden_custom_paper();
-        d.apply_printer_papers(Vec::new());
         if let Some(p) = d.printer.clone() {
             self.read_papers_in_background(p);
         }
@@ -526,6 +534,9 @@ impl PdfCraftApp {
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
     pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
+        if let Some(error) = &self.print_draft.driver_settings_error {
+            return Err(error.clone());
+        }
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
         if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
             return Err(tl!("Looking for printers…").to_string());
