@@ -1091,8 +1091,9 @@ fn a_content_stream_named_where_nothing_draws_it_leaves_though_a_form_draws_that
     assert!(under(&mut saved, 1, &[[90.0, 90.0, 170.0, 115.0]]) > 0, "the unmarked page lost the form Outer draws");
 }
 
-/// The unmarked page reaches the original only through a tiling pattern or a soft mask's group
-/// it selects, whether or not it then paints with it. Selecting paints nothing, and what is
+/// The unmarked page reaches the original only through a tiling pattern, a soft mask's group or
+/// a Type 3 glyph (its font selected by a graphics state's `/Font`, with no `Tf`) it selects,
+/// whether or not it then paints with it. Selecting paints nothing, and what is
 /// painted with it isn't followed: keeping the original could leave the marked text in the file,
 /// and pointing it at the copy could change the page. Apply refuses (#7922).
 #[test]
@@ -1108,6 +1109,15 @@ fn a_content_stream_reached_only_through_a_selected_pattern_or_soft_mask_refuses
         ("a pattern painted", pattern, b"/Pattern cs /P scn 0 0 300 300 re f".as_slice(), vec![tile]),
         ("a soft mask selected and never painted", mask, b"q /GS gs Q".as_slice(), vec![]),
         ("a soft mask painted", mask, b"q /GS gs 0 0 300 300 re f Q".as_slice(), vec![]),
+        (
+            "a Type 3 font a graphics state selects",
+            "/Resources << /ExtGState << /GS << /Font [9 0 R 10] >> >> >>",
+            b"/GS gs BT 100 100 Td (a) Tj ET".as_slice(),
+            vec![
+                b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 10 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /XObject << /S 5 0 R >> >> >>".to_vec(),
+                stream("", b"1000 0 d0 /S Do"),
+            ],
+        ),
     ];
     for (case, resources, content, extra) in cases {
         let mut doc = content_another_page_names("", resources, content, extra);

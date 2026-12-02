@@ -306,7 +306,7 @@ pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError
 
 /// The resource names one content stream uses to draw another: with `Do`, as a pattern colour
 /// (`scn`, `SCN`), as a font (`Tf`, for a Type 3 font's glyphs) and as a graphics state (`gs`, for
-/// its soft mask's group).
+/// its soft mask's group and the font its `/Font` selects).
 #[derive(Default)]
 struct Uses {
     xobjects: HashSet<Vec<u8>>,
@@ -435,15 +435,21 @@ impl<'a> FormWalk<'a> {
                 self.pending.push((r, scope, true));
             }
         }
+        let fonts = res_dict(doc, &res, b"Font");
+        let mut selected_fonts: Vec<Object> = used.fonts.iter().filter_map(|n| fonts.get(n)).cloned().collect();
         let states = res_dict(doc, &res, b"ExtGState");
         for gs in used.states.iter().filter_map(|n| states.get(n)) {
-            let mask = doc.resolve(gs).as_dict().and_then(|g| g.get(b"SMask")).map(|m| doc.resolve(m));
+            let gs = doc.resolve(gs);
+            let Some(gs) = gs.as_dict() else { continue };
+            let mask = gs.get(b"SMask").map(|m| doc.resolve(m));
             if let Some(r) = mask.as_ref().and_then(|m| m.as_dict()).and_then(|m| m.reference(b"G")) {
                 self.reach(r, scope, true);
             }
+            // A graphics state can select a font too, as `/Font [font size]`, with no `Tf`.
+            let font = gs.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_array().and_then(|a| a.first().cloned()));
+            selected_fonts.extend(font);
         }
-        let fonts = res_dict(doc, &res, b"Font");
-        for f in used.fonts.iter().filter_map(|n| fonts.get(n)) {
+        for f in &selected_fonts {
             let font = doc.resolve(f);
             let Some(font) = font.as_dict().filter(|f| f.name(b"Subtype") == Some(b"Type3")) else { continue };
             // The glyphs look names up in the font's /Resources, or with none, in `scope`.
