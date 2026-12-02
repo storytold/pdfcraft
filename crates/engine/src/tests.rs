@@ -9788,6 +9788,106 @@ fn xfa_text_growth_then_a_script_relayout_both_add_pages() {
     saves_and_reopens(&mut s, id, 3);
 }
 
+/// Bookmarks and named destinations that name a dynamic form's page follow the pages a
+/// re-layout replaces them with: the placeholder page is laid out onto a real one, and
+/// typing into a growable field lays the form out onto a second; each time, the bookmarks
+/// and the named destinations resolve to the first of the pages the layout wrote, not the
+/// page it replaced.
+#[test]
+fn xfa_relayout_keeps_bookmarks_and_named_destinations_on_the_pages_it_writes() {
+    let before = r#"<field name="notes" w="7.5in" minH="0.5in"><ui><textEdit multiLine="1"/></ui></field>"#;
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, before, "", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("dests.pdf", None, Arc::new(pdfcraft_xfa::fixtures::dests_shell(&template)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "{:?}", s.take_js_output(id).errors);
+    let pages = dest_pages(&s, id);
+    assert_eq!(pages, vec![Some(0); 4], "the bookmarks and named destinations are on the first page the layout wrote");
+    let notes: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+    s.apply(id, Edit::SetFieldValue { name: "notes".into(), value: FieldValue::Text(notes) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    let pages = dest_pages(&s, id);
+    assert_eq!(pages, vec![Some(0); 4], "the bookmarks and named destinations follow the first page to the second layout");
+    saves_and_reopens(&mut s, id, 2);
+}
+
+/// The position, in the page tree, of the page each of the document's bookmarks and named
+/// destinations names: the `/Dests` entry, the `/Names` tree entry, and the two `/Outlines`
+/// items (one with a `/Dest`, one with a `GoTo` action). `None` when one names a page the
+/// page tree does not hold.
+fn dest_pages(s: &Session, id: DocId) -> Vec<Option<usize>> {
+    use pdfcraft_cos::{ObjRef, Object};
+    let doc = s.get(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let catalog = cos.get(cos.root().unwrap()).as_dict().cloned().unwrap();
+    let pages = catalog
+        .get(b"Pages")
+        .and_then(Object::as_ref)
+        .map(|r| cos.get(r))
+        .and_then(|p| p.as_dict().and_then(|d| d.get(b"Kids")).map(|k| cos.resolve(k)))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    let pages: Vec<ObjRef> = pages.iter().filter_map(Object::as_ref).collect();
+    let pos = |v: &Object| {
+        let resolved = cos.resolve(v);
+        let page_ref = match resolved.as_array() {
+            Some(arr) => arr.first().and_then(Object::as_ref),
+            None => Object::as_ref(&resolved),
+        };
+        page_ref.and_then(|p| pages.iter().position(|x| *x == p))
+    };
+    let mut out = Vec::new();
+    if let Some(dests) = catalog.get(b"Dests").map(|d| cos.resolve(d)).and_then(|d| d.as_dict().cloned()) {
+        for (_, v) in dests.iter() {
+            out.push(pos(v));
+        }
+    }
+    if let Some(names) = catalog.get(b"Names").map(|n| cos.resolve(n)).and_then(|n| n.as_dict().cloned()) {
+        for (cat, node) in names.iter() {
+            if cat.as_slice() == b"Dests" || cat.as_slice() == b"Pages" {
+                let Some(entries) =
+                    cos.resolve(node).as_dict().and_then(|d| d.get(b"Names")).map(|n| cos.resolve(n)).and_then(|n| n.as_array().cloned())
+                else {
+                    continue;
+                };
+                for i in (0..entries.len() / 2 * 2).step_by(2) {
+                    if let Some(v) = entries.get(i + 1) {
+                        out.push(pos(v));
+                    }
+                }
+            }
+        }
+    }
+    let Some(first) =
+        catalog.get(b"Outlines").map(|o| cos.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"First")).and_then(Object::as_ref))
+    else {
+        return out;
+    };
+    let mut stack = vec![first];
+    while let Some(r) = stack.pop() {
+        let Some(d) = cos.get(r).as_dict().cloned() else {
+            continue;
+        };
+        if let Some(dest) = d.get(b"Dest") {
+            out.push(pos(dest));
+        }
+        if let Some(a) = d.get(b"A")
+            && cos.resolve(a).as_dict().is_some_and(|d| d.name(b"S") == Some(b"GoTo"))
+            && let Some(dest) = cos.resolve(a).as_dict().and_then(|d| d.get(b"D"))
+        {
+            out.push(pos(dest));
+        }
+        if let Some(next) = d.get(b"Next").and_then(Object::as_ref) {
+            stack.push(next);
+        }
+        if let Some(kids) = d.get(b"Kids").map(|k| cos.resolve(k)).and_then(|k| k.as_array().cloned()) {
+            for k in kids.iter().filter_map(Object::as_ref).rev() {
+                stack.push(k);
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn xfa_text_growth_refreshes_widget_geometry_but_fixed_height_fields_keep_their_widgets() {
     for fixed in [false, true] {

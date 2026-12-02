@@ -1120,6 +1120,31 @@ fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
     out
 }
 
+/// The pages under `pages`, in reading order: a `/Pages` node's kids, nested ones descended,
+/// up to the bound the other page searches here use.
+fn page_list(doc: &Document, pages: ObjRef) -> Vec<ObjRef> {
+    let mut out = Vec::new();
+    let mut stack = vec![pages];
+    while let Some(r) = stack.pop() {
+        if out.len() >= MAX_PAGES_SEARCHED {
+            break;
+        }
+        let obj = doc.get(r);
+        let Some(d) = obj.as_dict() else {
+            continue;
+        };
+        if d.name(b"Type") == Some(b"Pages") || d.get(b"Kids").is_some() {
+            let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+            for k in kids.iter().filter_map(Object::as_ref).rev() {
+                stack.push(k);
+            }
+        } else {
+            out.push(r);
+        }
+    }
+    out
+}
+
 /// Write laid-out `form` into `doc`: its pages replace the document's, its widgets join the
 /// AcroForm's fields (a box the file holds a signature for keeps it), and the AcroForm is marked
 /// laid out. What was written, with any warnings, comes back.
@@ -1140,6 +1165,9 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     };
     // Pictures embedded by earlier passes, from the pages this pass replaces.
     let images = earlier_images(doc, pages_ref);
+    // The pages this pass replaces, in order: bookmarks and named destinations that name them
+    // are pointed at the replacements, by page position, after the new pages are written.
+    let old_pages = page_list(doc, pages_ref);
     let (signed, taken) = existing_fields(doc, &catalog);
     let groups = earlier_groups(doc, &catalog);
     let mut em = Emitter {
@@ -1188,12 +1216,16 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         catalog_changed |= register_groups(doc, &mut catalog, &groups, used)?;
     }
     let count = kids.len();
+    // Bookmarks and named destinations that named the pages above are pointed at the
+    // replacements, by page position (one the layout dropped goes to the last page).
+    let new_pages: Vec<ObjRef> = kids.iter().filter_map(Object::as_ref).collect();
     doc.update_dict(pages_ref, |d| {
         d.set(b"Type".to_vec(), Object::name("Pages"));
         d.set(b"Kids".to_vec(), Object::Array(kids));
         d.set(b"Count".to_vec(), Object::Int(count as i64));
         d.remove(b"Parent");
     })?;
+    catalog_changed |= remap_destinations(doc, &mut catalog, &old_pages, &new_pages);
     // AcroForm: keep what is there (the XFA packets above all), add our fields and fonts.
     let acro_ref = catalog.get(b"AcroForm").and_then(Object::as_ref);
     let mut acro = match catalog.get(b"AcroForm") {
@@ -1247,6 +1279,213 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         doc.set(catalog_ref, Object::Dict(catalog));
     }
     Ok(Written { pages: count, fields: field_count, warnings, usage_rights })
+}
+
+/// Point bookmarks and named destinations at the pages a layout wrote: `old` (what the
+/// document had) maps to `new` by page position, and a destination that named a page the
+/// layout dropped is pointed at the last page written (the form shrank). A destination that
+/// named a page the layout left alone, or a target that is not a page, is left alone.
+/// Returns whether `catalog` itself changed (a direct `/Dests` or `/Names`).
+fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], new: &[ObjRef]) -> bool {
+    if old.is_empty() {
+        return false;
+    }
+    let Some(&last) = new.last() else {
+        return false;
+    };
+    let map: HashMap<ObjRef, ObjRef> = old.iter().enumerate().map(|(i, o)| (*o, if i < new.len() { new[i] } else { last })).collect();
+    let mut catalog_changed = false;
+    // /Dests: the named destinations, direct or indirect.
+    let dests_at = catalog.get(b"Dests").and_then(Object::as_ref);
+    if let Some(mut dests) = catalog.get(b"Dests").map(|d| doc.resolve(d)).and_then(|d| d.as_dict().cloned()) {
+        let updates: Vec<(Vec<u8>, Object)> = dests.iter().filter_map(|(name, v)| remap_dest(doc, v, &map).map(|new| (name.clone(), new))).collect();
+        if !updates.is_empty() {
+            for (name, new) in updates {
+                dests.set(name, new);
+            }
+            match dests_at {
+                Some(r) => doc.set(r, Object::Dict(dests)),
+                None => {
+                    catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+                    catalog_changed = true;
+                }
+            }
+        }
+    }
+    // /Outlines: the bookmark items, from /First (each item's /Kids too).
+    let first = catalog.get(b"Outlines").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"First")).and_then(Object::as_ref));
+    if let Some(first) = first {
+        let mut items = Vec::new();
+        let mut stack = vec![first];
+        while let Some(r) = stack.pop() {
+            if items.len() >= MAX_PAGES_SEARCHED {
+                break;
+            }
+            items.push(r);
+            if let Some(next) = doc.get(r).as_dict().and_then(|d| d.get(b"Next")).and_then(Object::as_ref) {
+                stack.push(next);
+            }
+            let kids =
+                doc.get(r).as_dict().and_then(|d| d.get(b"Kids")).map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+            for k in kids.iter().filter_map(Object::as_ref).rev() {
+                stack.push(k);
+            }
+        }
+        for r in items {
+            let Some(mut d) = doc.get(r).as_dict().cloned() else {
+                continue;
+            };
+            let mut changed = false;
+            if let Some(dest) = d.get(b"Dest")
+                && let Some(new) = remap_dest(doc, dest, &map)
+            {
+                d.set(b"Dest".to_vec(), new);
+                changed = true;
+            }
+            if let Some(a) = d.get(b"A")
+                && let Some(new) = remap_action(doc, a, &map)
+            {
+                d.set(b"A".to_vec(), new);
+                changed = true;
+            }
+            if changed {
+                doc.set(r, Object::Dict(d));
+            }
+        }
+    }
+    // /Names: the Dests and Pages categories, a tree each.
+    let names_at = catalog.get(b"Names").and_then(Object::as_ref);
+    if let Some(mut names) = catalog.get(b"Names").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) {
+        let mut updates: Vec<(Vec<u8>, Object)> = Vec::new();
+        for (cat, node) in names.iter() {
+            if (cat.as_slice() == b"Dests" || cat.as_slice() == b"Pages")
+                && let Some(new) = remap_name_tree(doc, node, &map)
+            {
+                updates.push((cat.clone(), new));
+            }
+        }
+        if !updates.is_empty() {
+            for (cat, new) in updates {
+                names.set(cat, new);
+            }
+            match names_at {
+                Some(r) => doc.set(r, Object::Dict(names)),
+                None => {
+                    catalog.set(b"Names".to_vec(), Object::Dict(names));
+                    catalog_changed = true;
+                }
+            }
+        }
+    }
+    catalog_changed
+}
+
+/// Remap the page a destination value names through `map`: an array whose first element
+/// names a page, a dictionary with `/D`, or an indirect reference to either. An indirect one
+/// is updated where it is, so nothing comes back for the caller to put back. A string is a
+/// name in the document's `/Dests` (remapped there first), so it is left alone.
+fn remap_dest(doc: &mut Document, v: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+    match v {
+        Object::Array(a) => {
+            let mut a = a.clone();
+            let changed = a.first().and_then(Object::as_ref).and_then(|r| map.get(&r)).is_some_and(|t| {
+                a[0] = Object::Ref(*t);
+                true
+            });
+            changed.then_some(Object::Array(a))
+        }
+        Object::Dict(d) => d.get(b"D").and_then(|dest| remap_dest(doc, dest, map)).map(|new| {
+            let mut d = d.clone();
+            d.set(b"D".to_vec(), new);
+            Object::Dict(d)
+        }),
+        Object::Ref(r) => {
+            let resolved = doc.resolve(v);
+            match &*resolved {
+                Object::Array(_) | Object::Dict(_) => {
+                    if let Some(new) = remap_dest(doc, &resolved, map) {
+                        doc.set(*r, new);
+                    }
+                }
+                _ => {}
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Remap the `/D` of a `GoTo` action through `map`; an indirect action is updated where it
+/// is, so nothing comes back for the caller to put back.
+fn remap_action(doc: &mut Document, a: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+    let resolved = doc.resolve(a);
+    let mut d = resolved.as_dict()?.clone();
+    if d.name(b"S") != Some(b"GoTo") {
+        return None;
+    }
+    let dest = d.get(b"D")?;
+    let new = remap_dest(doc, dest, map)?;
+    d.set(b"D".to_vec(), new);
+    match a.as_ref() {
+        Some(r) => {
+            doc.set(r, Object::Dict(d));
+            None
+        }
+        None => Some(Object::Dict(d)),
+    }
+}
+
+/// Remap the destinations in a name tree node through `map`; an indirect node is updated
+/// where it is, so nothing comes back for the caller to put back. A direct one comes back
+/// for the caller (the `/Names` dictionary) to put back.
+fn remap_name_tree(doc: &mut Document, node: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+    let resolved = doc.resolve(node);
+    let mut d = resolved.as_dict()?.clone();
+    let mut changed = false;
+    if let Some(names) = d.get(b"Names").map(|n| doc.resolve(n)).and_then(|n| n.as_array().cloned()) {
+        let mut names = names;
+        for i in (0..names.len() / 2 * 2).step_by(2) {
+            if let Some(v) = names.get(i + 1)
+                && let Some(new) = remap_dest(doc, v, map)
+            {
+                names[i + 1] = new;
+                changed = true;
+            }
+        }
+        if changed {
+            match d.get(b"Names").and_then(Object::as_ref) {
+                Some(r) => doc.set(r, Object::Array(names)),
+                None => d.set(b"Names".to_vec(), Object::Array(names)),
+            }
+        }
+    }
+    if let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) {
+        let mut kids = kids;
+        let mut kids_changed = false;
+        for k in kids.iter_mut() {
+            if let Some(new) = remap_name_tree(doc, k, map) {
+                *k = new;
+                kids_changed = true;
+            }
+        }
+        if kids_changed {
+            match d.get(b"Kids").and_then(Object::as_ref) {
+                Some(r) => doc.set(r, Object::Array(kids)),
+                None => d.set(b"Kids".to_vec(), Object::Array(kids)),
+            }
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    match node.as_ref() {
+        Some(r) => {
+            doc.set(r, Object::Dict(d));
+            None
+        }
+        None => Some(Object::Dict(d)),
+    }
 }
 
 /// Add the screen-only and print-only `groups` this layout drew in (`used`) to the document's
