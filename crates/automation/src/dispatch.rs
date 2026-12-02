@@ -44,6 +44,14 @@ fn view_transform_to_user(info: &pdfcraft_render::PageInfo, m: [f64; 6]) -> Resu
 impl Automation {
     /// Run the tool `name` with JSON `args` (an object; `null` means no arguments).
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Vec<Content>> {
+        let out = self.call_tool(name, args);
+        // Whatever the call did, failed or not: the id of a header and footer it removed must not
+        // pass to one a later call adds with the same settings (#5785).
+        self.forget_removed_header_footers();
+        out
+    }
+
+    fn call_tool(&mut self, name: &str, args: &Value) -> Result<Vec<Content>> {
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
         if !args.is_object() {
@@ -64,6 +72,7 @@ impl Automation {
             }
             "doc_close" => self.doc_close(&a)?,
             "doc_save" => self.doc_save(&a)?,
+            "doc_rename" => self.doc_rename(&a)?,
             "doc_set_info" => {
                 let edit = Edit::SetInfo { key: a.str("key")?.into(), value: a.str("value")?.into() };
                 self.apply(&a, edit)?
@@ -202,6 +211,7 @@ impl Automation {
             "bookmark_export" => self.bookmark_export(&a)?,
             "bookmark_import" => self.bookmark_import(&a)?,
             "bookmark_copy" => self.bookmark_copy(&a)?,
+            "bookmark_suggest" => self.bookmark_suggest(&a)?,
             "bookmark_add" => {
                 let page = self.page(&a)?;
                 let parent = a.opt_path("parent")?.unwrap_or_default();
@@ -391,7 +401,13 @@ impl Automation {
                 let doc = self.doc(&a)?;
                 let p = &doc.info.pages[page];
                 let user = p.view_to_user(point[0] as f32, point[1] as f32).map(f64::from);
-                let images: Vec<_> = doc.page_images(page).iter().enumerate().filter(|(_, im)| im.contains(user)).map(|(i, _)| i + 1).collect();
+                let images: Vec<_> = doc
+                    .page_images(page)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, im)| im.contains(user) && doc.image_shows_at(im, user))
+                    .map(|(i, _)| i + 1)
+                    .collect();
                 json!({"page":page+1,"images":images})
             }
             "page_images" => {
@@ -720,6 +736,7 @@ impl Automation {
             "doc_export_images" | "doc_export_text" | "doc_export_all_images" => self.export(name, &a)?,
             "doc_header_footer" | "doc_watermark" | "doc_background" | "doc_printer_marks" | "doc_remove_marks" => self.marks(name, &a)?,
             "doc_backdrops" => self.backdrops(&a)?,
+            "doc_header_footers" => self.header_footers(&a)?,
             "doc_unprotect" => {
                 let mut out = self.apply(&a, Edit::RemoveProtection)?;
                 out["security"] = security(self.doc(&a)?);

@@ -123,7 +123,7 @@ fn id() -> pkcs12::DigitalId {
 }
 
 fn trust() -> TrustStore {
-    TrustStore { certs: vec![id().certificate.clone(), tsa().id.certificate.clone()] }
+    TrustStore { certs: vec![id().certificate.clone(), tsa().id.certificate.clone()], ..TrustStore::default() }
 }
 
 /// One authority for every case, so the trust above covers its stamps.

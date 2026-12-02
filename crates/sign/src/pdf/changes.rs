@@ -1261,7 +1261,7 @@ fn extensions_kept(doc: &Document, old: &Document, d: &Dict, b: &Dict) -> bool {
 
 /// A change to the signed catalog `b`, now `d`.
 fn catalog_kind(doc: &Document, old: &Document, ends: &RevisionEnds, d: &Dict, b: &Dict) -> &'static str {
-    let keys: &[&[u8]] = &[b"AcroForm", b"DSS", b"Perms", b"Metadata", b"NeedsRendering", b"Extensions"];
+    let keys: &[&[u8]] = &[b"AcroForm", b"DSS", b"Perms", b"Metadata", b"Extensions"];
     if !same_entries(d, b, keys) {
         kind::STRUCTURE
     } else if !extensions_kept(doc, old, d, b) {
@@ -1273,6 +1273,9 @@ fn catalog_kind(doc: &Document, old: &Document, ends: &RevisionEnds, d: &Dict, b
         // Compare the forms themselves, inline or not.
         let now = acroform(doc).unwrap_or_default();
         acroform_kind(doc, old, ends, &now, None)
+    } else if b.contains(b"Perms") && !d.contains(b"Perms") {
+        // The signed /Perms dropped: no signing does that, it takes the certification away.
+        kind::STRUCTURE
     } else if !same_entry(b.get(b"Perms"), d.get(b"Perms")) {
         kind::SIGNATURE
     } else {
