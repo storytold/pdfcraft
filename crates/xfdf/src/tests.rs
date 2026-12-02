@@ -1940,7 +1940,8 @@ fn fdf_comment_actions_are_not_imported() {
     let mut doc = blank();
     let report = import(&mut doc, fdf).unwrap();
     assert_eq!(report.comments, 1);
-    assert_eq!(report.skipped.len(), 2, "{:?}", report.skipped);
+    assert_eq!(report.actions_dropped, vec!["t1".to_string()], "one comment, named once for both its /A and /AA");
+    assert!(report.skipped.is_empty(), "a dropped action is not a missing appearance: {:?}", report.skipped);
     let page = pdfcraft_model::pages(&doc)[0].clone();
     let note = doc
         .resolve(page.dict.get(b"Annots").unwrap())
