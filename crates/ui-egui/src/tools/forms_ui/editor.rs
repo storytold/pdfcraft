@@ -388,7 +388,10 @@ pub(crate) fn show(
         painter.rect_stroke(rect, CornerRadius::ZERO, egui::Stroke::new(1.5, FOCUS_BLUE), egui::StrokeKind::Inside);
         host.with(|laid, _| laid.paint(&painter));
         let multiline = f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE);
-        let editor = TextEditor::new(f.name.clone(), &mut host, Bind::bound(selection))
+        // Named as the field's part is: by its tooltip (`/TU`, the name the user interface identifies the field by,
+        // ISO 32000-2 Table 226) when it has one, so a screen reader reads that, not the field's internal name.
+        let name = f.tooltip.as_deref().map(str::trim).filter(|tip| !tip.is_empty()).map_or_else(|| f.name.clone(), str::to_owned);
+        let editor = TextEditor::new(name, &mut host, Bind::bound(selection))
             .id_salt((f.obj, widget))
             .mode(if multiline { EditorMode::FieldLines } else { EditorMode::FieldLine })
             .esc_commits(false)
