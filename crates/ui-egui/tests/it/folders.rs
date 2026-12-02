@@ -118,6 +118,30 @@ fn a_pinned_folder_lists_its_newest_pdfs_on_home() {
     assert!(s.h.query_by_label_contains(".hidden.pdf").is_none());
 }
 
+/// #9035: the age under a pinned file is the time since it was last modified, not the file's
+/// timestamp: a timestamp is about 56 years of seconds, so the buggy age was "56 years ago".
+#[test]
+fn a_pinned_file_says_its_age_not_its_timestamp() {
+    let dir = TempFolder::new("age");
+    dir.file("fresh.pdf", FIXTURE, Duration::from_secs(30));
+    dir.file("recent.pdf", FIXTURE, Duration::from_secs(90));
+    dir.file("old.pdf", FIXTURE, Duration::from_secs(3 * 3600));
+    let folder = dir.path();
+    let pin = folder.clone();
+    let mut s = plain(move |app| {
+        app.pin_folder(&pin);
+    });
+    s.settle();
+    // A row names the file and its age, as "recent.pdf, 1 min ago · 253 B".
+    s.h.get_by_label_contains("fresh.pdf");
+    s.h.get_by_label_contains("recent.pdf");
+    s.h.get_by_label_contains("old.pdf");
+    assert!(s.h.query_by_label_contains("Just now").is_some(), "a file modified 30 seconds ago is just now");
+    assert!(s.h.query_by_label_contains("1 min ago").is_some(), "a file modified 90 seconds ago was 1 minute ago");
+    assert!(s.h.query_by_label_contains("3 h ago").is_some(), "a file modified 3 hours ago was 3 hours ago");
+    assert!(s.h.query_by_label_contains("years ago").is_none(), "the age is not the file's timestamp (56 years ago)");
+}
+
 #[test]
 fn clicking_a_pinned_pdf_opens_it_and_adds_it_to_recent() {
     let dir = TempFolder::new("open");
