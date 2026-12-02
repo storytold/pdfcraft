@@ -56,12 +56,127 @@ pub struct RowBreak {
     pub gap: usize,
 }
 
+impl RowBreak {
+    /// `Some(gap)` when the break is a wrap that rejoins with `gap` separators, `None` when it is a
+    /// typed break. A marked break says which it is; an unmarked one is a wrap when it looks like an
+    /// ordinary wrapped body line in a paragraph whose right edge is `right` ([`wraps`]).
+    pub fn wrap_gap(&self, right: f64) -> Option<usize> {
+        match self.marked {
+            Some(true) => None,
+            Some(false) => Some(self.gap),
+            None => wraps(self.before, self.next_word, right).then_some(1),
+        }
+    }
+}
+
+/// Whether a row whose box is `before` wrapped onto the next row, whose first word's box is
+/// `next_word`, in a paragraph whose right edge is `right`: the word had no room left on the row
+/// up to that edge. A short row defines that edge by its own letters, so it never wrapped.
+pub(crate) fn wraps(before: [f64; 4], next_word: [f64; 4], right: f64) -> bool {
+    // The size on the page: a row's box is about 1.15 times its size tall.
+    let size = ((before[3] - before[1]).abs() / 1.15).max(1.0);
+    let slack = right - before[2];
+    let width = before[2] - before[0];
+    width >= size * 8.0 && (next_word[2] - next_word[0]) + size * 0.25 > slack
+}
+
+/// How a draft's text flows through a row break [`TextBlock::flowing_breaks`] found to be a wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowJoin {
+    /// The rows rejoin with this many spaces (none after a row ending in a space).
+    Spaces(usize),
+    /// The row before ends in a hyphen the wrap put there: the word rejoins without it.
+    Hyphen,
+}
+
 impl TextBlock {
     /// The one size a rewrite and the editor set an OCR phrase in, in place of each word's own
     /// (#3313): the block's size, which for invisible text is its words' median. `None` for
     /// visible text, whose runs keep their sizes.
     pub fn phrase_size(&self) -> Option<f64> {
         (self.invisible && self.size.is_finite() && self.size > 0.0).then_some(self.size)
+    }
+
+    /// The row breaks of `draft` the text flows through: each one's byte offset (its `\n`) and how
+    /// the rows rejoin. The editor's text ends every row with a newline, so without this a word
+    /// typed into a full row wraps onto a short row of its own and the paragraph grows a row, over
+    /// whatever is below it. When the first row the draft changes got longer, the text flows on
+    /// from it through every following break that was a wrap ([`RowBreak::wrap_gap`]), as in a
+    /// word processor, up to the first typed break. The rows before it, the rows from that typed
+    /// break on, and every row of a draft whose edit made no row longer keep their breaks, so a
+    /// row the edit doesn't reach keeps its own operators. A draft with a line break typed or
+    /// removed keeps its rows as they are.
+    pub fn flowing_breaks(&self, draft: &str) -> Vec<(usize, FlowJoin)> {
+        let old: Vec<&str> = self.editor_text.split('\n').collect();
+        if draft == self.editor_text || old.len() != self.row_breaks.len() + 1 {
+            return Vec::new();
+        }
+        let mut new: Vec<(usize, &str)> = Vec::new();
+        let mut start = 0;
+        for row in draft.split('\n') {
+            new.push((start, row));
+            start += row.len() + 1;
+        }
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| **a == b.1).count();
+        let grew = matches!((old.get(prefix), new.get(prefix)), (Some(was), Some((_, is))) if is.chars().count() > was.chars().count());
+        if new.len() != old.len() || !grew {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (j, pair) in new.windows(2).enumerate().skip(prefix) {
+            let (Some(gap), [(_, row), (next, _)]) = (self.row_breaks.get(j).and_then(|b| b.wrap_gap(self.rect[2])), pair) else {
+                break;
+            };
+            let join = if row.ends_with('-') {
+                FlowJoin::Hyphen
+            } else if row.ends_with(char::is_whitespace) {
+                FlowJoin::Spaces(0)
+            } else {
+                FlowJoin::Spaces(gap)
+            };
+            out.push((next - 1, join));
+        }
+        out
+    }
+
+    /// What the editor shows in place of characters of `draft` so its rows flow as the rewrite
+    /// will set them ([`Self::flowed`]), keeping one character for each, so its caret and
+    /// selection still count the draft's characters: each byte offset with the character to show.
+    /// A break that rejoins with a space shows one; a hyphenated word's hyphen and break, and a
+    /// break that rejoins with nothing, show a zero-width space, which still lets a row end there.
+    pub fn flowing_shown(&self, draft: &str) -> Vec<(usize, char)> {
+        let mut out = Vec::new();
+        for (at, join) in self.flowing_breaks(draft) {
+            match join {
+                FlowJoin::Hyphen => out.extend([(at.saturating_sub(1), '\u{200B}'), (at, '\u{200B}')]),
+                FlowJoin::Spaces(0) => out.push((at, '\u{200B}')),
+                FlowJoin::Spaces(_) => out.push((at, ' ')),
+            }
+        }
+        out
+    }
+
+    /// `draft` with the row breaks [`Self::flowing_breaks`] finds rejoined, as a rewrite sets it.
+    pub fn flowed(&self, draft: &str) -> String {
+        let breaks = self.flowing_breaks(draft);
+        if breaks.is_empty() {
+            return draft.to_owned();
+        }
+        let mut out = String::with_capacity(draft.len());
+        let mut from = 0;
+        for (at, join) in breaks {
+            let row = draft.get(from..at).unwrap_or_default();
+            match join {
+                FlowJoin::Hyphen => out.push_str(row.strip_suffix('-').unwrap_or(row)),
+                FlowJoin::Spaces(n) => {
+                    out.push_str(row);
+                    out.push_str(&" ".repeat(n));
+                }
+            }
+            from = at + 1;
+        }
+        out.push_str(draft.get(from..).unwrap_or_default());
+        out
     }
 
     /// Whether `draft` says what the paragraph says, give or take space around it. Spacing inside

@@ -134,6 +134,9 @@ pub(super) fn editor_job(
         // An OCR phrase is set in one size, as the engine redraws it: each word's own is a guess
         // from its box. Its words still keep their widths.
         let phrase = block.phrase_size();
+        // From the first changed row the rows flow on through the paragraph's wraps, as Apply sets
+        // them: those breaks show as spaces, one character for one, so the caret counts the text's.
+        let shown = block.flowing_shown(text);
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
             let base = phrase.unwrap_or(line.size);
@@ -165,8 +168,18 @@ pub(super) fn editor_job(
             let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
             let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
             let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            let piece = text.get(range.clone()).unwrap_or_default();
+            let piece: std::borrow::Cow<'_, str> = if shown.iter().any(|(at, _)| range.contains(at)) {
+                piece
+                    .char_indices()
+                    .map(|(i, c)| shown.iter().find(|(at, _)| *at == range.start + i).map_or(c, |(_, shown)| *shown))
+                    .collect::<String>()
+                    .into()
+            } else {
+                piece.into()
+            };
             job.append(
-                text.get(range).unwrap_or_default(),
+                &piece,
                 0.0,
                 egui::TextFormat {
                     font_id: font,

@@ -1,4 +1,4 @@
-use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
+use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union, wraps};
 use crate::RowBreak;
 
 /// How far two rows' horizontal scales (`Tz`) may differ, as a fraction, and still be one
@@ -577,15 +577,9 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
         return Some(line.soft_gap);
     }
     let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
-    let next = first_word(line);
-    // The size on the page: `line.size` is in text space, which a matrix may scale (text set at
-    // 1 pt and scaled up). A row's box is about 1.15 times its size tall.
-    let size = ((prev[3] - prev[1]).abs() / 1.15).max(1.0);
-    let slack = block.rect[2] - prev[2];
-    let width = prev[2] - prev[0];
-    // A row wrapped when the next row's first word had no room left on it, up to the paragraph's
-    // right edge. Short rows define that edge by their own letters, so they are never wraps.
-    (width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then_some(1)
+    // Measured on the page: `line.size` is in text space, which a matrix may scale (text set at
+    // 1 pt and scaled up).
+    wraps(prev, first_word(line), block.rect[2]).then_some(1)
 }
 
 /// The size an OCR phrase is set in. Recognize text sizes each word from its own box and a guess

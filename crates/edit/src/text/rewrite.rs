@@ -1053,6 +1053,10 @@ pub(crate) fn rewrite_block_from(
 ) -> Result<LineEdit, EditError> {
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    // The draft's rows end in newlines; from its first changed row its words flow on through the
+    // paragraph's wraps instead of each overflow growing a row of its own.
+    let flowed = text.map(|draft| b.flowed(draft));
+    let text = flowed.as_deref();
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.
     if style.aligns.iter().any(Option::is_some) {

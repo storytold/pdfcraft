@@ -4401,6 +4401,38 @@ fn a_wrapped_line_rejoins_when_widened_and_a_typed_break_stays() {
     assert_eq!(text::text_blocks(&typed, 0).unwrap()[0].editor_text, "One\nTwo\nThree\nfour");
 }
 
+/// Edit text hands a paragraph's rows over with a newline after each. A word typed into a full
+/// row of a wrapped paragraph flows on into the rows after it, as in a word processor: before,
+/// the rest of the row became a short row of its own, so the paragraph grew a row and its last
+/// row ran over whatever was below it. The rows above the edit stay as they were, and a typed
+/// break still ends the flow.
+#[test]
+fn a_word_typed_into_a_full_row_flows_on_instead_of_adding_a_row() {
+    let rows = [
+        "Dynamic languages are more difficult to compile than static ones",
+        "extraordinarily because no concrete type information is available",
+        "notwithstanding which traditional compilers emit generic code",
+        "unquestionably slow for programs.",
+        "A typed break follows this short line.",
+    ];
+    let content: String = rows.iter().enumerate().map(|(i, row)| format!("BT /F1 12 Tf 72 {} Td ({row}) Tj ET\n", 700 - 14 * i as i64)).collect();
+    let doc = text_page(&content);
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, rows.join("\n"), "one paragraph, a row per line");
+    let draft = block.editor_text.replacen("because no", "because INSERTED no", 1);
+    let breaks = block.flowing_breaks(&draft);
+    assert_eq!(breaks.len(), 2, "rows 2, 3 and 4 flow; the short row 4 ends the flow: {breaks:?}");
+
+    let mut doc = doc;
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let after = text::text_blocks(&reopen(&doc), 0).unwrap().into_iter().next().unwrap();
+    let rows_after: Vec<&str> = after.editor_text.split('\n').collect();
+    assert_eq!(rows_after.len(), rows.len(), "the paragraph grew a row: {:?}", after.editor_text);
+    assert_eq!(rows_after.first(), rows.first(), "the row above the edit changed");
+    assert_eq!(rows_after.last(), rows.last(), "the row after the typed break changed");
+    assert!(after.text.contains("because INSERTED no concrete"), "{}", after.text);
+}
+
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
 /// as the single space an ordinary word gap leaves. Narrowing drops the whole gap, as any wrap
 /// does (#4199's own test: `wrapped("aa  bb  cc", 6.0) == ["aa  bb", "cc"]`); widening it back
