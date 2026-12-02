@@ -38,6 +38,7 @@ impl PendingWindowPaths {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum WindowOpenTarget {
     Document(pdfcraft_engine::DocId),
+    Attachment { doc: pdfcraft_engine::DocId, name: String },
     Pending { path: String, group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)> },
 }
 
@@ -47,6 +48,7 @@ pub(crate) struct WindowOpenRequest {
     pub destination: Option<pdfcraft_render::RemoteDestination>,
     pub command: Option<&'static str>,
     pub display: Option<(crate::canvas::PageDisplay, bool)>,
+    pub activate: bool,
 }
 
 impl PdfCraftApp {
@@ -56,6 +58,14 @@ impl PdfCraftApp {
         if !self.pending_opens.is_empty()
             || !self.window_open_requests.is_empty()
             || !matches!(self.updater.status(), craft::update::updater::Status::Idle)
+        {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self
+            .tab_with_key(key)
+            .and_then(|i| self.views.get(i))
+            .is_some_and(|view| self.pending_destinations.iter().any(|pending| pending.doc == view.id))
         {
             return false;
         }
@@ -108,6 +118,8 @@ mod native {
         next: u64,
         root_hidden: bool,
         command_window: Option<u64>,
+        /// The last observed OS focus transition, independent of queued frame commands.
+        focus_window: Option<u64>,
         closing_settings: Option<crate::settings::PdfCraftSettings>,
         native_windows_only: bool,
         restoring_root: bool,
@@ -133,6 +145,7 @@ mod native {
             std::mem::swap(&mut root.watch, &mut child.watch);
             std::mem::swap(&mut root.watch_changes, &mut child.watch_changes);
             std::mem::swap(&mut root.autosave, &mut child.autosave);
+            std::mem::swap(&mut root.last_views, &mut child.last_views);
         }
         swap(root, child);
         let result = pdfcraft_engine::guard(|| run(child));
@@ -154,6 +167,7 @@ mod native {
                 next: 0,
                 root_hidden: false,
                 command_window: None,
+                focus_window: None,
                 closing_settings: None,
                 native_windows_only: false,
                 restoring_root: false,
@@ -288,7 +302,7 @@ mod native {
         }
 
         fn reveal_root(&mut self, ctx: &egui::Context) {
-            if !self.root_hidden || self.root.views.is_empty() {
+            if !self.root_hidden || (self.root.views.is_empty() && self.root.password_prompt.is_none()) {
                 return;
             }
             #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -396,6 +410,17 @@ mod native {
                 requests.extend(std::mem::take(&mut window.app.window_open_requests).into_iter().map(|request| (index + 1, request)));
             }
             for (source, mut request) in requests {
+                if let super::WindowOpenTarget::Attachment { doc, name } = &request.target {
+                    let origin = (*doc, name.clone());
+                    if let Some(id) = std::iter::once(&self.root)
+                        .chain(self.windows.iter().map(|window| &window.app))
+                        .flat_map(|app| &app.views)
+                        .find(|view| view.from_attachment.as_ref() == Some(&origin) && self.root.session.get(view.id).is_some())
+                        .map(|view| view.id)
+                    {
+                        request.target = super::WindowOpenTarget::Document(id);
+                    }
+                }
                 if let super::WindowOpenTarget::Pending { path, .. } = &request.target
                     && let Some(doc) =
                         self.root.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|open| crate::app::same_file(open, path)))
@@ -404,6 +429,7 @@ mod native {
                 }
                 let owner = std::iter::once(&self.root).chain(self.windows.iter().map(|window| &window.app)).position(|app| match &request.target {
                     super::WindowOpenTarget::Document(doc) => app.views.iter().any(|view| view.id == *doc),
+                    super::WindowOpenTarget::Attachment { .. } => false,
                     super::WindowOpenTarget::Pending { path, .. } => {
                         app.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|open| crate::app::same_file(open, path)))
                             || app
@@ -413,7 +439,7 @@ mod native {
                                 .is_some_and(|open| crate::app::same_file(open, path))
                     }
                 });
-                let focused = matches!(request.target, super::WindowOpenTarget::Document(_));
+                let focused = request.activate;
                 let owner = owner.unwrap_or(source);
                 if owner != source
                     && let super::WindowOpenTarget::Pending { group, .. } = &mut request.target
@@ -445,11 +471,6 @@ mod native {
                 if app.window_close_ready && app.work_at_risk() {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
-                    if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Quit && guard.is_finished()) {
-                        app.close_guard = None;
-                        app.close_guard_dialog = None;
-                        app.session_keeper.quit_cancelled();
-                    }
                     ctx.request_repaint();
                 }
             }
@@ -460,7 +481,15 @@ mod native {
         }
 
         fn save_all(&mut self) {
-            let snapshot = self.closing_settings.clone().unwrap_or_else(|| self.combined_settings());
+            let current = self.combined_settings();
+            let snapshot = if let Some(mut closing) = self.closing_settings.clone() {
+                // Quit freezes the reopen session, while view memories keep following
+                // documents until their windows actually close.
+                closing.layout.last_views = current.layout.last_views;
+                closing
+            } else {
+                current
+            };
             if let Some(store) = self.root.settings.as_mut() {
                 store.set(snapshot);
                 if let Err(error) = store.flush() {
@@ -472,9 +501,24 @@ mod native {
         fn combined_settings(&mut self) -> crate::settings::PdfCraftSettings {
             let mut snapshot = self.root.settings_snapshot();
             let mut session = self.root.session_to_save();
+            // Live views take priority over remembered records, including a stale
+            // record for a document that moved to another window.
+            let mut last_views: Vec<crate::persist::last_view::LastView> = Vec::new();
+            for record in (0..self.root.views.len()).filter_map(|index| self.root.view_to_remember(index)) {
+                if !last_views.iter().any(|saved| saved.path == record.path) {
+                    last_views.push(record);
+                }
+            }
             for window in &mut self.windows {
                 let mut child = Default::default();
-                with_shared(&mut self.root, &mut window.app, |app| child = app.session_to_save());
+                with_shared(&mut self.root, &mut window.app, |app| {
+                    child = app.session_to_save();
+                    for record in (0..app.views.len()).filter_map(|index| app.view_to_remember(index)) {
+                        if !last_views.iter().any(|saved| saved.path == record.path) {
+                            last_views.push(record);
+                        }
+                    }
+                });
                 for document in child.documents {
                     if !session.documents.iter().any(|open| open.path == document.path) {
                         session.documents.push(document);
@@ -484,6 +528,13 @@ mod native {
                     session.active = child.active;
                 }
             }
+            for record in &self.root.last_views {
+                if !last_views.iter().any(|saved| saved.path == record.path) {
+                    last_views.push(record.clone());
+                }
+            }
+            last_views.truncate(crate::persist::last_view::MAX_REMEMBERED);
+            snapshot.layout.last_views = serde_json::to_string(&last_views).ok();
             session.documents.truncate(craft::platform::session::MAX_DOCUMENTS);
             snapshot.session.last_session = self.root.reopen_last_session.then(|| serde_json::to_string(&session).ok()).flatten();
             snapshot
@@ -551,7 +602,18 @@ mod native {
 
     impl eframe::App for NativeWindows {
         fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-            if ctx.viewport_id() == ViewportId::ROOT {
+            if input.events.iter().rev().find_map(|event| match event {
+                egui::Event::WindowFocused(focused) => Some(*focused),
+                _ => None,
+            }) == Some(true)
+            {
+                if input.viewport_id == ViewportId::ROOT {
+                    self.focus_window = None;
+                } else if let Some(window) = self.windows.iter().find(|window| window.viewport == Some(input.viewport_id)) {
+                    self.focus_window = Some(window.key);
+                }
+            }
+            if input.viewport_id == ViewportId::ROOT {
                 if self.native_windows_only {
                     self.set_window_availability(WindowHost::of(ctx).opens_windows());
                 }
@@ -559,37 +621,33 @@ mod native {
                 let output = craft::ui::runtime::frame::take_output(ctx);
                 if let Some(key) = self.command_window {
                     if let Some(window) = self.windows.iter_mut().find(|window| window.key == key) {
-                        with_shared(&mut self.root, &mut window.app, |app| app.handle_frame_output(ctx, output));
+                        let viewport = window.viewport.unwrap_or(ViewportId::ROOT);
+                        with_shared(&mut self.root, &mut window.app, |app| app.handle_frame_output(ctx, output, viewport));
                     }
                 } else {
-                    self.root.handle_frame_output(ctx, output);
+                    self.root.handle_frame_output(ctx, output, ViewportId::ROOT);
                 }
-                // The runtime's frame input is shared by the viewports and must be set
-                // before any pass starts. Commands belong to the focused document window.
-                let focused = self
-                    .windows
-                    .iter()
-                    .position(|window| {
+                // Cached focus flags may simultaneously report two children. Only
+                // a unique report or a new focus event changes the remembered owner.
+                let root_focused = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.focused == Some(true));
+                if root_focused {
+                    self.focus_window = None;
+                    self.command_window = None;
+                } else {
+                    let mut focused = self.windows.iter().filter(|window| {
                         window
                             .viewport
                             .filter(|viewport| *viewport != ViewportId::ROOT)
                             .and_then(|viewport| input.viewports.get(&viewport))
                             .is_some_and(|info| info.focused == Some(true))
-                    })
-                    // A child report may lag its preceding pass; the root's current
-                    // OS focus report takes priority when the user returns to it.
-                    .filter(|_| !input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.focused == Some(true)));
-                #[cfg(target_os = "macos")]
-                let focused = focused.or_else(|| {
-                    // Opening the process menu can temporarily remove OS window focus.
-                    // Keep the last document as its owner until another window takes focus.
-                    if input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.focused == Some(true)) {
-                        None
-                    } else {
-                        self.command_window.and_then(|key| self.windows.iter().position(|window| window.key == key))
+                    });
+                    if let Some(window) = focused.next()
+                        && focused.next().is_none()
+                    {
+                        self.focus_window = Some(window.key);
                     }
-                });
-                self.command_window = focused.map(|index| self.windows[index].key);
+                    self.command_window = self.focus_window.or(self.command_window);
+                }
                 self.command_window = self.command_owner();
                 if let Some(index) = self.command_window.and_then(|key| self.windows.iter().position(|window| window.key == key)) {
                     self.root.control_before_input(ctx);
@@ -612,7 +670,7 @@ mod native {
             self.reveal_root(ctx);
             // The original window owns eframe's event loop. Its UI must keep mounting the
             // document windows even after the user closes or minimizes the original window.
-            if !self.windows.is_empty() {
+            if self.root_hidden || !self.windows.is_empty() {
                 WindowHost::of(ctx).paint_while_hidden();
             }
         }
@@ -638,6 +696,7 @@ mod native {
                 let title = window.app.window_title.clone();
                 let focus = std::mem::take(&mut window.focus_requested);
                 let mut viewport = window.viewport;
+                let mut gained_focus = false;
                 if menu_window == Some(window.key) {
                     window.app.native_menu = menu.take();
                 }
@@ -655,6 +714,13 @@ mod native {
                     let shown = document.show(ui, |ui, _| {
                         let ctx = ui.ctx().clone();
                         viewport = Some(ctx.viewport_id());
+                        gained_focus = ctx.viewport_id() != ViewportId::ROOT
+                            && ctx.input(|input| {
+                                input.raw.events.iter().rev().find_map(|event| match event {
+                                    egui::Event::WindowFocused(focused) => Some(*focused),
+                                    _ => None,
+                                }) == Some(true)
+                            });
                         if focus {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -673,6 +739,10 @@ mod native {
                     menu = window.app.native_menu.take();
                 }
                 window.viewport = viewport;
+                if gained_focus {
+                    self.focus_window = Some(window.key);
+                    ctx.request_repaint();
+                }
                 if shared_settings(&self.root) != settings {
                     self.root.apply_settings(&settings);
                     self.root.set_reading_colors(self.root.reading_colors);
@@ -682,6 +752,7 @@ mod native {
                 self.root.native_menu = menu;
             }
             self.route_opens(&ctx);
+            self.reveal_root(&ctx);
             self.collect(&ctx);
             self.recheck_closes(&ctx);
             #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -716,7 +787,13 @@ mod native {
                     self.update_window_count();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
-            } else if self.root_hidden && self.windows.is_empty() {
+            } else if self.root_hidden
+                && self.windows.is_empty()
+                && self.root.views.is_empty()
+                && self.root.pending_opens.is_empty()
+                && self.root.window_open_requests.is_empty()
+                && self.root.password_prompt.is_none()
+            {
                 self.finish_exit(&ctx);
             }
         }
@@ -758,6 +835,106 @@ mod native {
             }
             app.managed_windows = true;
             app
+        }
+
+        #[test]
+        fn reopening_a_detached_attachment_keeps_its_live_edits() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            let bytes = host.root.session.get(parent).unwrap().saved_bytes().as_ref().clone();
+            host.root
+                .session
+                .apply(
+                    parent,
+                    pdfcraft_engine::Edit::AddAttachment {
+                        name: "embedded.pdf".into(),
+                        bytes,
+                        description: None,
+                        mime: Some("application/pdf".into()),
+                    },
+                )
+                .unwrap();
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            let view = host.root.views.iter().find(|view| view.from_attachment.as_ref().is_some_and(|origin| origin.0 == parent)).unwrap();
+            let (id, key) = (view.id, view.view_key());
+            host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let count = host.root.session.docs().len();
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            assert_eq!(host.root.session.docs().len(), count, "the embedded bytes must not create another copy");
+            assert!(host.windows[0].focus_requested);
+            assert_eq!(host.windows[0].app.views[0].id, id);
+            assert!(host.root.session.get(id).unwrap().dirty, "the owning document retains its edits");
+        }
+
+        #[test]
+        fn detached_last_views_survive_closing_without_session_reopen() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            host.root.reopen_last_session = false;
+            host.root.restore_last_view = true;
+            host.root.always_default_view = false;
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("view.pdf").to_string_lossy().into_owned();
+            let bytes = host.root.session.get(host.root.views[0].id).unwrap().saved_bytes().as_ref().clone();
+            std::fs::write(&path, &bytes).unwrap();
+            host.root.open_bytes(&ctx, "view.pdf", Some(path.clone()), bytes.clone()).unwrap();
+            let key = host.root.views.last().unwrap().view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let view = &mut host.windows[0].app.views[0];
+            view.go_to_page(1);
+            view.view.zoom = 2.25;
+            view.view.fit = crate::canvas::Fit::None;
+            let expected = (view.current(), view.view.zoom, view.view.fit);
+            let snapshot = host.combined_settings();
+            assert!(snapshot.session.last_session.is_none());
+            let saved: serde_json::Value = serde_json::from_str(snapshot.layout.last_views.as_deref().unwrap()).unwrap();
+            let record = saved.as_array().unwrap().iter().find(|entry| entry["path"].as_str() == Some(path.as_str())).unwrap();
+            assert_eq!(record["page"].as_u64(), Some(expected.0 as u64));
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| child.close_tab(0)));
+            host.windows.clear();
+            host.root.open_bytes(&ctx, "view.pdf", Some(path), bytes).unwrap();
+            let reopened = host.root.views.last().unwrap();
+            assert_eq!((reopened.current(), reopened.view.zoom, reopened.view.fit), expected);
+        }
+
+        #[test]
+        fn the_latest_focus_event_wins_over_two_cached_child_focus_reports() {
+            use eframe::App as _;
+            let ctx = egui::Context::default();
+            PdfCraftApp::install_runtime(&ctx);
+            let mut host = NativeWindows::new(app());
+            for _ in 0..2 {
+                let key = host.root.views[0].view_key();
+                assert!(host.root.request_detach_tab(key, None));
+                host.collect(&ctx);
+            }
+            let ids = [host.windows[0].app.views[0].id, host.windows[1].app.views[0].id];
+            let viewports = [ViewportId::from_hash_of("earlier-focus"), ViewportId::from_hash_of("latest-focus")];
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(false);
+            for (window, viewport) in host.windows.iter_mut().zip(viewports) {
+                window.viewport = Some(viewport);
+                input.viewports.entry(viewport).or_default().focused = Some(true);
+            }
+            for id in ids {
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            }
+            input.viewport_id = viewports[1];
+            input.events.push(Event::WindowFocused(true));
+            host.raw_input_hook(&ctx, &mut input);
+            input.viewport_id = ViewportId::ROOT;
+            input.events.clear();
+            host.raw_input_hook(&ctx, &mut input);
+            assert!(craft::ui::runtime::commands::fire(&ctx, "edit.undo", craft::ui::runtime::commands::FireSource::Automation));
+            host.raw_input_hook(&ctx, &mut input);
+            assert!(host.root.session.get(ids[0]).unwrap().dirty);
+            assert!(!host.root.session.get(ids[1]).unwrap().dirty, "Undo belongs to the most recently focused window");
         }
 
         #[test]
@@ -1092,7 +1269,8 @@ mod native {
             let mut host = NativeWindows::new(app());
             let id = host.root.views[0].id;
             let key = host.root.views[0].view_key();
-            let path = std::env::temp_dir().join(format!("pdfcraft-detached-watch-{}.pdf", std::process::id()));
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("pdfcraft-detached-watch.pdf");
             let bytes = host.root.session.get(id).unwrap().saved_bytes();
             std::fs::write(&path, bytes.as_slice()).unwrap();
             host.root.watch.known_now(id, &path);
@@ -1314,10 +1492,61 @@ mod native {
         }
 
         #[test]
+        fn edits_before_close_approval_restart_a_finished_save_guard_for_each_window() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let child_id = host.root.views[0].id;
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let root_id = host.root.views[0].id;
+            host.root.window_close_requested = true;
+            host.root.run_close_path(&ctx);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                child.window_close_requested = true;
+                child.run_close_path(&ctx);
+                assert!(child.window_close_ready);
+            }));
+            assert!(host.root.window_close_ready);
+            // A completed save/discard flow can leave its finished Quit guard behind.
+            // New work in the same frame must receive another question in either window.
+            for (app, id) in [(&mut host.root, root_id), (&mut host.windows[0].app, child_id)] {
+                use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
+                let mut guard = CloseGuard::new(CloseScope::Quit, [id]);
+                assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(id));
+                assert_eq!(guard.discarded(), GuardStep::Finished);
+                app.close_guard = Some(guard);
+            }
+            // The final answer queues another close evaluation before approval.
+            // A control-channel edit may arrive during that intervening frame.
+            host.root.window_close_ready = false;
+            host.root.window_close_requested = true;
+            host.windows[0].app.window_close_ready = false;
+            host.windows[0].app.window_close_requested = true;
+            for id in [root_id, child_id] {
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            }
+            host.recheck_closes(&ctx);
+            assert!(!host.root.window_close_ready);
+            assert!(!host.windows[0].app.window_close_ready);
+            host.root.run_close_path(&ctx);
+            assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&root_id));
+            assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                child.run_close_path(&ctx);
+                assert_eq!(child.close_guard.as_ref().unwrap().current(), Some(&child_id));
+                assert!(child.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+                assert!(child.session.get(child_id).unwrap().dirty);
+            }));
+            assert!(host.root.session.get(root_id).unwrap().dirty);
+        }
+
+        #[test]
         fn reopening_a_detached_file_focuses_its_live_document_and_routes_the_tool() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
-            let path = std::env::temp_dir().join(format!("pdfcraft-window-routing-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("pdfcraft-window-routing.pdf").to_string_lossy().into_owned();
             let bytes = host.root.session.get(host.root.views[0].id).unwrap().saved_bytes();
             std::fs::write(&path, bytes.as_slice()).unwrap();
             host.root.open_bytes(&ctx, "detached.pdf", Some(path.clone()), bytes.as_ref().clone()).unwrap();
@@ -1364,7 +1593,8 @@ mod native {
             let child_group = host.windows[0].app.create_tab_group("Child group".into(), crate::tab_group::TabGroupColor::Blue);
             host.windows[0].app.add_tab_to_group(0, child_group);
             assert_eq!(child_group, unrelated, "the windows have colliding local group identifiers");
-            let path = std::env::temp_dir().join(format!("pdfcraft-pending-windows-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("pdfcraft-pending-windows.pdf").to_string_lossy().into_owned();
             std::fs::write(&path, bytes.as_slice()).unwrap();
             assert_eq!(host.root.open_path_in_group(&path, Some((destination, crate::panes::Place::Main))), crate::OpenOutcome::Pending);
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
@@ -1592,8 +1822,10 @@ mod native {
         fn a_release_that_also_loses_the_pointer_still_detaches() {
             let mut harness = harness();
             let key = harness.state().views[0].view_key();
-            drag(&mut harness, egui::pos2(1500.0, 1000.0), false, true);
-            assert_eq!(harness.state().detach_request.map(|request| request.0), Some(key));
+            let released = egui::pos2(1500.0, 1000.0);
+            let expected = harness.ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.min + released.to_vec2()));
+            drag(&mut harness, released, false, true);
+            assert_eq!(harness.state().detach_request, Some((key, expected)));
         }
 
         #[test]

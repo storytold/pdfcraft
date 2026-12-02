@@ -16,7 +16,7 @@ impl PdfCraftApp {
         }
         self.control_before_input(ctx);
         embed::before_input(ctx, |output| {
-            self.handle_frame_output(ctx, output);
+            self.handle_frame_output(ctx, output, ctx.viewport_id());
             self.sync_host_locale();
             let commands = crate::commands::catalog::command_input(self, ctx);
             FrameInput::new(self.root_env(ctx)).commands(commands).host(self.host.clone())
@@ -24,9 +24,9 @@ impl PdfCraftApp {
         self.last_frame_active = self.active_ids().map(|(_, id)| id);
     }
 
-    pub(crate) fn handle_frame_output(&mut self, ctx: &egui::Context, output: FrameOutput) {
+    pub(crate) fn handle_frame_output(&mut self, ctx: &egui::Context, output: FrameOutput, viewport: egui::ViewportId) {
         for fired in &output.fired {
-            self.run_fired(ctx, fired);
+            self.run_fired(ctx, fired, viewport);
         }
         for declined in &output.declined {
             self.run_declined(declined);
