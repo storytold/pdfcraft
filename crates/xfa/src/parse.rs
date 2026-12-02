@@ -1398,11 +1398,18 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(a) = parse_access(c.attribute("access")) {
                     g.access = a;
                 }
-                // Its buttons' own access, by name, as for fields elsewhere.
+                // Its buttons' own access, by name and occurrence, as for fields elsewhere: the
+                // second saved `b` is the group's second `b` (#8665 review).
+                let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
                 for saved in children(c, "field") {
                     let Some(name) = saved.attribute("name") else { continue };
+                    let nth = {
+                        let k = seen.entry(name).or_insert(0);
+                        *k += 1;
+                        *k - 1
+                    };
                     if let (Some(f), Some(a)) =
-                        (g.fields.iter_mut().find(|f| f.common.name.as_deref() == Some(name)), parse_access(saved.attribute("access")))
+                        (g.fields.iter_mut().filter(|f| f.common.name.as_deref() == Some(name)).nth(nth), parse_access(saved.attribute("access")))
                     {
                         f.access = a;
                     }

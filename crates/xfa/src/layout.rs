@@ -277,6 +277,12 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
             occur_min: 0,
         }],
     };
+    // Master page content takes the access of the containers inside its page area; the root
+    // subform's own access doesn't reach it (#8665 review).
+    let mut areas = areas;
+    for a in &mut areas {
+        inherit_access(&mut a.items, Access::Open, 0);
+    }
     let values = collect_values(tpl, data);
     // One copy of the root for the whole layout: measurements are cached by node address. Each
     // field in it takes the access its containers give it.

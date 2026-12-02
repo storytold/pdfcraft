@@ -161,6 +161,7 @@ impl Layouter<'_> {
             self.overrides.filter(|ov| !ctx.som.is_empty() && ov.presence.keys().chain(ov.access.keys()).any(|k| k.starts_with(&prefix))).map(|ov| {
                 let mut copy = area.items.clone();
                 crate::script::apply_overrides_to(&mut copy, &ctx.som, ov, 1);
+                super::inherit_access(&mut copy, crate::model::Access::Open, 0);
                 let copy = Rc::new(copy);
                 self.master_copies.push(Rc::clone(&copy));
                 copy

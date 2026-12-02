@@ -233,7 +233,9 @@ impl<'t> Tree<'t> {
         // The layout names an unnamed field `field`.
         let som = with_som(parent_som, Some(f.common.name.as_deref().unwrap_or("field")), sib);
         let widget = self.widgets.get_mut(&som).and_then(Vec::pop);
-        if f.access != Access::Protected
+        // A protected or non-interactive field takes no Tab stop, even where it keeps a widget
+        // (a non-interactive check box, #8665 review).
+        if !matches!(f.access, Access::Protected | Access::NonInteractive)
             && let Some(n) = self.nodes.get_mut(id)
         {
             n.stop = widget;

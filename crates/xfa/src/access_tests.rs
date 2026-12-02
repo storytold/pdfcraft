@@ -133,3 +133,55 @@ fn a_non_interactive_section_shows_its_data_and_keeps_its_buttons() {
         "buttons stay, unchangeable"
     );
 }
+
+/// #8665 review: inside a non-interactive section, a password field doesn't draw its data, and an
+/// image field draws its picture only, not its base64 data as text over it.
+#[test]
+fn a_non_interactive_section_hides_a_password_and_draws_an_image_once() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let body = r#"<subform name="s" layout="tb" access="nonInteractive"><field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field><field name="photo" w="1in" h="1in"><ui><imageEdit/></ui></field></subform>"#;
+    let data = format!(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><s><pin>1234</pin><photo>{PNG}</photo></s></form></xfa:data></xfa:datasets></xdp:xdp>"#
+    );
+    let form = crate::layout_xml(&template(body, None).replace("</xdp:xdp>", &data)).expect("lays out");
+    assert!(!drawn_as_text(&form, "1234"), "the password stays hidden");
+    let texts: Vec<&str> =
+        form.pages.iter().flat_map(|p| p.items.iter()).filter_map(|it| if let Item::Text(s) = it { Some(s.text.as_str()) } else { None }).collect();
+    assert!(!texts.iter().any(|t| t.contains("iVBOR")), "no base64 drawn as text: {texts:?}");
+    assert!(form.pages.iter().flat_map(|p| p.items.iter()).any(|it| matches!(it, Item::Image { .. })), "the picture is drawn");
+    assert_eq!(read_only(&form, "form[0].s[0].photo[0]"), None, "no field to pick a new picture");
+}
+
+/// #8665 review: a read-only subform in a page area locks the fields inside it, as in the body.
+#[test]
+fn a_read_only_subform_in_a_page_area_locks_its_fields() {
+    let xml = template(&text("body"), None).replace(
+        r#"<contentArea w="8in" h="10in"/>"#,
+        &format!(
+            r#"<contentArea w="8in" h="9in"/><subform name="office" x="0.5in" y="9.5in" w="4in" h="0.5in" access="readOnly">{}</subform>"#,
+            text("stamp")
+        ),
+    );
+    let form = lay_out(&xml, &Overrides::default());
+    let widget = |name: &str| {
+        form.pages
+            .iter()
+            .flat_map(|p| p.items.iter())
+            .find_map(|it| if let Item::Widget(w) = it { w.som.ends_with(&format!("{name}[0]")).then_some(w.read_only) } else { None })
+            .unwrap_or_else(|| panic!("no widget {name}"))
+    };
+    assert!(widget("stamp"), "the page area's read-only subform locks its field");
+    assert!(!widget("body"), "the body is open");
+}
+
+/// #8665 review: the saved form restores same-named buttons of a group in order: the second
+/// saved `b` is the group's second `b`.
+#[test]
+fn saved_access_restores_same_named_buttons_by_occurrence() {
+    let group = r#"<exclGroup name="g" layout="lr-tb"><field name="b" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>1</text></items></field><field name="b" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>2</text></items></field></exclGroup>"#;
+    let saved = r#"<exclGroup name="g"><field name="b" access="open"/><field name="b" access="readOnly"/></exclGroup>"#;
+    let (tpl, _) = parse(&template(group, Some(saved))).expect("parses");
+    let crate::model::Node::ExclGroup(g) = &tpl.root.children[0] else { panic!("no group") };
+    let access: Vec<_> = g.fields.iter().map(|f| f.access).collect();
+    assert_eq!(access, [crate::model::Access::Open, crate::model::Access::ReadOnly]);
+}

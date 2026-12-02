@@ -103,6 +103,11 @@ impl Layouter<'_> {
                     (None, Value::Image { content_type, data, .. }) => self.draw_image(data, content_type, box_)?,
                     _ => {}
                 }
+                // A non-interactive image field is only its picture: no field to pick a new one,
+                // and its base64 data is not text to draw over it (#8665 review).
+                if f.access == Access::NonInteractive {
+                    return Ok(());
+                }
                 // Then the field itself, which clicking gives a new picture.
             }
             Ui::Barcode => {
@@ -125,9 +130,12 @@ impl Layouter<'_> {
         }
         if f.access == Access::NonInteractive && !matches!(f.ui, Ui::Button | Ui::CheckButton) {
             // Shown as text, not as a field: the data's value, else the template's. A check box
-            // or radio button stays a box, one that can't be changed.
+            // or radio button stays a box, one that can't be changed. Only a field whose data is
+            // its text shows the data: a password stays hidden (#8665 review).
+            let shows_data = matches!(f.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList);
             let value = self
                 .data
+                .filter(|_| shows_data)
                 .and_then(|d| d.value_at(&data_path(self.tpl, &som_path())))
                 .filter(|t| !t.trim().is_empty())
                 .map_or_else(|| f.value.clone(), |t| Value::Text(t.to_string()));
