@@ -524,6 +524,33 @@ pub(crate) fn fdf_body(fdf: &Document) -> Result<Dict, DataError> {
         .ok_or(DataError::UnknownFormat)
 }
 
+/// The file a `FileAttachment` comment carries (its `/FS` file specification with an embedded
+/// file in `/EF`), if it carries one. The size is the file's `/Params /Size` when it gives one,
+/// else the stored length of its stream: the data is not decoded to measure it.
+fn attachment_of(fdf: &Document, comment: &Dict) -> Option<Attachment> {
+    if comment.get(b"Subtype").is_none_or(|s| fdf.resolve(s).as_name() != Some(b"FileAttachment".as_slice())) {
+        return None;
+    }
+    let fs = fdf.resolve(comment.get(b"FS")?);
+    let fs = fs.as_dict()?;
+    let ef = fdf.resolve(fs.get(b"EF")?);
+    let ef = ef.as_dict()?;
+    let stream = [b"UF".as_slice(), b"F"].iter().find_map(|k| ef.get(k)).map(|o| fdf.resolve(o))?;
+    let Object::Stream(stream) = &*stream else { return None };
+    let size = stream
+        .dict
+        .get(b"Params")
+        .map(|p| fdf.resolve(p))
+        .and_then(|p| p.as_dict().and_then(|p| p.get(b"Size").map(|n| fdf.resolve(n).as_int())).flatten())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(stream.raw.len());
+    Some(Attachment {
+        comment: text_of(fdf, comment, b"NM").unwrap_or_else(|| "comment".to_string()),
+        file: text_of(fdf, fs, b"UF").or_else(|| text_of(fdf, fs, b"F")).unwrap_or_else(|| "unnamed file".to_string()),
+        size,
+    })
+}
+
 pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
     let fdf = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
     let body = fdf_body(&fdf)?;
@@ -575,6 +602,9 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
+        // A file attachment brings its file specification and the embedded file into the document.
+        // They are kept (they are the comment's content) but said in the report, not slipped in.
+        let attached = attachment_of(&fdf, &src);
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
@@ -602,6 +632,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
             later.insert(r, (irt.as_ref(), parent_name));
         }
         report.comments += 1;
+        report.attachments.extend(attached);
     }
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.

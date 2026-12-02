@@ -1954,6 +1954,31 @@ fn fdf_comment_actions_are_not_imported() {
     assert!(note.get(b"Contents").is_some());
 }
 
+/// An FDF file-attachment comment brings its file along: the report lists it (comment, file name,
+/// size of the embedded data), and a comment without a file is not listed.
+#[test]
+fn fdf_import_reports_the_files_its_comments_bring_in() {
+    let fdf = b"%FDF-1.2
+1 0 obj
+<< /FDF << /Annots [        << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /F (a.txt) /UF (report.txt) /EF << /F 2 0 R >> >> >>         << /Subtype /Text /NM (t1) /Page 0 /Rect [40 10 60 30] /Contents (hi) >>] >> >>
+endobj
+        2 0 obj
+<< /Length 11 >>
+stream
+hello world
+endstream
+endobj
+trailer
+<< /Root 1 0 R >>
+%%EOF
+";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 2);
+    assert_eq!(report.attachments, vec![Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11 }]);
+    assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;
