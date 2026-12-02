@@ -39,9 +39,14 @@ pub(crate) fn sizes() -> &'static Arc<AppSizes> {
             ("size.bar.tab", TITLE_BAR),
             // The mode bar holds a control and its pads, so its row stands in its middle.
             ("size.bar.options", CONTROL_HEIGHT + 16.0),
-            // A button is cornered as a field is, and a window as a panel's surface.
+            // PdfCraft's shapes and type from before the framework port (v0.22.0's `theme.rs`): buttons with 6-point
+            // corners rather than pills, windows with 10-point corners, 13-point button labels, 11-point small text
+            // and 8 points between neighbouring controls.
             ("radius.button", 6.0),
-            ("radius.window", 8.0),
+            ("radius.window", 10.0),
+            ("typography.label.size", 13.0),
+            ("typography.caption.size", 11.0),
+            ("space.gap.item", 8.0),
             // The print preview takes the room beside its settings, so the pager under it is centred on the paper.
             ("size.plot.width", 350.0),
             // Options side by side stand further apart than an option and its own label.
