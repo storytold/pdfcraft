@@ -12,7 +12,12 @@ impl Automation {
             return Err(ToolError::InvalidArgs("set confirm to true to install Tesseract with Homebrew".into()));
         }
         let result = pdfcraft_engine::ocr::install_tesseract().map_err(failed)?;
-        Ok(json!({"installed": result.installed, "path": result.path}))
+        Ok(json!({
+            "installed": result.installed,
+            "path": result.path,
+            "executable_runnable": result.executable_runnable,
+            "language_data_available": result.language_data_available,
+        }))
     }
 
     /// The settings every OCR tool shares: dpi, language, the engine/strategy choice, the four

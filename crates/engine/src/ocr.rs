@@ -85,12 +85,27 @@ pub struct TesseractInstallResult {
     pub path: String,
     /// Whether this call installed the Homebrew formula or found an existing engine.
     pub installed: bool,
+    /// Whether the executable answers `--version`.
+    pub executable_runnable: bool,
+    /// Whether Tesseract reports at least one installed language pack.
+    pub language_data_available: bool,
 }
 
 #[cfg(target_os = "macos")]
 pub fn install_tesseract() -> Result<TesseractInstallResult, String> {
-    if let Some(tesseract) = pdfcraft_ocr::tesseract::TesseractCli::find() {
-        return Ok(TesseractInstallResult { path: tesseract.program().to_string_lossy().into_owned(), installed: false });
+    let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(std::path::PathBuf::from);
+    let existing = match configured.as_ref() {
+        Some(path) if pdfcraft_ocr::tesseract::program_is_usable(path) => Some(path.clone()),
+        Some(_) => {
+            return Err(
+                "PDFCRAFT_TESSERACT is set but is not an absolute path to an executable file. Correct it or unset it before installing Tesseract."
+                    .into(),
+            );
+        }
+        None => pdfcraft_ocr::tesseract::path_search(),
+    };
+    if let Some(path) = existing {
+        return Ok(tesseract_install_result(path, false));
     }
     let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .into_iter()
@@ -119,10 +134,21 @@ pub fn install_tesseract() -> Result<TesseractInstallResult, String> {
     if !status.success() {
         return Err(format!("Homebrew could not install Tesseract (exit code {}).", status.code().unwrap_or(-1)));
     }
-    let tesseract = pdfcraft_ocr::tesseract::TesseractCli::find().ok_or_else(|| {
+    let path = pdfcraft_ocr::tesseract::path_search().ok_or_else(|| {
         "Homebrew reported success, but the Tesseract executable was not found in the standard Homebrew paths or PATH. Check `brew --prefix` and configure PDFCRAFT_TESSERACT if Homebrew uses a custom prefix.".to_string()
     })?;
-    Ok(TesseractInstallResult { path: tesseract.program().to_string_lossy().into_owned(), installed: true })
+    Ok(tesseract_install_result(path, true))
+}
+
+#[cfg(target_os = "macos")]
+fn tesseract_install_result(path: std::path::PathBuf, installed: bool) -> TesseractInstallResult {
+    // Drop a cached negative probe. Language discovery below is kept separate: a valid binary
+    // can be installed before any .traineddata packs have been added.
+    *TESSERACT_PROBE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    let program = pdfcraft_ocr::tesseract::TesseractCli::new(path.clone());
+    let executable_runnable = program.version().is_some();
+    let language_data_available = executable_runnable && pdfcraft_ocr::tesseract::TesseractCli::at(path.clone()).is_some();
+    TesseractInstallResult { path: path.to_string_lossy().into_owned(), installed, executable_runnable, language_data_available }
 }
 
 /// What to produce from a recognition. **Searchable** (the default) adds the existing

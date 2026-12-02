@@ -20,7 +20,7 @@ fn dialog<'a>() -> ParamDialog<'a> {
         Param::read_only_text(
             "install_notice",
             String::new(),
-            tl!("If the external OCR engine is missing, this downloads and installs Tesseract and its Homebrew dependencies on this Mac. Language data must be installed in Tesseract's data folder separately."),
+            tl!("If the Tesseract executable is missing, this downloads and installs it with Homebrew. Language data is checked separately and is not installed by this action."),
         )
         .full_width(),
     ];
@@ -50,10 +50,19 @@ impl PdfCraftApp {
         self.tesseract_setup.result = None;
         notices::end_progress(self, ProgressKey::TesseractInstall);
         match result {
-            Ok(result) if result.installed => {
-                self.notify(format!("Tesseract was installed at {}. OCR availability may take up to 30 seconds to refresh.", result.path))
-            }
-            Ok(result) => self.notify(format!("The external OCR engine is already installed at {}.", result.path)),
+            Ok(result) if !result.executable_runnable => self.notify_fmt(
+                "Tesseract was found at {path}, but the program could not run. Check the Homebrew installation or PDFCRAFT_TESSERACT setting.",
+                &[("path", &result.path)],
+            ),
+            Ok(result) if !result.language_data_available => self.notify_fmt(
+                "Tesseract is installed at {path}, but no language data was found. Install a .traineddata file before running OCR.",
+                &[("path", &result.path)],
+            ),
+            Ok(result) if result.installed => self.notify_fmt(
+                "Tesseract was installed at {path}. PdfCraft may take up to 30 seconds to refresh OCR availability.",
+                &[("path", &result.path)],
+            ),
+            Ok(result) => self.notify_fmt("Tesseract is already installed at {path}.", &[("path", &result.path)]),
             Err(message) => self.notify(message),
         }
     }
