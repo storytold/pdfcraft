@@ -13378,6 +13378,52 @@ fn floating_fields_follow_their_data_whoever_writes_it() {
     assert!(after.contains("Stamp:") && !after.contains("Paid"), "a reset page-area field with no widget: {after}");
 }
 
+/// `event.target.resetForm` with the full name of a hidden floating field, which has no widget
+/// and so no document field, resets it as `resetForm()` with no names does: its data goes back to
+/// the default, and the text that embeds it shows that. A hidden field that nothing embeds goes
+/// back to its default too, and the next script reads that.
+#[test]
+fn a_named_reset_form_resets_a_hidden_floating_field() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="body" layout="tb">
+  <field name="hiddenTotal" id="floatTotal" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>none</text></value></field>
+  <field name="hiddenNote" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>blank</text></value></field>
+  <draw w="5in" h="0.4in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Total: <span xfa:embed="#floatTotal"/></p></body></exData></value></draw>
+  <field name="out" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="clear" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">event.target.resetForm(["form1[0].body[0].hiddenTotal[0]", "form1[0].body[0].hiddenNote[0]"]);</script></event></field>
+  <field name="show" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">out.rawValue = hiddenNote.rawValue;</script></event></field>
+ </subform>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1><body><hiddenTotal>10</hiddenTotal><hiddenNote>kept</hiddenNote></body></form1></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("hidden.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    let click = |s: &mut Session, button: &str| {
+        let name = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(button)).map(|f| f.name.clone()).expect("the button");
+        let o = s.run_javascript(id, "", Some(&name)).expect("clicks");
+        assert_eq!(o.error, None, "{button}: {o:?}");
+    };
+    let out = |s: &Session| {
+        s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("out[0]") || f.name == "out").map(|f| f.value.clone()).unwrap_or_default()
+    };
+    assert!(text(&s).contains("Total: 10"), "{}", text(&s));
+    click(&mut s, "show");
+    assert_eq!(out(&s), ["kept"]);
+    click(&mut s, "clear");
+    assert!(text(&s).contains("Total: none"), "the embedded hidden field is reset: {}", text(&s));
+    click(&mut s, "show");
+    assert_eq!(out(&s), ["blank"], "the hidden field nothing embeds is reset too");
+}
+
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
 /// only the first, and each row's text shows it.
 #[test]
