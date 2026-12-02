@@ -8,8 +8,9 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
-use craft::ui::runtime::cursor;
 use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::windows::{WindowHit, WindowHost};
+use craft::ui::runtime::{cursor, pointer};
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 
 use crate::panes::Place;
@@ -98,7 +99,6 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     // The button names the choice it shows; a click steps to the next one.
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
-    let mut home_hovered = false;
     let out = TitleBar::new()
         .trailing(|ui, _| {
             Button::command("help.discord").label("Discord").icon(IconId::new("messages-square")).tooltip(tl!("Join the ArtCraft Discord")).show(ui);
@@ -113,17 +113,20 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
-            let home = IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui);
-            home_hovered = home.response().hovered();
-            if home.clicked() {
+            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
                 app.active = None;
                 app.combine_tab.focused = false;
             }
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
-    // On the current craft-libs pin, the title bar reports its move cursor after drawing its buttons.
-    if home_hovered {
+    // The current pin can report the move cursor under controls. Reuse the platform hit regions,
+    // which already exclude controls from the move band and identify the resize edges.
+    if let Some(at) = pointer::with_pass_pointer(&ctx, |pass| pass.hover)
+        && out.response.rect.contains(at)
+        && let Some(regions) = WindowHost::of(&ctx).caption_regions(ctx.viewport_id())
+        && !matches!(regions.hit(at), Some(WindowHit::Move | WindowHit::Resize(_)))
+    {
         cursor::request(&ctx, Cursor::System(CursorIcon::Default), CursorPriority::Part);
     }
     if out.close_requested {
