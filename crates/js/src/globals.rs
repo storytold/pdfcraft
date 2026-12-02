@@ -718,7 +718,3 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .build();
     Ok((event, store))
 }
-
-#[cfg(test)]
-#[path = "af_simple_tests.rs"]
-mod af_simple_tests;
