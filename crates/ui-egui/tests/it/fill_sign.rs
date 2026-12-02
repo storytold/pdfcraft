@@ -2042,7 +2042,13 @@ fn drag_frame(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32,
     let area = h.get_by_label("Photo").rect();
     let mut view = craft::behavior::CanvasView::new(area, craft::behavior::kurbo::Point::ORIGIN, 1.0);
     let target = craft::ui::canvas::ViewTarget::new(craft::behavior::kurbo::Size::new(800.0, 600.0));
-    craft::ui::canvas::ViewCommands::FitOnScreen.apply(&mut view, &target, None, h.ctx.pixels_per_point());
+    craft::ui::canvas::ViewCommands::FitOnScreen.apply(
+        &mut view,
+        &target,
+        None,
+        h.ctx.pixels_per_point(),
+        &craft::behavior::canvas::ZoomScheme::PHOTOSHOP,
+    );
     let to_screen = |p: (f32, f32)| view.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.0), f64::from(p.1)));
     let (a, b) = (to_screen(from), to_screen(to));
     h.hover_at(a);

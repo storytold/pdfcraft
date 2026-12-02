@@ -1612,7 +1612,7 @@ fn overlay_clears_after_fresh_tiles_zoom_then_edit_and_rejected_edit() {
     h.run_steps(2);
 
     // 3. Zoom then edit: zoom to another scale, let tiles settle, then edit.
-    h.state_mut().views[0].view.zoom_step(true);
+    h.state_mut().views[0].view.zoom_step(true, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     crate::support::settle(&mut h);
     // The larger page can put the field above the viewport; scroll back to the page top.
     h.state_mut().views[0].view.go_to(0);
