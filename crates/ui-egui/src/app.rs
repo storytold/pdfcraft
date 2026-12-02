@@ -641,7 +641,7 @@ impl PdfCraftApp {
             .set(craft::ui::sections::DialogButtonLook::Quiet)
             .set(craft::pages::ui::PageInsets::Theme)
             .set(craft::review::ui::thread::NoteReplyLook::Flat);
-        root.motion = self.animation_effects;
+        root.motion = crate::platform::remote::shown_motion(self.animation_effects);
         // Today is the session's day, the one its date formats and Fill & Sign's Date tool use: the calendars ring it
         // and pick it.
         let (year, month, day) = self.session.today();
