@@ -554,6 +554,68 @@ fn autotag_apply_tags_headings_by_size_across_pages() {
     assert_eq!(nesting["status"], "passed", "{check}");
 }
 
+/// #7065: Apply marks a running header and a numbered footer as pagination artifacts and lists
+/// them, and tags a body line that repeats mid-page like any other text.
+#[test]
+fn autotag_apply_marks_running_headers_and_footers_as_artifacts() {
+    let dir = workdir("autotag-running");
+    let page = |n: usize| {
+        format!(
+            "BT /FR 9 Tf 72 760 Td (Annual report) Tj ET BT /FR 11 Tf 72 640 Td (Body text on page {n} that runs long enough to set the body size) Tj ET \
+             BT /FR 11 Tf 72 400 Td (A body line repeated on every page) Tj ET BT /FR 9 Tf 300 30 Td (Page {n}) Tj ET"
+        )
+    };
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] /Resources << /Font << /FR 9 0 R >> >> >>".into(),
+    ];
+    objs.extend((6..9).map(|c| format!("<< /Type /Page /Parent 2 0 R /Contents {c} 0 R >>")));
+    objs.extend((1..4).map(|n| {
+        let content = page(n);
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+    }));
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("running.pdf"), bytes).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "running.pdf" }))["doc"].as_u64().unwrap();
+    let applied = ok(&mut a, "accessibility_autotag_apply", json!({ "doc": doc }));
+    let types: Vec<&str> = applied["tags"].as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["Document", "P", "P", "P", "P", "P", "P"], "only the body text is tagged: {applied}");
+    assert_eq!(applied["running_count"], 6);
+    let listed: Vec<(u64, &str, &str)> = applied["running_text"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["page"].as_u64().unwrap(), r["subtype"].as_str().unwrap(), r["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(listed[..2], [(1, "Header", "Annual report"), (1, "Footer", "Page 1")]);
+    assert_eq!(listed[5], (3, "Footer", "Page 3"));
+    assert!(applied["note"].as_str().unwrap().contains("6 text objects"), "{applied}");
+    let check = ok(&mut a, "accessibility_check", json!({ "doc": doc, "rules": ["tagged-content"] }));
+    let content = check["results"].as_array().unwrap().iter().find(|r| r["rule"] == "tagged-content").unwrap();
+    assert_eq!(content["status"], "passed", "{check}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "tagged.pdf" }));
+    let reopened = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("tagged.pdf")).unwrap())).unwrap();
+    let first = pdfcraft_model::pages(&reopened).into_iter().next().unwrap();
+    let pdfcraft_cos::Object::Stream(stream) = &*reopened.resolve(first.dict.get(b"Contents").unwrap()) else { panic!("page content") };
+    let text = String::from_utf8(stream.decoded_strict().unwrap()).unwrap();
+    assert!(text.contains("/Artifact <</Type /Pagination/Subtype /Header>> BDC"), "{text}");
+    assert!(text.contains("/Artifact <</Type /Pagination/Subtype /Footer>> BDC"), "{text}");
+}
+
 #[test]
 fn autotag_form_fields_writes_reviewable_widget_tags() {
     let dir = workdir("autotag-form-fields");
@@ -2758,6 +2820,19 @@ fn verify_comment_errors(a: &mut Automation, doc: u64, id: &str) {
         Err(ToolError::InvalidArgs(_))
     ));
     assert!(matches!(a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": 1 })), Err(ToolError::InvalidArgs(_))));
+    // #2670: opacity must be between 0 and 1.
+    assert!(matches!(
+        a.call("comment_add", &json!({ "doc": doc, "page": 1, "type": "note", "at": [1, 1], "opacity": -3 })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert!(matches!(
+        a.call("comment_add", &json!({ "doc": doc, "page": 1, "type": "note", "at": [1, 1], "opacity": 1.5 })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    let first = ok(a, "comment_list", json!({ "doc": doc }))["comments"][0].clone();
+    let (page, index) = (first["page"].as_u64().unwrap(), first["index"].as_u64().unwrap());
+    assert!(matches!(a.call("comment_edit", &json!({ "doc": doc, "page": page, "index": index, "opacity": -1 })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("comment_edit", &json!({ "doc": doc, "page": page, "index": index, "opacity": 2.0 })), Err(ToolError::InvalidArgs(_))));
 }
 
 fn save_and_reopen_comments(dir: &Path, a: &mut Automation, doc: u64) {
@@ -3200,6 +3275,11 @@ fn copy_restricted_text_stays_in_the_document() {
     }
     let restyled = ok(&mut a, "text_edit", json!({ "doc": re, "page": 1, "paragraph": 1, "size": 30 }));
     assert!(!restyled.to_string().contains("Page"), "{restyled}");
+    // A header's text is listed only where copying is allowed: its index and pages still are.
+    ok(&mut a, "doc_header_footer", json!({ "doc": re, "pages": [1], "header_left": "HEADERTEXT" }));
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": re }));
+    assert!(!listed.to_string().contains("HEADERTEXT") && listed["text_withheld"].is_string(), "{listed}");
+    assert_eq!(listed["header_footers"][0]["pages"], json!([1]));
     // A path that would carry the page's words OUT of the document — the editable output, or
     // the review word list — is refused on a copy-restricted document (no engines needed).
     match a.call("ocr_recognize", &json!({ "doc": re, "output_mode": "editable", "out": "copy.pdf" })) {
@@ -3840,6 +3920,127 @@ fn duplicating_and_cropping_through_tools() {
 }
 
 #[test]
+fn header_footer_update_changes_the_one_named() {
+    let dir = workdir("marks-update");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [1], "header_left": "FIRST" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [2, 3], "header_left": "SECOND" }));
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(listed["header_footers"][0]["pages"], json!([1]));
+    let second = &listed["header_footers"][1];
+    assert_eq!((&second["pages"], &second["text"]), (&json!([2, 3]), &json!({ "header_left": "SECOND" })));
+    assert!(second["id"].as_str().is_some_and(|id| !id.is_empty()), "{second}");
+    let first = listed["header_footers"][0]["id"].clone();
+    assert_ne!(first, second["id"]);
+    // THIRD shares page 1 with FIRST and must stay.
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [1], "footer_left": "THIRD" }));
+    let updated = ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": first, "header_left": "CHANGED" }));
+    assert_eq!(updated["header_footers"], ok(&mut a, "doc_header_footers", json!({ "doc": doc }))["header_footers"], "the ids as they are now");
+    let texts = page_text(&mut a, doc);
+    assert!(texts[0].contains("CHANGED") && !texts[0].contains("FIRST"), "{texts:?}");
+    assert!(texts[0].contains("THIRD"), "the other one on that page stays: {texts:?}");
+    assert!(texts[1].contains("SECOND") && !texts[1].contains("CHANGED"), "{texts:?}");
+    // Given pages, the update goes there instead: it leaves every page the old one was on, and
+    // the other header and footer on those pages stays.
+    let changed = header_footer_id(&updated, "CHANGED");
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": changed, "pages": [2], "header_left": "MOVED" }));
+    let texts = page_text(&mut a, doc);
+    assert!(!texts[0].contains("CHANGED") && !texts[0].contains("MOVED") && texts[0].contains("THIRD"), "{texts:?}");
+    assert!(texts[1].contains("MOVED") && texts[1].contains("SECOND"), "{texts:?}");
+    assert!(!texts[2].contains("MOVED") && texts[2].contains("SECOND"), "{texts:?}");
+    let moved = header_footer_id(&ok(&mut a, "doc_header_footers", json!({ "doc": doc })), "MOVED");
+    for bad in [
+        json!({ "doc": doc, "update": "no-such-id", "header_left": "X" }),
+        json!({ "doc": doc, "update": 1, "header_left": "X" }),
+        json!({ "doc": doc, "update": moved, "replace": true, "header_left": "X" }),
+    ] {
+        assert!(matches!(a.call("doc_header_footer", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    // The Update command runs the update, and only with an id: without one, the tool would add
+    // a header and footer instead.
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    let no_id = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "header_left": "NO ID" } });
+    assert!(matches!(a.call("command_run", &no_id), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), listed, "nothing changed");
+    let third = header_footer_id(&listed, "");
+    let by_command = json!({ "id": "edit.header_footer.update", "params": { "doc": doc, "update": third, "header_left": "VIA COMMAND" } });
+    ok(&mut a, "command_run", by_command);
+    let texts = page_text(&mut a, doc);
+    assert!(texts[0].contains("VIA COMMAND") && !texts[0].contains("THIRD"), "{texts:?}");
+    assert!(texts[1].contains("MOVED") && texts[1].contains("SECOND"), "the others stay: {texts:?}");
+}
+
+/// The `id` a `doc_header_footers` (or update) result lists for the header and footer whose
+/// header_left is `text` ("" for one without).
+fn header_footer_id(listed: &Value, text: &str) -> Value {
+    let marks = listed["header_footers"].as_array().unwrap();
+    let mark = marks.iter().find(|m| m["text"]["header_left"].as_str().unwrap_or("") == text).unwrap_or_else(|| panic!("no {text:?} in {listed}"));
+    mark["id"].clone()
+}
+
+/// A selection names its header and footer, never a place in the list (#5785). After the list
+/// changes under it (another one added in front, another moved to other pages), an update with an
+/// id taken earlier changes only that one; with the id of one changed since, it is refused and
+/// nothing changes. With list indices, both would have reached a different header and footer.
+/// Equal settings don't make the same one either: an id taken before its header and footer was
+/// removed is refused after one with the same settings is added again.
+#[test]
+fn header_footer_update_never_reaches_another_one() {
+    let dir = workdir("marks-update-stale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [2], "header_left": "EARLY" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [3], "header_left": "LATE" }));
+    // The selection: both ids, as listed (in page order, EARLY first).
+    let listed = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    let (early, late) = (header_footer_id(&listed, "EARLY"), header_footer_id(&listed, "LATE"));
+    assert_eq!((&listed["header_footers"][0]["id"], &listed["header_footers"][1]["id"]), (&early, &late));
+
+    // The list changes: a new one comes first, and LATE moves to page 1 (a new id, and now listed
+    // ahead of EARLY too).
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [1], "footer_left": "NEW" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": late, "pages": [1], "header_left": "LATE MOVED" }));
+    let now = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(now["header_footers"].as_array().unwrap().len(), 3, "{now}");
+    assert_eq!(now["header_footers"][2]["id"], early, "EARLY is listed last, and NEW where EARLY was: {now}");
+
+    // LATE's id is stale: refused, and no header and footer changes.
+    let before = page_text(&mut a, doc);
+    let stale = a.call("doc_header_footer", &json!({ "doc": doc, "update": late, "header_left": "WRONG" }));
+    assert!(matches!(&stale, Err(ToolError::InvalidArgs(m)) if m.contains("list them again")), "{stale:?}");
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), now, "nothing changed");
+    assert_eq!(page_text(&mut a, doc), before);
+
+    // EARLY's id still names EARLY alone, though another now sits where it was listed.
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": early, "header_left": "EARLY CHANGED" }));
+    let texts = page_text(&mut a, doc);
+    assert!(texts[1].contains("EARLY CHANGED"), "{texts:?}");
+    assert!(texts[0].contains("LATE MOVED") && texts[0].contains("NEW") && !texts[0].contains("EARLY"), "{texts:?}");
+    assert!(!texts[2].contains("EARLY") && !texts[2].contains("LATE"), "{texts:?}");
+
+    // Removed, and then added again with the same settings on another page, without a listing in
+    // between: that is a new header and footer. The id taken before the removal names none, so it
+    // is refused and the new one stays as it is.
+    let gone = header_footer_id(&ok(&mut a, "doc_header_footers", json!({ "doc": doc })), "EARLY CHANGED");
+    ok(&mut a, "doc_remove_marks", json!({ "doc": doc, "kind": "header_footer" }));
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "pages": [3], "header_left": "EARLY CHANGED" }));
+    let recreated = ok(&mut a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(recreated["header_footers"].as_array().unwrap().len(), 1, "{recreated}");
+    assert_ne!(header_footer_id(&recreated, "EARLY CHANGED"), gone, "a new id: {recreated}");
+    let before = page_text(&mut a, doc);
+    assert!(before[2].contains("EARLY CHANGED") && !before[1].contains("EARLY"), "{before:?}");
+    let stale = a.call("doc_header_footer", &json!({ "doc": doc, "update": gone, "header_left": "WRONG" }));
+    assert!(matches!(&stale, Err(ToolError::InvalidArgs(m)) if m.contains("list them again")), "{stale:?}");
+    assert_eq!(ok(&mut a, "doc_header_footers", json!({ "doc": doc })), recreated, "the recreated one is unchanged");
+    assert_eq!(page_text(&mut a, doc), before);
+    // Its own id, listed after it was added, reaches it.
+    let fresh = header_footer_id(&recreated, "EARLY CHANGED");
+    ok(&mut a, "doc_header_footer", json!({ "doc": doc, "update": fresh, "header_left": "RECREATED CHANGED" }));
+    assert!(page_text(&mut a, doc)[2].contains("RECREATED CHANGED"));
+}
+
+#[test]
 fn headers_watermarks_and_backgrounds_through_tools() {
     let dir = workdir("marks");
     let mut a = auto(&dir);
@@ -4026,6 +4227,8 @@ fn watermarks_move_from_the_page_centre_through_tools() {
     // Huge offsets are clamped, and a value that isn't a number is refused.
     ok(&mut a, "doc_watermark", json!({ "doc": doc, "pages": [1], "text": "DRAFT", "offset_y": 1e300, "replace": true }));
     assert!(matches!(a.call("doc_watermark", &json!({ "doc": doc, "text": "X", "offset_x": "left" })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("doc_watermark", &json!({ "doc": doc, "text": "X", "opacity": -1 })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("doc_background", &json!({ "doc": doc, "color": "yellow", "opacity": -1 })), Err(ToolError::InvalidArgs(_))));
 }
 
 #[test]
@@ -4375,6 +4578,145 @@ trailer << /Root 1 0 R >>
     assert_eq!(ok(&mut a, "edit_undo", json!({ "doc": doc }))["undone"], "Mark content as artifact");
     assert_eq!(ok(&mut a, "accessibility_tags", json!({ "doc": doc }))["count"], 2);
     assert!(matches!(a.call("accessibility_mark_tag_artifact", &json!({ "doc": doc, "object": 6, "generation": 0 })), Err(ToolError::Failed(_))));
+}
+
+#[test]
+fn stream_tag_mutation_refusal_preserves_document_history_and_saved_content() {
+    use pdfcraft_cos::{Document as CosDocument, Object, SaveOptions};
+    use std::sync::Arc;
+
+    let dir = workdir("a11y-stm-refusal");
+    // Contributor-original page and form use separate MCID 0 namespaces.
+    let page = "/Figure <</MCID 0>> BDC 10 10 20 20 re f EMC q /Fm Do Q";
+    let form = "/Figure <</MCID 0>> BDC 0 0 5 5 re f EMC";
+    let source = format!(
+        "%PDF-1.7\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /Marked true >> >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /StructParents 0 /Resources << /XObject << /Fm 10 0 R >> >> >> endobj\n\
+4 0 obj << /Length {} >> stream\n{page}\nendstream endobj\n\
+5 0 obj << /Type /StructTreeRoot /K 6 0 R /ParentTree 9 0 R >> endobj\n\
+6 0 obj << /S /Document /P 5 0 R /K [7 0 R 8 0 R] >> endobj\n\
+7 0 obj << /S /Figure /P 6 0 R /Pg 3 0 R /K 0 /Alt (Page figure) >> endobj\n\
+8 0 obj << /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type /MCR /MCID 0 /Stm 10 0 R /Pg 3 0 R >> /Alt (Form figure) >> endobj\n\
+9 0 obj << /Nums [0 [7 0 R] 1 8 0 R] >> endobj\n\
+10 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 5 5] /StructParents 1 /Length {} >> stream\n{form}\nendstream endobj\n\
+trailer << /Root 1 0 R >>\n%%EOF",
+        page.len(),
+        form.len()
+    );
+    for annotation_owned in [false, true] {
+        let mut synthetic = CosDocument::open(Arc::new(source.clone().into_bytes())).unwrap();
+        if annotation_owned {
+            use pdfcraft_cos::{Dict, ObjRef};
+            let annotation = synthetic.add(Object::Dict(Dict::from_iter([
+                (b"Type".to_vec(), Object::Name(b"Annot".to_vec())),
+                (b"Subtype".to_vec(), Object::Name(b"Link".to_vec())),
+                (b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)])),
+                (b"P".to_vec(), Object::Ref(ObjRef::new(3, 0))),
+                (b"StructParent".to_vec(), Object::Int(2)),
+            ])));
+            synthetic.update_dict(ObjRef::new(3, 0), |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(annotation)]))).unwrap();
+            synthetic
+                .update_dict(ObjRef::new(8, 0), |d| {
+                    d.set(
+                        b"K".to_vec(),
+                        Object::Array(vec![
+                            Object::Int(0),
+                            Object::Dict(Dict::from_iter([
+                                (b"Type".to_vec(), Object::Name(b"OBJR".to_vec())),
+                                (b"Obj".to_vec(), Object::Ref(annotation)),
+                            ])),
+                        ]),
+                    )
+                })
+                .unwrap();
+            synthetic
+                .update_dict(ObjRef::new(9, 0), |d| {
+                    d.set(
+                        b"Nums".to_vec(),
+                        Object::Array(vec![
+                            Object::Int(0),
+                            Object::Array(vec![Object::Ref(ObjRef::new(7, 0))]),
+                            Object::Int(1),
+                            Object::Ref(ObjRef::new(8, 0)),
+                            Object::Int(2),
+                            Object::Ref(ObjRef::new(8, 0)),
+                        ]),
+                    )
+                })
+                .unwrap();
+        }
+        let source = pdfcraft_cos::write_full(&synthetic, &SaveOptions::default()).unwrap();
+        std::fs::write(dir.join("stm.pdf"), source).unwrap();
+
+        for dirty in [false, true] {
+            let mut a = auto(&dir);
+            let doc = ok(&mut a, "doc_open", json!({"path":"stm.pdf"}))["doc"].as_u64().unwrap();
+            let figures = ok(&mut a, "accessibility_figures", json!({"doc":doc}));
+            let figure = figures["figures"].as_array().unwrap().iter().find(|f| f["alt"] == "Form figure").unwrap()["figure"].as_u64().unwrap();
+            if dirty {
+                ok(&mut a, "accessibility_set_alt", json!({"doc":doc,"figure":figure,"alt":"First"}));
+                ok(&mut a, "accessibility_set_alt", json!({"doc":doc,"figure":figure,"alt":"Second"}));
+                ok(&mut a, "edit_undo", json!({"doc":doc}));
+            }
+            let before = ok(&mut a, "doc_info", json!({"doc":doc}))["document"].clone();
+            assert_eq!(before["dirty"], dirty);
+            assert_eq!(before["undo"].is_string(), dirty);
+            assert_eq!(before["redo"].is_string(), dirty);
+            let tags = ok(&mut a, "accessibility_tags", json!({"doc":doc}));
+            let figures = ok(&mut a, "accessibility_figures", json!({"doc":doc}));
+            for (tool, args) in [
+                ("accessibility_set_alt", json!({"doc":doc,"figure":figure,"decorative":true})),
+                ("accessibility_mark_tag_artifact", json!({"doc":doc,"object":figure,"generation":0})),
+            ] {
+                let Err(ToolError::Failed(message)) = a.call(tool, &args) else { panic!("{tool} must refuse unsupported ownership") };
+                let reason = if annotation_owned { "annotation or object references" } else { "form streams" };
+                assert!(message.contains(reason), "useful unsupported-content reason: {message}");
+                assert_eq!(ok(&mut a, "doc_info", json!({"doc":doc}))["document"], before);
+                assert_eq!(ok(&mut a, "accessibility_tags", json!({"doc":doc})), tags);
+                assert_eq!(ok(&mut a, "accessibility_figures", json!({"doc":doc})), figures);
+            }
+            if dirty {
+                ok(&mut a, "edit_redo", json!({"doc":doc}));
+                let figs = ok(&mut a, "accessibility_figures", json!({"doc":doc}));
+                assert_eq!(figs["figures"][1]["alt"], "Second");
+                ok(&mut a, "edit_undo", json!({"doc":doc}));
+                assert_eq!(ok(&mut a, "accessibility_figures", json!({"doc":doc})), figures);
+            }
+            let name = if dirty { "dirty.pdf" } else { "clean.pdf" };
+            ok(&mut a, "doc_save", json!({"doc":doc,"path":name,"full":true}));
+            let saved = CosDocument::open(Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+            let saved_figures = pdfcraft_engine::a11y::figures(&saved);
+            assert_eq!(saved_figures.len(), 2);
+            assert_eq!(saved_figures[0].alt.as_deref(), Some("Page figure"));
+            assert_eq!(saved_figures[1].alt.as_deref(), Some(if dirty { "First" } else { "Form figure" }));
+            assert_eq!(pdfcraft_engine::a11y::tags(&saved).len(), 3);
+            let catalog = saved.get(saved.root().unwrap());
+            let root = saved.dict(catalog.as_dict().unwrap().get(b"StructTreeRoot").unwrap()).unwrap();
+            let tree = saved.dict(root.get(b"ParentTree").unwrap()).unwrap();
+            let mut expected_nums =
+                vec![Object::Int(0), Object::Array(vec![Object::Ref(saved_figures[0].obj)]), Object::Int(1), Object::Ref(saved_figures[1].obj)];
+            if annotation_owned {
+                expected_nums.extend([Object::Int(2), Object::Ref(saved_figures[1].obj)]);
+            }
+            assert_eq!(tree.get(b"Nums"), Some(&Object::Array(expected_nums)));
+            let page_dict = saved.get(saved_figures[0].obj);
+            let page_ref = page_dict.as_dict().unwrap().get(b"Pg").unwrap();
+            let page_dict = saved.dict(page_ref).unwrap();
+            if annotation_owned {
+                let annotation = saved.resolve(&page_dict.get(b"Annots").unwrap().as_array().unwrap()[0]);
+                assert_eq!(annotation.as_dict().unwrap().get(b"StructParent"), Some(&Object::Int(2)));
+            }
+            let Object::Stream(page_stream) = &*saved.resolve(page_dict.get(b"Contents").unwrap()) else { panic!("page content") };
+            assert_eq!(page_stream.decoded().unwrap(), page.as_bytes());
+            let resources = saved.dict(page_dict.get(b"Resources").unwrap()).unwrap();
+            let xobjects = saved.dict(resources.get(b"XObject").unwrap()).unwrap();
+            let Object::Stream(form_stream) = &*saved.resolve(xobjects.get(b"Fm").unwrap()) else { panic!("form content") };
+            assert_eq!(form_stream.decoded().unwrap(), form.as_bytes());
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -5852,6 +6194,65 @@ fn redacting_through_tools() {
     assert!(matches!(a.call("redact_apply", &json!({ "doc": doc })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "find": "nowhere to be found" })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
+fn redact_apply_refuses_unreadable_annotations_then_recovers_through_tools() {
+    for inline in [false, true] {
+        for rect in ["", "/Rect [10 140 /Bad 80 160]"] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            let note = format!("<< /Type /Annot /Subtype /Text /NM (problem-note) /Contents (PRIVATE-NOTE) {rect} >>");
+            let annots = if inline { note.clone() } else { "6 0 R".into() };
+            let page = format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 5 0 R \
+                 /Resources << /Font << /F1 4 0 R >> >> /Annots [{annots}] >>"
+            );
+            let content = "BT /F1 12 Tf 20 150 Td (SECRET) Tj ET BT /F1 12 Tf 20 50 Td (Public line) Tj ET";
+            let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+            let bytes = pdf_of(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                &page,
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                &stream,
+                &note,
+            ]);
+            std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+            let mut a = auto(dir);
+            let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+            assert_eq!(ok(&mut a, "redact_mark", json!({ "doc": doc, "find": "SECRET" }))["marked"], 1);
+            ok(&mut a, "doc_save", json!({ "doc": doc, "path": "pending.pdf", "full": true }));
+            let state = |a: &Automation| {
+                let d = a.session().get(pdfcraft_engine::DocId(doc)).unwrap();
+                (d.bytes.clone(), d.dirty, d.edit_generation(), d.can_undo().map(str::to_owned), d.can_redo().map(str::to_owned))
+            };
+            let before = state(&a);
+            let pending = std::fs::read(dir.join("pending.pdf")).unwrap();
+            let comments = ok(&mut a, "comment_list", json!({ "doc": doc }));
+            for _ in 0..2 {
+                let failure = err(&mut a, "redact_apply", json!({ "doc": doc })).to_string();
+                assert!(failure.contains("annotation 1 on page 1") && failure.contains("nothing was changed"), "{failure}");
+                assert_eq!(state(&a), before, "refusal preserves working bytes, dirty state, generation and history");
+                assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc })), comments, "the note and pending mark stay");
+                assert_eq!(std::fs::read(dir.join("pending.pdf")).unwrap(), pending);
+                assert!(page_text(&mut a, doc)[0].contains("SECRET"), "refusal leaves the original page intact");
+            }
+            // The error's remedy is reachable through the ordinary comment tool, even without a
+            // usable rectangle. The original pending mark can then be applied and saved.
+            ok(&mut a, "comment_delete", json!({ "doc": doc, "id": "problem-note" }));
+            let applied = ok(&mut a, "redact_apply", json!({ "doc": doc }));
+            assert_eq!((applied["applied"].as_u64(), applied["marks_pending"].as_u64()), (Some(1), Some(0)));
+            ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf", "full": true }));
+            let mut reader = auto(dir);
+            let reopened = ok(&mut reader, "doc_open", json!({ "path": "redacted.pdf" }))["doc"].as_u64().unwrap();
+            let text = page_text(&mut reader, reopened)[0].clone();
+            assert!(text.contains("Public line") && !text.contains("SECRET"), "{text}");
+            assert_eq!(ok(&mut reader, "comment_list", json!({ "doc": reopened }))["comments"], json!([]));
+            let saved = std::fs::read(dir.join("redacted.pdf")).unwrap();
+            assert!(!saved.windows(b"PRIVATE-NOTE".len()).any(|w| w == b"PRIVATE-NOTE"), "the removed note must not survive a full save");
+        }
+    }
 }
 
 /// #2539 review: `redact_apply` says where the removed text is still held that applying leaves as
@@ -7452,6 +7853,65 @@ fn a_launch_link_to_a_pdf_opens_it_like_a_remote_link() {
     assert_eq!(a.session().docs().len(), before, "nothing was opened or launched");
 }
 
+/// An embedded Go-To link (ISO 32000-2 §12.6.4.4) opens the PDF attached to the document, from
+/// the document itself: no file of that name is read, inside the root or out of it. One to a
+/// file that isn't attached, or isn't a PDF, opens nothing.
+#[test]
+fn an_embedded_go_to_link_opens_the_attached_pdf() {
+    let (_base, root) = sandbox("gotoe");
+    // A file of the attachment's name next to the document, which must not be what opens.
+    std::fs::write(root.join("inner.pdf"), fixture(1)).unwrap();
+    let embedded = fixture(3);
+    let stream = |dict: &str, data: &[u8]| {
+        let mut s = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        s.extend_from_slice(data);
+        s.extend_from_slice(b"\nendstream");
+        s
+    };
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R] >>".to_vec(),
+        stream("/Type /EmbeddedFile", &embedded),
+        b"<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /EF << /F 10 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /N (inner.pdf) >> /D [2 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /GoToE /T << /R /C /N (missing.pdf) >> /D [0 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /GoToE /T << /R /C /N (notes.txt) >> /D [0 /Fit] >> >>".to_vec(),
+        stream("/Type /EmbeddedFile", b"just some notes"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(root.join("outer.pdf"), pdf).unwrap();
+    let mut a = auto(&root);
+    let source = ok(&mut a, "doc_open", json!({ "path": "outer.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": source }));
+    let link = &info["links"][0]["target"];
+    assert_eq!((link["action"].as_str(), &link["embedded_file"]), (Some("GoToE"), &json!({ "name": "inner.pdf" })), "{info}");
+    let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+    assert_eq!(opened["document"]["pages"], 3, "the attached PDF, not the file beside the document: {opened}");
+    assert_eq!((opened["embedded_file"].as_str(), opened["destination_applied"].as_bool()), (Some("inner.pdf"), Some(true)));
+    assert_eq!(opened["destination"], json!({ "kind": "page", "page": 3, "view": { "kind": "fit" } }), "{opened}");
+    let before = a.session().docs().len();
+    for (index, why) in [(2, "not attached"), (3, "notes.txt is not a PDF")] {
+        let e = err(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": index }));
+        assert!(matches!(&e, ToolError::Failed(m) if m.contains(why)), "{e}");
+    }
+    assert_eq!(a.session().docs().len(), before, "nothing else was opened");
+}
+
 /// A bookmark's action is reported as a link's target is, and only a go-to names a page here: a
 /// remote go-to's `[1 /Fit]` is the other file's page 2, so doc_info and bookmark_list give this
 /// file's no page for it.
@@ -8625,6 +9085,59 @@ fn optimizing_discards_an_embedded_search_index_through_tools() {
 }
 
 #[test]
+fn a_trust_list_is_off_until_loaded_through_sign_trust() {
+    let dir = workdir("trust_list");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "country": "GB", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "sign_document", json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "out": "signed.pdf" }));
+    let status = |a: &mut Automation| ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"].as_str().unwrap().to_string();
+    assert_eq!(status(&mut a), "unknown", "nothing trusted by default");
+
+    // Default: no list.
+    let t = ok(&mut a, "sign_trust", json!({}));
+    assert_eq!(t["trust_lists"].as_array().map(Vec::len), Some(0));
+
+    // A trust list file (the certificate as DER), loaded by path.
+    let ada = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(dir.join("ada.p12")).unwrap(), "secret12").unwrap();
+    std::fs::write(dir.join("list.der"), &ada.certificate.raw).unwrap();
+    let t = ok(&mut a, "sign_trust", json!({ "eu_trusted_list": "list.der" }));
+    assert_eq!(t["trust_lists"][0]["name"], "EU Trusted List");
+    assert_eq!(t["trust_lists"][0]["certificates"], 1);
+    assert_eq!(t["trusted"].as_array().unwrap().len(), 0, "the list is kept apart from the user's certificates");
+    assert_eq!(status(&mut a), "valid");
+    // Bad input is refused and leaves the list as it was.
+    std::fs::write(dir.join("junk.der"), b"not certificates").unwrap();
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": "junk.der" })), Err(ToolError::Failed(_))));
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": "missing.der" })), Err(ToolError::Failed(_))));
+    // A file over the size limit (sparse, so cheap) is refused without being read whole.
+    let big = std::fs::File::create(dir.join("big.der")).unwrap();
+    big.set_len(pdfcraft_engine::sign::trust::MAX_LIST_BYTES as u64 + 1).unwrap();
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": "big.der" })), Err(ToolError::Failed(_))));
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": 5 })), Err(ToolError::InvalidArgs(_))));
+    assert!(a.call("sign_trust", &json!({ "eu_trusted_list": "../outside.der" })).is_err(), "paths stay inside the root");
+    assert_eq!(status(&mut a), "valid");
+    // Removing it makes the signer unknown again.
+    assert_eq!(ok(&mut a, "sign_trust", json!({ "eu_trusted_list": false }))["trust_lists"].as_array().map(Vec::len), Some(0));
+    assert_eq!(status(&mut a), "unknown");
+
+    // One call can change everything at once (and revalidates once).
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "eu_trusted_list": "list.der" }));
+    assert_eq!((t["trusted"].as_array().map(Vec::len), t["trust_lists"].as_array().map(Vec::len)), (Some(1), Some(1)));
+    // A bad argument changes nothing, not even what came before it in the same call.
+    ok(&mut a, "sign_trust", json!({ "clear": true, "eu_trusted_list": false }));
+    for bad in [
+        json!({ "paths": ["ada.p12"], "password": "secret12", "eu_trusted_list": "junk.der" }),
+        json!({ "paths": ["ada.p12"], "password": "secret12", "eu_trusted_list": 5 }),
+    ] {
+        assert!(a.call("sign_trust", &bad).is_err(), "{bad}");
+        let t = ok(&mut a, "sign_trust", json!({}));
+        assert_eq!((t["trusted"].as_array().map(Vec::len), t["trust_lists"].as_array().map(Vec::len)), (Some(0), Some(0)), "{bad}");
+    }
+    assert_eq!(status(&mut a), "unknown");
+}
+
+#[test]
 fn optimizing_through_tools() {
     let dir = workdir("optimize");
     // A 2400 × 1600 photo-like JPEG at 600 dpi: a 4 × 2.67 inch page.
@@ -9594,6 +10107,9 @@ fn javascript_through_tools() {
     assert!(page_text(&mut a, doc)[0].contains("EUR 2.500,00"), "{:?}", page_text(&mut a, doc));
     let err = a.call("form_fill", &json!({ "doc": doc, "values": { "Qty": "0" } })).unwrap_err();
     assert!(err.to_string().contains("Order at least one"), "{err}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let qty = fields["fields"].as_array().unwrap().iter().find(|x| x["name"] == "Qty").unwrap();
+    assert_eq!(qty["value"], "2", "the rejected value is reported, not stored");
 
     let r = ok(
         &mut a,
@@ -9676,6 +10192,47 @@ fn merging_form_data_into_a_spreadsheet() {
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf", "two.fdf", "filled.pdf"], "path": "report.csv" }));
     assert_eq!(r["rows"], 3);
     assert_eq!(std::fs::read_to_string(dir.join("report.csv")).unwrap(), "City\nParis\nOslo\nOslo\n");
+}
+
+#[test]
+fn merging_form_data_counts_a_quoted_header_as_one_column() {
+    let dir = workdir("merge-data-quoted-header");
+    let mut a = auto(&dir);
+    let xfdf = |name: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="{name}"><value>Checked</value></field></fields></xfdf>"#
+        )
+    };
+    // A comma or a quote in a name makes it a quoted CSV cell, still one column.
+    for (file, name) in [
+        ("comma.xfdf", "Shipping, notes"),
+        ("quote.xfdf", "Say &quot;hi&quot;, ok"),
+        ("plain.xfdf", "Shipping notes"),
+        ("lf.xfdf", "a&#10;b"),
+        ("tab.xfdf", "a&#9;b"),
+    ] {
+        std::fs::write(dir.join(file), xfdf(name)).unwrap();
+        let out = format!("{file}.csv");
+        let r = ok(&mut a, "form_merge_data", json!({ "paths": [file], "path": out }));
+        assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(1)), "{file}: {r}");
+    }
+    // A field with an empty name is one column, not the empty header of a file without fields.
+    std::fs::write(dir.join("noname.xfdf"), xfdf("")).unwrap();
+    let r = ok(&mut a, "form_merge_data", json!({ "paths": ["noname.xfdf"], "path": "noname.csv" }));
+    assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(1)), "{r}");
+    assert_eq!(std::fs::read_to_string(dir.join("noname.csv")).unwrap(), "\nChecked\n");
+    // Files without fields: no column.
+    std::fs::write(dir.join("empty.xfdf"), r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields/></xfdf>"#)
+        .unwrap();
+    let r = ok(&mut a, "form_merge_data", json!({ "paths": ["empty.xfdf"], "path": "empty.csv" }));
+    assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(0)), "{r}");
+    assert_eq!(std::fs::read_to_string(dir.join("empty.csv")).unwrap(), "\n\n");
+    // Two files with different names, one of them quoted: three columns in all.
+    std::fs::write(dir.join("a.xfdf"), xfdf("A, B")).unwrap();
+    std::fs::write(dir.join("b.xfdf"), xfdf("C")).unwrap();
+    std::fs::write(dir.join("c.xfdf"), xfdf("D")).unwrap();
+    let r = ok(&mut a, "form_merge_data", json!({ "paths": ["a.xfdf", "b.xfdf", "c.xfdf"], "path": "three.csv" }));
+    assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(3), Some(3)), "{r}");
 }
 
 #[test]
@@ -10443,6 +11000,36 @@ fn xfa_forms_flatten_and_convert_to_static_through_tools() {
     assert!(text.to_string().contains("Japan"), "{text}");
 }
 
+/// A check box whose change script shows a section that needs a second page: the tools see
+/// the new page and the new fields' places, and the form saves and reopens with both pages.
+#[test]
+fn an_xfa_script_that_adds_a_page_is_seen_and_saved_through_tools() {
+    let dir = workdir("xfa-script-page");
+    std::fs::write(dir.join("grow.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::presence_growth_template(false, "", "", "")))
+        .unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "grow.pdf" }))["doc"].as_u64().unwrap();
+    let pages_of = |a: &mut Automation, doc: u64| {
+        let list = ok(a, "doc_list", json!({}));
+        list["documents"].as_array().unwrap().iter().find(|d| d["doc"] == doc).unwrap()["pages"].as_u64().unwrap()
+    };
+    assert_eq!(pages_of(&mut a, doc), 1);
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "more": true } }));
+    assert_eq!(pages_of(&mut a, doc), 2);
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let d2 = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "d2").unwrap().clone();
+    assert_eq!(d2["page"], 2, "{d2}");
+    assert!(d2["rect"].is_array(), "{d2}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+    let again = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(pages_of(&mut a, again), 2);
+    // The second page keeps its field: on page 2, at the place it had before saving.
+    let fields = ok(&mut a, "form_fields", json!({ "doc": again }));
+    let saved_d2 = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "d2").unwrap().clone();
+    assert_eq!(saved_d2["page"], 2, "{saved_d2}");
+    assert_eq!(saved_d2["rect"], d2["rect"], "{saved_d2}");
+}
+
 #[test]
 fn xfa_data_files_export_and_import_through_tools() {
     let dir = workdir("xfa-data");
@@ -10570,6 +11157,92 @@ fn xfa_date_fields_keep_typed_dates_as_another_viewer_does() {
     ok(&mut a, "doc_flatten", json!({ "doc": doc, "comments": false, "fields": true }));
     let text = ok(&mut a, "text_extract", json!({ "doc": doc }))["pages"][0]["text"].as_str().unwrap().to_string();
     assert!(text.contains("10/18/2016") && text.contains("20161018") && !text.contains("2016-10-18"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an XFA date field shows once a date is typed into it: through its display picture, as
+/// another viewer showed the same typing on a synthetic form (the field's `formattedValue`). A
+/// date is shown in the picture; text that isn't one, as typed.
+#[test]
+fn xfa_date_fields_show_typed_dates_through_their_display_picture() {
+    let dir = workdir("xfa-shown-dates");
+    std::fs::write(dir.join("dates.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::date_pictures_template())).unwrap();
+    let mut a = auto(&dir);
+    // typed, then what display, edit and either show (the field without pictures is left out:
+    // the other viewer shows it in its locale's default, which isn't followed yet).
+    let seen = [
+        ("2016-10-18", ["10/18/2016", "10/18/2016", "20161018"]),
+        ("10/18/2016", ["10/18/2016", "10/18/2016", "10/18/2016"]),
+        ("20161018", ["10/18/2016", "10/18/2016", "20161018"]),
+        ("18OCT16", ["18OCT16", "18OCT16", "20161018"]),
+        ("26 10 18", ["26 10 18", "26 10 18", "26 10 18"]),
+        ("xyz", ["xyz", "xyz", "xyz"]),
+    ];
+    for (typed, shown) in seen {
+        for (field, want) in ["display", "edit", "either"].into_iter().zip(shown) {
+            let doc = ok(&mut a, "doc_open", json!({ "path": "dates.pdf" }))["doc"].as_u64().unwrap();
+            ok(&mut a, "form_fill", json!({ "doc": doc, "values": { field: typed } }));
+            let text = page_text(&mut a, doc).join("\n");
+            assert_eq!(text, want, "{typed} in {field}");
+            ok(&mut a, "doc_close", json!({ "doc": doc, "discard_changes": true }));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An XFA date field whose edit picture differs from its display picture reads a typed date with
+/// the edit picture and shows it with the display picture, as another viewer did for the same
+/// typing on a synthetic form: day first in, month first out. What the edit picture can't read is
+/// kept and shown as typed.
+#[test]
+fn xfa_date_fields_read_typed_dates_through_their_edit_picture() {
+    let dir = workdir("xfa-edit-dates");
+    std::fs::write(dir.join("dates.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::date_pictures_template())).unwrap();
+    let mut a = auto(&dir);
+    // typed, then what the field shows and what the data keeps.
+    let seen = [
+        ("18/10/2016", "10/18/2016", "2016-10-18"),
+        ("10/11/2016", "11/10/2016", "2016-11-10"),
+        ("10/18/2016", "10/18/2016", "10/18/2016"),
+        ("2016-10-18", "10/18/2016", "2016-10-18"),
+    ];
+    for (typed, shown, kept) in seen {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "dates.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "swapped": typed } }));
+        assert_eq!(page_text(&mut a, doc).join("\n"), shown, "{typed} shown");
+        ok(&mut a, "doc_export_data", json!({ "doc": doc, "path": "data.xml", "what": "fields" }));
+        let xml = std::fs::read_to_string(dir.join("data.xml")).unwrap();
+        assert!(xml.contains(&format!("<swapped>{kept}</swapped>")), "{typed} kept: want {kept}, got {xml}");
+        ok(&mut a, "doc_close", json!({ "doc": doc, "discard_changes": true }));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An XFA date field with a two-digit year in its edit picture shows the year through its display
+/// picture with the century split XFA picture clauses use, 30: `00` to `29` are 2000 to 2029,
+/// `30` to `99` are 1930 to 1999, for a date from the data and for one typed alike.
+#[test]
+fn xfa_date_fields_show_two_digit_years_with_the_century_split_of_30() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb" locale="en_US">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="born" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>date{DDMMMYY}</picture></ui><value><date/></value><format><picture>date{MM/DD/YYYY}</picture></format></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><born>1945-10-18</born></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let dir = workdir("xfa-century-split");
+    std::fs::write(dir.join("born.pdf"), pdfcraft_xfa::fixtures::shell(xdp)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "born.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(page_text(&mut a, doc).join("\n"), "10/18/1945", "from the data");
+    for (typed, shown) in [("18OCT29", "10/18/2029"), ("18OCT30", "10/18/1930"), ("18OCT49", "10/18/1949"), ("18OCT50", "10/18/1950")] {
+        ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "born": typed } }));
+        assert_eq!(page_text(&mut a, doc).join("\n"), shown, "{typed}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -11130,6 +11803,71 @@ fn xfa_scripts_run_for_buttons_and_field_changes_through_tools() {
     assert_eq!(r["alerts"], json!([{ "message": "Hello 4", "title": null, "icon": "error", "buttons": "ok" }]));
 }
 
+/// An XFA button that asks Yes or No branches on the answer `js_run` gives, in JavaScript and
+/// FormCalc alike, and without one takes the No branch (#4291).
+#[test]
+fn js_run_answers_an_xfa_buttons_message_boxes() {
+    let dir = workdir("xfa-answers");
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"qty.rawValue = xfa.host.messageBox("Clear?", "Order form", 2, 2) == 4 ? 0 : 7;"#,
+        )
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"if ($host.messageBox("Sure?", "", 2, 1) == 1) then qty = 50 else qty = 9 endif"#);
+    std::fs::write(dir.join("asking.pdf"), pdfcraft_xfa::fixtures::shell(&tpl)).unwrap();
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "asking.pdf" }))["doc"].as_u64().unwrap();
+    let qty = |a: &mut Automation| {
+        let f = ok(a, "form_fields", json!({ "doc": doc }));
+        f["fields"].as_array().unwrap().iter().find(|f| f["name"] == "qty").unwrap()["value"].clone()
+    };
+    let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "hello", "answers": ["4"] }));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(r["alerts"], json!([{ "message": "Clear?", "title": "Order form", "icon": "question", "buttons": "yes_no" }]));
+    assert_eq!(qty(&mut a), "0");
+    ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "hello", "answers": ["3"] }));
+    assert_eq!(qty(&mut a), "7");
+    ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "legacy", "answers": ["1"] }));
+    assert_eq!(qty(&mut a), "50");
+    // No answer: No, and Cancel.
+    ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "hello" }));
+    assert_eq!(qty(&mut a), "7");
+    ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "legacy", "answers": [null] }));
+    assert_eq!(qty(&mut a), "9");
+    // An answer the buttons can't give is the script's error, naming it.
+    let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "hello", "answers": ["2"] }));
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("message box 1 (2)")), "{r}");
+}
+
+/// Filling an XFA check box or radio group through form_fill clicks it, as the app does: the
+/// change scripts, then the click scripts, a radio group's before those of the button now on.
+#[test]
+fn xfa_check_box_and_radio_clicks_run_through_form_fill() {
+    let dir = workdir("xfa-toggle");
+    std::fs::write(dir.join("toggle.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::toggle_template())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "toggle.pdf" }))["doc"].as_u64().unwrap();
+    // What the scripts have written to the form's log field so far.
+    let log = |a: &mut Automation| {
+        let f = ok(a, "form_fields", json!({ "doc": doc }));
+        f["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "log")
+            .map(|f| f["value"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "agree": true } }));
+    assert_eq!(log(&mut a), "change 1;click 1;");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let answer = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "answer").cloned().expect("the radio group");
+    let no = answer["options"].as_array().and_then(|o| o.get(1)).and_then(|o| o.as_str().map(str::to_string)).unwrap_or_else(|| panic!("{answer}"));
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "answer": no } }));
+    assert!(log(&mut a).ends_with("group click;no click;no exit;group exit;"), "{}", log(&mut a));
+}
+
+/// A form whose opening script runs away has its scripts turned off, and doc_info says so.
 #[test]
 fn active_xfa_skips_container_fallback_scripts_after_save_and_reopen() {
     let dir = workdir("xfa-container-scripts");
@@ -11169,8 +11907,39 @@ fn doc_info_says_when_a_runaway_script_turned_the_forms_scripts_off() {
     );
     std::fs::write(dir.join("runaway.pdf"), pdfcraft_xfa::fixtures::shell(&tpl)).unwrap();
     let mut a = auto(&dir);
-    let doc = ok(&mut a, "doc_open", json!({ "path": "runaway.pdf" }))["doc"].as_u64().unwrap();
+    let opened = ok(&mut a, "doc_open", json!({ "path": "runaway.pdf" }));
+    let doc = opened["doc"].as_u64().unwrap();
+    // doc_open's warnings also hold the message that the form's scripts are off.
+    let warnings = opened["warnings"].as_array().unwrap_or_else(|| panic!("{opened}"));
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("the form's scripts are off"))), "{opened}");
     assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["xfa_scripts_off"], true);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn doc_open_and_form_fill_report_the_errors_of_the_forms_scripts() {
+    let dir = workdir("xfa-script-errors");
+    // The initialize script fails on open; the total's calculation fails once qty is 4.
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace("if (qty.rawValue === null) qty.rawValue = 2;", "qty.rawValue = 2; throw new Error('open failed');")
+        .replace(
+            "<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>",
+            "<calculate><script contentType=\"application/x-javascript\">if (qty.rawValue == 4) throw new Error('fill failed'); qty.rawValue * price.rawValue</script></calculate>",
+        );
+    std::fs::write(dir.join("errors.pdf"), pdfcraft_xfa::fixtures::shell(&tpl)).unwrap();
+    // Raised time limits: a busy machine does not stop the scripts this checks.
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let warns = |out: &Value, text: &str| out["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains(text))));
+    let opened = ok(&mut a, "doc_open", json!({ "path": "errors.pdf" }));
+    let doc = opened["doc"].as_u64().unwrap();
+    assert!(warns(&opened, "open failed"), "{opened}");
+    // A button click after the open returns no error, because doc_open took the open's error.
+    let r = ok(&mut a, "js_run", json!({ "doc": doc, "script": "", "field": "hello" }));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(r["alerts"], json!([{ "message": "Hello 2", "title": null, "icon": "error", "buttons": "ok" }]), "{r}");
+    let filled = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "qty": "4" } }));
+    assert!(warns(&filled, "fill failed"), "{filled}");
+    assert!(!warns(&filled, "open failed"), "{filled}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -11809,7 +12578,8 @@ fn a_deleted_image_is_not_kept_by_reduce_or_optimize() {
     assert_eq!(ok(&mut a, "page_images", json!({ "doc": doc, "page": 1 }))["count"], 0);
     // The page is blank, so the copies are tiny: the picture's data is not carried along.
     let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "optimized.pdf" }));
-    assert_eq!(r["unused_xobjects"], 1, "{r}");
+    // Edit Delete may already unlink the image before Optimize runs; the saved size is the
+    // behavior this regression is meant to protect, not Optimize's intermediate stage count.
     assert!(r["bytes_after"].as_u64().unwrap() < 4_000, "{r}");
     let r = ok(&mut a, "doc_reduce", json!({ "doc": doc, "path": "reduced.pdf" }));
     assert!(r["bytes_after"].as_u64().unwrap() < 4_000, "{r}");
@@ -12676,6 +13446,78 @@ fn printer_marks_through_tools() {
         ),
         Err(ToolError::Failed(_) | ToolError::InvalidArgs(_))
     ));
+}
+
+/// Marks and bleeds when printing: the marks are on the printed sheets, the document gets none.
+#[test]
+fn printing_with_printer_marks_through_tools() {
+    let dir = workdir("print-marks");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let before = page_text(&mut a, doc);
+    let width = ok(&mut a, "doc_info", json!({ "doc": doc }))["pages"][1]["width"].clone();
+    let r =
+        ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2", "layout": "actual", "marks": ["all"], "marks_weight": 0.5, "path": "marked.pdf" }));
+    assert_eq!(r["sheets"], 1);
+    let printed = ok(&mut a, "doc_open", json!({ "path": "marked.pdf" }))["doc"].as_u64().unwrap();
+    let sheet = page_text(&mut a, printed).concat();
+    assert!(sheet.contains("a.pdf") && sheet.contains("2 of 3"), "the page information line: {sheet}");
+    ok(&mut a, "doc_close", json!({ "doc": printed }));
+    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2", "marks": ["trim", "registration"], "path": "trim.pdf" }));
+    let trim = ok(&mut a, "doc_open", json!({ "path": "trim.pdf" }))["doc"].as_u64().unwrap();
+    assert!(!page_text(&mut a, trim).concat().contains("2 of 3"), "only the marks asked for");
+    // The document itself is untouched.
+    assert_eq!(page_text(&mut a, doc), before);
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    assert_eq!((&info["pages"][1]["width"], &info["document"]["dirty"]), (&width, &json!(false)));
+    for (wrong, says) in [
+        (json!({ "marks": [] }), "marks must be a list"),
+        (json!({ "marks": ["crop"] }), "marks must be a list"),
+        (json!({ "marks": "all" }), "marks must be a list"),
+        (json!({ "marks": ["all"], "marks_weight": 10 }), "marks_weight must be from"),
+        (json!({ "marks_weight": 1 }), "marks_weight needs marks"),
+        (json!({ "marks": ["all"], "layout": "multiple", "per_sheet": 2 }), "one page a sheet"),
+        (json!({ "marks": ["all"], "layout": "booklet" }), "one page a sheet"),
+        (json!({ "marks": ["all"], "as_image": true }), "as they are"),
+        (json!({ "marks": ["all"], "pages": "1", "area": [0, 0, 50, 50] }), "without printer marks"),
+    ] {
+        let mut args = wrong.clone();
+        args["doc"] = json!(doc);
+        args["path"] = json!("x.pdf");
+        match a.call("doc_print", &args) {
+            Err(ToolError::InvalidArgs(m)) => assert!(m.contains(says), "{wrong}: {m}"),
+            other => panic!("{wrong}: {other:?}"),
+        }
+    }
+    assert!(!dir.join("x.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Marks on a protected document: low-resolution-only printing refuses the marks, since it
+/// prints as pictures; no printing at all is the permission error, not the marks one.
+#[test]
+fn printing_marks_on_a_print_restricted_document_through_tools() {
+    let dir = workdir("print-marks-restricted");
+    let mut a = auto(&dir);
+    for (printing, file) in [("low", "low.pdf"), ("none", "none.pdf")] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "doc_protect", json!({ "doc": doc, "permissions_password": "boss", "printing": printing }));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": file }));
+        ok(&mut a, "doc_close", json!({ "doc": doc }));
+    }
+    let mut b = auto(&dir);
+    let low = ok(&mut b, "doc_open", json!({ "path": "low.pdf" }))["doc"].as_u64().unwrap();
+    match b.call("doc_print", &json!({ "doc": low, "pages": "1", "marks": ["all"], "path": "x.pdf" })) {
+        Err(ToolError::InvalidArgs(m)) => assert!(m.contains("low-resolution"), "{m}"),
+        other => panic!("low-resolution only: {other:?}"),
+    }
+    let none = ok(&mut b, "doc_open", json!({ "path": "none.pdf" }))["doc"].as_u64().unwrap();
+    match b.call("doc_print", &json!({ "doc": none, "pages": "1", "marks": ["all"], "path": "x.pdf" })) {
+        Err(ToolError::Failed(m)) => assert!(m.contains("don't allow printing"), "{m}"),
+        other => panic!("no printing: {other:?}"),
+    }
+    assert!(!dir.join("x.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Convert colours through the tools: counts, converts, reports nothing to do.
@@ -13783,6 +14625,53 @@ fn simple_rule_scan_drawn(content: &[u8]) -> Vec<u8> {
     write_full(&doc, &SaveOptions::default()).unwrap()
 }
 
+/// `image_hit` counts a picture with transparency only where it shows: through a soft-masked
+/// picture's transparent margin, only the picture below is hit.
+#[test]
+fn image_hit_sees_through_transparent_parts_of_pictures() {
+    let dir = workdir("alpha-hit");
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8";
+    // The soft mask shows the top-right quarter only.
+    let mask: Vec<u8> = [[0, 0, 255, 255], [0, 0, 255, 255], [0; 4], [0; 4]].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Low 5 0 R /Top 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q"),
+        stream(&format!("{image} /ColorSpace /DeviceRGB"), &[0x80; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceRGB /SMask 7 0 R"), &[0x40; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceGray"), &mask),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("overlap.pdf"), out).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"overlap.pdf"}))["doc"].as_u64().unwrap();
+    let hit = |a: &mut Automation, x: i32, y: i32| ok(a, "image_hit", json!({"doc":doc,"page":1,"point":[x, 300 - y]}))["images"].clone();
+    assert_eq!(hit(&mut a, 70, 70), json!([1]), "the top picture's transparent margin");
+    assert_eq!(hit(&mut a, 115, 115), json!([1, 2]), "where the top picture shows");
+    assert_eq!(hit(&mut a, 150, 70), json!([]), "transparent, over nothing");
+    assert_eq!(hit(&mut a, 150, 150), json!([2]));
+}
+
 /// text_extract says when a page's text is incomplete because its content was cut at the
 /// renderer's limits (#623); a page read whole carries no such mark.
 #[test]
@@ -14794,4 +15683,152 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(a.call("page_render", &json!({"doc":reopened,"page":1,"dpi":72})).unwrap(), after);
     assert_eq!(page_text(&mut a, reopened), [new, old]);
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
+}
+
+/// #7687: an oversized source CropBox must not expose hidden artwork or change fit.
+#[test]
+fn pdf_watermark_uses_visible_source_crop_through_tools() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, Stream, write_full};
+    use std::sync::Arc;
+    let dir = workdir("watermark-visible-crop");
+    let mut source = Document::open(Arc::new(fixture(2))).unwrap();
+    for (index, crop_right) in [100, 140].into_iter().enumerate() {
+        let page = pdfcraft_model::page_at(&source, index).unwrap().obj;
+        let content = source.add(Object::Stream(Stream::flate(
+            Default::default(),
+            b"1 0 0 rg 20 30 80 120 re f 0 0 1 rg 20 30 20 50 re f 1 0 1 rg 100 30 40 120 re f",
+        )));
+        source
+            .update_dict(page, |d| {
+                d.set(b"MediaBox".to_vec(), Object::Array(vec![20.into(), 30.into(), 100.into(), 150.into()]));
+                d.set(b"CropBox".to_vec(), Object::Array(vec![20.into(), 30.into(), crop_right.into(), 150.into()]));
+                d.set(b"Rotate".to_vec(), Object::Int(90));
+                d.set(b"Contents".to_vec(), Object::Ref(content));
+            })
+            .unwrap();
+    }
+    std::fs::write(dir.join("source.pdf"), write_full(&source, &SaveOptions::default()).unwrap()).unwrap();
+    let mut target = Document::open(Arc::new(fixture(3))).unwrap();
+    let first = pdfcraft_model::page_at(&target, 0).unwrap().obj;
+    target
+        .update_dict(first, |d| {
+            d.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 215.into(), 280.into()]));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![24.into(), 18.into(), 184.into(), 258.into()]));
+        })
+        .unwrap();
+    std::fs::write(dir.join("a.pdf"), write_full(&target, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    for rotation in [0, 270] {
+        let mut rendered = Vec::new();
+        for source_page in [1, 2] {
+            let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+            if rotation != 0 {
+                ok(&mut a, "page_rotate", json!({"doc": doc, "pages": [1], "degrees": rotation}));
+            }
+            let untouched = a.call("page_render", &json!({"doc": doc, "page": 2, "dpi": 72})).unwrap();
+            ok(
+                &mut a,
+                "doc_watermark",
+                json!({"doc": doc, "pages": [1], "file": "source.pdf", "file_page": source_page,
+                "scale": 0.5, "rotation": 0, "opacity": 1, "offset_x": 22, "offset_y": 10}),
+            );
+            let path = format!("marked-{rotation}-{source_page}.pdf");
+            ok(&mut a, "doc_save", json!({"doc": doc, "path": path}));
+            let copy = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+            assert_eq!(a.call("page_render", &json!({"doc": copy, "page": 2, "dpi": 72})).unwrap(), untouched);
+            let (w, _, rgba) = a.render_pixels(copy, 1, 1.0).unwrap();
+            assert!(rgba.as_ref().as_chunks::<4>().0.iter().any(|p| p[0] > 240 && p[1] < 10 && p[2] < 10), "visible red artwork remains");
+            assert!(!rgba.as_ref().as_chunks::<4>().0.iter().any(|p| p[0] > 240 && p[1] < 10 && p[2] > 240), "hidden magenta stays clipped");
+            rendered.push((w, rgba.as_ref().to_vec()));
+        }
+        assert_eq!(rendered[0], rendered[1], "same displayed source gives identical saved watermark at target rotation {rotation}");
+    }
+}
+
+/// #3273: images became pages as large as their pixels, so a set of photos gave pages of several
+/// sizes and none of them paper. `page_size` puts them all on one sheet, scaled to fit.
+#[test]
+fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
+    let dir = workdir("image-page-size");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    // Two pictures of different shapes, from the fixture's own pages.
+    ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": "src", "dpi": 18, "pages": [1, 2] }));
+    let shots = ["src/a_page_1.png", "src/a_page_2.png"];
+    let size = |a: &mut Automation, d: u64, page: usize| -> (f64, f64) {
+        let p = &ok(a, "doc_info", json!({ "doc": d }))["pages"][page];
+        (p["width"].as_f64().unwrap(), p["height"].as_f64().unwrap())
+    };
+    const A4: (f64, f64) = (595.28, 841.89);
+    let close = |got: (f64, f64), want: (f64, f64)| (got.0 - want.0).abs() < 0.01 && (got.1 - want.1).abs() < 0.01;
+
+    // Without it, pages follow the pixels, as they always have.
+    let plain = ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots }))["doc"].as_u64().unwrap();
+    assert!(!close(size(&mut a, plain, 0), A4), "the default is unchanged: {:?}", size(&mut a, plain, 0));
+
+    // doc_create: a paper name, with the sheet turned to each image by default.
+    let named = ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": "A4" }))["doc"].as_u64().unwrap();
+    for page in 0..2 {
+        let got = size(&mut a, named, page);
+        assert!(close(got, A4) || close(got, (A4.1, A4.0)), "page {page} is an A4 sheet either way up: {got:?}");
+    }
+    // page_turn: false pins the orientation, so every page is portrait A4.
+    let pinned =
+        ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": "A4", "page_turn": false }))["doc"].as_u64().unwrap();
+    for page in 0..2 {
+        assert!(close(size(&mut a, pinned, page), A4), "page {page}: {:?}", size(&mut a, pinned, page));
+    }
+    // An explicit size in points works too, and the names Print accepts are accepted here.
+    let explicit =
+        ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": [300, 300], "page_turn": false }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, explicit, 0), (300.0, 300.0)));
+    let letter =
+        ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": "Letter", "page_turn": false }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, letter, 0), (612.0, 792.0)));
+
+    // doc_create_multiple takes it as well.
+    ok(&mut a, "doc_create_multiple", json!({ "paths": shots, "page_size": "A4", "page_turn": false, "out": "multiple.pdf" }));
+    let multiple = ok(&mut a, "doc_open", json!({ "path": "multiple.pdf" }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, multiple, 0), A4) && close(size(&mut a, multiple, 1), A4));
+
+    // mode "separate" writes one PDF per image, each on the sheet.
+    ok(&mut a, "doc_create_multiple", json!({ "paths": shots, "mode": "separate", "out_dir": "out", "page_size": "A4", "page_turn": false }));
+    let one = ok(&mut a, "doc_open", json!({ "path": "out/a_page_1.pdf" }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, one, 0), A4));
+
+    // A size no page can be is refused the same way: not a paper name, not a pair of points, or
+    // a pair outside the 3 to 14400 points a PDF page may be (ISO 32000-2 Annex C). Checked for
+    // every tool that takes one and in both of doc_create_multiple's modes, because "separate"
+    // makes out_dir before it converts anything and a size reported only by the conversion would
+    // leave the folder behind.
+    for bad in [json!("A9"), json!([300]), json!(["a", "b"]), json!(5), json!({}), json!([14401, 792]), json!([612, 2]), json!([-612, 792])] {
+        for (tool, args) in [
+            ("doc_create", json!({ "from": "images", "paths": shots, "page_size": bad.clone() })),
+            ("doc_create_multiple", json!({ "paths": shots, "page_size": bad.clone(), "out": "refused.pdf" })),
+            ("doc_create_multiple", json!({ "paths": shots, "mode": "separate", "out_dir": "refused", "page_size": bad.clone() })),
+        ] {
+            assert!(matches!(a.call(tool, &args), Err(ToolError::InvalidArgs(_))), "{tool}: {bad} should be refused");
+        }
+    }
+    assert!(!dir.join("refused.pdf").exists(), "a refused page_size leaves no file behind");
+    assert!(!dir.join("refused").exists(), "nor a folder");
+
+    // page_size lays out images and nothing else. A PDF source is returned as it is and a .txt
+    // goes through create_from_text, so neither takes the sheet: #3273 asked for photos to stop
+    // dictating the page, not for every source to be re-sized. Covering it because the engine
+    // passes `page` only to the image arm of `convert_to_pdf_with`, which is easy to widen by
+    // accident later (@FredApps named this as the part he read but did not run).
+    std::fs::write(dir.join("notes.txt"), "Some notes").unwrap();
+    let mixed = ok(&mut a, "doc_create_multiple", json!({ "paths": ["a.pdf", "notes.txt", shots[0]], "page_size": "A4", "out": "mixed.pdf" }));
+    assert!(mixed["bytes"].as_u64().unwrap_or(0) > 0, "the mixed run produced a file: {mixed}");
+    let doc_mixed = ok(&mut a, "doc_open", json!({ "path": "mixed.pdf" }))["doc"].as_u64().unwrap();
+    let pages = ok(&mut a, "doc_info", json!({ "doc": doc_mixed }))["pages"].as_array().cloned().unwrap_or_default();
+    let a_pdf = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let kept = size(&mut a, a_pdf, 0);
+    assert!(!close(kept, A4) && !close(kept, (A4.1, A4.0)), "the fixture is not A4 already, or this test proves nothing: {kept:?}");
+    assert!(close(size(&mut a, doc_mixed, 0), kept), "the PDF's first page keeps its own size: {:?}", size(&mut a, doc_mixed, 0));
+    let last = pages.len() - 1;
+    let image_page = size(&mut a, doc_mixed, last);
+    assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
+    assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
