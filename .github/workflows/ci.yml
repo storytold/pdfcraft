@@ -76,7 +76,6 @@ jobs:
         PDFCRAFT_REQUIRE_WINRES=1
         CARGO_PROFILE_DEV_DEBUG=0
         CARGO_PROFILE_TEST_DEBUG=0
-        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe
       # A cold run (a lockfile or toolchain change, or an evicted cache) took 89 of 90 minutes
       # (run 46809231999), so 120 leaves room for it and for the cache save. Windows checks what
       # differs by platform: the build (with resources) and the tests. Clippy runs on Linux in
