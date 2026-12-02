@@ -78,3 +78,9 @@ impl From<pdfcraft_sign::SignError> for EditError {
         EditError::Sign(e.to_string())
     }
 }
+
+impl From<pdfcraft_optimize::OptimizeError> for EditError {
+    fn from(e: pdfcraft_optimize::OptimizeError) -> Self {
+        EditError::Optimize(e.to_string())
+    }
+}

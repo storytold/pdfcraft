@@ -16,6 +16,8 @@ pub enum Step {
     RemoveHiddenInformation,
     /// Sanitize document.
     Sanitize,
+    /// Remove all JavaScript.
+    RemoveJavaScript,
     FlattenComments,
     FlattenFields,
     /// Add a text watermark (diagonal, 50% opaque).
@@ -40,6 +42,7 @@ impl Step {
             Step::ReduceFileSize,
             Step::RemoveHiddenInformation,
             Step::Sanitize,
+            Step::RemoveJavaScript,
             Step::FlattenComments,
             Step::FlattenFields,
             Step::AddWatermark(String::new()),
@@ -58,6 +61,7 @@ impl Step {
             Step::ReduceFileSize => "reduce_file_size",
             Step::RemoveHiddenInformation => "remove_hidden_information",
             Step::Sanitize => "sanitize",
+            Step::RemoveJavaScript => "remove_javascript",
             Step::FlattenComments => "flatten_comments",
             Step::FlattenFields => "flatten_fields",
             Step::AddWatermark(_) => "add_watermark",
@@ -75,6 +79,7 @@ impl Step {
             Step::ReduceFileSize => "Reduce file size",
             Step::RemoveHiddenInformation => "Remove hidden information",
             Step::Sanitize => "Sanitize document",
+            Step::RemoveJavaScript => "Remove all JavaScript",
             Step::FlattenComments => "Flatten comments",
             Step::FlattenFields => "Flatten form fields",
             Step::AddWatermark(_) => "Add watermark",
@@ -174,6 +179,7 @@ fn apply_step(s: &mut Session, id: DocId, step: &Step, log: &mut Vec<String>) ->
         }
         Step::RemoveHiddenInformation => Edit::RemoveHidden { which: crate::HIDDEN.to_vec() },
         Step::Sanitize => Edit::Sanitize,
+        Step::RemoveJavaScript => Edit::RemoveJavaScript,
         Step::FlattenComments => Edit::Flatten { comments: true, fields: false },
         Step::FlattenFields => Edit::Flatten { comments: false, fields: true },
         Step::AddWatermark(t) => {
@@ -201,7 +207,7 @@ fn apply_step(s: &mut Session, id: DocId, step: &Step, log: &mut Vec<String>) ->
     };
     // A step that finds nothing to do is not a failure. Any other error fails the file, so nothing is
     // published for it: the file would otherwise be passed on without the step it was asked to apply.
-    let removes = matches!(step, Step::RemoveHiddenInformation | Step::Sanitize);
+    let removes = matches!(step, Step::RemoveHiddenInformation | Step::Sanitize | Step::RemoveJavaScript);
     match s.apply(id, edit) {
         Ok(()) => log.push(step.label().to_string()),
         Err(EditError::Redact(pdfcraft_redact::RedactError::NothingToApply)) if removes => log.push(format!("{}: nothing to remove", step.label())),

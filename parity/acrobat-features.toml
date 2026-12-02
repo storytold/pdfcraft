@@ -7704,6 +7704,18 @@ evidence = ["crates/optimize/tests/optimize.rs::form_submit_import_and_reset_act
 notes = "PDF Optimizer ▸ Discard Objects, off by default. Removes /SubmitForm, /ImportData and /ResetForm actions from link, widget and bookmark /A, catalog /OpenAction, every /AA trigger and /Next chains; the actions after a removed one still run in order. An object that holds a form action more than 64 direct objects deep, chains form actions more than 64 deep, or makes the walk look at more than 100,000 action values, or a document that makes it look at more than 1,000,000 in all, stops the optimization with an error. Not changed: JavaScript that calls submitForm or resetForm (Discard all links, actions and JavaScript removes the JavaScript in links, widgets, /AA triggers, /OpenAction and the document's scripts), and XFA form submissions."
 
 [[feature]]
+id = "optimize.discard-javascript"
+title = "Remove all JavaScript"
+area = "K"
+tier = "P2"
+milestone = "M11"
+status = "shipped"
+commands = ["optimize.advanced"]
+tools = ["doc_optimize", "js_remove_all"]
+evidence = ["crates/optimize/tests/optimize.rs::removing_all_javascript_keeps_the_links_the_bookmarks_and_the_other_actions"]
+notes = "PDF Optimizer ▸ Discard Objects (discard_javascript, off by default), the js_remove_all tool and the Action Wizard's Remove all JavaScript step. Removes every ECMAScript action (/S /JavaScript) from link, widget and bookmark /A, catalog /OpenAction, every /AA trigger and /Next chains, the /JS of rendition actions (the /OP fallback, when present, stays; a rendition left with no /OP goes), and the document-level /JavaScript name tree. The links, bookmarks and other actions that ran the scripts stay, and a removed action's /Next actions take its place, so the rest of a chain still runs in order. Reports how many scripts it removed and where (document scripts, actions, renditions)."
+
+[[feature]]
 id = "optimize.flatten-form-fields"
 title = "Flatten form fields while optimizing"
 area = "K"

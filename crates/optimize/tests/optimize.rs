@@ -2620,6 +2620,70 @@ fn a_next_array_that_lists_itself_is_left_as_it_is() {
     }
 }
 
+#[test]
+fn removing_all_javascript_keeps_the_links_the_bookmarks_and_the_other_actions() {
+    let mut doc = Document::new_empty();
+    let p = page(&mut doc, &[], "");
+    let root = doc.root().unwrap();
+    // A document-level /JavaScript name tree with two entries.
+    let tree = doc.add(Object::Dict(with(
+        Dict::new(),
+        "Names",
+        Object::Array(vec![
+            Object::name("a"),
+            Object::String(pdfcraft_cos::PdfString::literal("app.alert(1)")),
+            Object::name("b"),
+            Object::String(pdfcraft_cos::PdfString::literal("app.alert(2)")),
+        ]),
+    )));
+    let names = doc.add(Object::Dict(with(Dict::new(), "JavaScript", Object::Ref(tree))));
+    let cat = doc.get(root).as_dict().cloned().unwrap();
+    doc.set(root, Object::Dict(with(cat, "Names", Object::Ref(names))));
+    // A link that goes to a page and then runs a script: the script goes, the page stays.
+    let link = doc.add(Object::Dict(with(
+        with(with(Dict::new(), "Subtype", Object::name("Link")), "A", with(action("GoTo"), "Next", action("JavaScript"))),
+        "D",
+        Object::Array(vec![Object::Ref(p), Object::name("Fit")]),
+    )));
+    // A rendition action that has both /JS and the /OP fallback: /OP stays.
+    let rendition = doc.add(Object::Dict(with(
+        with(action("Rendition"), "JS", Object::String(pdfcraft_cos::PdfString::literal("app.alert(3)"))),
+        "OP",
+        Object::String(pdfcraft_cos::PdfString::literal(b"fallback.op".to_vec())),
+    )));
+    let rendition_link = doc.add(Object::Dict(with(with(Dict::new(), "Subtype", Object::name("Link")), "A", Object::Ref(rendition))));
+    // A bookmark (outline item) that runs a script: the script goes, the bookmark stays.
+    let outline = doc.add(Object::Dict(with(
+        with(Dict::new(), "Title", Object::String(pdfcraft_cos::PdfString::literal(b"t".to_vec()))),
+        "A",
+        action("JavaScript"),
+    )));
+    doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(link), Object::Ref(rendition_link)]))).unwrap();
+    doc.update_dict(root, |c| c.set(b"Outlines".to_vec(), Object::Dict(with(Dict::new(), "First", Object::Ref(outline))))).unwrap();
+
+    let mut kept = doc.clone();
+    assert_eq!(optimize(&mut kept, &Settings::default()).unwrap().javascript, 0, "the option is off by default");
+    let c = pdfcraft_optimize::javascript::count(&kept);
+    assert_eq!((c.document_scripts, c.actions, c.renditions), (2, 2, 1), "{c:?}");
+
+    let r = optimize(&mut doc, &Settings { discard_javascript: true, ..Settings::default() }).unwrap();
+    assert_eq!(r.javascript, 5, "{r:?}");
+    // (a) the document-level /JavaScript tree is gone.
+    assert!(!dict(&doc, names).contains(b"JavaScript"), "{names:?}");
+    // (b) the link still goes to its page: the script's /Next took its place.
+    let a = dict(&doc, link).get(b"A").cloned().unwrap();
+    assert_eq!(kinds(&doc, Some(&a)), ["GoTo"], "{a:?}");
+    assert_eq!(a.as_dict().and_then(|d| d.get(b"Next")), None, "{a:?}");
+    assert_eq!(dict(&doc, link).get(b"D"), Some(&Object::Array(vec![Object::Ref(p), Object::name("Fit")])), "the destination stays");
+    // the bookmark keeps its title, loses its script.
+    assert!(!dict(&doc, outline).contains(b"A"), "{outline:?}");
+    // (c) the rendition keeps /OP.
+    let rend = dict(&doc, rendition);
+    assert!(!rend.contains(b"JS"), "{rend:?}");
+    let op = rend.get(b"OP").map(|o| doc.resolve(o));
+    assert_eq!(op.as_deref().and_then(|o| o.as_string()).map(|s| s.bytes.clone()), Some(b"fallback.op".to_vec()), "{rend:?}");
+}
+
 /// `referrers` actions whose `/Next` is one shared array of 2,000 actions, a submit among them.
 fn shared_next_array(referrers: usize) -> Document {
     let mut doc = Document::new_empty();

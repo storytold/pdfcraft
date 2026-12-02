@@ -79,7 +79,7 @@ struct Toggle {
     effect: Effect,
 }
 
-static TOGGLES: [Toggle; 20] = [
+static TOGGLES: [Toggle; 21] = [
     Toggle {
         tab: 1,
         key: "linksactionsscripts",
@@ -116,6 +116,12 @@ static TOGGLES: [Toggle; 20] = [
         key: "discard_form_actions",
         label: "Discard all form submission, import and reset actions",
         effect: Effect::Setting(|s| s.discard_form_actions, |s, on| s.discard_form_actions = on),
+    },
+    Toggle {
+        tab: 1,
+        key: "discard_javascript",
+        label: "Discard all JavaScript",
+        effect: Effect::Setting(|s| s.discard_javascript, |s, on| s.discard_javascript = on),
     },
     Toggle { tab: 1, key: "bookmarks", label: "Discard bookmarks", effect: Effect::Discard(Hidden::Bookmarks) },
     Toggle { tab: 1, key: "formfields", label: "Flatten form fields", effect: Effect::Discard(Hidden::FormFields) },

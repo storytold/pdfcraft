@@ -758,6 +758,13 @@ pub fn tools() -> Vec<ToolDef> {
             &["doc"],
         )),
         t(
+            "js_remove_all",
+            "Remove all JavaScript",
+            "Remove every ECMAScript action and the document-level /JavaScript name tree; the links, bookmarks and other actions that ran them stay. A removed action's /Next actions take its place, so the rest of a chain still runs in order. A rendition action that has both /JS and the /OP fallback keeps /OP. Fails when the document holds no scripts. Undoable until saved.",
+        )
+        .destructive()
+        .with(schema(json!({ "doc": doc() }), &["doc"])),
+        t(
             "doc_audit_redactions",
             "Audit faux redactions",
             "Find faux redactions: opaque covers painted over text that is still extractable (filled rectangles, thick marker-style strokes, dark opaque Highlight annotations), text whited out under an opaque white rectangle, and /Redact annotations that were marked but never applied. Paint-order and colour-aware: a cover counts only when painted after the text and dark enough to hide it (page backgrounds and light shading are not flagged); a white rectangle over dark text is reported apart. Each finding reports the 1-based page, the kind (covered-text, hidden-under-white or unapplied-mark), the rectangle, and the hidden text. Fails closed: unreadable content is an error, never a clean bill. A properly applied redaction removes the text and never flags.",

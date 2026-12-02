@@ -41,6 +41,7 @@ mod external_refs;
 mod form_actions;
 pub mod fragments;
 mod images;
+pub mod javascript;
 mod links;
 mod pool;
 mod samples;
@@ -221,6 +222,9 @@ pub struct Settings {
     pub discard_print_settings: bool,
     /// Remove form submission, import and reset actions; the fields and links that ran them stay.
     pub discard_form_actions: bool,
+    /// Remove every ECMAScript action and the document-level `/JavaScript` name tree; the links,
+    /// bookmarks and other actions that ran them stay.
+    pub discard_javascript: bool,
     /// Flate-compress streams stored without a filter, and strip a redundant outer ASCII85 or
     /// ASCIIHex layer from streams that have one.
     pub flate_unencoded: bool,
@@ -263,6 +267,7 @@ impl Default for Settings {
             discard_search_index: false,
             discard_print_settings: false,
             discard_form_actions: false,
+            discard_javascript: false,
             flate_unencoded: true,
             object_streams: true,
             lzw_to_flate: true,
@@ -333,6 +338,8 @@ pub struct Report {
     pub print_settings: usize,
     /// Form submission, import and reset actions removed.
     pub form_actions: usize,
+    /// ECMAScript actions and document-level scripts removed.
+    pub javascript: usize,
     pub streams_compressed: usize,
     /// Streams whose LZW compression was replaced with Flate (Clean Up).
     pub lzw_streams: usize,
@@ -455,6 +462,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     if settings.discard_form_actions {
         report.form_actions = form_actions::discard(doc)?;
     }
+    report.javascript = javascript::discard_if(settings.discard_javascript, doc)?;
     if settings.remove_invalid_links {
         let (l, b) = links::remove_invalid(doc, &pages)?;
         report.invalid_links = l;
