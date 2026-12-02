@@ -588,6 +588,29 @@ pub fn available() -> bool {
     ocrs_loaded() || Models::find().is_some() || tesseract_engine(configured.as_deref()).is_some()
 }
 
+/// The languages the available engines read, as `(code, name)` pairs: the ocrs languages
+/// (always first), plus, when Tesseract is available, the ones its `--list-langs` reports
+/// that PdfCraft offers. Deduplicated by code: an ocrs entry wins over a Tesseract one with
+/// the same code. This may run the (cached) Tesseract probe; the tools and tests call it.
+pub fn all_languages() -> Vec<(String, String)> {
+    all_languages_for(&OcrSettings::default())
+}
+
+/// [`all_languages`] for the location a job's `settings` name: `settings.tesseract_path`
+/// when set, else the environment variable, else the PATH, as [`recognizers`] decides it.
+pub fn all_languages_for(settings: &OcrSettings) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = LANGUAGES.iter().map(|(c, n)| (c.to_string(), n.to_string())).collect();
+    let configured = configured_tesseract(settings);
+    if let Some(engine) = tesseract_engine(configured.as_deref()) {
+        for (code, name) in engine.languages() {
+            if !out.iter().any(|(c, _)| c == &code) {
+                out.push((code, name));
+            }
+        }
+    }
+    out
+}
+
 /// Why `engine` cannot run right now, named for the UI's tooltips (the Engine dropdown
 /// disables the choice with this text); `None` when it can. The app UI has no Tesseract
 /// location field of its own, so this judges the environment variable, exactly like
@@ -1464,6 +1487,45 @@ mod tests {
         assert!(!tesseract.available, "{tesseract:?}");
         assert!(tesseract.why_not.as_deref().is_some_and(|why| why.contains("not/a/program")), "{tesseract:?}");
         assert_eq!(tesseract.program.as_deref(), Some("not/a/program"));
+    }
+
+    /// The tools' language list is the union of the available engines' languages: the ocrs
+    /// entry is always there, exactly once (a Tesseract `en` never duplicates it), and every
+    /// entry names a non-empty code and name.
+    #[test]
+    fn all_languages_always_holds_the_ocrs_entry_once() {
+        let langs = all_languages();
+        assert!(langs.iter().any(|(c, n)| c == "en" && n == "English"), "{langs:?}");
+        assert_eq!(langs.iter().filter(|(c, _)| c == "en").count(), 1, "deduplicated by code: {langs:?}");
+        for (c, n) in &langs {
+            assert!(!c.is_empty() && !n.is_empty(), "{langs:?}");
+        }
+    }
+
+    /// A Tesseract that answers joins the union: its allow-listed languages appear by their
+    /// ISO code and English name (a machine with `slv` offers Slovenian, #7463), and its
+    /// non-offered packs (osd) stay out. The location is named by the settings, so no
+    /// environment is touched (Unix: a fake program; the probe runs a real process).
+    #[cfg(unix)]
+    #[test]
+    fn all_languages_includes_the_tesseract_languages_when_the_program_answers() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-engine-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("tesseract-fake");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--list-langs\" ]; then\n  echo 'List of available languages (3):'\n  echo eng\n  echo slv\n  echo osd\nfi\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = OcrSettings { tesseract_path: Some(script.to_string_lossy().into_owned()), ..Default::default() };
+        let langs = all_languages_for(&settings);
+        assert!(langs.iter().any(|(c, n)| c == "sl" && n == "Slovenian"), "Slovenian is offered: {langs:?}");
+        assert_eq!(langs.iter().filter(|(c, _)| c == "en").count(), 1, "deduplicated: {langs:?}");
+        assert!(!langs.iter().any(|(c, _)| c == "osd"), "non-offered packs stay out: {langs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What the interface sees of the cache: a fresh answer as is, an expired failed probe as

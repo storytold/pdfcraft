@@ -27,8 +27,9 @@ const MAX_STDERR: u64 = 256 * 1024;
 /// is truncated at the cap — corrupt or runaway output must not become unbounded memory in
 /// the word list, the text layer and the review UI.
 pub const MAX_WORDS: usize = 50_000;
-/// Tesseract's code for each language PdfCraft offers (ISO 639-1 → tessdata name). Only these
-/// codes ever reach the process, whatever the settings say.
+/// Tesseract's code for each language PdfCraft offers (ISO 639-1 → tessdata name): the
+/// ISO 639-1 codes with a standard tessdata pack. Only these codes ever reach the process,
+/// whatever the settings say, and only the ones `--list-langs` reports are offered.
 pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("en", "eng"),
     ("de", "deu"),
@@ -42,6 +43,91 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("ko", "kor"),
     ("ar", "ara"),
     ("nl", "nld"),
+    ("af", "afr"),
+    ("am", "amh"),
+    ("as", "asm"),
+    ("az", "aze"),
+    ("be", "bel"),
+    ("bg", "bul"),
+    ("bn", "ben"),
+    ("bo", "bod"),
+    ("br", "bre"),
+    ("bs", "bos"),
+    ("ca", "cat"),
+    ("cs", "ces"),
+    ("cy", "cym"),
+    ("da", "dan"),
+    ("dv", "div"),
+    ("el", "ell"),
+    ("eo", "epo"),
+    ("et", "est"),
+    ("eu", "eus"),
+    ("fa", "fas"),
+    ("fi", "fin"),
+    ("fo", "fao"),
+    ("fy", "fry"),
+    ("gl", "glg"),
+    ("gu", "guj"),
+    ("he", "heb"),
+    ("hi", "hin"),
+    ("hr", "hrv"),
+    ("ht", "hat"),
+    ("hu", "hun"),
+    ("hy", "hye"),
+    ("id", "ind"),
+    ("jv", "jav"),
+    ("ka", "kat"),
+    ("kk", "kaz"),
+    ("km", "khm"),
+    ("kn", "kan"),
+    ("ku", "kmr"),
+    ("ky", "kir"),
+    ("la", "lat"),
+    ("lb", "ltz"),
+    ("lo", "lao"),
+    ("lt", "lit"),
+    ("lv", "luv"),
+    ("mk", "mkd"),
+    ("ml", "ml"),
+    ("mm", "mya"),
+    ("mr", "mar"),
+    ("mt", "mlt"),
+    ("my", "mya"),
+    ("ne", "npi"),
+    ("ny", "nya"),
+    ("or", "ori"),
+    ("pa", "pan"),
+    ("pl", "pol"),
+    ("ps", "pus"),
+    ("qu", "que"),
+    ("ro", "ron"),
+    ("sa", "san"),
+    ("si", "sin"),
+    ("sk", "slk"),
+    ("sl", "slv"),
+    ("sq", "sqi"),
+    ("sr", "srp"),
+    ("st", "tso"),
+    ("su", "sun"),
+    ("sw", "swa"),
+    ("ta", "tam"),
+    ("te", "tel"),
+    ("tg", "tgk"),
+    ("th", "tha"),
+    ("ti", "tir"),
+    ("tl", "tgl"),
+    ("to", "ton"),
+    ("tr", "tur"),
+    ("ts", "tsn"),
+    ("tt", "tat"),
+    ("uk", "ukr"),
+    ("ur", "urd"),
+    ("uz", "uzb"),
+    ("vi", "vie"),
+    ("xh", "xhosa"),
+    ("yi", "yid"),
+    ("yo", "yor"),
+    ("zu", "zul"),
 ];
 
 /// English names for [`LANGUAGE_CODES`] (dropdowns show code + name).
@@ -58,6 +144,91 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("ko", "Korean"),
     ("ar", "Arabic"),
     ("nl", "Dutch"),
+    ("af", "Afrikaans"),
+    ("am", "Amharic"),
+    ("as", "Assamese"),
+    ("az", "Azerbaijani"),
+    ("be", "Belarusian"),
+    ("bg", "Bulgarian"),
+    ("bn", "Bengali"),
+    ("bo", "Tibetan"),
+    ("br", "Breton"),
+    ("bs", "Bosnian"),
+    ("ca", "Catalan"),
+    ("cs", "Czech"),
+    ("cy", "Welsh"),
+    ("da", "Danish"),
+    ("dv", "Dhivehi"),
+    ("el", "Greek"),
+    ("eo", "Esperanto"),
+    ("et", "Estonian"),
+    ("eu", "Basque"),
+    ("fa", "Persian"),
+    ("fi", "Finnish"),
+    ("fo", "Faroese"),
+    ("fy", "Frisian"),
+    ("gl", "Galician"),
+    ("gu", "Gujarati"),
+    ("he", "Hebrew"),
+    ("hi", "Hindi"),
+    ("hr", "Croatian"),
+    ("ht", "Haitian"),
+    ("hu", "Hungarian"),
+    ("hy", "Armenian"),
+    ("id", "Indonesian"),
+    ("jv", "Javanese"),
+    ("ka", "Georgian"),
+    ("kk", "Kazakh"),
+    ("km", "Khmer"),
+    ("kn", "Kannada"),
+    ("ku", "Kurdish"),
+    ("ky", "Kyrgyz"),
+    ("la", "Latin"),
+    ("lb", "Luxembourgish"),
+    ("lo", "Lao"),
+    ("lt", "Lithuanian"),
+    ("lv", "Latvian"),
+    ("mk", "Macedonian"),
+    ("ml", "Malayalam"),
+    ("mm", "Burmese"),
+    ("mr", "Marathi"),
+    ("mt", "Maltese"),
+    ("my", "Burmese"),
+    ("ne", "Nepali"),
+    ("ny", "Chichewa"),
+    ("or", "Odia"),
+    ("pa", "Punjabi"),
+    ("pl", "Polish"),
+    ("ps", "Pashto"),
+    ("qu", "Quechua"),
+    ("ro", "Romanian"),
+    ("sa", "Sanskrit"),
+    ("si", "Sinhala"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("sq", "Albanian"),
+    ("sr", "Serbian"),
+    ("st", "Sotho"),
+    ("su", "Sundanese"),
+    ("sw", "Swahili"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("tg", "Tajik"),
+    ("th", "Thai"),
+    ("ti", "Tigrinya"),
+    ("tl", "Tagalog"),
+    ("to", "Tonga"),
+    ("tr", "Turkish"),
+    ("ts", "Tswana"),
+    ("tt", "Tatar"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("uz", "Uzbek"),
+    ("vi", "Vietnamese"),
+    ("xh", "Xhosa"),
+    ("yi", "Yiddish"),
+    ("yo", "Yoruba"),
+    ("zu", "Zulu"),
 ];
 
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
@@ -271,7 +442,9 @@ impl TesseractCli {
 
     /// The program at a user-configured `path`, if it is usable there: only an absolute path
     /// to an existing, executable file is accepted (a directory, a missing file or a relative
-    /// path is unavailable, never a panic), and it must answer `--list-langs`.
+    /// path is unavailable, never a panic), and it must answer `--list-langs` with at least
+    /// one language PdfCraft offers (a program that reports only packs PdfCraft does not
+    /// offer cannot read any offered language, so it is unavailable, never a panic).
     pub fn at(program: PathBuf) -> Option<TesseractCli> {
         if !program_is_executable(&program) {
             return None;
@@ -283,9 +456,10 @@ impl TesseractCli {
         Some(t)
     }
 
-    /// The program this machine offers, if it answers `--list-langs`: the user-configured
-    /// location ([`configured_path`] / `$PDFCRAFT_TESSERACT`) when valid, else the first
-    /// absolute PATH entry that holds an executable `tesseract`.
+    /// The program this machine offers, if it answers `--list-langs` with at least one
+    /// language PdfCraft offers: the user-configured location ([`configured_path`] /
+    /// `$PDFCRAFT_TESSERACT`) when valid, else the first absolute PATH entry that holds an
+    /// executable `tesseract`.
     ///
     /// # The PATH-lookup risk
     ///
@@ -303,19 +477,28 @@ impl TesseractCli {
     }
 
     /// Run `tesseract --list-langs` and parse it; also decides [`TesseractCli::available`].
+    /// The answer is the allow-listed subset: only the packs [`LANGUAGE_CODES`] maps (by
+    /// tessdata name) are offered, each as its ISO code and English name — a pack the
+    /// program reports but PdfCraft does not offer (or does not map) is never offered, so a
+    /// language a caller picks is one `recognize` can actually run.
     fn list_langs(&self) -> Result<Vec<(String, String)>, OcrError> {
         let (out, err) = self.run_capture(&["--list-langs"], self.timeout, self.max_output)?;
         let codes = list_langs_from(&out, &err);
         if codes.is_empty() {
             return Err(OcrError::NoTesseract("--list-langs reported no languages".into()));
         }
-        Ok(codes
-            .into_iter()
-            .map(|c| {
-                let name = LANGUAGE_NAMES.iter().find(|(k, _)| *k == c.as_str()).map(|(_, n)| (*n).to_string()).unwrap_or_else(|| c.clone());
-                (c, name)
-            })
-            .collect())
+        let mut offered = Vec::new();
+        for code in &codes {
+            let Some((iso, _)) = LANGUAGE_CODES.iter().find(|(_, tessdata)| *tessdata == code) else {
+                continue;
+            };
+            let name = LANGUAGE_NAMES.iter().find(|(k, _)| k == iso).map(|(_, n)| *n).unwrap_or(iso);
+            offered.push((iso.to_string(), name.to_string()));
+        }
+        if offered.is_empty() {
+            return Err(OcrError::NoTesseract(format!("--list-langs reported {} languages, none of which PdfCraft offers", codes.len())));
+        }
+        Ok(offered)
     }
 
     /// The program's first `--version` line (named by `ocr_status`); `None` when the program
@@ -451,8 +634,8 @@ impl Recognizer for TesseractCli {
         "tesseract"
     }
 
-    /// Whether the program answers `--list-langs` (remembered; one process at most after the
-    /// first call).
+    /// Whether the program answers `--list-langs` with at least one language PdfCraft offers
+    /// (remembered; one process at most after the first call).
     fn available(&self) -> bool {
         match self.probed.load(Ordering::Relaxed) {
             1 => true,
@@ -685,13 +868,28 @@ mod tests {
         assert_eq!(language_code("ja"), "jpn");
         assert_eq!(language_code("ko"), "kor");
         assert_eq!(language_code("nl"), "nld");
+        // #7463: Slovenian and the other standard-pack codes the allow-list gained.
+        assert_eq!(language_code("sl"), "slv");
+        assert_eq!(language_code("cs"), "ces");
+        assert_eq!(language_code("hr"), "hrv");
+        assert_eq!(language_code("sk"), "slk");
+        assert_eq!(language_code("pl"), "pol");
+        assert_eq!(language_code("hu"), "hun");
         assert_eq!(language_code("klingon"), "eng", "unknown → eng");
         assert_eq!(language_code(""), "eng");
         // The security property: whatever the settings say, only allow-listed codes reach a
         // process.
-        for code in ["en", "de", "fr", "es", "it", "pt", "ru", "zh", "ja", "ko", "ar", "nl", "klingon", "", " eng ", "EN/;rm"] {
+        for code in [
+            "en", "de", "fr", "es", "it", "pt", "ru", "zh", "ja", "ko", "ar", "nl", "sl", "cs", "hr", "sk", "pl", "hu", "klingon", "", " eng ",
+            "EN/;rm",
+        ] {
             let mapped = language_code(code);
             assert!(LANGUAGE_CODES.iter().any(|(_, v)| *v == mapped), "{code:?} → {mapped:?} is not allow-listed");
+        }
+        // Every table row maps to a row's own name (the two tables stay in step).
+        for (iso, tessdata) in LANGUAGE_CODES {
+            assert!(LANGUAGE_NAMES.iter().any(|(k, _)| k == iso), "{iso:?} has no name");
+            assert!(!tessdata.is_empty(), "{iso:?} maps to an empty tessdata name");
         }
     }
 
@@ -788,6 +986,37 @@ mod tests {
         let langs = t.languages();
         assert!(!langs.is_empty());
         assert!(langs.iter().all(|(c, n)| !c.is_empty() && !n.is_empty()), "{langs:?}");
+    }
+
+    /// The engine offers the allow-listed subset of what `--list-langs` reports: each as
+    /// its ISO code and English name, in the reported order; packs PdfCraft does not offer
+    /// (osd, cmr) stay out (Unix: a fake program). #7463: a machine with `slv` offers
+    /// Slovenian.
+    #[cfg(unix)]
+    #[test]
+    fn offered_languages_are_the_allow_listed_subset_of_the_listing() {
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-list");
+        std::fs::write(&script, "#!/bin/sh\nif [ \"$1\" = \"--list-langs\" ]; then\n  echo 'List of available languages (4):'\n  echo eng\n  echo slv\n  echo osd\n  echo cmr\nfi\n").unwrap();
+        make_executable(&script);
+        let t = TesseractCli::new(script);
+        assert!(t.available(), "eng and slv are offered, so the engine is available");
+        let langs = t.languages();
+        assert_eq!(langs, vec![("en".to_string(), "English".to_string()), ("sl".to_string(), "Slovenian".to_string())], "{langs:?}");
+    }
+
+    /// A program that answers `--list-langs` with no language PdfCraft offers is
+    /// unavailable: it cannot read any offered language, so it is never run (Unix: a fake
+    /// program).
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_without_offered_languages_is_unavailable() {
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-osd-only");
+        std::fs::write(&script, "#!/bin/sh\nif [ \"$1\" = \"--list-langs\" ]; then\n  echo 'List of available languages (1):'\n  echo osd\nfi\n")
+            .unwrap();
+        make_executable(&script);
+        assert!(TesseractCli::at(script).is_none());
     }
 
     #[cfg(unix)]
