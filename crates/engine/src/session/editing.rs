@@ -553,8 +553,11 @@ impl Session {
     /// than the open document's: the user's layer choices then follow their layers by name, as
     /// after the save itself, and the layer list is read again whatever `scope` was.
     fn refresh_restored(doc: &mut Document, scope: Scope) -> Result<(), EditError> {
-        let renumbered =
-            !doc.info.layers.is_empty() && doc.editor.as_ref().is_some_and(|e| layer_ids(&e.cos).iter().ne(doc.info.layers.iter().map(|l| &l.id)));
+        let changed_base =
+            doc.editor.as_ref().is_some_and(|editor| doc.attachment_basis.upgrade().is_none_or(|base| !Arc::ptr_eq(&base, editor.cos.bytes())));
+        let renumbered = changed_base
+            || (!doc.info.layers.is_empty()
+                && doc.editor.as_ref().is_some_and(|e| layer_ids(&e.cos).iter().ne(doc.info.layers.iter().map(|l| &l.id))));
         if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
     }
 
@@ -809,7 +812,9 @@ impl Session {
                 *field = value;
             }
         }
+        crate::document::sync_attachment_objects(&editor.cos, &mut info.attachments);
         doc.info = info;
+        doc.attachment_basis = Arc::downgrade(editor.cos.bytes());
         doc.config.print_layers = print_preview_layers(Some(&editor.cos), &doc.info.layers);
         doc.fonts_stale = false;
         let mut form = pdfcraft_forms::fields(&editor.cos);
