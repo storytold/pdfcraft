@@ -40,18 +40,20 @@ pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>) -> 
     for _ in 0..=MAX_DEPTH {
         let childless = drop_once(doc, &removed)?;
         let mut deleted = Vec::new();
+        let mut own = HashSet::new();
         for field in childless {
             if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == field) {
                 deleted.extend(crate::field_and_ancestors(doc, field));
+                own.insert(field);
                 pdfcraft_forms::delete_field_object(doc, field)?;
             }
         }
         if deleted.is_empty() {
             break;
         }
-        // An ancestor the form keeps (it has other kids) is not removed.
-        let in_form: HashSet<ObjRef> = pdfcraft_forms::fields(doc).iter().flat_map(|f| crate::field_and_ancestors(doc, f.obj)).collect();
-        for f in deleted.into_iter().filter(|f| !in_form.contains(f)) {
+        // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is.
+        let in_form = crate::kept_by_form(doc);
+        for f in deleted.into_iter().filter(|f| own.contains(f) || !in_form.contains(f)) {
             removed.insert(f);
             emptied_fields.insert(f);
         }

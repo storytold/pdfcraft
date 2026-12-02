@@ -791,9 +791,11 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // The fields deleted and their ancestors: an ancestor left without kids goes with its field,
     // and can hold the value the field inherited.
     let mut deleted_fields: HashSet<ObjRef> = HashSet::new();
+    let mut deleted_own: HashSet<ObjRef> = HashSet::new();
     for field in &doomed_fields {
         if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == *field) {
             deleted_fields.extend(field_and_ancestors(doc, *field));
+            deleted_own.insert(*field);
             pdfcraft_forms::delete_field_object(doc, *field)?;
             report.fields += 1;
         }
@@ -848,12 +850,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // references go, and any other reference that would keep a removed annotation or field in a
     // full save refuses the redaction. Images and forms aren't checked here: one another page
     // still draws stays on purpose.
-    let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() {
-        HashSet::new()
-    } else {
-        pdfcraft_forms::fields(doc).iter().flat_map(|f| field_and_ancestors(doc, f.obj)).collect()
-    };
-    let removed: HashSet<ObjRef> = gone.into_iter().chain(deleted_fields.into_iter().filter(|f| !in_form.contains(f))).collect();
+    // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is.
+    let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() { HashSet::new() } else { kept_by_form(doc) };
+    let removed: HashSet<ObjRef> =
+        gone.into_iter().chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f))).collect();
     report.tags += reachable::drop_references(doc, &removed)?;
 
     // 4. The boxes.
@@ -926,6 +926,28 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // rewritten file is a different file from its source, so it gets a new identifier.
     doc.require_full_save_with_new_id();
     Ok(report)
+}
+
+/// The fields the form keeps: each one it still lists, and the ancestors above it whose `/Kids`
+/// list the one below. A `/Parent` alone keeps nothing: a field the form still lists can name a
+/// deleted field as its parent, which would otherwise keep that field and its value out of the
+/// cleanup and in the saved file (#7885).
+fn kept_by_form(doc: &Document) -> HashSet<ObjRef> {
+    let mut kept = HashSet::new();
+    for f in pdfcraft_forms::fields(doc) {
+        let mut child = f.obj;
+        kept.insert(child);
+        for _ in 0..64 {
+            let Some(parent) = doc.get(child).as_dict().and_then(|d| d.reference(b"Parent")) else { break };
+            let kids = doc.get(parent).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k)));
+            if !kids.is_some_and(|k| k.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref().is_some_and(|r| r.num == child.num)))) {
+                break;
+            }
+            kept.insert(parent);
+            child = parent;
+        }
+    }
+    kept
 }
 
 /// Field `field` and the fields above it through `/Parent`, as deep as the form deletes them.

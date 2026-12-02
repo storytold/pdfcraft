@@ -1202,6 +1202,33 @@ fn a_removed_comment_another_reference_keeps_refuses_the_redaction() {
     assert_eq!(marks(&doc).len(), before, "a refused redaction changes nothing");
 }
 
+/// A field the form lists names the redacted field as its `/Parent`, though that field's `/Kids`
+/// don't list it (#7885). The redacted field is deleted, and the survivor's `/Parent` must not keep
+/// it in the form's eyes: either its value leaves the saved file, or Apply refuses unchanged.
+#[test]
+fn a_deleted_field_a_surviving_field_names_as_parent_does_not_stay() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 9 0 R] >>",
+        "",
+        "/Annots [8 0 R 9 0 R]",
+        vec![
+            b"<< /FT /Tx /T (Name) /V (PARENTSECRETV) /Kids [8 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Other) /V (kept) /Parent 7 0 R /Rect [200 200 250 220] /P 3 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    let before = marks(&doc).len();
+    match apply(&mut doc, None) {
+        Ok(_) => assert!(!full_save_holds(&doc, b"PARENTSECRETV"), "the survivor's /Parent kept the redacted field"),
+        Err(refused) => {
+            assert!(matches!(refused, RedactError::StillReferred { removed: 7, by: Some(9) }), "{refused:?}");
+            assert_eq!(marks(&doc).len(), before, "a refused redaction changes nothing");
+        }
+    }
+}
+
 /// A reset button the mark misses resets only the redacted field (#7885). With that field gone its
 /// action must not list no fields, which readers (ours too) take for every field, the surviving
 /// ones included: it goes, and the action after it still runs.
