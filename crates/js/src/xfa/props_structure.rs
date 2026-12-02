@@ -292,6 +292,20 @@ impl XHost {
         if from == node && within(parent, &path) {
             return Err("an object can't be put inside itself");
         }
+        // Whether the list can take it is known before anything moves, from the places as they
+        // are now: the element and everything under it within [`MAX_PATH`] steps of the node,
+        // the parent within [`MAX_MULTI`] occurrences, room for one more of the class (the
+        // element itself counts once when it moves within its own list), and both objects' own
+        // copies of their elements within the copy budget.
+        let tag = tag_of(&path).to_string();
+        let same_list = from == node && parent_of(&path) == parent;
+        let have = template_children_tags(self, node, parent).iter().filter(|t| **t == tag).count();
+        let fits = steps(parent).len().saturating_add(1).saturating_add(self.height(from, &path)) <= MAX_PATH
+            && steps(parent).iter().all(|(_, i)| *i < MAX_MULTI)
+            && have.saturating_sub(usize::from(same_list && template_prop_at(self, from, &path).is_some())) < MAX_MULTI;
+        if !fits || self.own_props(node).is_none() || self.own_props(from).is_none() {
+            return Err("the list can't take more");
+        }
         // A sibling named as the place to insert before is found again after the move takes
         // the element out (its own occurrence may move up one).
         let before = before.map(|b| {
@@ -321,15 +335,6 @@ impl XHost {
             .filter(|(_, (_, to, here))| *to == from && within(here, &path))
             .map(|(k, (_, _, here))| (*k, here.get(path.len()..).unwrap_or_default().to_string()))
             .collect();
-        // Whether the list can take it is known before anything moves: the parent within
-        // [`MAX_PATH`] steps and [`MAX_MULTI`] occurrences, room for one more of the class, and
-        // both objects' own copies of their elements within the copy budget.
-        let fits = steps(&parent).len() < MAX_PATH
-            && steps(&parent).iter().all(|(_, i)| *i < MAX_MULTI)
-            && template_children_tags(self, node, &parent).iter().filter(|t| **t == tag_of(&path)).count() < MAX_MULTI;
-        if !fits || self.own_props(node).is_none() || self.own_props(from).is_none() {
-            return Err("the list can't take more");
-        }
         let (element, writes) = self.take(from, &path).ok_or("the object is not in the form")?;
         let up = parent_of(&path).to_string();
         let Some(at) = self.put(node, &parent, before.as_deref(), element.clone(), writes.clone()) else {
@@ -344,10 +349,30 @@ impl XHost {
                 e.2 = format!("{at}{rest}");
             }
         }
-        if self.structure.holders.contains(&from) {
+        // Only a holder's own element takes the holder's references along; an element under
+        // it leaves the rest of the holder where it is.
+        if self.structure.holders.contains(&from) && !path.contains('/') {
             self.structure.moved.insert(from, (path, node, at.clone()));
         }
         Ok(at)
+    }
+
+    /// How many levels the element at `path` of node `node` has under it: in the object's
+    /// elements and in what the run wrote below it.
+    fn height(&self, node: usize, path: &str) -> usize {
+        fn below(p: &XfaProp, depth: usize) -> usize {
+            if depth >= MAX_PATH {
+                return depth;
+            }
+            p.children.iter().map(|c| below(c, depth + 1)).max().unwrap_or(depth)
+        }
+        let tree = template_prop_at(self, node, path).map_or(0, |p| below(p, 0));
+        let own = steps(path).len();
+        let written = self
+            .prop_writes
+            .get(&node)
+            .map_or(0, |w| w.keys().filter(|k| within(k, path)).map(|k| steps(k).len().saturating_sub(own)).max().unwrap_or(0));
+        tree.max(written)
     }
 
     /// A holder object outside the form for `element`: its index, `None` past the run's limits.
@@ -481,7 +506,8 @@ fn put_into(args: &[JsValue], r: &JsObject, ctx: &mut Context, before: bool) -> 
     };
     let at = if before {
         match property_arg(&arg(args, 1), ctx)? {
-            Some((n, p)) if n == node && parent_of(&p) == parent => Some(p),
+            // One the list has: a default it doesn't have yet is no place to insert before.
+            Some((n, p)) if n == node && parent_of(&p) == parent && template_prop_at(&host(ctx)?.borrow(), n, &p).is_some() => Some(p),
             _ => return Err(general_error(ctx, "the object to insert before is not in this list")),
         }
     } else {

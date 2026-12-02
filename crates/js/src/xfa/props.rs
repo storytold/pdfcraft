@@ -1415,11 +1415,10 @@ fn nodes_object(ctx: &mut Context, node: usize, path: &str) -> JsResult<JsValue>
     let paths: Vec<(usize, String)> = {
         let h = host(ctx)?.borrow();
         // A list's entries: the list state's, else the template's.
-        if let Some(list) = list_paths(&h, node, path) {
-            drop(h);
-            return list_object(ctx, list.into_iter().map(|p| (node, p)).collect());
+        match list_paths(&h, node, path) {
+            Some(list) => list.into_iter().map(|p| (node, p)).collect(),
+            None => reachable_children(&h, node, path).into_iter().map(|(at, _)| (node, at)).collect(),
         }
-        reachable_children(&h, node, path).into_iter().map(|(at, _)| (node, at)).collect()
     };
     let list = list_object(ctx, paths)?;
     list_methods(ctx, &list, node, path)?;

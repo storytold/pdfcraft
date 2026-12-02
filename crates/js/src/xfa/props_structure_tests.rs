@@ -194,6 +194,11 @@ fn what_the_lists_cant_do_is_an_error_the_script_catches() {
         ("this.desc.nodes.remove(this.assist.toolTip)", "the object is not in this list"),
         ("this.desc.nodes.insert(xfa.form.createNode('text'), this.assist.toolTip)", "the object to insert before is not in this list"),
         ("var b = this.border; b.fill.nodes.append(b)", "an object can't be put inside itself"),
+        // A default the list doesn't have yet is no place to insert before.
+        (
+            "var m = this.validate.message; m.nodes.insert(xfa.form.createNode('text'), m.getElement('text', 63))",
+            "the object to insert before is not in this list",
+        ),
     ] {
         let caught = format!("try {{ {script}; 'no error' }} catch (e) {{ e.name + ': ' + e.message }}");
         assert_eq!(eval(&caught, "styled"), format!("GeneralError: {want}"), "{script}");
@@ -215,4 +220,48 @@ fn making_and_nesting_without_end_is_bounded() {
     let script = "var d = this.desc; var na = xfa.form.createNode('text', 'a');
         for (var i = 0; i < 2000; i++) { d.nodes.append(na); d.nodes.remove(na); } d.nodes.length";
     assert_eq!(eval(script, "styled"), "1");
+}
+
+/// A move the list can't take is refused before anything changes: a group whose own groups
+/// would end up deeper than a path may go, and a group full of its class reached through a
+/// sibling that comes before it. A move within a full list is no new element and goes ahead.
+#[test]
+fn a_move_the_list_cant_take_changes_nothing() {
+    let script = "var root = xfa.form.createNode('extras', 'root'); var at = root;
+        for (var i = 0; i < 7; i++) { var g = xfa.form.createNode('extras', 'g' + i); at.nodes.append(g); at = g; }
+        at.value = 'deep';
+        var e = 'no error'; try { this.extras.nodes.append(root); } catch (x) { e = x.message; }
+        [e, this.extras.nodes.length, at.value, at.className].join('|')";
+    assert_eq!(eval(script, "plain"), "the list can't take more|0|deep|extras");
+    let script = "var x = this.extras; var a = xfa.form.createNode('extras', 'a'); var b = xfa.form.createNode('extras', 'b');
+        x.nodes.append(a); x.nodes.append(b);
+        for (var i = 0; i < 64; i++) b.nodes.append(xfa.form.createNode('extras', 'k' + i));
+        var e = 'no error'; try { b.nodes.append(a); } catch (y) { e = y.message; }
+        [e, x.nodes.item(0).name, x.nodes.item(1).name, b.nodes.length].join('|')";
+    assert_eq!(eval(script, "plain"), "the list can't take more|a|b|64");
+    let script = "var d = this.desc; for (var i = 1; i < 64; i++) d.nodes.append(xfa.form.createNode('text', 't' + i));
+        d.nodes.append(d.nodes.item(0));
+        [d.nodes.length, d.nodes.item(0).name, d.nodes.item(63).name].join('|')";
+    assert_eq!(eval(script, "styled"), "64|t1|first");
+}
+
+/// Moving an element out of a copy takes only that element: the copy keeps the rest, also
+/// once the moved element is taken out of the form again.
+#[test]
+fn moving_an_element_out_of_a_copy_leaves_the_copy_whole() {
+    let script = "var c = this.border.clone(true);
+        plain.extras.nodes.append(c.edge);
+        plain.extras.nodes.remove(plain.extras.edge);
+        [c.fill.oneOfChild.className, c.fill.color.value, plain.extras.nodes.length].join('|')";
+    assert_eq!(eval(script, "styled"), "linear|1,2,3|0");
+}
+
+/// A field's `items` list takes new entries and gives them up like any other list.
+#[test]
+fn an_items_list_takes_and_gives_up_entries() {
+    let script = "var t = xfa.form.createNode('text'); t.value = 'One'; this.items.nodes.append(t);
+        var n = this.items.nodes.length; var v = this.items.nodes.item(0).value;
+        this.items.nodes.remove(this.items.nodes.item(0));
+        [n, v, this.items.nodes.length].join('|')";
+    assert_eq!(eval(script, "plain"), "1|One|0");
 }
