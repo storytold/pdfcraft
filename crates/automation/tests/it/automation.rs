@@ -15583,7 +15583,6 @@ fn pdf_watermark_uses_visible_source_crop_through_tools() {
     }
 }
 
-
 /// #3273: images became pages as large as their pixels, so a set of photos gave pages of several
 /// sizes and none of them paper. `page_size` puts them all on one sheet, scaled to fit.
 #[test]
