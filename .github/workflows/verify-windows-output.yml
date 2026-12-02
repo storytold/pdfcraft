@@ -1,0 +1,114 @@
+name: Verify Windows print output and prepare copier checks
+on:
+  push:
+    branches: [verify/pdfcraft-windows-output-4859]
+permissions:
+  contents: read
+env:
+  SHARED_REV: b9c229e91bc1fd11139e93a8c738c809a09cf9af
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Choose build volume
+        shell: pwsh
+        run: |
+          $drive = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $drive.Root "engine-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Resolve one framework revision for all PdfCraft workspace members
+        shell: bash
+        run: |
+          set -eu
+          cargo metadata --format-version 1 > graph.json
+          python - <<'PY'
+          import json
+          packages = json.load(open("graph.json"))["packages"]
+          for crate in ["craft-print", "craft-pdf", "craft-xfdf", "craft-cms", "craft-xml"]:
+              sources = [p["source"] for p in packages if p["name"] == crate]
+              print(crate, sources)
+              assert len(sources) == 1 and sources[0].endswith("#1fb78cebecaf047c6e681eb84dd4390f4a52b07f")
+          PY
+      - name: Run the app spooler and print library
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pdfcraft-engine --lib spooler::tests | tee engine.log
+          grep -E 'the_spooler_gets_tiles_on_windows_only.*ok' engine.log
+          cargo test --locked -p pdfcraft-print --lib
+  capture:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: ${{ env.SHARED_REV }}
+          path: shared
+      - name: Test diagnostic privacy and build the operator executable
+        working-directory: shared
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-print --lib | tee ../shared.log
+          grep -E 'job_diagnostics_do_not_include_driver_private_bytes.*ok' ../shared.log
+          cargo build --locked -p craft-print --example print_acceptance
+      - name: Prepare the numbered document and executable for copier validation
+        shell: pwsh
+        run: |
+          $kit = New-Item -ItemType Directory -Path copier-kit
+          Copy-Item -LiteralPath 'shared/target/debug/examples/print_acceptance.exe' -Destination $kit
+          Copy-Item -LiteralPath 'shared/crates/print/docs/acceptance.md' -Destination $kit
+          & ./copier-kit/print_acceptance.exe fixture baseline ./copier-kit/numbered.pdf
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "QA build from storytold/craft-libs $env:SHARED_REV" | Set-Content -Encoding utf8 -LiteralPath ./copier-kit/revision.txt
+          Get-ChildItem -LiteralPath $kit | Sort-Object Name | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName).Hash)  $($_.Name)" } | Set-Content -LiteralPath ./copier-kit/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-copier-acceptance
+          path: copier-kit
+          if-no-files-found: error
+          retention-days: 30
+      - name: Capture the regression cases through the installed Windows PDF driver
+        shell: pwsh
+        run: ./.github/print-probe/windows-capture.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-captured-pages
+          path: captured/*.pdf
+          if-no-files-found: warn
+          retention-days: 14
+  inspect:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: ${{ env.SHARED_REV }}
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: windows-captured-pages
+          path: captured
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils
+      - name: Render and identify every output page independently
+        run: |
+          set -eu
+          verify=crates/print/examples/print_acceptance/verify.py
+          python3 "$verify" captured/first-three.pdf 1 2 3
+          python3 "$verify" captured/third.pdf 3
+          python3 "$verify" captured/last-two.pdf 3 4
+          python3 "$verify" captured/gray.pdf 1 2 3 4 --gray
+          python3 "$verify" captured/uncollated.pdf 1 1 2 2 3 3 4 4
