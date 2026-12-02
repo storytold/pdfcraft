@@ -306,26 +306,41 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
 
 /// Put a mark's content on a page: behind (with the behind-marks at the start) or on top
 /// (appended, after wrapping the original content in q/Q).
-pub(crate) fn place(doc: &mut Document, page: &pdfcraft_model::Page, kind: MarkKind, content: Vec<u8>, behind: bool) -> Result<(), EditError> {
-    place_marked(doc, page, kind, tagged(kind.tag()), content, behind)
+pub(crate) fn place(doc: &mut Document, page: &pdfcraft_model::Page, kind: MarkKind, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
+    let mark = place_tagged(doc, page, kind.tag(), content, behind)?;
+    #[cfg(test)]
+    fail_after_mark_placement(kind)?;
+    Ok(mark)
 }
 
-/// [`place`] with the mark stream's own dictionary `dict` (its `/PCMark` tag and any other keys).
-pub(crate) fn place_marked(
-    doc: &mut Document,
-    page: &pdfcraft_model::Page,
-    kind: MarkKind,
-    dict: Dict,
-    content: Vec<u8>,
-    behind: bool,
-) -> Result<(), EditError> {
-    place_dict(doc, page, dict, content, behind)?;
-    fail_after_mark_placement(kind)
+/// Put a mark's content on a page in the place of the stream at `at` in its `/Contents`: an
+/// earlier mark of the same kind, which drew there in the state the content before it leaves, so
+/// the new one needs no wrapper and keeps the old one's place among the page's other marks.
+pub(crate) fn place_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usize, kind: MarkKind, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    let mut list = contents(doc, page)?;
+    let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(kind.tag()), &content)));
+    let slot = list.get_mut(at).ok_or_else(|| EditError::Invalid("the mark to replace is no longer on the page".into()))?;
+    *slot = Object::Ref(mark_ref);
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    #[cfg(test)]
+    fail_after_mark_placement(kind)?;
+    Ok(mark_ref)
 }
 
-#[cfg(not(test))]
-fn fail_after_mark_placement(_: MarkKind) -> Result<(), EditError> {
-    Ok(())
+/// Put a mark's content on a page at `at` in its `/Contents`, before the stream there (at the end
+/// when `at` is the list's length): a second stream of a mark [`place_at`] put in an earlier one's
+/// place, so the two keep that place together.
+pub(crate) fn insert_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usize, kind: MarkKind, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    let mut list = contents(doc, page)?;
+    if at > list.len() {
+        return Err(EditError::Invalid("the mark to replace is no longer on the page".into()));
+    }
+    let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(kind.tag()), &content)));
+    list.insert(at, Object::Ref(mark_ref));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    #[cfg(test)]
+    fail_after_mark_placement(kind)?;
+    Ok(mark_ref)
 }
 
 #[cfg(test)]
@@ -357,10 +372,6 @@ fn fail_after_mark_placement(kind: MarkKind) -> Result<(), EditError> {
 /// sequences are closed at the end too, so hidden optional content cannot hide the new mark; when
 /// their number is unknown, nothing is placed on top. Returns the new content stream.
 pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
-    place_dict(doc, page, tagged(tag), content, behind)
-}
-
-fn place_dict(doc: &mut Document, page: &pdfcraft_model::Page, dict: Dict, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
     let mut list = contents(doc, page)?;
     // The behind-marks at the start: backgrounds in the order added, then watermarks.
     let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
@@ -378,7 +389,7 @@ fn place_dict(doc: &mut Document, page: &pdfcraft_model::Page, dict: Dict, conte
             Isolation::TooDeep => return Err(too_deep_on_top()),
         }
     };
-    let mark_ref = doc.add(Object::Stream(Stream::flate(dict, &content)));
+    let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(tag), &content)));
     let mark = Object::Ref(mark_ref);
     if behind {
         // Right after the backgrounds already there, so a new background is painted over the
@@ -480,29 +491,43 @@ fn too_deep_on_top() -> EditError {
 /// The refusal [`place_tagged`] gives for a mark on top of `page`, checked before an edit changes
 /// anything (removing old marks, adding resources) so a refused edit leaves the document as it was.
 pub(crate) fn check_on_top(doc: &Document, page: &pdfcraft_model::Page) -> Result<(), EditError> {
-    let obj = doc.get(page.obj);
-    let list = match obj.as_dict().and_then(|d| d.get(b"Contents")) {
-        None => return Ok(()),
-        Some(Object::Ref(r)) => doc.get(*r).as_array().cloned().unwrap_or_else(|| vec![Object::Ref(*r)]),
-        Some(Object::Array(a)) => a.clone(),
-        Some(other) => vec![other.clone()],
-    };
-    match isolation(doc, &list) {
+    match isolation(doc, &content_list(doc, page)) {
         Isolation::TooDeep => Err(too_deep_on_top()),
         _ => Ok(()),
     }
 }
 
-/// Put content with the stream dictionary `dict` first inside the q/Q wrapper, so it applies to
-/// the page's original content and nothing else (a header's shrink). A page without a wrapper has
-/// no original content on it and is left alone.
-pub(crate) fn place_inside_wrapper(doc: &mut Document, page: &pdfcraft_model::Page, dict: Dict, content: Vec<u8>) -> Result<(), EditError> {
+/// The streams of a page's /Contents, read without changing the document.
+pub(crate) fn content_list(doc: &Document, page: &pdfcraft_model::Page) -> Vec<Object> {
+    let obj = doc.get(page.obj);
+    match obj.as_dict().and_then(|d| d.get(b"Contents")) {
+        None => Vec::new(),
+        Some(Object::Ref(r)) => doc.get(*r).as_array().cloned().unwrap_or_else(|| vec![Object::Ref(*r)]),
+        Some(Object::Array(a)) => a.clone(),
+        Some(other) => vec![other.clone()],
+    }
+}
+
+/// Put content tagged `tag` first inside the q/Q wrapper, so it applies to the page's original
+/// content and nothing else (a header's shrink). A page without a wrapper has no original content
+/// on it and is left alone. Returns the new content stream, if one was placed.
+pub(crate) fn place_inside_wrapper(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    tag: &str,
+    content: Vec<u8>,
+) -> Result<Option<ObjRef>, EditError> {
     let mut list = contents(doc, page)?;
-    let Some(open) = list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap")) else { return Ok(()) };
-    let stream = Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &content))));
-    list.insert(open + 1, stream);
+    let Some(open) = first_wrapper(doc, &list) else { return Ok(None) };
+    let stream = doc.add(Object::Stream(Stream::flate(tagged(tag), &content)));
+    list.insert(open + 1, Object::Ref(stream));
     doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
-    Ok(())
+    Ok(Some(stream))
+}
+
+/// The first `Wrap`-tagged stream in `list`, which [`place_inside_wrapper`] puts content after.
+pub(crate) fn first_wrapper(doc: &Document, list: &[Object]) -> Option<usize> {
+    list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap"))
 }
 
 /// Draw `content` on top of a page (0-based) as permanent page content, with standard Helvetica

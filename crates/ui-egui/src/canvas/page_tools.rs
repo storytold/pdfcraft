@@ -81,6 +81,7 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) button_held: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
+    pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
     /// The document allows comments.
     pub(crate) allowed: bool,
     /// The document allows changes.
@@ -395,7 +396,9 @@ pub(crate) fn page_tool<'a>(
         QuickTool::Field(field_tool) => {
             Arm::Area(Box::new(PrepareTool::new(Some(field_tool), cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
-        QuickTool::AddText => Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style))),
+        QuickTool::AddText => {
+            Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style, cx.text_font_page)))
+        }
         QuickTool::EditText => {
             Arm::Area(Box::new(EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry()).button_held(cx.button_held)))
         }
