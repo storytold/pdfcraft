@@ -7853,6 +7853,65 @@ fn a_launch_link_to_a_pdf_opens_it_like_a_remote_link() {
     assert_eq!(a.session().docs().len(), before, "nothing was opened or launched");
 }
 
+/// An embedded Go-To link (ISO 32000-2 §12.6.4.4) opens the PDF attached to the document, from
+/// the document itself: no file of that name is read, inside the root or out of it. One to a
+/// file that isn't attached, or isn't a PDF, opens nothing.
+#[test]
+fn an_embedded_go_to_link_opens_the_attached_pdf() {
+    let (_base, root) = sandbox("gotoe");
+    // A file of the attachment's name next to the document, which must not be what opens.
+    std::fs::write(root.join("inner.pdf"), fixture(1)).unwrap();
+    let embedded = fixture(3);
+    let stream = |dict: &str, data: &[u8]| {
+        let mut s = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        s.extend_from_slice(data);
+        s.extend_from_slice(b"\nendstream");
+        s
+    };
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R] >>".to_vec(),
+        stream("/Type /EmbeddedFile", &embedded),
+        b"<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /EF << /F 10 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /N (inner.pdf) >> /D [2 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /GoToE /T << /R /C /N (missing.pdf) >> /D [0 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /GoToE /T << /R /C /N (notes.txt) >> /D [0 /Fit] >> >>".to_vec(),
+        stream("/Type /EmbeddedFile", b"just some notes"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(root.join("outer.pdf"), pdf).unwrap();
+    let mut a = auto(&root);
+    let source = ok(&mut a, "doc_open", json!({ "path": "outer.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": source }));
+    let link = &info["links"][0]["target"];
+    assert_eq!((link["action"].as_str(), &link["embedded_file"]), (Some("GoToE"), &json!({ "name": "inner.pdf" })), "{info}");
+    let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+    assert_eq!(opened["document"]["pages"], 3, "the attached PDF, not the file beside the document: {opened}");
+    assert_eq!((opened["embedded_file"].as_str(), opened["destination_applied"].as_bool()), (Some("inner.pdf"), Some(true)));
+    assert_eq!(opened["destination"], json!({ "kind": "page", "page": 3, "view": { "kind": "fit" } }), "{opened}");
+    let before = a.session().docs().len();
+    for (index, why) in [(2, "not attached"), (3, "notes.txt is not a PDF")] {
+        let e = err(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": index }));
+        assert!(matches!(&e, ToolError::Failed(m) if m.contains(why)), "{e}");
+    }
+    assert_eq!(a.session().docs().len(), before, "nothing else was opened");
+}
+
 /// A bookmark's action is reported as a link's target is, and only a go-to names a page here: a
 /// remote go-to's `[1 /Fit]` is the other file's page 2, so doc_info and bookmark_list give this
 /// file's no page for it.
@@ -10048,6 +10107,9 @@ fn javascript_through_tools() {
     assert!(page_text(&mut a, doc)[0].contains("EUR 2.500,00"), "{:?}", page_text(&mut a, doc));
     let err = a.call("form_fill", &json!({ "doc": doc, "values": { "Qty": "0" } })).unwrap_err();
     assert!(err.to_string().contains("Order at least one"), "{err}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let qty = fields["fields"].as_array().unwrap().iter().find(|x| x["name"] == "Qty").unwrap();
+    assert_eq!(qty["value"], "2", "the rejected value is reported, not stored");
 
     let r = ok(
         &mut a,
@@ -14563,6 +14625,53 @@ fn simple_rule_scan_drawn(content: &[u8]) -> Vec<u8> {
     write_full(&doc, &SaveOptions::default()).unwrap()
 }
 
+/// `image_hit` counts a picture with transparency only where it shows: through a soft-masked
+/// picture's transparent margin, only the picture below is hit.
+#[test]
+fn image_hit_sees_through_transparent_parts_of_pictures() {
+    let dir = workdir("alpha-hit");
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8";
+    // The soft mask shows the top-right quarter only.
+    let mask: Vec<u8> = [[0, 0, 255, 255], [0, 0, 255, 255], [0; 4], [0; 4]].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Low 5 0 R /Top 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q"),
+        stream(&format!("{image} /ColorSpace /DeviceRGB"), &[0x80; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceRGB /SMask 7 0 R"), &[0x40; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceGray"), &mask),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("overlap.pdf"), out).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"overlap.pdf"}))["doc"].as_u64().unwrap();
+    let hit = |a: &mut Automation, x: i32, y: i32| ok(a, "image_hit", json!({"doc":doc,"page":1,"point":[x, 300 - y]}))["images"].clone();
+    assert_eq!(hit(&mut a, 70, 70), json!([1]), "the top picture's transparent margin");
+    assert_eq!(hit(&mut a, 115, 115), json!([1, 2]), "where the top picture shows");
+    assert_eq!(hit(&mut a, 150, 70), json!([]), "transparent, over nothing");
+    assert_eq!(hit(&mut a, 150, 150), json!([2]));
+}
+
 /// text_extract says when a page's text is incomplete because its content was cut at the
 /// renderer's limits (#623); a page read whole carries no such mark.
 #[test]
@@ -15634,4 +15743,92 @@ fn pdf_watermark_uses_visible_source_crop_through_tools() {
         }
         assert_eq!(rendered[0], rendered[1], "same displayed source gives identical saved watermark at target rotation {rotation}");
     }
+}
+
+/// #3273: images became pages as large as their pixels, so a set of photos gave pages of several
+/// sizes and none of them paper. `page_size` puts them all on one sheet, scaled to fit.
+#[test]
+fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
+    let dir = workdir("image-page-size");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    // Two pictures of different shapes, from the fixture's own pages.
+    ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": "src", "dpi": 18, "pages": [1, 2] }));
+    let shots = ["src/a_page_1.png", "src/a_page_2.png"];
+    let size = |a: &mut Automation, d: u64, page: usize| -> (f64, f64) {
+        let p = &ok(a, "doc_info", json!({ "doc": d }))["pages"][page];
+        (p["width"].as_f64().unwrap(), p["height"].as_f64().unwrap())
+    };
+    const A4: (f64, f64) = (595.28, 841.89);
+    let close = |got: (f64, f64), want: (f64, f64)| (got.0 - want.0).abs() < 0.01 && (got.1 - want.1).abs() < 0.01;
+
+    // Without it, pages follow the pixels, as they always have.
+    let plain = ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots }))["doc"].as_u64().unwrap();
+    assert!(!close(size(&mut a, plain, 0), A4), "the default is unchanged: {:?}", size(&mut a, plain, 0));
+
+    // doc_create: a paper name, with the sheet turned to each image by default.
+    let named = ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": "A4" }))["doc"].as_u64().unwrap();
+    for page in 0..2 {
+        let got = size(&mut a, named, page);
+        assert!(close(got, A4) || close(got, (A4.1, A4.0)), "page {page} is an A4 sheet either way up: {got:?}");
+    }
+    // page_turn: false pins the orientation, so every page is portrait A4.
+    let pinned =
+        ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": "A4", "page_turn": false }))["doc"].as_u64().unwrap();
+    for page in 0..2 {
+        assert!(close(size(&mut a, pinned, page), A4), "page {page}: {:?}", size(&mut a, pinned, page));
+    }
+    // An explicit size in points works too, and the names Print accepts are accepted here.
+    let explicit =
+        ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": [300, 300], "page_turn": false }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, explicit, 0), (300.0, 300.0)));
+    let letter =
+        ok(&mut a, "doc_create", json!({ "from": "images", "paths": shots, "page_size": "Letter", "page_turn": false }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, letter, 0), (612.0, 792.0)));
+
+    // doc_create_multiple takes it as well.
+    ok(&mut a, "doc_create_multiple", json!({ "paths": shots, "page_size": "A4", "page_turn": false, "out": "multiple.pdf" }));
+    let multiple = ok(&mut a, "doc_open", json!({ "path": "multiple.pdf" }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, multiple, 0), A4) && close(size(&mut a, multiple, 1), A4));
+
+    // mode "separate" writes one PDF per image, each on the sheet.
+    ok(&mut a, "doc_create_multiple", json!({ "paths": shots, "mode": "separate", "out_dir": "out", "page_size": "A4", "page_turn": false }));
+    let one = ok(&mut a, "doc_open", json!({ "path": "out/a_page_1.pdf" }))["doc"].as_u64().unwrap();
+    assert!(close(size(&mut a, one, 0), A4));
+
+    // A size no page can be is refused the same way: not a paper name, not a pair of points, or
+    // a pair outside the 3 to 14400 points a PDF page may be (ISO 32000-2 Annex C). Checked for
+    // every tool that takes one and in both of doc_create_multiple's modes, because "separate"
+    // makes out_dir before it converts anything and a size reported only by the conversion would
+    // leave the folder behind.
+    for bad in [json!("A9"), json!([300]), json!(["a", "b"]), json!(5), json!({}), json!([14401, 792]), json!([612, 2]), json!([-612, 792])] {
+        for (tool, args) in [
+            ("doc_create", json!({ "from": "images", "paths": shots, "page_size": bad.clone() })),
+            ("doc_create_multiple", json!({ "paths": shots, "page_size": bad.clone(), "out": "refused.pdf" })),
+            ("doc_create_multiple", json!({ "paths": shots, "mode": "separate", "out_dir": "refused", "page_size": bad.clone() })),
+        ] {
+            assert!(matches!(a.call(tool, &args), Err(ToolError::InvalidArgs(_))), "{tool}: {bad} should be refused");
+        }
+    }
+    assert!(!dir.join("refused.pdf").exists(), "a refused page_size leaves no file behind");
+    assert!(!dir.join("refused").exists(), "nor a folder");
+
+    // page_size lays out images and nothing else. A PDF source is returned as it is and a .txt
+    // goes through create_from_text, so neither takes the sheet: #3273 asked for photos to stop
+    // dictating the page, not for every source to be re-sized. Covering it because the engine
+    // passes `page` only to the image arm of `convert_to_pdf_with`, which is easy to widen by
+    // accident later (@FredApps named this as the part he read but did not run).
+    std::fs::write(dir.join("notes.txt"), "Some notes").unwrap();
+    let mixed = ok(&mut a, "doc_create_multiple", json!({ "paths": ["a.pdf", "notes.txt", shots[0]], "page_size": "A4", "out": "mixed.pdf" }));
+    assert!(mixed["bytes"].as_u64().unwrap_or(0) > 0, "the mixed run produced a file: {mixed}");
+    let doc_mixed = ok(&mut a, "doc_open", json!({ "path": "mixed.pdf" }))["doc"].as_u64().unwrap();
+    let pages = ok(&mut a, "doc_info", json!({ "doc": doc_mixed }))["pages"].as_array().cloned().unwrap_or_default();
+    let a_pdf = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let kept = size(&mut a, a_pdf, 0);
+    assert!(!close(kept, A4) && !close(kept, (A4.1, A4.0)), "the fixture is not A4 already, or this test proves nothing: {kept:?}");
+    assert!(close(size(&mut a, doc_mixed, 0), kept), "the PDF's first page keeps its own size: {:?}", size(&mut a, doc_mixed, 0));
+    let last = pages.len() - 1;
+    let image_page = size(&mut a, doc_mixed, last);
+    assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
+    assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }

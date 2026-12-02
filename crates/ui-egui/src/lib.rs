@@ -216,6 +216,13 @@ struct PendingDestination {
     name: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct OpeningNotice {
+    token: u64,
+    lang: i18n::Lang,
+    label: String,
+}
+
 pub struct PdfCraftApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
@@ -270,6 +277,9 @@ pub struct PdfCraftApp {
     /// The active document during the previous frame, so a deferred keyboard Save from that frame
     /// never saves a different document that became active before the next frame's `before_input`.
     pub(crate) last_frame_active: Option<DocId>,
+    /// A field refused the typing committed this frame: the shortcuts pressed in the same frame
+    /// (⌘S right after Enter), which fire at the start of the next, don't run behind the refusal.
+    pub(crate) typing_refused: bool,
     pub mode: Mode,
     /// Workspace used for newly opened PDFs; independent of PDF Initial View metadata.
     pub default_mode: Mode,
@@ -480,6 +490,8 @@ pub struct PdfCraftApp {
     /// The documents a lookup in `named_destinations` is for, and the name asked.
     #[cfg(not(target_arch = "wasm32"))]
     pending_destinations: Vec<PendingDestination>,
+    #[cfg(not(target_arch = "wasm32"))]
+    opening_notice: Option<OpeningNotice>,
     #[cfg(not(target_arch = "wasm32"))]
     next_open_token: u64,
     /// Explicit CLI layout waits for flagged launch opens, never targeting restored tabs.
