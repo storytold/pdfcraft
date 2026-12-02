@@ -50,13 +50,21 @@ fn the_vector_route_draws_opaque_sheets_as_vectors_and_translucent_ones_as_pixel
     let opaque = "1 0 0 rg 72 600 200 100 re f 0 0 1 RG 3 w 72 500 m 540 500 l S BT /F1 36 Tf 0 g 72 400 Td (Vector) Tj ET";
     let translucent = "/Half gs 0 0.6 0 rg 72 600 200 100 re f";
     let job = Job { printer: Some("Microsoft Print to PDF".into()), title: "drawn route".into(), ..Default::default() };
-    let sheets = pdf(&[opaque, translucent], resources);
+    let blue = "0 0 1 rg 72 600 200 100 re f";
+    let magenta = "1 0 1 rg 72 600 200 100 re f";
+    let sheets = pdf(&[opaque, translucent, blue, magenta], resources);
+    let evidence = std::path::Path::new(&folder);
+    std::fs::write(evidence.join("source.pdf"), &sheets).unwrap();
     let receipt = submit(&sheets, &job, Route::Vector, out.to_str(), &mut |_, _| {}).unwrap();
     assert!(receipt.contains("pixels"), "the receipt says a sheet went as pixels: {receipt}");
-    assert_eq!(pages_with_images(written(&out)), [false, true]);
-    // The image route draws both sheets as pictures.
+    let captured = written(&out);
+    std::fs::write(evidence.join("vector.pdf"), &captured).unwrap();
+    assert_eq!(pages_with_images(captured), [false, true, false, false]);
+    // The image route draws all four sheets as pictures.
     submit(&sheets, &job, Route::Image, out.to_str(), &mut |_, _| {}).unwrap();
-    assert_eq!(pages_with_images(written(&out)), [true, true]);
+    let captured = written(&out);
+    std::fs::write(evidence.join("image.pdf"), &captured).unwrap();
+    assert_eq!(pages_with_images(captured), [true; 4]);
 }
 
 /// The file the in-box PDF printer writes at `out` once the spooled job has printed, taken away so
