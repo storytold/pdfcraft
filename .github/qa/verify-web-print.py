@@ -135,11 +135,14 @@ def denied_print(driver):
     opened = command(driver, "ui.command", {"id": "print.dialog"})
     if opened.get("ok"):
         command(driver, "ui.dialog.confirm", {"dialog": "top"})
-    tree = result(driver, "ui.inspect", {"limit": 350})
+    def denied(browser):
+        tree = result(browser, "ui.inspect", {"limit": 350})
+        message = json.dumps([opened, tree]).lower()
+        if "don't allow printing" in message or "printing is not allowed" in message:
+            return tree
+        return False
+    tree = WebDriverWait(driver, 10).until(denied)
     (RESULTS / "denied-dialog.json").write_text(json.dumps(tree, indent=2))
-    message = json.dumps([opened, tree]).lower()
-    assert ("not permitted" in message or "doesn't allow" in message
-            or "does not allow" in message or "not allowed" in message), message
     assert not driver.execute_script("return !!document.querySelector('iframe[srcdoc]')")
     assert len(pdf_files()) == 1
     ImageGrab.grab().save(RESULTS / "print-denied.png")
