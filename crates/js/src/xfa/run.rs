@@ -172,8 +172,10 @@ pub(crate) fn run_here(
     if let Some(h) = ctx.remove_data::<Shared>() {
         let h = h.into_inner();
         out.notes = h.notes();
+        let lists = h.lists_note();
         out.effects = h.effects;
         out.console = h.console;
+        out.console.extend(lists);
     }
     clip_result(&mut out);
     out
