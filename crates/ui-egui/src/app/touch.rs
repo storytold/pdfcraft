@@ -196,6 +196,12 @@ impl Touch {
                     (1, _) => self.state = State::Down { at: pos, since: now, finger: finger(pos) },
                     // A second finger pans and pinches; the first one's tap is off.
                     (_, State::Down { at, finger: Finger::Scrolls | Finger::ScrollsUpright, .. }) => self.scroll(at, at, out),
+                    // A drag the first finger began by resting ends: two fingers pan.
+                    (2, State::Dragging) => {
+                        let at = self.fingers[0].1;
+                        out.push(button(at, false));
+                        self.scroll(at, at, out);
+                    }
                     _ => {}
                 }
             }
@@ -211,6 +217,17 @@ impl Touch {
             }
             TouchPhase::End | TouchPhase::Cancel => {
                 self.fingers.retain(|(known, _)| *known != id);
+                // The system took the last finger back: nothing it began goes on, and no tap or glide follows.
+                if phase == TouchPhase::Cancel && self.fingers.is_empty() {
+                    match self.state {
+                        State::Dragging => out.push(button(pos, false)),
+                        State::Scrolling { .. } => out.push(wheel(Vec2::ZERO, TouchPhase::End, MouseWheelSource::Trackpad)),
+                        State::Up | State::Down { .. } => {}
+                    }
+                    self.state = State::Up;
+                    self.samples.clear();
+                    return;
+                }
                 if let State::Scrolling { last, .. } = &mut self.state
                     && let Some((_, at)) = self.fingers.first()
                 {
@@ -380,6 +397,49 @@ mod tests {
         let mut screen = Screen::new(Finger::ScrollsUpright);
         screen.down(AT);
         assert_ne!(scrolled(&screen.to(AT + Vec2::new(4.0, 30.0))), Vec2::ZERO);
+    }
+
+    /// A second finger on a drag the first began by resting ends the drag and pans.
+    #[test]
+    fn a_second_finger_turns_a_drag_into_a_pan() {
+        let mut screen = Screen::new(Finger::Scrolls);
+        screen.down(AT);
+        for _ in 0..40 {
+            screen.frame(Vec::new());
+        }
+        let other = AT + Vec2::new(100.0, 0.0);
+        let events = screen.frame(vec![Screen::touch(2, TouchPhase::Start, other)]);
+        assert!(events.iter().any(|event| matches!(event, Event::PointerButton { pressed: false, .. })), "the drag is released");
+        let mut events = screen.to(AT + Vec2::new(0.0, 20.0));
+        events.extend(screen.frame(vec![Screen::touch(2, TouchPhase::Move, other + Vec2::new(0.0, 20.0))]));
+        assert_eq!(scrolled(&events), Vec2::new(0.0, 20.0));
+    }
+
+    /// A touch the system cancels leaves no press, no drag and no scroll behind.
+    #[test]
+    fn a_cancelled_touch_ends_what_it_began() {
+        let cancel = |screen: &mut Screen, at: Pos2| screen.frame(vec![Screen::touch(1, TouchPhase::Cancel, at), Event::PointerGone]);
+        let mut resting = Screen::new(Finger::Scrolls);
+        resting.down(AT);
+        cancel(&mut resting, AT);
+        let mut events = Vec::new();
+        for _ in 0..40 {
+            events.extend(resting.frame(Vec::new()));
+        }
+        assert_eq!(presses(&events), 0, "no press after the rest");
+
+        let mut scrolling = Screen::new(Finger::Scrolls);
+        scrolling.down(AT);
+        scrolling.to(AT - Vec2::new(0.0, 40.0));
+        cancel(&mut scrolling, AT - Vec2::new(0.0, 40.0));
+        assert!(!scrolling.touch.runs(), "no glide");
+        assert_eq!(scrolled(&scrolling.frame(vec![Event::PointerMoved(AT)])), Vec2::ZERO);
+
+        let mut dragging = Screen::new(Finger::Drags);
+        dragging.down(AT);
+        dragging.to(AT + Vec2::new(0.0, 50.0));
+        let events = cancel(&mut dragging, AT + Vec2::new(0.0, 50.0));
+        assert!(events.iter().any(|event| matches!(event, Event::PointerButton { pressed: false, .. })), "the drag is released");
     }
 
     #[test]

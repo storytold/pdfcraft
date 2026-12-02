@@ -61,7 +61,8 @@ impl Snap {
     pub(crate) fn of(toolbar: Rect, page: Rect) -> Self {
         let x = nearest(toolbar.left(), travel(page.left(), page.right(), toolbar.width()), &[Hold::Low, Hold::High]);
         // Only a toolbar by a side stands by the middle or the foot of it.
-        let y = nearest(toolbar.top(), travel(page.top(), page.bottom(), toolbar.height()), &[Hold::Low, Hold::Middle, Hold::High]);
+        let holds: &[Hold] = if x.is_some() { &[Hold::Low, Hold::Middle, Hold::High] } else { &[Hold::Low] };
+        let y = nearest(toolbar.top(), travel(page.top(), page.bottom(), toolbar.height()), holds);
         let top = (toolbar.top() - page.top() - MARGIN) <= REACH;
         if x.is_none() && top { Self { x: Some(Hold::Middle), y: Some(Hold::Low) } } else { Self { x, y } }
     }
@@ -108,6 +109,11 @@ mod tests {
         assert_eq!(wide.right() - place.x, narrow.right() - moved.x, "it follows the edge that holds it");
         let free = Pos2::new(700.0, 180.0);
         assert_eq!(dropped(free, wide).1, free);
+        // Away from the sides, the middle of the page area holds nothing: a taller one leaves it where it is.
+        let middle = Pos2::new(700.0, 275.0);
+        let (snap, place) = dropped(middle, wide);
+        let taller = Rect::from_min_size(wide.min, Vec2::new(1000.0, 900.0));
+        assert_eq!(snap.place(place, SIZE, taller), place);
     }
 
     /// The top lays the toolbar across the page, in its middle; a side, and the corner of both, stands it upright.
