@@ -65,12 +65,7 @@ pub fn booklet_job_duplex(subset: BookletSubset, two_sided: Option<bool>) -> Opt
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Binding {
-    #[default]
-    Left,
-    Right,
-}
+pub use craft_pages::imposition::Binding;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Layout {

@@ -1,7 +1,8 @@
 use super::error::PrintError;
 use super::imposition::decoded_contents;
-use super::settings::{Binding, BookletSubset, Layout, Orientation, PAPERS, PageOrder, Settings, SizeMode};
+use super::settings::{BookletSubset, Layout, Orientation, PAPERS, PageOrder, Settings, SizeMode};
 use super::{DecodeBudget, Dict, Document, Matrix, Object};
+use craft_pages::imposition::{booklet_sheets, cut_stack_position};
 
 /// The CUPS job option that keeps landscape sheets landscape (`orientation-requested` 4).
 ///
@@ -306,7 +307,7 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                     // A cell's pile gets consecutive pages. Missing pages leave blank cells,
                     // rather than shifting later piles left on the final sheets.
                     let index = if order == PageOrder::CutStack {
-                        k.checked_mul(sheet_count).and_then(|n| n.checked_add(sheet_index))
+                        cut_stack_position(pages.len(), per_sheet, sheet_index, k)
                     } else {
                         sheet_index.checked_mul(per_sheet).and_then(|n| n.checked_add(k))
                     };
@@ -341,30 +342,22 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
             }
         }
         Layout::Booklet { subset, binding, creep } => {
-            // Pad to a multiple of 4 with blank pages (None).
-            let n4 = pages.len().div_ceil(4) * 4;
-            let at = |i: usize| pages.get(i).copied();
+            let booklet = booklet_sheets(pages.len(), binding);
             let size = oriented(paper, Orientation::Landscape, true);
             let half = (size.0 - 2.0 * MARGIN) / 2.0;
             let cells = [[MARGIN, MARGIN, MARGIN + half, size.1 - MARGIN], [MARGIN + half, MARGIN, size.0 - MARGIN, size.1 - MARGIN]];
             // The innermost sheet moves furthest; it must stay within half its cell. `pages` is not
             // empty (checked above), so there is at least one sheet.
-            let innermost = creep * (n4 / 4 - 1) as f64;
+            let innermost = creep * (booklet.len() - 1) as f64;
             if !((0.0..=MAX_CREEP).contains(&creep) && innermost < half / 2.0) {
                 return Err(PrintError::Invalid("invalid booklet creep".into()));
             }
-            for k in 0..n4 / 4 {
-                let front = (at(n4 - 1 - 2 * k), at(2 * k));
-                let back = (at(2 * k + 1), at(n4 - 2 - 2 * k));
-                let mut sides = Vec::new();
-                if subset != BookletSubset::BackOnly {
-                    sides.push(front);
-                }
-                if subset != BookletSubset::FrontOnly {
-                    sides.push(back);
-                }
-                for (l, r) in sides {
-                    let (l, r) = if binding == Binding::Right { (r, l) } else { (l, r) };
+            for (k, pair) in booklet.enumerate() {
+                for (side, positions) in [(BookletSubset::FrontOnly, pair.front), (BookletSubset::BackOnly, pair.back)] {
+                    if subset != BookletSubset::BothSides && subset != side {
+                        continue;
+                    }
+                    let [l, r] = positions.map(|slot| slot.map(|i| pages[i]));
                     let mut sheet = Sheet { size, ..Sheet::default() };
                     for (p, cell, toward) in [(l, cells[0], 1.0), (r, cells[1], -1.0)] {
                         if let Some(p) = p {
