@@ -194,6 +194,11 @@ impl PdfCraftApp {
         }
     }
 
+    /// The language the interface is drawn in: the open window's pick, which it previews, else the saved one.
+    pub(crate) fn drawn_language(&self) -> Lang {
+        Lang::from_pref(self.preferences.as_ref().map_or(&self.language, |prefs| &prefs.draft.language))
+    }
+
     /// Reflect an external format update without replacing the draft's language.
     pub(crate) fn sync_open_date_format(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
