@@ -15512,20 +15512,7 @@ fn a_comment_imported_without_its_appearance_is_said_in_the_repair_log() {
 /// the interface shows and the tools return.
 #[test]
 fn a_file_an_fdf_comment_brings_in_is_said_in_the_repair_log() {
-    let fdf = "%FDF-1.2
-1 0 obj
-<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /UF (report.txt) /EF << /F 2 0 R >> >> >>] >> >>
-endobj
-2 0 obj
-<< /Length 11 >>
-stream
-hello world
-endstream
-endobj
-trailer
-<< /Root 1 0 R >>
-%%EOF
-";
+    let fdf = "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /UF (report.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.as_bytes().to_vec()) }).unwrap();
     let log = s.get(id).unwrap().repair_log().to_vec();

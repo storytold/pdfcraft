@@ -1958,24 +1958,23 @@ fn fdf_comment_actions_are_not_imported() {
 /// size of the embedded data), and a comment without a file is not listed.
 #[test]
 fn fdf_import_reports_the_files_its_comments_bring_in() {
-    let fdf = b"%FDF-1.2
-1 0 obj
-<< /FDF << /Annots [        << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /F (a.txt) /UF (report.txt) /EF << /F 2 0 R >> >> >>         << /Subtype /Text /NM (t1) /Page 0 /Rect [40 10 60 30] /Contents (hi) >>] >> >>
-endobj
-        2 0 obj
-<< /Length 11 >>
-stream
-hello world
-endstream
-endobj
-trailer
-<< /Root 1 0 R >>
-%%EOF
-";
+    // att1: /F and /UF name the same stream (one file). att2: two distinct streams. t1: no file.
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /F (a.txt) /UF (report.txt) /EF << /F 2 0 R /UF 2 0 R >> >> >> \
+        << /Subtype /FileAttachment /NM (att2) /Page 0 /Rect [10 40 30 60] /FS << /Type /Filespec /F (b.txt) /EF << /F 2 0 R /DOS 3 0 R >> >> >> \
+        << /Subtype /Text /NM (t1) /Page 0 /Rect [40 10 60 30] /Contents (hi) >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\n\
+        3 0 obj\n<< /Length 5 /Params << /Size 40 >> >>\nstream\nhello\nendstream\nendobj\n\
+        trailer\n<< /Root 1 0 R >>\n%%EOF\n";
     let mut doc = blank();
     let report = import(&mut doc, fdf).unwrap();
-    assert_eq!(report.comments, 2);
-    assert_eq!(report.attachments, vec![Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11 }]);
+    assert_eq!(report.comments, 3);
+    let of = |c: &str| report.attachments.iter().filter(|a| a.comment == c).collect::<Vec<_>>();
+    assert_eq!(of("att1"), vec![&Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: true }]);
+    let att2 = of("att2");
+    assert_eq!(att2.len(), 2, "{att2:?}");
+    assert!(att2.iter().any(|a| a.size == 40 && !a.stored), "a declared size is reported as declared: {att2:?}");
+    assert!(of("t1").is_empty(), "a comment without a file was listed: {:?}", report.attachments);
     assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
 }
 

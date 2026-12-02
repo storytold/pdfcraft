@@ -208,7 +208,15 @@ fn note_attachments(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Re
         .attachments
         .iter()
         .take(5)
-        .map(|a| format!("\"{}\" ({} bytes) in comment \"{}\"", skipped_text(&a.file), a.size, skipped_text(&a.comment)))
+        .map(|a| {
+            format!(
+                "\"{}\" ({} bytes{}) in comment \"{}\"",
+                skipped_text(&a.file),
+                a.size,
+                if a.stored { " as stored" } else { "" },
+                skipped_text(&a.comment)
+            )
+        })
         .collect();
     let more = report.attachments.len().saturating_sub(shown.len());
     let more = if more > 0 { format!("; and {more} more") } else { String::new() };

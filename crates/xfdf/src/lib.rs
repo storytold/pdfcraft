@@ -112,8 +112,11 @@ pub struct Attachment {
     pub comment: String,
     /// The file's name, from its file specification.
     pub file: String,
-    /// Its size in bytes: as the file gives it, else as stored in the file.
+    /// Its size in bytes: as the file gives it (`/Params /Size`), else as stored in the file
+    /// (`stored`), which a compressed file's real size exceeds.
     pub size: usize,
+    /// `size` is the stored length of the data, not a size the file declares.
+    pub stored: bool,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).
