@@ -202,7 +202,7 @@ impl Automation {
                 "intent": c.intent,
                 "author": c.author,
                 "contents": c.contents,
-                "modified": c.modified.as_deref().map(pdfcraft_render::pretty_date),
+                "modified": c.modified,
                 "rect": crate::view_rect(&doc.info, c.page, c.shown_rect(doc.info.pages.get(c.page).map_or(0, |p| p.rotation))),
                 "color": c.color.map(hex),
                 "group": group,
