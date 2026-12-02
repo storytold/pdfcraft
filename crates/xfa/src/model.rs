@@ -682,6 +682,11 @@ impl Field {
         }
         let b = self.ui_border.as_ref();
         let vis = b.map_or([false; 4], Border::visible_edges);
+        // A border that draws no edge (hidden, or every edge hidden) is no border here: the margin
+        // stays as written, as without one (#8629 review).
+        if !vis.contains(&true) {
+            return self.ui_margin;
+        }
         let thickness = b.map_or(0.0, |b| (0..4).filter(|&i| vis[i]).map(|i| b.edges[i].thickness).fold(0.0, f64::max));
         let inset = 2.0 * thickness;
         Margin { top: inset + DESCENT * size.max(0.0), right: inset, bottom: inset, left: inset }

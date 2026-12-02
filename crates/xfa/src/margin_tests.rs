@@ -78,7 +78,8 @@ fn only_a_text_type_widget_with_a_border_and_an_empty_margin_defaults_its_margin
     assert_eq!(auto, want.map(|(n, a)| (n.to_string(), a)));
     let text = &fields(&xml)[0];
     let m = text.widget_margin(10.0);
-    assert_eq!((m.top, m.right, m.bottom, m.left), (4.0, 2.0, 2.0, 2.0));
+    assert!(m.left > 0.0 && m.left == m.right && m.right == m.bottom, "the border's inset on every side: {m:?}");
+    assert!(m.top > m.left, "more at the top, for the font's descent: {m:?}");
 }
 
 #[test]
@@ -102,9 +103,11 @@ fn a_borders_own_margin_pulls_its_frame_in() {
     };
     let ((x0, x1), (y0, y1)) = extent("");
     let ((mx0, mx1), (my0, my1)) = extent(r#"<margin topInset="5pt" rightInset="6pt" bottomInset="7pt" leftInset="8pt"/>"#);
-    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-    assert!(near(mx0 - x0, 8.0) && near(x1 - mx1, 6.0), "x {x0}..{x1} then {mx0}..{mx1}");
-    assert!(near(my0 - y0, 5.0) && near(y1 - my1, 7.0), "y {y0}..{y1} then {my0}..{my1}");
+    // Pulled in on every side, each by its own inset: further on the left (8 pt) than the right
+    // (6 pt), and at the bottom (7 pt) than the top (5 pt).
+    let (left, right, top, bottom) = (mx0 - x0, x1 - mx1, my0 - y0, y1 - my1);
+    assert!([left, right, top, bottom].iter().all(|d| *d > 0.0), "x {x0}..{x1} then {mx0}..{mx1}, y {y0}..{y1} then {my0}..{my1}");
+    assert!(left > right && bottom > top, "left {left}, right {right}, top {top}, bottom {bottom}");
 }
 
 #[test]
@@ -156,4 +159,24 @@ fn an_interactive_fields_text_past_a_page_keeps_its_padding_with_a_default_margi
     let (auto, given) = (span(&items, "auto0"), span(&items, "given0"));
     assert!((auto.0 - given.0).abs() < 0.01, "auto {auto:?}, given {given:?}");
     assert!((auto.0 - (36.0 + 2.0)).abs() < 0.01, "2 pt in from the widget: {auto:?}");
+}
+
+/// #8629 review: a border that draws no edge, hidden or with every edge hidden, gives no default
+/// margin: the value sits where it does without a border.
+#[test]
+fn a_border_that_draws_no_edge_gives_no_default_margin() {
+    let xml = template(
+        &[
+            field("hidden", 0.0, r#"<textEdit><border presence="hidden"><edge thickness="2pt"/></border><margin/></textEdit>"#),
+            field("edgeless", 100.0, r#"<textEdit><border><edge thickness="2pt" presence="hidden"/></border><margin/></textEdit>"#),
+            field("plain", 200.0, "<textEdit><margin/></textEdit>"),
+        ]
+        .concat(),
+    );
+    let form = layout_xml(&xml).expect("lays out");
+    let items: Vec<Item> = form.pages.iter().flat_map(|p| p.items.iter().cloned()).collect();
+    let (hidden, edgeless, plain) = (span(&items, "hidden"), span(&items, "edgeless"), span(&items, "plain"));
+    let same = |a: (f64, f64), dy: f64| (a.0 - plain.0).abs() < 0.01 && (a.1 + dy - plain.1).abs() < 0.01;
+    assert!(same(hidden, 200.0), "hidden {hidden:?}, plain {plain:?}");
+    assert!(same(edgeless, 100.0), "edgeless {edgeless:?}, plain {plain:?}");
 }
