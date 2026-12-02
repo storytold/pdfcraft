@@ -958,11 +958,15 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize, complete
     for ps in children(n, "pageSet") {
         if depth < MAX_DEPTH {
             areas.extend(parse_page_set(ps, warnings, depth + 1, complete).areas);
-        } else {
+        } else if subtree_has_password_edit(ps) {
             *complete = false;
         }
     }
     PageSet { areas }
+}
+
+fn subtree_has_password_edit(n: XmlNode) -> bool {
+    n.descendants().any(|d| d.is_element() && d.tag_name().name() == "passwordEdit")
 }
 
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
@@ -1029,7 +1033,9 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
 /// a `subformSet` takes on.
 fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layout, complete: &mut bool) -> Option<Node> {
     if depth > MAX_DEPTH {
-        *complete = false;
+        if subtree_has_password_edit(c) {
+            *complete = false;
+        }
         return None;
     }
     Some(match c.tag_name().name() {

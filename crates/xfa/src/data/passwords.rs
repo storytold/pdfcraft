@@ -14,7 +14,7 @@ const MAX_ACRO_DEPTH: usize = 64;
 /// dictionary. `None` when the walk was cut short at [`MAX_ACRO_DEPTH`]: which branch is cut
 /// depends on the order the tree is visited in, so a field the form's own walk reaches may have
 /// been missed, and the caller can't tell that no password field is left.
-fn acro_password_fields(doc: &Document) -> Option<Vec<(String, String)>> {
+pub(super) fn acro_password_fields(doc: &Document) -> Option<Vec<(String, String)>> {
     const PASSWORD_FLAG: i64 = 1 << 13;
     let Some(root) = doc.root() else { return Some(Vec::new()) };
     let catalog = doc.get(root);
@@ -92,6 +92,25 @@ fn acro_password_fields(doc: &Document) -> Option<Vec<(String, String)>> {
     (!incomplete).then_some(w.out)
 }
 
+/// Whether `tpl` declares any `<passwordEdit/>` field without expanding repeating subforms.
+pub(super) fn template_has_password_edit(tpl: &Template) -> bool {
+    fn walk_nodes(nodes: &[Node], depth: usize) -> bool {
+        if depth > MAX_DEPTH + 4 {
+            return false;
+        }
+        nodes.iter().any(|n| match n {
+            Node::Field(f) => f.ui == Ui::PasswordEdit,
+            Node::Subform(sf) => {
+                walk_nodes(&sf.children, depth + 1) || sf.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk_nodes(&a.items, depth + 1)))
+            }
+            Node::Area(a) => walk_nodes(&a.children, depth + 1),
+            Node::ExclGroup(g) => g.fields.iter().any(|f| f.ui == Ui::PasswordEdit),
+            Node::Draw(_) => false,
+        })
+    }
+    walk_nodes(&tpl.root.children, 0) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk_nodes(&a.items, 1)))
+}
+
 /// The `Want` entries needed to restore password fields in `doc`'s datasets packet to their
 /// defaults (or empty when they have no default).
 ///
@@ -112,28 +131,26 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
     };
     let Ok(Some(packet)) = datasets_packet(doc) else { return Ok(Vec::new()) };
     let Some((data, data_complete)) = parse_datasets_packet(&packet) else { return Ok(Vec::new()) };
-    if !data_complete {
+    let (wants, scan_complete, has_pw_decl) = with_template(doc, None, |tpl| {
+        let has_pw_decl = !acro_fields.is_empty() || tpl.is_some_and(template_has_password_edit);
+        let (wants, complete) = collect_password_wants(Some(&acro_fields), &data, tpl);
+        (wants, complete, has_pw_decl)
+    });
+    if !data_complete && has_pw_decl {
         return Err(XfaError::Malformed("the XFA password data scan was incomplete".into()));
     }
-    let (wants, scan_complete) = with_template(doc, None, |tpl| collect_password_wants(Some(acro_fields), &data, tpl));
     if !scan_complete {
         return Err(XfaError::Malformed("the XFA password field scan was incomplete".into()));
     }
     Ok(wants)
 }
 
-/// Password values to clear in an already parsed data tree. Export passes the exact tree
-/// it will emit rather than treating an unreadable document packet as an empty scan.
-pub(super) fn password_data_wants(doc: &Document, data: &DataNode, tpl: Option<&Template>) -> (Vec<Want>, bool) {
-    collect_password_wants(acro_password_fields(doc), data, tpl)
-}
-
 /// Shared scan over template `<passwordEdit/>` fields and pre-scanned AcroForm password fields.
-fn collect_password_wants(acro_fields: Option<Vec<(String, String)>>, data: &DataNode, tpl: Option<&Template>) -> (Vec<Want>, bool) {
+pub(super) fn collect_password_wants(acro_fields: Option<&[(String, String)]>, data: &DataNode, tpl: Option<&Template>) -> (Vec<Want>, bool) {
     let mut complete = true;
     let mut candidates: Vec<(String, DataPath, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    if let Some(t) = tpl {
+    if let Some(t) = tpl.filter(|t| template_has_password_edit(t)) {
         struct Walk<'a> {
             tpl: &'a Template,
             data: &'a DataNode,
@@ -219,13 +236,13 @@ fn collect_password_wants(acro_fields: Option<Vec<(String, String)>>, data: &Dat
     match acro_fields {
         Some(acro) => {
             for (som, default) in acro {
-                if !password_som_is_complete(&som) {
+                if !password_som_is_complete(som) {
                     complete = false;
                     continue;
                 }
-                let path = path_of(tpl, &som);
+                let path = path_of(tpl, som);
                 if !path.is_empty() && seen.insert(path.clone()) {
-                    candidates.push((som, path, default));
+                    candidates.push((som.clone(), path, default.clone()));
                 }
             }
         }

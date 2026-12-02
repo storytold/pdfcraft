@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, Stream, write_full};
-use pdfcraft_xfa::{export_data, render_into};
+use pdfcraft_xfa::{clear_password_values, export_data, has_password_values, render_into};
 
 fn xfa_shell(xdp: &str) -> Vec<u8> {
     let mut doc = Document::new_empty();
@@ -296,5 +296,39 @@ fn xfa_export_data_rejects_clamped_password_indices() {
         );
         let doc = Document::open(Arc::new(xfa_shell(&text))).unwrap();
         assert_password_scan_boundary(&doc, index == 100_000);
+    }
+}
+
+#[test]
+fn xfa_no_password_large_instance_budget_saves_and_exports() {
+    let text = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template><subform name="form">
+<field name="note"><ui><textEdit/></ui></field>
+<subform name="row"><occur initial="50" max="-1"/><subform name="cell"><occur initial="50" max="-1"/>
+<subform name="unit"><occur initial="50" max="-1"/><subform name="atom"><occur initial="50" max="-1"/></subform></subform>
+</subform></subform>
+</subform></template>
+<datasets><data><form><note>public-note</note></form></data></datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(xfa_shell(text))).unwrap();
+    assert!(!has_password_values(&doc));
+    assert_eq!(clear_password_values(&mut doc).unwrap(), 0);
+    for xdp in [false, true] {
+        let exported = export_data(&doc, xdp, "form.pdf").unwrap();
+        assert!(exported.contains("<note>public-note</note>"), "xdp={xdp}: {exported}");
+    }
+}
+
+#[test]
+fn xfa_no_password_deep_data_and_template_save_and_export() {
+    let deep_data = format!("{}<note>public-note</note>{}", "<n>".repeat(65), "</n>".repeat(65));
+    let deep_tpl = format!("{}<field name=\"note\"><ui><textEdit/></ui></field>{}", "<subform>".repeat(64), "</subform>".repeat(64));
+    let text = format!(
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template><subform name=\"form\">{deep_tpl}</subform></template><datasets><data><form>{deep_data}</form></data></datasets></xdp:xdp>"
+    );
+    let mut doc = Document::open(Arc::new(xfa_shell(&text))).unwrap();
+    assert!(!has_password_values(&doc));
+    assert_eq!(clear_password_values(&mut doc).unwrap(), 0);
+    for xdp in [false, true] {
+        let exported = export_data(&doc, xdp, "form.pdf").unwrap();
+        assert!(exported.contains("<note>public-note</note>"), "xdp={xdp}: {exported}");
     }
 }

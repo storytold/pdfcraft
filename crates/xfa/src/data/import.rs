@@ -1,6 +1,6 @@
 use super::build::{escape, fresh_datasets, xml_name};
 use super::merge::{Op, WRAP_CLOSE, WRAP_OPEN, Within, merge_all, qname, start_tag_end};
-use super::passwords::password_data_wants;
+use super::passwords::{acro_password_fields, collect_password_wants, template_has_password_edit};
 use super::path::parse_datasets_complete;
 use super::values::Want;
 use super::write::{DatasetsWrite, rewrite};
@@ -297,7 +297,9 @@ pub fn export_data(doc: &Document, xdp: bool, pdf_name: &str) -> Result<String, 
         None => (fresh_datasets(""), String::new()),
     };
     if !data.is_empty() {
-        let parsed = export_datasets(&datasets)?;
+        let (parsed, data_complete) =
+            parse_datasets_complete(&datasets).ok_or_else(|| XfaError::Malformed("the XFA password data could not be read".into()))?;
+        let acro_fields = acro_password_fields(doc);
         // If a template exists, failing to read its password declarations is not an
         // empty scan. Static forms without a template still use their AcroForm flags.
         let template = if packets.xdp.trim().is_empty() {
@@ -310,7 +312,11 @@ pub fn export_data(doc: &Document, xdp: bool, pdf_name: &str) -> Result<String, 
             }
             Some(template)
         };
-        let (wants, complete) = password_data_wants(doc, &parsed, template.as_ref());
+        let has_pw_decl = acro_fields.as_ref().is_none_or(|f| !f.is_empty()) || template.as_ref().is_some_and(template_has_password_edit);
+        if !data_complete && has_pw_decl {
+            return Err(XfaError::Malformed("the XFA password data scan was incomplete".into()));
+        }
+        let (wants, complete) = collect_password_wants(acro_fields.as_deref(), &parsed, template.as_ref());
         if !complete {
             return Err(XfaError::Malformed("the XFA password field scan was incomplete".into()));
         }
@@ -321,7 +327,7 @@ pub fn export_data(doc: &Document, xdp: bool, pdf_name: &str) -> Result<String, 
             // A successful leaf edit does not mean every requested value was replaced.
             // Structured nodes and any other skipped writes must fail closed.
             let checked = export_datasets(&redacted)?;
-            let (remaining, complete) = password_data_wants(doc, &checked, template.as_ref());
+            let (remaining, complete) = collect_password_wants(acro_fields.as_deref(), &checked, template.as_ref());
             if !complete || !warnings.is_empty() || !remaining.is_empty() {
                 return Err(XfaError::Malformed("the XFA password values could not all be cleared".into()));
             }
