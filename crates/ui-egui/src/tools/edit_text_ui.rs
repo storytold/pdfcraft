@@ -14,7 +14,7 @@ use craft::behavior::hit::HitShape;
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _};
 use craft::behavior::value::{EditEvent, GestureId, Mixed};
 use craft::behavior::{CanvasView, CursorIcon, PressPhase};
-use craft::draw::ui::transform::TransformBox;
+use craft::draw::ui::transform::{BoxLook, TransformBox};
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::text::ui::editor::{
     CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
@@ -1037,7 +1037,7 @@ fn width_frame(
     let output = TransformBox::text_frame(tl!("Width").to_string(), Bind::given(state), start)
         .id(width_frame_id(ui, page, block))
         .rules(rules)
-        .round_handles(true)
+        .look(BoxLook::Document)
         .show_at(ui, body.rect);
     if output.clicked.is_some_and(|(_, point)| b.contains(body.view.to_screen(point))) {
         *clicked = Some(block);

@@ -11,7 +11,7 @@ use craft::behavior::hit::HitShape;
 use craft::behavior::kurbo::{Point, Rect as DocRect};
 use craft::behavior::press::PressPhase;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId};
-use craft::draw::ui::TransformBox;
+use craft::draw::ui::{BoxLook, TransformBox};
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::platform::clipboard::{BITMAP, ClipboardImage, TEXT};
 use craft::text::ui::editor::{
@@ -764,7 +764,7 @@ fn item_controls(
     let out = TransformBox::text_frame(tl!("Added text frame"), Bind::given(state), doc_rect(&body.view, frame, applied))
         .rules(rules)
         .session_arrows(false)
-        .round_handles(true)
+        .look(BoxLook::Document)
         .show_at(ui, body.rect);
     if out.discard {
         session.content.selected = None;
