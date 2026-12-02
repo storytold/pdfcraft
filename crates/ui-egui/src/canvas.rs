@@ -791,6 +791,7 @@ fn apply_notice(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, notice
             }
         }
         Some(Notice::Signatures) => crate::side_panels::set_panel_visible(app, RightPanel::Signatures.into(), true),
+        Some(Notice::DismissFormReminder) => app.show_form_field_reminder = false,
         Some(Notice::FieldHighlights(on)) => app.highlight_fields = on,
         Some(Notice::Console) => crate::js_dialogs::open_console(app),
         // Back on in Preferences ▸ General.
@@ -821,14 +822,12 @@ fn close_requested_tab(ctx: &egui::Context, app: &mut PdfCraftApp, index: usize)
 /// whose action is JavaScript, and the pass time its press began.
 type ClickedLink = (LinkTarget, Vec<LinkTarget>, Option<(usize, usize)>, f64);
 
-/// A local PDF a link opens: the source document, the file it names, and where to go in it.
-type RemoteOpen = (DocId, String, pdfcraft_render::RemoteDestination);
-
 /// Follows the link that was clicked: its action, then each one its `/Next` entries chain after
-/// it (ISO 32000-2 §12.6.2), in order. A link to another file comes back, to be opened once the
-/// document is no longer borrowed. A click whose press committed typing the field refused is the
-/// field's: its editor is open again with the typing (#166), and the link is not followed.
-fn follow_link(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, link: Option<(LinkTarget, Vec<LinkTarget>, f64)>) -> Option<RemoteOpen> {
+/// it (ISO 32000-2 §12.6.2), in order. A link to another file, or to a PDF attached to this one,
+/// comes back, to be opened once the document is no longer borrowed ([`open_link`]). A click
+/// whose press committed typing the field refused is the field's (#166), and the link is not
+/// followed.
+fn follow_link(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, link: Option<(LinkTarget, Vec<LinkTarget>, f64)>) -> Option<LinkOpen> {
     let (target, next, pressed_at) = link?;
     if app.views.get(index)?.typing_refused_at.is_some_and(|refused| refused >= pressed_at) {
         return None;
@@ -837,13 +836,13 @@ fn follow_link(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, link: O
 }
 
 /// Runs the action of the bookmark that was clicked, as a link runs it ([`follow_link`]).
-pub(crate) fn follow_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, target: LinkTarget) -> Option<RemoteOpen> {
+pub(crate) fn follow_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, target: LinkTarget) -> Option<LinkOpen> {
     follow_actions(app, ctx, index, std::iter::once(target))
 }
 
 /// Runs `targets` in order. The document edits among them (a hide, a form reset) are applied
 /// together as one undoable step.
-fn follow_actions(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, targets: impl IntoIterator<Item = LinkTarget>) -> Option<RemoteOpen> {
+fn follow_actions(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, targets: impl IntoIterator<Item = LinkTarget>) -> Option<LinkOpen> {
     // A field's typed value, committed by this click, goes first and on its own: a value the
     // field refuses reopens its editor with the typing (#166), and the link is not followed.
     // Inside the link's batch its refusal would refuse the batch, and the typing would be lost.
@@ -853,9 +852,9 @@ fn follow_actions(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, targ
     let view = app.views.get_mut(index)?;
     // Another edit already waiting is applied first, in the same step.
     let mut edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
-    let mut remote_open = None;
+    let mut link_open = None;
     for target in targets {
-        follow_link_action(app, ctx, index, target, &mut remote_open);
+        follow_link_action(app, ctx, index, target, &mut link_open);
         if let Some(e) = app.views.get_mut(index).and_then(|v| v.session.pending_edit.take()) {
             edits.push(e);
         }
@@ -867,12 +866,12 @@ fn follow_actions(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, targ
     if let Some(view) = app.views.get_mut(index) {
         view.session.pending_edit = edit;
     }
-    remote_open
+    link_open
 }
 
 /// One action of a link. Hide and reset-form actions, and the named actions, run as a push
 /// button's do.
-fn follow_link_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, target: LinkTarget, remote_open: &mut Option<RemoteOpen>) {
+fn follow_link_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, target: LinkTarget, link_open: &mut Option<LinkOpen>) {
     use pdfcraft_engine::form_scripts::ButtonAction as B;
     // A link is no widget. `run_button` reads the widget's identity only for an icon import or
     // a script, which links never run.
@@ -886,10 +885,15 @@ fn follow_link_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, 
         }
         LinkTarget::Uri(u) => app.request_document_url(&u, crate::LinkOrigin::Link),
         LinkTarget::SetLayers { changes, preserve_rb } => set_layers(app, index, &changes, preserve_rb),
-        // The first local PDF a click names is the one opened.
+        // The first other PDF a click names, local or attached, is the one opened.
         LinkTarget::RemoteGoTo { file, destination, .. } => {
-            if remote_open.is_none() {
-                *remote_open = Some((id, file, destination));
+            if link_open.is_none() {
+                *link_open = Some(LinkOpen::Remote(id, file, destination));
+            }
+        }
+        LinkTarget::EmbeddedGoTo { source, destination, .. } => {
+            if link_open.is_none() {
+                *link_open = Some(LinkOpen::Embedded(id, source, destination));
             }
         }
         LinkTarget::Named(name) => match name.as_str() {
@@ -1079,8 +1083,9 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
     }
     if cx.editing_content {
         if cx.tool == QuickTool::EditText && cx.can_modify {
+            let pointer = ui.input(|i| i.pointer.latest_pos());
             for placed in body.pages {
-                parts.extend(crate::edit_text_ui::picture_parts(session, cx.doc, placed.page, placed, geo));
+                parts.extend(crate::edit_text_ui::picture_parts(session, cx.doc, placed.page, placed, geo, pointer));
             }
         }
         // A picture being cropped holds every press on its page: its paragraphs and added text take none there.
@@ -1768,7 +1773,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();
-    let notice = notices(view, doc, secured, repaired, lock_offer, crate::sign_ui::banner(&doc.signatures), ui);
+    let notice = notices(
+        view,
+        doc,
+        bars::NoticeFlags { show_form_field_reminder: app.show_form_field_reminder, secured, repaired, lock_offer },
+        crate::sign_ui::banner(&doc.signatures),
+        ui,
+    );
     // The notice bars' height keeps the floating toolbar below them (the dock's top inset, next pass).
     let inset = (ui.available_rect_before_wrap().top() - bars_top).max(0.0);
     if (inset - app.notice_inset).abs() > 0.5 {
@@ -2141,7 +2152,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some((page, area)) = body_out.snapshot {
         app.finish_marquee(ui.ctx(), index, (page, area));
     }
-    let remote_open = follow_link(app, ui.ctx(), index, clicked_link);
+    let link_open = follow_link(app, ui.ctx(), index, clicked_link);
     if let Some((page, link)) = javascript_link {
         app.run_link_script(ui.ctx(), doc_id, page, link);
     }
@@ -2156,7 +2167,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         form_notice,
         copy_selected: body_out.copy_selected,
         recolour,
-        remote_open,
+        link_open,
         open_table: prepare.table,
         open_boxes: body_out.open_boxes,
         open_signature: body_out.open_signature,
@@ -2178,7 +2189,7 @@ struct FrameRequests {
     copy_selected: bool,
     /// A colour picked for every selected comment (Colour in the page's menu).
     recolour: Option<pdfcraft_engine::Rgb>,
-    remote_open: Option<(pdfcraft_engine::DocId, String, pdfcraft_render::RemoteDestination)>,
+    link_open: Option<LinkOpen>,
     /// A table drawn with the prepare tool: its page and user-space rectangle.
     open_table: Option<(usize, [f64; 4])>,
     /// The Crop tool's double-click: open Set Page Boxes on the current page.
@@ -2201,7 +2212,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         form_notice,
         copy_selected,
         recolour,
-        remote_open,
+        link_open,
         open_table,
         open_boxes,
         open_signature,
@@ -2422,9 +2433,25 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some(notice) = app.views[index].session.comments.notice.take() {
         app.notify_tr(notice);
     }
-    if let Some((source, file, destination)) = remote_open {
-        app.open_remote_link(source, file, destination);
+    if let Some(open) = link_open {
+        open_link(app, ctx, open);
     }
+}
+
+/// Open the document a followed link or bookmark leads to ([`follow_link`]).
+pub(crate) fn open_link(app: &mut PdfCraftApp, ctx: &egui::Context, open: LinkOpen) {
+    match open {
+        LinkOpen::Remote(source, file, destination) => app.open_remote_link(source, file, destination),
+        LinkOpen::Embedded(doc, source, destination) => app.open_embedded_link(ctx, doc, source, destination),
+    }
+}
+
+/// A clicked link or bookmark that opens another document once the frame no longer borrows this one.
+pub(crate) enum LinkOpen {
+    /// A GoToR or Launch link: the document it is in, the file, and where in it to go.
+    Remote(pdfcraft_engine::DocId, String, pdfcraft_render::RemoteDestination),
+    /// A GoToE link: the document it is in, its attachment, and where in it to go.
+    Embedded(pdfcraft_engine::DocId, pdfcraft_render::AttachmentSource, pdfcraft_render::RemoteDestination),
 }
 
 pub(crate) mod page_box_drag;
