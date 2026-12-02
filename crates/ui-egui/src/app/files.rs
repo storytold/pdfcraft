@@ -571,12 +571,26 @@ impl PdfCraftApp {
                     self.active = Some(i);
                     return;
                 }
+                // Windows: the tab has no file to carry a Mark-of-the-Web, so it records the
+                // parent's (#7888): the zone of the parent's file, the one the parent recorded when
+                // it has no file (an attachment of an attachment), or else the Internet zone, as a
+                // saved attachment gets (#3990). What the tab writes then carries it.
+                #[cfg(not(target_arch = "wasm32"))]
+                let zone = source
+                    .is_none()
+                    .then(|| self.attachment_zones.get(&doc).cloned())
+                    .flatten()
+                    .or_else(|| pdfcraft_platform::zone::zone_from(source.as_deref().map(std::path::Path::new)));
                 let before = self.views.len();
                 match self.open_bytes(ctx, &name, None, bytes) {
                     // Opening bytes adds their tab at once (unless a password is asked for first).
                     Ok(()) if self.views.len() > before => {
                         if let Some(v) = self.views.last_mut() {
                             v.from_attachment = Some(origin);
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(zone) = zone {
+                                self.attachment_zones.insert(v.id, zone);
+                            }
                         }
                     }
                     Ok(()) => {}
@@ -601,6 +615,18 @@ impl PdfCraftApp {
                 #[cfg(target_arch = "wasm32")]
                 self.notify_fmt("Downloading attachments on the web arrives with M3.10 ({n} bytes ready)", &[("n", &bytes.len().to_string())]);
             }
+        }
+    }
+
+    /// Windows: give `path`, just written from document `id`, the zone `id` recorded when it
+    /// opened from an attachment (#7888). Best effort, as for a saved attachment (#3990): a
+    /// volume without alternate data streams can't carry it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_written_from(&self, id: DocId, path: &std::path::Path) {
+        if let Some(zone) = self.attachment_zones.get(&id)
+            && let Err(e) = pdfcraft_platform::zone::mark_with(path, zone)
+        {
+            log::warn!("a file written from an attachment's tab was not given its zone: {e}");
         }
     }
 
