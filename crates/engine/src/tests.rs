@@ -4534,6 +4534,51 @@ fn update_previews_on_the_page_without_the_marks_it_replaces() {
     assert_eq!((doc.edit_generation(), doc.dirty, doc.can_undo()), (generation, dirty, Some("Add watermark")), "the document is unchanged");
 }
 
+/// #5785: Update of one header and footer previews the page without that one alone, so a second
+/// header and footer on the same page, which OK keeps, is still drawn in the preview.
+#[test]
+fn update_of_one_header_previews_the_page_with_the_others() {
+    let (mut s, id) = session_with(2);
+    let header = |text: &str, color: [f64; 3]| {
+        let mut hf = pdfcraft_edit::HeaderFooter { color, font_size: 24.0, ..pdfcraft_edit::HeaderFooter::default() };
+        hf.text[1] = text.into();
+        hf
+    };
+    let (red, blue) = (header("REDREDRED", [1.0, 0.0, 0.0]), header("BLUEBLUEBLUE", [0.0, 0.0, 1.0]));
+    s.apply(id, Edit::AddHeaderFooter { pages: vec![0, 1], settings: red.clone(), replace: false }).unwrap();
+    let mut footer = blue.clone();
+    footer.text.swap(1, 4);
+    s.apply(id, Edit::AddHeaderFooter { pages: vec![0], settings: footer.clone(), replace: false }).unwrap();
+    let doc = s.get(id).unwrap();
+    let generation = doc.edit_generation();
+    let count =
+        |p: &pdfcraft_render::RenderedPage, f: fn(u8, u8, u8) -> bool| p.rgba.as_chunks::<4>().0.iter().filter(|[r, g, b, _]| f(*r, *g, *b)).count();
+    let reds = |p: &pdfcraft_render::RenderedPage| count(p, |r, g, b| r > 200 && g < 80 && b < 80);
+    let blues = |p: &pdfcraft_render::RenderedPage| count(p, |r, g, b| b > 200 && r < 80 && g < 80);
+
+    let mut without_red = doc.without_header_footer(&red).unwrap().expect("the red header is on the pages");
+    let page = without_red.render_page(0, 1.0).unwrap();
+    assert_eq!(reds(&page), 0, "the header Update replaces is gone");
+    assert_eq!(blues(&page), 0, "the footer added after it is drawn over the new one, so not under it");
+    assert_eq!(reds(&without_red.render_page(1, 1.0).unwrap()), 0, "from every page it is on");
+    // The footer OK keeps over the new header, alone.
+    let mut over_red = doc.over_header_footer(&red).unwrap().expect("the blue footer is over the red header");
+    let page = over_red.render_page(0, 1.0).unwrap();
+    let opaque = |p: &pdfcraft_render::RenderedPage| p.rgba.as_chunks::<4>().0.iter().filter(|[.., a]| *a > 0).count();
+    assert!(blues(&page) > 20 && reds(&page) == 0, "the other header and footer on the page stays, as OK keeps it");
+    assert!(opaque(&page) < page.rgba.len() / 8, "on a transparent page: the draft under it shows");
+    assert_eq!(opaque(&over_red.render_page(1, 1.0).unwrap()), 0, "nothing is over it where it is alone");
+    assert!(doc.over_header_footer(&footer).unwrap().is_none(), "nothing is over the newest");
+
+    let page = doc.without_header_footer(&footer).unwrap().expect("the blue footer is on page 1").render_page(0, 1.0).unwrap();
+    assert!(reds(&page) > 20 && blues(&page) == 0, "and the other way round");
+    // Every header and footer goes for a page-wide replace, and a header no page records has nothing to prepare.
+    let page = doc.without_marks(MarkKind::HeaderFooter).unwrap().expect("there are headers").render_page(0, 1.0).unwrap();
+    assert_eq!((reds(&page), blues(&page)), (0, 0));
+    assert!(doc.without_header_footer(&header("GONE", [0.0, 1.0, 0.0])).unwrap().is_none());
+    assert_eq!(s.get(id).unwrap().edit_generation(), generation, "the document is unchanged");
+}
+
 #[test]
 fn marker_indexes_match_after_open_and_save_when_requested() {
     let (mut source, source_id) = session_with(1);
@@ -5797,6 +5842,31 @@ fn reading_colors_set_and_invalidated() {
     // No such document.
     assert_eq!(s.reading_colors(DocId(u64::MAX)), None);
     assert!(!s.set_reading_colors(DocId(u64::MAX), ReadingColors::WHITE_ON_BLACK));
+}
+
+#[test]
+fn several_trust_changes_revalidate_the_open_documents_once() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let cert = sign::pkcs12::open(&p12, "test").unwrap().certificate;
+    let mut s = Session::default();
+    // Each setter changes one thing and revalidates.
+    s.set_trusted_certificates(vec![cert.clone()]);
+    s.set_trusted_certificates(Vec::new());
+    assert_eq!(s.revalidations, 2);
+    // One `update_trust` changes any number of things and revalidates once.
+    let list = sign::trust::TrustList::from_bytes("Test list", &cert.raw).unwrap();
+    s.update_trust(|trust| {
+        trust.certs = vec![cert.clone()];
+        trust.add_list(list.clone());
+    });
+    assert_eq!(s.revalidations, 3);
+    assert_eq!((s.trusted_certificates().len(), s.trust_lists().len()), (1, 1));
+    // A list loaded again under its name replaces itself; removing it by that name takes it back.
+    s.add_trust_list(list);
+    assert_eq!(s.trust_lists().len(), 1);
+    s.remove_trust_list("Test list");
+    assert!(s.trust_lists().is_empty());
+    assert_eq!(s.revalidations, 5);
 }
 
 #[test]
@@ -8347,13 +8417,29 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let names = vec!["probe".to_string()];
     let mut exited = Vec::new();
     let mut out = crate::js::JsOutput::default();
-    let mut stopped =
-        crate::xfa::XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: true, highlight: false, time_scale: 1, relaid: false };
+    let mut stopped = crate::xfa::XfaRun {
+        page_count: 1,
+        out: &mut out,
+        datasets: None,
+        ran_away: true,
+        highlight: false,
+        time_scale: 1,
+        answers: Default::default(),
+        relaid: false,
+    };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut stopped, &mut exited).unwrap();
     assert!(exited.is_empty(), "no exit ran: {exited:?}");
     let mut out = crate::js::JsOutput::default();
-    let mut running =
-        crate::xfa::XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, highlight: false, time_scale: 1, relaid: false };
+    let mut running = crate::xfa::XfaRun {
+        page_count: 1,
+        out: &mut out,
+        datasets: None,
+        ran_away: false,
+        highlight: false,
+        time_scale: 1,
+        answers: Default::default(),
+        relaid: false,
+    };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut running, &mut exited).unwrap();
     assert_eq!(exited.len(), 1, "the exit ran: {exited:?}");
 }
@@ -10423,6 +10509,284 @@ fn xfa_message_boxes_keep_their_title_icon_and_buttons() {
     assert_eq!(o.alerts, vec![titled("Too many", "Limits", MessageIcon::Warning, MessageButtons::OkCancel)]);
 }
 
+/// A form whose buttons branch on their message boxes' answers (#4291): `hello` (JavaScript)
+/// shows a message, then asks two questions; `legacy` (FormCalc) asks one.
+fn asking_form() -> (Session, DocId) {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"xfa.host.messageBox("Starting"); var a = xfa.host.messageBox("Clear?", "T", 2, 2); var b = app.alert("Really?", 2, 1); qty.rawValue = (a == 4 ? 10 : 20) + (b == 1 ? 1 : 2);"#,
+        )
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"if ($host.messageBox("Sure?", "", 2, 2) == 4) then qty = 50 else qty = 1 endif"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("asking.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    (s, id)
+}
+
+fn qty(s: &Session, id: DocId) -> Vec<String> {
+    s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone()
+}
+
+fn answers(a: &[&str]) -> Vec<Option<String>> {
+    a.iter().map(|a| Some(a.to_string())).collect()
+}
+
+/// An XFA button's message boxes return the answers given, in order, headless (`js_run`'s
+/// answers), in JavaScript and FormCalc alike: a form can branch on No and Cancel (#4291).
+/// Without answers each question gets its buttons' safe default (No; Cancel), not OK.
+#[test]
+fn xfa_message_boxes_return_the_answers_given() {
+    let (mut s, id) = asking_form();
+    assert_eq!(qty(&s, id), ["2"]);
+    let o = s.run_javascript_answers(id, "", Some("hello"), &answers(&["1", "4", "1"])).unwrap();
+    assert_eq!((o.error.as_deref(), o.alerts.len()), (None, 3), "{o:?}");
+    assert_eq!(qty(&s, id), ["11"]);
+    let o = s.run_javascript_answers(id, "", Some("hello"), &answers(&["1", "3", "2"])).unwrap();
+    assert_eq!(o.error, None);
+    assert_eq!(qty(&s, id), ["22"]);
+    s.run_javascript(id, "", Some("hello")).unwrap();
+    assert_eq!(qty(&s, id), ["22"], "no answers: No and Cancel");
+    s.run_javascript_answers(id, "", Some("legacy"), &answers(&["4"])).unwrap();
+    assert_eq!(qty(&s, id), ["50"]);
+    s.run_javascript(id, "", Some("legacy")).unwrap();
+    assert_eq!(qty(&s, id), ["1"]);
+    // An answer the buttons can't give fails the script and says which.
+    let o = s.run_javascript_answers(id, "", Some("hello"), &answers(&["1", "2"])).unwrap();
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("message box 2 (2)")), "{o:?}");
+}
+
+/// Wait for the next event of an XFA click started as the app starts it.
+#[cfg(not(target_arch = "wasm32"))]
+fn next_event(p: &crate::js::PendingScript) -> crate::js::InteractiveEvent {
+    p.receiver.recv_timeout(std::time::Duration::from_secs(20)).expect("the click goes on")
+}
+
+/// Answer the click's questions in turn with `answers` (each prompt checked against `asked`),
+/// then keep the click. Returns the outcome.
+#[cfg(not(target_arch = "wasm32"))]
+fn answer_click(s: &mut Session, p: crate::js::PendingScript, asked: &[&str], answers: &[Option<&str>]) -> Result<js::Outcome, EditError> {
+    use crate::js::{InteractiveEvent, Prompt};
+    for (want, answer) in asked.iter().zip(answers) {
+        match next_event(&p) {
+            InteractiveEvent::Prompt(Prompt::Alert(m), reply) => {
+                assert_eq!(m.text, *want);
+                reply.send(answer.map(String::from)).expect("the script waits");
+            }
+            InteractiveEvent::Prompt(other, _) => panic!("{other:?}"),
+            InteractiveEvent::Complete(_) => panic!("finished before asking {want}"),
+        }
+    }
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("asked more than {asked:?}") };
+    s.finish_javascript(p, out)
+}
+
+/// An XFA button clicked in the app runs on a worker and asks its message boxes' questions,
+/// each script waiting for its answer, in JavaScript and FormCalc alike (#4291), as an AcroForm
+/// script's `app.alert` does: nothing changes while it asks, and the click is kept as one undo
+/// step once answered.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_click_started_in_the_app_asks_and_waits_for_each_answer() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let (mut s, id) = asking_form();
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(m), reply) = next_event(&p) else { panic!("asks") };
+    assert_eq!((m.text.as_str(), m.buttons), ("Starting", js::MessageButtons::Ok));
+    // The script waits; the document is as it was.
+    assert_eq!(qty(&s, id), ["2"]);
+    assert!(s.get(id).unwrap().can_undo().is_none());
+    reply.send(Some("1".into())).unwrap();
+    let o = answer_click(&mut s, p, &["Clear?", "Really?"], &[Some("4"), None]).unwrap();
+    assert_eq!((o.error, o.alerts.len()), (None, 3));
+    assert_eq!(qty(&s, id), ["12"], "Yes, then closed (Cancel)");
+    assert!(s.get(id).unwrap().can_undo().is_some());
+    let p = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    answer_click(&mut s, p, &["Sure?"], &[Some("3")]).unwrap();
+    assert_eq!(qty(&s, id), ["1"]);
+}
+
+/// A document changed while its XFA click waits for an answer doesn't take the click.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_click_is_dropped_when_the_document_changes_while_it_asks() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let (mut s, id) = asking_form();
+    let p = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(_), reply) = next_event(&p) else { panic!("asks") };
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    reply.send(Some("4".into())).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    assert!(!s.script_pending_current(&p));
+    assert!(s.finish_javascript(p, out).is_err());
+    assert_eq!(qty(&s, id), ["7"]);
+}
+
+/// A click asks at most 32 questions; every later message box gets its buttons' safe default (No
+/// for Yes/No) without asking, and the script goes on, as it does when the click's questions are
+/// spent across its script sessions (review on #6984).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_click_asks_at_most_32_questions() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        r#"var yes = 0; var no = 0; for (var i = 0; i &lt; 60; i++) { var a = xfa.host.messageBox("Again?", "", 2, 2); if (a == 4) yes++; else if (a == 3) no++; } qty.rawValue = yes * 10000 + no;"#,
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("many.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let mut asked = 0;
+    let out = loop {
+        match next_event(&p) {
+            InteractiveEvent::Prompt(Prompt::Alert(_), reply) => {
+                asked += 1;
+                reply.send(Some("4".into())).unwrap();
+            }
+            InteractiveEvent::Prompt(other, _) => panic!("{other:?}"),
+            InteractiveEvent::Complete(out) => break out,
+        }
+    };
+    assert_eq!(asked, 32);
+    let o = s.finish_javascript(p, out).unwrap();
+    assert!(o.error.is_none(), "the script goes on: {o:?}");
+    // 32 answered Yes; the other 28 got No without being asked.
+    assert_eq!(qty(&s, id), ["320028"]);
+}
+
+/// The 32-question limit holds for the whole click, not for each script session: a script that
+/// turns field highlighting on or off starts a new session for the next, and the calculations
+/// after it still can't ask more (they get the buttons' safe default).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_clicks_question_limit_holds_across_its_script_sessions() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let asks = "app.runtimeHighlight = !app.runtimeHighlight; for (var i = 0; i &lt; 20; i++) xfa.host.messageBox(\"Again?\", \"\", 0, 1);";
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, asks)
+        .replace(
+            "<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>",
+            &format!("<calculate><script contentType=\"application/x-javascript\">{asks} qty.rawValue * price.rawValue</script></calculate>"),
+        )
+        .replace(
+            r#"var t = 0; var rows = xfa.resolveNodes("table.row[*]"); for (var i = 0; i &lt; rows.length; i++) { t += (rows.item(i).amount.rawValue || 0); } t"#,
+            &format!("{asks} 0"),
+        );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("hostile.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let mut asked = 0;
+    loop {
+        match next_event(&p) {
+            InteractiveEvent::Prompt(Prompt::Alert(_), reply) => {
+                asked += 1;
+                reply.send(Some("1".into())).unwrap();
+            }
+            InteractiveEvent::Prompt(other, _) => panic!("{other:?}"),
+            InteractiveEvent::Complete(_) => break,
+        }
+    }
+    assert_eq!(asked, 32, "the click and two calculations would ask 60 times");
+}
+
+/// A click whose script ran away turns the form's scripts off even when the click itself is
+/// dropped (here the document changed while it ran), as a kept one does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dropped_xfa_click_that_ran_away_still_turns_the_scripts_off() {
+    use crate::js::InteractiveEvent;
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        "xfa.host.messageBox(\"Go\"); function f() { for (var j = 0; j &lt; 99999; j++) {} } for (var k = 0; k &lt; 5000; k++) f();",
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("runaway.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    // The script waits on its question until the other edit is in, so it cannot run away first.
+    let InteractiveEvent::Prompt(_, reply) = next_event(&p) else { panic!("asks first") };
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("6".into()) }).unwrap();
+    reply.send(Some("1".into())).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    assert!(s.finish_javascript(p, out).is_err(), "the document changed");
+    assert!(!s.get(id).unwrap().xfa_scripts_off());
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    assert!(s.get(id).unwrap().xfa_scripts_off(), "the next edit turns them off");
+    assert!(s.take_js_output(id).errors.iter().any(|e| e.contains("scripts are off")));
+}
+
+/// Another click kept while a dropped one ran away leaves its signal for the next edit.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_click_kept_beside_one_that_ran_away_leaves_the_scripts_to_turn_off() {
+    use crate::js::InteractiveEvent;
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        "xfa.host.messageBox(\"Go\"); function f() { for (var j = 0; j &lt; 99999; j++) {} } for (var k = 0; k &lt; 5000; k++) f();",
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("runaway.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let runaway = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    // The runaway script waits on its question until the other click has begun.
+    let InteractiveEvent::Prompt(_, reply) = next_event(&runaway) else { panic!("asks first") };
+    let kept = s.start_javascript_target(id, "", Some("addRow"), None).unwrap();
+    reply.send(Some("1".into())).unwrap();
+    let InteractiveEvent::Complete(ran) = next_event(&runaway) else { panic!("finishes") };
+    let InteractiveEvent::Complete(out) = next_event(&kept) else { panic!("finishes") };
+    assert_eq!(s.finish_javascript(kept, out).unwrap().error, None);
+    assert!(s.finish_javascript(runaway, ran).is_err(), "the document changed");
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    assert!(s.get(id).unwrap().xfa_scripts_off(), "the next edit turns them off");
+}
+
+/// The viewer is asked with a FormCalc message clipped, as the message box kept is.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_formcalc_question_is_asked_clipped() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"var t = "x" while (Len(t) &lt; 100000) do t = Concat(t, t) endwhile $host.messageBox(t, t)"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("long.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(m), reply) = next_event(&p) else { panic!("asks") };
+    assert!(m.text.chars().count() <= 4_097, "{}", m.text.len());
+    assert!(m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097));
+    reply.send(None).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    assert_eq!(s.finish_javascript(p, out).unwrap().error, None);
+}
+
+/// The time a calculation waits for the user isn't the event's: the calculations after it still
+/// run, though the wait is longer than their whole budget.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn waiting_for_an_answer_does_not_spend_the_events_time() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, "qty.rawValue = 5;")
+        .replace(
+            "<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>",
+            "<calculate><script contentType=\"application/x-javascript\">if (qty.rawValue == 5) xfa.host.messageBox(\"Recalculate?\", \"\", 2, 2); qty.rawValue * price.rawValue</script></calculate>",
+        )
+        .replace(
+            r#"var t = 0; var rows = xfa.resolveNodes("table.row[*]"); for (var i = 0; i &lt; rows.length; i++) { t += (rows.item(i).amount.rawValue || 0); } t"#,
+            "qty.rawValue + 100",
+        );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("slow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let grand = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "grand").unwrap().value.clone();
+    assert_eq!(grand(&s), ["102"]);
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(m), reply) = next_event(&p) else { panic!("asks") };
+    assert_eq!(m.text, "Recalculate?");
+    // Longer than the calculations' 3 s budget.
+    std::thread::sleep(std::time::Duration::from_millis(3_500));
+    reply.send(Some("4".into())).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    let o = s.finish_javascript(p, out).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(grand(&s), ["105"], "the calculation after the question ran");
+}
+
 #[test]
 fn runaway_xfa_calculations_at_open_end_quickly_with_a_report() {
     // Nested loops in one frame stop at the loop limit; loops in nested calls (that limit is per
@@ -11425,7 +11789,9 @@ fn copy_image_finds_the_image_under_a_point_and_decodes_it_at_full_size() {
     let id = s.open("p.pdf", None, pic, None).unwrap();
     let d = s.get(id).unwrap();
     let r = d.page_images(0)[0].rect;
-    assert_eq!(d.page_image_at(0, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]), Some(0));
+    // On its red top-left pixel; its other pixels but the blue one are transparent.
+    assert_eq!(d.page_image_at(0, [r[0] + (r[2] - r[0]) / 6.0, r[3] - (r[3] - r[1]) / 4.0]), Some(0));
+    assert_eq!(d.page_image_at(0, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]), None);
     assert_eq!(d.page_image_at(0, [r[2] + 10.0, r[3] + 10.0]), None);
     assert_eq!(d.page_image_at(7, [0.0, 0.0]), None);
     let (w, h, rgba) = d.page_image_rgba(0, 0).unwrap();
@@ -11437,8 +11803,10 @@ fn copy_image_finds_the_image_under_a_point_and_decodes_it_at_full_size() {
     let crop_keep = [r[0] + (r[2] - r[0]) * 0.25, r[1] + (r[3] - r[1]) * 0.25, r[0] + (r[2] - r[0]) * 0.75, r[1] + (r[3] - r[1]) * 0.75];
     s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop(crop_keep) }).unwrap();
     let d = s.get(id).unwrap();
-    assert_eq!(d.page_image_at(0, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]), Some(0));
-    assert_eq!(d.page_image_at(0, [r[0] + 0.1, r[1] + 0.1]), None, "cropped-away corner must not hit-test positive");
+    // Probe the red pixel: a picture is picked only where it shows, so a transparent pixel would
+    // not hit-test positive whether or not it was cropped away.
+    assert_eq!(d.page_image_at(0, [r[0] + (r[2] - r[0]) * 0.29, r[1] + (r[3] - r[1]) * 0.65]), Some(0));
+    assert_eq!(d.page_image_at(0, [r[0] + 0.1, r[3] - 0.1]), None, "cropped-away corner must not hit-test positive");
 }
 
 /// Copy Image: a JPEG drawn through grouped Form artwork (as Word, InDesign and scanners write
@@ -14154,6 +14522,234 @@ fn repeated_backdrop_artwork_survives_background_undo_redo_and_both_save_modes()
     black(&s, rewritten);
     s.apply(rewritten, Edit::RemoveMarks { kind: MarkKind::Background }).unwrap();
     black(&s, rewritten);
+}
+
+/// A one-page 300 × 300 PDF of `objects` (numbered from 5) drawn by `content`; the page's
+/// XObjects are `xobjects`.
+fn images_pdf(xobjects: &str, content: &[u8], objects: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << {xobjects} >> >> >>").into_bytes(),
+        stream("", content),
+    ];
+    objs.extend(objects.iter().map(|(dict, data)| stream(dict, data)));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #3069 review: a picture that shows nowhere (a soft mask below the opacity threshold
+/// everywhere: a faint watermark, a transparent placeholder) keeps its whole box, so it can still
+/// be picked to move or delete.
+#[test]
+fn a_picture_that_shows_nowhere_is_picked_by_its_whole_box() {
+    let objects = vec![
+        ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R".to_string(), vec![0x80; 48]),
+        ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), vec![8; 16]),
+    ];
+    let mut s = Session::new();
+    let id = s.open("faint.pdf", None, Arc::new(images_pdf("/Faint 5 0 R", b"q 100 0 0 100 20 20 cm /Faint Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.page_image_at(0, [70.0, 70.0]), Some(0));
+    assert!(d.image_shows_at(&d.page_images(0)[0], [30.0, 110.0]));
+}
+
+/// Pictures are picked where they show. Overlapping pictures with transparent margins (a PNG
+/// signature over a table, cut-out photos side by side) give a click through the margin to the
+/// picture below; stencil images and colour-keyed pictures likewise. Pictures that can't be
+/// read, or show everywhere, keep their whole box.
+#[test]
+fn pictures_are_picked_where_they_show() {
+    let rgb = |n: usize| ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8".to_string(), vec![0x80; n]);
+    let with = |(d, data): (String, Vec<u8>), extra: &str| (format!("{d} {extra}"), data);
+    let gray = |rows: [[u8; 4]; 4]| {
+        ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), rows.concat())
+    };
+    let (a, o) = (255, 0);
+    let objects = vec![
+        rgb(48),                                                                                                // 5: Low, opaque
+        with(rgb(48), "/SMask 7 0 R"),                                                                          // 6: Top
+        gray([[o, o, a, a], [o, o, a, a], [o, o, o, o], [o, o, o, o]]),                                         // 7: its top-right quarter shows
+        ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true".into(), vec![0x40]),               // 8
+        ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true /Decode [1 0]".into(), vec![0x40]), // 9
+        (
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [250 255 0 5 0 5]".into(),
+            vec![255, 0, 0, 0, 0, 255],
+        ), // 10: red keyed out
+        (
+            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode /SMask 7 0 R".into(),
+            b"not a JPEG 2000 codestream".to_vec(),
+        ), // 11: can't be read
+        with(rgb(48), "/SMask 13 0 R"),                                                                         // 12
+        gray([[a; 4]; 4]),                                                                                      // 13: shows everywhere
+    ];
+    let content = b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q \
+        q 40 0 0 40 200 20 cm /St Do Q q 40 0 0 40 250 20 cm /StI Do Q q 40 0 0 40 200 100 cm /Key Do Q \
+        q 40 0 0 40 200 200 cm /Jpx Do Q q 40 0 0 40 250 200 cm /Full Do Q q -40 0 0 40 140 200 cm /Top Do Q q 0 40 -40 0 300 250 cm /Top Do Q";
+    let xobjects = "/Low 5 0 R /Top 6 0 R /St 8 0 R /StI 9 0 R /Key 10 0 R /Jpx 11 0 R /Full 12 0 R";
+    let mut s = Session::new();
+    let id = s.open("alpha.pdf", None, Arc::new(images_pdf(xobjects, content, &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.page_images(0).len(), 9, "{:?}", d.page_images(0));
+    let cases: [([f64; 2], Option<usize>); 14] = [
+        // Top's transparent lower-left, over Low: Low is picked.
+        ([70.0, 70.0], Some(0)),
+        ([100.0, 100.0], Some(0)),
+        // Top's showing quarter, over Low and beyond it.
+        ([115.0, 145.0], Some(1)),
+        ([150.0, 150.0], Some(1)),
+        // Top's transparent lower-right, over nothing.
+        ([150.0, 70.0], None),
+        // A stencil paints its 0 samples; with /Decode [1 0], its 1 samples.
+        ([210.0, 40.0], Some(2)),
+        ([230.0, 40.0], None),
+        ([260.0, 40.0], None),
+        ([280.0, 40.0], Some(3)),
+        // The colour-keyed red half doesn't show.
+        ([210.0, 120.0], None),
+        ([230.0, 120.0], Some(4)),
+        // Unreadable, and showing everywhere: the whole box.
+        ([205.0, 205.0], Some(5)),
+        ([255.0, 205.0], Some(6)),
+        // Top mirrored: its showing quarter is on the left.
+        ([105.0, 235.0], Some(7)),
+    ];
+    for (at, want) in cases {
+        assert_eq!(d.page_image_at(0, at), want, "at {at:?}");
+    }
+    assert_eq!(d.page_image_at(0, [135.0, 235.0]), None, "the mirrored placement's transparent right");
+    // Top turned a quarter: its showing quarter is at the top left.
+    assert_eq!(d.page_image_at(0, [265.0, 285.0]), Some(8));
+    assert_eq!(d.page_image_at(0, [295.0, 285.0]), None);
+    assert_eq!(d.page_image_at(0, [265.0, 255.0]), None);
+    let images = d.page_images(0);
+    assert!(!d.image_shows_at(&images[1], [70.0, 70.0]));
+    assert!(d.image_shows_at(&images[1], [150.0, 150.0]));
+
+    // An edit changing only Top's soft mask is seen at once: it now shows everywhere.
+    let doc = s.doc_mut(id).unwrap();
+    let editor = doc.editor.as_mut().unwrap();
+    let full = editor.cos.get(pdfcraft_cos::ObjRef::new(13, 0));
+    editor.cos.set(pdfcraft_cos::ObjRef::new(7, 0), (*full).clone());
+    doc.generation += 1;
+    let d = s.get(id).unwrap();
+    assert_eq!(d.page_image_at(0, [70.0, 70.0]), Some(1));
+    assert_eq!(d.page_image_at(0, [150.0, 70.0]), Some(1));
+}
+
+/// A picture larger than the opacity grid is picked where it shows, its pixels scaled onto the
+/// grid: a 300 × 300 picture showing only its top-left 150 × 150.
+#[test]
+fn large_pictures_are_picked_where_they_show() {
+    let mask: Vec<u8> = (0..300).flat_map(|y| (0..300).map(move |x| if x < 150 && y < 150 { 255 } else { 0 })).collect();
+    let objects = vec![
+        (
+            "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R".to_string(),
+            vec![0x80; 90_000],
+        ),
+        ("/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), mask),
+    ];
+    let mut s = Session::new();
+    let id = s.open("large.pdf", None, Arc::new(images_pdf("/Big 5 0 R", b"q 100 0 0 100 0 0 cm /Big Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    // Just inside and just outside the showing quarter, along each axis.
+    assert_eq!(d.page_image_at(0, [45.0, 55.5]), Some(0));
+    assert_eq!(d.page_image_at(0, [45.0, 44.0]), None);
+    assert_eq!(d.page_image_at(0, [49.0, 80.0]), Some(0));
+    assert_eq!(d.page_image_at(0, [56.0, 80.0]), None);
+}
+
+/// `data` compressed with Flate, as a stream's bytes.
+fn flated(data: &[u8]) -> Vec<u8> {
+    pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::default(), data).raw.to_vec()
+}
+
+/// #3069 review: a showing pixel that crosses from one grid cell into the next marks both. In a
+/// 257-pixel-wide picture on a 256-cell grid, pixel 1 starts in cell 0 and ends in cell 1; a point
+/// on its right part, in cell 1, picks the picture.
+#[test]
+fn a_showing_pixel_marks_every_grid_cell_it_reaches_into() {
+    let mut mask = vec![0u8; 257];
+    mask[1] = 255;
+    let objects = vec![
+        ("/Type /XObject /Subtype /Image /Width 257 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R".to_string(), vec![0x80; 257]),
+        ("/Type /XObject /Subtype /Image /Width 257 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), mask),
+    ];
+    let mut s = Session::new();
+    let id = s.open("wide.pdf", None, Arc::new(images_pdf("/Wide 5 0 R", b"q 257 0 0 10 0 0 cm /Wide Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let image = &d.page_images(0)[0];
+    for x in [1.2, 1.5, 1.8] {
+        assert!(d.image_shows_at(image, [x, 5.0]), "pixel 1 shows at x = {x}");
+    }
+    assert!(!d.image_shows_at(image, [5.5, 5.0]), "pixel 5 is transparent");
+}
+
+/// #3069 review: a soft mask larger than the opacity grid's decoding limit keeps the picture's
+/// whole box, however small the picture: the mask would be decoded in full before being scaled
+/// to the picture's size.
+#[test]
+fn a_picture_whose_soft_mask_is_too_large_keeps_its_whole_box() {
+    // 8000 × 8001 pixels, just past 64 million; its left quarter shows, so once scaled to the
+    // picture's two pixels the left one shows and the right one doesn't.
+    let (w, h) = (8000usize, 8001usize);
+    let row: Vec<u8> = (0..w).map(|x| if x < w / 4 { 255 } else { 0 }).collect();
+    let mask = flated(&row.repeat(h));
+    let objects = vec![
+        ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R".to_string(), vec![0x80; 2]),
+        (format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"), mask),
+    ];
+    let mut s = Session::new();
+    let id = s.open("mask.pdf", None, Arc::new(images_pdf("/Small 5 0 R", b"q 100 0 0 100 0 0 cm /Small Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    assert!(d.image_shows_at(&d.page_images(0)[0], [75.0, 50.0]), "the whole box, without decoding the mask");
+}
+
+/// #3069 review: a picture or soft mask whose stream inflates far past what its declared size
+/// needs keeps the picture's whole box, rather than being decoded in full on the first hover.
+#[test]
+fn picture_streams_that_inflate_past_their_size_keep_the_whole_box() {
+    let flate = "/Filter /FlateDecode";
+    let image = |extra: &str, data: Vec<u8>| {
+        (format!("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {extra}"), data)
+    };
+    let huge = || flated(&[255u8, 0].repeat(4 << 20));
+    let objects = vec![
+        image(&format!("{flate} /SMask 7 0 R"), huge()),          // 5: its samples inflate to 8 MiB
+        image("/SMask 9 0 R", vec![0x80; 2]),                     // 6: its mask inflates to 8 MiB
+        image("", vec![255, 0]),                                  // 7: the left half shows
+        image(&format!("{flate} /SMask 7 0 R"), flated(&[9, 9])), // 8: as declared
+        image(flate, huge()),                                     // 9: 6's mask
+    ];
+    let content = b"q 100 0 0 100 0 0 cm /A Do Q q 100 0 0 100 0 100 cm /B Do Q q 100 0 0 100 0 200 cm /C Do Q";
+    let mut s = Session::new();
+    let id = s.open("inflate.pdf", None, Arc::new(images_pdf("/A 5 0 R /B 6 0 R /C 8 0 R", content, &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let images = d.page_images(0);
+    assert_eq!(images.len(), 3);
+    assert!(d.image_shows_at(&images[0], [75.0, 50.0]), "the picture's samples are too large: its whole box");
+    assert!(d.image_shows_at(&images[1], [75.0, 150.0]), "its soft mask's samples are too large: its whole box");
+    assert!(!d.image_shows_at(&images[2], [75.0, 250.0]), "Flate data as large as declared is read");
+    assert!(d.image_shows_at(&images[2], [25.0, 250.0]));
 }
 
 /// A form saved with its pages whose signature box sits deeper than the 32 nested fields looked
