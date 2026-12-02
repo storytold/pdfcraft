@@ -351,6 +351,119 @@ fn multiple_files_past_a_thousand_are_all_used() {
     assert_eq!(doc.info.pages.len(), 1001, "every picked file is used, in order");
 }
 
+/// #2871: all three user-facing entry points share native DOCX conversion.
+#[test]
+fn docx_opens_inserts_and_combines_as_pdf_pages() {
+    use pdfcraft_engine::{Session, compare::OfficeFormat};
+    use pdfcraft_ui_egui::FilePurpose;
+    let mut source = Session::new();
+    let pdf = source.create_from_text("Report", "Native DOCX import").unwrap();
+    let id = source.open_new("report.pdf", pdf.clone()).unwrap();
+    let docx = source.get(id).unwrap().export_office(OfficeFormat::Docx);
+    let ctx = egui::Context::default();
+    let mut app = crate::control::new_app();
+    // The native converter on every machine, LibreOffice or not.
+    app.session = std::mem::take(&mut app.session).without_libreoffice();
+    app.open_bytes(&ctx, "Report.DOCX", Some("/tmp/Report.DOCX".into()), docx.clone()).unwrap();
+    let id = app.views[0].id;
+    let converted = app.session.get(id).unwrap();
+    assert_eq!(converted.name, "Report.pdf");
+    assert!(converted.path.is_none() && converted.dirty);
+    assert_eq!(converted.info.pages.len(), 1);
+    app.insert_files(&ctx, vec![("report.docx".into(), docx.clone())]);
+    assert_eq!(app.session.get(id).unwrap().info.pages.len(), 2);
+    app.session.undo(id).unwrap();
+    assert_eq!(app.session.get(id).unwrap().info.pages.len(), 1);
+    app.session.redo(id).unwrap();
+    assert_eq!(app.session.get(id).unwrap().info.pages.len(), 2);
+    let before = app.session.docs().len();
+    assert!(app.open_bytes(&ctx, "broken.docx", None, b"PK\x03\x04".to_vec()).is_err());
+    assert_eq!(app.session.docs().len(), before);
+    app.open_combine_tab();
+    app.use_files(&ctx, FilePurpose::Combine, vec![("report.docx".into(), docx), ("existing.pdf".into(), pdf.to_vec())]);
+    assert_eq!(app.combine_draft.len(), 2);
+    assert_eq!(app.combine_draft[0].pages, 1);
+    assert!(app.combine_draft[0].problem.is_none());
+    assert!(app.combine_draft[0].notes.is_empty(), "an exact conversion adds no warning: {:?}", app.combine_draft[0].notes);
+    let before_combine = app.session.docs().len();
+    app.combine_staged(&ctx);
+    assert_eq!(app.session.docs().len(), before_combine + 1, "Combine opens a new document");
+    assert_eq!(app.session.docs().last().unwrap().name, "Combined.pdf");
+    assert_eq!(app.session.docs().last().unwrap().info.pages.len(), 2);
+}
+
+/// A Word package written uncompressed (the importer doesn't check CRCs), with an equation: the
+/// importer writes equations as plain text and says so in its report.
+fn docx_with_equation() -> Vec<u8> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let document = format!(
+        r#"<w:document xmlns:w="{W}" xmlns:m="{M}"><w:body><w:p><w:r><w:t>Area</w:t></w:r><m:oMath><m:r><m:t>a=b+c</m:t></m:r></m:oMath></w:p></w:body></w:document>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="{REL}"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    let parts = [("[Content_Types].xml", "<Types/>".to_string()), ("_rels/.rels", rels), ("word/document.xml", document)];
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    for (name, data) in &parts {
+        let offset = out.len() as u32;
+        let sizes = [(data.len() as u32).to_le_bytes(), (data.len() as u32).to_le_bytes()].concat();
+        out.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0");
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&sizes);
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data.as_bytes());
+        central.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0\0\0");
+        central.extend_from_slice(&[0; 8]);
+        central.extend_from_slice(&sizes);
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 12]);
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let start = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    out.extend_from_slice(&[parts.len() as u8, 0, parts.len() as u8, 0]);
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+/// Create PDF from multiple files says what an Office conversion approximated, in both modes,
+/// as opening, inserting and combining one do.
+#[test]
+fn create_from_multiple_files_reports_office_approximations() {
+    use pdfcraft_ui_egui::FilePurpose;
+    let dir = PathBuf::from("/separate");
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Paths(vec![dir.clone()]), Picked::Paths(vec![dir.clone()])]).failing_writes(dir.join("broken.pdf")),
+    );
+    let jobs = Arc::new(ManualJobs::new());
+    let mut h = scripted(files.clone(), jobs, egui::vec2(1000.0, 720.0), |_| {});
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().use_files(&ctx_h, FilePurpose::CreateMultiple, vec![("formula.docx".into(), docx_with_equation()), ("scan.png".into(), png())]);
+    h.run_steps(3);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.starts_with("Created a PDF from 2 files"), "{notice}");
+    assert!(notice.contains("Converted formula.docx. Approximated: equations, written as plain text: 1"), "{notice}");
+    h.state_mut().use_files(&ctx_h, FilePurpose::CreateMultipleSeparate, vec![("formula.docx".into(), docx_with_equation())]);
+    h.run_steps(3);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.starts_with("Wrote 1 file to ") && notice.contains("Converted formula.docx. Approximated: equations"), "{notice}");
+    assert!(files.file(&dir.join("formula.pdf")).unwrap_or_default().starts_with(b"%PDF-"));
+    // A file whose PDF can't be written is left out, with no conversion note of its own.
+    h.state_mut().use_files(&ctx_h, FilePurpose::CreateMultipleSeparate, vec![("broken.docx".into(), docx_with_equation())]);
+    h.run_steps(3);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("broken.pdf") && !notice.contains("Converted broken.docx"), "{notice}");
+}
+
 /// Create ▸ Blank page uses the system region's paper, not always US Letter (#5644): the app
 /// starts with the system's, and a blank page is on A4 and on Letter as the paper says
 /// (CodeRabbit on #5651: a Letter host alone would not tell a hard-coded Letter apart).
