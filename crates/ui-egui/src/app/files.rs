@@ -1165,18 +1165,25 @@ impl PdfCraftApp {
         if self.running_open_commands {
             return;
         }
+        struct RunningCommands<'a>(&'a mut PdfCraftApp);
+        impl Drop for RunningCommands<'_> {
+            fn drop(&mut self) {
+                self.0.running_open_commands = false;
+            }
+        }
         self.running_open_commands = true;
-        while !self.open_commands_blocked() {
-            let Some((doc, command)) = self.open_commands.pop_front() else { break };
-            let Some(index) = self.views.iter().position(|view| view.id == doc) else {
-                self.open_commands.retain(|(queued, _)| *queued != doc);
-                self.notify_tr("The document was closed before all requested commands could run");
+        let running = RunningCommands(self);
+        let app = &mut *running.0;
+        while !app.open_commands_blocked() {
+            let Some((doc, command)) = app.open_commands.pop_front() else { break };
+            let Some(index) = app.views.iter().position(|view| view.id == doc) else {
+                app.open_commands.retain(|(queued, _)| *queued != doc);
+                app.notify_tr("The document was closed before all requested commands could run");
                 continue;
             };
-            self.active = Some(index);
-            self.execute(ctx, command);
+            app.active = Some(index);
+            app.execute(ctx, command);
         }
-        self.running_open_commands = false;
     }
 
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.

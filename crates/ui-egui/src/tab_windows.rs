@@ -161,6 +161,10 @@ mod native {
             std::mem::swap(&mut root.watch_changes, &mut child.watch_changes);
             std::mem::swap(&mut root.autosave, &mut child.autosave);
             std::mem::swap(&mut root.last_views, &mut child.last_views);
+            std::mem::swap(&mut root.page_clipboard, &mut child.page_clipboard);
+            std::mem::swap(&mut root.bookmark_clipboard, &mut child.bookmark_clipboard);
+            std::mem::swap(&mut root.object_clipboard, &mut child.object_clipboard);
+            std::mem::swap(&mut root.object_clip_mark, &mut child.object_clip_mark);
         }
         swap(root, child);
         let result = pdfcraft_engine::guard(|| run(child));
@@ -520,7 +524,7 @@ mod native {
         fn recheck_closes(&mut self, ctx: &egui::Context) {
             fn recheck(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 // The UI can commit work after logic approved the close in this frame.
-                if app.window_close_ready && app.work_at_risk() {
+                if app.window_close_ready && (app.work_at_risk() || !app.pending_opens.is_empty() || app.password_prompt.is_some()) {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
                     ctx.request_repaint();
@@ -911,6 +915,78 @@ mod native {
             }
             app.managed_windows = true;
             app
+        }
+
+        #[test]
+        fn copied_pages_can_be_pasted_between_document_windows_in_both_directions() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let root_id = host.root.active_ids().unwrap().1;
+            let child_id = host.windows[0].app.active_ids().unwrap().1;
+            let root_pages = host.root.session.get(root_id).unwrap().info.pages.len();
+            let child_pages = host.root.session.get(child_id).unwrap().info.pages.len();
+            host.root.copy_pages(&ctx, false);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                child.paste_pages(&ctx);
+                child.views[0].select_pages(&[0, 1]);
+                child.copy_pages(&ctx, false);
+            }));
+            assert!(host.root.session.get(child_id).unwrap().info.pages.len() > child_pages);
+            host.root.paste_pages(&ctx);
+            assert_eq!(host.root.session.get(root_id).unwrap().info.pages.len(), root_pages + 2);
+            host.root.session.undo(root_id).unwrap();
+            host.root.session.undo(child_id).unwrap();
+            assert_eq!(host.root.session.get(root_id).unwrap().info.pages.len(), root_pages);
+            assert_eq!(host.root.session.get(child_id).unwrap().info.pages.len(), child_pages);
+        }
+
+        #[test]
+        fn closing_a_window_waits_for_its_pending_open_and_password_prompt() {
+            for encrypted in [false, true] {
+                let ctx = egui::Context::default();
+                let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
+                let services = std::sync::Arc::new(craft::host::Host::builder(crate::APP_INFO).jobs(jobs.clone()).build());
+                let mut root = PdfCraftApp::for_unit_tests_on(services);
+                let bytes = root.session.create_blank(300.0, 400.0, 1).unwrap();
+                let id = root.open_bytes(&ctx, "source.pdf", None, bytes.as_ref().clone()).unwrap();
+                if encrypted {
+                    root.session
+                        .apply(
+                            id,
+                            pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+                                open_password: Some("test-password".into()),
+                                ..Default::default()
+                            }),
+                        )
+                        .unwrap();
+                }
+                let bytes = root.session.save_bytes(id).unwrap();
+                root.close_tab(0);
+                let mut host = NativeWindows::new(root);
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path().join("opening.pdf").to_string_lossy().into_owned();
+                std::fs::write(&path, bytes.as_slice()).unwrap();
+                host.root.open_path(&path);
+                host.root.window_close_ready = true;
+                host.recheck_closes(&ctx);
+                assert!(!host.root.window_close_ready, "a worker must finish before its window closes");
+                assert!(host.root.window_close_requested);
+                jobs.run_all();
+                host.root.poll_pending_opens(&ctx);
+                if encrypted {
+                    assert!(host.root.password_prompt.is_some());
+                    host.root.window_close_ready = true;
+                    host.recheck_closes(&ctx);
+                    assert!(!host.root.window_close_ready, "the password question must remain available");
+                    assert!(host.root.password_prompt.is_some());
+                } else {
+                    assert!(host.root.pending_opens.is_empty());
+                    assert!(!host.root.views.is_empty(), "the accepted file finishes opening");
+                }
+            }
         }
 
         #[test]
