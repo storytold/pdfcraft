@@ -12,6 +12,7 @@ workspace = true
 craft-docpath = { workspace = true }
 craft-font-catalog = { workspace = true }
 craft-image-codecs = { workspace = true }
+craft-pdf = { workspace = true }
 pdfcraft-measure = { workspace = true }
 image = { version = "0.25", default-features = false }
 pdfcraft-render = { workspace = true }
