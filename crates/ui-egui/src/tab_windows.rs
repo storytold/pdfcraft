@@ -38,7 +38,7 @@ impl PendingWindowPaths {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum WindowOpenTarget {
     Document(pdfcraft_engine::DocId),
-    Attachment { doc: pdfcraft_engine::DocId, name: String },
+    Attachment { doc: pdfcraft_engine::DocId, source: pdfcraft_render::AttachmentSource },
     Pending { path: String, group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)> },
 }
 
@@ -421,6 +421,7 @@ mod native {
             std::mem::swap(&mut self.root.watch, &mut window.app.watch);
             std::mem::swap(&mut self.root.watch_changes, &mut window.app.watch_changes);
             std::mem::swap(&mut self.root.autosave, &mut window.app.autosave);
+            std::mem::swap(&mut self.root.last_views, &mut window.app.last_views);
             std::mem::swap(&mut self.root.intake, &mut window.app.intake);
             std::mem::swap(&mut self.root.settings, &mut window.app.settings);
             std::mem::swap(&mut self.root.updater, &mut window.app.updater);
@@ -473,8 +474,8 @@ mod native {
                 requests.extend(std::mem::take(&mut window.app.window_open_requests).into_iter().map(|request| (index + 1, request)));
             }
             for (source, mut request) in requests {
-                if let super::WindowOpenTarget::Attachment { doc, name } = &request.target {
-                    let origin = (*doc, name.clone());
+                if let super::WindowOpenTarget::Attachment { doc, source } = &request.target {
+                    let origin = (*doc, source.clone());
                     if let Some(id) = std::iter::once(&self.root)
                         .chain(self.windows.iter().map(|window| &window.app))
                         .flat_map(|app| &app.views)
@@ -909,6 +910,59 @@ mod native {
         }
 
         #[test]
+        fn equally_named_attachment_comments_keep_their_own_documents() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            // Both PDFs are generated here; equal file names must not alias their sources.
+            for pages in [1, 2] {
+                let bytes = host.root.session.create_blank(300.0, 400.0, pages).unwrap();
+                let shape = pdfcraft_engine::Shape::Attachment {
+                    at: [20.0, 20.0],
+                    icon: pdfcraft_engine::AttachIcon::PushPin,
+                    file: "report.pdf".into(),
+                    data: bytes.as_ref().clone(),
+                };
+                let style = pdfcraft_engine::Style::default_for(&shape);
+                host.root
+                    .session
+                    .apply(
+                        parent,
+                        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+                            page: 0,
+                            shape,
+                            style,
+                            contents: String::new(),
+                            author: String::new(),
+                        }),
+                    )
+                    .unwrap();
+            }
+            let source = pdfcraft_render::AttachmentSource::Annotation { page: 0, index: 1 };
+            let index = host.root.session.get(parent).unwrap().info.attachments.iter().position(|attachment| attachment.source == source).unwrap();
+            host.root.attachment_action(&ctx, parent, index, true);
+            host.route_opens(&ctx);
+            let origin = (parent, source);
+            let view = host.root.views.iter().find(|view| view.from_attachment.as_ref() == Some(&origin)).unwrap();
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.session.get(id).unwrap().info.pages.len() > 1, "the second attachment's PDF opens");
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let other = host.root.session.get(parent).unwrap().info.attachments.iter().position(|attachment| attachment.source != origin.1).unwrap();
+            host.root.attachment_action(&ctx, parent, other, true);
+            host.route_opens(&ctx);
+            let first = host.root.views.last().unwrap().id;
+            assert_ne!(first, id, "the other same-named attachment gets its own document");
+            assert!(host.root.session.get(first).unwrap().info.pages.len() < host.root.session.get(id).unwrap().info.pages.len());
+            let count = host.root.session.docs().len();
+            host.root.attachment_action(&ctx, parent, index, true);
+            host.route_opens(&ctx);
+            assert_eq!(host.root.session.docs().len(), count);
+            assert!(host.windows[0].focus_requested);
+            assert_eq!(host.windows[0].app.views[0].id, id);
+        }
+
+        #[test]
         fn reopening_a_detached_attachment_keeps_its_live_edits() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
@@ -1200,6 +1254,10 @@ mod native {
         fn wayland_rehomes_a_remaining_window_with_its_live_work_and_file_intake() {
             let ctx = native_context(craft::host::target::Backend::Wayland, craft::host::target::WindowState::Normal);
             let mut host = NativeWindows::new(app()).require_native_windows();
+            host.root.restore_last_view = true;
+            host.root.always_default_view = false;
+            let directory = tempfile::tempdir().unwrap();
+            let remembered = directory.path().join("closed-in-child.pdf").to_string_lossy().into_owned();
             let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::none());
             host.root.intake = intake;
             let (id, key) = (host.root.views[0].id, host.root.views[0].view_key());
@@ -1211,6 +1269,10 @@ mod native {
                 child.views[0].go_to_page(1);
                 child.views[0].view.zoom = 2.25;
                 child.views[0].view.fit = crate::canvas::Fit::None;
+                child.open_bytes(&ctx, "closed-in-child.pdf", Some(remembered.clone()), bytes.as_ref().clone()).unwrap();
+                let index = child.views.len() - 1;
+                child.views[index].go_to_page(2);
+                child.close_tab(index);
                 child.set_option(&ctx, "dialog", "properties").unwrap();
             });
             assert!(host.windows[0].app.props_session.is_some());
@@ -1233,6 +1295,8 @@ mod native {
             sender.open_bytes("after-close.pdf".to_owned(), bytes.as_ref().clone().into());
             host.root.open_intake(&ctx);
             assert!(host.root.views.iter().any(|view| host.root.session.get(view.id).unwrap().name == "after-close.pdf"));
+            host.root.open_bytes(&ctx, "closed-in-child.pdf", Some(remembered), bytes.as_ref().clone()).unwrap();
+            assert!(host.root.views.last().unwrap().current() > host.root.views[0].current(), "the closed file's remembered page survives rehoming");
         }
 
         #[cfg(target_os = "linux")]
