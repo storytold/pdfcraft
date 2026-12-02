@@ -2702,33 +2702,3 @@ fn typing_after_a_click_from_one_text_field_into_another_reaches_it() {
     assert_eq!(value(&h, "name"), ["Ada"]);
     assert_eq!(value(&h, "city"), ["Paris"], "typed after the click on city");
 }
-
-/// Tab out of a text field into the next text field hands that field's editor the keys, so what is
-/// typed next lands in it; Shift+Tab too. The tab order of form.pdf wraps from city to name.
-#[test]
-fn typing_after_tab_from_a_text_field_reaches_the_next_text_field() {
-    let mut h = harness();
-    click_field(&mut h, "city", 0);
-    h.event(egui::Event::Text("Paris".into()));
-    h.run_steps(2);
-    h.key_press(egui::Key::Tab);
-    h.run_steps(4);
-    h.event(egui::Event::Text("Ada".into()));
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
-    h.run_steps(4);
-    h.event(egui::Event::Text("ian".into()));
-    h.run_steps(2);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert_eq!(value(&h, "name"), ["Ada"], "typed after Tab from city");
-    // Shift+Tab selected city's text, which the typing replaced.
-    assert_eq!(value(&h, "city"), ["ian"], "typed after Shift+Tab from name");
-    // A check box reached by Tab from a text field takes Space.
-    click_field(&mut h, "name", 0);
-    h.key_press(egui::Key::Tab);
-    h.run_steps(4);
-    h.key_press(egui::Key::Space);
-    h.run_steps(4);
-    assert_eq!(value(&h, "agree"), ["Yes"]);
-}

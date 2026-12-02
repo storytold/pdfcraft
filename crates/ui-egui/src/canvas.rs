@@ -1301,16 +1301,12 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     let parts_out = PageParts::new(&parts).id(page_parts::control_id(cx.view_key)).focus(focus).show_at(ui, body.rect);
-    let mut refocused = false;
     if session.forms.refocus
         && let Some(at) = focus.and_then(|owner| page_parts::focus_stop(&parts, owner))
     {
         session.forms.refocus = false;
         // The editor handed the keys on with Tab: the field the session moved to takes them, as Tab onto its part would.
         focus::request(ui.ctx(), FocusTarget::Part(parts_out.response.id, at));
-        // A request from outside the pages reports no arrival on the part, so a field that takes typing hands its
-        // editor the keys now, as an arrival would.
-        refocused = true;
     }
     out.hovered_comment = match parts_out.hovered {
         Some((Owner::Comment { index }, page)) => Some((page, index)),
@@ -1338,7 +1334,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             crate::forms_ui::field_focused(session, cx.form, owner);
             true
         }
-        _ => refocused,
+        _ => false,
     };
     if let Some((Owner::Field { .. }, forward)) = &parts_out.tab {
         if let Some(edit) = crate::forms_ui::field_tab(session, cx.info, cx.form, *forward, cx.geometry(body)) {
