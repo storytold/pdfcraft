@@ -173,6 +173,12 @@ opt-level = 1
 [profile.dev.package.pdfcraft-organize]
 opt-level = 1
 
+[profile.dev.package.pdfcraft-fonts]
+opt-level = 1
+
+[profile.dev.package.pdfcraft-edit]
+opt-level = 1
+
 [profile.low-disk]
 inherits = "dev"
 incremental = false
