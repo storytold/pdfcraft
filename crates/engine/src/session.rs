@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod editing;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use editing::{BegunEdit, run_checked_edit};
 mod files;
 mod save;
 mod view;
@@ -35,10 +37,14 @@ pub struct Session {
     /// injected time AS local time and zeroes the zone, so injecting only it leaves either the
     /// local dates or the UTC ones wrong by the zone's offset.
     utc_offset: Option<fn() -> i64>,
-    /// Certificates trusted for signing (Acrobat: Trusted Certificates).
+    /// What is trusted for signing: the user's certificates (Acrobat: Trusted Certificates) and the
+    /// trust lists they loaded.
     pub(crate) trust: Arc<TrustStore>,
     /// The words signature status layers are drawn with, in the interface language.
     pub(crate) captions: Arc<StatusCaptions>,
+    /// How often every open document's signatures were validated again after a trust change.
+    #[cfg(test)]
+    pub(crate) revalidations: usize,
     /// Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript, inverted (on by default).
     pub(crate) js_off: bool,
     /// Preferences ▸ Date format, when not the default (see [`dates`]).
@@ -51,4 +57,7 @@ pub struct Session {
     /// What the XFA scripts' time limits are multiplied by (`None`: 1); see
     /// [`Session::with_xfa_time_scale`].
     pub(crate) xfa_time_scale: Option<u32>,
+    /// The answers the next XFA event takes for its message boxes, set by the caller running it
+    /// (`js_run`'s answers, an app's button click) and taken by that event's edit.
+    pub(crate) xfa_answers: Option<crate::xfa::XfaAnswers>,
 }
