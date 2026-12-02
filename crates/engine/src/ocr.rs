@@ -74,6 +74,50 @@ impl EngineChoice {
     }
 }
 
+/// Install the desktop Tesseract engine with Homebrew on macOS.
+///
+/// The OCR dialog asks the user to confirm this system package installation before calling
+/// this function. Homebrew remains the source of the executable and its native dependencies;
+/// PdfCraft downloads language data separately through its language-pack manager.
+#[cfg(target_os = "macos")]
+pub fn install_tesseract() -> Result<(), String> {
+    if pdfcraft_ocr::tesseract::TesseractCli::find().is_some() {
+        return Ok(());
+    }
+    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| pdfcraft_ocr::tesseract::program_is_usable(path))
+        .ok_or_else(|| "Homebrew was not found. Install Homebrew, then try again.".to_string())?;
+    let mut child = std::process::Command::new(&brew)
+        .args(["install", "tesseract"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Homebrew could not start: {error}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| format!("Waiting for Homebrew failed: {error}"))? {
+            break status;
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(20 * 60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Homebrew did not finish installing Tesseract within 20 minutes.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    if !status.success() {
+        return Err(format!("Homebrew could not install Tesseract (exit code {}).", status.code().unwrap_or(-1)));
+    }
+    *TESSERACT_PROBE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    if pdfcraft_ocr::tesseract::TesseractCli::find().is_none() {
+        return Err("Homebrew finished, but PdfCraft could not find Tesseract. Restart PdfCraft and try again.".into());
+    }
+    Ok(())
+}
+
 /// What to produce from a recognition. **Searchable** (the default) adds the existing
 /// invisible-text layer on the original page; **EditableText** writes a *new* document with the
 /// reviewed words as visible text and no scan image (the writer is the Verify screen's; the mode
