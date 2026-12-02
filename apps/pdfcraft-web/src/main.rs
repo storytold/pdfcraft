@@ -24,7 +24,8 @@ fn main() {
                 Box::new(|cc| {
                     // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
                     let settings = pdfcraft_ui_egui::settings::open();
-                    install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
+                    let lang = startup_lang(settings.get().behavior.language.as_deref());
+                    install_runtime(cc, lang)?;
                     let ctx = cc.egui_ctx.clone();
                     let wake = craft::host::Wake::new(move || ctx.request_repaint());
                     // Files to open: a `?file=` download, the embedding page's `pdfcraft:open`, a drop.
@@ -43,6 +44,7 @@ fn main() {
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    app.fonts_installed_for(lang);
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).

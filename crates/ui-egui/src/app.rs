@@ -212,6 +212,12 @@ impl PdfCraftApp {
         craft::ui::shell::embed::install(ctx, spec, &crate::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
     }
 
+    /// Records that the runtime was installed with `lang`'s interface fonts, so the first frame
+    /// installs them again only when the language preference names another one.
+    pub fn fonts_installed_for(&mut self, lang: i18n::Lang) {
+        self.ui_font_language = Some(lang.code());
+    }
+
     /// The app over `host` and `services`, with no document open: every queue runs on the host's
     /// jobs, so a test passes a host over `ManualJobs` and `ScriptedFiles`.
     pub fn with_host(host: Arc<Host>, services: AppServices) -> Self {
@@ -933,5 +939,33 @@ impl PdfCraftApp {
         if self.all_tools_full && self.all_tools_tab != self.shown_tab() {
             self.all_tools_full = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod font_language_tests {
+    use crate::i18n::{self, Lang};
+
+    /// The preference changes the current translation language before the frame does (#8917):
+    /// the frame still installs that language's fonts. Needs no craft-fonts faces.
+    #[test]
+    fn a_language_the_preference_already_made_current_gets_its_fonts() {
+        // A Latin-script language, so the frame draws with the bundled faces alone.
+        let other = Lang::from_code("de").expect("de registered (CRAFT_I18N_DIR)");
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_eframe(|cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = crate::PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.fonts_installed_for(Lang::EN);
+            app
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().ui_font_language, Some(Lang::EN.code()), "English stays installed");
+        // As Preferences does: the draft's language becomes the current one at once.
+        let ctx = h.ctx.clone();
+        h.state_mut().set_option(&ctx, "language", other.code()).unwrap();
+        i18n::set_current(other);
+        h.run_steps(2);
+        assert_eq!(h.state().ui_font_language, Some(other.code()), "the new language's fonts are installed");
     }
 }

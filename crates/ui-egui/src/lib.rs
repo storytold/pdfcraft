@@ -220,6 +220,8 @@ pub struct PdfCraftApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
+    /// The language whose interface fonts are installed on the context; `None` until the first
+    /// frame installs them, unless the launch reported the runtime's ([`PdfCraftApp::fonts_installed_for`]).
     ui_font_language: Option<&'static str>,
     /// Asks for a frame from any thread; every queue calls it when a job finishes.
     pub(crate) wake: craft::host::Wake,
