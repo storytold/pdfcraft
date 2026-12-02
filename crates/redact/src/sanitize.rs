@@ -432,8 +432,11 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]], depth: usize) {
 /// one the walk cut off before reaching (a limit) when it has no `/Type /Page`. A `/Kids` array
 /// elsewhere (a form field's widgets) does not name pages.
 fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
-    let mut found: std::collections::BTreeSet<ObjRef> =
-        pdfcraft_model::pages(doc).into_iter().filter(|p| p.dict.contains(b"Thumb")).map(|p| p.obj).collect();
+    let mut found: std::collections::BTreeSet<ObjRef> = pdfcraft_model::pages(doc)
+        .into_iter()
+        .filter(|p| p.dict.contains(b"Thumb") && matches!(p.dict.name(b"Type"), None | Some(b"Page")))
+        .map(|p| p.obj)
+        .collect();
     let mut nodes: Vec<ObjRef> = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).into_iter().collect();
     for num in doc.object_numbers() {
         let r = ObjRef::new(num, doc.generation(num));

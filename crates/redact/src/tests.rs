@@ -4870,6 +4870,28 @@ fn a_widget_under_a_field_keeps_its_thumb_entry() {
     assert!(holds(&doc), "private data leaves the widget's entry alone");
 }
 
+/// A page tree whose `/Kids` names an annotation is malformed, and the annotation's own `/Thumb`
+/// entry is still not a page thumbnail: it stays.
+#[test]
+fn an_annotation_in_a_page_tree_keeps_its_thumb_entry() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    const KEEP: &[u8] = b"KEEP-ANNOT-THUMB";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Parent 2 0 R /Rect [0 0 1 1] /Thumb (KEEP-ANNOT-THUMB) >>".to_vec(),
+    ]);
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(KEEP.len()).any(|w| w == KEEP)
+    };
+    assert!(holds(&doc), "the control: a full save keeps the entry");
+    assert!(scan_only(&doc, &[Hidden::PrivateData]).iter().all(|(_, n)| *n == 0), "it is not counted");
+    assert!(remove_hidden(&mut doc, &[Hidden::PrivateData]).is_err(), "there is nothing to remove");
+    assert!(holds(&doc), "private data leaves the entry alone");
+}
+
 /// A one-page document whose catalog names an outline root (object 5). `items` are the outline
 /// items, objects 6 onward.
 fn outlined_document(items: Vec<Vec<u8>>) -> Document {
