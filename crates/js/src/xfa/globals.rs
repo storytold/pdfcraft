@@ -60,7 +60,9 @@ fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
 /// name is matched as [`SomNames`] matches it, each name read once), or every field when no
 /// names are given; a list that names no field (an empty array, only missing or empty entries,
 /// or names no field answers to) resets nothing. Buttons and signature fields hold no value and
-/// are not reset. The script reads the fields' default values back at once; the form itself is
+/// are not reset. Fields and exclusion groups of the live form that have no document field (a
+/// hidden floating field) are matched by the same names and reset too, as with no names. The
+/// script reads the document fields' default values back at once; the form itself is
 /// reset by the effect when the script is done (the fields the script matched, by name, or the
 /// whole form as for `xfa.host.resetData()`). When the run's limits leave that effect out,
 /// nothing is reset, for the script either.
@@ -95,13 +97,32 @@ fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         .filter(|(_, f)| named.as_ref().is_none_or(|n| n.matches(&f.name)))
         .map(|(i, _)| i)
         .collect();
+    // Fields and exclusion groups of the live form that have no document field (a hidden
+    // floating field has no widget), matched by the same names: their data goes back to the
+    // default too, as `resetForm()` with no names resets it.
+    let unshown: Vec<String> = match &named {
+        None => Vec::new(),
+        Some(named) => {
+            let fields = crate::host::host(ctx)?.borrow();
+            let known: HashSet<&str> = fields.fields.iter().map(|f| f.name.as_str()).collect();
+            let h = host(ctx)?.borrow();
+            h.nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, n)| matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) && h.is_live(*i))
+                .filter(|(_, n)| !known.contains(&*n.som) && named.matches(&n.som))
+                .map(|(_, n)| n.som.to_string())
+                .take(MAX_NODES)
+                .collect()
+        }
+    };
     let effect = if all {
         XfaEffect::ResetData(Vec::new())
-    } else if picked.is_empty() {
+    } else if picked.is_empty() && unshown.is_empty() {
         return Ok(JsValue::undefined());
     } else {
         let fields = crate::host::host(ctx)?.borrow();
-        XfaEffect::ResetFields(picked.iter().filter_map(|&i| fields.fields.get(i)).map(|f| f.name.clone()).collect())
+        XfaEffect::ResetFields(picked.iter().filter_map(|&i| fields.fields.get(i)).map(|f| f.name.clone()).chain(unshown).collect())
     };
     if !host(ctx)?.borrow_mut().admit(effect) {
         return Ok(JsValue::undefined());
