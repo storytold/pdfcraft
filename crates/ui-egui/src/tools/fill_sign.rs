@@ -595,10 +595,20 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
 }
 
 /// One list's cards and its Add button, or while the list is full a note saying why there is none.
+///
+/// One saved signature (set of initials) is the default, and it reads as it did before the lists: "Use signature",
+/// "Change signature", "Remove saved signature". Labels name the cards once a list holds two.
 fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList) -> Option<&'static str> {
     let picked = app.quick_tool == crate::QuickTool::Fill(list.tool);
-    let (grid, add) = if list.initials { (tl!("Saved initials"), tl!("Add initials")) } else { (tl!("Saved signatures"), tl!("Add signature")) };
     let library = if list.initials { &app.initials } else { &app.signatures };
+    let what = if list.initials { "initials" } else { "signature" };
+    let about = |template: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
+    let grid = if list.initials { tl!("Saved initials") } else { tl!("Saved signatures") };
+    let add = match (library.is_empty(), list.initials) {
+        (true, _) => about("Add {what}"),
+        (false, false) => tl!("Add another signature").to_owned(),
+        (false, true) => tl!("Add other initials").to_owned(),
+    };
     let mut chosen = None;
     if !library.is_empty() {
         // The active entry shows selected while its tool is the one picked.
@@ -610,6 +620,15 @@ fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList
         let keys: Vec<usize> = (0..entries.len()).collect();
         let source = keyed(&keys, |k: &usize| *k);
         let named = |template: &str, label: &str| crate::i18n::fmt(tl!(template), &[("label", label)]);
+        // A card's caption and its Change and Remove names.
+        let single = entries.len() == 1;
+        let names = |label: &str| {
+            if single {
+                (about("Use {what}"), about("Change {what}"), about("Remove saved {what}"))
+            } else {
+                (label.to_owned(), named("Change {label}", label), named("Remove {label}", label))
+            }
+        };
         // The grid places the actions of every tile; a tile never sets it. In the panel body, which scrolls, the grid
         // is as tall as its cards and owns no scroll. Its cards have the previews' 3:1 shape, so a list of 20 is not
         // twenty squares tall.
@@ -624,12 +643,13 @@ fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList
             .show_items(ui, &source, &mut |key, _| {
                 let entry = &entries[*key];
                 let saved = &entry.signature;
-                Tile::new(entry.label.clone())
+                let (caption, change, remove) = names(&entry.label);
+                Tile::new(caption)
                     .thumb(ThumbAspect::new(3, 1), move |cx, rect| {
                         cx.with_draw(|draw| paint_signature(cx.painter.ctx(), draw, rect, saved, DataColor::new(cx.ink())));
                     })
-                    .action_named(IconId::new("pencil"), CommandRef::new(list.change_id), named("Change {label}", &entry.label))
-                    .action_named(IconId::new("close"), CommandRef::new(list.remove_id), named("Remove {label}", &entry.label))
+                    .action_named(IconId::new("pencil"), CommandRef::new(list.change_id), change)
+                    .action_named(IconId::new("close"), CommandRef::new(list.remove_id), remove)
             });
         for event in out.response.events {
             chosen = match event {

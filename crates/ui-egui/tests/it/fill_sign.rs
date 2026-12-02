@@ -936,11 +936,11 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
-    press(&mut h, "Signature 1");
+    press(&mut h, "Use signature");
     h.run_steps(2);
     assert!(!pad_open(&h), "the preview reuses the saved value");
-    hover_card(&mut h, "Signature 1");
-    h.get_by_label("Remove Signature 1").click();
+    hover_card(&mut h, "Use signature");
+    h.get_by_label("Remove saved signature").click();
     h.run_steps(3);
     assert_eq!(h.state().signatures.active().cloned(), None);
     assert_eq!(h.state().initials.active().cloned(), Some(SavedSig::Typed("AL".into())));
@@ -958,8 +958,8 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     h.get_by_label("Apply").click();
     h.run_steps(3);
     assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())));
-    hover_card(&mut h, "Initials 1");
-    h.get_by_label("Remove Initials 1").click();
+    hover_card(&mut h, "Use initials");
+    h.get_by_label("Remove saved initials").click();
     h.run_steps(3);
     assert_eq!(h.state().initials.active().cloned(), None);
     press(&mut h, "Add initials");
@@ -1040,15 +1040,24 @@ fn saved_signatures_are_listed_chosen_placed_changed_and_remembered() {
     h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
-    // Two signatures through Add signature, each labelled with the next free number.
-    for name in ["Ada Lovelace", "Grace Hopper"] {
-        press(&mut h, "Add signature");
-        h.run_steps(2);
-        assert!(pad_open(&h));
-        assert!(shows(&h, "Create signature"), "Add makes a new signature, it does not change one");
-        type_and_apply(&mut h, name);
-    }
+    // One signature reads as the single one did before the lists: its card is "Use signature", and Add offers
+    // another.
+    press(&mut h, "Add signature");
+    h.run_steps(2);
+    assert!(pad_open(&h));
+    assert!(shows(&h, "Create signature"));
+    type_and_apply(&mut h, "Ada Lovelace");
+    assert_eq!(labels(&h, false), ["Signature 1"]);
+    h.get_by_label("Use signature");
+    assert!(h.query_by_label("Signature 1").is_none(), "one signature shows no label");
+    assert!(h.query_by_label("Add signature").is_none());
+    // A second through Add another signature; from two on, each card shows its label, the next free number.
+    press(&mut h, "Add another signature");
+    h.run_steps(2);
+    assert!(shows(&h, "Create signature"), "Add makes a new signature, it does not change one");
+    type_and_apply(&mut h, "Grace Hopper");
     assert_eq!(labels(&h, false), ["Signature 1", "Signature 2"]);
+    assert!(h.query_by_label("Use signature").is_none());
     assert_eq!(h.state().signatures.entries()[0].signature, SavedSig::Typed("Ada Lovelace".into()));
     assert_eq!(h.state().signatures.active().cloned(), Some(SavedSig::Typed("Grace Hopper".into())), "the newest is active");
     assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature));
@@ -1106,7 +1115,7 @@ fn a_full_signature_list_shows_why_there_is_no_add_until_one_is_removed() {
     }
     assert!(!h.state_mut().signatures.add("", SavedSig::Typed("One too many".into())));
     h.run_steps(3);
-    assert!(h.query_by_label("Add signature").is_none());
+    assert!(h.query_by_label("Add another signature").is_none());
     let full = "You can keep up to 20 signatures. Remove one to add another.";
     assert!(shows(&h, full));
     assert!(h.execute("sign.fill.signature.add"));
@@ -1120,7 +1129,7 @@ fn a_full_signature_list_shows_why_there_is_no_add_until_one_is_removed() {
     assert_eq!(h.state().signatures.len(), 19);
     assert!(!labels(&h, false).contains(&"Signature 1".to_string()));
     // Add is back, and the freed number is offered again.
-    press(&mut h, "Add signature");
+    press(&mut h, "Add another signature");
     h.run_steps(2);
     h.get_by_label("Apply").click();
     h.run_steps(3);
@@ -1135,8 +1144,8 @@ fn initials_are_a_list_of_their_own() {
     h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
-    for text in ["AL", "AdL"] {
-        press(&mut h, "Add initials");
+    for (add, text) in [("Add initials", "AL"), ("Add other initials", "AdL")] {
+        press(&mut h, add);
         h.run_steps(2);
         assert!(shows(&h, "Create initials"));
         type_and_apply(&mut h, text);
@@ -1151,7 +1160,7 @@ fn initials_are_a_list_of_their_own() {
     assert_eq!(h.state().initials.active_index(), Some(0));
     assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Initials));
     assert_eq!(h.get_by_label("Initials 1").accesskit_node().is_selected(), Some(true));
-    assert_ne!(h.get_by_label("Signature 1").accesskit_node().is_selected(), Some(true), "only the picked tool's card is marked");
+    assert_ne!(h.get_by_label("Use signature").accesskit_node().is_selected(), Some(true), "only the picked tool's card is marked");
     click(&mut h, 60.0, 100.0);
     assert_eq!(items(&h).len(), 1);
 
@@ -1162,14 +1171,15 @@ fn initials_are_a_list_of_their_own() {
     h.run_steps(2);
     assert_eq!(labels(&h, true), ["Initials 1"]);
     assert_eq!(h.state().initials.active().cloned(), Some(SavedSig::Typed("AL".into())));
+    h.get_by_label("Use initials");
 
     for n in 2..=20 {
         assert!(h.state_mut().initials.add("", SavedSig::Typed(format!("I{n}"))));
     }
     h.run_steps(3);
-    assert!(h.query_by_label("Add initials").is_none());
+    assert!(h.query_by_label("Add other initials").is_none());
     assert!(shows(&h, "You can keep up to 20 sets of initials. Remove one to add another."));
-    h.get_by_label("Add signature");
+    h.get_by_label("Add another signature");
 }
 
 #[test]
@@ -1379,8 +1389,8 @@ fn image_signatures_and_initials_can_be_imported_placed_and_remembered() {
     // Show the saved preview cards in the actual shell as well as the dialog.
     h.set_option("tool", "fill_sign").unwrap();
     h.run_steps(3);
-    h.get_by_label("Signature 1");
-    h.get_by_label("Initials 1");
+    h.get_by_label("Use signature");
+    h.get_by_label("Use initials");
     if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
         h.render().unwrap().save(format!("{dir}/image-signatures.png")).unwrap();
     }
@@ -2547,7 +2557,7 @@ fn the_first_save_after_placing_a_signature_asks_to_lock_it() {
     h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
-    h.get_by_label("Signature 1");
+    h.get_by_label("Use signature");
     assert_eq!(h.query_all_by_label("Lock into the page when saving").count(), 1, "once, in the panel");
     h.get_by_label("Lock into the page when saving").click();
     h.run_steps(2);
@@ -2997,7 +3007,7 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
         h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
         h.state_mut().set_left_open(true);
         h.run_steps(3);
-        assert_eq!(h.get_by_label("Signature 1").accesskit_node().is_selected(), Some(true), "the active tool's card is marked");
+        assert_eq!(h.get_by_label("Use signature").accesskit_node().is_selected(), Some(true), "the active tool's card is marked");
         h.execute("sign.fill.check");
         h.state_mut().quick_tool = QuickTool::Select;
         h.run_steps(2);
