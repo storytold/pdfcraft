@@ -147,6 +147,7 @@ mod native {
             std::mem::swap(&mut root.autosave, &mut child.autosave);
             std::mem::swap(&mut root.last_views, &mut child.last_views);
             std::mem::swap(&mut root.page_clipboard, &mut child.page_clipboard);
+            std::mem::swap(&mut root.comment_clipboard, &mut child.comment_clipboard);
             std::mem::swap(&mut root.bookmark_clipboard, &mut child.bookmark_clipboard);
             std::mem::swap(&mut root.object_clipboard, &mut child.object_clipboard);
             std::mem::swap(&mut root.object_clip_mark, &mut child.object_clip_mark);
@@ -765,6 +766,44 @@ mod native {
         }
 
         #[test]
+        fn copied_comments_can_be_pasted_between_document_windows_in_both_directions() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let source = host.root.active.unwrap();
+            let root_id = host.root.views[source].id;
+            let child_id = host.windows[0].app.views[0].id;
+            let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+            let style = pdfcraft_engine::Style::default_for(&shape);
+            assert!(host.root.apply_edit(
+                &ctx,
+                pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+                    page: 0,
+                    shape,
+                    style,
+                    contents: "Copied comment".into(),
+                    author: String::new(),
+                })
+            ));
+            host.root.views[source].session.comments.select_only((0, 0));
+            assert!(host.root.copy_selected_comments(source));
+            let root_comments = host.root.session.get(root_id).unwrap().info.annotations.len();
+            let child_comments = host.root.session.get(child_id).unwrap().info.annotations.len();
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert!(child.paste_comments(&ctx, 0, None, Some((0, [80.0, 80.0]))));
+                child.views[0].session.comments.select_only((0, 0));
+                assert!(child.copy_selected_comments(0));
+            }));
+            assert!(host.root.session.get(child_id).unwrap().info.annotations.len() > child_comments);
+            assert!(host.root.paste_comments(&ctx, source, None, Some((0, [120.0, 120.0]))));
+            assert!(host.root.session.get(root_id).unwrap().info.annotations.len() > root_comments);
+            let mut unrelated = NativeWindows::new(app());
+            assert!(!unrelated.root.paste_comments(&ctx, 0, None, Some((0, [80.0, 80.0]))), "separate hosts keep separate internal clipboards");
+        }
+
+        #[test]
         fn closing_a_window_waits_for_its_pending_open_and_password_prompt() {
             for encrypted in [false, true] {
                 let ctx = egui::Context::default();
@@ -772,7 +811,8 @@ mod native {
                 let services = std::sync::Arc::new(craft::host::Host::builder(crate::APP_INFO).jobs(jobs.clone()).build());
                 let mut root = PdfCraftApp::for_unit_tests_on(services);
                 let bytes = root.session.create_blank(300.0, 400.0, 1).unwrap();
-                let id = root.open_bytes(&ctx, "source.pdf", None, bytes.as_ref().clone()).unwrap();
+                root.open_bytes(&ctx, "source.pdf", None, bytes.as_ref().clone()).unwrap();
+                let id = root.views[0].id;
                 if encrypted {
                     root.session
                         .apply(
@@ -928,6 +968,50 @@ mod native {
             assert!(host.windows[0].focus_requested);
             assert_eq!(host.windows[0].app.views[0].id, id);
             assert!(host.root.session.get(id).unwrap().dirty, "the owning document retains its edits");
+        }
+
+        #[test]
+        fn reopening_a_direct_spec_attachment_after_parent_edits_keeps_its_live_window() {
+            use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            let bytes = host.root.session.get(parent).unwrap().bytes.clone();
+            // An original synthetic PDF: the app's blank PDF, embedded through a direct
+            // file specification in /Names /EmbeddedFiles (ISO 32000-2 sections 7.7.4, 7.11).
+            let mut pdf = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
+            let file = pdf.add(Object::Stream(Stream::from_raw(Dict::new(), bytes.as_ref().clone())));
+            let mut embedded = Dict::new();
+            embedded.set(b"F".to_vec(), Object::Ref(file));
+            let mut spec = Dict::new();
+            spec.set(b"Type".to_vec(), Object::name("Filespec"));
+            spec.set(b"F".to_vec(), Object::String(PdfString::text("embedded.pdf")));
+            spec.set(b"EF".to_vec(), Object::Dict(embedded));
+            let mut tree = Dict::new();
+            tree.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::text("embedded.pdf")), Object::Dict(spec)]));
+            let mut names = Dict::new();
+            names.set(b"EmbeddedFiles".to_vec(), Object::Dict(tree));
+            pdf.update_dict(pdf.root().unwrap(), |catalog| catalog.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+            let bytes = std::sync::Arc::new(pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap());
+            host.root.session.reload(parent, bytes).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments[0].object.is_none());
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            let view = host.root.views.iter().find(|view| view.from_attachment.as_ref().is_some_and(|origin| origin.0 == parent)).unwrap();
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            host.root.session.apply(parent, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            let count = host.root.session.docs().len();
+            host.windows[0].focus_requested = false;
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            assert_eq!(host.root.session.docs().len(), count, "a parent edit must not open another copy of a direct-spec attachment");
+            assert!(host.windows[0].focus_requested);
+            assert_eq!(host.windows[0].app.views[0].id, id);
+            assert!(host.root.session.get(id).unwrap().dirty, "reopening retains the attachment's live edits");
         }
 
         #[test]
