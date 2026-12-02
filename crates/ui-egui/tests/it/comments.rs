@@ -3351,7 +3351,7 @@ fn text_box_properties_change_the_font() {
     h.run_steps(2);
     open_comment_props(&mut h, 0, 0);
     h.run_steps(2);
-    h.get_by_label("Font:");
+    h.get_by_role_and_label(Role::ComboBox, "Font");
     {
         let d = h.state().comment_props.as_ref().expect("open");
         assert_eq!(d.draft.original.font, Some(AnnotFont::Helvetica));
