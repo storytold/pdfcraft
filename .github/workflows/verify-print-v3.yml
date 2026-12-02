@@ -1,0 +1,72 @@
+name: Windows print integration
+on:
+  push:
+    branches: [verify/pdfcraft-print-v3-render-batch]
+permissions:
+  contents: read
+env:
+  SHARED_REV: f2f500394b4e47703a09c43710d7dcaa02cc5f79
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  print:
+    name: Windows / ${{ matrix.component }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [shared, pdfcraft]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ matrix.component == 'shared' && 'storytold/craft-libs' || github.repository }}
+          ref: ${{ matrix.component == 'shared' && env.SHARED_REV || github.sha }}
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Select the largest available build volume
+        shell: pwsh
+        run: |
+          $volume = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          if (!$volume) { throw 'No build volume available' }
+          $dir = Join-Path $volume.Root "print-4859-$env:GITHUB_RUN_ID-$env:GITHUB_JOB"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          "CARGO_TARGET_DIR=$dir" >> $env:GITHUB_ENV
+          Write-Host "Building on $($volume.Root) with $([math]::Round($volume.Free / 1GB)) GiB free"
+      - name: Shared Windows spool and PDF tests
+        if: matrix.component == 'shared'
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p craft-print -p craft-pdf --features craft-pdf/cos --lib | tee shared-results.txt
+          grep -F 'large_scans_keep_original_samples_and_every_edge_pixel ... ok' shared-results.txt
+          grep -F 'transparent_pixels_composite_over_white_and_tiles_keep_their_edges ... ok' shared-results.txt
+      - name: Verify the app resolves one Windows printer backend
+        id: graph
+        if: matrix.component == 'pdfcraft'
+        shell: bash
+        run: |
+          set -eu
+          cargo metadata --format-version 1 > graph.json
+          python - <<'PY'
+          import json, os
+          packages = json.load(open("graph.json", encoding="utf-8"))["packages"]
+          for name, revision in [("winprint", "eb3383e2914b331451b2a8a5828493aca90eb5eb"), ("craft-print", os.environ["SHARED_REV"]), ("craft-pdf", os.environ["SHARED_REV"])]:
+              sources = [p["source"] for p in packages if p["name"] == name]
+              print(name, sources)
+              assert len(sources) == 1 and sources[0].endswith("#" + revision)
+          PY
+      - name: PdfCraft spooler and print library
+        if: matrix.component == 'pdfcraft'
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p pdfcraft-engine --lib spooler::tests | tee engine-results.txt
+          grep -F 'the_spooler_gets_tiles_on_windows_only ... ok' engine-results.txt
+          cargo test --locked -p pdfcraft-print --lib
+      - name: Compile the normal Windows UI submission path
+        if: "!cancelled() && matrix.component == 'pdfcraft' && steps.graph.outcome == 'success'"
+        run: cargo check --locked -p pdfcraft-ui-egui --lib
