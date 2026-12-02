@@ -2848,7 +2848,7 @@ $host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row
     }
 
     /// The script test's message is the one the test itself sets before it fails, as forms do
-    /// in FormCalc (`this.validationMessage = "…"` then `0`): the message is read after the
+    /// in FormCalc (`$.validationMessage = "…"` then `0`): the message is read after the
     /// test runs, so an entry that passes says nothing and one that fails says what the test set.
     #[test]
     fn the_script_tests_message_is_the_one_the_test_sets() {
