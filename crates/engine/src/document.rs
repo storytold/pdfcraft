@@ -28,13 +28,8 @@ enum AttachmentKey {
         key: String,
         object: Option<(u32, u16)>,
     },
-    Annotation {
-        object: (u32, u16),
-        embedded: Option<(u32, u16)>,
-    },
-    /// A direct annotation still names an indirect embedded file stream.
-    EmbeddedFile((u32, u16)),
-    /// A non-embedded or malformed direct annotation has no file reference to retain.
+    Annotation((u32, u16)),
+    /// An unreadable direct annotation has no object reference to retain.
     Indexed {
         source: pdfcraft_render::AttachmentSource,
         generation: u64,
@@ -42,19 +37,60 @@ enum AttachmentKey {
 }
 
 impl AttachmentIdentity {
-    /// Also recognizes a direct annotation promoted to an indirect object by an edit.
-    /// Two indirect annotations retain their separate identities even if they share a file.
+    /// Whether both identities refer to the same attachment in this loaded document.
     pub fn matches(&self, other: &Self) -> bool {
-        if self.document != other.document {
-            return false;
-        }
-        match (&self.key, &other.key) {
-            (AttachmentKey::Annotation { object: left, .. }, AttachmentKey::Annotation { object: right, .. }) => left == right,
-            (AttachmentKey::EmbeddedFile(left), AttachmentKey::Annotation { embedded: Some(right), .. })
-            | (AttachmentKey::Annotation { embedded: Some(left), .. }, AttachmentKey::EmbeddedFile(right)) => left == right,
-            _ => self.key == other.key,
+        self == other
+    }
+}
+
+/// Reserve one object per direct attachment annotation before an edit can move/delete it.
+/// Identity lookups run the same allocation on a clone; only successful edits retain it.
+/// Existing indirect annotations and their object identities are left alone.
+pub(crate) fn promote_direct_attachments(
+    cos: &mut pdfcraft_cos::Document,
+    attachments: &[pdfcraft_render::Attachment],
+) -> Result<Vec<(pdfcraft_render::AttachmentSource, (u32, u16))>, EditError> {
+    use pdfcraft_cos::Object;
+    use pdfcraft_render::AttachmentSource;
+
+    let mut by_page = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for attachment in attachments {
+        if attachment.object.is_none()
+            && let AttachmentSource::Annotation { page, index } = attachment.source
+        {
+            by_page.entry(page).or_default().push(index);
         }
     }
+    if by_page.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pages = pdfcraft_annot::page_refs(cos).map_err(|e| EditError::Invalid(e.to_string()))?;
+    let mut promoted = Vec::new();
+    for (page, indices) in by_page {
+        let reference = *pages.get(page).ok_or_else(|| EditError::Invalid("attachment page is missing".into()))?;
+        let object = cos.get(reference);
+        let mut annots = object
+            .as_dict()
+            .and_then(|d| d.get(b"Annots"))
+            .and_then(|a| cos.resolve(a).as_array().cloned())
+            .ok_or_else(|| EditError::Invalid("attachment annotations are missing".into()))?;
+        for index in indices {
+            let entry = annots.get_mut(index).ok_or_else(|| EditError::Invalid("attachment annotation is missing".into()))?;
+            let reference = match entry {
+                Object::Dict(dict) => {
+                    let reference = cos.add(Object::Dict(dict.clone()));
+                    *entry = Object::Ref(reference);
+                    reference
+                }
+                // A shared /Annots array may already have been promoted on another page.
+                Object::Ref(reference) => *reference,
+                _ => return Err(EditError::Invalid("attachment annotation is not a dictionary".into())),
+            };
+            promoted.push((AttachmentSource::Annotation { page, index }, (reference.num, reference.generation)));
+        }
+        pdfcraft_annot::set_annots(cos, reference, annots).map_err(|e| EditError::Write(e.to_string()))?;
+    }
+    Ok(promoted)
 }
 
 pub struct Document {
@@ -476,12 +512,22 @@ impl Document {
     /// Identifies an attachment across parent edits, without aliasing a shifted annotation
     /// index or an object number reused by a reloaded PDF.
     pub fn attachment_identity(&self, attachment: &pdfcraft_render::Attachment) -> AttachmentIdentity {
-        let key = match (&attachment.source, attachment.object, attachment.embedded_object) {
+        let key = match (&attachment.source, attachment.object) {
             // The name-tree key also identifies a direct file specification across edits.
-            (pdfcraft_render::AttachmentSource::Document { key }, object, _) => AttachmentKey::Document { key: key.clone(), object },
-            (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object), embedded) => AttachmentKey::Annotation { object, embedded },
-            (pdfcraft_render::AttachmentSource::Annotation { .. }, None, Some(object)) => AttachmentKey::EmbeddedFile(object),
-            (source, None, None) => AttachmentKey::Indexed { source: source.clone(), generation: self.generation },
+            (pdfcraft_render::AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
+            (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
+            (source, None) => {
+                // Predict the references reserved before the next edit, without changing the
+                // open document. A shared stream does not identify its owning annotations.
+                let object = self.editor.as_ref().and_then(|editor| {
+                    let mut next = editor.cos.clone();
+                    promote_direct_attachments(&mut next, &self.info.attachments)
+                        .ok()?
+                        .into_iter()
+                        .find_map(|(candidate, object)| (candidate == *source).then_some(object))
+                });
+                object.map_or_else(|| AttachmentKey::Indexed { source: source.clone(), generation: self.generation }, AttachmentKey::Annotation)
+            }
         };
         AttachmentIdentity { document: self.source_id, key }
     }

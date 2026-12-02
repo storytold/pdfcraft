@@ -1385,6 +1385,117 @@ mod native {
         }
 
         #[test]
+        fn direct_attachment_comments_sharing_a_stream_keep_separate_live_documents() {
+            use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+
+            fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
+                let mut out = Dict::new();
+                for (key, value) in entries {
+                    out.set(key.as_bytes().to_vec(), value);
+                }
+                out
+            }
+
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            // Original synthetic fixture: two identical direct annotation dictionaries
+            // owning the SAME embedded PDF stream, rather than two copies of that stream.
+            let mut pdf = pdfcraft_cos::Document::open(host.root.session.get(parent).unwrap().bytes.clone()).unwrap();
+            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            let file = pdf.add(Object::Stream(Stream::from_raw(dict([("Type", Object::name("EmbeddedFile"))]), bytes.as_ref().clone())));
+            let annotation = Object::Dict(dict([
+                ("Type", Object::name("Annot")),
+                ("Subtype", Object::name("FileAttachment")),
+                ("Rect", Object::Array([10, 10, 30, 30].map(Object::Int).to_vec())),
+                (
+                    "FS",
+                    Object::Dict(dict([
+                        ("Type", Object::name("Filespec")),
+                        ("F", Object::String(PdfString::text("same.pdf"))),
+                        ("EF", Object::Dict(dict([("F", Object::Ref(file))]))),
+                    ])),
+                ),
+            ]));
+            let pages = pdf.get(pdf.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+            let page = pdf.get(pages).as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].as_ref().unwrap();
+            pdf.update_dict(page, |page| page.set(b"Annots".to_vec(), Object::Array(vec![annotation.clone(), annotation]))).unwrap();
+            let original = std::sync::Arc::new(pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap());
+            host.root.session.reload(parent, original.clone()).unwrap();
+            let identities = {
+                let doc = host.root.session.get(parent).unwrap();
+                assert!(doc.info.attachments.iter().all(|attachment| attachment.object.is_none()));
+                doc.info.attachments.iter().map(|attachment| doc.attachment_identity(attachment)).collect::<Vec<_>>()
+            };
+            assert!(!identities[0].matches(&identities[1]), "the owning annotations, not their common stream, identify attachments");
+            assert!(!host.root.session.get(parent).unwrap().dirty, "identity lookups must leave an opened document clean");
+            assert_eq!(host.root.session.save_bytes(parent).unwrap(), original, "identity lookups must not rewrite an untouched file");
+            assert!(host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: identities.len() }).is_err());
+            assert!(!host.root.session.get(parent).unwrap().dirty, "a failed edit must not retain its tentative promotion");
+            assert_eq!(host.root.session.save_bytes(parent).unwrap(), original, "a failed edit leaves the original saved bytes intact");
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            let first = host.root.active_ids().unwrap().1;
+            host.root.attachment_action(&ctx, parent, 1, true);
+            host.route_opens(&ctx);
+            let second = host.root.active_ids().unwrap().1;
+            assert_ne!(first, second, "identical direct annotations must open independent documents");
+            let key = host.root.views.iter().find(|view| view.id == second).unwrap().view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            for (id, degrees) in [(first, 90), (second, 180)] {
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+            }
+            assert_ne!(
+                host.root.session.get(first).unwrap().info.pages[0].rotation,
+                host.root.session.get(second).unwrap().info.pages[0].rotation,
+                "the two live attachments retain independent edits"
+            );
+            host.root.session.apply(parent, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            let objects = host.root.session.get(parent).unwrap().info.attachments.iter().map(|a| a.object).collect::<Vec<_>>();
+            assert!(objects.iter().all(Option::is_some));
+            assert_ne!(objects[0], objects[1], "promotion reserves one object for each annotation");
+            host.root.session.undo(parent).unwrap();
+            assert!(!host.root.session.get(parent).unwrap().dirty, "undo to the original direct graph must be clean");
+            assert_eq!(host.root.session.save_bytes(parent).unwrap(), original, "undo must retain the original saved bytes");
+            {
+                let doc = host.root.session.get(parent).unwrap();
+                assert!(doc.info.attachments.iter().all(|a| a.object.is_none()));
+                for (attachment, identity) in doc.info.attachments.iter().zip(&identities) {
+                    assert!(doc.attachment_identity(attachment).matches(identity), "undo preserves each attachment's identity");
+                }
+            }
+            host.root.session.redo(parent).unwrap();
+            host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+            {
+                let doc = host.root.session.get(parent).unwrap();
+                assert_eq!(doc.info.attachments.len(), 1);
+                assert_eq!(doc.info.attachments[0].object, objects[1], "deleting a sibling preserves the surviving indirect object");
+                assert!(doc.attachment_identity(&doc.info.attachments[0]).matches(&identities[1]));
+            }
+            // Undo must also restore the attachment cache when its previous list was empty.
+            host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments.is_empty());
+            host.root.session.undo(parent).unwrap();
+            host.root.session.apply(parent, pdfcraft_engine::Edit::SetAnnotationContents { page: 0, index: 0, text: "Updated note".into() }).unwrap();
+            let saved = host.root.session.save_bytes(parent).unwrap();
+            host.root.session.mark_saved(parent, saved, None).unwrap();
+            let doc = host.root.session.get(parent).unwrap();
+            assert!(!doc.dirty);
+            assert_eq!(doc.info.attachments[0].object, objects[1], "incremental save preserves the indirect object");
+            assert!(doc.attachment_identity(&doc.info.attachments[0]).matches(&identities[1]));
+            let count = host.root.session.docs().len();
+            host.windows[0].focus_requested = false;
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            assert_eq!(host.root.session.docs().len(), count, "reopening after index shifts, promotion and save reuses the live document");
+            assert!(host.windows[0].focus_requested);
+            assert_eq!(host.windows[0].app.views[0].id, second);
+            assert!(host.root.session.get(first).unwrap().dirty);
+            assert!(host.root.session.get(second).unwrap().dirty);
+        }
+
+        #[test]
         fn detached_last_views_survive_closing_without_session_reopen() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
