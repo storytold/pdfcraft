@@ -1598,28 +1598,18 @@ fn check_document_features(
     if present(doc, &catalog, b"NeedsRendering") {
         issue("6.4.2", "The catalog has a NeedsRendering entry", None, None, false);
     }
+    // PDF/A-4 numbers these clauses one higher than parts 2 and 3.
+    let (presentation_clause, requirements_clause) = if part4 { ("6.11", "6.12") } else { ("6.10", "6.11") };
     if dict_of(b"Names").is_some_and(|names| present(doc, &names, b"AlternatePresentations")) {
-        if part4 {
-            issue("6.11", "The document has alternate presentations (AlternatePresentations)", None, None, false);
-        } else {
-            issue("6.10", "The document has alternate presentations (AlternatePresentations)", None, None, false);
-        }
+        issue(presentation_clause, "The document has alternate presentations (AlternatePresentations)", None, None, false);
     }
     for (i, p) in pages.iter().enumerate() {
         if present(doc, &p.dict, b"PresSteps") {
-            if part4 {
-                issue("6.11", "A page has presentation steps (PresSteps)", None, Some(i), false);
-            } else {
-                issue("6.10", "A page has presentation steps (PresSteps)", None, Some(i), false);
-            }
+            issue(presentation_clause, "A page has presentation steps (PresSteps)", None, Some(i), false);
         }
     }
     if present(doc, &catalog, b"Requirements") {
-        if part4 {
-            issue("6.12", "The catalog has requirements (Requirements)", None, None, false);
-        } else {
-            issue("6.11", "The catalog has requirements (Requirements)", None, None, false);
-        }
+        issue(requirements_clause, "The catalog has requirements (Requirements)", None, None, false);
     }
 }
 

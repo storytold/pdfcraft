@@ -95,10 +95,19 @@ fn wordings_are_complete() {
     // `issue(` and `located_issue(`, written on one line or, when rustfmt breaks it, on several.
     while let Some(at) = rest.find("issue(") {
         rest = &rest[at + 6..];
-        let Some(clause) = rest.trim_start().strip_prefix('"') else { continue };
-        // Step over the clause, then take the wording that follows it.
-        let Some(end) = clause.find('"') else { break };
-        rest = &clause[end + 1..];
+        // Step over the clause, a literal or a variable holding one, then take the wording that
+        // follows it.
+        let args = rest.trim_start();
+        if let Some(clause) = args.strip_prefix('"') {
+            let Some(end) = clause.find('"') else { break };
+            rest = &clause[end + 1..];
+        } else {
+            let end = args.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(args.len());
+            if end == 0 {
+                continue;
+            }
+            rest = &args[end..];
+        }
         let Some(text) = rest.strip_prefix(',').map(str::trim_start).and_then(|r| r.strip_prefix('"')) else { continue };
         let Some(end) = text.find('"') else { break };
         said.push(&text[..end]);
