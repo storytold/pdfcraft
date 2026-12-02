@@ -45,6 +45,8 @@ pub enum RightPanel {
     Fields,
     Layers,
     Attachments,
+    /// Every saved measurement.
+    Measurements,
     Signatures,
     /// Accessibility Checker results.
     Accessibility,

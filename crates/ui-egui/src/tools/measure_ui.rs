@@ -588,6 +588,20 @@ fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
 }
 
 /// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
+/// The document's saved measurements, read again only after an edit. The Measure objects panel and the
+/// Measurements side panel share it.
+pub(crate) fn listing<'a>(state: &'a mut MeasureView, doc: &Document) -> &'a Result<measure::Listing, String> {
+    let generation = doc.edit_generation();
+    if state.listing.as_ref().is_none_or(|(g, _)| *g != generation) {
+        state.listing = Some((generation, doc.measurements()));
+    }
+    &state.listing.get_or_insert_with(|| (generation, doc.measurements())).1
+}
+/// Make a saved measurement the panel's current reading.
+pub(crate) fn show_saved(state: &mut MeasureView, m: &measure::Measurement) {
+    state.reading = Some(m.reading.clone());
+    state.scale = Some(m.scale.clone());
+}
 pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some((index, id)) = app.active_ids() else {
         Notice::new(Tone::Info, tl!("Open a PDF to measure it.")).show(ui);
@@ -610,9 +624,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let page = app.views[index].current();
     let info = doc.info.pages.get(page).cloned();
     let state = &mut app.views[index].session.measure;
-    if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
-        state.listing = Some((doc.edit_generation(), doc.measurements()));
-    }
+    let _ = listing(state, doc);
     if state.seeded_page != Some(page) {
         state.seeded_page = Some(page);
         // One page unit (the one the scale's unit gives) and what it measures.
@@ -849,7 +861,7 @@ pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
         export_csv(app);
     }
 }
-fn export_csv(app: &mut PdfCraftApp) {
+pub(crate) fn export_csv(app: &mut PdfCraftApp) {
     let Some((_, id)) = app.active_ids() else { return };
     let result = app.session.get(id).ok_or_else(|| "no such document".to_string()).and_then(|d| d.measurements());
     match result {

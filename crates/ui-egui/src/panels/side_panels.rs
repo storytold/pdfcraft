@@ -51,6 +51,8 @@ pub enum PanelId {
     Layers,
     /// [`RightPanel::Attachments`].
     Attachments,
+    /// [`RightPanel::Measurements`].
+    Measurements,
     /// [`RightPanel::Signatures`].
     Signatures,
     /// [`RightPanel::Accessibility`].
@@ -64,13 +66,14 @@ pub enum PanelId {
 }
 
 /// The side panels, in the order the rail lists them.
-const SIDE: [PanelId; 11] = [
+const SIDE: [PanelId; 12] = [
     PanelId::Comments,
     PanelId::Bookmarks,
     PanelId::Pages,
     PanelId::Fields,
     PanelId::Layers,
     PanelId::Attachments,
+    PanelId::Measurements,
     PanelId::Signatures,
     PanelId::Accessibility,
     PanelId::Tags,
@@ -91,6 +94,7 @@ impl PanelId {
             Self::Fields => "fields",
             Self::Layers => "layers",
             Self::Attachments => "attachments",
+            Self::Measurements => "measurements",
             Self::Signatures => "signatures",
             Self::Accessibility => "accessibility",
             Self::Tags => "tags",
@@ -113,6 +117,7 @@ impl PanelId {
             Self::Fields => RightPanel::Fields,
             Self::Layers => RightPanel::Layers,
             Self::Attachments => RightPanel::Attachments,
+            Self::Measurements => RightPanel::Measurements,
             Self::Signatures => RightPanel::Signatures,
             Self::Accessibility => RightPanel::Accessibility,
             Self::Tags => RightPanel::Tags,
@@ -133,6 +138,7 @@ impl From<RightPanel> for PanelId {
             RightPanel::Fields => Self::Fields,
             RightPanel::Layers => Self::Layers,
             RightPanel::Attachments => Self::Attachments,
+            RightPanel::Measurements => Self::Measurements,
             RightPanel::Signatures => Self::Signatures,
             RightPanel::Accessibility => Self::Accessibility,
             RightPanel::Tags => Self::Tags,
@@ -324,6 +330,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Fields => "Form fields",
         RightPanel::Layers => "Layers",
         RightPanel::Attachments => "Attachments",
+        RightPanel::Measurements => "Measurements",
         RightPanel::Signatures => "Signatures",
         RightPanel::Accessibility => "Accessibility Checker",
         RightPanel::Tags => "Tags",
@@ -342,6 +349,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Fields => "text-cursor-input",
         RightPanel::Layers => "layers",
         RightPanel::Attachments => "paperclip",
+        RightPanel::Measurements => "ruler",
         RightPanel::Signatures => "signature",
         RightPanel::Accessibility => "accessibility",
         RightPanel::Tags => "tag",
