@@ -169,6 +169,14 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
 /// Keep the document's XFA state in step with its file after an edit: a script may have laid
 /// the form out again (rows added, subforms shown), an edit may have taken the XFA out
 /// (flattened, or made static), or an undo put it back.
+/// Whether the document's form still has XFA packets (`/AcroForm /XFA`), without reading them.
+fn has_xfa_entry(cos: &pdfcraft_cos::Document) -> bool {
+    let Some(root) = cos.root() else { return false };
+    let catalog = cos.get(root);
+    let acro = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| cos.resolve(a));
+    acro.as_deref().and_then(|a| a.as_dict()).is_some_and(|a| a.contains(b"XFA"))
+}
+
 pub(crate) fn sync_xfa_state(doc: &mut Document) {
     let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return };
     match pdfcraft_xfa::existing_layout(cos) {
@@ -181,6 +189,16 @@ pub(crate) fn sync_xfa_state(doc: &mut Document) {
                 }
             }
             doc.xfa = Some(report);
+        }
+        // A static form was never laid out: its template stays for its scripts while it keeps its XFA, goes when the XFA is
+        // removed, and comes back when an undo brings the XFA back.
+        None if doc.xfa_static => {
+            doc.xfa = None;
+            if !has_xfa_entry(cos) {
+                doc.xfa_template = None;
+            } else if doc.xfa_template.is_none() && !doc.xfa_scripts_off {
+                doc.xfa_template = xfa::template(cos);
+            }
         }
         None => {
             doc.xfa = None;
@@ -234,6 +252,12 @@ pub(crate) fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
 /// laid out again from the data (then, when `calculate`, its calculations run), and the
 /// fields take the data's values.
 pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
+    // Not laid out again (a static form, or scripts off): fields the data no longer holds are
+    // emptied, so the data replaced is the data shown. Before a static form's scripts run, so
+    // they don't read the old values back from its fields.
+    if (cx.xfa.is_none() || pdfcraft_xfa::existing_layout(doc).is_none()) && calculate {
+        empty_fields_the_data_lacks(doc, cx);
+    }
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
@@ -263,29 +287,29 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
     if !taken.is_empty() {
         cx.xfa_out.console.push(format!("{} field value(s) taken from the imported data", taken.len()));
     }
-    // Not laid out again (a static form, or scripts off): fields the data no longer holds are
-    // emptied, so the data replaced is the data shown.
-    if cx.xfa.is_none() && calculate {
-        let data = xfa_field_data(doc);
-        let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
-        for f in pdfcraft_forms::fields(doc) {
-            if present.contains(&f.name) || f.value.is_empty() {
-                continue;
-            }
-            use pdfcraft_forms::FieldKind as K;
-            let empty = match f.kind {
-                K::Text => FieldValue::Text(String::new()),
-                K::CheckBox => FieldValue::Check(false),
-                K::Radio => FieldValue::Radio(None),
-                K::Combo | K::List => FieldValue::Choice(Vec::new()),
-                K::PushButton | K::Signature => continue,
-            };
-            if let Err(e) = pdfcraft_forms::set_value(doc, &f.name, &empty) {
-                cx.xfa_out.errors.push(format!("{}: not emptied by the import: {e}", f.name));
-            }
+    Ok(())
+}
+
+/// Empty the fields the form's data holds no value for (a data file imported over it).
+fn empty_fields_the_data_lacks(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
+    let data = xfa_field_data(doc);
+    let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
+    for f in pdfcraft_forms::fields(doc) {
+        if present.contains(&f.name) || f.value.is_empty() {
+            continue;
+        }
+        use pdfcraft_forms::FieldKind as K;
+        let empty = match f.kind {
+            K::Text => FieldValue::Text(String::new()),
+            K::CheckBox => FieldValue::Check(false),
+            K::Radio => FieldValue::Radio(None),
+            K::Combo | K::List => FieldValue::Choice(Vec::new()),
+            K::PushButton | K::Signature => continue,
+        };
+        if let Err(e) = pdfcraft_forms::set_value(doc, &f.name, &empty) {
+            cx.xfa_out.errors.push(format!("{}: not emptied by the import: {e}", f.name));
         }
     }
-    Ok(())
 }
 
 /// Give the fields the values the XFA datasets hold (a form filled in another viewer). Returns

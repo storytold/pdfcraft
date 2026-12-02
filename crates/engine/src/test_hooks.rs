@@ -54,3 +54,17 @@ pub(crate) fn record_full_refresh() {
 pub(crate) fn take_full_refreshes() -> usize {
     FULL_REFRESHES.with(|n| n.replace(0))
 }
+
+thread_local! {
+    static SCRIPT_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// An XFA form's [`crate::xfa::ScriptIndex`] was built on this thread.
+pub(crate) fn record_script_index() {
+    SCRIPT_INDEXES.with(|n| n.set(n.get() + 1));
+}
+
+/// How many XFA script indexes were built on this thread since the last call, and starts over.
+pub(crate) fn take_script_indexes() -> usize {
+    SCRIPT_INDEXES.with(|n| n.replace(0))
+}
