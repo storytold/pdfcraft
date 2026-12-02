@@ -1463,6 +1463,37 @@ mod revert_draft_tests {
         assert_eq!(log(&app), "grp enter|r1 enter|r1 exit|r2 enter|r2 exit|grp exit");
     }
 
+    /// Two radio groups of one form, both called `grp` in the template (the form's fields are
+    /// `grp` and `grp_2`): moving the focus from a button of one to a button of the other leaves the
+    /// first group and enters the second, so both groups' scripts run (and neither runs when
+    /// moving between two buttons of one group). The same-name, different-object case itself is
+    /// `a_move_between_same_named_groups_crosses_them`: the engine finds a field by name and
+    /// object, and a generated form never gives two fields one name.
+    #[test]
+    fn moving_between_two_radio_groups_runs_both_groups_scripts() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "groups.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::two_groups_focus_template())).unwrap();
+        let i = app.active.unwrap();
+        let id = app.views[i].id;
+        let radios: Vec<_> = app.session.get(id).unwrap().form.iter().filter(|f| f.kind == pdfcraft_engine::FormFieldKind::Radio).cloned().collect();
+        assert_eq!(radios.len(), 2, "two radio groups");
+        assert_ne!(radios[0].obj, radios[1].obj, "different objects");
+        let log = |app: &PdfCraftApp| {
+            app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
+        };
+        let focus_on = |app: &mut PdfCraftApp, group: usize, widget: usize| {
+            app.views[i].session.forms.focus = Some(Focus { name: radios[group].name.clone(), obj: Some(radios[group].obj), widget, ..focus("") });
+            app.process_pending_edits(&ctx);
+        };
+        focus_on(&mut app, 0, 0);
+        assert_eq!(log(&app), "g0 enter|g0r1 enter");
+        focus_on(&mut app, 0, 1);
+        assert_eq!(log(&app), "g0 enter|g0r1 enter|g0r1 exit|g0r2 enter", "inside one group");
+        focus_on(&mut app, 1, 0);
+        assert_eq!(log(&app), "g0 enter|g0r1 enter|g0r1 exit|g0r2 enter|g0r2 exit|g0 exit|g1 enter|g1r1 enter", "between the groups both run");
+    }
+
     /// Two radio groups sharing a name but not a field object are two groups: a move from one to
     /// the other crosses both (the first's exit and the second's enter run), while a move between
     /// two buttons of one group does not.
