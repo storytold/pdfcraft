@@ -31,7 +31,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
-    let fallback_rail = window_ui && side_panels::rail_anchor(app).is_none();
+    let fallback_rail = window_ui && !app.rail_hidden && side_panels::rail_anchor(app).is_none();
     let out = AppShell::new(WindowKey::main())
         .toast_alignment(egui::Align2::CENTER_BOTTOM)
         .screen_mode(Bind::given(app.screen_mode))

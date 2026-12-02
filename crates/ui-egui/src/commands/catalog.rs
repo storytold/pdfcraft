@@ -29,6 +29,7 @@ const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     // The rail's button names the side it moves the rail to.
     ("view.rail.left", "Dock navigation rail on Left", "panel-left"),
     ("view.rail.right", "Dock navigation rail on Right", "panel-right"),
+    ("view.rail.hide", "Hide navigation rail", "eye_off"),
     ("view.fit_toggle", "Toggle fit", "scan"),
     ("bookmark.paste", "Paste bookmarks", "clipboard-paste"),
     ("bookmark.expand_all", "Expand all bookmarks", "chevrons-down"),
@@ -52,8 +53,16 @@ fn kind_of(id: &str) -> CommandKind {
         "view.layout.single" | "view.layout.two_up" => CommandKind::Radio { group: Some("layout".into()) },
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
         PANEL => CommandKind::Radio { group: Some("panel".into()) },
-        "view.continuous" | "view.page_gaps" | "view.layout.cover" | "view.full_screen" | "view.read_mode" | "view.side_panel"
-        | "view.tools_pane" | "view.split" => CommandKind::Toggle,
+        "view.continuous"
+        | "view.page_gaps"
+        | "view.layout.cover"
+        | "view.full_screen"
+        | "view.read_mode"
+        | "view.side_panel"
+        | "view.tools_pane"
+        | "view.navigation_rail"
+        | "view.toolbar"
+        | "view.split" => CommandKind::Toggle,
         _ => CommandKind::Command,
     }
 }
@@ -242,6 +251,8 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.read_mode" => app.mode == Mode::Read,
         "view.side_panel" => app.right().is_some(),
         "view.tools_pane" => app.left_open(),
+        "view.navigation_rail" => !app.rail_hidden,
+        "view.toolbar" => app.toolbar_open(),
         "view.split" => app.panes.split.is_some(),
         "view.theme.system" => app.theme_preference == ModeChoice::System,
         "view.theme.light" => app.theme_preference == ModeChoice::Light,

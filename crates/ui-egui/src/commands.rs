@@ -186,13 +186,7 @@ impl PdfCraftApp {
                     v.view.fit = fit;
                 }
             }
-            "view.rail.left" | "view.rail.right" => {
-                use craft::behavior::DockSide;
-                let side = if id == "view.rail.left" { DockSide::Start } else { DockSide::End };
-                if let Err(e) = crate::side_panels::set_rail_side(self, side) {
-                    self.notify(e);
-                }
-            }
+            "view.rail.left" | "view.rail.right" | "view.rail.hide" => self.run_rail_command(id),
             "home.unpin_tool" => {
                 // PLAN: assumed params `{ "tool": <group id> }` and `PdfCraftApp::unpin_tool(&mut self, &str)` (pdf-chrome-w9).
                 if let Some(tool) = fired.command.params.get("tool").and_then(|t| t.as_str()) {
@@ -481,6 +475,18 @@ impl PdfCraftApp {
         Some(true)
     }
 
+    fn run_rail_command(&mut self, id: &str) {
+        use craft::behavior::DockSide;
+        let result = match id {
+            "view.rail.left" => crate::side_panels::set_rail_side(self, DockSide::Start),
+            "view.rail.right" => crate::side_panels::set_rail_side(self, DockSide::End),
+            _ => crate::side_panels::set_rail_hidden(self, true),
+        };
+        if let Err(e) = result {
+            self.notify(e);
+        }
+    }
+
     fn run_view_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "ui.dock.reset" => {
@@ -502,6 +508,12 @@ impl PdfCraftApp {
             }
             "view.side_panel" => self.toggle_side_panel(),
             "view.tools_pane" => self.set_left_open(!self.left_open()),
+            "view.navigation_rail" => {
+                if let Err(e) = crate::side_panels::set_rail_hidden(self, !self.rail_hidden) {
+                    self.notify(e);
+                }
+            }
+            "view.toolbar" => self.set_toolbar_open(!self.toolbar_open()),
             "view.focus_page_input" => {
                 if let Some(view) = active.and_then(|i| self.views.get_mut(i)) {
                     // The page box in the toolbar (chrome.rs); select its label so typing replaces it.

@@ -556,7 +556,12 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
 /// A visible panel in the navigation rail anchors the fixed view controls. If all panels have
 /// moved away or are hidden, the shell keeps the controls available on its own rail.
 pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
-    if app.active.is_none() || app.full_screen_document() || app.hidden_interface().window_ui || (app.mode == Mode::AllTools && app.all_tools_full) {
+    if app.active.is_none()
+        || app.rail_hidden
+        || app.full_screen_document()
+        || app.hidden_interface().window_ui
+        || (app.mode == Mode::AllTools && app.all_tools_full)
+    {
         return None;
     }
     let open = open_side(&app.dock);
@@ -609,7 +614,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Toolbar => toolbar,
         _ if bare => false,
         PanelId::Tools => !read && !expanded,
-        _ => active && !expanded && listed(panel),
+        _ => active && !expanded && listed(panel) && (!app.rail_hidden || open == Some(*panel)),
     };
     // The panels shown, as the set the dock keeps; its revision moves only when the set changes.
     let keep: BTreeSet<PanelKey> =
@@ -660,7 +665,9 @@ pub fn state(app: &PdfCraftApp) -> Value {
     json!({
         "tools_side": edge_name(edge_of(&app.dock, PanelId::Tools)),
         "tools_open": app.dock.layout().contains(&PanelId::Tools),
+        "toolbar_open": app.dock.layout().contains(&PanelId::Toolbar),
         "rail_side": edge_name(Some(rail_edge(app.rail_side))),
+        "rail_hidden": app.rail_hidden,
         "side_open": side.is_some(),
         "side_panel": side.and_then(PanelId::side).map(|r| format!("{r:?}")),
     })
@@ -727,7 +734,7 @@ fn move_to_edge(app: &mut PdfCraftApp, panel: PanelId, edge: DockEdge) -> Result
     Arc::make_mut(&mut app.dock).apply(Action::move_column(panel, to), false, permissions).map(drop).map_err(|_| refused())
 }
 
-/// Puts the rail, and the side panels that share its edge, on `side`.
+/// Puts the rail, and the side panels that share its edge, on `side`, showing the rail if hidden.
 pub(crate) fn set_rail_side(app: &mut PdfCraftApp, side: DockSide) -> Result<(), String> {
     let edge = rail_edge(side);
     for panel in [PanelId::Toolbar].into_iter().chain(SIDE) {
@@ -736,6 +743,18 @@ pub(crate) fn set_rail_side(app: &mut PdfCraftApp, side: DockSide) -> Result<(),
         }
     }
     app.rail_side = side;
+    app.rail_hidden = false;
+    Ok(())
+}
+
+/// Hides or shows the navigation rail (its panel icon strip and view controls).
+pub(crate) fn set_rail_hidden(app: &mut PdfCraftApp, hidden: bool) -> Result<(), String> {
+    if hidden && let Some(panel) = open_side(&app.dock) {
+        let before = panel.side();
+        show_panel(app, panel, false)?;
+        app.right_panel_chosen(before, None);
+    }
+    app.rail_hidden = hidden;
     Ok(())
 }
 
@@ -744,12 +763,15 @@ pub(crate) fn tools_on_right(app: &PdfCraftApp) -> bool {
     edge_of(&app.dock, PanelId::Tools) == Some(DockEdge::End)
 }
 
-/// Docks the tools panel at the end (`on_right`) or the start edge. A closed panel has no edge to move: it stays closed.
-pub(crate) fn set_tools_on_right(app: &mut PdfCraftApp, on_right: bool) -> Result<(), String> {
-    if !app.dock.layout().contains(&PanelId::Tools) {
-        return Ok(());
+/// Hides the tools panel (`None`), or opens and docks it on `side`.
+pub(crate) fn set_tools_side(app: &mut PdfCraftApp, side: Option<DockSide>) -> Result<(), String> {
+    match side {
+        None => show_panel(app, PanelId::Tools, false),
+        Some(side) => {
+            show_panel(app, PanelId::Tools, true)?;
+            move_to_edge(app, PanelId::Tools, rail_edge(side))
+        }
     }
-    move_to_edge(app, PanelId::Tools, if on_right { DockEdge::End } else { DockEdge::Start })
 }
 
 fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
@@ -766,24 +788,33 @@ fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
 /// dragging a divider or by `ui.dock.apply`.
 pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Value, String> {
     if reset {
+        app.rail_hidden = false;
         Arc::make_mut(&mut app.dock).replace(default_workspace(app.rail_side));
         return Ok(json!({ "side_panels": state(app) }));
     }
     if params.get("width").is_some_and(|width| !width.is_null()) {
         return Err("panel sizes are set by dragging a divider or by ui.dock.apply".into());
     }
-    let rail = match params.get("rail_side") {
-        None | Some(Value::Null) => None,
+    let (rail, mut rail_hide) = match params.get("rail_side") {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::String(side)) if side == "hide" => (None, Some(true)),
         Some(Value::String(side)) if side == "toggle" => {
-            Some(if rail_edge(app.rail_side) == DockEdge::Start { DockSide::End } else { DockSide::Start })
+            (Some(if rail_edge(app.rail_side) == DockEdge::Start { DockSide::End } else { DockSide::Start }), Some(false))
         }
         Some(value) => {
-            let edge = edge_param(value.as_str().unwrap_or_default(), "rail_side")?;
-            Some(if edge == DockEdge::Start { DockSide::Start } else { DockSide::End })
+            let edge =
+                edge_param(value.as_str().unwrap_or_default(), "rail_side").map_err(|_| "rail_side must be left, right or hide".to_string())?;
+            (Some(if edge == DockEdge::Start { DockSide::Start } else { DockSide::End }), Some(false))
         }
     };
+    if let Some(hidden) = match params.get("rail_hidden") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_bool().ok_or("rail_hidden must be a boolean")?),
+    } {
+        rail_hide = Some(hidden);
+    }
     let panel = match params.get("panel") {
-        None | Some(Value::Null) if rail.is_some() => None,
+        None | Some(Value::Null) if rail.is_some() || rail_hide.is_some() => None,
         value => {
             let name = value.and_then(Value::as_str).ok_or("panel must be \"tools\", \"toolbar\", \"side\" or a side panel's name")?;
             Some(if name == "side" {
@@ -811,6 +842,9 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
     }
     if let Some(side) = rail {
         set_rail_side(app, side)?;
+    }
+    if let Some(hidden) = rail_hide {
+        set_rail_hidden(app, hidden)?;
     }
     Ok(json!({ "side_panels": state(app) }))
 }

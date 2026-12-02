@@ -139,6 +139,22 @@ fn tools_panel_side_preference_moves_and_persists() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(side(&mut h, "tools_side"), "left");
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Hide");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(!h.state().left_open(), "Hide closes the Tools panel");
+    let saved_hidden = h.state().settings_snapshot();
+    let mut restored_hidden = harness(move |app| app.apply_settings(&saved_hidden));
+    assert!(!restored_hidden.state().left_open(), "Tools panel stays hidden across restarts");
+    restored_hidden.set_option("dialog", "preferences").unwrap();
+    restored_hidden.run_steps(3);
+    pick_preference(&mut restored_hidden, None, "Tools panel side", "Right");
+    restored_hidden.get_by_label("OK").click();
+    restored_hidden.run_steps(3);
+    assert!(restored_hidden.state().left_open(), "picking a side reopens the Tools panel");
+    assert_eq!(side(&mut restored_hidden, "tools_side"), "right");
 }
 
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
@@ -455,6 +471,90 @@ fn navigation_rail_toggles_between_right_and_left_and_persists() {
     h2.get_by_label("OK").click();
     h2.run_steps(3);
     assert_eq!(side(&mut h2, "rail_side"), "left");
+}
+
+#[test]
+fn navigation_rail_hides_completely_and_persists() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    assert!(!h.state().rail_hidden);
+    let right_before = h.get_all_by_role_and_label(egui::accesskit::Role::Group, "Pages").next().unwrap().rect().right();
+    h.get_by_label("Bookmarks").click();
+    h.run_steps(3);
+    assert_eq!(right(h.state()), Some(RightPanel::Bookmarks));
+
+    h.get_by_label("Hide navigation rail").click();
+    h.run_steps(3);
+    assert!(h.state().rail_hidden);
+    assert_eq!(right(h.state()), None, "hiding the rail collapses any open side panel");
+    let right_after = h.get_all_by_role_and_label(egui::accesskit::Role::Group, "Pages").next().unwrap().rect().right();
+    assert!(right_after > right_before, "document expands to reclaim the hidden rail ({right_after} > {right_before})");
+    assert!(h.query_by_label("Current page").is_none(), "view rail controls are hidden");
+    assert!(h.query_by_label("Hide navigation rail").is_none(), "rail hide button is hidden");
+    assert_eq!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").count(), 0, "collapsed side panel rail icons are hidden");
+    assert_eq!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Tags").count(), 0, "collapsed Tags rail icon is hidden");
+
+    let saved = h.state().settings_snapshot();
+    let mut h2 = harness(move |app| {
+        app.apply_settings(&saved);
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    });
+    assert!(h2.state().rail_hidden, "rail_hidden persists across restarts");
+    assert!(h2.query_by_label("Current page").is_none());
+    assert_eq!(h2.query_all_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").count(), 0);
+
+    // View command brings the navigation rail back on its remembered side.
+    run_command(&mut h2, "view.navigation_rail");
+    h2.run_steps(3);
+    assert!(!h2.state().rail_hidden);
+    assert_eq!(side(&mut h2, "rail_side"), "right");
+    h2.get_by_label("Current page");
+    h2.get_by_label("Hide navigation rail");
+
+    // Preferences -> General -> Navigation rail side offers Hide as well as Left and Right.
+    h2.set_option("dialog", "preferences").unwrap();
+    h2.run_steps(3);
+    pick_preference(&mut h2, None, "Navigation rail side", "Hide");
+    h2.get_by_label("OK").click();
+    h2.run_steps(3);
+    assert!(h2.state().rail_hidden);
+    assert!(h2.query_by_label("Current page").is_none());
+
+    h2.set_option("dialog", "preferences").unwrap();
+    h2.run_steps(3);
+    pick_preference(&mut h2, None, "Navigation rail side", "Left");
+    h2.get_by_label("OK").click();
+    h2.run_steps(3);
+    assert!(!h2.state().rail_hidden);
+    assert_eq!(side(&mut h2, "rail_side"), "left");
+    h2.get_by_label("Current page");
+}
+
+#[test]
+fn toolbar_hides_and_shows_from_preferences_and_view_command() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    assert!(h.state().toolbar_open());
+    h.get_by_label("Edit toolbar");
+
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Toolbar", "Hide");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(!h.state().toolbar_open());
+    assert!(h.query_by_label("Edit toolbar").is_none(), "floating toolbar is hidden");
+
+    let saved = h.state().settings_snapshot();
+    let mut h2 = harness(move |app| {
+        app.apply_settings(&saved);
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    });
+    assert!(!h2.state().toolbar_open(), "hidden toolbar persists across restarts");
+    assert!(h2.query_by_label("Edit toolbar").is_none());
+
+    run_command(&mut h2, "view.toolbar");
+    h2.run_steps(3);
+    assert!(h2.state().toolbar_open(), "view.toolbar restores the toolbar");
+    h2.get_by_label("Edit toolbar");
 }
 
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the

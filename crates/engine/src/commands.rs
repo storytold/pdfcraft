@@ -293,6 +293,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         Nothing,
         "panel-left",
     ),
+    c("view.navigation_rail", "Show or hide the navigation rail", VIEW, None, Nothing, "panel-right"),
+    c("view.toolbar", "Show or hide the toolbar", VIEW, None, Nothing, "wrench"),
     c("ui.dock.reset", "Reset side panels", VIEW, None, Nothing, "settings"),
     c("view.theme", "Switch light / dark theme", None, None, Nothing, "moon"),
     c("view.theme.system", "Use system setting", None, None, Nothing, "settings"),

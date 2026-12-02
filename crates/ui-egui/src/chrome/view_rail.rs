@@ -111,4 +111,5 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     } else {
         IconButton::command(IconId::new("panel_right"), "view.rail.right").show(ui);
     }
+    IconButton::command(IconId::new("eye_off"), "view.rail.hide").show(ui);
 }

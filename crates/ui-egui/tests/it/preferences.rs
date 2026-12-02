@@ -116,14 +116,40 @@ fn cases() -> Vec<Case> {
             name: "tools side and rail side",
             page: "General & Interface",
             edit: |h| {
-                // Each side row is a drop-down of Left and Right.
                 choose(h, "Tools panel side", "Right");
                 choose(h, "Navigation rail side", "Left");
             },
             applied: |a| {
                 let dock = side_panels::state(a);
-                dock["tools_side"] == "right" && dock["rail_side"] == "left"
+                dock["tools_side"] == "right" && dock["rail_side"] == "left" && dock["rail_hidden"] == false
             },
+        },
+        Case {
+            name: "hide tools panel",
+            page: "General & Interface",
+            edit: |h| {
+                choose(h, "Tools panel side", "Hide");
+            },
+            applied: |a| !a.left_open(),
+        },
+        Case {
+            name: "hide navigation rail",
+            page: "General & Interface",
+            edit: |h| {
+                choose(h, "Navigation rail side", "Hide");
+            },
+            applied: |a| {
+                let dock = side_panels::state(a);
+                dock["rail_hidden"] == true
+            },
+        },
+        Case {
+            name: "hide toolbar",
+            page: "General & Interface",
+            edit: |h| {
+                choose(h, "Toolbar", "Hide");
+            },
+            applied: |a| !a.toolbar_open(),
         },
         Case {
             name: "animation effects",

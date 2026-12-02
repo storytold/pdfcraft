@@ -56,13 +56,42 @@ impl PreferencesSession {
     }
 }
 
+/// The user's choice for where a side panel or rail sits, or whether it is hidden.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideChoice {
+    Left,
+    Right,
+    Hide,
+}
+
+impl SideChoice {
+    fn from_state(hidden: bool, on_right: bool) -> Self {
+        if hidden {
+            Self::Hide
+        } else if on_right {
+            Self::Right
+        } else {
+            Self::Left
+        }
+    }
+
+    fn dock_side(self) -> Option<DockSide> {
+        match self {
+            Self::Left => Some(DockSide::Start),
+            Self::Right => Some(DockSide::End),
+            Self::Hide => None,
+        }
+    }
+}
+
 /// Every setting the window edits, copied from the app when the window opens and applied as it changes.
 #[derive(Clone, PartialEq)]
 struct PrefsDraft {
     language: String,
     ui_scale: Option<f32>,
-    tools_right: bool,
-    rail_right: bool,
+    tools_side: SideChoice,
+    rail_side: SideChoice,
+    toolbar_shown: bool,
     animation: MotionChoice,
     reopen_last_session: bool,
     restore_last_view: bool,
@@ -99,8 +128,9 @@ impl PrefsDraft {
         Self {
             language: app.language.clone(),
             ui_scale: app.ui_scale,
-            tools_right: crate::side_panels::tools_on_right(app),
-            rail_right: app.rail_side != DockSide::Start,
+            tools_side: SideChoice::from_state(!app.left_open(), crate::side_panels::tools_on_right(app)),
+            rail_side: SideChoice::from_state(app.rail_hidden, app.rail_side != DockSide::Start),
+            toolbar_shown: app.toolbar_open(),
             animation: app.animation_effects,
             reopen_last_session: app.reopen_last_session,
             restore_last_view: app.restore_last_view,
@@ -141,8 +171,9 @@ impl PrefsDraft {
         Self {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
-            tools_right: false,
-            rail_right: true,
+            tools_side: SideChoice::Left,
+            rail_side: SideChoice::Right,
+            toolbar_shown: true,
             animation: MotionChoice::System,
             reopen_last_session: false,
             restore_last_view: true,
@@ -329,8 +360,12 @@ fn lookup<T: Copy>(table: &Table<'_, T>, id: &str) -> Option<T> {
     table.iter().find(|(_, i, _)| *i == id).map(|(v, ..)| *v)
 }
 
-fn side_table<'a>() -> Table<'a, bool> {
-    vec![(false, "left", tl!("Left")), (true, "right", tl!("Right"))]
+fn side_choice_table<'a>() -> Table<'a, SideChoice> {
+    vec![(SideChoice::Left, "left", tl!("Left")), (SideChoice::Right, "right", tl!("Right")), (SideChoice::Hide, "hide", tl!("Hide"))]
+}
+
+fn visibility_table<'a>() -> Table<'a, bool> {
+    vec![(true, "show", tl!("Show")), (false, "hide", tl!("Hide"))]
 }
 
 fn animation_table<'a>() -> Table<'a, MotionChoice> {
@@ -426,8 +461,9 @@ impl PreferencesModel for Prefs<'_> {
                 i18n::set_current(Lang::from_pref(&d.language));
             }
             ("general.scale", PrefValue::Choice(id)) => d.ui_scale = id.parse::<u16>().ok().map(|p| f32::from(p) / 100.0),
-            ("general.tools_side", PrefValue::Choice(id)) => d.tools_right = lookup(&side_table(), &id).unwrap_or(d.tools_right),
-            ("general.rail_side", PrefValue::Choice(id)) => d.rail_right = lookup(&side_table(), &id).unwrap_or(d.rail_right),
+            ("general.tools_side", PrefValue::Choice(id)) => d.tools_side = lookup(&side_choice_table(), &id).unwrap_or(d.tools_side),
+            ("general.rail_side", PrefValue::Choice(id)) => d.rail_side = lookup(&side_choice_table(), &id).unwrap_or(d.rail_side),
+            ("general.toolbar", PrefValue::Choice(id)) => d.toolbar_shown = lookup(&visibility_table(), &id).unwrap_or(d.toolbar_shown),
             ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
@@ -549,8 +585,9 @@ impl PreferencesModel for Prefs<'_> {
                 d.language = fresh.language;
                 i18n::set_current(Lang::from_pref(&d.language));
                 d.ui_scale = fresh.ui_scale;
-                d.tools_right = fresh.tools_right;
-                d.rail_right = fresh.rail_right;
+                d.tools_side = fresh.tools_side;
+                d.rail_side = fresh.rail_side;
+                d.toolbar_shown = fresh.toolbar_shown;
                 d.animation = fresh.animation;
                 d.reopen_last_session = fresh.reopen_last_session;
                 d.restore_last_view = fresh.restore_last_view;
@@ -631,8 +668,14 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.language = d.language;
         i18n::set_current(Lang::from_pref(&self.app.language));
         self.app.ui_scale = d.ui_scale;
-        crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
-        crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
+        crate::side_panels::set_tools_side(self.app, d.tools_side.dock_side())?;
+        match d.rail_side.dock_side() {
+            Some(side) => crate::side_panels::set_rail_side(self.app, side)?,
+            None => crate::side_panels::set_rail_hidden(self.app, true)?,
+        }
+        if d.toolbar_shown != self.app.toolbar_open() {
+            self.app.set_toolbar_open(d.toolbar_shown);
+        }
         self.app.animation_effects = d.animation;
         self.app.reopen_last_session = d.reopen_last_session;
         self.app.restore_last_view = d.restore_last_view;
@@ -709,8 +752,9 @@ impl Prefs<'_> {
             RowSpec::new("general.language", tl!("Interface language"), RowKind::choice(language, languages)),
             RowSpec::new("general.scale", tl!("Interface size"), RowKind::choice(scale, scales))
                 .help(tl!("Auto follows the system's text size. Pages always render at the display's full resolution.")),
-            choice_row("general.tools_side", tl!("Tools panel side"), d.tools_right, &side_table()),
-            choice_row("general.rail_side", tl!("Navigation rail side"), d.rail_right, &side_table()),
+            choice_row("general.tools_side", tl!("Tools panel side"), d.tools_side, &side_choice_table()),
+            choice_row("general.rail_side", tl!("Navigation rail side"), d.rail_side, &side_choice_table()),
+            choice_row("general.toolbar", tl!("Toolbar"), d.toolbar_shown, &visibility_table()),
             choice_row("general.animation", tl!("Animation effects"), d.animation, &animation_table()),
         ];
         #[cfg(not(target_arch = "wasm32"))]
