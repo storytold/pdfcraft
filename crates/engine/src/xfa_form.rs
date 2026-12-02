@@ -153,6 +153,38 @@ pub(crate) fn xfa_shape(doc: &pdfcraft_cos::Document, reader_dynamic: bool) -> O
     Some(FormShape { xfa: shape, signed_unlisted })
 }
 
+/// Flatten, once the fields are baked: take the XFA out of a form whose shape (read before the
+/// fields were baked) says it can go, or note why it stays.
+pub(crate) fn after_flatten(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, shape: Option<FormShape>) -> Result<(), EditError> {
+    match shape {
+        Some(shape) if shape.xfa.strippable() => strip_xfa(doc, cx)?,
+        Some(shape) if shape.signed_unlisted => cx.xfa_removed.push(
+            "The XFA was kept: a signed signature field on the pages, which the form's /Fields doesn't list, would lose its signature to the rewrite that taking the XFA out needs".into(),
+        ),
+        Some(_) => cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into()),
+        None => {}
+    }
+    Ok(())
+}
+
+/// Convert to a static form: the XFA goes, the laid-out pages and fields stay. Refused for a
+/// document without XFA, for a dynamic form never laid out, and for a form whose signed
+/// signature field only a page lists ([`FormShape::signed_unlisted`]).
+pub(crate) fn xfa_to_static(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+    let Some(shape) = xfa_shape(doc, cx.xfa_dynamic) else {
+        return Err(EditError::Invalid("this document is not an XFA form".into()));
+    };
+    if shape.signed_unlisted && !shape.xfa.strippable() {
+        return Err(EditError::Invalid(
+            "this form has a signed signature field that its /Fields doesn't list: taking the XFA out rewrites the file and would break the signature".into(),
+        ));
+    }
+    if !shape.xfa.strippable() {
+        return Err(EditError::Invalid("this dynamic XFA form was not laid out, so there is no static form to keep".into()));
+    }
+    strip_xfa(doc, cx)
+}
+
 /// [`xfa_shape`]'s answer: the XFA entry's shape, with the fields found on the pages counted.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormShape {
