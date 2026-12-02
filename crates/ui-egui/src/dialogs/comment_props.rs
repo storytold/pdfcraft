@@ -477,7 +477,14 @@ impl PdfCraftApp {
             .unwrap_or_default()
             .iter()
             .map(|r| {
-                (r.state.clone().unwrap_or_default(), format!("{}  {}", r.author.clone().unwrap_or_default(), r.modified.clone().unwrap_or_default()))
+                (
+                    r.state.clone().unwrap_or_default(),
+                    format!(
+                        "{}  {}",
+                        r.author.clone().unwrap_or_default(),
+                        r.modified.as_deref().map(pdfcraft_render::pretty_date).unwrap_or_default()
+                    ),
+                )
             })
             .collect();
         let has_default = me.is_some_and(|a| {

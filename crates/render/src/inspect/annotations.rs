@@ -1,4 +1,4 @@
-use super::core::{limited_pdf_string, pretty_date, spend};
+use super::core::{limited_pdf_string, spend};
 use super::model::{
     Annotation, AttachmentSource, DestView, Field, FieldKind, LayerOp, Link, LinkTarget, Popup, RemoteDestination, fill_group_text, link_replies,
     state_or_default,
@@ -312,7 +312,9 @@ impl<'a> Inspector<'a> {
                 // Acrobat ends lines with CR, which the interface would draw as nothing (keep
                 // in step with `pdfcraft_annot::summaries`).
                 contents: self.text(d, b"Contents").map(|s| s.replace("\r\n", "\n").replace('\r', "\n")),
-                modified: self.text(d, b"M").map(|m| pretty_date(&m)),
+                // As written, zone and all: the comment list reads the instant from it, and
+                // whatever shows it as text formats it there (`pretty_date`).
+                modified: self.text(d, b"M"),
                 name: self.text(d, b"NM"),
                 in_reply_to,
                 parent,
