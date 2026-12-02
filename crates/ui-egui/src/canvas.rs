@@ -155,6 +155,10 @@ pub struct DocView {
     /// Where the tab shows (split view's panes) and the key that tells two
     /// views of one document apart (`crate::panes`).
     pub(crate) pane: crate::panes::ViewPane,
+    /// Browser tab group this document belongs to, if any.
+    pub group: Option<crate::tab_group::TabGroupId>,
+    /// Whether this tab is pinned to the beginning of the tab strip.
+    pub pinned: bool,
     pub id: DocId,
     /// The document and attached file this tab was opened from, when a form or the Attachments
     /// panel opened it: asking for that attachment again comes back to this tab.
@@ -217,6 +221,8 @@ pub struct DocView {
     pub full_screen_fill: bool,
     /// Cut pages whose notice the reader dismissed: a page cut later shows it again.
     cut_notice_dismissed: std::collections::BTreeSet<usize>,
+    /// Warned pages whose notice the reader dismissed: a page warned later shows it again.
+    warn_notice_dismissed: std::collections::BTreeSet<usize>,
     pub find: Option<Find>,
     page_count: usize,
     /// Page sizes (width, height) in points (view space, unrotated by the view), for the page transforms.
@@ -416,6 +422,11 @@ pub struct PageSession {
 }
 
 impl PageSession {
+    /// Whether a page-box drag (Snapshot, Crop, Redact, or signature area) is currently active.
+    pub fn is_box_dragging(&self) -> bool {
+        self.box_drag.is_active()
+    }
+
     /// The session of a newly opened document.
     fn new(info: &DocInfo, highlight_fields: bool) -> Self {
         Self {
@@ -478,7 +489,7 @@ impl PageSession {
 }
 
 /// Organize-toolbar actions that need the app (file pickers, new tabs, dialogs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewAction {
     InsertFromFile,
     /// Insert files at a gap of the page grid (0 = before the first page).
@@ -515,6 +526,12 @@ pub enum ViewAction {
     },
     /// Lock now, on the notice shown after a signature is placed (#2149).
     LockSignatures,
+    /// Ask before deleting the pages the panel picked, captured with the document's edit
+    /// generation when the ask was made.
+    ConfirmDeletePages {
+        pages: Vec<usize>,
+        generation: u64,
+    },
 }
 
 impl DocView {
@@ -581,6 +598,8 @@ impl DocView {
     pub fn new(id: DocId, info: &DocInfo, defaults: ViewDefaults, highlight_fields: bool) -> Self {
         Self {
             pane: Default::default(),
+            group: None,
+            pinned: false,
             id,
             from_attachment: None,
             view: PageViewState::from_defaults(&defaults),
@@ -609,6 +628,7 @@ impl DocView {
             presentation: None,
             full_screen_fill: true,
             cut_notice_dismissed: Default::default(),
+            warn_notice_dismissed: Default::default(),
             find: None,
             page_count: info.pages.len(),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
@@ -680,6 +700,7 @@ impl DocView {
         fresh.thumbnail_zoom = self.thumbnail_zoom;
         fresh.notice_dismissed = self.notice_dismissed;
         fresh.cut_notice_dismissed = std::mem::take(&mut self.cut_notice_dismissed);
+        fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
         fresh.snapshot = self.snapshot.clone();
         fresh.close_requested = self.close_requested;
         // What the document asked to hide, and what is hidden now (F8), belong to the tab.
@@ -693,6 +714,8 @@ impl DocView {
         // The revision stamps carry on, so the pictures on screen stay until their replacements land.
         fresh.revisions = std::mem::take(&mut self.revisions);
         fresh.viewport = self.viewport;
+        fresh.group = self.group;
+        fresh.pinned = self.pinned;
         // Same view key (`pane`): the page view's remembered state and the grid's press id are still this view's.
         fresh.pane = self.pane.clone();
         *self = fresh;
@@ -716,6 +739,8 @@ impl DocView {
         let mut v = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
+        v.group = self.group;
+        v.pinned = self.pinned;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
         v.scripts_off_noted = self.scripts_off_noted;
@@ -1761,6 +1786,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
         text_style: &app.text_style,
+        text_font_page: app.text_font_page,
         allowed,
         can_modify,
         can_crop: can_modify,
@@ -1826,6 +1852,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
+                .floating_scrollbars()
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
@@ -2247,7 +2274,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             app.add_image_dialog();
         }
         Some(PageMenuAction::DeletePage(page)) => {
-            app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::DeletePages { pages: vec![page] });
+            app.request_delete_pages(index, vec![page]);
         }
         Some(PageMenuAction::ExportPdf) => {
             app.select_tool(ctx, "export");
