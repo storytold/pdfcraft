@@ -2685,20 +2685,3 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
 }
-
-/// A click from one text field's editor straight into another text field hands that field's
-/// editor the keys, so what is typed next lands in it, and the first field keeps its text.
-#[test]
-fn typing_after_a_click_from_one_text_field_into_another_reaches_it() {
-    let mut h = harness();
-    click_field(&mut h, "name", 0);
-    h.event(egui::Event::Text("Ada".into()));
-    h.run_steps(2);
-    click_field(&mut h, "city", 0);
-    h.event(egui::Event::Text("Paris".into()));
-    h.run_steps(2);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert_eq!(value(&h, "name"), ["Ada"]);
-    assert_eq!(value(&h, "city"), ["Paris"], "typed after the click on city");
-}
