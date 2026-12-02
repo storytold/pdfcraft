@@ -555,12 +555,13 @@ impl PdfCraftApp {
     pub fn attachment_action(&mut self, ctx: &egui::Context, doc: DocId, index: usize, open: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         if open && self.managed_windows {
-            let Some(name) = self.session.get(doc).and_then(|parent| parent.info.attachments.get(index)).map(|attachment| attachment.name.clone())
+            let Some(source) =
+                self.session.get(doc).and_then(|parent| parent.info.attachments.get(index)).map(|attachment| attachment.source.clone())
             else {
                 return;
             };
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
-                target: crate::tab_windows::WindowOpenTarget::Attachment { doc, name },
+                target: crate::tab_windows::WindowOpenTarget::Attachment { doc, source },
                 destination: None,
                 command: None,
                 display: None,
@@ -585,7 +586,7 @@ impl PdfCraftApp {
                 let name = safe_file_name(&att.name, "attachment");
                 // Already open: the tab opened from this attachment of this document (its bytes
                 // may have grown since, as a form laid out on open appends its layout).
-                let origin = (doc, att.name.clone());
+                let origin = (doc, att.source.clone());
                 let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
                 if let Some(i) = open_in {
                     self.active = Some(i);
@@ -1054,9 +1055,9 @@ impl PdfCraftApp {
     pub(crate) fn accept_window_open(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
         let doc = match request.target {
             crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
-            crate::tab_windows::WindowOpenTarget::Attachment { doc, name } => {
+            crate::tab_windows::WindowOpenTarget::Attachment { doc, source } => {
                 if let Some(index) =
-                    self.session.get(doc).and_then(|parent| parent.info.attachments.iter().position(|attachment| attachment.name == name))
+                    self.session.get(doc).and_then(|parent| parent.info.attachments.iter().position(|attachment| attachment.source == source))
                 {
                     self.attachment_action_here(ctx, doc, index, true);
                 }
