@@ -168,6 +168,8 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Add, rename or delete a measurement group, or move measurements into one.
+    MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).
     AddAnnotation(NewAnnotation),
     /// A custom stamp from a picture file (a PDF page or an image) on `page`. A zero-size

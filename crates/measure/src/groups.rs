@@ -1,0 +1,482 @@
+//! Measurement groups: named sets of measurements that a document remembers.
+//!
+//! Each measurement annotation keeps its own standard `/Measure` dictionary for other readers.
+//! What has no place in the standard (the groups and which measurement is in which) is a private
+//! record in the catalog's `/PieceInfo` under [`PIECE`] (ISO 32000-2 §14.5, Tables 350 and 351;
+//! the key is a second-class name as Table 350 asks). Readers need not keep private data, so
+//! losing the record loses the grouping, never a value.
+//!
+//! The `/Private` layout is the one pdfcer uses for its dimension record, so the two can read each
+//! other's groups: `/Version`, `/Groups [<< /Id /Name /Unit /Scale /Frac … >>]` and
+//! `/Dimensions [<< /Id /Group /Annot /Kind <geometry> … >>]`. Keys this module doesn't use are
+//! kept as they were, and so are entries for annotations it doesn't treat as measurements.
+//!
+//! Group [`DEFAULT_GROUP`] always exists. A measurement the record does not name is in it. An
+//! entry whose annotation is no longer on any page is dropped at the next write.
+use super::{MAX_ANNOTATIONS, MAX_POINTS, MeasureError, Result, invalid};
+use pdfcraft_annot::Meta;
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+/// The application key of the record in the catalog's `/PieceInfo`.
+pub const PIECE: &[u8] = b"PCft_Measure";
+/// The newest record layout this build can rewrite without losing anything. A record with a
+/// higher `/Version` is read but never rewritten, so a newer build's settings survive.
+pub const MAX_VERSION: i64 = 11;
+/// The layout version a record of lines and open paths is written at; a closed area needs
+/// [`AREA_VERSION`]. A higher stored version is kept.
+const BASE_VERSION: i64 = 3;
+const AREA_VERSION: i64 = 4;
+/// The group every measurement is in until it is moved.
+pub const DEFAULT_GROUP: u32 = 0;
+const DEFAULT_NAME: &str = "Default";
+pub const MAX_GROUPS: usize = 1024;
+pub const MAX_NAME_BYTES: usize = 256;
+
+/// A group as stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Group {
+    pub id: u32,
+    pub name: String,
+}
+
+/// One `/Dimensions` entry: the stored dictionary, kept whole, and the parts this module reads.
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    dict: Dict,
+    annot: Option<ObjRef>,
+    group: u32,
+}
+
+/// The record as read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub groups: Vec<Group>,
+    group_dicts: HashMap<u32, Dict>,
+    entries: Vec<Entry>,
+    version: i64,
+    /// The stored `/Version` is newer than [`MAX_VERSION`]: edits are refused.
+    pub newer: bool,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            groups: vec![Group { id: DEFAULT_GROUP, name: DEFAULT_NAME.into() }],
+            group_dicts: HashMap::new(),
+            entries: Vec::new(),
+            version: 0,
+            newer: false,
+        }
+    }
+}
+
+/// A measurement's place on the pages, as [`crate::list`] numbers it (0-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct At {
+    pub page: usize,
+    pub index: usize,
+}
+
+/// A group and the measurements in it, in page order.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GroupListing {
+    pub id: u32,
+    pub name: String,
+    pub members: Vec<At>,
+}
+
+/// Every group, plus whether the record was written by a newer build (read-only then).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Groups {
+    pub groups: Vec<GroupListing>,
+    pub read_only: bool,
+}
+
+/// A change to the groups. Ids are those [`groups`] reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupEdit {
+    /// A new, empty group.
+    Add {
+        name: String,
+    },
+    Rename {
+        group: u32,
+        name: String,
+    },
+    /// Delete a group other than [`DEFAULT_GROUP`]. With members it is refused unless
+    /// `move_to` names the group they go to.
+    Delete {
+        group: u32,
+        move_to: Option<u32>,
+    },
+    /// Move measurements into `group`.
+    Assign {
+        group: u32,
+        members: Vec<At>,
+    },
+}
+
+impl Record {
+    pub fn group(&self, id: u32) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+    /// The group `annot` is in: [`DEFAULT_GROUP`] when the record doesn't name it or names a
+    /// group that no longer exists.
+    pub fn group_of(&self, annot: ObjRef) -> u32 {
+        self.entries.iter().find(|e| e.annot == Some(annot)).map(|e| e.group).filter(|g| self.group(*g).is_some()).unwrap_or(DEFAULT_GROUP)
+    }
+}
+
+/// The record in `doc`, or the default one when there is none or it can't be read.
+pub fn read(doc: &Document) -> Record {
+    let Some(private) = private_dict(doc) else { return Record::default() };
+    let version = private.get(b"Version").and_then(|v| doc.resolve(v).as_int()).unwrap_or(0);
+    let mut record = Record { version, newer: version > MAX_VERSION, ..Record::default() };
+    if let Some(list) = private.get(b"Groups").map(|g| doc.resolve(g)) {
+        for g in list.as_array().into_iter().flatten().take(MAX_GROUPS) {
+            if let Some((group, dict)) = read_group(doc, g) {
+                add_read_group(&mut record, group, dict);
+            }
+        }
+    }
+    if let Some(list) = private.get(b"Dimensions").map(|m| doc.resolve(m)) {
+        for m in list.as_array().into_iter().flatten().take(MAX_ANNOTATIONS) {
+            let m = doc.resolve(m);
+            let Some(d) = m.as_dict() else { continue };
+            let annot = d.get(b"Annot").and_then(Object::as_ref);
+            if annot.is_some_and(|a| record.entries.iter().any(|e| e.annot == Some(a))) {
+                continue;
+            }
+            let group = d.get(b"Group").and_then(|v| doc.resolve(v).as_int()).and_then(|v| u32::try_from(v).ok());
+            record.entries.push(Entry { dict: d.clone(), annot, group: group.unwrap_or(DEFAULT_GROUP) });
+        }
+    }
+    record
+}
+
+fn private_dict(doc: &Document) -> Option<Dict> {
+    let root = doc.root()?;
+    let catalog = doc.get(root);
+    let pieces = doc.resolve(catalog.as_dict()?.get(b"PieceInfo")?);
+    let data = doc.resolve(pieces.as_dict()?.get(PIECE)?);
+    let private = doc.resolve(data.as_dict()?.get(b"Private")?);
+    private.as_dict().cloned()
+}
+
+fn read_group(doc: &Document, o: &Object) -> Option<(Group, Dict)> {
+    let o = doc.resolve(o);
+    let d = o.as_dict()?;
+    let id = u32::try_from(doc.resolve(d.get(b"Id")?).as_int()?).ok()?;
+    let name = d.get(b"Name").and_then(|n| doc.resolve(n).as_string().map(PdfString::to_text)).unwrap_or_default();
+    Some((Group { id, name: clip(&name).to_string() }, d.clone()))
+}
+
+fn add_read_group(record: &mut Record, group: Group, dict: Dict) {
+    let id = group.id;
+    if id == DEFAULT_GROUP {
+        if let Some(default) = record.groups.first_mut()
+            && !group.name.trim().is_empty()
+        {
+            default.name = group.name;
+        }
+    } else if record.group(id).is_none() {
+        record.groups.push(group);
+    } else {
+        return;
+    }
+    record.group_dicts.entry(id).or_insert(dict);
+}
+
+/// A stored name past [`MAX_NAME_BYTES`] is cut at a character boundary.
+fn clip(name: &str) -> &str {
+    let mut end = name.len().min(MAX_NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    name.get(..end).unwrap_or_default()
+}
+
+/// The annotations on the pages: every one, and the measurements in page order. A measurement
+/// listed on several pages counts at its first place, as [`crate::list`] does.
+struct OnPages {
+    all: HashSet<ObjRef>,
+    measurements: Vec<(ObjRef, At)>,
+}
+
+fn on_pages(doc: &Document) -> OnPages {
+    let mut out = OnPages { all: HashSet::new(), measurements: Vec::new() };
+    let mut count = 0usize;
+    for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let Some(list) = p.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
+        for (index, a) in list.as_array().into_iter().flatten().enumerate() {
+            count = count.saturating_add(1);
+            if count > MAX_ANNOTATIONS {
+                return out;
+            }
+            let Some(r) = a.as_ref() else { continue };
+            if out.all.insert(r) && kind_token(doc, r).is_some() {
+                out.measurements.push((r, At { page, index }));
+            }
+        }
+    }
+    out
+}
+
+/// The `/Kind` the record gives a measurement annotation, or `None` for anything else.
+fn kind_token(doc: &Document, r: ObjRef) -> Option<&'static [u8]> {
+    let o = doc.get(r);
+    let it = o.as_dict().and_then(|d| d.get(b"IT")).map(|it| doc.resolve(it));
+    match it.as_deref().and_then(Object::as_name) {
+        Some(b"LineDimension") => Some(b"linear"),
+        Some(b"PolyLineDimension" | b"PolygonDimension") => Some(b"perimeter"),
+        _ => None,
+    }
+}
+
+/// The groups of `doc` with their members. Measurements the record does not name, and those it
+/// names in a group that no longer exists, are listed in [`DEFAULT_GROUP`].
+pub fn groups(doc: &Document) -> Groups {
+    let record = read(doc);
+    let mut listing: Vec<GroupListing> = record.groups.iter().map(|g| GroupListing { id: g.id, name: g.name.clone(), members: Vec::new() }).collect();
+    for (r, at) in on_pages(doc).measurements {
+        let group = record.group_of(r);
+        if let Some(g) = listing.iter_mut().find(|g| g.id == group) {
+            g.members.push(at);
+        }
+    }
+    Groups { groups: listing, read_only: record.newer }
+}
+
+/// The measurement an [`At`] names, refusing anything else.
+fn member_ref(doc: &Document, at: At) -> Result<ObjRef> {
+    let (r, _) = super::annot(doc, at.page, at.index)?;
+    kind_token(doc, r).map(|_| r).ok_or_else(|| invalid("that annotation is not a measurement"))
+}
+
+/// Apply `edit` and write the record back. Returns the new group's id for [`GroupEdit::Add`],
+/// otherwise the group edited.
+pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
+    let mut record = read(doc);
+    if record.newer {
+        return Err(invalid("the measurement groups were saved by a newer version of PdfCraft and can't be changed here"));
+    }
+    let id = match edit {
+        GroupEdit::Add { name } => add_group(&mut record, name)?,
+        GroupEdit::Rename { group, name } => rename_group(&mut record, *group, name)?,
+        GroupEdit::Delete { group, move_to } => delete_group(doc, &mut record, *group, *move_to)?,
+        GroupEdit::Assign { group, members } => assign(doc, &mut record, *group, members)?,
+    };
+    write(doc, &record, meta)?;
+    Ok(id)
+}
+
+fn checked_name(record: &Record, name: &str, except: Option<u32>) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid("a measurement group needs a name"));
+    }
+    if name.len() > MAX_NAME_BYTES {
+        return Err(invalid("a measurement group name must be at most 256 bytes"));
+    }
+    if record.groups.iter().any(|g| Some(g.id) != except && g.name.eq_ignore_ascii_case(name)) {
+        return Err(invalid("there is already a measurement group with that name"));
+    }
+    Ok(name.to_string())
+}
+
+fn known(record: &Record, group: u32) -> Result<()> {
+    record.group(group).map(|_| ()).ok_or_else(|| invalid("there is no such measurement group"))
+}
+
+fn add_group(record: &mut Record, name: &str) -> Result<u32> {
+    if record.groups.len() >= MAX_GROUPS {
+        return Err(invalid("a document can have at most 1024 measurement groups"));
+    }
+    let name = checked_name(record, name, None)?;
+    let highest = record.groups.iter().map(|g| g.id).max().unwrap_or(DEFAULT_GROUP);
+    let id = highest.checked_add(1).ok_or_else(|| invalid("no measurement group ids are left"))?;
+    record.groups.push(Group { id, name });
+    Ok(id)
+}
+
+fn rename_group(record: &mut Record, group: u32, name: &str) -> Result<u32> {
+    known(record, group)?;
+    let name = checked_name(record, name, Some(group))?;
+    if let Some(g) = record.groups.iter_mut().find(|g| g.id == group) {
+        g.name = name;
+    }
+    Ok(group)
+}
+
+/// Delete `group`. Its entries, measurements or not, go to `move_to`; with none given, a group
+/// still holding an entry for an annotation on a page (or one with no annotation) is refused.
+fn delete_group(doc: &Document, record: &mut Record, group: u32, move_to: Option<u32>) -> Result<u32> {
+    if group == DEFAULT_GROUP {
+        return Err(invalid("the default measurement group can't be deleted"));
+    }
+    known(record, group)?;
+    let pages = on_pages(doc);
+    let held = record.entries.iter().filter(|e| e.group == group && e.annot.is_none_or(|a| pages.all.contains(&a))).count();
+    match move_to {
+        Some(to) if to == group => return Err(invalid("move the measurements to a different group")),
+        Some(to) => known(record, to)?,
+        None if held > 0 => return Err(not_empty(held)),
+        None => {}
+    }
+    let to = move_to.unwrap_or(DEFAULT_GROUP);
+    for e in record.entries.iter_mut().filter(|e| e.group == group) {
+        e.group = to;
+    }
+    record.groups.retain(|g| g.id != group);
+    record.group_dicts.remove(&group);
+    Ok(group)
+}
+
+fn not_empty(n: usize) -> MeasureError {
+    let s = if n == 1 { "" } else { "s" };
+    MeasureError::Invalid(format!("the group still has {n} measurement{s}: choose a group to move them to"))
+}
+
+fn assign(doc: &Document, record: &mut Record, group: u32, members: &[At]) -> Result<u32> {
+    known(record, group)?;
+    if members.is_empty() {
+        return Err(invalid("choose the measurements to move"));
+    }
+    if members.len() > MAX_ANNOTATIONS {
+        return Err(invalid("too many measurements in one move"));
+    }
+    let refs = members.iter().map(|at| member_ref(doc, *at)).collect::<Result<Vec<_>>>()?;
+    for r in refs {
+        match record.entries.iter_mut().find(|e| e.annot == Some(r)) {
+            Some(e) => e.group = group,
+            None => record.entries.push(Entry { dict: Dict::new(), annot: Some(r), group }),
+        }
+    }
+    Ok(group)
+}
+
+/// Write `record` into the catalog's `/PieceInfo`. Other applications' entries are kept; a
+/// `/PieceInfo` held as its own object is replaced by an edited copy so other objects referring
+/// to it keep theirs.
+fn write(doc: &mut Document, record: &Record, meta: &Meta) -> Result<()> {
+    let root = doc.root().ok_or_else(|| invalid("the document has no catalog"))?;
+    let private = private_object(doc, record);
+    let mut data = Dict::new();
+    // Table 351: the date this data was last changed; equal to the document's /ModDate when the
+    // caller stamps both from the same clock.
+    if let Some(date) = &meta.date {
+        data.set(b"LastModified".to_vec(), Object::String(PdfString::text(date)));
+    }
+    data.set(b"Private".to_vec(), private);
+    let data = Object::Ref(doc.add(Object::Dict(data)));
+    let existing = doc.get(root).as_dict().and_then(|c| c.get(b"PieceInfo").cloned());
+    let mut pieces = existing.map(|p| doc.resolve(&p)).and_then(|p| p.as_dict().cloned()).unwrap_or_default();
+    pieces.set(PIECE.to_vec(), data);
+    doc.update_dict(root, |c| c.set(b"PieceInfo".to_vec(), Object::Dict(pieces))).map_err(|e| invalid(&e.to_string()))
+}
+
+fn private_object(doc: &Document, record: &Record) -> Object {
+    let groups = record.groups.iter().map(|g| Object::Dict(group_dict(record, g))).collect();
+    let (dimensions, area) = dimension_dicts(doc, record);
+    let floor = if area { AREA_VERSION } else { BASE_VERSION };
+    let mut d = Dict::new();
+    d.set(b"Version".to_vec(), Object::Int(record.version.max(floor)));
+    d.set(b"Groups".to_vec(), Object::Array(groups));
+    d.set(b"Dimensions".to_vec(), Object::Array(dimensions));
+    Object::Dict(d)
+}
+
+/// A group's stored dictionary with its id and name set. A group new to the record gets the keys
+/// the layout requires: no scale set yet, millimetres, two decimal places, shown.
+fn group_dict(record: &Record, g: &Group) -> Dict {
+    let mut d = record.group_dicts.get(&g.id).cloned().unwrap_or_default();
+    d.set(b"Id".to_vec(), Object::Int(i64::from(g.id)));
+    d.set(b"Name".to_vec(), Object::String(PdfString::text(&g.name)));
+    let defaults: [(&[u8], Object); 5] = [
+        (b"Scale", Object::name("never")),
+        (b"Unit", Object::String(PdfString::text("mm"))),
+        (b"Frac", Object::name("decimal")),
+        (b"Places", Object::Int(2)),
+        (b"Visible", Object::Bool(true)),
+    ];
+    for (key, value) in defaults {
+        if d.get(key).is_none() {
+            d.set(key.to_vec(), value);
+        }
+    }
+    d
+}
+
+/// The `/Dimensions` entries: stored ones whose annotation is still on a page (or that have
+/// none), with their group set, then one for each measurement not yet listed. Also says whether
+/// any entry is a closed area.
+fn dimension_dicts(doc: &Document, record: &Record) -> (Vec<Object>, bool) {
+    let pages = on_pages(doc);
+    let mut entries: Vec<Entry> = record.entries.iter().filter(|e| e.annot.is_none_or(|a| pages.all.contains(&a))).cloned().collect();
+    for (r, _) in &pages.measurements {
+        if !entries.iter().any(|e| e.annot == Some(*r)) {
+            entries.push(Entry { dict: Dict::new(), annot: Some(*r), group: DEFAULT_GROUP });
+        }
+    }
+    // Past every stored id, dropped entries' too, so a stale reference elsewhere can't match a new entry.
+    let mut next = record.entries.iter().filter_map(|e| e.dict.get(b"Id").and_then(Object::as_int)).max().unwrap_or(-1);
+    let mut out = Vec::with_capacity(entries.len());
+    let mut area = false;
+    for e in entries {
+        let mut d = e.dict;
+        if d.get(b"Id").and_then(Object::as_int).is_none() {
+            next = next.saturating_add(1);
+            d.set(b"Id".to_vec(), Object::Int(next));
+        }
+        let group = if record.group(e.group).is_some() { e.group } else { DEFAULT_GROUP };
+        d.set(b"Group".to_vec(), Object::Int(i64::from(group)));
+        if let Some(r) = e.annot {
+            d.set(b"Annot".to_vec(), Object::Ref(r));
+            if d.get(b"Kind").is_none() {
+                put_geometry(doc, r, &mut d);
+            }
+        }
+        area |= matches!(d.get(b"Area"), Some(Object::Bool(true)));
+        out.push(Object::Dict(d));
+    }
+    (out, area)
+}
+
+/// The kind and geometry of a measurement new to the record, from its annotation, in the same
+/// default user space: a line's `/L` ends as `/A` and `/B`; a path's `/Vertices` as `/Points`,
+/// closed and an area for a polygon. Stored geometry is never rewritten.
+fn put_geometry(doc: &Document, r: ObjRef, d: &mut Dict) {
+    let Some(kind) = kind_token(doc, r) else { return };
+    let annot = doc.get(r);
+    let Some(a) = annot.as_dict() else { return };
+    let numbers = |key: &[u8]| -> Vec<f64> {
+        let v = a.get(key).map(|v| doc.resolve(v));
+        let list = v.as_deref().and_then(Object::as_array).map(|xs| xs.iter().take(MAX_POINTS.saturating_mul(2)).map(Object::as_f64).collect());
+        list.and_then(|xs: Option<Vec<f64>>| xs).filter(|xs| xs.iter().all(|x| x.is_finite())).unwrap_or_default()
+    };
+    if kind == b"linear" {
+        let l = numbers(b"L");
+        let (Some(x1), Some(y1), Some(x2), Some(y2)) = (l.first(), l.get(1), l.get(2), l.get(3)) else { return };
+        d.set(b"A".to_vec(), Object::Array(vec![Object::Real(*x1), Object::Real(*y1)]));
+        d.set(b"B".to_vec(), Object::Array(vec![Object::Real(*x2), Object::Real(*y2)]));
+        d.set(b"Constraint".to_vec(), Object::name("aligned"));
+    } else {
+        let v = numbers(b"Vertices");
+        if v.len() < 4 || v.len() % 2 != 0 {
+            return;
+        }
+        let closed = a.name(b"Subtype") == Some(&b"Polygon"[..]);
+        d.set(b"Points".to_vec(), Object::Array(v.into_iter().map(Object::Real).collect()));
+        d.set(b"Closed".to_vec(), Object::Bool(closed));
+        if closed {
+            d.set(b"Area".to_vec(), Object::Bool(true));
+        }
+    }
+    d.set(b"Kind".to_vec(), Object::Name(kind.to_vec()));
+}
+
+#[cfg(test)]
+#[path = "groups_tests.rs"]
+mod tests;
