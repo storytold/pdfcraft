@@ -694,7 +694,7 @@ thread_local! {
 }
 
 /// A `Do` met while interpreting: its operator index, XObject name and the state there.
-type Invocation = (usize, Vec<u8>, Ts, MarkedScope);
+pub(super) type Invocation = (usize, Vec<u8>, Ts, MarkedScope);
 
 #[derive(Default)]
 struct MarkedContent {

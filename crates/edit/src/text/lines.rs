@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
-use super::interp::{Carry, Clip, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
+use super::interp::{
+    Carry, Clip, Invocation, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union,
+};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
-use super::{HeadingResolver, MarkedScope, TextProperties};
+use super::{HeadingResolver, TextProperties};
 
 impl TextLine {
     /// The baseline's height in user space.
@@ -890,8 +892,8 @@ pub(super) fn reading_lines(doc: &Document, page: usize, levels: Option<&Heading
         let mut last_stream = None;
         let mut forms = invoked.into_iter().peekable();
         for s in shown {
-            while let Some((i, name, ts, parent)) = forms.next_if(|f| f.0 < s.op) {
-                enter(w, resources, &name, ts, parent, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
+            while let Some(form) = forms.next_if(|f| f.0 < s.op) {
+                enter(w, resources, carry, form)?;
                 // Text after a form starts a new line.
                 last = None;
             }
@@ -908,23 +910,15 @@ pub(super) fn reading_lines(doc: &Document, page: usize, levels: Option<&Heading
             }
             add_shown(&mut w.lines, &mut last, s, si);
         }
-        for (i, name, ts, parent) in forms {
-            enter(w, resources, &name, ts, parent, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
+        for form in forms {
+            enter(w, resources, carry, form)?;
         }
         Ok(())
     }
-    /// `text_left`: the page's text budget, shared with the forms the page draws.
-    fn enter(
-        w: &mut Walk,
-        resources: &Dict,
-        name: &[u8],
-        ts: Ts,
-        parent: MarkedScope,
-        text_left: &mut usize,
-        containers: std::rc::Rc<super::containers::Containers>,
-        at: Vec<usize>,
-    ) -> Result<(), EditError> {
-        let Some(form) = form_call(w.doc, resources, name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
+    /// Enters the form at its `Do`, sharing the enclosing stream's remaining text budget.
+    fn enter(w: &mut Walk, resources: &Dict, outer: &mut Carry, invocation: Invocation) -> Result<(), EditError> {
+        let (index, name, ts, parent) = invocation;
+        let Some(form) = form_call(w.doc, resources, &name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
         let ops = parse(&form.data).ops;
         // The form starts with the graphics state at its `Do`, its own matrix applied.
         // Its content is clipped to its `/BBox` within whatever clips the page had in force at the
@@ -941,10 +935,10 @@ pub(super) fn reading_lines(doc: &Document, page: usize, levels: Option<&Heading
             parent,
             scope_stream: stream,
             layers: Vec::new(),
-            text_left: *text_left,
+            text_left: outer.text_left,
             gap_space: false,
-            containers,
-            at,
+            containers: outer.containers.clone(),
+            at: [outer.at.as_slice(), &[index]].concat(),
         };
         w.next_stream = w.next_stream.saturating_add(1);
         if let Some(r) = form.obj {
@@ -954,7 +948,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize, levels: Option<&Heading
         let resolver = w.levels;
         let lookup = |mcid| form.obj.and_then(|r| resolver.and_then(|f| f(Some(r), mcid)));
         walk(w, &ops, form.resources(resources), &mut carry, &|_| stream, resolver.map(|_| &lookup as &dyn Fn(i64) -> Option<(usize, u8)>))?;
-        *text_left = carry.text_left;
+        outer.text_left = carry.text_left;
         if form.obj.is_some() {
             w.path.pop();
         }
