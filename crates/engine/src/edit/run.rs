@@ -295,6 +295,9 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// What [`Edit::AutoTagText`] asks a person to check, for
+    /// [`Session::autotag_text`](crate::Session::autotag_text).
+    pub(crate) autotag_review: Option<Vec<a11y::ReviewItem>>,
 }
 
 impl EditCtx {
@@ -349,6 +352,7 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            autotag_review: None,
         }
     }
 
@@ -899,7 +903,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::SetInitialView(v) => pdfcraft_organize::set_initial_view(doc, v)?,
         Edit::AutoTagText => {
-            a11y::autotag_text(doc).map_err(|e| EditError::Accessibility(e.to_string()))?;
+            let (_, review) = a11y::autotag_text_with_review(doc).map_err(|e| EditError::Accessibility(e.to_string()))?;
+            cx.autotag_review = Some(review);
         }
         Edit::SetAltText { figure, alt } => {
             let r = pdfcraft_cos::ObjRef::new(*figure, doc.generation(*figure));

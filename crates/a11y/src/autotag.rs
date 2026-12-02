@@ -10,10 +10,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_content::{Op, Pieces, serialize_ops};
+use pdfcraft_content::{Matrix, Op, Pieces, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
-use crate::autotag_roles::{self, Evidence};
+use crate::autotag_review::{ReviewItem, ReviewKind};
+use crate::autotag_roles::{self, Evidence, Role};
 use crate::autotag_running::{self, Edge, Frame, PageText};
 
 const MAX_PAGES: usize = 1_000;
@@ -69,7 +70,57 @@ struct Plan {
     spans: Vec<(usize, usize)>,
     evidence: Vec<Evidence>,
     artifacts: HashMap<usize, usize>,
+    /// Where each image outside text objects is drawn, in content order: the unit square through
+    /// the CTM, `None` when that is not finite.
+    images: Vec<Option<[f64; 4]>>,
     frame: Frame,
+}
+
+/// The current transformation matrix outside text objects, where `q`, `Q` and `cm` are allowed.
+struct Placement {
+    ctm: Matrix,
+    saved: Vec<Matrix>,
+    /// `q` past [`autotag_roles::MAX_SAVED`] keeps the current matrix; its `Q` restores nothing.
+    unsaved: usize,
+    /// A `cm` inside a `q` past the limit changed the matrix, which its `Q` cannot undo: the
+    /// matrix is unknown until a saved one is restored.
+    lost: bool,
+}
+
+impl Placement {
+    fn step(&mut self, op: &Op) {
+        match op.op.as_slice() {
+            b"q" if self.saved.len() < autotag_roles::MAX_SAVED => self.saved.push(self.ctm),
+            b"q" => self.unsaved = self.unsaved.saturating_add(1),
+            b"Q" if self.unsaved > 0 => self.unsaved -= 1,
+            b"Q" => {
+                if let Some(m) = self.saved.pop() {
+                    (self.ctm, self.lost) = (m, false);
+                }
+            }
+            b"cm" => {
+                if let Some(m) = op.nums::<6>() {
+                    self.ctm = Matrix(m).then(&self.ctm);
+                    self.lost |= self.unsaved > 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The bounds of the unit square, where an image is drawn (ISO 32000-2 §8.9.4), in user space;
+    /// `None` when the matrix is unknown or a corner is not finite.
+    fn image_bounds(&self) -> Option<[f64; 4]> {
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| self.ctm.apply(x, y));
+        if self.lost || !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for (x, y) in corners {
+            bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+        }
+        Some(bounds)
+    }
 }
 
 /// What a text object's span is wrapped in.
@@ -251,11 +302,15 @@ fn plan_page(
     }
     let xobjects = page_xobjects(doc, &page.dict);
     let (mut start, mut has_text, mut spans, mut artifacts) = (None, false, Vec::new(), HashMap::new());
+    let (mut placement, mut images) = (Placement { ctm: Matrix::IDENTITY, saved: Vec::new(), unsaved: 0, lost: false }, Vec::new());
     // Marked-content boundaries must enclose the whole path, not just its paint operator.
     let mut path = None;
     for (at, op) in parsed.ops.iter().enumerate() {
         if path.is_some() && matches!(op.op.as_slice(), b"BT" | b"Do" | b"BI" | b"sh") {
             return Err(unsupported(index, "painted content interrupts an unfinished path"));
+        }
+        if start.is_none() {
+            placement.step(op);
         }
         match op.op.as_slice() {
             b"BT" if start.is_none() => (start, has_text) = (Some(at), false),
@@ -283,6 +338,9 @@ fn plan_page(
                 } else {
                     at
                 };
+                if matches!(op.op.as_slice(), b"Do" | b"BI") {
+                    images.push(placement.image_bounds());
+                }
                 artifacts.insert(first, at);
             }
             _ => return Err(unsupported(index, format!("unsupported or painted operator {}", String::from_utf8_lossy(&op.op)))),
@@ -297,7 +355,7 @@ fn plan_page(
     let resources = page_fonts(doc, &page.dict);
     let evidence = autotag_roles::evidence(doc, fonts, &resources, &parsed.ops, &spans);
     let frame = Frame { rotation: page.rotation(doc), crop: page.crop(doc) };
-    Ok(Plan { page: page.obj, ops: parsed.ops, spans, evidence, artifacts, frame })
+    Ok(Plan { page: page.obj, ops: parsed.ops, spans, evidence, artifacts, images, frame })
 }
 
 fn plan(doc: &Document) -> Result<Vec<Plan>, AutoTagError> {
@@ -420,28 +478,59 @@ struct Written {
     children: Vec<Object>,
     numbers: Vec<Object>,
     result: AutoTagResult,
+    review: Vec<ReviewItem>,
+}
+
+/// What to review about a heading tagged `role`, with its element and bounds.
+fn heading_review(role: Role, page: usize, object: ObjRef, bbox: Option<[f64; 4]>, review: &mut Vec<ReviewItem>) {
+    let item = |kind, message| ReviewItem { kind, page, object: Some(object), bbox, message };
+    if role.by_weight {
+        review.push(item(
+            ReviewKind::HeadingByWeight,
+            format!("Tagged {} because it is bold, not because its size sets it apart from the body text; check that it is a heading.", role.tag)
+                .into(),
+        ));
+    }
+    if let Some(ranked) = role.ranked {
+        let why = if role.capped { "6 is the deepest heading level" } else { "a level may not be skipped after the heading before" };
+        review.push(item(
+            ReviewKind::HeadingLevelAdjusted,
+            format!("Its text style ranks as heading level {ranked}, but it was tagged {} because {why}; check its level.", role.tag).into(),
+        ));
+    }
 }
 
 /// Tag or mark one page's text objects, and write its marked content.
 fn tag_page(
     next: &mut Document,
     document: ObjRef,
-    page: Plan,
+    (index, page): (usize, Plan),
     edges: &[Option<Edge>],
-    roles: &mut impl Iterator<Item = &'static str>,
+    roles: &mut impl Iterator<Item = Role>,
     written: &mut Written,
 ) -> Result<(), AutoTagError> {
     let (mut starts, mut ends, mut parents) = (HashMap::new(), HashSet::new(), Vec::new());
     let key = i64::try_from(written.result.pages).map_err(|_| AutoTagError::TooManyPages)?;
     for (at, &(first, last)) in page.spans.iter().enumerate() {
         ends.insert(last);
+        let bbox = page.evidence.get(at).and_then(|e| e.extent);
         if let Some(edge) = edges.get(at).copied().flatten() {
             starts.insert(first, Mark::Running(edge));
+            let message = match edge {
+                Edge::Top => {
+                    "Marked as a running header artifact, not tagged, because the same text repeats at the top of the pages; check that it is not content."
+                }
+                Edge::Bottom => {
+                    "Marked as a running footer artifact, not tagged, because the same text repeats at the bottom of the pages; check that it is not content."
+                }
+            };
+            written.review.push(ReviewItem { kind: ReviewKind::PaginationGuess, page: index, object: None, bbox, message: message.into() });
             let count = if edge == Edge::Top { &mut written.result.headers } else { &mut written.result.footers };
             *count = count.saturating_add(1);
             continue;
         }
-        let role = roles.next().unwrap_or("P");
+        let judged = roles.next().unwrap_or(Role { tag: "P", by_weight: false, ranked: None, capped: false });
+        let role = judged.tag;
         let mcid = parents.len();
         let mut element = Dict::new();
         element.set(b"Type".to_vec(), Object::name("StructElem"));
@@ -450,6 +539,7 @@ fn tag_page(
         element.set(b"Pg".to_vec(), Object::Ref(page.page));
         element.set(b"K".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
         let reference = next.add(element);
+        heading_review(judged, index, reference, bbox, &mut written.review);
         parents.push(Object::Ref(reference));
         written.children.push(Object::Ref(reference));
         starts.insert(first, Mark::Tag(mcid, role));
@@ -461,6 +551,14 @@ fn tag_page(
         written.numbers.extend([Object::Int(key), Object::Array(parents)]);
         written.result.pages = written.result.pages.saturating_add(1);
     }
+    written.review.extend(page.images.iter().map(|&bbox| ReviewItem {
+        kind: ReviewKind::ImageArtifact,
+        page: index,
+        object: None,
+        bbox,
+        message:
+            "Marked an image as an artifact, which assistive technology skips; if it carries meaning, tag it as a figure with alternate text.".into(),
+    }));
     let marked = mark_ops(page.ops, &starts, &ends, &page.artifacts)?;
     let stream = next.add(Stream::flate(Dict::new(), &serialize_ops(&marked)));
     next.update_dict(page.page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream)))?;
@@ -473,6 +571,13 @@ fn tag_page(
 /// marked-content IDs are written together. Unsupported operators are refused before any
 /// mutation. On success the caller can use tag-property edits to correct the roles after review.
 pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
+    autotag_text_with_review(doc).map(|(result, _)| result)
+}
+
+/// [`autotag_text`], also giving back what a person should check, in page order: headings chosen
+/// by weight, heading levels lowered or capped, images marked as artifacts and running text
+/// marked as headers or footers ([`ReviewKind`]). Empty when there is nothing to review.
+pub fn autotag_text_with_review(doc: &mut Document) -> Result<(AutoTagResult, Vec<ReviewItem>), AutoTagError> {
     let plans = plan(doc)?;
     let running = running(&plans);
     // Running text is left out of the body style and the heading levels, as it is out of the tags.
@@ -481,20 +586,20 @@ pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
         .zip(&running)
         .flat_map(|(p, edges)| p.evidence.iter().zip(edges).filter(|(_, edge)| edge.is_none()).map(|(e, _)| e.clone()))
         .collect();
-    let mut roles = autotag_roles::roles(&tagged).into_iter();
+    let mut roles = autotag_roles::judged(&tagged).into_iter();
     let mut next = doc.clone();
     let catalog = next.root().ok_or(AutoTagError::NoCatalog)?;
     let (root, document) = (next.add(Object::Null), next.add(Object::Null));
     let result = AutoTagResult { pages: 0, paragraphs: 0, headings: 0, headers: 0, footers: 0 };
-    let mut written = Written { children: Vec::new(), numbers: Vec::new(), result };
-    for (page, edges) in plans.into_iter().zip(running) {
+    let mut written = Written { children: Vec::new(), numbers: Vec::new(), result, review: Vec::new() };
+    for (index, (page, edges)) in plans.into_iter().zip(running).enumerate() {
         if page.spans.is_empty() && page.artifacts.is_empty() {
             continue;
         }
-        tag_page(&mut next, document, page, &edges, &mut roles, &mut written)?;
+        tag_page(&mut next, document, (index, page), &edges, &mut roles, &mut written)?;
     }
-    let Written { children, numbers, result } = written;
+    let Written { children, numbers, result, review } = written;
     write_structure(&mut next, catalog, root, document, children, numbers, result.pages)?;
     *doc = next;
-    Ok(result)
+    Ok((result, review))
 }

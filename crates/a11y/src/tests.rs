@@ -205,6 +205,187 @@ fn autotag_text_gives_a_page_of_running_text_alone_no_struct_parents() {
     assert_eq!(status(&check(&doc, &Options::default()), Rule::TaggedContent), Status::Passed);
 }
 
+/// One 612 × 792 page showing `content`, with `/F1` Helvetica, `/F2` Helvetica-Bold and `/Im1` a
+/// one-pixel image.
+fn review_pdf(content: &str) -> Document {
+    pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> /XObject << /Im1 7 0 R >> >> >>".into(),
+            stream(content),
+            FONT.into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream".into(),
+        ],
+        "",
+    )
+}
+
+const REVIEW_BODY: &str = "BT /F1 12 Tf 72 400 Td (Body text on this page that is long enough to set the body size of the document) Tj ET";
+
+fn review_kinds(items: &[ReviewItem]) -> Vec<&'static str> {
+    items.iter().map(|i| i.kind.id()).collect()
+}
+
+#[test]
+fn autotag_review_locates_a_heading_chosen_by_weight() {
+    let mut doc = review_pdf(&format!("BT /F2 12 Tf 72 700 Td (Overview) Tj ET {REVIEW_BODY}"));
+    let (result, items) = autotag_text_with_review(&mut doc).unwrap();
+    assert_eq!(result.headings, 1);
+    assert_eq!(review_kinds(&items), ["heading_by_weight"]);
+    let heading = tags(&doc).into_iter().find(|t| t.kind == "H1").unwrap();
+    assert_eq!((items[0].page, items[0].object), (0, Some(heading.object)));
+    // Around the line drawn from (72, 700), not the body line below it.
+    let [x0, y0, x1, y1] = items[0].bbox.unwrap();
+    assert!(x0 <= 72.0 && x1 > 72.0 && y0 <= 700.0 && y1 > 700.0 && y0 > 400.0, "{:?}", items[0].bbox);
+    assert!(items[0].message.contains("H1") && items[0].message.contains("bold"), "{}", items[0].message);
+}
+
+/// Each heading style's rank against the level it is given: the first heading, in the
+/// second-largest style, is lowered to H1; the next ones take their rank and are not listed.
+#[test]
+fn autotag_review_lists_a_heading_level_lowered_to_skip_no_level() {
+    let mut doc = review_pdf(&format!(
+        "BT /F1 18 Tf 72 740 Td (Background) Tj ET BT /F1 24 Tf 72 700 Td (Chapter) Tj ET BT /F1 18 Tf 72 660 Td (Section) Tj ET {REVIEW_BODY}"
+    ));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    let headings: Vec<_> = tags(&doc).into_iter().filter(|t| t.kind.starts_with('H')).collect();
+    assert_eq!(headings.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(), ["H1", "H1", "H2"]);
+    assert_eq!(review_kinds(&items), ["heading_level_adjusted"]);
+    assert_eq!(items[0].object, Some(headings[0].object));
+    assert!(items[0].message.contains("level 2") && items[0].message.contains("H1"), "{}", items[0].message);
+}
+
+#[test]
+fn autotag_review_lists_a_heading_level_capped_at_six() {
+    let styles: String = [30, 28, 26, 24, 22, 20, 18]
+        .iter()
+        .enumerate()
+        .map(|(i, size)| format!("BT /F1 {size} Tf 72 {} Td (Level {}) Tj ET ", 760 - 40 * i, i + 1))
+        .collect();
+    let mut doc = review_pdf(&format!("{styles}{REVIEW_BODY}"));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    let headings: Vec<_> = tags(&doc).into_iter().filter(|t| t.kind.starts_with('H')).collect();
+    assert_eq!(headings.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(), ["H1", "H2", "H3", "H4", "H5", "H6", "H6"]);
+    assert_eq!(review_kinds(&items), ["heading_level_adjusted"]);
+    assert_eq!(items[0].object, Some(headings[6].object));
+    assert!(items[0].message.contains("level 7") && items[0].message.contains("deepest"), "{}", items[0].message);
+}
+
+/// A style ranked past 6 that follows an H1 is lowered to H2 to skip no level: the message says
+/// that, not that it was capped.
+#[test]
+fn autotag_review_says_a_deep_style_after_a_top_heading_was_lowered_not_capped() {
+    let styles: String = [30, 18, 28, 26, 24, 22, 20]
+        .iter()
+        .enumerate()
+        .map(|(i, size)| format!("BT /F1 {size} Tf 72 {} Td (Heading {}) Tj ET ", 760 - 40 * i, i + 1))
+        .collect();
+    let mut doc = review_pdf(&format!("{styles}{REVIEW_BODY}"));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    let headings: Vec<_> = tags(&doc).into_iter().filter(|t| t.kind.starts_with('H')).collect();
+    assert_eq!(headings.iter().map(|t| t.kind.as_str()).collect::<Vec<_>>(), ["H1", "H2", "H2", "H3", "H4", "H5", "H6"]);
+    assert_eq!(review_kinds(&items), ["heading_level_adjusted"]);
+    assert_eq!(items[0].object, Some(headings[1].object));
+    let message = &items[0].message;
+    assert!(message.contains("level 7") && message.contains("skipped") && !message.contains("deepest"), "{message}");
+}
+
+/// Near misses: headings by size (bold or not), plain paragraphs and ruled lines need no review.
+#[test]
+fn autotag_review_is_empty_for_size_headings_paragraphs_and_ruled_lines() {
+    let mut doc = review_pdf(&format!(
+        "BT /F2 18 Tf 72 740 Td (Bold title) Tj ET BT /F1 18 Tf 72 700 Td (Title) Tj ET 72 690 m 540 690 l S 72 680 468 1 re f {REVIEW_BODY} BT /F1 12 Tf 72 380 Td (A second paragraph) Tj ET"
+    ));
+    let (result, items) = autotag_text_with_review(&mut doc).unwrap();
+    assert_eq!(result.headings, 2);
+    assert_eq!(items, []);
+}
+
+/// An image, drawn by name or inline, is listed once where it is drawn, through quarter and eighth
+/// turns and restored states; painted paths beside it are not.
+#[test]
+fn autotag_review_lists_images_marked_as_artifacts_where_they_are_drawn() {
+    let mut doc = review_pdf(&format!(
+        "0 0 100 100 re f q 20 0 0 20 80 80 cm /Im1 Do Q q 0 20 -20 0 150 150 cm /Im1 Do Q q 10 10 -10 10 100 100 cm /Im1 Do Q \
+         q 2 0 0 2 0 0 cm q 10 0 0 10 5 5 cm /Im1 Do Q /Im1 Do Q q 4 0 0 4 300 300 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \u{0} EI Q {REVIEW_BODY}"
+    ));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    assert_eq!(review_kinds(&items), ["image_artifact"; 6]);
+    assert!(items.iter().all(|i| i.page == 0 && i.object.is_none()));
+    let bounds: Vec<[f64; 4]> = items.iter().map(|i| i.bbox.unwrap()).collect();
+    assert_eq!(
+        bounds,
+        [
+            [80.0, 80.0, 100.0, 100.0],
+            [130.0, 150.0, 150.0, 170.0],
+            [90.0, 100.0, 110.0, 120.0],
+            [10.0, 10.0, 30.0, 30.0],
+            [0.0, 0.0, 2.0, 2.0],
+            [300.0, 300.0, 304.0, 304.0]
+        ]
+    );
+}
+
+/// An image whose place can't be known is still listed, without bounds: a matrix whose corners
+/// are not numbers, and a `cm` inside a `q` nested past the saved-state limit, whose `Q` can't
+/// restore what it changed. After the limit's own `Q`, the place is known again.
+#[test]
+fn autotag_review_gives_no_bounds_for_an_image_it_cannot_place() {
+    let huge = format!("1{}", "0".repeat(300));
+    let deep_open = "q ".repeat(64);
+    let deep_close = "Q ".repeat(64);
+    let mut doc = review_pdf(&format!(
+        "q {huge} 0 {huge} 1 0 0 cm {huge} -{huge} 0 1 0 0 cm /Im1 Do Q \
+         {deep_open} q 8 0 0 8 0 0 cm Q q 20 0 0 20 80 80 cm /Im1 Do Q {deep_close} q 20 0 0 20 80 80 cm /Im1 Do Q {REVIEW_BODY}"
+    ));
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    assert_eq!(review_kinds(&items), ["image_artifact"; 3]);
+    let bounds: Vec<Option<[f64; 4]>> = items.iter().map(|i| i.bbox).collect();
+    assert_eq!(bounds, [None, None, Some([80.0, 80.0, 100.0, 100.0])]);
+}
+
+/// Items name the page they are on, also after a page with nothing tagged (only a header).
+#[test]
+fn autotag_review_pages_count_pages_with_nothing_tagged() {
+    let header = "BT /F1 9 Tf 72 760 Td (Annual report) Tj ET";
+    let leaf = |contents: usize| format!("<< /Type /Page /Parent 2 0 R /Contents {contents} 0 R >>");
+    let mut doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R /F2 8 0 R >> /XObject << /Im1 9 0 R >> >> >>".into(),
+            leaf(5),
+            leaf(6),
+            stream(header),
+            stream(&format!("{header} BT /F2 12 Tf 72 700 Td (Overview) Tj ET q 20 0 0 20 80 80 cm /Im1 Do Q {REVIEW_BODY}")),
+            FONT.into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream".into(),
+        ],
+        "",
+    );
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    let placed: Vec<(usize, &str)> = items.iter().map(|i| (i.page, i.kind.id())).collect();
+    assert_eq!(placed, [(0, "pagination_guess"), (1, "pagination_guess"), (1, "heading_by_weight"), (1, "image_artifact")]);
+}
+
+#[test]
+fn autotag_review_lists_each_running_header_and_footer_and_not_a_repeated_body_line() {
+    let mut doc = running_text_pdf();
+    let (_, items) = autotag_text_with_review(&mut doc).unwrap();
+    assert_eq!(review_kinds(&items), ["pagination_guess"; 6]);
+    let pages: Vec<usize> = items.iter().map(|i| i.page).collect();
+    assert_eq!(pages, [0, 0, 1, 1, 2, 2]);
+    for pair in items.chunks(2) {
+        let (header, footer) = (&pair[0], &pair[1]);
+        assert!(header.message.contains("header") && footer.message.contains("footer"));
+        assert!(header.object.is_none() && footer.object.is_none());
+        // The header's bounds are above the repeated body line at 400, the footer's below it.
+        assert!(header.bbox.unwrap()[1] > 400.0 && footer.bbox.unwrap()[3] < 400.0, "{:?} {:?}", header.bbox, footer.bbox);
+    }
+}
+
 /// A body line turned to run down from the top of each page starts in the header band but does
 /// not lie inside it: it is not running text.
 #[test]

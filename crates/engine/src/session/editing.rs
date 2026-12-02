@@ -122,6 +122,13 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
     }
 }
 
+/// What an edit gives back beyond its change: `None` for each edit that is not of that kind.
+#[derive(Default)]
+struct Reported {
+    prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    review: Option<Vec<crate::a11y::ReviewItem>>,
+}
+
 impl Session {
     /// Apply an edit. On success the previous state is undoable and the view data is refreshed.
     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
@@ -133,11 +140,20 @@ impl Session {
     /// groups it left as they were (and why). The counts are this edit's own, not a preview's.
     pub fn prepare_text(&mut self, id: DocId, page: usize) -> Result<pdfcraft_edit::text::forms::Preparation, EditError> {
         self.apply_reporting(id, Edit::PrepareText { page })?
+            .prepared
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
-    /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
-    fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
+    /// Accessibility ▸ Auto-tag: tag the document's text as one undoable [`Edit::AutoTagText`], and
+    /// give back what this edit asks a person to check (empty when nothing).
+    pub fn autotag_text(&mut self, id: DocId) -> Result<Vec<crate::a11y::ReviewItem>, EditError> {
+        self.apply_reporting(id, Edit::AutoTagText)?
+            .review
+            .ok_or_else(|| EditError::Invalid("auto-tagging gave no result; the document was not changed".into()))
+    }
+
+    /// [`Session::apply`], giving back what an [`Edit::PrepareText`] or [`Edit::AutoTagText`] did.
+    fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Reported, EditError> {
         let now = self.now();
         let today = self.today();
         let js_off = self.js_off;
@@ -169,11 +185,11 @@ impl Session {
             check_permission(&edit, &p)?;
         }
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
-            return Ok(None);
+            return Ok(Reported::default());
         };
         // Nothing to bake: leave undo history and the dirty flag alone.
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
-            return Ok(None);
+            return Ok(Reported::default());
         }
         let mut next = editor.cos.clone();
         if !js_off && uses_scripts(&edit) {
@@ -194,7 +210,7 @@ impl Session {
         // a batch keeps the other edits it holds.
         if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
-            return Ok(None);
+            return Ok(Reported::default());
         }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
         // over the page as the renderer shows it, so the renderer has the last word: on every
@@ -398,7 +414,7 @@ impl Session {
             doc.js_output.append(js.output);
         }
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
-        Ok(cx.prepared)
+        Ok(Reported { prepared: cx.prepared, review: cx.autotag_review })
     }
 
     /// Undo the last edit of document `id`, keeping it for [`Session::redo`]. Returns its label.

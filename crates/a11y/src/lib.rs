@@ -15,6 +15,7 @@ use pdfcraft_cos::Document;
 mod alt;
 mod autotag;
 mod autotag_fields;
+mod autotag_review;
 mod autotag_roles;
 mod autotag_running;
 mod content;
@@ -42,8 +43,9 @@ fn count_mark_reads(_n: usize) {
 }
 
 pub use alt::{AltError, ArtifactError, Figure, figures, mark_decorative, mark_tag_artifact, set_alt};
-pub use autotag::{AutoTagError, AutoTagResult, RunningText, autotag_text, running_text};
+pub use autotag::{AutoTagError, AutoTagResult, RunningText, autotag_text, autotag_text_with_review, running_text};
 pub use autotag_fields::tag_form_fields;
+pub use autotag_review::{ReviewItem, ReviewKind};
 pub use heading_levels::{TextBlock, heading_levels};
 pub use headings::{Heading, MAX_HEADINGS, headings, headings_with_truncation};
 pub use layout_table::{LayoutTableError, layout_table_to_blocks};
