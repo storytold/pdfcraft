@@ -72,7 +72,7 @@ impl PdfCraftApp {
     /// Runs a command the runtime fired from a key, a menu row, the palette, a component or
     /// automation. The catalog's app-side handlers come first; every other id is a registered
     /// command and goes through [`Self::execute`].
-    pub(crate) fn run_fired(&mut self, ctx: &egui::Context, fired: &Fired) {
+    pub(crate) fn run_fired(&mut self, ctx: &egui::Context, fired: &Fired, viewport: egui::ViewportId) {
         if let Some(pasted) = &fired.pasted {
             self.offer_clip_content(pasted);
         }
@@ -104,7 +104,7 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
             return;
         }
         let page_command = match id {
