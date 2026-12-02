@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/windows-local-port.ps1"
 Start-Service Spooler
 $driver = 'Microsoft Print To PDF'
 if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
@@ -39,4 +40,4 @@ try {
             if (!$complete) { throw "No complete PDF arrived: $case" }
         }
     } finally { Remove-Printer -Name $queue }
-} finally { Remove-PrinterPort -Name $port }
+} finally { Remove-CaptureLocalPort -Name $port }
