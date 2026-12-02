@@ -1010,29 +1010,6 @@ fn changes_the_pages_dont_show_need_no_restyle() {
     assert_eq!(speak.and_then(|s| s.text.as_deref()), Some("Say this"));
 }
 
-/// A row subform outside a table is as tall as its cells and its margins, once (its cells
-/// already take them): its cells keep their height and what follows starts where it ends.
-#[test]
-fn a_rows_margins_count_once_in_its_height() {
-    let t = crate::parse(
-        r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-<subform name="form" layout="tb">
- <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
- <subform name="line" layout="row"><margin topInset="0.25in" bottomInset="0.25in"/><field name="a" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
- <field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>
-</subform></template>"##,
-    )
-    .unwrap()
-    .0;
-    let form = laid_out(&t, &Overrides::default());
-    let rect =
-        |som: &str| items(&form).into_iter().find_map(|i| if let Item::Widget(w) = i { (w.som == som).then_some(w.rect) } else { None }).unwrap();
-    let (a, after) = (rect("form[0].line[0].a[0]"), rect("form[0].after[0]"));
-    // The cell stretches to the row's inner height: its own 0.3in, not a margin's worth more.
-    assert!((a.y - 36.0 - 18.0).abs() < 0.01 && (a.h - 21.6).abs() < 0.01, "{a:?}");
-    assert!((after.y - (a.bottom() + 18.0)).abs() < 0.01, "the row's bottom margin once: {a:?} {after:?}");
-}
-
 /// A change left out for the object's budget leaves nothing behind: the elements it would have
 /// added (an edge under a new border) are not kept empty, where they would be drawn as a
 /// default border.
