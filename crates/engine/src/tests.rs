@@ -2071,11 +2071,15 @@ fn print_as_image_keeps_the_first_sheet_at_actual_size_beside_a_long_plot() {
         raster: Some(print::Raster { dpi: 144.0, ..Default::default() }),
         ..Default::default()
     };
-    let single = printed_pixels(session.print_pdf(id, &settings).unwrap());
+    let single_bytes = session.print_pdf(id, &settings).unwrap();
+    let capture_dir = std::path::PathBuf::from(std::env::var_os("PRINT_EVIDENCE").unwrap());
+    std::fs::write(capture_dir.join("single.pdf"), &single_bytes).unwrap();
+    let single = printed_pixels(single_bytes);
     assert_eq!((single.0, single.1), (96, 120));
     assert!(single.2.chunks_exact(4).any(|p| p[0] > 230 && p[1] < 25 && p[2] < 25));
     settings.pages.push(1);
     let combined = session.print_pdf(id, &settings).unwrap();
+    std::fs::write(capture_dir.join("combined.pdf"), &combined).unwrap();
     let document = pdfcraft_cos::Document::open(combined.clone()).unwrap();
     assert_eq!(pdfcraft_model::pages(&document).len(), 2);
     let first = printed_pixels(combined);

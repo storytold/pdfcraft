@@ -1,0 +1,94 @@
+name: PdfCraft mixed-sheet image printing
+on:
+  push:
+    branches: [verify/pdfcraft-mixed-image-output-4859]
+permissions:
+  contents: read
+jobs:
+  raster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+      VERIFY_FRAMEWORK: 855e2ea6472dbfda42240430b8416550610233cd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev qpdf poppler-utils python3-pil
+      - name: Resolve PdfCraft against its baseline plus the shared writer
+        run: |
+          set -euo pipefail
+          old=6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8
+          git grep -lz -F "$old" -- Cargo.toml Cargo.lock ':(glob)**/Cargo.toml' | xargs -0 sed -i "s/$old/$VERIFY_FRAMEWORK/g"
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/graph.json"
+          python3 - <<'PY'
+          import json, os
+          graph = json.load(open(os.path.join(os.environ["RUNNER_TEMP"],"graph.json")))
+          pdf, = [p for p in graph["packages"] if p["name"] == "craft-pdf"]
+          node, = [n for n in graph["resolve"]["nodes"] if n["id"] == pdf["id"]]
+          assert pdf["source"].endswith("#" + os.environ["VERIFY_FRAMEWORK"]) and "write-raster" in node["features"]
+          PY
+      - name: Demonstrate the baseline print changes when a long plot is included
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/baseline evidence/candidate
+          git fetch --depth=1 origin f785466336c03f6cf00568acba8e82263fd9dfba
+          path=crates/engine/src/print_raster.rs
+          git show "FETCH_HEAD:$path" > "$path"
+          export PRINT_EVIDENCE="$PWD/evidence/baseline"
+          set +e
+          cargo test --locked -p pdfcraft-engine --lib print_as_image_keeps_the_first_sheet_at_actual_size_beside_a_long_plot > "$RUNNER_TEMP/baseline.log" 2>&1
+          rc=$?
+          set -e
+          tail -32 "$RUNNER_TEMP/baseline.log"
+          git restore -- "$path"
+          test "$rc" -ne 0
+          grep -F 'adding the long plot changed the small sheet' "$RUNNER_TEMP/baseline.log"
+      - name: Check the fixed app, content, colour and restricted-print settings
+        run: |
+          set -euo pipefail
+          export PRINT_EVIDENCE="$PWD/evidence/candidate"
+          cargo test --locked -p pdfcraft-engine --lib -- print_as_image_keeps low_resolution_printing app_managed_colour_converts named_layer_states_reach_exports --test-threads=1 | tee "$RUNNER_TEMP/results.txt"
+          for test in print_as_image_keeps low_resolution_printing_prints_pictures low_resolution_printing_prints_only app_managed_colour_converts named_layer_states_reach_exports; do grep -E "test .*${test}.*ok" "$RUNNER_TEMP/results.txt"; done
+      - name: Independently render both actual-size jobs
+        run: |
+          set -euo pipefail
+          for variant in baseline candidate; do
+            for doc in single combined; do
+              base="evidence/$variant/$doc"
+              qpdf --check "$base.pdf"
+              pdftoppm -f 1 -l 1 -r 72 -singlefile -png "$base.pdf" "$base"
+            done
+          done
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageChops
+          from subprocess import check_output
+          def rendered(path):
+              return Image.open(path).convert("RGB")
+          for variant in ("baseline", "candidate"):
+              d = Path("evidence") / variant
+              single, first = (rendered(d / name) for name in ("single.png", "combined.png"))
+              assert single.size == first.size == (96,120)
+              marked = [p for p in single.getdata() if p[0] > 230 and max(p[1:]) < 25]
+              assert len(marked) > 250
+              change = ImageChops.difference(single, first).getbbox()
+              assert (change is None) == (variant == "candidate"), (variant, change)
+              assert check_output(["qpdf","--show-npages",d / "combined.pdf"], text=True).strip() == "2"
+              print(variant, "red pixels", len(marked), "changed region", change)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: mixed-actual-size-print-output
+          path: evidence
+          if-no-files-found: warn
