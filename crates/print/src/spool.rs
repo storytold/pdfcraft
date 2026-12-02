@@ -484,27 +484,7 @@ pub fn printer_papers(printer: &str) -> Vec<Paper> {
 fn printer_papers_internal(printer: &str) -> Vec<Paper> {
     #[cfg(test)]
     PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
-    use winprint::ticket::{FeatureOptionPack as _, FeatureOptionPackWithPredefined as _};
-    let Ok(devices) = winprint::printer::PrinterDevice::all() else { return Vec::new() };
-    let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return Vec::new() };
-    let Ok(capabilities) = winprint::ticket::PrintCapabilities::fetch(&device) else { return Vec::new() };
-    let mut papers = Vec::new();
-    for media in capabilities.page_media_sizes() {
-        let size = media.size();
-        let w_pts = (size.width_in_micron() as f64) * 72.0 / 25_400.0;
-        let h_pts = (size.height_in_micron() as f64) * 72.0 / 25_400.0;
-        if w_pts.is_finite() && h_pts.is_finite() && w_pts >= 72.0 && h_pts >= 72.0 && w_pts <= 14400.0 && h_pts <= 14400.0 {
-            let name = media.display_name().map(str::to_string).unwrap_or_else(|| {
-                if let Some(predefined) = media.as_predefined_name() { format!("{predefined:?}") } else { format!("{w_pts:.1} x {h_pts:.1} pt") }
-            });
-            let w_pts = (w_pts * 100.0).round() / 100.0;
-            let h_pts = (h_pts * 100.0).round() / 100.0;
-            if !papers.iter().any(|(n, (w, h)): &(String, (f64, f64))| n == &name && (*w - w_pts).abs() < 0.1 && (*h - h_pts).abs() < 0.1) {
-                papers.push((name, (w_pts, h_pts)));
-            }
-        }
-    }
-    papers
+    craft_print::printer_papers(printer).into_iter().map(|paper| (paper.name, (paper.width, paper.height))).collect()
 }
 
 /// The paper sizes supported by `printer` on CUPS: its PPD's (see [`cups_paper_info`]); none on
