@@ -4,7 +4,7 @@
 //! key as alpha. Images PdfCraft can't decode yet (JPEG 2000, separations) are
 //! reported, never silently left out.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ImageBudget, MAX_DECODED, ObjRef, Object, Stream};
 use pdfcraft_filters::FilterError;
@@ -54,6 +54,7 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
     let all = pdfcraft_model::pages(doc);
     let mut out = ImageExport::default();
     let mut seen = HashSet::new();
+    let mut masks = Masks::default();
     let mut held = 0usize;
     for &p in pages {
         let Some(page) = all.get(p) else { continue };
@@ -67,15 +68,21 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
             }
             let obj = doc.get(r);
             let Object::Stream(s) = &*obj else { continue };
+            let s = sized(doc, s);
             let (w, h) = (s.dict.int(b"Width").unwrap_or(0), s.dict.int(b"Height").unwrap_or(0));
-            if w <= 0 || h <= 0 || (w.min(h) as u64) < min_side as u64 {
+            if w <= 0 || h <= 0 {
+                // Not written, so listed: no image is left out without a reason.
+                out.skipped.push((p, r, "the image has no size".into()));
+                continue;
+            }
+            if (w.min(h) as u64) < min_side as u64 {
                 continue;
             }
             if held >= max_bytes {
                 out.skipped.push((p, r, "more images than one export can hold".into()));
                 continue;
             }
-            match image(doc, s, budget) {
+            match image(doc, &s, budget, &mut masks) {
                 Ok((extension, data)) => {
                     held = held.saturating_add(data.len());
                     out.images.push(ExtractedImage { page: p, object: r, width: w as u32, height: h as u32, extension, data });
@@ -94,10 +101,34 @@ pub fn image_file(doc: &Document, image: ObjRef) -> Result<(&'static str, Vec<u8
 
 /// [`image_file`] within `budget`, for a caller making a file of many images.
 pub fn image_file_within(doc: &Document, image: ObjRef, budget: &mut ImageBudget) -> Result<(&'static str, Vec<u8>), String> {
+    image_file_reusing(doc, image, budget, &mut Masks::default())
+}
+
+/// [`image_file_within`], keeping the masks it has to copy in `masks` for the next image of the
+/// same document.
+pub fn image_file_reusing(doc: &Document, image: ObjRef, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
     match &*doc.get(image) {
-        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => self::image(doc, s, budget),
+        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => self::image(doc, s, budget, masks),
         _ => Err("not an image".into()),
     }
+}
+
+/// `s` with its `/Width` and `/Height` made direct where they are given by reference (ISO 32000-2
+/// §7.3.10), so that the size checks here and the decoders, which read them as written, see the
+/// image's size. Only an integer is taken from the object referred to; anything else becomes null,
+/// as a direct one would be ignored. The image's data is shared, not copied. `s` itself when
+/// neither is indirect.
+fn sized<'s>(doc: &Document, s: &'s Stream) -> std::borrow::Cow<'s, Stream> {
+    let indirect = |key: &[u8]| matches!(s.dict.get(key), Some(Object::Ref(_)));
+    if !indirect(b"Width") && !indirect(b"Height") {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut made = s.clone();
+    for key in [b"Width".as_slice(), b"Height"] {
+        let Some(r @ Object::Ref(_)) = s.dict.get(key) else { continue };
+        made.dict.set(key.to_vec(), doc.resolve(r).as_int().map_or(Object::Null, Object::Int));
+    }
+    std::borrow::Cow::Owned(made)
 }
 
 /// The image XObjects reachable from `res`, through form XObjects, in resource order.
@@ -143,7 +174,9 @@ fn decoded(doc: &Document, s: &Stream, budget: &mut ImageBudget) -> Result<Vec<u
 /// The file for one image: its JPEG data as is, or a PNG. An image with transparency (a soft
 /// mask, a stencil `/Mask` or a colour-key `/Mask`) is always a PNG with that transparency as
 /// alpha, JPEG images included, so cut-out images keep their transparent background.
-fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget) -> Result<(&'static str, Vec<u8>), String> {
+fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
+    let direct = sized(doc, s);
+    let s: &Stream = &direct;
     let f = filters(s);
     let jpeg = matches!(f.last().map(Vec::as_slice), Some(b"DCTDecode" | b"DCT"));
     if matches!(f.last().map(Vec::as_slice), Some(b"JPXDecode")) {
@@ -173,7 +206,7 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget) -> Result<(&'stat
     let mask = s.dict.get(b"ImageMask").is_some_and(|m| matches!(&*doc.resolve(m), Object::Bool(true)));
     // A stencil mask (`ImageMask true`) has no /SMask or /Mask of its own (8.9.6.2).
     let refused = budget.refused();
-    let mut alpha = if mask { None } else { soft_mask(doc, s, w, h, budget).or_else(|| stencil_mask(doc, s, w, h, budget)) };
+    let mut alpha = if mask { None } else { soft_mask(doc, s, w, h, budget, masks).or_else(|| stencil_mask(doc, s, w, h, budget, masks)) };
     // Without its mask the image would come out opaque, showing what the mask hides.
     if budget.refused() > refused {
         return Err(FilterError::Spent.to_string());
@@ -623,24 +656,41 @@ fn cmyk(c: u8, m: u8, y: u8, k: u8) -> [u8; 3] {
 }
 
 /// The soft mask (`/SMask`) as 8-bit alpha, scaled to the image's size when it has another.
-fn soft_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
+fn soft_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut ImageBudget, masks: &mut Masks) -> Option<Vec<u8>> {
     let r = s.dict.get(b"SMask")?.as_ref()?;
-    let obj = doc.get(r);
-    let Object::Stream(m) = &*obj else { return None };
-    gray_plane(doc, m, w, h, budget)
+    with_mask(doc, r, masks, |m| gray_plane(doc, m, w, h, budget))
 }
 
 /// A stencil `/Mask` (an image mask stream, 8.9.6.3) as 8-bit alpha: its 1 samples (0 with
 /// `/Decode [1 0]`) hide the image.
-fn stencil_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
+fn stencil_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut ImageBudget, masks: &mut Masks) -> Option<Vec<u8>> {
     let r = s.dict.get(b"Mask")?.as_ref()?;
+    Some(with_mask(doc, r, masks, |m| gray_plane(doc, m, w, h, budget))?.into_iter().map(|v| 255 - v).collect())
+}
+
+/// The mask streams that [`sized`] had to copy for the images made so far, by object: a mask many
+/// images share is copied once, not once per image. A caller making files of many images from
+/// one document keeps one for all of them ([`image_file_reusing`]).
+#[derive(Default)]
+pub struct Masks(HashMap<ObjRef, Stream>);
+
+/// `f` on mask stream `r` with its `/Width` and `/Height` made direct ([`sized`]), taking the copy
+/// from `masks` or keeping it there. `None` when `r` is not a stream.
+fn with_mask<T>(doc: &Document, r: ObjRef, masks: &mut Masks, f: impl FnOnce(&Stream) -> Option<T>) -> Option<T> {
+    if let Some(m) = masks.0.get(&r) {
+        return f(m);
+    }
     let obj = doc.get(r);
     let Object::Stream(m) = &*obj else { return None };
-    Some(gray_plane(doc, m, w, h, budget)?.into_iter().map(|v| 255 - v).collect())
+    match sized(doc, m) {
+        std::borrow::Cow::Borrowed(m) => f(m),
+        std::borrow::Cow::Owned(made) => f(masks.0.entry(r).or_insert(made)),
+    }
 }
 
 /// A one-component mask image as 8-bit values (its `/Decode` interval applied), scaled to
-/// `w` × `h`. `None` when it can't be decoded (JPEG 2000 masks).
+/// `w` × `h`. `None` when it can't be decoded (JPEG 2000 masks). `m` has a direct size
+/// ([`with_mask`]).
 fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
     let (mw, mh) = size(m.dict.int(b"Width")?, m.dict.int(b"Height")?)?;
     let stencil = m.dict.get(b"ImageMask").is_some_and(|v| matches!(&*doc.resolve(v), Object::Bool(true)));

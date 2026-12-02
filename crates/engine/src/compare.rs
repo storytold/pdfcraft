@@ -250,6 +250,7 @@ impl crate::Document {
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
+        let mut masks = pdfcraft_create::Masks::default();
         let mut image_bytes = image_budget;
         let pages = self
             .info
@@ -295,8 +296,8 @@ impl crate::Document {
                         let object = im.object?;
                         let prepared = encoded.entry(object).or_insert_with(|| {
                             let refused = image_work.refused();
-                            let (ext, bytes) =
-                                pdfcraft_create::image_file_within(cos, object, &mut *image_work).map_err(|_| image_work.refused() > refused)?;
+                            let (ext, bytes) = pdfcraft_create::image_file_reusing(cos, object, &mut *image_work, &mut masks)
+                                .map_err(|_| image_work.refused() > refused)?;
                             image_bytes = image_bytes.checked_sub(bytes.len()).ok_or(true)?;
                             Ok((if ext == "jpg" { "jpg" } else { "png" }, Arc::from(bytes)))
                         });
