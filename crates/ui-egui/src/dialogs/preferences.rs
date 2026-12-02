@@ -668,10 +668,14 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.language = d.language;
         i18n::set_current(Lang::from_pref(&self.app.language));
         self.app.ui_scale = d.ui_scale;
-        crate::side_panels::set_tools_side(self.app, d.tools_side.dock_side())?;
+        if d.tools_side != SideChoice::from_state(!self.app.left_open(), crate::side_panels::tools_on_right(self.app)) {
+            crate::side_panels::set_tools_side(self.app, d.tools_side.dock_side())?;
+        }
         match d.rail_side.dock_side() {
-            Some(side) => crate::side_panels::set_rail_side(self.app, side)?,
-            None => crate::side_panels::set_rail_hidden(self.app, true)?,
+            Some(side) if side != self.app.rail_side || self.app.rail_hidden => crate::side_panels::set_rail_side(self.app, side)?,
+            Some(_) => {}
+            None if !self.app.rail_hidden => crate::side_panels::set_rail_hidden(self.app, true)?,
+            None => {}
         }
         if d.toolbar_shown != self.app.toolbar_open() {
             self.app.set_toolbar_open(d.toolbar_shown);
