@@ -650,6 +650,7 @@ impl PreferencesDraft for Prefs<'_> {
         if title_bar != self.app.title_bar_choice {
             self.app.title_bar_choice = title_bar;
             self.app.set_title_bar_choice(self.ctx, title_bar);
+            self.app.applied_title_bar = Some(title_bar);
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
         self.app.show_page_indicator = d.show_page_indicator;
