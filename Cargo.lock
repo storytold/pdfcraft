@@ -6349,6 +6349,7 @@ dependencies = [
  "craft-font-catalog",
  "craft-image-codecs",
  "craft-tiff",
+ "flate2",
  "getrandom 0.4.3",
  "icu_properties",
  "idna",

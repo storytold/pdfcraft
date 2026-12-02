@@ -368,6 +368,25 @@ pub(crate) fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
     if crop_width > 0.0 && crop_width.is_finite() && display_width.is_finite() { display_width / crop_width } else { 1.0 }
 }
 
+/// Whether a page of `cos` has an annotation a printed page shows other than a link or a
+/// pop-up: one with the Print flag and without the Hidden flag (ISO 32000-2 §12.5.3).
+fn prints_annotations(cos: &pdfcraft_cos::Document) -> bool {
+    const HIDDEN: i64 = 2;
+    const PRINT: i64 = 4;
+    pdfcraft_model::pages(cos).iter().any(|page| {
+        let Some(annots) = page.dict.get(b"Annots").map(|a| cos.resolve(a)) else { return false };
+        annots.as_array().is_some_and(|list| {
+            list.iter().any(|a| {
+                let a = cos.resolve(a);
+                let Some(d) = a.as_dict() else { return false };
+                let flags = d.get(b"F").and_then(|f| cos.resolve(f).as_int()).unwrap_or(0);
+                let subtype = d.get(b"Subtype").map(|s| cos.resolve(s));
+                flags & PRINT != 0 && flags & HIDDEN == 0 && !matches!(subtype.as_deref().and_then(|s| s.as_name()), Some(b"Link" | b"Popup"))
+            })
+        })
+    })
+}
+
 /// Bold and italic as a font's name says them (`Arial-BoldItalicMT`).
 pub(crate) fn weight_and_slant(base_font: &str) -> (bool, bool) {
     let f = base_font.to_ascii_lowercase();
@@ -395,19 +414,68 @@ impl crate::Document {
     /// pictures went past `image_budget` bytes ([`OfficeExport::truncated_pages`]). Without
     /// `images` no picture is prepared.
     pub(crate) fn export_pages_checked(&self, images: bool, image_budget: usize) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
-        let Some(editor) = self.editor.as_ref() else { return (Vec::new(), Vec::new()) };
-        self.export_pages_within(images, image_budget, &mut pdfcraft_cos::ImageBudget::new(&editor.cos))
+        let Some(cos) = self.export_cos() else { return (Vec::new(), Vec::new()) };
+        self.export_pages_from(&cos, images, image_budget)
+    }
+
+    /// [`Self::export_pages_checked`] reading `cos` ([`Self::export_cos`]).
+    fn export_pages_from(&self, cos: &pdfcraft_cos::Document, images: bool, image_budget: usize) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
+        self.export_pages_of(cos, images, image_budget, &mut pdfcraft_cos::ImageBudget::new(cos))
+    }
+
+    /// What an Office export reads: the document with the annotations a printed page shows baked
+    /// into its pages, as a viewer draws them (each one's normal appearance at its `/Rect`, ISO
+    /// 32000-2 §12.5.5): filled-in form fields, Fill & Sign text and signatures, a signature
+    /// field's visible appearance, text boxes, stamps and ink. Only annotations with the Print
+    /// flag and without the Hidden flag (§12.5.3), as printing chooses them
+    /// ([`pdfcraft_print::keep_printed`]), and of those what flattening draws (not links,
+    /// pop-ups, or a widget without an appearance). The copy is made in memory, once per export
+    /// and only when a page has such an annotation; the open document, its undo history and its
+    /// file (a signed one stays valid) are never touched. When flattening refuses (a field that
+    /// shows `?` for text its font can't draw), the pages are read as they are.
+    fn export_cos(&self) -> Option<std::borrow::Cow<'_, pdfcraft_cos::Document>> {
+        let cos = &self.editor.as_ref()?.cos;
+        if !prints_annotations(cos) {
+            return Some(std::borrow::Cow::Borrowed(cos));
+        }
+        let flat = crate::doc_state::guard(|| {
+            // As printing draws them: comments and fields without an appearance get the one the
+            // page shows.
+            let mut copy = crate::document::as_displayed(cos).unwrap_or_else(|| cos.clone());
+            pdfcraft_print::keep_printed(&mut copy, pdfcraft_print::Content::DocumentAndMarkups);
+            let pages: Vec<usize> = (0..pdfcraft_model::pages(&copy).len()).collect();
+            match pdfcraft_edit::flatten(&mut copy, &pages, true, true) {
+                Ok(drawn) if drawn > 0 => Some(copy),
+                _ => None,
+            }
+        });
+        Some(match flat {
+            Ok(Some(copy)) => std::borrow::Cow::Owned(copy),
+            _ => std::borrow::Cow::Borrowed(cos),
+        })
     }
 
     /// [`Self::export_pages_checked`], its pictures decoded within `image_work`, which is shared
     /// by the whole export: a picture past it is left out like one past `image_budget`.
+    #[cfg(test)]
     pub(crate) fn export_pages_within(
         &self,
         images: bool,
         image_budget: usize,
         image_work: &mut pdfcraft_cos::ImageBudget,
     ) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
-        let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new()) };
+        let Some(cos) = self.export_cos() else { return (Vec::new(), Vec::new()) };
+        self.export_pages_of(&cos, images, image_budget, image_work)
+    }
+
+    /// [`Self::export_pages_within`] reading `cos` ([`Self::export_cos`]).
+    fn export_pages_of(
+        &self,
+        cos: &pdfcraft_cos::Document,
+        images: bool,
+        image_budget: usize,
+        image_work: &mut pdfcraft_cos::ImageBudget,
+    ) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
@@ -734,8 +802,11 @@ impl crate::Document {
     /// [`Self::export_office`], and the pages whose text it had to leave out
     /// ([`OfficeExport::truncated_pages`]).
     pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
+        // The pages as they print, read once for the text and the fonts it is set in.
+        let cos = self.export_cos();
         // Markdown leaves pictures out.
-        let (mut pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        let images = !matches!(format, OfficeFormat::Markdown);
+        let (mut pages, mut truncated_pages) = cos.as_deref().map(|c| self.export_pages_from(c, images, MAX_EXPORT_IMAGE_BYTES)).unwrap_or_default();
         if !matches!(format, OfficeFormat::Markdown) {
             truncated_pages.extend(self.picture_drawn_pages(&mut pages));
             if matches!(format, OfficeFormat::Docx) {
@@ -751,7 +822,7 @@ impl crate::Document {
         let mut fonts = Vec::new();
         let bytes = match format {
             OfficeFormat::Docx => {
-                let (programs, descriptors) = self.editor.as_ref().map(|e| font_programs(&e.cos, &pages)).unwrap_or_default();
+                let (programs, descriptors) = cos.as_deref().map(|c| font_programs(c, &pages)).unwrap_or_default();
                 let (bytes, notes) = pdfcraft_export::docx_with_fonts(&pages, &title, language.as_deref(), &programs, &descriptors);
                 fonts = notes;
                 bytes
@@ -761,7 +832,7 @@ impl crate::Document {
             OfficeFormat::HtmlSimple => pdfcraft_export::html_simple_with_language(&pages, &title, language.as_deref()).into_bytes(),
             OfficeFormat::Rtf => {
                 // RTF embeds no fonts; the descriptors choose the substitutes, as Word's do.
-                let (_, descriptors) = self.editor.as_ref().map(|e| font_programs(&e.cos, &pages)).unwrap_or_default();
+                let (_, descriptors) = cos.as_deref().map(|c| font_programs(c, &pages)).unwrap_or_default();
                 let (rtf, omitted) = pdfcraft_export::rtf_with_fonts(&pages, &title, &descriptors);
                 truncated_pages.extend(omitted);
                 truncated_pages.sort_unstable();
