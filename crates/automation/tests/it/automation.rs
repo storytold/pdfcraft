@@ -7853,6 +7853,65 @@ fn a_launch_link_to_a_pdf_opens_it_like_a_remote_link() {
     assert_eq!(a.session().docs().len(), before, "nothing was opened or launched");
 }
 
+/// An embedded Go-To link (ISO 32000-2 §12.6.4.4) opens the PDF attached to the document, from
+/// the document itself: no file of that name is read, inside the root or out of it. One to a
+/// file that isn't attached, or isn't a PDF, opens nothing.
+#[test]
+fn an_embedded_go_to_link_opens_the_attached_pdf() {
+    let (_base, root) = sandbox("gotoe");
+    // A file of the attachment's name next to the document, which must not be what opens.
+    std::fs::write(root.join("inner.pdf"), fixture(1)).unwrap();
+    let embedded = fixture(3);
+    let stream = |dict: &str, data: &[u8]| {
+        let mut s = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        s.extend_from_slice(data);
+        s.extend_from_slice(b"\nendstream");
+        s
+    };
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 5 0 R (notes.txt) 6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R] >>".to_vec(),
+        stream("/Type /EmbeddedFile", &embedded),
+        b"<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 4 0 R >> >>".to_vec(),
+        b"<< /Type /Filespec /F (notes.txt) /EF << /F 10 0 R >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /N (inner.pdf) >> /D [2 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /GoToE /T << /R /C /N (missing.pdf) >> /D [0 /Fit] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /GoToE /T << /R /C /N (notes.txt) >> /D [0 /Fit] >> >>".to_vec(),
+        stream("/Type /EmbeddedFile", b"just some notes"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(o);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(root.join("outer.pdf"), pdf).unwrap();
+    let mut a = auto(&root);
+    let source = ok(&mut a, "doc_open", json!({ "path": "outer.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": source }));
+    let link = &info["links"][0]["target"];
+    assert_eq!((link["action"].as_str(), &link["embedded_file"]), (Some("GoToE"), &json!({ "name": "inner.pdf" })), "{info}");
+    let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+    assert_eq!(opened["document"]["pages"], 3, "the attached PDF, not the file beside the document: {opened}");
+    assert_eq!((opened["embedded_file"].as_str(), opened["destination_applied"].as_bool()), (Some("inner.pdf"), Some(true)));
+    assert_eq!(opened["destination"], json!({ "kind": "page", "page": 3, "view": { "kind": "fit" } }), "{opened}");
+    let before = a.session().docs().len();
+    for (index, why) in [(2, "not attached"), (3, "notes.txt is not a PDF")] {
+        let e = err(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": index }));
+        assert!(matches!(&e, ToolError::Failed(m) if m.contains(why)), "{e}");
+    }
+    assert_eq!(a.session().docs().len(), before, "nothing else was opened");
+}
+
 /// A bookmark's action is reported as a link's target is, and only a go-to names a page here: a
 /// remote go-to's `[1 /Fit]` is the other file's page 2, so doc_info and bookmark_list give this
 /// file's no page for it.
@@ -9026,6 +9085,59 @@ fn optimizing_discards_an_embedded_search_index_through_tools() {
 }
 
 #[test]
+fn a_trust_list_is_off_until_loaded_through_sign_trust() {
+    let dir = workdir("trust_list");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "country": "GB", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "sign_document", json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "out": "signed.pdf" }));
+    let status = |a: &mut Automation| ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"].as_str().unwrap().to_string();
+    assert_eq!(status(&mut a), "unknown", "nothing trusted by default");
+
+    // Default: no list.
+    let t = ok(&mut a, "sign_trust", json!({}));
+    assert_eq!(t["trust_lists"].as_array().map(Vec::len), Some(0));
+
+    // A trust list file (the certificate as DER), loaded by path.
+    let ada = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(dir.join("ada.p12")).unwrap(), "secret12").unwrap();
+    std::fs::write(dir.join("list.der"), &ada.certificate.raw).unwrap();
+    let t = ok(&mut a, "sign_trust", json!({ "eu_trusted_list": "list.der" }));
+    assert_eq!(t["trust_lists"][0]["name"], "EU Trusted List");
+    assert_eq!(t["trust_lists"][0]["certificates"], 1);
+    assert_eq!(t["trusted"].as_array().unwrap().len(), 0, "the list is kept apart from the user's certificates");
+    assert_eq!(status(&mut a), "valid");
+    // Bad input is refused and leaves the list as it was.
+    std::fs::write(dir.join("junk.der"), b"not certificates").unwrap();
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": "junk.der" })), Err(ToolError::Failed(_))));
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": "missing.der" })), Err(ToolError::Failed(_))));
+    // A file over the size limit (sparse, so cheap) is refused without being read whole.
+    let big = std::fs::File::create(dir.join("big.der")).unwrap();
+    big.set_len(pdfcraft_engine::sign::trust::MAX_LIST_BYTES as u64 + 1).unwrap();
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": "big.der" })), Err(ToolError::Failed(_))));
+    assert!(matches!(a.call("sign_trust", &json!({ "eu_trusted_list": 5 })), Err(ToolError::InvalidArgs(_))));
+    assert!(a.call("sign_trust", &json!({ "eu_trusted_list": "../outside.der" })).is_err(), "paths stay inside the root");
+    assert_eq!(status(&mut a), "valid");
+    // Removing it makes the signer unknown again.
+    assert_eq!(ok(&mut a, "sign_trust", json!({ "eu_trusted_list": false }))["trust_lists"].as_array().map(Vec::len), Some(0));
+    assert_eq!(status(&mut a), "unknown");
+
+    // One call can change everything at once (and revalidates once).
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "eu_trusted_list": "list.der" }));
+    assert_eq!((t["trusted"].as_array().map(Vec::len), t["trust_lists"].as_array().map(Vec::len)), (Some(1), Some(1)));
+    // A bad argument changes nothing, not even what came before it in the same call.
+    ok(&mut a, "sign_trust", json!({ "clear": true, "eu_trusted_list": false }));
+    for bad in [
+        json!({ "paths": ["ada.p12"], "password": "secret12", "eu_trusted_list": "junk.der" }),
+        json!({ "paths": ["ada.p12"], "password": "secret12", "eu_trusted_list": 5 }),
+    ] {
+        assert!(a.call("sign_trust", &bad).is_err(), "{bad}");
+        let t = ok(&mut a, "sign_trust", json!({}));
+        assert_eq!((t["trusted"].as_array().map(Vec::len), t["trust_lists"].as_array().map(Vec::len)), (Some(0), Some(0)), "{bad}");
+    }
+    assert_eq!(status(&mut a), "unknown");
+}
+
+#[test]
 fn optimizing_through_tools() {
     let dir = workdir("optimize");
     // A 2400 × 1600 photo-like JPEG at 600 dpi: a 4 × 2.67 inch page.
@@ -9995,6 +10107,9 @@ fn javascript_through_tools() {
     assert!(page_text(&mut a, doc)[0].contains("EUR 2.500,00"), "{:?}", page_text(&mut a, doc));
     let err = a.call("form_fill", &json!({ "doc": doc, "values": { "Qty": "0" } })).unwrap_err();
     assert!(err.to_string().contains("Order at least one"), "{err}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let qty = fields["fields"].as_array().unwrap().iter().find(|x| x["name"] == "Qty").unwrap();
+    assert_eq!(qty["value"], "2", "the rejected value is reported, not stored");
 
     let r = ok(
         &mut a,
@@ -14508,6 +14623,53 @@ fn simple_rule_scan_drawn(content: &[u8]) -> Vec<u8> {
         doc.set(reference, Object::Stream(Stream::flate(image.dict.clone(), &data)));
     }
     write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// `image_hit` counts a picture with transparency only where it shows: through a soft-masked
+/// picture's transparent margin, only the picture below is hit.
+#[test]
+fn image_hit_sees_through_transparent_parts_of_pictures() {
+    let dir = workdir("alpha-hit");
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8";
+    // The soft mask shows the top-right quarter only.
+    let mask: Vec<u8> = [[0, 0, 255, 255], [0, 0, 255, 255], [0; 4], [0; 4]].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Low 5 0 R /Top 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q"),
+        stream(&format!("{image} /ColorSpace /DeviceRGB"), &[0x80; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceRGB /SMask 7 0 R"), &[0x40; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceGray"), &mask),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("overlap.pdf"), out).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"overlap.pdf"}))["doc"].as_u64().unwrap();
+    let hit = |a: &mut Automation, x: i32, y: i32| ok(a, "image_hit", json!({"doc":doc,"page":1,"point":[x, 300 - y]}))["images"].clone();
+    assert_eq!(hit(&mut a, 70, 70), json!([1]), "the top picture's transparent margin");
+    assert_eq!(hit(&mut a, 115, 115), json!([1, 2]), "where the top picture shows");
+    assert_eq!(hit(&mut a, 150, 70), json!([]), "transparent, over nothing");
+    assert_eq!(hit(&mut a, 150, 150), json!([2]));
 }
 
 /// text_extract says when a page's text is incomplete because its content was cut at the
