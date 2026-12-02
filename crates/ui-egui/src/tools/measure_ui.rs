@@ -597,8 +597,10 @@ pub(crate) fn listing<'a>(state: &'a mut MeasureView, doc: &Document) -> &'a Res
     }
     &state.listing.get_or_insert_with(|| (generation, doc.measurements())).1
 }
-/// Make a saved measurement the panel's current reading.
+/// Make a saved measurement the panel's current reading. A measurement being drawn is dropped first, so its next
+/// point is not read, or saved, with the saved measurement's scale.
 pub(crate) fn show_saved(state: &mut MeasureView, m: &measure::Measurement) {
+    state.cancel();
     state.reading = Some(m.reading.clone());
     state.scale = Some(m.scale.clone());
 }

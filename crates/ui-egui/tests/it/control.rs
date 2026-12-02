@@ -1483,10 +1483,13 @@ fn the_measurements_panel_lists_filters_and_shows_every_saved_measurement() {
     }
     // A row on another page goes there, selects the annotation and makes it the reading.
     let hallway = saved.iter().find(|m| m.label == "Hallway").unwrap().clone();
+    // A measurement being drawn is dropped, so it can't take the saved measurement's scale.
+    h.state_mut().views[0].session.measure.points = vec![[10.0, 10.0]];
     h.get_by_label_contains(&named(&hallway)).click();
     h.run_steps(6);
     let view = &h.state().views[0];
     assert_eq!(view.current(), 1, "the panel goes to the measurement's page");
+    assert!(view.session.measure.points.is_empty(), "the draft is dropped");
     assert_eq!(view.session.measure.reading.as_ref().map(|r| r.label.clone()), Some(hallway.reading.label.clone()));
     // Filtering by kind leaves only that kind.
     h.get_by_label_contains("Area 1").click();

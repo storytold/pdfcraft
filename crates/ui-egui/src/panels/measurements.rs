@@ -76,7 +76,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                 return result;
             }
         };
-        if listing.measurements.is_empty() && listing.unsupported.is_empty() {
+        // A listing cut short before its first measurement is not an empty document: `list` says it was cut.
+        if listing.measurements.is_empty() && listing.unsupported.is_empty() && !listing.truncated {
             empty_state(ui, "ruler", tl!("This document has no measurements."));
             return result;
         }
