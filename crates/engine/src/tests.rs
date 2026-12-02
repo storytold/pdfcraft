@@ -13227,6 +13227,45 @@ fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
     assert!(flattened.contains("UNTOUCHED FIELD DEFAULT"), "{flattened}");
 }
 
+#[test]
+fn a_pdf417_barcode_follows_a_radio_selection_bound_to_the_same_data() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo">
+ <pageSet><pageArea name="front"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <area name="controls" x="0pt" y="0pt">
+  <exclGroup name="choice" layout="tb" w="120pt" h="48pt">
+   <field name="first" w="60pt" h="24pt"><ui><checkButton/></ui><items><text>Alpha</text></items></field>
+   <field name="second" w="60pt" h="24pt"><ui><checkButton/></ui><items><text>Bravo</text></items></field>
+  </exclGroup>
+ </area>
+ <area name="printed" x="0pt" y="72pt">
+  <field name="choice" w="288pt" h="72pt"><ui><barcode type="pdf417" moduleWidth="1pt" moduleHeight="3pt"/></ui></field>
+ </area>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+ <xfa:data><demo><choice>Alpha</choice></demo></xfa:data>
+</xfa:datasets>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-radio-barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let group = |session: &Session| session.get(id).unwrap().form.iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Radio).unwrap().clone();
+    let field = group(&session);
+    assert_eq!(scan_pdf417(&session, id).getText(), "Alpha");
+    assert_eq!(field.value.first(), field.widgets[0].on_state.as_ref());
+    let select = Edit::SetFieldValue { name: field.name, value: FieldValue::Radio(field.widgets[1].on_state.clone()) };
+    session.apply(id, select.clone()).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "Bravo");
+    let after = group(&session);
+    assert_eq!(after.value.first(), after.widgets[1].on_state.as_ref());
+    session.apply(id, select).unwrap();
+    assert_eq!(group(&session).obj, after.obj, "reselecting the same value needs no redraw");
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "Bravo");
+}
+
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
 /// it: only a field the script gives the page call's result is numbered by the layout.
 #[test]

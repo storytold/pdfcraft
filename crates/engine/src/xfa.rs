@@ -1268,11 +1268,9 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
     }
 }
 
-/// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list or check box is embedded in rich text (a floating field, whose value that text
-/// shows). The datasets must
-/// already hold the final values, including calculation results. Fixed-height fields keep
-/// their existing geometry; forms without scripts parse their template only when needed.
+/// Reflow a laid-out XFA form when an edited multiline field can grow or the edit changes data
+/// drawn as a barcode or floating text. The datasets must already hold the final values,
+/// including calculation results. Forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
 pub(crate) fn relayout_changed_text(
     doc: &mut pdfcraft_cos::Document,
@@ -1287,7 +1285,7 @@ pub(crate) fn relayout_changed_text(
         .iter()
         .filter(|f| {
             use pdfcraft_forms::FieldKind as K;
-            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox)
+            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio)
         })
         .filter_map(|f| {
             let object = current.get(f.obj);
