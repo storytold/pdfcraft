@@ -114,6 +114,12 @@ fn scripts_read_a_nodes_events_through_the_som() {
         (format!("{b}.resolveNode('#event[2]').execute.executeType"), "import"),
         (format!("{b}.resolveNode('#event[3]').listen"), "refAndDescendents"),
         (format!("{b}.resolveNode('#event[3]').signData.operation"), "clear"),
+        // By name through the SOM, from the object and from the form (a child of that name
+        // would come first).
+        (format!("{b}.resolveNode('event__mouseUp').submit.target"), "http://example.invalid/in"),
+        ("xfa.resolveNode('form1.b.event__mouseUp.submit').format".into(), "pdf"),
+        (format!("{b}.resolveNodes('event__click').length"), "1"),
+        (format!("String({b}.resolveNode('event__none'))"), "null"),
         // An object without events has none.
         ("xfa.resolveNodes('form1.s1.t.#event[*]').length".into(), "0"),
         ("String(xfa.resolveNode('form1.s1.t.#event'))".into(), "null"),
@@ -173,6 +179,28 @@ fn exec_event_runs_the_handler_on_its_own_node_before_the_caller_goes_on() {
     let o = run_on(&f, "xfa.resolveNode('form1.s1.a').execEvent('enter')", C);
     assert_eq!(o.error, None, "{o:?}");
     assert_eq!(values(&o), [("form1[0].s1[0].t[0]".to_string(), "mine2".to_string())]);
+}
+
+/// `xfa.resolveNode` in a handler resolves from the handler's own node, and a field named `node`
+/// is reached by its name like any other.
+#[test]
+fn a_handlers_xfa_resolve_node_and_a_field_named_node_resolve_from_its_object() {
+    let mut f = form(vec![script_event(
+        "click",
+        "event__click",
+        true,
+        "xfa.resolveNode('t').rawValue = 'via xfa'; node.rawValue = typeof node.rawValue; xfa.resolveNodes('t').length",
+    )]);
+    f.children[0].children.push(field("node", "form1[0].s1[0]", vec![]));
+    let o = run_on(&f, "xfa.resolveNode('form1.s1.a').execEvent('click'); xfa.resolveNode('t').somExpression", C);
+    assert_eq!(o.error, None, "{o:?}");
+    // The caller's own `xfa.resolveNode` still resolves from the caller once the handler is done.
+    assert_eq!(o.result.as_deref(), Some("form1[0].s2[0].t[0]"));
+    assert_eq!(
+        values(&o),
+        [("form1[0].s1[0].t[0]".to_string(), "via xfa".to_string()), ("form1[0].s1[0].node[0]".to_string(), "object".to_string())]
+    );
+    assert!(o.console.is_empty(), "{:?}", o.console);
 }
 
 /// A FormCalc handler (no `contentType`, p. 827), a calculation's result becoming the value, a

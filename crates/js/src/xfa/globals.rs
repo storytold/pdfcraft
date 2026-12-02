@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::host::host;
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
-use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use super::nodes::{node_index, node_object, noop, resolve_from, resolve_som, sink};
 use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, Source, arg, data_object, function, js_string, platform,
     printd, printf, printx, s, scand, text,
@@ -172,10 +172,17 @@ fn zero(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 }
 
 /// `xfa.resolveNode(som)`, or `xfa.resolveNodes(som)` when `many`, resolving from the node the
-/// script runs on.
+/// script runs on when it is called: a handler `execEvent` runs resolves from its own node.
 fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
-    let current = host(ctx)?.borrow().current;
-    resolver(ctx, current, many)
+    fn one(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let current = host(ctx)?.borrow().current;
+        resolve_from(ctx, current, false, args)
+    }
+    fn all(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let current = host(ctx)?.borrow().current;
+        resolve_from(ctx, current, true, args)
+    }
+    Ok(function(ctx, NativeFunction::from_fn_ptr(if many { all } else { one })).into())
 }
 
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,

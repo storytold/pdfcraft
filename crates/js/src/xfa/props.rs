@@ -815,6 +815,39 @@ pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usi
     Vec::new()
 }
 
+/// A SOM expression from node `from` that runs into an `<event>` by its name (`event__click`,
+/// `form1.b.event__click.submit`, XFA 3.3 p. 703): the objects the longest leading part names,
+/// the event of that name of each (a child of that name comes first, and then names no event),
+/// and the properties the rest names from it, as (node, path). Asked only for an expression that
+/// names no object and no property otherwise; empty past [`super::model::MAX_DEPTH`] steps.
+pub(crate) fn resolve_named_events(h: &XHost, from: usize, expr: &str) -> Vec<(usize, String)> {
+    let segs: Vec<&str> = expr.trim().split('.').collect();
+    if segs.len() > super::model::MAX_DEPTH {
+        return Vec::new();
+    }
+    for i in (0..segs.len()).rev() {
+        let (Some(head), Some(first), Some(rest)) = (segs.get(..i), segs.get(i), segs.get(i.saturating_add(1)..)) else { continue };
+        let name = first.trim();
+        let name = name.split('[').next().unwrap_or(name).trim();
+        if name.is_empty() || name.starts_with('#') || name.starts_with('$') {
+            continue;
+        }
+        let nodes = if head.is_empty() { vec![from] } else { super::resolve_som(h, from, &head.join(".")) };
+        let rest = rest.join(".");
+        let found: Vec<(usize, String)> = nodes
+            .into_iter()
+            .filter(|&n| super::child_named(h, n, name).is_none())
+            .filter_map(|n| named_event(h, n, name).map(|p| (n, p)))
+            .flat_map(|(n, p)| if rest.is_empty() { vec![p] } else { resolve(h, n, &p, &rest) }.into_iter().map(move |p| (n, p)))
+            .take(MAX_RESOLVED)
+            .collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
+}
+
 /// `resolveNode(som)` on a property: the first property the expression names, or null.
 fn resolve_one(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
     let (node, path) = prop_ref(r, ctx)?;

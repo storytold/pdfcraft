@@ -183,10 +183,11 @@ fn scoped(h: &XHost, node: usize, name: &str) -> Option<Scoped> {
 
 /// The scope a handler on `node` runs in (the object of a `with`): the names [`scoped`] finds,
 /// and, as unset, those the calling script's scope defines that the handler's lacks. Every other
-/// name (the script's own variables, the host's globals) is looked up as usual.
+/// name (the script's own variables, the host's globals) is looked up as usual. Its target keeps
+/// the node under the empty name, which no identifier is, so every name (a field called `node`
+/// too) is the traps' to answer.
 fn scope_object(ctx: &mut Context, node: usize) -> JsResult<JsValue> {
-    let target =
-        ObjectInitializer::new(ctx).property(js_string!("node"), JsValue::from(node as f64), boa_engine::property::Attribute::READONLY).build();
+    let target = ObjectInitializer::new(ctx).property(js_string!(""), JsValue::from(node as f64), boa_engine::property::Attribute::READONLY).build();
     let proxy = JsProxy::builder(target).has(scope_has).get(scope_get).build(ctx)?;
     Ok(proxy.into())
 }
@@ -202,7 +203,7 @@ fn scope_key(args: &[JsValue], ctx: &mut Context) -> JsResult<Option<(usize, Str
     if super::globals::RESERVED.contains(&name.as_str()) {
         return Ok(None);
     }
-    let node = arg(args, 0).as_object().map(|o| o.get(js_string!("node"), ctx)).transpose()?.map(|v| v.to_number(ctx)).transpose()?;
+    let node = arg(args, 0).as_object().map(|o| o.get(js_string!(""), ctx)).transpose()?.map(|v| v.to_number(ctx)).transpose()?;
     Ok(node.filter(|n| n.is_finite() && *n >= 0.0).map(|n| (n as usize, name)))
 }
 
