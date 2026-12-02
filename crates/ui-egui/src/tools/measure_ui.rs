@@ -867,7 +867,7 @@ fn export_csv(app: &mut PdfCraftApp) {
                 let Some(path) = picked.first_path() else { return };
                 // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
                 let written = match picked {
-                    Picked::Paths(_) => {
+                    Picked::Saved { .. } => {
                         craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
                     }
                     _ => app
