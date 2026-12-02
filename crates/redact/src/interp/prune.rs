@@ -264,9 +264,10 @@ pub(crate) struct FormsDrawn {
     /// Forms a page paints whenever it is shown: drawn with `Do` from its content, or shown as
     /// one of its annotations' appearances, and the forms those draw with `Do` in turn.
     pub(crate) painted: HashSet<ObjRef>,
-    /// Forms reached only through a tiling pattern, a soft mask's group or a Type 3 font's glyphs
+    /// Streams reached only through a tiling pattern, a soft mask's group or a Type 3 font's glyphs
     /// that some content selects (`scn`, `gs`, `Tf`). Selecting one paints nothing by itself, and
-    /// what is painted with it isn't followed, so such a form may or may not be shown.
+    /// what is painted with it isn't followed, so such a stream may or may not be shown. The
+    /// pattern cells and glyph procedures themselves are among them.
     pub(crate) selected: HashSet<ObjRef>,
 }
 
@@ -398,7 +399,7 @@ impl<'a> FormWalk<'a> {
         Some(())
     }
 
-    /// Note the form `r`, drawn from `scope`, and queue it.
+    /// Note the stream `r`, drawn from `scope`, and queue it.
     fn reach(&mut self, r: ObjRef, scope: usize, selected: bool) {
         let set = if selected { &mut self.forms.selected } else { &mut self.forms.painted };
         set.insert(r);
@@ -432,7 +433,7 @@ impl<'a> FormWalk<'a> {
         let patterns = res_dict(doc, &res, b"Pattern");
         for r in used.patterns.iter().filter_map(|n| patterns.get(n)).filter_map(Object::as_ref) {
             if stream(&Object::Ref(r)).is_some_and(|d| d.int(b"PatternType") == Some(1)) {
-                self.pending.push((r, scope, true));
+                self.reach(r, scope, true);
             }
         }
         let fonts = res_dict(doc, &res, b"Font");
@@ -470,7 +471,9 @@ impl<'a> FormWalk<'a> {
                 },
             };
             let procs = font.get(b"CharProcs").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
-            self.pending.extend(procs.iter().filter_map(|(_, v)| v.as_ref()).map(|r| (r, glyphs, true)));
+            for r in procs.iter().filter_map(|(_, v)| v.as_ref()) {
+                self.reach(r, glyphs, true);
+            }
         }
         Some(())
     }

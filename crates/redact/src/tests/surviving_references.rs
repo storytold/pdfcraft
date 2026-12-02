@@ -1126,6 +1126,51 @@ fn a_content_stream_reached_only_through_a_selected_pattern_or_soft_mask_refuses
     }
 }
 
+/// The original is not a form at all but an unmarked page's tiling pattern cell, painted with
+/// `scn`, or a Type 3 glyph procedure it shows. Either is drawn only through a selection, so
+/// Apply refuses rather than repoint the page's pattern or font at the redacted copy (#7922).
+#[test]
+fn a_content_stream_that_is_also_a_pattern_cell_or_glyph_refuses_the_redaction() {
+    let pattern = [
+        (b"PatternType".as_slice(), Object::Int(1)),
+        (b"PaintType", Object::Int(1)),
+        (b"TilingType", Object::Int(1)),
+        (b"XStep", Object::Int(300)),
+        (b"YStep", Object::Int(300)),
+    ];
+    let cases: [(&str, &str, &[u8], Vec<Vec<u8>>, &[(&[u8], Object)]); 2] = [
+        (
+            "a tiling pattern painted with scn",
+            "/Resources << /Font << /F1 6 0 R >> /Pattern << /P 5 0 R >> >>",
+            b"/Pattern cs /P scn 0 0 300 300 re f",
+            vec![],
+            &pattern,
+        ),
+        (
+            "a Type 3 glyph shown with Tj",
+            "/Resources << /Font << /T3 9 0 R >> >>",
+            b"BT /T3 10 Tf 100 100 Td (a) Tj ET",
+            vec![b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 5 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /Font << /F1 6 0 R >> >> >>".to_vec()],
+            &[],
+        ),
+    ];
+    for (case, resources, content, extra, dict) in cases {
+        let mut doc = content_another_page_names("", resources, content, extra);
+        // The original becomes a plain stream, or a pattern: no /Subtype /Form.
+        let original = ObjRef::new(5, 0);
+        let Object::Stream(mut s) = (*doc.get(original)).clone() else { panic!("{case}: no original stream") };
+        for key in [b"Type".as_slice(), b"Subtype"] {
+            s.dict.remove(key);
+        }
+        for (key, value) in dict {
+            s.dict.set(key.to_vec(), value.clone());
+        }
+        doc.set_existing(original, Object::Stream(s)).unwrap();
+        let out = apply(&mut doc, None);
+        assert!(matches!(out, Err(RedactError::Residue(_))), "{case}: {out:?}");
+    }
+}
+
 /// An unmarked annotation shows the original itself, as its normal appearance or a state of its
 /// down appearance, and no `Do` draws it: it stays for that annotation (#7922).
 #[test]
