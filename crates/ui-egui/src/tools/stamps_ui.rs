@@ -307,12 +307,12 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         );
         for event in out.events {
             match event {
-                CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     if let Some(PaletteKey::Stamp(i)) = keys.last() {
                         choose = Some(*i);
                     }
                 }
-                CollectionEvent::Selection(SelectionChange::Toggle(PaletteKey::Stamp(i))) => choose = Some(i),
+                CollectionEvent::Selection { change: SelectionChange::Toggle(PaletteKey::Stamp(i)), .. } => choose = Some(i),
                 _ => {}
             }
         }
