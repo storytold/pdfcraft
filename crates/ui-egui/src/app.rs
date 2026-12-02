@@ -337,6 +337,7 @@ impl PdfCraftApp {
             placed_signatures: Default::default(),
             managed_windows: false,
             document_window_count: 1,
+            open_document_window_count: 1,
             window_close_requested: false,
             window_close_ready: false,
             detach_request: None,

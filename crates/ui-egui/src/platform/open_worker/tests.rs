@@ -710,3 +710,52 @@ fn synthetic_docx() -> Vec<u8> {
     }
     writer.finish().expect("finish zip")
 }
+
+#[test]
+fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_backgrounded() {
+    for (encrypted, join_prompt, command, restore_again) in [
+        (false, false, None, false),
+        (false, false, Some("page.insert_blank"), false),
+        (true, false, Some("page.insert_blank"), false),
+        (true, true, Some("page.insert_blank"), false),
+        (false, false, Some("page.insert_blank"), true),
+    ] {
+        let mut rig = Rig::new();
+        let original = rig.h.state().active_ids().expect("existing PDF is active").1;
+        let original_pages = rig.h.state().session.get(original).unwrap().info.pages.len();
+        let bytes = if encrypted { encrypted_fixture() } else { fixture(2) };
+        let file = TempFile::new("background-command", "pdf", &bytes);
+        let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
+        rig.h.state_mut().reopen_path(&file.path(), destination, false);
+        if join_prompt {
+            rig.release();
+            assert!(rig.password_dialog());
+        }
+        let ctx = rig.h.ctx.clone();
+        rig.h.state_mut().open_path_then(&ctx, &file.path(), command);
+        if restore_again {
+            let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
+            rig.h.state_mut().reopen_path(&file.path(), destination, false);
+        }
+        if !join_prompt {
+            rig.release();
+        }
+        if encrypted {
+            assert!(rig.password_dialog());
+            rig.enter_password("tool-password");
+            rig.release();
+        }
+        let app = rig.h.state();
+        let opened = app.views.iter().find(|view| app.session.get(view.id).unwrap().path.as_deref() == Some(file.path().as_str())).unwrap().id;
+        let original_doc = app.session.get(original).unwrap();
+        assert_eq!(original_doc.info.pages.len(), original_pages, "the existing PDF must not receive the new file's command");
+        assert!(!original_doc.dirty, "the existing PDF remains unchanged");
+        if command.is_some() {
+            assert_eq!(app.active_ids().unwrap().1, opened, "the requested PDF becomes active before the edit");
+            assert!(app.session.get(opened).unwrap().dirty, "the command edits the requested PDF");
+        } else {
+            assert_eq!(app.active_ids().unwrap().1, original, "command-free session restore stays in the background");
+            assert!(!app.session.get(opened).unwrap().dirty);
+        }
+    }
+}

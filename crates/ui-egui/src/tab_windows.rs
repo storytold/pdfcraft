@@ -68,7 +68,10 @@ impl PdfCraftApp {
             && self.scan_clean_run.is_none()
             && self.export_status.is_none()
             && self.image_import.is_none()
-            && self.tab_with_key(key).and_then(|i| self.views.get(i)).is_some_and(|view| !self.ocr_verify.holds_reading_of(view.id))
+            && self.tab_with_key(key).and_then(|i| self.views.get(i)).is_some_and(|view| {
+                // A finished result is still owned by this window until its next drain.
+                !self.ocr_verify.holds_reading_of(view.id) && !self.text_copies.contains(&view.id) && self.text_copies.counts().finished == 0
+            })
     }
 
     /// Queue a move by view identity; the native host applies it after the window's pass.
@@ -186,9 +189,35 @@ mod native {
 
         fn update_window_count(&mut self) {
             self.root.document_window_count = self.windows.len() + 1;
+            self.root.open_document_window_count = self.windows.len() + usize::from(!self.root_hidden);
             for window in &mut self.windows {
                 window.app.document_window_count = self.root.document_window_count;
+                window.app.open_document_window_count = self.root.open_document_window_count;
             }
+        }
+
+        fn command_owner(&self) -> Option<u64> {
+            self.command_window
+                .filter(|key| self.windows.iter().any(|window| window.key == *key))
+                .or_else(|| self.root_hidden.then(|| self.windows.last().map(|window| window.key)).flatten())
+        }
+
+        fn reveal_root(&mut self, ctx: &egui::Context) {
+            if !self.root_hidden || self.root.views.is_empty() {
+                return;
+            }
+            if self.root.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Quit && guard.is_finished()) {
+                // The preceding close already saved its quit-time session. This
+                // reopened window starts a new close operation with its new work.
+                self.root.close_guard = None;
+                self.root.close_guard_dialog = None;
+                self.root.session_keeper.quit_cancelled();
+            }
+            self.closing_settings = None;
+            self.root_hidden = false;
+            self.update_window_count();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         fn sync_pending_paths(&self) {
@@ -261,6 +290,11 @@ mod native {
                 if app.window_close_ready && app.work_at_risk() {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
+                    if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Quit && guard.is_finished()) {
+                        app.close_guard = None;
+                        app.close_guard_dialog = None;
+                        app.session_keeper.quit_cancelled();
+                    }
                     ctx.request_repaint();
                 }
             }
@@ -372,15 +406,20 @@ mod native {
                 }
                 // The runtime's frame input is shared by the viewports and must be set
                 // before any pass starts. Commands belong to the focused document window.
-                let focused = self.windows.iter().position(|window| {
-                    window
-                        .viewport
-                        .filter(|viewport| *viewport != ViewportId::ROOT)
-                        .and_then(|viewport| input.viewports.get(&viewport))
-                        .is_some_and(|info| info.focused == Some(true))
-                });
+                let focused = self
+                    .windows
+                    .iter()
+                    .position(|window| {
+                        window
+                            .viewport
+                            .filter(|viewport| *viewport != ViewportId::ROOT)
+                            .and_then(|viewport| input.viewports.get(&viewport))
+                            .is_some_and(|info| info.focused == Some(true))
+                    })
+                    .filter(|_| !input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.focused == Some(true)));
                 self.command_window = focused.map(|index| self.windows[index].key);
-                if let Some(index) = focused {
+                self.command_window = self.command_owner();
+                if let Some(index) = self.command_window.and_then(|key| self.windows.iter().position(|window| window.key == key)) {
                     self.root.control_before_input(ctx);
                     with_shared(&mut self.root, &mut self.windows[index].app, |app| app.raw_input_hook(ctx, input));
                 } else {
@@ -395,12 +434,7 @@ mod native {
             }
             self.root.logic(ctx, frame);
             self.route_opens(ctx);
-            if self.root_hidden && !self.root.views.is_empty() {
-                self.root_hidden = false;
-                self.closing_settings = None;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
+            self.reveal_root(ctx);
             // The original window owns eframe's event loop. Its UI must keep mounting the
             // document windows even after the user closes or minimizes the original window.
             if !self.windows.is_empty() {
@@ -480,6 +514,7 @@ mod native {
                         self.root.close_tab(index);
                     }
                     self.root_hidden = true;
+                    self.update_window_count();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
             } else if self.root_hidden && self.windows.is_empty() {
@@ -685,6 +720,15 @@ mod native {
                 assert!(child.window_close_ready);
             }));
             assert!(host.root.window_close_ready);
+            // A completed save/discard flow can leave its finished Quit guard behind.
+            // New work in the same frame must receive another question in either window.
+            for (app, id) in [(&mut host.root, root_id), (&mut host.windows[0].app, child_id)] {
+                use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
+                let mut guard = CloseGuard::new(CloseScope::Quit, [id]);
+                assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(id));
+                assert_eq!(guard.discarded(), GuardStep::Finished);
+                app.close_guard = Some(guard);
+            }
             for id in [root_id, child_id] {
                 host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             }
@@ -692,10 +736,12 @@ mod native {
             assert!(!host.root.window_close_ready);
             assert!(!host.windows[0].app.window_close_ready);
             host.root.run_close_path(&ctx);
-            assert!(host.root.close_guard.is_some());
+            assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&root_id));
+            assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 child.run_close_path(&ctx);
-                assert!(child.close_guard.is_some());
+                assert_eq!(child.close_guard.as_ref().unwrap().current(), Some(&child_id));
+                assert!(child.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
                 assert!(child.session.get(child_id).unwrap().dirty);
             }));
             assert!(host.root.session.get(root_id).unwrap().dirty);
