@@ -9,7 +9,9 @@ impl PdfCraftApp {
     /// command states and host. eframe calls the hook once per frame, before the first pass, so
     /// a second pass of the same frame runs on what this call set and fires nothing twice.
     pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
-        if ctx.viewport_id() == egui::ViewportId::ROOT {
+        // The root owns the title-bar policy; apply preference changes only once.
+        if ctx.viewport_id() == egui::ViewportId::ROOT && self.applied_title_bar != Some(self.title_bar_choice) {
+            self.applied_title_bar = Some(self.title_bar_choice);
             self.set_title_bar_choice(ctx, self.title_bar_choice);
         }
         self.control_before_input(ctx);
