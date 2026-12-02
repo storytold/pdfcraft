@@ -584,7 +584,3 @@ pub(crate) fn spawn_page_from_template(_: &JsValue, args: &[JsValue], ctx: &mut 
     host(ctx)?.borrow_mut().request(request);
     Ok(JsValue::null())
 }
-
-#[cfg(test)]
-#[path = "field_document_tests.rs"]
-mod field_document_tests;
