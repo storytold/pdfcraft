@@ -131,7 +131,7 @@ pub enum XfaEffect {
     Relayout,
     /// `app.runtimeHighlight = on`.
     Highlight(bool),
-    /// `xfa.datasets.data.loadXML(…)`: the form's data is now this data element (XML, the
+    /// `loadXML(…)` on the data or the record: the form's data is now this data element (XML, the
     /// XFA data namespace declared on it), and the form is merged with it again.
     LoadData {
         xml: String,
