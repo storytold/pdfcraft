@@ -175,6 +175,10 @@ impl Actions {
                     None => iso_date(t).map_or_else(|| value.to_string(), |dt| format_date_in(dt, fmt, names)),
                 }
             }
+            // An XFA time field shows its meridiem as its picture's `A` does, in upper case (#8411 review).
+            (Format::Time(fmt), _) if self.xfa_date => {
+                parse_date(value, fmt).map_or_else(|| value.to_string(), |dt| format::format_date_meridiem(dt, fmt, names, ["AM", "PM"]))
+            }
             (f, _) => format_value_in(f, value, names),
         }
     }

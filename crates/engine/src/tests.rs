@@ -8976,6 +8976,22 @@ fn xfa_time_fields_show_their_picture_and_keep_canonical_times_in_the_data() {
     assert_eq!(value(&s, id2, "at"), vec!["after lunch".to_string()]);
 }
 
+/// The page draws an XFA time field's meridiem as its picture's `A` writes it, `PM`, not as
+/// Acrobat's `tt` does (`pm`), so the drawn text matches the field's value (#8607 review).
+#[test]
+fn an_xfa_time_field_draws_its_meridiem_in_upper_case() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let drawn = normal_appearance(&cos, widget.num);
+    assert!(drawn.contains("PM"), "the meridiem is drawn as the value shows it: {drawn}");
+    assert!(!drawn.contains("pm"), "not in Acrobat's lower case: {drawn}");
+}
+
 /// A time field nobody changed keeps its data as it is, with the seconds, fraction or zone its
 /// picture doesn't show (#8607 review: `14:30:00Z` was saved as `14:30:00`).
 #[test]
