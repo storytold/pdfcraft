@@ -182,7 +182,12 @@ impl Session {
         doc.edit_notices.clear();
         let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
-        let scope = scope_of(&edit);
+        // Comment insertion/deletion also shifts attachment sources. Keep Full in the
+        // history snapshot so undo restores the list even after its last item was deleted.
+        let mut scope = scope_of(&edit);
+        if scope == Scope::Comments && doc.info.attachments.iter().any(|a| matches!(a.source, pdfcraft_render::AttachmentSource::Annotation { .. })) {
+            scope = Scope::Full;
+        }
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
@@ -205,7 +210,10 @@ impl Session {
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
         }
-        let next = editor.cos.clone();
+        let mut next = editor.cos.clone();
+        if !crate::document::promote_direct_attachments(&mut next, &doc.info.attachments)?.is_empty() {
+            scope = Scope::Full;
+        }
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
             runner.runtime = doc.js_runtime.clone();
