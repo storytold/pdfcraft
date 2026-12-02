@@ -828,6 +828,9 @@ pub struct Attachment {
     /// The annotation's object, or the document attachment's file specification object.
     /// `None` for direct dictionaries, which have no object reference.
     pub object: Option<(u32, u16)>,
+    /// The embedded file stream's object, retained even for direct annotations and file
+    /// specifications. Streams are indirect objects (ISO 32000-2 section 7.3.8).
+    pub embedded_object: Option<(u32, u16)>,
 }
 
 /// Where an attachment lives (so its bytes can be fetched on demand).

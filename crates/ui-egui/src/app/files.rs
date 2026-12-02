@@ -593,7 +593,10 @@ impl PdfCraftApp {
                 // Already open: the tab opened from this attachment of this document (its bytes
                 // may have grown since, as a form laid out on open appends its layout).
                 let origin = (doc, d.attachment_identity(&att));
-                let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
+                let open_in = self.views.iter().position(|v| {
+                    v.from_attachment.as_ref().is_some_and(|(parent, identity)| *parent == doc && identity.matches(&origin.1))
+                        && self.session.get(v.id).is_some()
+                });
                 if let Some(i) = open_in {
                     self.active = Some(i);
                     return;
@@ -1075,11 +1078,9 @@ impl PdfCraftApp {
         let doc = match request.target {
             crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
             crate::tab_windows::WindowOpenTarget::Attachment { doc, identity } => {
-                if let Some(index) = self
-                    .session
-                    .get(doc)
-                    .and_then(|parent| parent.info.attachments.iter().position(|attachment| parent.attachment_identity(attachment) == identity))
-                {
+                if let Some(index) = self.session.get(doc).and_then(|parent| {
+                    parent.info.attachments.iter().position(|attachment| parent.attachment_identity(attachment).matches(&identity))
+                }) {
                     self.attachment_action_here(ctx, doc, index, true);
                 } else {
                     self.notify_tr("The attachment changed before it could be opened; select it again");
