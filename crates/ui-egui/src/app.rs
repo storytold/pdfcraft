@@ -676,6 +676,21 @@ impl PdfCraftApp {
         self.views.iter().any(|v| v.render_pending())
     }
 
+    /// `true` until the installed fonts have been found and catalogued, which the Format text
+    /// font field starts when it first shows. The field is shut ("Loading fonts…") while the
+    /// catalogue is built, and a list opened before that closes when it arrives, so a headless
+    /// test waits for this to be `false` before it opens the field.
+    pub fn installed_fonts_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.document_fonts.as_ref().is_none_or(|fonts| !fonts.catalog.is_ready())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     /// Check whether a tool group is pinned to Home.
     pub fn is_tool_pinned(&self, id: &str) -> bool {
         self.pinned_tools.iter().any(|t| t == id)
