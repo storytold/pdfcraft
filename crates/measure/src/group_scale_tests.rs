@@ -1,0 +1,253 @@
+use super::*;
+use crate::groups::{At, DEFAULT_GROUP, GroupEdit, apply, groups};
+use crate::{NewMeasurement, add, list};
+use pdfcraft_annot::Style;
+use pdfcraft_cos::{SaveOptions, write_full};
+use pdfcraft_testkit::Pdf;
+use std::sync::Arc;
+
+fn doc(page_extra: &str) -> Document {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page_extra} >>"))
+        .stream("", "");
+    Document::open(Arc::new(pdf.build())).unwrap()
+}
+fn meta() -> Meta {
+    Meta { date: Some("D:20261202120000Z".into()), id: "m".into() }
+}
+/// A 90-point vertical line at `x`, measured at 2 m per point.
+fn measure(d: &mut Document, x: f64) -> At {
+    let m = NewMeasurement {
+        page: 0,
+        kind: Kind::Distance,
+        points: vec![[x, 10.0], [x, 100.0]],
+        scale: Scale::new(2.0, "m", 2).unwrap(),
+        style: Style::default(),
+        label: String::new(),
+        author: "A".into(),
+    };
+    At { page: 0, index: add(d, &m, &meta()).unwrap() }
+}
+fn group(d: &mut Document, name: &str, members: Vec<At>) -> u32 {
+    let g = apply(d, &GroupEdit::Add { name: name.into() }, &meta()).unwrap();
+    if !members.is_empty() {
+        apply(d, &GroupEdit::Assign { group: g, members }, &meta()).unwrap();
+    }
+    g
+}
+fn annot(d: &Document, at: At) -> (ObjRef, Dict) {
+    crate::annot(d, at.page, at.index).unwrap()
+}
+fn value(d: &Document, at: At) -> (f64, String) {
+    let m = list(d).measurements.into_iter().find(|m| m.page == at.page && m.index == at.index).unwrap();
+    (m.reading.value, m.scale.unit)
+}
+fn text(d: &Document, at: At, key: &[u8]) -> String {
+    crate::text(d, &annot(d, at).1, key)
+}
+fn appearance(d: &Document, at: At) -> Option<Object> {
+    annot(d, at).1.get(b"AP").cloned()
+}
+fn set(d: &mut Document, group: u32, scale: GroupScale) {
+    apply(d, &GroupEdit::SetScale { group, scale }, &meta()).unwrap();
+}
+fn calibrated(per_point: f64, unit: Unit) -> GroupScale {
+    GroupScale { state: ScaleState::Calibrated { per_point }, ..GroupScale::default().with_unit(unit) }
+}
+fn reopen(d: &Document) -> Document {
+    Document::open(Arc::new(write_full(d, &SaveOptions::default()).unwrap())).unwrap()
+}
+fn listed(d: &Document, id: u32) -> crate::groups::GroupListing {
+    groups(d).groups.into_iter().find(|g| g.id == id).unwrap()
+}
+
+#[test]
+fn a_group_scale_measures_every_member_again_and_no_one_else() {
+    let mut d = doc("");
+    let (a, b, other) = (measure(&mut d, 10.0), measure(&mut d, 20.0), measure(&mut d, 30.0));
+    let g = group(&mut d, "Plan", vec![a, b]);
+    let (before, ap_before) = (text(&d, a, b"PCMeasureValue"), appearance(&d, a));
+    let other_before = annot(&d, other).1;
+    set(&mut d, g, calibrated(0.5, Unit::Metre));
+    for m in [a, b] {
+        let (v, unit) = value(&d, m);
+        assert!((v - 45.0).abs() < 1e-9 && unit == "m", "90 pt at 0.5 m per point");
+        assert_eq!(text(&d, m, b"Contents"), text(&d, m, b"PCMeasureValue"), "the shown value follows");
+    }
+    assert_ne!(text(&d, a, b"PCMeasureValue"), before);
+    assert_ne!(appearance(&d, a), ap_before, "the drawn value is redrawn");
+    assert_eq!(annot(&d, other).1, other_before, "a measurement in another group is untouched");
+}
+
+#[test]
+fn a_unit_change_keeps_every_real_length() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    let metres = calibrated(0.5, Unit::Metre);
+    set(&mut d, g, metres);
+    let (m, _) = value(&d, a);
+    set(&mut d, g, metres.with_unit(Unit::Millimetre));
+    let (mm, unit) = value(&d, a);
+    assert_eq!(unit, "mm");
+    assert!((mm - m * 1000.0).abs() < 1e-6, "{mm} mm is not {m} m");
+}
+
+#[test]
+fn true_size_measures_the_paper() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    set(&mut d, g, GroupScale { state: ScaleState::One, ..GroupScale::default().with_unit(Unit::Inch) });
+    let (v, _) = value(&d, a);
+    assert!((v - 1.25).abs() < 1e-9, "90 pt is 1.25 in, got {v}");
+}
+
+#[test]
+fn calibrating_from_a_known_length_makes_that_line_read_it() {
+    for (extra, user_unit) in [("", 1.0), ("/UserUnit 2", 2.0)] {
+        let mut d = doc(extra);
+        let (a, b) = (measure(&mut d, 10.0), measure(&mut d, 20.0));
+        let g = group(&mut d, "Plan", vec![a, b]);
+        let entry = ScaleEntry::Length { page: 0, from: [0.0, 0.0], to: [0.0, 45.0], length: 3.0, unit: Unit::Foot };
+        apply(&mut d, &GroupEdit::Calibrate { group: g, entry }, &meta()).unwrap();
+        let (v, unit) = value(&d, a);
+        assert_eq!(unit, "ft");
+        assert!((v - 6.0).abs() < 1e-9, "a line twice the calibrated one reads twice its length at UserUnit {user_unit}");
+        let per_point = listed(&d, g).scale.unwrap().per_point().unwrap();
+        assert!((per_point * 45.0 * user_unit - 3.0).abs() < 1e-9, "the stored scale is per point of paper");
+    }
+}
+
+#[test]
+fn calibrating_from_a_ratio() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    let entry = ScaleEntry::Ratio { paper: 1.0, real: 100.0, unit: Unit::Millimetre };
+    assert_eq!(preview(entry, 1.0).unwrap().label, "1:100");
+    apply(&mut d, &GroupEdit::Calibrate { group: g, entry }, &meta()).unwrap();
+    let (v, _) = value(&d, a);
+    assert!((v - 90.0 / 72.0 * 25.4 * 100.0).abs() < 1e-6, "90 pt at 1:100 is 3175 mm, got {v}");
+}
+
+#[test]
+fn degenerate_calibrations_are_refused_and_change_nothing() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    let before = annot(&d, a).1;
+    for entry in [
+        ScaleEntry::Length { page: 0, from: [5.0, 5.0], to: [5.0, 5.0], length: 1.0, unit: Unit::Metre },
+        ScaleEntry::Length { page: 0, from: [0.0, 0.0], to: [0.0, 10.0], length: 0.0, unit: Unit::Metre },
+        ScaleEntry::Length { page: 7, from: [0.0, 0.0], to: [0.0, 10.0], length: 1.0, unit: Unit::Metre },
+        ScaleEntry::Ratio { paper: 0.0, real: 1.0, unit: Unit::Metre },
+        ScaleEntry::Ratio { paper: 1.0, real: f64::NAN, unit: Unit::Metre },
+    ] {
+        assert!(apply(&mut d, &GroupEdit::Calibrate { group: g, entry }, &meta()).is_err(), "{entry:?}");
+    }
+    assert_eq!(annot(&d, a).1, before);
+}
+
+#[test]
+fn moving_a_measurement_measures_it_with_its_new_group() {
+    let mut d = doc("");
+    let (a, b) = (measure(&mut d, 10.0), measure(&mut d, 20.0));
+    let plan = group(&mut d, "Plan", vec![]);
+    set(&mut d, plan, calibrated(0.5, Unit::Metre));
+    let unset = group(&mut d, "Unset", vec![]);
+    apply(&mut d, &GroupEdit::Assign { group: plan, members: vec![a] }, &meta()).unwrap();
+    assert!((value(&d, a).0 - 45.0).abs() < 1e-9);
+    let kept = value(&d, a);
+    apply(&mut d, &GroupEdit::Assign { group: unset, members: vec![a] }, &meta()).unwrap();
+    assert_eq!(value(&d, a), kept, "a group with no scale leaves its members' own");
+    // Deleting a group moves its members, and they take the scale of the group they land in.
+    apply(&mut d, &GroupEdit::Assign { group: unset, members: vec![b] }, &meta()).unwrap();
+    apply(&mut d, &GroupEdit::Delete { group: unset, move_to: Some(plan) }, &meta()).unwrap();
+    assert!((value(&d, b).0 - 45.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_measurement_another_application_drew_keeps_its_value_and_is_reported() {
+    let mut d = doc("");
+    let (a, foreign) = (measure(&mut d, 10.0), measure(&mut d, 20.0));
+    let r = annot(&d, foreign).0;
+    d.update_dict(r, |x| {
+        x.remove(b"PCMeasureValue");
+    })
+    .unwrap();
+    let before = annot(&d, foreign).1;
+    let g = group(&mut d, "Plan", vec![a, foreign]);
+    set(&mut d, g, calibrated(0.5, Unit::Metre));
+    assert_eq!(annot(&d, foreign).1, before);
+    assert_eq!(listed(&d, g).kept, 1);
+    assert_eq!(listed(&d, DEFAULT_GROUP).kept, 0);
+}
+
+#[test]
+fn text_a_user_wrote_in_the_note_is_kept() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let r = annot(&d, a).0;
+    d.update_dict(r, |x| x.set(b"Contents".to_vec(), PdfString::text("north wall"))).unwrap();
+    let g = group(&mut d, "Plan", vec![a]);
+    set(&mut d, g, calibrated(0.5, Unit::Metre));
+    assert_eq!(text(&d, a, b"Contents"), "north wall");
+}
+
+#[test]
+fn fractions_feet_and_inches_and_a_decimal_comma_show_in_the_value() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    // 90 pt at 1/48 ft per point is 1.875 ft: 1 ft 10 1/2 in.
+    set(&mut d, g, GroupScale { state: ScaleState::Calibrated { per_point: 1.0 / 48.0 }, ..GroupScale::default().with_unit(Unit::FeetInches) });
+    let shown = text(&d, a, b"PCMeasureValue");
+    assert!(shown.contains("ft") && shown.contains("in") && shown.contains("1/2"), "{shown}");
+    // 90 pt at 0.505 m per point is 45.45 m.
+    set(&mut d, g, GroupScale { comma: true, ..calibrated(0.505, Unit::Metre) });
+    assert!(text(&d, a, b"PCMeasureValue").contains("45,45"), "{}", text(&d, a, b"PCMeasureValue"));
+}
+
+#[test]
+fn the_scale_is_saved_in_the_shared_record_layout() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    let scale = GroupScale { fraction: Fraction::Fraction { denominator: 16, reduce: false }, ..calibrated(0.25, Unit::Inch) };
+    set(&mut d, g, scale);
+    let d = reopen(&d);
+    assert_eq!(listed(&d, g).scale, Some(scale));
+    let mut d = d;
+    set(&mut d, g, GroupScale { state: ScaleState::One, ..scale });
+    assert_eq!(listed(&reopen(&d), g).scale.map(|s| s.state), Some(ScaleState::One), "a scale value is not left behind");
+}
+
+#[test]
+fn a_scale_that_cant_be_shown_is_refused() {
+    let mut d = doc("");
+    let g = group(&mut d, "Plan", vec![]);
+    for bad in [
+        calibrated(0.0, Unit::Metre),
+        calibrated(f64::INFINITY, Unit::Metre),
+        GroupScale { fraction: Fraction::Decimal { places: MAX_PLACES + 1 }, ..GroupScale::default() },
+        GroupScale { fraction: Fraction::Fraction { denominator: 0, reduce: true }, ..GroupScale::default() },
+    ] {
+        assert!(apply(&mut d, &GroupEdit::SetScale { group: g, scale: bad }, &meta()).is_err(), "{bad:?}");
+    }
+    assert_eq!(listed(&d, g).scale, Some(GroupScale::default()));
+}
+
+#[test]
+fn a_stored_scale_that_cant_be_read_is_none_so_nothing_is_measured_with_a_guess() {
+    let d = doc("");
+    let mut calibrated_without_value = Dict::new();
+    calibrated_without_value.set(b"Scale".to_vec(), Object::name("calibrated"));
+    let mut unknown_unit = Dict::new();
+    unknown_unit.set(b"Unit".to_vec(), PdfString::text("furlong"));
+    for stored in [calibrated_without_value, unknown_unit] {
+        assert_eq!(GroupScale::read(&d, &stored), None, "{stored:?}");
+    }
+}

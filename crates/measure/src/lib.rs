@@ -3,6 +3,7 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod group_scale;
 pub mod groups;
 pub mod number_format;
 pub mod snap;
@@ -546,15 +547,7 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
 
 fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
     let scale = scale_of(doc, d, scales)?;
-    let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
-    let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
-    let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
-    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
-        return Err(invalid("invalid measurement vertex count"));
-    }
-    let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
-    let points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
-    validate_geometry(kind, &points)?;
+    let points = vertices(doc, d, kind)?;
     let reading = reading(kind, &points, &scale)?;
     Ok(Measurement {
         page,
@@ -566,6 +559,19 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
         scale,
         reading,
     })
+}
+/// A measurement annotation's points: a line's `/L` ends, a path's `/Vertices`, checked.
+fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
+    let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
+    let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
+    let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
+    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
+        return Err(invalid("invalid measurement vertex count"));
+    }
+    let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
+    let points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    validate_geometry(kind, &points)?;
+    Ok(points)
 }
 /// Every measurement annotation. One that can't be read is reported in `unsupported`
 /// rather than failing the whole list.

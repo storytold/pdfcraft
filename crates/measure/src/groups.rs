@@ -13,8 +13,12 @@
 //! Geometry is written when an entry is created and not refreshed after a move or reshape; the
 //! annotation stays the source of truth.
 //!
+//! A group's scale and number format ([`group_scale`]) are set on its entry; setting them, or
+//! moving a measurement into the group, measures its members again with them.
+//!
 //! Group [`DEFAULT_GROUP`] always exists. A measurement the record does not name is in it. An
 //! entry whose annotation is no longer on any page is dropped at the next write.
+use super::group_scale::{self, GroupScale, ScaleEntry, ScaleState};
 use super::{MAX_ANNOTATIONS, MAX_POINTS, MeasureError, Result, invalid};
 use pdfcraft_annot::Meta;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
@@ -94,6 +98,11 @@ pub struct GroupListing {
     pub id: u32,
     pub name: String,
     pub members: Vec<At>,
+    /// `None` when the stored scale can't be read; members keep their own scales then.
+    pub scale: Option<GroupScale>,
+    /// Members that keep their own scale and value whatever the group's: measurements another
+    /// application drew, or whose geometry can't be read.
+    pub kept: usize,
 }
 
 /// Every group, plus whether the record was written by a newer build (read-only then).
@@ -124,6 +133,17 @@ pub enum GroupEdit {
     Assign {
         group: u32,
         members: Vec<At>,
+    },
+    /// Set a group's scale and number format.
+    SetScale {
+        group: u32,
+        scale: GroupScale,
+    },
+    /// Set a group's scale from a known length or a ratio, keeping its number format unless the
+    /// unit changes.
+    Calibrate {
+        group: u32,
+        entry: ScaleEntry,
     },
 }
 
@@ -265,12 +285,17 @@ fn kind_token(doc: &Document, r: ObjRef) -> Option<&'static [u8]> {
 /// names in a group that no longer exists, are listed in [`DEFAULT_GROUP`].
 pub fn groups(doc: &Document) -> Groups {
     let record = read(doc);
-    let mut listing: Vec<GroupListing> = record.groups.iter().map(|g| GroupListing { id: g.id, name: g.name.clone(), members: Vec::new() }).collect();
+    let mut listing: Vec<GroupListing> = record
+        .groups
+        .iter()
+        .map(|g| GroupListing { id: g.id, name: g.name.clone(), members: Vec::new(), scale: scale_of(doc, &record, g.id), kept: 0 })
+        .collect();
     let slot: HashMap<u32, usize> = listing.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
     let pages = on_pages(doc);
     for (r, at) in pages.measurements {
         if let Some(g) = slot.get(&record.group_of(r)).and_then(|i| listing.get_mut(*i)) {
             g.members.push(at);
+            g.kept += usize::from(group_scale::redrawable(doc, r).is_none());
         }
     }
     Groups { groups: listing, read_only: record.read_only() || pages.truncated }
@@ -286,14 +311,70 @@ pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
     if record.capped || on_pages(doc).truncated {
         return Err(invalid("the document has more measurement groups or annotations than PdfCraft can change"));
     }
+    let before: HashMap<ObjRef, u32> = on_pages(doc).measurements.iter().map(|(r, _)| (*r, record.group_of(*r))).collect();
     let id = match edit {
         GroupEdit::Add { name } => add_group(&mut record, name)?,
         GroupEdit::Rename { group, name } => rename_group(&mut record, *group, name)?,
         GroupEdit::Delete { group, move_to } => delete_group(doc, &mut record, *group, *move_to)?,
         GroupEdit::Assign { group, members } => assign(doc, &mut record, *group, members)?,
+        GroupEdit::SetScale { group, scale } => set_scale(&mut record, *group, *scale)?,
+        GroupEdit::Calibrate { group, entry } => calibrate(doc, &mut record, *group, *entry)?,
     };
+    // Members whose group, or whose group's scale, changed.
+    let rescaled = matches!(edit, GroupEdit::SetScale { .. } | GroupEdit::Calibrate { .. }).then_some(id);
+    let changed: Vec<(ObjRef, usize, u32)> = on_pages(doc)
+        .measurements
+        .into_iter()
+        .map(|(r, at)| (r, at.page, record.group_of(r)))
+        .filter(|(r, _, g)| Some(*g) == rescaled || before.get(r) != Some(g))
+        .collect();
     write(doc, &record, meta)?;
+    remeasure(doc, &record, &changed, meta)?;
     Ok(id)
+}
+
+/// The scale stored on `group`, as a new group's defaults when it has none.
+fn scale_of(doc: &Document, record: &Record, group: u32) -> Option<GroupScale> {
+    let g = record.group(group)?;
+    GroupScale::read(doc, &group_dict(record, g))
+}
+
+fn set_scale(record: &mut Record, group: u32, scale: GroupScale) -> Result<u32> {
+    known(record, group)?;
+    scale.validate()?;
+    let mut d = record.group(group).map(|g| group_dict(record, g)).unwrap_or_default();
+    scale.write(&mut d);
+    record.group_dicts.insert(group, d);
+    Ok(group)
+}
+
+fn calibrate(doc: &Document, record: &mut Record, group: u32, entry: ScaleEntry) -> Result<u32> {
+    known(record, group)?;
+    let user_unit = match entry {
+        ScaleEntry::Length { page, .. } => {
+            pdfcraft_model::pages(doc).get(page).map(|p| p.user_unit(doc)).ok_or_else(|| invalid("the calibration page does not exist"))?
+        }
+        ScaleEntry::Ratio { .. } => 1.0,
+    };
+    let preview = group_scale::preview(entry, user_unit)?;
+    let base = scale_of(doc, record, group).unwrap_or_default();
+    let base = if base.unit == preview.unit { base } else { base.with_unit(preview.unit) };
+    set_scale(record, group, GroupScale { state: ScaleState::Calibrated { per_point: preview.per_point }, ..base })
+}
+
+/// Measure each of `members` (annotation, page, group) again with its group's scale. A group
+/// whose scale was never set, or can't be read, leaves its members as they are.
+fn remeasure(doc: &mut Document, record: &Record, members: &[(ObjRef, usize, u32)], meta: &Meta) -> Result<()> {
+    let user_units: Vec<f64> = pdfcraft_model::pages(doc).iter().map(|p| p.user_unit(doc)).collect();
+    let mut scales: HashMap<u32, Option<GroupScale>> = HashMap::new();
+    for (r, page, group) in members {
+        let stored = *scales.entry(*group).or_insert_with(|| scale_of(doc, record, *group));
+        let (Some(stored), Some(&user_unit)) = (stored, user_units.get(*page)) else { continue };
+        if let Some(scale) = stored.scale(user_unit)? {
+            group_scale::remeasure(doc, *r, &scale, meta)?;
+        }
+    }
+    Ok(())
 }
 
 fn checked_name(record: &Record, name: &str, except: Option<u32>) -> Result<String> {

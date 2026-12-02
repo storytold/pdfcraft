@@ -11419,6 +11419,44 @@ fn measurement_groups_are_saved_with_their_members() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A group's scale, set from a known length and then a unit change, measures its members again
+/// as one undo step each, and the value is in the saved file.
+#[test]
+fn a_group_scale_measures_its_members_again_in_one_undo_step() {
+    let dir = workdir("measure-group-scale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let value =
+        |a: &mut Automation, doc: u64, i: usize| ok(a, "measure_list", json!({"doc":doc}))["measurements"][i]["reading"]["value"].as_f64().unwrap();
+    let (first, other) = (value(&mut a, doc, 0), value(&mut a, doc, 1));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let member = json!({"page": list["measurements"][0]["page"], "index": list["measurements"][0]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[member]}));
+    // The member is 80 points long; a 40-point line is stated to be 2 m.
+    let set = ok(&mut a, "measure_group_calibrate", json!({"doc":doc,"group":group,"page":1,"points":[[100,20],[100,60]],"distance":2,"unit":"m"}));
+    assert_eq!(set["kept"], 0);
+    let metres = value(&mut a, doc, 0);
+    assert!((metres - 4.0).abs() < 1e-9, "{metres}");
+    assert_ne!(metres, first);
+    assert_eq!(value(&mut a, doc, 1), other, "a measurement outside the group keeps its value");
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"mm"}));
+    assert!((value(&mut a, doc, 0) - metres * 1000.0).abs() < 1e-6, "a unit change keeps the length");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert!((value(&mut a, doc, 0) - metres).abs() < 1e-9, "undo took back the unit change alone");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"scaled.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"scaled.pdf"}))["doc"].as_u64().unwrap();
+    assert!((value(&mut a, reopened, 0) - metres).abs() < 1e-9);
+    let groups = ok(&mut a, "measure_groups", json!({"doc":reopened}));
+    let site = groups["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "calibrated");
+    assert_eq!(site["scale"]["unit"], "m");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measurements_calibrate_draw_save_reopen_and_export() {
     let dir = workdir("measurements");

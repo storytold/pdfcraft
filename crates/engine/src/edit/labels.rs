@@ -236,6 +236,8 @@ impl Edit {
                 pdfcraft_measure::groups::GroupEdit::Rename { .. } => "Rename measurement group",
                 pdfcraft_measure::groups::GroupEdit::Delete { .. } => "Delete measurement group",
                 pdfcraft_measure::groups::GroupEdit::Assign { .. } => "Move to measurement group",
+                pdfcraft_measure::groups::GroupEdit::SetScale { .. } => "Set measurement group scale",
+                pdfcraft_measure::groups::GroupEdit::Calibrate { .. } => "Calibrate measurement group",
             }),
             Edit::AddAnnotation(a) => Label::of(add_annotation(&a.shape)),
             Edit::AddCustomStamp { .. } => Label::of("Add stamp"),
