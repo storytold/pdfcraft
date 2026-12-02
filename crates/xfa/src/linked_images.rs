@@ -4,7 +4,7 @@
 //! 3.3 pp. 257–258, "Storing Images Inside PDF"). Only that tree is looked in: as the spec warns,
 //! a form that isn't trusted must not have its links followed outside the file.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use pdfcraft_cos::{Document, ObjRef, Object};
 
@@ -58,7 +58,7 @@ fn terminal_ref(doc: &Document, o: &Object) -> Option<ObjRef> {
 
 /// The `XFAImages` name tree: each name, as text, and the object it names.
 fn names(doc: &Document) -> HashMap<String, Object> {
-    let mut walk = Walk { doc, out: HashMap::new(), seen: HashSet::new(), visited: 0, pairs: 0 };
+    let mut walk = Walk { doc, out: HashMap::new(), seen: HashMap::new(), visited: 0, pairs: 0 };
     let Some(root) = doc.root() else { return walk.out };
     let catalog = doc.resolve(&Object::Ref(root));
     if let Some(names) = catalog.as_dict().and_then(|c| c.get(b"Names")) {
@@ -76,7 +76,7 @@ fn names(doc: &Document) -> HashMap<String, Object> {
 struct Walk<'a> {
     doc: &'a Document,
     out: HashMap<String, Object>,
-    seen: HashSet<ObjRef>,
+    seen: HashMap<ObjRef, usize>,
     visited: usize,
     /// Pairs looked at so far, repeats included.
     pairs: usize,
@@ -97,9 +97,10 @@ impl Walk<'_> {
             let Some(target) = terminal_ref(self.doc, node) else {
                 return;
             };
-            if !self.seen.insert(target) {
+            if self.seen.get(&target).is_some_and(|&shallowest| shallowest <= depth) {
                 return;
             }
+            self.seen.insert(target, depth);
         }
         let doc = self.doc;
         with_resolved(doc, node, |node| {
@@ -339,6 +340,62 @@ mod tests {
             Some(&Node::Draw(Box::new(Draw {
                 common: Common::default(),
                 value: Value::Image { content_type: "image/png".into(), data: b"PNGDATA".to_vec(), href: Some("logo.png".into()) },
+            })))
+        );
+    }
+
+    #[test]
+    fn shallower_branch_walks_kids_of_node_first_seen_at_max_depth() {
+        let mut doc = Document::new_empty();
+        let img_stream = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"PNGDATA".to_vec())));
+        let mut leaf_dict = Dict::new();
+        leaf_dict.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::literal(b"deep.png".to_vec())), Object::Ref(img_stream)]));
+        let leaf_ref = doc.add(Object::Dict(leaf_dict));
+
+        let mut shared_dict = Dict::new();
+        shared_dict.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(leaf_ref)]));
+        let shared_ref = doc.add(Object::Dict(shared_dict));
+
+        // Build a 31-node chain under Kids[0] so `shared_ref` is first visited at depth 32
+        // (where `leaf_ref` at depth 33 is skipped), then referenced directly at depth 1.
+        let mut chain = shared_ref;
+        for _ in 0..31 {
+            let mut d = Dict::new();
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(chain)]));
+            chain = doc.add(Object::Dict(d));
+        }
+
+        let mut root_tree = Dict::new();
+        root_tree.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(chain), Object::Ref(shared_ref)]));
+        let root_tree_ref = doc.add(Object::Dict(root_tree));
+
+        let mut names_dict = Dict::new();
+        names_dict.set(b"XFAImages".to_vec(), Object::Ref(root_tree_ref));
+        let names_ref = doc.add(Object::Dict(names_dict));
+
+        let root_ref = doc.root().expect("empty document has a root");
+        let mut catalog = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+        catalog.set(b"Names".to_vec(), Object::Ref(names_ref));
+        doc.set(root_ref, Object::Dict(catalog));
+
+        let mut tpl = Template {
+            root: Subform {
+                children: vec![Node::Draw(Box::new(Draw {
+                    common: Common::default(),
+                    value: Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("deep.png".into()) },
+                }))],
+                ..Subform::default()
+            },
+            ..Template::default()
+        };
+
+        let warnings = resolve(&mut tpl, &doc);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            tpl.root.children.first(),
+            Some(&Node::Draw(Box::new(Draw {
+                common: Common::default(),
+                value: Value::Image { content_type: "image/png".into(), data: b"PNGDATA".to_vec(), href: Some("deep.png".into()) },
             })))
         );
     }
