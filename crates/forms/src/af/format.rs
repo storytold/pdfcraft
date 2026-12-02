@@ -422,8 +422,9 @@ fn read_date(english: &str, fmt: &str, names: &DateNames, year: Option<i32>, cen
     let mut nums: VecDeque<String> = VecDeque::new();
     let mut month_name: Option<u32> = None;
     let mut cur = String::new();
-    // A word that is neither a month, a weekday nor am/pm (a year in other digits, "abc"): it is
-    // left out of the date, so no year is filled in where it stands.
+    // A word that is neither a month, a weekday nor am/pm (a year in other digits, "abc"), or a
+    // second month name that differs from the first ("10 Oct Nov"): it is left out of the date,
+    // so no year is filled in where it stands.
     let mut unread_word = false;
     let flush = |cur: &mut String, nums: &mut VecDeque<String>, month: &mut Option<u32>, unread: &mut bool| {
         if cur.is_empty() {
@@ -432,6 +433,9 @@ fn read_date(english: &str, fmt: &str, names: &DateNames, year: Option<i32>, cen
         if cur.starts_with(|c: char| c.is_ascii_digit()) {
             nums.push_back(std::mem::take(cur));
         } else if let Some(m) = month_named(cur, names) {
+            if month.is_some_and(|first| first != m) {
+                *unread = true;
+            }
             *month = Some(m);
         } else if !ignored_word(cur, names) {
             *unread = true;

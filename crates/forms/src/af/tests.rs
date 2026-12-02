@@ -580,6 +580,9 @@ fn a_completed_year_takes_no_time_or_word_and_reads_back() {
     assert!(in_2026("dmyyyy", "1.2").is_err(), "122026 can't be read back as 1 February");
     assert_eq!(in_2026("dmyyyy", "1.2.2026"), Ok("1.2.2026".into()));
     assert_eq!(in_2026("ddmmyyyy", "10.10"), Ok("10102026".into()), "fixed widths read back");
+    assert!(in_2026("dd mmm yyyy", "10 Oct Nov").is_err(), "two months: which one was meant is not known");
+    assert_eq!(in_2026("dd mmm yyyy", "10 Nov"), Ok("10 Nov 2026".into()));
+    assert_eq!(in_2026("dd mmm yyyy", "10 Nov Nov"), Ok("10 Nov 2026".into()), "the same month twice");
 }
 
 /// The time starts at a number typed after a space and followed by ':', not at a colon that a
