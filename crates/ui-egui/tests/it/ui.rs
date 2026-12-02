@@ -1642,8 +1642,16 @@ fn long_german_tool_labels_stay_within_the_sidebar() {
     // A long sub-tool name must stop before its status chip, not paint over the PDF.
     h.set_option("tool", "protect").unwrap();
     h.run_steps(4);
-    let item =
-        painted_text(&h).into_iter().find(|(s, ..)| s == "Ausgeblendete Informationen entfernen").expect("long translated sub-tool is painted");
+    let label = "Ausgeblendete Informationen entfernen";
+    let row = h.get_by_role_and_label(egui::accesskit::Role::ListItem, label).rect();
+    // The framework now submits a shortened galley to egui, while accessibility keeps the full label.
+    let item = painted_text(&h)
+        .into_iter()
+        .find(|(text, _, bounds)| {
+            let prefix = text.trim_end_matches('…');
+            !prefix.is_empty() && label.starts_with(prefix) && row.contains(bounds.center())
+        })
+        .expect("the translated sub-tool has a painted label in its accessible row");
     assert!(item.2.right() <= 330.0, "translated tool item runs past the sidebar: {:?}", item.2);
 }
 
@@ -1766,6 +1774,121 @@ fn the_combine_tab_does_not_move_and_documents_stay_in_order() {
     let first = h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").rect();
     drag_named_tab(&mut h, "Combine files", first.left_center() - egui::vec2(10.0, 0.0), true);
     assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn tab_group_collapsing_and_expanding_harness() {
+    use egui::accesskit::Role;
+    let mut h = three_tab_harness();
+    let gid = h.state_mut().create_tab_group("Project".into(), pdfcraft_ui_egui::TabGroupColor::Cyan);
+    h.state_mut().add_tab_to_group(0, gid);
+    h.state_mut().add_tab_to_group(1, gid);
+    h.run_steps(3);
+
+    // Both grouped tabs and last tab are visible
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "last.pdf").is_some());
+
+    // Collapse the group
+    h.state_mut().toggle_group_collapsed(gid);
+    h.run_steps(3);
+
+    // Grouped tabs are collapsed into the pill
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "last.pdf").is_some());
+
+    // Expand the group again
+    h.state_mut().toggle_group_collapsed(gid);
+    h.run_steps(3);
+
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "last.pdf").is_some());
+
+    // Clicking the group pill collapses and expands the group
+    h.get_by_role_and_label(Role::Tab, "Project").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_none());
+
+    h.get_by_role_and_label(Role::Tab, "Project").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_some());
+
+    // Secondary-clicking the group pill opens the group editor popover
+    h.get_by_role_and_label(Role::Tab, "Project").click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Group name").is_some());
+    assert!(h.query_by_label("New tab in group").is_some());
+    assert!(h.query_by_label("Ungroup").is_some());
+    assert!(h.query_by_label("Close group").is_some());
+
+    // Clicking Ungroup disbands the group and closes the editor popover
+    h.get_by_role_and_label(Role::Button, "Ungroup").click();
+    h.run_steps(3);
+    assert!(h.state().tab_groups.is_empty());
+    assert_eq!(h.state().views[0].group, None);
+    assert_eq!(h.state().views[1].group, None);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Group name").is_none());
+}
+
+#[test]
+fn tab_dragging_between_grouped_tabs_adopts_group() {
+    let mut h = three_tab_harness();
+    let gid = h.state_mut().create_tab_group("Work".into(), pdfcraft_ui_egui::TabGroupColor::Green);
+    h.state_mut().add_tab_to_group(0, gid);
+    h.state_mut().add_tab_to_group(1, gid);
+    h.run_steps(3);
+
+    // doc 0 and 1 are in group, doc 2 is ungrouped
+    assert_eq!(h.state().views[0].group, Some(gid));
+    assert_eq!(h.state().views[1].group, Some(gid));
+    assert_eq!(h.state().views[2].group, None);
+
+    // Drag last.pdf between doc 0 and doc 1
+    let last_key = h.state().views[2].view_key();
+    let tab = |h: &Harness<'static, PdfCraftApp>, name: &str| h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect();
+    let to = tab(&h, "first.pdf").right_center() + egui::vec2(2.0, 0.0);
+    drag_named_tab(&mut h, "last.pdf", to, true);
+
+    // last.pdf was dropped between two members of the group, so it adopted the group!
+    assert_eq!(h.state().views[1].view_key(), last_key);
+    assert_eq!(h.state().views[1].group, Some(gid));
+}
+
+#[test]
+fn pinned_tabs_cannot_be_closed_with_middle_click() {
+    let mut h = three_tab_harness();
+    h.state_mut().set_tab_pinned(0, true);
+    h.run_steps(3);
+
+    assert!(h.state().views[0].pinned);
+    let initial_count = h.state().views.len();
+
+    // Middle click on pinned tab
+    let pinned_rect = h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf (pinned)").rect();
+    h.event(egui::Event::PointerMoved(pinned_rect.center()));
+    h.event(egui::Event::PointerButton {
+        pos: pinned_rect.center(),
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: pinned_rect.center(),
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+
+    // Tab was NOT closed because pinned tabs stay protected
+    assert_eq!(h.state().views.len(), initial_count);
+    assert!(h.state().views[0].pinned);
 }
 
 /// The Edit tab turns on Edit text & images at once, as Acrobat does, so every paragraph and image
@@ -2078,4 +2201,39 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
     assert_eq!(h.state().recent.len(), 2, "reveal must not remove missing recent files");
     assert_eq!(h.state().recent[1].path, expected);
     assert!(!posted_notices(&h).is_empty(), "the selected path is checked and the reveal error is shown");
+}
+
+#[test]
+fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
+    use craft::ui::testing::windows::set_os;
+    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        set_os(&cc.egui_ctx, Os::Windows);
+        crate::control::new_app()
+    });
+    h.run_steps(6);
+    let strip = h.get_by_label("Documents").rect();
+    let open = h.get_by_label("Open…").rect();
+    let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
+    assert!(strip.contains(empty) && !open.contains(empty));
+    let button = |pressed| egui::Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.hover_at(empty);
+    h.run_steps(1);
+    for _ in 0..2 {
+        support::input::one_frame(&mut h, [button(true)]);
+        support::input::one_frame(&mut h, [button(false)]);
+    }
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(
+        commands.contains(&egui::ViewportCommand::Maximized(true)),
+        "title gap at {empty:?}, strip {strip:?}, Open {open:?}, emitted {commands:?}"
+    );
+    h.run_steps(4);
+    support::input::one_frame(&mut h, [button(true)]);
+    support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
+    assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::StartDrag));
 }
