@@ -206,6 +206,8 @@ pub struct DocView {
     pub close_requested: bool,
     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
     pub snapshot: Option<Snapshot>,
+    /// Whether this document tab has been detached into its own window (view.multiple-windows).
+    pub detached: bool,
     /// Previous view / Next view: pages visited before (and after, once going back).
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
@@ -622,6 +624,7 @@ impl DocView {
             disk_changed: false,
             close_requested: false,
             snapshot: None,
+            detached: false,
             back: Vec::new(),
             forward: Vec::new(),
             interface: Default::default(),
@@ -703,6 +706,7 @@ impl DocView {
         fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
         fresh.snapshot = self.snapshot.clone();
         fresh.close_requested = self.close_requested;
+        fresh.detached = self.detached;
         // What the document asked to hide, and what is hidden now (F8), belong to the tab.
         fresh.interface = self.interface;
         // Still presenting, with the display to go back to on leaving.

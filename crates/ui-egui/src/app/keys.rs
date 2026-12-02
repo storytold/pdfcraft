@@ -5,6 +5,9 @@ impl PdfCraftApp {
     /// are the chords of `view.select_tool` and `view.hand_tool`; the held Space is the tool host's
     /// momentary Hand) and the tool host has taken its tools' keys.
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            return;
+        }
         // Dialogs and prompts are modal: nothing runs underneath them (⌘W closed the file behind
         // Preferences, #870).
         if self.modal_open() || self.prompts.full_screen.is_some() {

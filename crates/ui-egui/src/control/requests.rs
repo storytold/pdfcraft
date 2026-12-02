@@ -42,7 +42,25 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
         "ui.commands" => Ok(app.commands()),
         "ui.panel" | "ui.dock.reset" => app.panel(method == "ui.dock.reset", p),
         "ui.command" if str_param("id")? == "ui.panel" => app.panel(false, p.get("params").unwrap_or(p)),
+        "ui.command" if str_param("id")? == "ui.detach" => {
+            let sub = p.get("params").unwrap_or(p);
+            let id = parse_doc_or_tab(sub, app, "ui.detach")?;
+            app.detach(id)
+        }
+        "ui.command" if str_param("id")? == "ui.attach" => {
+            let sub = p.get("params").unwrap_or(p);
+            let id = parse_doc_or_tab(sub, app, "ui.attach")?;
+            app.attach(id)
+        }
         "ui.command" => app.command(ctx, str_param("id")?),
+        "ui.detach" | "ui.tab.detach" => {
+            let id = parse_doc_or_tab(p, app, method)?;
+            app.detach(id)
+        }
+        "ui.attach" | "ui.tab.attach" => {
+            let id = parse_doc_or_tab(p, app, method)?;
+            app.attach(id)
+        }
         "ui.set" => {
             let value = match p.get("value") {
                 Some(Value::String(s)) => s.clone(),
@@ -94,4 +112,28 @@ fn only_params(p: &Value, method: &str, allowed: &[&str]) -> Result<(), String> 
         return Err(format!("{method}: unknown parameter {key:?}"));
     }
     Ok(())
+}
+fn parse_doc_or_tab(p: &Value, app: &PdfCraftApp, method: &str) -> Result<pdfcraft_engine::DocId, String> {
+    only_params(p, method, &["doc", "id", "tab", "index", "params"])?;
+    if let Some(doc_val) = p.get("doc") {
+        let id_num = doc_val
+            .as_u64()
+            .or_else(|| doc_val.as_str().and_then(|s| s.parse::<u64>().ok()))
+            .ok_or_else(|| format!("{method}: doc id must be an integer"))?;
+        return Ok(pdfcraft_engine::DocId(id_num));
+    }
+    if let Some(tab_val) = p.get("tab").or_else(|| p.get("index")) {
+        let tab_num = tab_val
+            .as_u64()
+            .or_else(|| tab_val.as_str().and_then(|s| s.parse::<u64>().ok()))
+            .ok_or_else(|| format!("{method}: tab index must be a non-negative integer"))?;
+        let tab_idx = usize::try_from(tab_num).map_err(|_| format!("{method}: tab index out of range"))?;
+        return app.doc_id_from_tab(tab_idx).ok_or_else(|| format!("{method}: tab index {tab_idx} out of range"));
+    }
+    if let Some(id_val) = p.get("id")
+        && let Some(id_num) = id_val.as_u64().or_else(|| id_val.as_str().and_then(|s| s.parse::<u64>().ok()))
+    {
+        return Ok(pdfcraft_engine::DocId(id_num));
+    }
+    Err(format!("{method}: pass doc id (doc) or tab index (tab)"))
 }

@@ -38,6 +38,8 @@ pub(crate) enum Action {
         tab: u64,
         down: bool,
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    Detach(DocId),
 }
 
 /// Reveal a local file without opening it or changing document/Recent state. The file manager call
@@ -152,6 +154,10 @@ impl crate::PdfCraftApp {
                 }
             }
             Action::Rename(id) => self.start_rename(ctx, id),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Detach(id) => {
+                self.detach_tab(id);
+            }
         }
     }
 }

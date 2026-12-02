@@ -97,6 +97,45 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
     let response = output.response.response.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    if place == Place::Main && app.views.len() > 1 {
+        let drag_id = ui.scope_id().with("tear_off_drag_doc");
+        let payload_doc = egui::DragAndDrop::payload::<ListDrag<StripTab>>(ui.ctx())
+            .and_then(|drag| drag.keys.first().cloned())
+            .and_then(|k| match k {
+                StripTab::View(key) => app.tab_with_key(key).and_then(|idx| app.views.get(idx)).map(|v| v.id),
+                _ => None,
+            })
+            .or_else(|| {
+                ui.input(|i| i.pointer.primary_down().then_some(i.pointer.press_origin()).flatten()).and_then(|origin| {
+                    output.tab_rects.iter().find_map(|(k, r)| match k {
+                        StripTab::View(key) if r.contains(origin) => app.tab_with_key(*key).and_then(|idx| app.views.get(idx)).map(|v| v.id),
+                        _ => None,
+                    })
+                })
+            });
+        let tracked_doc = if let Some(doc) = payload_doc {
+            ui.data_mut(|d| d.insert_temp(drag_id, doc));
+            Some(doc)
+        } else {
+            ui.data(|d| d.get_temp::<pdfcraft_engine::DocId>(drag_id))
+        };
+        if let Some(doc_id) = tracked_doc {
+            let released = ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
+            if let Some(p) = ui.ctx().pointer_latest_pos()
+                && !response.rect.expand(15.0).contains(p)
+            {
+                if released {
+                    app.detach_tab(doc_id);
+                    ui.data_mut(|d| d.remove::<pdfcraft_engine::DocId>(drag_id));
+                } else {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+            } else if released {
+                ui.data_mut(|d| d.remove::<pdfcraft_engine::DocId>(drag_id));
+            }
+        }
+    }
     handle_strip_output(app, ui, place, &entries, output);
     show_group_editor(app, ui, place, &seen_groups, &group_rects);
     show_tab_context_menu(app, ui, place, &response);
@@ -108,6 +147,9 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
 
     for index in app.tabs_in(place) {
         let Some(view) = app.views.get(index) else { continue };
+        if view.detached {
+            continue;
+        }
         if let Some(gid) = view.group {
             if seen_groups.insert(gid)
                 && let Some(g) = app.group(gid)
@@ -524,6 +566,13 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         }
         if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: true });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = doc
+            && app.views.len() > 1
+            && MenuItem::new(tl!("Move to New Window").to_string()).show(ui).ran
+        {
+            chosen = Some(Action::Detach(id));
         }
         ui.separator();
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran

@@ -42,6 +42,9 @@
 //! - `ui.open {path}`: open a file. A file whose tab is already open focuses it
 //!   (`"focused": true`) instead of adding a tab; native opens report `pending: true` until
 //!   they complete and are listed in `ui.state.pending_opens`; only a failed open replies `Err`.
+//! - `ui.detach {doc? | tab?}`: detach a document tab into an independent window viewport
+//!   by `doc` (DocId) or `tab` (index). Fails if the document is the only open tab or on WASM.
+//! - `ui.attach {doc? | tab?}`: re-attach a detached tab back to the primary window's tab strip.
 //! - `ui.screenshot {region?}`: PNG of the window (base64 in `base64`), optionally cropped to a rect.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,6 +62,8 @@ use crate::PdfCraftApp;
 
 mod host;
 mod requests;
+
+pub use host::PdfCraftControl;
 
 /// The token the next `ui.screenshot` is admitted under; each differs from every pending one.
 static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);

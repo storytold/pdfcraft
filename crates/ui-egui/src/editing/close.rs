@@ -43,7 +43,11 @@ impl PdfCraftApp {
         }
         for i in (0..self.views.len()).rev() {
             if !self.has_unsaved_work(i) {
+                let detached = self.views.get(i).filter(|v| v.detached).map(|v| v.id);
                 self.close_tab(i);
+                if let Some(doc) = detached {
+                    ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(("detached-doc", doc)), egui::ViewportCommand::Close);
+                }
             }
         }
         let dirty = self.dirty_documents();
@@ -154,13 +158,15 @@ impl PdfCraftApp {
     /// Request a normal application exit, preserving every unsaved document until answered.
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
-    pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+    pub fn request_quit(&mut self, ctx: &egui::Context) -> bool {
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;
         }
         let dirty = self.dirty_documents();
         if dirty.is_empty() {
+            self.allow_quit = true;
+            self.close_detached_viewports(ctx);
             close_root_window(ctx);
             return true;
         }
@@ -192,6 +198,8 @@ impl PdfCraftApp {
             return CloseDecision::Hold;
         }
         self.shutdown_recovery();
+        self.allow_quit = true;
+        self.close_detached_viewports(ctx);
         CloseDecision::Close
     }
 
@@ -291,9 +299,12 @@ impl PdfCraftApp {
             }
             return;
         };
-        // Bring the document forward: what's typed in its form is committed and saved with it,
-        // and a field that rejects the value is shown where the user can fix it.
-        self.active = Some(index);
+        // Bring the document forward if it's docked in the main window: what's typed in its form
+        // is committed and saved with it, and a field that rejects the value is shown where the
+        // user can fix it. Detached windows keep their own viewport.
+        if self.views.get(index).is_some_and(|v| !v.detached) {
+            self.active = Some(index);
+        }
         // `save_then` returns false both for a save that waits for the user and for one that did
         // not start, so the failure end is its `failed` continuation, never the return value.
         self.save_then(ctx, index, SaveTarget::InPlace, move |app, ctx| app.guard_saved(ctx, doc), move |app, ctx| app.guard_save_failed(ctx, doc));
@@ -325,7 +336,11 @@ impl PdfCraftApp {
                 }
                 return;
             }
+            let detached = self.views.get(i).filter(|v| v.detached).map(|v| v.id);
             self.close_tab(i);
+            if let Some(doc) = detached {
+                ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(("detached-doc", doc)), egui::ViewportCommand::Close);
+            }
         }
         if !current {
             return;
@@ -346,7 +361,11 @@ impl PdfCraftApp {
         if self.hold_close_for_ocr_review(index) {
             return true;
         }
+        let detached = self.views.get(index).is_some_and(|v| v.detached);
         self.close_tab(index);
+        if detached {
+            ctx.send_viewport_cmd_to(egui::ViewportId::from_hash_of(("detached-doc", doc)), egui::ViewportCommand::Close);
+        }
         false
     }
 
@@ -357,6 +376,8 @@ impl PdfCraftApp {
         // Keep the completed quit until the window closes: settings still need the session saved
         // before the guard closed its documents.
         if finished && self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
+            self.allow_quit = true;
+            self.close_detached_viewports(ctx);
             close_root_window(ctx);
             return;
         }
@@ -365,6 +386,15 @@ impl PdfCraftApp {
             return;
         }
         self.session_keeper.quit_cancelled();
+    }
+
+    fn close_detached_viewports(&self, ctx: &egui::Context) {
+        for view in &self.views {
+            if view.detached {
+                let id = egui::ViewportId::from_hash_of(("detached-doc", view.id));
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
+            }
+        }
     }
 
     /// Whether leaving would lose work: a document with unsaved changes, or an OCR review not yet

@@ -367,6 +367,7 @@ impl PdfCraftApp {
             restore_last_view: true,
             last_views: Vec::new(),
             last_session: Default::default(),
+            allow_quit: false,
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
@@ -535,6 +536,54 @@ impl PdfCraftApp {
 
     pub fn active_ids(&self) -> Option<(usize, DocId)> {
         self.active.and_then(|i| self.views.get(i).map(|v| (i, v.id)))
+    }
+
+    /// Returns the index of the nearest docked (non-detached) view to `target`.
+    /// Searches at or after `target` first, then before `target`.
+    pub(crate) fn nearest_docked_tab(&self, target: usize) -> Option<usize> {
+        if let Some(idx) = (target..self.views.len()).find(|&i| self.views.get(i).is_some_and(|v| !v.detached)) {
+            return Some(idx);
+        }
+        let limit = target.min(self.views.len());
+        (0..limit).rfind(|&i| self.views.get(i).is_some_and(|v| !v.detached))
+    }
+
+    /// Detaches a document tab into its own window (view.multiple-windows).
+    pub fn detach_tab(&mut self, id: DocId) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.views.len() <= 1 {
+                return;
+            }
+            if let Some(i) = self.views.iter().position(|v| v.id == id) {
+                self.views[i].detached = true;
+                if self.active == Some(i) || self.active.is_some_and(|a| self.views.get(a).is_some_and(|v| v.detached)) {
+                    self.active = self.nearest_docked_tab(i);
+                }
+            }
+        }
+    }
+
+    /// Re-attaches a detached document tab back to the main window's tab strip.
+    pub fn attach_tab(&mut self, id: DocId) {
+        if let Some(i) = self.views.iter().position(|v| v.id == id) {
+            self.views[i].detached = false;
+            self.active = Some(i);
+        }
+    }
+
+    /// Returns the list of document IDs that are currently detached in separate window viewports.
+    pub fn detached_viewports(&self) -> Vec<DocId> {
+        self.views.iter().filter(|v| v.detached).map(|v| v.id).collect()
+    }
+
+    /// Returns whether the specified document tab is currently detached.
+    pub fn is_tab_detached(&self, id: DocId) -> bool {
+        self.views.iter().find(|v| v.id == id).is_some_and(|v| v.detached)
     }
 
     /// The right panel showing, as the dock has it.
@@ -833,7 +882,7 @@ impl PdfCraftApp {
         // opening a modal/palette, or returning to a window that lost focus.
         let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
         for (index, view) in self.views.iter_mut().enumerate() {
-            let shut = blocked || self.active != Some(index);
+            let shut = if view.detached { self.close_guard.is_some() } else { blocked || self.active != Some(index) };
             view.session.objects.set_input_blocked(shut);
             if shut {
                 view.left_screen();
@@ -895,6 +944,7 @@ impl PdfCraftApp {
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
         chrome::shell(self, ui);
+        self.show_detached_windows(&ctx);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
         self.shortcuts(&ctx);
@@ -946,4 +996,101 @@ impl PdfCraftApp {
             self.all_tools_full = false;
         }
     }
+}
+
+impl PdfCraftApp {
+    /// Shows any detached document windows in their own viewports (view.multiple-windows).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_detached_windows(&mut self, ctx: &egui::Context) {
+        let detached_ids: Vec<pdfcraft_engine::DocId> = self.views.iter().filter(|v| v.detached).map(|v| v.id).collect();
+        if detached_ids.is_empty() {
+            return;
+        }
+        for doc_id in detached_ids {
+            let Some(idx) = self.views.iter().position(|v| v.id == doc_id) else { continue };
+            let is_dirty = self.session.get(doc_id).is_some_and(|d| d.dirty);
+            let display_name = self.session.get(doc_id).map(|d| d.display_name()).unwrap_or_default();
+            let title = crate::canvas::tab_label(self, idx).unwrap_or(display_name);
+            let viewport_id = egui::ViewportId::from_hash_of(("detached-doc", doc_id));
+            let builder = egui::ViewportBuilder::default()
+                .with_title(format!("{title} — PdfCraft"))
+                .with_inner_size([900.0, 700.0])
+                .with_min_inner_size([400.0, 300.0]);
+
+            let mut reattach = false;
+            let mut close_clean = false;
+
+            ctx.show_viewport_immediate(viewport_id, builder, |child_ui, _class| {
+                let close_requested = child_ui.input(|i| i.raw.viewports.get(&viewport_id).is_some_and(|v| v.close_requested()));
+                if close_requested && !self.allow_quit {
+                    if self.has_unsaved_work(idx) {
+                        child_ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        if !self.close_guard.as_ref().is_some_and(|g| g.current() == Some(&doc_id)) {
+                            self.begin_close(child_ui.ctx(), craft::quit::CloseScope::Close, vec![doc_id]);
+                        }
+                    } else {
+                        close_clean = true;
+                        return;
+                    }
+                }
+                let visuals = child_ui.visuals().clone();
+                egui::Panel::top("detached_header")
+                    .frame(egui::Frame::NONE.fill(visuals.panel_fill).inner_margin(egui::Margin::symmetric(8, 4)))
+                    .show(child_ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&title).strong().size(13.0));
+                            if is_dirty {
+                                ui.label(egui::RichText::new(tl!("(edited)")).size(11.0).color(visuals.weak_text_color()));
+                            }
+                            if let (Some(view), Some(doc)) = (self.views.get(idx), self.session.get(doc_id)) {
+                                let p = view.current().saturating_add(1).to_string();
+                                let n = doc.info.pages.len().to_string();
+                                let zoom = format!("{:.0}", view.view.zoom * 100.0);
+                                let readout = i18n::fmt(tl!("Page {p} of {n} • {zoom}%"), &[("p", &p), ("n", &n), ("zoom", &zoom)]);
+                                ui.label(egui::RichText::new(readout).size(11.0).color(visuals.weak_text_color()));
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(tl!("Re-attach Tab")).clicked() {
+                                    reattach = true;
+                                }
+                            });
+                        });
+                    });
+
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(visuals.extreme_bg_color)).show(child_ui, |ui| {
+                    crate::canvas::document_area(self, idx, ui);
+                });
+
+                self.process_pending_edits_for(child_ui.ctx(), idx);
+
+                if !self.close_guard.as_ref().is_some_and(|g| g.current() == Some(&doc_id)) {
+                    let redo = child_ui.input_mut(|i| {
+                        i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z))
+                            || i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z))
+                            || i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y))
+                            || i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Y))
+                    });
+                    let undo = !redo
+                        && child_ui.input_mut(|i| {
+                            i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z))
+                                || i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Z))
+                        });
+                    if redo {
+                        self.redo_in(child_ui.ctx(), idx);
+                    } else if undo {
+                        self.undo_in(child_ui.ctx(), idx);
+                    }
+                }
+            });
+
+            if reattach {
+                self.attach_tab(doc_id);
+            } else if close_clean {
+                self.close_tab(idx);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn show_detached_windows(&mut self, _ctx: &egui::Context) {}
 }
