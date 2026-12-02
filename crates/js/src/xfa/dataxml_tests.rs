@@ -30,8 +30,24 @@ fn form() -> XfaNode {
 }
 
 fn go(script: &str, datasets: Option<&str>) -> XfaOutcome {
-    let ev = XfaEvent { activity: "click".into(), target: "form1[0].who[0]".into(), datasets: datasets.map(Arc::from), ..Default::default() };
+    go_with(script, datasets, true)
+}
+
+/// `go`, saying whether the caller read the datasets for the script.
+fn go_with(script: &str, datasets: Option<&str>, read: bool) -> XfaOutcome {
+    let ev = XfaEvent {
+        activity: "click".into(),
+        target: "form1[0].who[0]".into(),
+        datasets: datasets.map(Arc::from),
+        datasets_read: read,
+        ..Default::default()
+    };
     run_xfa(script, &ev, &XfaDoc::default(), &form(), Limits::default())
+}
+
+/// The error name a script caught from `call`, or `ok`.
+fn caught(call: &str) -> String {
+    format!("(function () {{ try {{ {call}; return 'ok'; }} catch (e) {{ return e.name; }} }})()")
 }
 
 fn eval(script: &str) -> String {
@@ -97,13 +113,86 @@ fn save_xml_declares_the_namespaces_the_node_uses() {
     );
 }
 
-/// A form without datasets saves empty data; a datasets packet that can't be read does too.
+/// A form without datasets saves empty data and takes loads.
 #[test]
-fn data_that_is_missing_or_unreadable_saves_as_empty_data() {
-    for datasets in [None, Some("<xfa:datasets"), Some("<other/>")] {
-        let o = go("xfa.datasets.data.saveXML() + '|' + xfa.record.saveXML()", datasets);
+fn a_form_without_datasets_saves_empty_data_and_takes_loads() {
+    let o = go("xfa.datasets.data.saveXML() + '|' + xfa.record.saveXML()", None);
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.result.as_deref(),
+        Some(
+            format!(
+                "{DECL}<xfa:data {NS}
+/>|"
+            )
+            .as_str()
+        )
+    );
+    let o = go("xfa.data.loadXML('<x><a>1</a></x>')", None);
+    assert_eq!(loaded(&o), [format!("<xfa:data {NS}><a>1</a></xfa:data>").as_str()], "{o:?}");
+}
+
+/// A datasets packet that can't be read (past the cap, not XML, no datasets element) is not
+/// empty data: saving it and adding to it throw, and nothing is loaded, so the form's data is
+/// never replaced by what was loaded alone. Overwriting the whole data still works.
+#[test]
+fn data_that_cannot_be_read_is_neither_saved_nor_added_to() {
+    for datasets in ["", "<xfa:datasets", "<other/>"] {
+        let script = [
+            caught("xfa.datasets.data.saveXML()"),
+            caught("xfa.record.saveXML()"),
+            caught("xfa.data.loadXML('<x><a>1</a></x>')"),
+            caught("xfa.record.loadXML('<x><a>1</a></x>', true, true)"),
+        ]
+        .join(" + '|' + ");
+        let o = go(&script, Some(datasets));
         assert_eq!(o.error, None, "{datasets:?}");
-        assert_eq!(o.result.as_deref(), Some(format!("{DECL}<xfa:data {NS}\n/>|").as_str()), "{datasets:?}");
+        assert_eq!(o.result.as_deref(), Some("GeneralError|GeneralError|GeneralError|GeneralError"), "{datasets:?}");
+        assert!(loaded(&o).is_empty(), "{datasets:?}");
+        let o = go("xfa.data.loadXML('<form1/>', true, true)", Some(datasets));
+        assert_eq!(loaded(&o), [format!("<xfa:data {NS}/>").as_str()], "{datasets:?}");
+    }
+}
+
+/// A script whose method name is built at run time isn't handed the data: its calls throw and
+/// load nothing, rather than add to empty data and replace the form's data with it.
+#[test]
+fn data_not_handed_to_the_script_is_neither_saved_nor_loaded() {
+    let script =
+        [caught("xfa.data[['save', 'XML'].join('')]()"), caught("xfa.data[['load', 'XML'].join('')]('<x><extra>1</extra></x>')")].join(" + '|' + ");
+    let o = go_with(&script, None, false);
+    assert_eq!(o.result.as_deref(), Some("GeneralError|GeneralError"), "{o:?}");
+    assert!(loaded(&o).is_empty());
+}
+
+/// The data, the record and `$data` reached through `resolveNode` save and load as the
+/// `xfa.datasets.data` and `xfa.record` objects do.
+#[test]
+fn the_data_reached_through_resolve_node_saves_and_loads() {
+    assert_eq!(eval("xfa.resolveNode('xfa.datasets.data').saveXML() == xfa.datasets.data.saveXML()"), "true");
+    assert_eq!(eval("xfa.resolveNode('$data').saveXML() == xfa.data.saveXML()"), "true");
+    assert_eq!(eval("xfa.resolveNode('xfa.record').saveXML() == xfa.record.saveXML()"), "true");
+    assert_eq!(eval("xfa.resolveNode('$record').form1.who.rawValue"), "Ann & Bo");
+    let o = go("xfa.resolveNode('xfa.datasets.data').loadXML('<form1/>', true, true)", Some(DATASETS));
+    assert_eq!(loaded(&o), [format!("<xfa:data {NS}/>").as_str()]);
+}
+
+/// A load that would nest the data deeper than the importer takes (64 levels, the data element
+/// counted) throws and loads nothing; one at the limit loads.
+#[test]
+fn load_xml_refuses_data_deeper_than_the_importer_takes() {
+    let nested = |levels: usize| format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels));
+    // Under the data element: 63 levels make 64.
+    let o = go(&format!("xfa.data.loadXML('{}', false, true)", nested(63)), Some(DATASETS));
+    assert_eq!(loaded(&o).len(), 1, "{:?}", o.error);
+    for script in [
+        format!("xfa.data.loadXML('{}', false, true)", nested(64)),
+        // Under the record, one level further down, with the root left out: 64 make 65.
+        format!("xfa.record.loadXML('{}', true, true)", nested(64)),
+    ] {
+        let o = go(&caught(&script), Some(DATASETS));
+        assert_eq!(o.result.as_deref(), Some("GeneralError"), "{:?}", o);
+        assert!(loaded(&o).is_empty());
     }
 }
 

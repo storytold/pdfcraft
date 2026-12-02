@@ -1088,9 +1088,16 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A script that saves or loads the data as XML gets the datasets as they stand: what
         // earlier scripts changed is written first. Only the event's own script is looked at,
         // as it is all that runs (script objects in `<variables>` are not run here).
-        let datasets = if ev.script.contains("saveXML") || ev.script.contains("loadXML") {
+        // A script that builds the name at run time gets no data, and its call throws rather than
+        // work on empty data.
+        let datasets_read = ev.script.contains("saveXML") || ev.script.contains("loadXML");
+        let datasets = if datasets_read {
             self.flush()?;
-            pdfcraft_xfa::datasets_text(self.doc).map(Arc::from)
+            // A packet that can't be read goes over as empty text, which the script reads as such.
+            match pdfcraft_xfa::datasets_text(self.doc) {
+                Ok(text) => text.map(Arc::from),
+                Err(_) => Some(Arc::from("")),
+            }
         } else {
             None
         };
@@ -1101,6 +1108,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
             datasets,
+            datasets_read,
         };
         let tpl = self.tpl;
         let root = match &self.js_root {

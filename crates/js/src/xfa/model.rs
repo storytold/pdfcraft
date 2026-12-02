@@ -70,9 +70,14 @@ pub struct XfaEvent {
     /// a message asks the user when the viewer can ask ([`crate::xfa_session::XfaSession::with_prompts`]),
     /// and otherwise gets its buttons' safe default.
     pub answers: Vec<Option<String>>,
-    /// The form's datasets packet as text, for `saveXML` and `loadXML` on the data (`None`: the
-    /// form has none, and its data reads as empty). Read only when a script asks for it.
+    /// The form's datasets packet as text, for `saveXML` and `loadXML` on the data, when
+    /// [`XfaEvent::datasets_read`] says the caller read it: `None` then means the form has none,
+    /// and its data reads as empty; text that isn't a datasets element (empty text, say) is a
+    /// packet that couldn't be read.
     pub datasets: Option<std::sync::Arc<str>>,
+    /// Whether the caller read the datasets for this script. When it didn't, `saveXML` and
+    /// `loadXML` on the data throw rather than work on data the script was never given.
+    pub datasets_read: bool,
 }
 
 /// About the document.

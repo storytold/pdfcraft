@@ -45,6 +45,16 @@ pub(super) fn data_root_object(ctx: &mut Context, record: bool) -> JsResult<JsVa
     Ok(proxy.into())
 }
 
+/// Whether `expr` names the data (`false`) or the record (`true`) whole, as `xfa.datasets.data`
+/// and `xfa.record` do; `$record` reads as the form root as before, and now also as the record.
+fn data_root_expr(expr: &str) -> Option<bool> {
+    match expr.trim() {
+        "xfa.datasets.data" | "$data" | "xfa.data" | "datasets.data" => Some(false),
+        "xfa.record" | "$record" => Some(true),
+        _ => None,
+    }
+}
+
 /// Which data node the object `target` stands for, if it is one ([`data_root_object`]).
 fn data_node_of(target: &JsValue, ctx: &mut Context) -> JsResult<Option<DataNode>> {
     let Some(o) = target.as_object() else { return Ok(None) };
@@ -414,6 +424,10 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
         let from = key.get(js_string!("from"), ctx)?.to_number(ctx)? as usize;
         let many = key.get(js_string!("many"), ctx)?.to_boolean();
         let expr = text(&arg(args, 0), ctx)?;
+        // The data itself, named whole: the object whose `saveXML` and `loadXML` work on it.
+        if !many && let Some(record) = data_root_expr(&expr) {
+            return data_root_object(ctx, record);
+        }
         let found = resolve_som(&host(ctx)?.borrow(), from, &expr);
         // An expression that runs into an object's properties (`ui.#textEdit`, `border.edge[1]`),
         // for some of the objects it names at least: a child named as the property comes first

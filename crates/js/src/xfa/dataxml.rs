@@ -30,8 +30,13 @@ const MAX_DATA_NODES: usize = 1_000_000;
 /// The datasets as a script sees them: the caller's packet, read on first use.
 #[derive(Default)]
 pub(crate) struct DataXml {
+    /// Whether the caller handed the datasets over at all ([`super::XfaEvent::datasets_read`]).
+    given: bool,
     source: Option<Arc<str>>,
     tree: Option<El>,
+    /// A packet was handed over but can't be read (past the size cap, not XML, no datasets
+    /// element): the data here is a stand-in, which no load may be added to and no save may give.
+    unreadable: bool,
 }
 
 /// Which node a `saveXML` writes.
@@ -81,13 +86,24 @@ fn is_xfa(el: &El, local: &str, scope: &[(String, String)]) -> bool {
 }
 
 impl DataXml {
-    pub(crate) fn new(source: Option<Arc<str>>) -> DataXml {
-        DataXml { source, tree: None }
+    /// The datasets the caller handed over: `None` when it didn't, `Some(None)` when the form
+    /// has none.
+    pub(crate) fn new(source: Option<Option<Arc<str>>>) -> DataXml {
+        DataXml { given: source.is_some(), source: source.flatten(), tree: None, unreadable: false }
     }
 
-    /// The datasets element, read from the packet the first time. A packet that can't be read
-    /// (or none) reads as datasets with empty data, so a script never fails on the form's own
-    /// data.
+    /// Why the data can't be used as it stands, if it can't: the caller didn't hand it over, or
+    /// its packet can't be read.
+    fn unusable(&mut self) -> Option<&'static str> {
+        if !self.given {
+            return Some("the form's data was not handed to this script (its method was named at run time)");
+        }
+        self.datasets();
+        self.unreadable.then_some("the form's data could not be read")
+    }
+
+    /// The datasets element, read from the packet the first time. No packet reads as datasets
+    /// with empty data; a packet that can't be read does too, and is marked unreadable.
     fn datasets(&mut self) -> &mut El {
         if self.tree.is_none() {
             let read = self
@@ -96,6 +112,7 @@ impl DataXml {
                 .filter(|s| s.len() <= MAX_DATA_XML)
                 .and_then(|s| options(false).parse(s.as_bytes()).ok())
                 .filter(|el| is_xfa(el, "datasets", &[]));
+            self.unreadable = self.source.is_some() && read.is_none();
             let mut el = read.unwrap_or_else(fresh);
             let scope: Vec<(String, String)> = ns_decls(&el).collect();
             if !el.elements().any(|c| is_xfa(c, "data", &scope)) {
@@ -128,19 +145,23 @@ impl DataXml {
     /// `saveXML()` of `which`: the XML declaration and the node as XML, compact as the spec's
     /// example writes it (each tag's `>` on the next line, so no text is added inside an
     /// element) or, with `pretty`, indented. A record the data doesn't hold saves as empty text.
-    pub(crate) fn save(&mut self, which: DataNode, pretty: bool) -> String {
+    /// Data that can't be used ([`DataXml::unusable`]) is an error.
+    pub(crate) fn save(&mut self, which: DataNode, pretty: bool) -> Result<String, String> {
+        if let Some(why) = self.unusable() {
+            return Err(why.to_string());
+        }
         let (el, scope) = match which {
             DataNode::Datasets => (self.datasets().clone(), Vec::new()),
             DataNode::Data => match self.data() {
                 Some((data, scope)) => (data.clone(), scope),
-                None => return String::new(),
+                None => return Ok(String::new()),
             },
             DataNode::Record => {
-                let Some((data, mut scope)) = self.data() else { return String::new() };
+                let Some((data, mut scope)) = self.data() else { return Ok(String::new()) };
                 scope.extend(ns_decls(data));
                 match data.elements().next() {
                     Some(r) => (r.clone(), scope),
-                    None => return String::new(),
+                    None => return Ok(String::new()),
                 }
             }
         };
@@ -151,15 +172,20 @@ impl DataXml {
         } else {
             write_compact(&mut out, &el, 0);
         }
-        out
+        Ok(out)
     }
 
     /// `loadXML(xml, ignoreRoot, overwrite)` on the data or the record: the XML's root element
     /// (or, with `ignore_root`, the elements inside it) becomes the node's content (`overwrite`)
     /// or is added after it (an append-load, p. 149). Returns the new data element and the
     /// effect that makes the change, or why the XML can't be loaded. Nothing changes here until
-    /// [`DataXml::commit`] is given the element.
+    /// [`DataXml::commit`] is given the element. Only an overwrite of the whole data may replace
+    /// data that can't be read; nothing is loaded into data the script wasn't given.
     pub(crate) fn load(&mut self, which: DataNode, xml: &str, ignore_root: bool, overwrite: bool) -> Result<(El, XfaEffect), String> {
+        match self.unusable() {
+            Some(why) if !self.given || !(overwrite && which == DataNode::Data) => return Err(why.to_string()),
+            _ => {}
+        }
         if xml.len() > MAX_DATA_XML {
             return Err(format!("the XML is longer than {} MB", MAX_DATA_XML >> 20));
         }
@@ -192,6 +218,10 @@ impl DataXml {
         if next.node_count() > MAX_DATA_NODES {
             return Err(format!("the data would hold more than {MAX_DATA_NODES} nodes"));
         }
+        // The data element counts as a level, as the importer counts it.
+        if depth_past(&next, MAX_DATA_DEPTH, 1) {
+            return Err(format!("the data would nest more than {MAX_DATA_DEPTH} levels deep"));
+        }
         let markup = with_scope(next.clone(), &scope).to_xml();
         if markup.len() > MAX_DATA_XML {
             return Err(format!("the data would be longer than {} MB", MAX_DATA_XML >> 20));
@@ -205,6 +235,12 @@ impl DataXml {
             *data = next;
         }
     }
+}
+
+/// Whether `el`, at level `level`, holds an element deeper than `max` levels. Stops one level
+/// past `max`, so the walk is bounded.
+fn depth_past(el: &El, max: usize, level: usize) -> bool {
+    level > max || el.elements().any(|c| depth_past(c, max, level.saturating_add(1)))
 }
 
 /// `el` with the namespace declarations in `scope` that it uses and doesn't make itself, so it
@@ -316,8 +352,11 @@ fn save_record(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 fn save(args: &[JsValue], ctx: &mut Context, which: DataNode) -> JsResult<JsValue> {
     let format = arg(args, 0);
     let pretty = !format.is_undefined() && text(&format, ctx)? == "pretty";
-    let xml = host(ctx)?.borrow_mut().data_xml.save(which, pretty);
-    Ok(s(&xml))
+    let saved = host(ctx)?.borrow_mut().data_xml.save(which, pretty);
+    match saved {
+        Ok(xml) => Ok(s(&xml)),
+        Err(why) => Err(general_error(ctx, &format!("saveXML: {why}"))),
+    }
 }
 
 /// `loadXML(xml[, ignoreRoot[, overwrite]])` on `which`: `ignoreRoot` is true and `overwrite`
