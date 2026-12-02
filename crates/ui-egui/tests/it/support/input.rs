@@ -33,13 +33,18 @@ pub fn touch_tap<S>(h: &mut Harness<'_, S>, p: Pos2) {
     h.run_steps(4);
 }
 
-/// A double-click at `p`: two clicks, each a press and release in one frame, in consecutive
-/// frames (0.25 s apart, within egui's 0.3 s double-click delay).
+/// A native double-click at `p`, with each down and up delivered on its own 60 Hz frame.
+/// The harness otherwise advances 250 ms per frame, which would turn the gesture into two single clicks.
 pub fn double_click<S>(h: &mut Harness<'_, S>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
-    for _ in 0..2 {
-        one_frame(h, [button(p, true), button(p, false)]);
+    let explicit_clock = h.input().time.is_some();
+    for pressed in [true, false, true, false] {
+        h.input_mut().time = Some(h.ctx.input(|i| i.time) + 1.0 / 60.0);
+        one_frame(h, [button(p, pressed)]);
+    }
+    if !explicit_clock {
+        h.input_mut().time = None;
     }
     h.run_steps(2);
 }
