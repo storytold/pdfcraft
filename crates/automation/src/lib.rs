@@ -43,7 +43,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pdfcraft_engine::{BlockKey, CombineSource, DocId, Document, Edit, Session, TextBlock, block_overlapping, commands};
-use pdfcraft_platform::staging::{StagingName, staging_suffixes};
 use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind};
 use serde_json::{Value, json};
 
@@ -74,8 +73,6 @@ use pages::{FIND_FIRST_BATCH, FIND_MAX_WARNING_BYTES, FIND_MAX_WARNINGS, extract
 pub(crate) use paths::MAX_INPUT;
 use paths::{child, lexical, write_atomic};
 pub(crate) use paths::{read_input, read_input_bytes};
-#[cfg(test)]
-use paths::{write_atomic_synced, write_atomic_with};
 
 struct OcrReview {
     handle: u64,
@@ -104,6 +101,10 @@ pub struct Automation {
     next_ocr_review: u64,
     /// What object_copy copied, for object_paste into any open document.
     objects_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
+    /// The header and footer ids handed out, by document (see `documents::HeaderFooterIds`).
+    header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
+    /// The last serial a header and footer id was given; none is given twice.
+    last_header_footer: u64,
 }
 
 impl Default for Automation {
@@ -125,6 +126,8 @@ impl Automation {
             ocr_reviews: HashMap::new(),
             next_ocr_review: 0,
             objects_clipboard: None,
+            header_footer_ids: HashMap::new(),
+            last_header_footer: 0,
         }
     }
 
