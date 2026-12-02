@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use super::host::{HNode, XHost, host};
-use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect};
+use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect, payload};
 use super::nodes::{instances, node_object};
+use super::props::{OCCUR, prop_object};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer, arg, function, js_string, s, text};
 
 pub(super) fn list_object(ctx: &mut Context, items: &[usize]) -> JsResult<JsValue> {
@@ -29,14 +30,22 @@ pub(super) fn list_object(ctx: &mut Context, items: &[usize]) -> JsResult<JsValu
         .into())
 }
 
+/// The attributes of `occur` a script may set (XFA 3.3 p. 786).
+pub(crate) const OCCUR_ATTRS: &[&str] = &["min", "max", "initial"];
+
+/// The largest count an `occur` write keeps: the most the template's own are read as.
+const MAX_OCCUR: i64 = 1_000;
+
+/// The instance whose `occur` the instance manager of `name` under `parent` reads: its first
+/// live instance that repeats (a subform that occurs once may come first under the same name),
+/// else its first.
+fn managed(h: &XHost, parent: usize, name: &str) -> Option<usize> {
+    let live = instances(h, parent, name);
+    live.iter().copied().find(|&i| h.nodes.get(i).is_some_and(|n| n.repeatable)).or_else(|| live.first().copied())
+}
+
 /// The instance manager of the subform named `name` under `parent`.
 pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> JsResult<JsValue> {
-    let (count, min, max) = {
-        let h = host(ctx)?.borrow();
-        let live = instances(&h, parent, name);
-        let first = live.first().and_then(|i| h.nodes.get(*i));
-        (live.len(), first.map_or(0, |n| n.occur_min), first.and_then(|n| n.occur_max))
-    };
     let key = ObjectInitializer::new(ctx)
         .property(js_string!("parent"), JsValue::from(parent as f64), Attribute::READONLY)
         .property(js_string!("name"), s(name), Attribute::READONLY)
@@ -84,17 +93,39 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
     fn count_set(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         set_instances(&JsValue::undefined(), args, key, ctx)
     }
+    // `min` and `max` read the managed subform's `occur` as it is now: a script may change it.
+    fn min_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        let (p, n) = target_of(key, ctx)?;
+        let h = host(ctx)?.borrow();
+        Ok(JsValue::from(managed(&h, p, &n).and_then(|i| h.nodes.get(i)).map_or(0, |n| n.occur_min) as f64))
+    }
+    fn max_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        let (p, n) = target_of(key, ctx)?;
+        let h = host(ctx)?.borrow();
+        let max = managed(&h, p, &n).and_then(|i| h.nodes.get(i)).and_then(|n| n.occur_max);
+        Ok(max.map_or(JsValue::from(-1.0), |m| JsValue::from(m as f64)))
+    }
+    /// `occur`: the managed subform's `occur` property, which each instance's is a synonym for
+    /// (XFA 3.3 p. 354); null when no instance is left to manage.
+    fn occur_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        let (p, n) = target_of(key, ctx)?;
+        let managed = managed(&host(ctx)?.borrow(), p, &n);
+        match managed {
+            Some(i) => prop_object(ctx, i, OCCUR),
+            None => Ok(JsValue::null()),
+        }
+    }
     let count_g = function(ctx, NativeFunction::from_copy_closure_with_captures(count_get, key.clone()));
     let count_s = function(ctx, NativeFunction::from_copy_closure_with_captures(count_set, key.clone()));
     let add = function(ctx, NativeFunction::from_copy_closure_with_captures(add_instance, key.clone()));
     let insert = function(ctx, NativeFunction::from_copy_closure_with_captures(insert_instance, key.clone()));
     let remove = function(ctx, NativeFunction::from_copy_closure_with_captures(remove_instance, key.clone()));
     let set = function(ctx, NativeFunction::from_copy_closure_with_captures(set_instances, key.clone()));
+    let min_g = function(ctx, NativeFunction::from_copy_closure_with_captures(min_get, key.clone()));
+    let max_g = function(ctx, NativeFunction::from_copy_closure_with_captures(max_get, key.clone()));
+    let occur_g = function(ctx, NativeFunction::from_copy_closure_with_captures(occur_get, key.clone()));
     let mv = function(ctx, NativeFunction::from_copy_closure_with_captures(move_instance, key));
-    let _ = count;
     let o = ObjectInitializer::new(ctx)
-        .property(js_string!("min"), JsValue::from(min as f64), Attribute::READONLY)
-        .property(js_string!("max"), max.map_or(JsValue::from(-1.0), |m| JsValue::from(m as f64)), Attribute::READONLY)
         .property(js_string!("addInstance"), add, Attribute::all())
         .property(js_string!("insertInstance"), insert, Attribute::all())
         .property(js_string!("removeInstance"), remove, Attribute::all())
@@ -104,6 +135,9 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
         .build();
     use boa_engine::property::PropertyDescriptor;
     o.define_property_or_throw(js_string!("count"), PropertyDescriptor::builder().get(count_g).set(count_s).configurable(true), ctx)?;
+    for (name, get) in [(js_string!("min"), min_g), (js_string!("max"), max_g), (js_string!("occur"), occur_g)] {
+        o.define_property_or_throw(name, PropertyDescriptor::builder().get(get).configurable(true), ctx)?;
+    }
     Ok(o.into())
 }
 
@@ -167,6 +201,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 repeatable: n.repeatable,
                 occur_min: n.occur_min,
                 occur_max: n.occur_max,
+                occur_initial: n.occur_initial,
                 index: n.index,
                 parent,
                 children: Arc::from([]),
@@ -298,3 +333,100 @@ impl XHost {
         h.record(XfaEffect::RemoveInstance { som });
     }
 }
+
+impl XHost {
+    /// A script set attribute `attr` of the `occur` of subform `node` to `value`. The change is
+    /// the instance manager's (XFA 3.3 p. 354): every live instance reads it, the manager adds
+    /// and removes instances within it, and it is kept for the next layout
+    /// ([`XfaEffect::SetOccur`]). Left out (and counted): a value that is not a whole number of
+    /// instances (`-1` for no maximum, p. 786), a maximum that would make a subform start or
+    /// stop repeating (its instances and the objects numbered after it would take other SOM
+    /// paths), and an unnamed subform, which has no instance manager.
+    pub(crate) fn write_occur(&mut self, node: usize, attr: &str, value: &str) {
+        let Some(n) = self.nodes.get(node) else { return };
+        let (parent, name, repeats) = (n.parent, n.name.to_string(), n.repeatable);
+        let limits = (n.occur_min, n.occur_max, n.occur_initial);
+        let named = !name.is_empty() && !name.starts_with('#');
+        let v = value.trim().parse::<i64>().ok().filter(|_| named);
+        let v = match (attr, v) {
+            ("max", Some(-1)) if repeats => Some(-1),
+            ("max", Some(m)) if m >= 1 && (m == 1) != repeats => Some(m.min(MAX_OCCUR)),
+            ("min" | "initial", Some(m)) if m >= 0 => Some(m.min(MAX_OCCUR)),
+            _ => None,
+        };
+        let Some(v) = v else {
+            self.refused_occur = self.refused_occur.saturating_add(1);
+            return;
+        };
+        let count = usize::try_from(v).ok();
+        let now = match attr {
+            "min" => limits.0 == count.unwrap_or(0),
+            "max" => limits.1 == count,
+            _ => Some(limits.2) == count,
+        };
+        if now {
+            return;
+        }
+        // A subform that occurs once is its own; the instances of a repeating one share theirs.
+        let live: Vec<usize> = match parent {
+            Some(p) if repeats => instances(self, p, &name).into_iter().filter(|&i| self.nodes.get(i).is_some_and(|n| n.repeatable)).collect(),
+            _ => vec![node],
+        };
+        let text = v.to_string();
+        let effect = XfaEffect::SetOccur { som: self.template_som(node), attr: attr.to_string(), value: v };
+        // The effect and each instance's copy of the attribute are charged together.
+        let each = OCCUR.len().saturating_add(attr.len()).saturating_add(text.len());
+        if !self.reserve(&effect, payload(&effect).saturating_add(each.saturating_mul(live.len()))) {
+            return;
+        }
+        for i in live {
+            self.put_prop(i, OCCUR, Some(attr), text.clone());
+            if let Some(n) = self.nodes.get_mut(i) {
+                match attr {
+                    "min" => n.occur_min = count.unwrap_or(0),
+                    "max" => n.occur_max = count,
+                    _ => n.occur_initial = count.unwrap_or(0),
+                }
+            }
+        }
+        self.record(effect);
+    }
+
+    /// The SOM path of subform `node` as the template has it: each step at the first instance
+    /// of a repeating subform (the one its instance manager reads), under the same for every
+    /// subform around it. Its own path when a step can't be followed.
+    fn template_som(&self, node: usize) -> String {
+        let own = || self.nodes.get(node).map(|n| n.som.to_string()).unwrap_or_default();
+        let mut path = Vec::new();
+        let mut at = Some(node);
+        while let Some(i) = at {
+            if path.len() > MAX_DEPTH {
+                return own();
+            }
+            path.push(i);
+            at = self.nodes.get(i).and_then(|n| n.parent);
+        }
+        path.reverse();
+        let mut steps = path.into_iter();
+        let Some(mut rep) = steps.next() else { return own() };
+        for i in steps {
+            let Some(n) = self.nodes.get(i) else { return own() };
+            let next = if n.repeatable {
+                managed(self, rep, &n.name)
+            } else {
+                self.nodes.get(rep).and_then(|p| {
+                    p.children.iter().copied().find(|&c| self.nodes.get(c).is_some_and(|c| !c.gone && c.name == n.name && c.index == n.index))
+                })
+            };
+            match next {
+                Some(r) => rep = r,
+                None => return own(),
+            }
+        }
+        self.nodes.get(rep).map(|n| n.som.to_string()).unwrap_or_else(own)
+    }
+}
+
+#[cfg(test)]
+#[path = "occur_tests.rs"]
+mod tests;
