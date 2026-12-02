@@ -119,13 +119,16 @@ pub(crate) struct PrintTasks {
     /// The browser print being drawn, a sheet a frame (`web_print`).
     #[cfg(target_arch = "wasm32")]
     web_job: Option<crate::web_print::WebPrintJob>,
-    /// What went wrong after the browser print page was handed over, with the print-ready PDF
-    /// to download instead.
+    /// What went wrong after the browser print page was handed over, with its download fallback.
     #[cfg(target_arch = "wasm32")]
-    web_failed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// The last browser print's PDF and name, for that fallback.
-    #[cfg(target_arch = "wasm32")]
-    web_last: Option<(String, std::sync::Arc<Vec<u8>>)>,
+    web_failed: Arc<std::sync::Mutex<Option<FailedWebPrint>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct FailedWebPrint {
+    name: String,
+    pdf: Arc<Vec<u8>>,
+    error: String,
 }
 
 impl PrintTasks {
@@ -156,7 +159,7 @@ impl PrintTasks {
         {
             // A browser has no threads to queue on.
             let _ = jobs;
-            Self { listed: Vec::new(), wake, web_job: None, web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), web_last: None }
+            Self { listed: Vec::new(), wake, web_job: None, web_failed: Arc::new(std::sync::Mutex::new(None)) }
         }
     }
 }
@@ -638,9 +641,9 @@ impl PdfCraftApp {
     /// Draw the next sheet of the browser print, and hand the finished page to the browser.
     #[cfg(target_arch = "wasm32")]
     fn poll_web_print(&mut self) {
-        let failed: Vec<String> = self.print_tasks.web_failed.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        if let Some(e) = failed.into_iter().next() {
-            self.web_print_failed(&e);
+        let failed = self.print_tasks.web_failed.lock().ok().and_then(|mut failed| failed.take());
+        if let Some(FailedWebPrint { name, pdf, error }) = failed {
+            self.web_print_failed(&name, &pdf, &error);
         }
         let Some(job) = self.print_tasks.web_job.as_mut() else { return };
         if !job.finished() {
@@ -657,25 +660,29 @@ impl PdfCraftApp {
         let Some(mut job) = self.print_tasks.web_job.take() else { return };
         let html = job.html();
         let urls = job.take_urls();
-        self.print_tasks.web_last = Some((job.name.clone(), job.pdf.clone()));
-        match crate::web_print::print_in_iframe(&html, urls, self.print_tasks.web_failed.clone(), self.wake.clone()) {
+        let name = job.name.clone();
+        let pdf = Arc::clone(&job.pdf);
+        let failed = Arc::clone(&self.print_tasks.web_failed);
+        let wake = self.wake.clone();
+        match craft::print::browser::print_html(&html, urls, move |error| {
+            if let Ok(mut failed) = failed.lock() {
+                *failed = Some(FailedWebPrint { name, pdf, error });
+            }
+            wake.wake();
+        }) {
             Ok(()) => self.notify_tr("Opening the browser's print dialog…"),
-            Err(e) => self.web_print_failed(&e),
+            Err(error) => self.web_print_failed(&job.name, &job.pdf, &error),
         }
     }
 
     /// The browser wouldn't print (a sandboxed frame, a picture it couldn't decode): offer the
     /// print-ready PDF as a download instead, so the work isn't lost.
     #[cfg(target_arch = "wasm32")]
-    fn web_print_failed(&mut self, error: &str) {
-        let Some((name, pdf)) = self.print_tasks.web_last.take() else {
-            self.notify_error(error);
-            return;
-        };
+    fn web_print_failed(&mut self, name: &str, pdf: &[u8], error: &str) {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let file = format!("{stem} (print).pdf");
         // PLAN: assumed `Files::write(&self, path: &Path, bytes: &[u8]) -> Result<(), E: Display>` (SH-C35; a browser downloads under the file name).
-        match self.host.files().write(std::path::Path::new(&file), &pdf, craft::host::WriteIntent::SaveAs) {
+        match self.host.files().write(std::path::Path::new(&file), pdf, craft::host::WriteIntent::SaveAs) {
             // `false`: no host page took the bytes, so the browser downloaded them.
             Ok(false) => {
                 self.notify_fmt("Couldn't print from the browser ({e}); downloaded {name} to print instead", &[("e", error), ("name", &file)])
