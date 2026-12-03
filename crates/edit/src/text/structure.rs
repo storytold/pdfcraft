@@ -417,18 +417,36 @@ fn role(roles: &Dict, name: &[u8]) -> Vec<u8> {
 }
 
 /// The block-level element `element` is in: the nearest of [`BLOCKS`] up its `/P` chain, or the
-/// list item a little further up (a label and a paragraph of one item are one paragraph).
+/// list item a little further up (a label and a paragraph of one item are one paragraph). An item
+/// claims only its first paragraph, the one its label goes with: a second paragraph of the item
+/// is a paragraph of its own.
 fn block_of(cache: &mut StructureCache, roles: &Dict, element: ObjRef) -> Option<ObjRef> {
     let mut at = Some(element);
     let mut found: Option<ObjRef> = None;
     let mut since_found = 0usize;
+    // The element before this one on the way up.
+    let mut below: Option<ObjRef> = None;
     for _ in 0..MAX_PARENT_STEPS {
         let Some(r) = at else { break };
         let held = cache.resolve(&Object::Ref(r));
         let Some(dict) = held.as_dict() else { break };
         let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
         if kind.as_slice() == b"LI" {
-            return Some(r);
+            // The paragraph found is the first thing in its part of the item (the item's body, or
+            // the item itself), past the label.
+            let first = |cache: &mut StructureCache, container: ObjRef, from: &Dict| match first_kid(cache, roles, from) {
+                Some(kid) => kid == Some(container),
+                None => true,
+            };
+            return match (found, below) {
+                (Some(p), Some(b)) if b != p => {
+                    let held = cache.resolve(&Object::Ref(b));
+                    let body = held.as_dict().cloned().unwrap_or_default();
+                    if first(cache, p, &body) { Some(r) } else { found }
+                }
+                (Some(p), _) if !first(cache, p, dict) => found,
+                _ => Some(r),
+            };
         }
         if found.is_some() {
             since_found += 1;
@@ -442,9 +460,33 @@ fn block_of(cache: &mut StructureCache, roles: &Dict, element: ObjRef) -> Option
             // A label or body outside a paragraph: its item, if it has one, is the paragraph.
             found = None;
         }
+        below = Some(r);
         at = dict.get(b"P").and_then(Object::as_ref);
     }
     found
+}
+
+/// The first kid of structure element `dict` (its `/K`) past any label: `Some(Some(r))` for a
+/// structure element `r`, `Some(None)` for content (a marked-content sequence or an object),
+/// `None` when it has no kids that can be read.
+fn first_kid(cache: &mut StructureCache, roles: &Dict, dict: &Dict) -> Option<Option<ObjRef>> {
+    let kids = dict.get(b"K")?;
+    let held = cache.held(kids);
+    let kids = held.as_deref().unwrap_or(kids);
+    let kids = match kids {
+        Object::Array(items) => items.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    for kid in kids.iter().take(MAX_PARENT_STEPS) {
+        let Some(r) = kid.as_ref() else { return Some(None) };
+        let held = cache.resolve(kid);
+        let Some(element) = held.as_dict().filter(|d| d.get(b"S").is_some()) else { return Some(None) };
+        let kind = element.get(b"S").and_then(Object::as_name).map(|s| role(roles, s)).unwrap_or_default();
+        if kind.as_slice() != b"Lbl" {
+            return Some(Some(r));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -498,6 +540,36 @@ mod tests {
         assert_eq!(m.get(&2), m.get(&3), "the bullet and the item's text are one paragraph");
         assert_ne!(m.get(&0), m.get(&2));
         assert_eq!(m.get(&4), None, "a span in no block belongs to no paragraph");
+    }
+
+    /// An item's body with two paragraphs: the label joins the first, and the second stays a
+    /// paragraph of its own.
+    #[test]
+    fn a_second_paragraph_of_a_list_item_is_its_own() {
+        let mut doc = Document::new_empty();
+        let root = doc.add(Object::Null);
+        let el = |doc: &mut Document, s: &str, parent: ObjRef| doc.add(Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(parent))])));
+        let document = el(&mut doc, "Document", root);
+        let list = el(&mut doc, "L", document);
+        let item = el(&mut doc, "LI", list);
+        let label = el(&mut doc, "Lbl", item);
+        let body = el(&mut doc, "LBody", item);
+        let first = el(&mut doc, "P", body);
+        let second = el(&mut doc, "P", body);
+        let kids = |doc: &mut Document, at: ObjRef, s: &str, parent: ObjRef, kids: Vec<ObjRef>| {
+            let k = Object::Array(kids.into_iter().map(Object::Ref).collect());
+            doc.set(at, Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(parent)), ("K", k)])));
+        };
+        kids(&mut doc, item, "LI", list, vec![label, body]);
+        kids(&mut doc, body, "LBody", item, vec![first, second]);
+        let parents = Object::Array([label, first, second].into_iter().map(Object::Ref).collect());
+        let tree = dict(vec![("Nums", Object::Array(vec![Object::Int(0), parents]))]);
+        doc.set(root, Object::Dict(dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Dict(tree))])));
+        let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        let m = page_elements(&doc, &dict(vec![("StructParents", Object::Int(0))]));
+        assert_eq!(m.get(&0), m.get(&1), "the label goes with the first paragraph");
+        assert_eq!(m.get(&2), Some(&second.num), "the second paragraph is its own");
     }
 
     #[test]
