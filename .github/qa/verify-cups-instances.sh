@@ -5,9 +5,9 @@ if [[ $1 == setup ]]; then
 mkdir results
 test -n "$RUNNER_TEMP"
 work=$(mktemp -d "$RUNNER_TEMP/cups-presets.XXXXXX")
-capture=$(mktemp -d /tmp/pdfcraft-media.XXXXXX)
-sudo chown lp:lp "$capture"
-sudo chmod 755 "$capture"
+capture=$(sudo mktemp -d /var/spool/cups/pdfcraft-media.XXXXXX)
+sudo install -m 0600 /dev/null "$capture/label.pdf"
+sudo install -m 0600 /dev/null "$capture/office.pdf"
 ppd=/usr/share/ppd/cupsfilters/Generic-PDF_Printer-PDF.ppd
 test -s "$ppd"
 # Only these ephemeral runner queues may use the capture port.
@@ -31,8 +31,8 @@ for key, label, values in [('MediaType','Media type',['Plain','Glossy']),('Input
     out.append('*CloseUI: *'+key)
 Path(sys.argv[2]).write_text('\n'.join(out)+'\n')
 PY
-sudo lpadmin -p CraftLabel -E -v "file://$capture/label.pdf" -P "$work/label.ppd" -o PageSize=A4
-sudo lpadmin -p CraftOffice -E -v "file://$capture/office.pdf" -P "$ppd" -o PageSize=A4
+sudo lpadmin -p CraftLabel -E -v "file:$capture/label.pdf" -P "$work/label.ppd" -o PageSize=A4
+sudo lpadmin -p CraftOffice -E -v "file:$capture/office.pdf" -P "$ppd" -o PageSize=A4
 sudo chmod o+x /etc/cups/ppd
 sudo chmod a+r /etc/cups/ppd/Craft{Label,Office}.ppd
 export HOME="$work/user"
@@ -43,6 +43,7 @@ echo "QA_CUPS_WORK=$work" >> "$GITHUB_ENV"
 echo "QA_CAPTURE=$capture" >> "$GITHUB_ENV"
 exit 0
 fi
+trap 'rc=$?; if [[ $rc != 0 ]]; then lpstat -t; lpstat -W all -l -o; sudo tail -n 100 /var/log/cups/error_log; fi' EXIT
 work=$QA_CUPS_WORK
 capture=$QA_CAPTURE
 export HOME="$work/user"
@@ -61,12 +62,12 @@ PY
   job=$(sed -nE 's/.*request id is ([A-Za-z]+-[0-9]+).*/\1/p' "results/$name.log")
   test -n "$job"
   for i in {1..60}; do
-    if test -s "$capture/$port.pdf" && lpstat -W completed -o "${dest%%/*}" | awk -v id="$job" '$1==id{found=1} END{exit !found}'; then break; fi
+    if sudo test -s "$capture/$port.pdf" && lpstat -W completed -o "${dest%%/*}" | awk -v id="$job" '$1==id{found=1} END{exit !found}'; then break; fi
     sleep 1
   done
   lpstat -W completed -o "${dest%%/*}" | awk -v id="$job" '$1==id{found=1} END{exit !found}'
   sudo cat "$capture/$port.pdf" > "results/$name.pdf"
-  sudo rm -- "$capture/$port.pdf"
+  sudo install -m 0600 /dev/null "$capture/$port.pdf"
   pdfinfo "results/$name.pdf" > "results/$name.info"
   pdftoppm -r 72 -singlefile -png "results/$name.pdf" "$work/page"
   /usr/bin/python3 - "$width" "$height" "results/$name.info" "$work/page.png" <<'PY'
