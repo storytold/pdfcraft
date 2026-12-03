@@ -185,6 +185,16 @@ pub(crate) fn has_signature(doc: &Document) -> bool {
     false
 }
 
+/// Whether `/XFA` is an array naming a template packet, so its datasets packet can be read alone.
+pub(crate) fn has_template_packet(doc: &Document) -> bool {
+    let Some(root) = doc.root() else { return false };
+    let catalog = doc.get(root);
+    let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return false };
+    let Some(xfa) = acro.as_dict().and_then(|a| a.get(b"XFA")).map(|x| doc.resolve(x)) else { return false };
+    let Object::Array(items) = &*xfa else { return false };
+    (0..items.len().saturating_sub(1)).any(|i| items.get(i).and_then(|n| n.as_string()).is_some_and(|s| s.to_text() == "template"))
+}
+
 /// Read the XFA packets, if the document has any.
 pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
     let Some(root) = doc.root() else { return Ok(None) };
