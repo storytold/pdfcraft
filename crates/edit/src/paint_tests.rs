@@ -110,3 +110,14 @@ fn a_thin_bar_filled_and_stroked_keeps_its_fill() {
         ]
     );
 }
+
+/// DeviceCMYK starts at black (`[0 0 0 1]`, ISO 32000-2 §8.6.8), named directly or through the
+/// resources, until a colour is set in it.
+#[test]
+fn device_cmyk_starts_at_black() {
+    let spaces: Dict = [(b"CS0".to_vec(), Object::name("DeviceCMYK"))].into_iter().collect();
+    let resources: Dict = [(b"ColorSpace".to_vec(), Object::Dict(spaces))].into_iter().collect();
+    let doc = painted("/DeviceCMYK cs 10 10 50 50 re f /CS0 cs 100 10 50 50 re f 0 0 0 0 scn 200 10 50 50 re f", resources);
+    let colors: Vec<[f64; 3]> = page_fills(&doc, 0).unwrap().iter().map(|f| f.color).collect();
+    assert_eq!(colors, [[0.0; 3], [0.0; 3], [1.0; 3]]);
+}

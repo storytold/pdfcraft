@@ -180,13 +180,20 @@ fn lab(white: [f64; 3], l: f64, a: f64, b: f64) -> [f64; 3] {
 
 /// The colour space a `cs` or `CS` operator sets, through the `/ColorSpace` resources
 /// `cs_res`, and the colour it starts at (ISO 32000-2 §8.6.8): every component 0, which is
-/// black in the device spaces, or full tint in a Separation or DeviceN space. A pattern starts
-/// at no plain colour.
+/// black in the gray and RGB spaces, `[0 0 0 1]` (black) in DeviceCMYK, or full tint in a
+/// Separation or DeviceN space. A pattern starts at no plain colour.
 pub(crate) fn set_space(doc: &Document, op: &pdfcraft_content::Op, cs_res: &Dict) -> (Space, Option<[f64; 3]>) {
     let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
+    // DeviceCMYK itself, named or through the resources; an ICC-based CMYK space starts at 0s.
+    let device_cmyk = op.operands.first().is_some_and(|o| match doc.resolve(o).as_name() {
+        Some(b"DeviceCMYK") => true,
+        Some(n) => cs_res.get(n).is_some_and(|r| doc.resolve(r).as_name() == Some(b"DeviceCMYK")),
+        None => false,
+    });
     let initial = match &space {
         Space::Pattern => None,
         Space::Tint { .. } => Some(rgb(&space, &[1.0; 8])),
+        Space::Cmyk if device_cmyk => Some(rgb(&space, &[0.0, 0.0, 0.0, 1.0])),
         _ => Some(rgb(&space, &[])),
     };
     (space, initial)
