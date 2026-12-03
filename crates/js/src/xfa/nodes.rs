@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect};
+use super::model::{MAX_DEPTH, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -30,11 +30,49 @@ pub(super) fn node_object(ctx: &mut Context, idx: usize) -> JsResult<JsValue> {
 }
 
 /// An object that takes any property read or write without complaint (`this.border.fill…`,
-/// `this.fillColor = …`): what a script sets there changes nothing here.
+/// `this.fillColor = …`): what a script sets there changes nothing here. It is an object to `typeof`, as the node it
+/// stands for would be, and the node methods read on it (`resolveNode`, `createNode`, …) are functions giving another one.
 pub(super) fn sink(ctx: &mut Context) -> JsResult<JsValue> {
     let target = ObjectInitializer::new(ctx).build();
     let proxy = JsProxy::builder(target).get(sink_get).set(sink_set).build(ctx)?;
     Ok(proxy.into())
+}
+
+/// A stand-in that reads as `content` (`String(Text1.value)`), for a draw's `<value>`.
+pub(super) fn sink_reading(ctx: &mut Context, content: &str) -> JsResult<JsValue> {
+    let target = ObjectInitializer::new(ctx).property(JsString::from(SINK_TEXT), s(content), Attribute::READONLY).build();
+    let proxy = JsProxy::builder(target).get(sink_get).set(sink_set).build(ctx)?;
+    Ok(proxy.into())
+}
+
+const SINK_TEXT: &str = "__xfaText";
+
+/// The node, list and model methods (XFA 3.3) a script may call on a stand-in.
+const SINK_METHODS: &[&str] = &[
+    "resolveNode",
+    "resolveNodes",
+    "createNode",
+    "loadXML",
+    "saveXML",
+    "saveFilteredXML",
+    "applyXSL",
+    "assignNode",
+    "clone",
+    "getAttribute",
+    "setAttribute",
+    "getElement",
+    "setElement",
+    "isPropertySpecified",
+    "append",
+    "insert",
+    "remove",
+    "item",
+    "namedItem",
+];
+
+/// A method giving a stand-in (`xfa.datasets.createNode(…)`, `ui.resolveNode("#text")`).
+pub(super) fn sink_apply(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    sink(ctx)
 }
 
 fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -42,10 +80,47 @@ fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     if key.as_symbol().is_some() {
         return Ok(JsValue::undefined());
     }
-    match text(&key, ctx)?.as_str() {
-        "value" | "toString" | "valueOf" => Ok(s("")),
+    let key = text(&key, ctx)?;
+    if SINK_METHODS.contains(&key.as_str()) {
+        return Ok(function(ctx, NativeFunction::from_fn_ptr(sink_apply)).into());
+    }
+    match key.as_str() {
+        // `Text1.value.text.value` reads the draw's text, as `String(Text1.value)` does
+        "text" | "exData" if reads_as_text(&arg(args, 0), ctx)? => {
+            let content = sink_content(&arg(args, 0), ctx)?;
+            sink_reading(ctx, &content)
+        }
+        "value" => Ok(s(&sink_content(&arg(args, 0), ctx)?)),
+        "toString" | "valueOf" => {
+            let content = sink_content(&arg(args, 0), ctx)?;
+            Ok(function(ctx, NativeFunction::from_copy_closure_with_captures(sink_text, s(&content))).into())
+        }
+        // a draw's value is a node, which has no length, even when empty; any other stand-in may be a list
+        // (`xfa.datasets.nodes`), and is an empty one
+        "length" if reads_as_text(&arg(args, 0), ctx)? => Ok(JsValue::undefined()),
+        "length" => Ok(JsValue::from(0)),
         _ => sink(ctx),
     }
+}
+
+/// Whether the stand-in on `target` is a draw's value (made by `sink_reading`).
+fn reads_as_text(target: &JsValue, ctx: &mut Context) -> JsResult<bool> {
+    let Some(o) = target.as_object() else { return Ok(false) };
+    o.has_own_property(JsString::from(SINK_TEXT), ctx)
+}
+
+/// What the stand-in on `target` reads as.
+fn sink_content(target: &JsValue, ctx: &mut Context) -> JsResult<String> {
+    let Some(o) = target.as_object() else { return Ok(String::new()) };
+    if !o.has_own_property(JsString::from(SINK_TEXT), ctx)? {
+        return Ok(String::new());
+    }
+    let v = o.get(JsString::from(SINK_TEXT), ctx)?;
+    text(&v, ctx)
+}
+
+fn sink_text(_: &JsValue, _: &[JsValue], content: &JsValue, _: &mut Context) -> JsResult<JsValue> {
+    Ok(content.clone())
 }
 
 fn sink_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -217,6 +292,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     }
     Ok(match key.as_str() {
         IDX => JsValue::from(idx as f64),
+        // on a draw, `value` is its <value> element (`Rectangle3.value.rectangle.fill…`), reading as the draw's text
+        "value" if kind == XfaKind::Draw => sink_reading(ctx, &value)?,
         "rawValue" | "value" => host(ctx)?.borrow().nodes.get(idx).map_or(JsValue::null(), value_js),
         "formattedValue" => s(&host(ctx)?.borrow().nodes.get(idx).and_then(|n| n.formatted.as_deref().map(str::to_string)).unwrap_or(value)),
         "name" => s(&name),
@@ -267,6 +344,9 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "setAttribute" | "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
             function(ctx, NativeFunction::from_fn_ptr(noop)).into()
         }
+        "setItemState" => function(ctx, NativeFunction::from_fn_ptr(noop)).into(),
+        "getItemState" => function(ctx, NativeFunction::from_fn_ptr(false_value)).into(),
+        "getDeltas" => function(ctx, NativeFunction::from_fn_ptr(empty_list)).into(),
         "toString" | "valueOf" | "toJSON" => function(ctx, NativeFunction::from_fn_ptr(node_to_string)).into(),
         "length" => JsValue::undefined(),
         other => {
@@ -370,6 +450,19 @@ const SINK_MEMBERS: &[&str] = &[
 fn node_method(ctx: &mut Context, idx: usize, f: fn(&JsValue, &[JsValue], &JsObject, &mut Context) -> JsResult<JsValue>) -> JsValue {
     let r = props::node_ref(ctx, idx);
     function(ctx, NativeFunction::from_copy_closure_with_captures(f, r)).into()
+}
+
+fn false_value(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(false))
+}
+
+pub(super) fn null_value(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::null())
+}
+
+/// A list with nothing in it: the deltas, the page content, the nodes of a dataset the host doesn't keep.
+pub(super) fn empty_list(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    list_object(ctx, &[])
 }
 
 pub(super) fn noop(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {

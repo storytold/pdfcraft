@@ -956,6 +956,117 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
+    /// The SOM shortcuts are variables a script may use (`$`, `$form`, `$record`, …, XFA 3.3 p. 91), a name no scope reaches
+    /// is the node of that name when the form holds just one, and what the host only stands in for takes the calls forms make
+    /// on it: the datasets, the layout's page content, deltas, item states and a draw's `<value>`.
+    #[test]
+    fn scripts_use_the_som_shortcuts_and_what_the_host_stands_in_for() {
+        let cases = [
+            (
+                "$.name + ',' + $form.name + ',' + ($record === $data) + ',' + typeof $host.numPages + typeof $layout.pageCount + typeof $event.name",
+                "total,form,true,numberfunctionstring",
+            ),
+            // `note` sits in another subform, `row` has two instances
+            ("note.rawValue = 'x'; note.somExpression + ',' + typeof row", "form1[0].page1[0].details[0].note[0],undefined"),
+            ("this.getDeltas().length + xfa.layout.pageContent(0, 'field', false).length + ',' + xfa.layout.pageArea(0)", "0,null"),
+            (
+                "xfa.datasets.createNode('dataGroup', 'LOV').loadXML('<a/>', 0, 1); String(xfa.datasets.resolveNode('LOV')) + xfa.datasets.resolveNodes('x').length",
+                "null0",
+            ),
+            (
+                "xfa.template.ui.resolveNode('#text').value + this.caption.value.resolveNode('#text').value.toString() + qty.getItemState(0); qty.setItemState(0, true); 1",
+                "1",
+            ),
+        ];
+        for (src, want) in cases {
+            let o = go(src, "form1[0].page1[0].total[0]", "calculate");
+            assert_eq!(o.result.as_deref(), Some(want), "{src}: {o:?}");
+        }
+        let mut f = form();
+        if let Some(page) = f.children.first_mut() {
+            page.children.push(XfaNode {
+                name: "box".into(),
+                som: "form1[0].page1[0].box[0]".into(),
+                kind: Some(XfaKind::Draw),
+                ..Default::default()
+            });
+        }
+        // nodes named like a shortcut or like a repeatable sibling's instance manager don't take them
+        if let Some(page) = f.children.first_mut() {
+            page.children.push(XfaNode {
+                name: "$host".into(),
+                som: "form1[0].page1[0].$host[0]".into(),
+                kind: Some(XfaKind::Subform),
+                ..Default::default()
+            });
+            if let Some(details) = page.children.iter_mut().find(|c| c.name == "details") {
+                details.children.push(XfaNode {
+                    name: "_row".into(),
+                    som: "form1[0].page1[0].details[0]._row[0]".into(),
+                    kind: Some(XfaKind::Subform),
+                    ..Default::default()
+                });
+            }
+        }
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].qty[0]".into(), ..Default::default() };
+        let o = run_xfa("box.value.rectangle.fill.color.value = '255,0,0'; 1", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.result.as_deref(), Some("1"), "{o:?}");
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].table[0].row[0].what[0]".into(), ..Default::default() };
+        let o = run_xfa("typeof $host.messageBox + ',' + typeof _row.addInstance", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.result.as_deref(), Some("function,function"), "{o:?}");
+    }
+
+    /// A stand-in is an object to `typeof`, as the node it stands for would be; only the methods read on it are functions.
+    #[test]
+    fn stand_ins_are_objects_and_their_methods_functions() {
+        let src = "[typeof xfa.template, typeof xfa.template.ui, typeof this.border.fill, typeof xfa.datasets.nodes, \
+                   typeof xfa.template.ui.resolveNode, typeof xfa.template.ui.resolveNode('#text'), \
+                   typeof xfa.datasets.createNode('dataGroup', 'LOV').loadXML].join()";
+        let o = go(src, "form1[0].page1[0].total[0]", "calculate");
+        assert_eq!(o.result.as_deref(), Some("object,object,object,object,function,object,function"), "{o:?}");
+    }
+
+    /// A draw's `value` is its `<value>` node (XFA 3.3), not a string: it reads as the draw's text, and `rawValue` is
+    /// that text.
+    #[test]
+    fn a_text_draw_value_is_a_node_that_reads_as_its_text() {
+        let mut f = form();
+        if let Some(page) = f.children.first_mut() {
+            page.children.push(XfaNode {
+                name: "Text1".into(),
+                som: "form1[0].page1[0].Text1[0]".into(),
+                kind: Some(XfaKind::Draw),
+                value: "Hello".into(),
+                ..Default::default()
+            });
+        }
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let src = "[Text1.rawValue, String(Text1.value), Text1.value + '!', Text1.value == 'Hello', Text1.value === 'Hello', \
+                   Text1.value === '', typeof Text1.value, typeof Text1.value.length].join()";
+        let o = run_xfa(src, &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.result.as_deref(), Some("Hello,Hello,Hello!,true,false,false,object,undefined"), "{o:?}");
+        let o = run_xfa(
+            "[Text1.value.text.value, Text1.value.exData.value, typeof Text1.value.text].join()",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some("Hello,Hello,object"), "{o:?}");
+        // an empty draw's value is still a node with no length, while an empty list stand-in has length 0
+        if let Some(t) = f.children.first_mut().and_then(|p| p.children.iter_mut().find(|c| c.name == "Text1")) {
+            t.value.clear();
+        }
+        let o = run_xfa(
+            "[String(Text1.value), typeof Text1.value.length, xfa.datasets.nodes.length].join()",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some(",undefined,0"), "{o:?}");
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]
