@@ -400,12 +400,14 @@ fn path_mark(st: &State, bounds: Option<[f64; 4]>, filled: bool, stroked: bool) 
         return None;
     }
     if stroked {
-        // Half the line on each side of the path, on the page (the transform's area scale).
+        // Half the line on each side of the path, on the page: the pen, a circle of the line's
+        // width in user space, is an ellipse there, as wide and as tall as the transform makes it
+        // along each axis (ISO 32000-2 §8.4.3.2).
         let (o, x, y) = (st.ctm.apply(0.0, 0.0), st.ctm.apply(1.0, 0.0), st.ctm.apply(0.0, 1.0));
-        let scale = ((x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0)).abs().sqrt();
-        let half = (st.line_width * scale / 2.0).min(MAX_HALF_WIDTH);
-        if half.is_finite() {
-            r = [r[0] - half, r[1] - half, r[2] + half, r[3] + half];
+        let half = |reach: f64| (st.line_width / 2.0 * reach).min(MAX_HALF_WIDTH);
+        let (across, up) = (half((x.0 - o.0).hypot(y.0 - o.0)), half((x.1 - o.1).hypot(y.1 - o.1)));
+        if across.is_finite() && up.is_finite() {
+            r = [r[0] - across, r[1] - up, r[2] + across, r[3] + up];
         }
     }
     if let Some(c) = st.clip {

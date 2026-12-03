@@ -31,3 +31,12 @@ fn fills_under_a_soft_mask_are_left_out() {
     let doc = painted("0 0 1 rg q /Mask gs 10 10 50 50 re f Q 100 10 50 50 re f /Mask gs 10 100 50 50 re f /Clear gs 100 100 50 50 re f", resources);
     assert_eq!(fill_rects(&doc), [[100.0, 10.0, 150.0, 60.0], [100.0, 100.0, 150.0, 150.0]]);
 }
+
+/// A stroke reaches as far from its path as the transform stretches the line along each axis: a
+/// line 2 wide under a transform nine times as tall reaches 9 points up and down, 1 across.
+#[test]
+fn a_stroked_drawing_is_widened_by_its_line_along_each_axis() {
+    let doc = painted("q 1 0 0 9 0 0 cm 2 w 10 10 m 20 11 30 11 40 10 c S Q", Dict::new());
+    let paths = crate::page_paths(&doc, 0).unwrap();
+    assert_eq!(paths.iter().map(|p| p.rect).collect::<Vec<_>>(), [[9.0, 81.0, 41.0, 108.0]]);
+}
