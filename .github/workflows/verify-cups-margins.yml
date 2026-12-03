@@ -1,7 +1,7 @@
-name: Measure exact-size printing on a CUPS queue with automatic scaling
+name: Verify exact named CUPS printable bounds through a native scheduler
 on:
   push:
-    branches: [verify/cups-exact-scale-4859]
+    branches: [verify/cups-measured-imageable-4859]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-libs
-          ref: f77d8fcdae73ba8c53bfe40fc06a5d8bda11981e
+          ref: 2e2ca5e94606020de9485cb73b274dafa67bcb81
           path: shared
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,18 +32,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p crates/print/examples
-          cp ../.github/qa/print-scale-probe.rs crates/print/examples/print_scale_probe.rs
-          cargo build --locked -p craft-print --example print_scale_probe
+          cp ../.github/qa/print-margins-probe.rs crates/print/examples/print_margins_probe.rs
+          cargo build --locked -p craft-print --example print_margins_probe
           cargo test --locked -p craft-print --lib
-      - name: Print a 100 mm calibration target through the native CUPS scheduler
-        run: bash .github/qa/print-scale-cups.sh shared/target/debug/examples/print_scale_probe
+      - name: Compare printable bounds on two equal-size forms against independent libcups queries
+        run: bash .github/qa/print-margins-cups.sh shared/target/debug/examples/print_margins_probe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: cups-calibration-and-job-attributes
+          name: cups-measured-imageable-bounds
           path: |
-            scale-output/*.pdf
-            scale-output/*.json
-            scale-output/*.txt
-            scale-output/*.log
+            margins-output/*.pdf
+            margins-output/*.json
+            margins-output/*.txt
+            margins-output/*.log
           if-no-files-found: warn
