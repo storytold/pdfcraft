@@ -164,7 +164,7 @@ fn a_read_only_fields_tooltip_shows_on_hover() {
 }
 
 #[test]
-fn read_only_widgets_are_tab_stops_but_empty_and_off_page_ones_are_not() {
+fn read_only_widgets_are_skipped_by_tab_navigation() {
     let bytes = pdf_from_objects(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 7 0 R 8 0 R 9 0 R] >> >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 120] >>",
@@ -187,19 +187,12 @@ fn read_only_widgets_are_tab_stops_but_empty_and_off_page_ones_are_not() {
             .into_iter()
             .filter_map(|(fi, wi)| doc.form.get(fi).map(|field| (field.name.as_str(), wi)))
             .collect::<Vec<_>>();
-        assert_eq!(
-            order,
-            vec![("first", 0), ("locked", 0), ("locked", 1), ("last", 0)],
-            "a read-only widget is a stop; empty and off-page ones are not"
-        );
+        assert_eq!(order, vec![("first", 0), ("locked", 1), ("last", 0)], "read-only, empty and off-page widgets are excluded");
     }
     click_field(&mut h, "first", 0);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-    assert_eq!(focused(&h), Some(("locked".into(), 0)), "the read-only widget takes the focus");
-    h.key_press(egui::Key::Tab);
-    h.run_steps(3);
-    assert_eq!(focused(&h), Some(("locked".into(), 1)), "the writable widget in the same field follows");
+    assert_eq!(focused(&h), Some(("locked".into(), 1)), "the writable widget in the same field remains in tab order");
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
     assert_eq!(focused(&h), Some(("last".into(), 0)));
@@ -320,8 +313,6 @@ fn a_turned_field_places_the_caret_along_its_turned_text() {
     assert_eq!(value(&h, "city"), ["ParisX"]);
 }
 
-/// Tab stops on a check box between two text fields, Space ticks and clears it, and Shift+Tab
-/// comes back to it (#2223).
 #[test]
 fn typing_into_a_text_field_and_tabbing_on() {
     let mut h = harness();
@@ -542,8 +533,8 @@ fn check_box_harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-/// A text field, then read-only fields (`/Ff` 1) of every kind that takes the focus, one under
-/// the other: a text field holding "Fixed", a check box, a radio group of two buttons, a list box
+/// A text field, then read-only fields (`/Ff` 1) laid out from XFA (`/PCSom`) of every kind that
+/// takes the focus, one under the other: a text field holding "Fixed", a check box, a radio group of two buttons, a list box
 /// on "one" and a combo box on "Alpha"; then another text field.
 fn read_only_harness() -> Harness<'static, PdfCraftApp> {
     let bytes = pdf_from_objects(&[
@@ -551,15 +542,15 @@ fn read_only_harness() -> Harness<'static, PdfCraftApp> {
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (first) /Rect [20 350 280 372] /P 3 0 R /F 4 >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (locked) /Ff 1 /V (Fixed) /Rect [20 320 280 342] /P 3 0 R /F 4 >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (tick) /Ff 1 /V /Off /AS /Off /Rect [20 290 36 306] /P 3 0 R /F 4 /AP << /N << /Yes 8 0 R /Off 8 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (locked) /PCSom (form.locked) /Ff 1 /V (Fixed) /Rect [20 320 280 342] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (tick) /PCSom (form.tick) /Ff 1 /V /Off /AS /Off /Rect [20 290 36 306] /P 3 0 R /F 4 /AP << /N << /Yes 8 0 R /Off 8 0 R >> >> >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         "<< /Type /XObject /Subtype /Form /BBox [0 0 16 16] /Length 0 >>\nstream\n\nendstream",
-        "<< /FT /Btn /T (pick) /Ff 32769 /V /Off /Kids [10 0 R 11 0 R] >>",
+        "<< /FT /Btn /T (pick) /PCSom (form.pick) /Ff 32769 /V /Off /Kids [10 0 R 11 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /Parent 9 0 R /AS /Off /Rect [20 260 36 276] /P 3 0 R /F 4 /AP << /N << /A 8 0 R /Off 8 0 R >> >> >>",
         "<< /Type /Annot /Subtype /Widget /Parent 9 0 R /AS /Off /Rect [60 260 76 276] /P 3 0 R /F 4 /AP << /N << /B 8 0 R /Off 8 0 R >> >> >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list) /Ff 1 /Opt [(one) (two) (three)] /V (one) /Rect [20 200 120 250] /P 3 0 R /F 4 >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Ch /T (combo) /Ff 131073 /Opt [(Alpha) (Beta)] /V (Alpha) /Rect [20 170 120 190] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list) /PCSom (form.list) /Ff 1 /Opt [(one) (two) (three)] /V (one) /Rect [20 200 120 250] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /T (combo) /PCSom (form.combo) /Ff 131073 /Opt [(Alpha) (Beta)] /V (Alpha) /Rect [20 170 120 190] /P 3 0 R /F 4 >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (last) /Rect [20 130 280 152] /P 3 0 R /F 4 >>",
     ]);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
@@ -639,8 +630,6 @@ fn read_only_boxes_buttons_and_lists_take_the_focus_without_changing() {
     }
 }
 
-/// Clicking a check box while typing keeps the typed text and focuses the box, so Tab goes on
-/// from it (#2223).
 #[test]
 fn tab_uses_the_first_remaining_widget_when_focus_leaves_the_order() {
     let mut h = check_box_harness();
@@ -983,8 +972,8 @@ fn the_calendar_picks_today_in_the_fields_format_from_any_month() {
 }
 
 #[test]
-fn lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_values() {
-    if crate::support::skip_without_catalogs("lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_values") {
+fn lithuanian_calendar_localizes_months_and_days_without_changing_field_values() {
+    if crate::support::skip_without_catalogs("lithuanian_calendar_localizes_months_and_days_without_changing_field_values") {
         return;
     }
     use egui_kittest::kittest::Queryable;
@@ -1000,16 +989,46 @@ fn lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_valu
     let (y, m, _) = h.state().session.today();
     let months = ["sausis", "vasaris", "kovas", "balandis", "gegužė", "birželis", "liepa", "rugpjūtis", "rugsėjis", "spalis", "lapkritis", "gruodis"];
     h.get_by_label(&format!("{y} m. {}", months[(m - 1) as usize]));
+    // Weekday headers are drawn, not access nodes, so they are read from the painted text.
+    let painted: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
     for day in ["Sk", "Pr", "An", "Tr", "Kt", "Pn", "Št"] {
-        h.get_by_label(day);
+        assert!(painted.iter().any(|text| text == day), "the Lithuanian weekday header {day} is painted: {painted:?}");
     }
-    h.get_by_label("›").click();
+    // A real day cell exposes its full date.
+    let dates = craft_i18n::DateFormat::new(&craft_i18n::Region::from_tag("lt"));
+    let day_label = |year, month| {
+        dates.format(
+            craft_i18n::DateTime { date: craft_i18n::CalendarDate::new(year, month, 15).unwrap(), hour: 0, minute: 0, second: 0 },
+            craft_i18n::DateStyle { date: Some(craft_i18n::DateLength::Long), time: None },
+        )
+    };
+    h.get_by_label(&day_label(y, u8::try_from(m).unwrap()));
+    h.get_by_label("Pirmyn").click();
     h.run_steps(2);
     let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
     h.get_by_label(&format!("{ny} m. {}", months[(nm - 1) as usize]));
-    h.get_by_label("15").click();
+    h.get_by_label(&day_label(ny, u8::try_from(nm).unwrap())).click();
     h.run_steps(4);
-    assert_eq!(value(&h, "due"), vec![format!("{nm:02}/15/{ny}")], "the PDF field keeps its own date format");
+    let saved = vec![format!("{nm:02}/15/{ny}")];
+    assert_eq!(value(&h, "due"), saved, "the PDF field keeps its own date format");
+
+    // An explicit date language overrides the names in the calendar without changing either
+    // the Lithuanian interface controls or the value in the already-filled PDF field.
+    h.set_option("date-language", "en").unwrap();
+    h.run_steps(2);
+    click_field(&mut h, "due", 0);
+    let english = craft_i18n::DateFormat::new(&craft_i18n::Region::from_tag("en"));
+    h.get_by_label(&english.year_month(ny, u8::try_from(nm).unwrap()));
+    h.get_by_label("Pirmyn");
+    assert_eq!(value(&h, "due"), saved, "changing the calendar language must not edit the field");
 }
 
 /// The value of `name` in the PDF saved at `path` in `files`, read back by opening it in a fresh app.
@@ -1266,8 +1285,10 @@ fn pressing_another_text_field_validates_the_refused_value_once() {
     h.drop_at(p);
     h.run_steps(3);
     assert_eq!(card_count(&h), 1, "the release did not validate it again");
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the refused field stays open");
-    assert_eq!((focus.name.as_str(), focus.text.as_str()), ("qty", "4500"));
+    // The rejected value is dropped: qty keeps its value and the pressed field keeps the focus.
+    assert_eq!(value(&h, "qty"), ["4"]);
+    let focus = h.state().views[0].session.forms.focus.clone().expect("the pressed field is open");
+    assert_eq!((focus.name.as_str(), focus.text.as_str()), ("note", ""));
 }
 
 /// `validated_form` plus a plain text field, `note`, under `qty`.
@@ -1280,6 +1301,79 @@ fn validated_form_with_note() -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [20 300 280 322] /P 3 0 R /F 4 >>",
     ])
+}
+
+/// Three blank text fields in tab order: `G_range` validates with the range function (1 to
+/// 100), `H_short` with a script that alerts and sets `event.rc` false past 3 characters, and
+/// `note` takes anything.
+fn range_and_script_validated_form() -> Vec<u8> {
+    pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (G_range) /Rect [20 350 280 372] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (AFRange_Validate\\(true, 1, true, 100\\);) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (H_short) /Rect [20 300 280 322] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (if \\(event.value.length > 3\\) { app.alert\\(\"At most 3 characters\"\\); event.rc = false; }) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [20 250 280 272] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+/// A value a field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped, as other
+/// readers do: the message shows, the field keeps its value, nothing is added to undo, and Tab
+/// goes on to the next field instead of holding the user in the rejected one.
+#[test]
+fn a_value_the_validate_action_rejects_reverts_and_tab_moves_on() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "rows.pdf", None, range_and_script_validated_form()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+        app
+    });
+    h.run_steps(6);
+    let toast = |h: &Harness<'static, PdfCraftApp>| crate::support::shown_notice(h).unwrap_or_default();
+    let unchanged = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        !doc.dirty && doc.can_undo().is_none()
+    };
+    let type_and_tab = |h: &mut Harness<'static, PdfCraftApp>, text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+    };
+
+    click_field(&mut h, "G_range", 0);
+    type_and_tab(&mut h, "150");
+    assert!(toast(&h).contains("Invalid value"), "the range's message shows: {:?}", toast(&h));
+    assert!(value(&h, "G_range").is_empty(), "G keeps its blank value");
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("H_short"), "Tab moved on");
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(""));
+    assert!(unchanged(&h), "a rejected value is no change and no undo step");
+
+    type_and_tab(&mut h, "abcd");
+    assert!(toast(&h).contains("At most 3 characters"), "the script's alert shows: {:?}", toast(&h));
+    assert!(value(&h, "H_short").is_empty());
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("note"));
+    assert!(unchanged(&h));
+
+    // The next field fills in as usual, and so does a value in range.
+    type_and_tab(&mut h, "x");
+    assert_eq!(value(&h, "note"), ["x"]);
+    click_field(&mut h, "G_range", 0);
+    type_and_tab(&mut h, "50");
+    assert_eq!(value(&h, "G_range"), ["50"]);
+    // Undo steps through the two accepted values only.
+    h.undo();
+    h.run_steps(2);
+    assert!(value(&h, "G_range").is_empty());
+    assert_eq!(value(&h, "note"), ["x"]);
+    h.undo();
+    h.run_steps(2);
+    assert!(value(&h, "note").is_empty());
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "and nothing else is left to undo");
 }
 
 fn pdf_from_objects(objs: &[&str]) -> Vec<u8> {
@@ -1374,7 +1468,7 @@ fn buttons_over_text_show_the_pointing_hand_not_the_i_beam() {
 }
 
 #[test]
-fn a_rejected_value_keeps_the_typing_and_stops_the_save() {
+fn a_rejected_value_is_dropped_and_stops_the_save() {
     let dir = scratch("rejected");
     let out = dir.join("saved.pdf");
     let (mut h, files) = scripted_harness("order.pdf", validated_form(), "150", &out);
@@ -1383,15 +1477,18 @@ fn a_rejected_value_keeps_the_typing_and_stops_the_save() {
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     h.run_steps(4);
-    assert!(files.file(&out).is_none(), "nothing is saved without the typed value");
+    assert!(files.file(&out).is_none(), "the save stops at the refusal, so the user sees it first");
+    let shown = crate::support::shown_notice(&h);
+    assert!(shown.as_deref().is_some_and(|t| t.contains("At most 100")), "the script's message is shown: {shown:?}");
     assert_eq!(value(&h, "qty"), ["4"], "the field keeps its valid value");
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the editor stays open");
-    assert_eq!(focus.text, "4500", "with the text (typed after the 4), so the user can fix it");
-    // And closing asks rather than dropping it.
+    assert!(h.state().views[0].session.forms.focus.is_none(), "the rejected 4500 is dropped, not held in an editor");
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "a rejected value is no change and no undo step");
+    // Closing has nothing to ask about.
     let ctx_h = h.ctx.clone();
     h.state_mut().request_close_tab(&ctx_h, 0);
     h.run_steps(2);
-    assert!(asks_to_save(&h));
+    assert!(!asks_to_save(&h));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1434,11 +1531,11 @@ fn refused_value_stops_save(commit_key: egui::Key, case: &str) {
     h.run_steps(3);
     assert_eq!(value(&h, "qty"), ["4"]);
     assert!(files.file(&out).is_none(), "nothing is saved right after the field refused its value");
-    // The refused text is back in the field, so a later ⌘S stops again instead of saving 4.
-    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("4500"));
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
-    h.run_steps(4);
-    assert!(files.file(&out).is_none());
+    // The rejected text is dropped: Enter closes the editor, and Tab wraps to the only field,
+    // which shows the value it kept.
+    let expected = if commit_key == egui::Key::Tab { Some("4") } else { None };
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), expected);
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1523,7 +1620,8 @@ mod revert_tests {
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
         h.run_steps(4);
-        assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "99");
+        assert!(h.state().views[0].session.forms.focus.is_none(), "the rejected 99 is dropped");
+        assert_eq!(value(&h, "name"), ["Saved original"]);
         assert_eq!(files.file(&path), Some(saved.clone()), "rejection leaves the saved file untouched");
         assert!(h.execute("file.revert"));
         h.run_steps(2);
@@ -2348,10 +2446,9 @@ fn clicking_a_radio_button_that_shares_its_on_state() {
     assert_eq!(on_widgets(&h, "plain"), [false, false, true]);
 }
 
-/// A radio button read-only on its own (its widget's `/Ff`, ISO 32000-2 Table 227) is a Tab stop
-/// (the arrows pass it by), but neither Space nor a click tries to turn it on: the form would
-/// refuse the edit and show a failure for a button the user can't change. A click says it is
-/// read-only.
+/// A radio button read-only on its own (its widget's `/Ff`, ISO 32000-2 Table 227) is still
+/// focused by the arrows and Space, but neither tries to turn it on: the form would refuse the
+/// edit and show a failure for a button the user can't change. A click says it is read-only.
 #[test]
 fn a_read_only_radio_button_is_focused_but_not_selected() {
     let kid = |x: u32, state: &str, extra: &str| {
@@ -2388,9 +2485,9 @@ fn a_read_only_radio_button_is_focused_but_not_selected() {
     assert_eq!(value(&h, "size"), ["S"]);
     let toast = |h: &Harness<'static, PdfCraftApp>| notice(h);
     assert_eq!(toast(&h), None);
-    h.key_press(egui::Key::Tab);
+    h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
-    assert_eq!(focused(&h), Some(("size".into(), 1)), "Tab still moves onto the read-only button");
+    assert_eq!(focused(&h), Some(("size".into(), 1)), "the arrow still moves onto the read-only button");
     assert_eq!((value(&h, "size"), toast(&h)), (vec!["S".to_string()], None), "and leaves the selection alone");
     h.key_press(egui::Key::Space);
     h.run_steps(3);

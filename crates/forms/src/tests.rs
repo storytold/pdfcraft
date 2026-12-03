@@ -1945,7 +1945,7 @@ fn formats_validation_and_calculations_run_like_acrobat() {
     );
     assert_eq!(
         set_value(&mut doc, "Qty", &FieldValue::Text("120".into())),
-        Err(FormError::Invalid("Invalid value: must be greater than or equal to 1 and less than or equal to 99.".into()))
+        Err(FormError::Rejected("Invalid value: must be greater than or equal to 1 and less than or equal to 99.".into()))
     );
     assert_eq!(field(&fields(&doc), "Qty").value, ["2"]);
     // Dates: stored as typed, shown in the format; impossible dates are refused.
@@ -2079,7 +2079,7 @@ fn unsupported_first_validation_call_preserves_custom_script_dispatch() {
         let mut scripts = RejectingInterpreter { calls: 0 };
         assert_eq!(
             set_value_with(&mut doc, "amount", &FieldValue::Text("10".into()), &mut scripts),
-            Err(FormError::Invalid("custom validation ran".into()))
+            Err(FormError::Rejected("custom validation ran".into()))
         );
         assert_eq!(scripts.calls, 1);
         assert_eq!(field(&fields(&doc), "amount").value, ["20"]);
@@ -2469,8 +2469,6 @@ fn two_fields_with_one_name_keep_their_places_in_the_order() {
     assert_eq!(set_calculation_order(&mut doc, &thrice), Err(FormError::Invalid("dup is in the order twice".into())));
 }
 
-/// New text and date fields size their text to fit: 12 pt where there is room, smaller in a short
-/// box, and an explicit size still wins (#1888).
 #[test]
 fn new_text_fields_fit_their_box() {
     // #1888: a fixed 12 pt was clipped in a short box. New text and date fields take Acrobat's
@@ -2501,8 +2499,6 @@ fn new_text_fields_fit_their_box() {
     assert_eq!(tf_size(&ap(&doc, &field(&fields(&doc), "short").widgets[0])), 12.0);
 }
 
-/// Border, fill, width, style, text color and font set on a field restyle its widget, survive a
-/// save, and an underline style draws a line instead of a box.
 #[test]
 fn appearance_properties_restyle_every_widget() {
     let mut doc = one_page();
@@ -2532,8 +2528,6 @@ fn appearance_properties_restyle_every_widget() {
     assert!(!a.contains(" re S") && a.contains(" l S"), "underline only: {a}");
 }
 
-/// The tab order follows the page's `/Tabs`: annotation order when unset, then rows, then columns,
-/// which a save keeps; a page that doesn't exist is refused.
 #[test]
 fn tab_order_follows_the_page_setting() {
     let mut doc = one_page();
@@ -2614,7 +2608,6 @@ fn a_widget_on_no_page_has_no_place_in_the_tab_order() {
     assert_eq!(tabs(&doc), [("A".into(), 0), ("B".into(), usize::MAX), ("C".into(), 1)], "A and C close up without it");
 }
 
-/// In a document bound on the right, the rows and columns of the tab order run right to left.
 #[test]
 fn rows_and_columns_tab_right_to_left_in_a_document_bound_on_the_right() {
     let mut doc = one_page();
@@ -7174,6 +7167,58 @@ fn locked_button_export_edits_leave_the_document_unchanged() {
         assert!(error.to_string().contains("locked"));
         assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before);
     }
+}
+
+/// A validate action (ISO 32000-2 Table 199 `/V`) that refuses a value is a rejection the
+/// caller can tell apart: the field keeps its value and the interface drops the typing. A
+/// keystroke refusal is not one: it is about the typing, which the user may want to fix.
+#[test]
+fn a_validate_refusal_is_a_rejection_and_a_keystroke_refusal_is_not() {
+    use crate::af::Validate;
+    struct Checks;
+    impl Scripts for Checks {
+        fn run(&mut self, event: FieldEvent, script: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let (rc, message) = match (event, script) {
+                (FieldEvent::Validate, "short") => (value.chars().count() <= 3, Some("At most 3 characters".to_string())),
+                (FieldEvent::Validate, "never") => (false, None),
+                (FieldEvent::Keystroke, "digits") => (value.chars().all(|c| c.is_ascii_digit()), Some("Digits only".to_string())),
+                _ => (true, None),
+            };
+            ScriptResult { rc, value: value.to_string(), value_set: false, changes: Vec::new(), message: if rc { None } else { message } }
+        }
+    }
+    let mut doc = one_page();
+    for (i, name) in ["G_range", "H_short", "code", "never"].into_iter().enumerate() {
+        let y = 10.0 + 30.0 * i as f64;
+        add_field(&mut doc, 0, [10.0, y, 100.0, y + 20.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+    }
+    set_props(&mut doc, "G_range", &FieldProps { validate: Some(Validate::Range { min: Some(1.0), max: Some(100.0) }), ..FieldProps::default() })
+        .unwrap();
+    set_field_script(&mut doc, "H_short", "validate", Some("short")).unwrap();
+    set_field_script(&mut doc, "code", "keystroke", Some("digits")).unwrap();
+    set_field_script(&mut doc, "never", "validate", Some("never")).unwrap();
+    let set = |doc: &mut Document, name: &str, v: &str| set_value_with(doc, name, &FieldValue::Text(v.into()), &mut Checks);
+
+    assert_eq!(
+        set(&mut doc, "G_range", "150"),
+        Err(FormError::Rejected("Invalid value: must be greater than or equal to 1 and less than or equal to 100.".into()))
+    );
+    assert!(field(&fields(&doc), "G_range").value.is_empty(), "the field keeps its (blank) value");
+    assert_eq!(set(&mut doc, "G_range", "50"), Ok(()));
+    assert_eq!(field(&fields(&doc), "G_range").value, ["50"], "a value in range commits");
+    assert_eq!(
+        set(&mut doc, "G_range", "0"),
+        Err(FormError::Rejected("Invalid value: must be greater than or equal to 1 and less than or equal to 100.".into()))
+    );
+    assert_eq!(field(&fields(&doc), "G_range").value, ["50"], "and stays when the next one is refused");
+
+    assert_eq!(set(&mut doc, "H_short", "abcd"), Err(FormError::Rejected("At most 3 characters".into())), "the script's alert is the message");
+    assert!(field(&fields(&doc), "H_short").value.is_empty());
+    assert_eq!(set(&mut doc, "H_short", "abc"), Ok(()));
+    assert_eq!(set(&mut doc, "never", "x"), Err(FormError::Rejected("The value entered is not valid for the field [ never ]".into())), "no alert");
+
+    assert_eq!(set(&mut doc, "code", "x1"), Err(FormError::Invalid("Digits only".into())), "a keystroke refusal is not a rejected value");
+    assert_eq!(set(&mut doc, "code", "12"), Ok(()));
 }
 
 /// A widget reached from `/Fields` as an unnamed kid of a plain field, whose own `/Parent` is an

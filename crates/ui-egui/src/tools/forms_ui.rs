@@ -6,8 +6,8 @@
 //! Space once Tab or a click has focused them. List boxes are directly selectable in-place on the page (clicking
 //! picks an option; Ctrl-click toggles on multi-select lists). Combo boxes open a list of their options; an
 //! editable one (Edit flag) also takes typed text in a box over the field. Every change is one undoable engine edit.
-//! Read-only fields are Tab stops too: they take the focus, but typing, Space and the arrows change
-//! nothing in them.
+//! Read-only fields laid out from XFA are Tab stops too: they take the focus, but typing, Space and
+//! the arrows change nothing in them.
 
 use std::collections::HashSet;
 
@@ -67,8 +67,9 @@ pub struct Focus {
 #[derive(Clone, Debug, Default)]
 pub struct FormView {
     pub focus: Option<Focus>,
-    /// The draft whose edit is queued (`DocView::pending_edit`): if the field refuses the value,
-    /// the editor reopens with it rather than losing the typing.
+    /// The draft whose edit is queued (`DocView::pending_edit`): if the field's format refuses
+    /// the value, the editor reopens with it rather than losing the typing. A value the field's
+    /// validate action rejects is dropped, and the field keeps its value.
     pub(crate) committed: Option<Focus>,
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
@@ -109,7 +110,6 @@ pub enum FormNotice {
     NoAction(String),
 }
 
-/// Where a widget's `/Rect` (user space) is on screen, on page `page` as `xf` draws it.
 fn widget_rect(xf: &PageXform, info: &DocInfo, page: usize, r: [f64; 4]) -> Rect {
     xf.user_rect(info, page, [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32])
 }
@@ -166,13 +166,14 @@ fn fillable(f: &FormField) -> bool {
 }
 
 /// Whether Tab can stop on a field of this kind: not a push button or a signature. A read-only
-/// field is a stop too, as XFA's read-only fields are in another viewer.
+/// field's widget is a stop when it came from XFA (see [`tab_order`]).
 fn tab_kind(f: &FormField) -> bool {
     !matches!(f.kind, FormFieldKind::PushButton | FormFieldKind::Signature)
 }
 
-/// The widgets in the order Tab and Shift+Tab visit them: those of a read-only field included,
-/// those with no place in the tab order (a protected XFA field's) left out.
+/// The widgets in the order Tab and Shift+Tab visit them: the fillable ones, and the read-only
+/// ones PdfCraft laid out from XFA; those with no place in the tab order (a protected XFA
+/// field's) are left out.
 pub fn tab_order(form: &[FormField], info: &DocInfo) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize)> = form
         .iter()
@@ -188,6 +189,7 @@ pub fn tab_order(form: &[FormField], info: &DocInfo) -> Vec<(usize, usize)> {
                     let [x0, y0, x1, y1] = widget.rect;
                     let [cx0, cy0, cx1, cy1] = page.crop.map(f64::from);
                     !widget.hidden
+                        && (!widget.read_only || widget.xfa)
                         && widget.tab != usize::MAX
                         && [x0, y0, x1, y1].into_iter().all(f64::is_finite)
                         && x0 < x1
@@ -220,13 +222,6 @@ pub(crate) fn draft_text(f: &FormField) -> String {
         return shown.clone();
     }
     value
-}
-
-/// Whether Tab stops on widget `w` of field `f`: one shown on a page, of any field but a push
-/// button or a signature. Read-only fields are stops, as XFA's read-only fields are in another
-/// viewer; a widget with no place in the tab order (a protected XFA field's) is not.
-fn tab_stop(f: &FormField, w: &FormWidget) -> bool {
-    w.page.is_some() && !w.hidden && w.tab != usize::MAX && !matches!(f.kind, FormFieldKind::PushButton | FormFieldKind::Signature)
 }
 
 impl Focus {
@@ -912,7 +907,7 @@ fn tab_to_next_field(
 ) -> Option<Edit> {
     commit(session, form);
     let pending = session.pending_edit.take();
-    // The next Tab stop, check boxes, radio buttons (#2223) and read-only fields included, in
+    // The next Tab stop, check boxes, radio buttons (#2223) and read-only XFA fields included, in
     // the document's tab order (each page's /Tabs: rows, columns or structure), wrapping.
     let order = tab_order(form, info);
     let exact = order.iter().position(|(fi, wi)| form.get(*fi).is_some_and(|x| x.obj == f.obj && *wi == widget));
@@ -959,11 +954,17 @@ fn tab_to_next_field(
 }
 
 /// The arrows move to the group's next or previous button that Tab stops at and that can be
-/// chosen (never a protected or read-only one) and select it, wrapping.
+/// chosen (never a protected or read-only XFA one) and select it, wrapping.
 fn step_radio(session: &mut PageSession, f: &FormField, widget: usize, forward: bool) -> Option<Edit> {
     let mut edit = None;
-    // A read-only button stays a Tab stop, but the arrows pass it by.
-    let stops: Vec<usize> = f.widgets.iter().enumerate().filter(|(_, w)| tab_stop(f, w) && !w.read_only).map(|(i, _)| i).collect();
+    // A read-only XFA button stays a Tab stop, but the arrows pass it by (as before, other forms' arrows land on it).
+    let stops: Vec<usize> = f
+        .widgets
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.page.is_some() && !w.hidden && w.tab != usize::MAX && !(w.xfa && w.read_only))
+        .map(|(i, _)| i)
+        .collect();
     if let Some(pos) = stops.iter().position(|&i| i == widget) {
         let k = if forward { (pos + 1) % stops.len() } else { (pos + stops.len() - 1) % stops.len() };
         if let Some((wi, target)) = stops.get(k).and_then(|&wi| Some((wi, f.widgets.get(wi)?))) {

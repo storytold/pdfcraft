@@ -30,8 +30,9 @@ pub const SOM_KEY: &[u8] = b"PCSom";
 /// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
 /// laid out again.
 pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
-/// Private key on the widgets of protected fields (`/PCXfaNoTab true`): read-only like those of
-/// read-only fields, but out of the tab order, as XFA says of `access="protected"`.
+/// Private key on the widgets of protected and non-interactive fields (`/PCXfaNoTab true`):
+/// read-only like those of read-only fields, but out of the tab order, as XFA says of
+/// `access="protected"`.
 pub const NO_TAB_KEY: &[u8] = b"PCXfaNoTab";
 /// Private key on generated push buttons whose template has a click script: the button has no
 /// PDF action (the script is XFA's, not Acrobat JavaScript); PdfCraft runs the script by the
@@ -253,7 +254,6 @@ impl FieldQueue {
 }
 
 impl Emitter<'_> {
-    /// The default appearance (`/DA`) for text in `face`: its font resource, size and color.
     fn da(face: &Face) -> Vec<u8> {
         format!("/{} {} Tf {} rg", face.resource_name(), n(face.size), rgb(face.color)).into_bytes()
     }
@@ -338,8 +338,10 @@ impl Emitter<'_> {
                 if let WidgetKind::Date(pattern) = &w.kind {
                     d.set(DATE_KEY.to_vec(), Object::Bool(true));
                     let mut aa = Dict::new();
+                    // Shown through the display picture, typed in the edit picture's pattern.
+                    let shown = js_string(w.display_date.as_deref().unwrap_or(pattern));
                     let pattern = js_string(pattern);
-                    aa.set(b"F".to_vec(), js_action(&format!("AFDate_FormatEx({pattern});")));
+                    aa.set(b"F".to_vec(), js_action(&format!("AFDate_FormatEx({shown});")));
                     aa.set(b"K".to_vec(), js_action(&format!("AFDate_KeystrokeEx({pattern});")));
                     d.set(b"AA".to_vec(), Object::Dict(aa));
                 }
@@ -474,9 +476,9 @@ impl Emitter<'_> {
         Ok((ff, top_level, under))
     }
 
-    /// Write laid-out widget `w` on `page` as an AcroForm widget annotation, with its border,
-    /// background and kind (a field of its own, or a kid of its radio group's field), its flags
-    /// saying whether it shows on screen and in print, and return the annotation's object.
+    /// Write laid-out widget `w` on `page` as an AcroForm widget annotation (and its field), with
+    /// its border, background and kind, its flags saying whether it shows on screen and in print,
+    /// and return the annotation's object.
     fn widget(&mut self, w: &Widget, page: &Page, page_ref: ObjRef) -> Result<Option<ObjRef>, XfaError> {
         let r = w.rect;
         let (x0, y0, x1, y1) = (r.x, page.height - r.bottom(), r.right(), page.height - r.y);

@@ -140,8 +140,8 @@ pub struct Widget {
     pub multiline: bool,
     pub max_chars: Option<usize>,
     pub read_only: bool,
-    /// Tab stops on it: every field but a protected one. XFA puts a read-only field in the
-    /// tab order and leaves a protected one out, though neither can be changed.
+    /// Tab stops on it: every field but a protected or non-interactive one. XFA puts a read-only
+    /// field in the tab order and leaves those out, though none can be changed.
     pub tab_stop: bool,
     pub border: WidgetBorder,
     /// The field's value: saved (bound) values for choice lists, newline-separated when several.
@@ -153,6 +153,9 @@ pub struct Widget {
     pub items: Vec<String>,
     /// A text field that doesn't scroll: it takes no more text than it shows (`DoNotScroll`).
     pub no_scroll: bool,
+    /// Date fields: the date letters of the display picture (`<format><picture>`), how the value
+    /// shows when it isn't being typed in. `None`: as the edit pattern writes it.
+    pub display_date: Option<String>,
     /// Where the field is shown: on screen, in print, or both (its annotation flags).
     pub views: Views,
     /// The field must be filled in (`Required`); a radio button, when its group must be.

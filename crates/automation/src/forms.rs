@@ -562,7 +562,6 @@ impl Automation {
         Ok(out)
     }
 
-    /// Set properties on one `field` or on several `fields` at once, as one undoable edit.
     pub(crate) fn form_set_props(&mut self, a: &Args) -> Result<Value> {
         if a.get("widget").is_some() && a.get("caption").is_none() && a.get("export_value").is_none() {
             return Err(bad("widget requires caption or export_value"));
@@ -631,8 +630,6 @@ impl Automation {
         Ok(out)
     }
 
-    /// The properties a tool call sets on field `name`, read from its arguments (a position is in
-    /// top-left-origin points on the page as shown).
     fn field_props_arg(&self, a: &Args, name: &str) -> Result<FieldProps> {
         let doc = self.doc(a)?;
         let f = doc.form.iter().find(|f| f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
@@ -743,8 +740,6 @@ impl Automation {
         })
     }
 
-    /// Set the tab order of `pages` (every page by default) to an `order`, or move one `field` a place
-    /// earlier or later on its page, and report the order that results.
     pub(crate) fn form_tab_order(&mut self, a: &Args) -> Result<Value> {
         let n = self.doc(a)?.info.pages.len();
         let pages = match a.opt_ints("pages")? {
@@ -780,8 +775,6 @@ impl Automation {
         Ok(out)
     }
 
-    /// Report the form's calculation order, its issues and whether it can be fixed, after at most one
-    /// change: a new `order`, a `field` moved one place (`move`: earlier or later), or `fix`.
     pub(crate) fn form_calculation_order(&mut self, a: &Args) -> Result<Value> {
         let current = self.doc(a)?.calculation_order();
         let fix = a.opt_bool("fix")?.unwrap_or(false);
