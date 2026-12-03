@@ -1,7 +1,7 @@
-name: Print the narrow Windows RC with the Konica Minolta Universal PCL driver
+name: Compare public v0.23.2 and the RC on three-page text and image jobs
 on:
   push:
-    branches: [verify/pdfcraft-0232-konica-pcl-4859]
+    branches: [verify/pdfcraft-konica-pcl-release-comparison-4859]
 permissions:
   contents: read
   actions: read
@@ -27,12 +27,14 @@ jobs:
           run-id: 47029086246
           github-token: ${{ github.token }}
           path: fixture
+      - name: Install the raster fixture dependency
+        run: python -m pip install --disable-pip-version-check Pillow==11.3.0
       - name: Run the packaged CLI on the signed Universal PCL v3 driver and capture its output
         run: ./.github/qa/konica-packaged-capture.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: rc-konica-pcl-captures
+          name: konica-release-comparison-captures
           path: captures/
       - name: Decode each captured PCL XL job as full-colour bitmaps
         run: |
@@ -42,14 +44,14 @@ jobs:
           $exe = @(Get-ChildItem ghostpcl -Filter 'gpcl*win64.exe' -Recurse)
           if ($exe.Count -ne 1) { throw 'Missing GhostPCL' }
           $dir = New-Item -ItemType Directory decoded
-          foreach ($case in 'color','gray','range') {
+          foreach ($case in 'release-text','release-image','candidate-text','candidate-image') {
             & $exe[0].FullName -dSAFER -dBATCH -dNOPAUSE -sDEVICE=png16m -r144 "-sOutputFile=$($dir.FullName)/$case-%d.png" "captures/$case.prn"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: rc-konica-pcl-images
+          name: konica-release-comparison-images
           path: decoded/
   inspect:
     needs: output
@@ -61,15 +63,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          name: rc-konica-pcl-images
+          name: konica-release-comparison-images
           path: decoded
       - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
           packages: tesseract-ocr python3-pil
-      - name: Check dimensions, exact page sequence, red marks and neutral grayscale marks
-        run: /usr/bin/python3 .github/qa/konica-pcl-images.py
+      - name: Read every invoice line on the twelve decoded sheets
+        run: /usr/bin/python3 .github/qa/konica-comparison-pages.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: rc-konica-pcl-measurements
+          name: konica-release-comparison-measurements
           path: decoded/measurements.json

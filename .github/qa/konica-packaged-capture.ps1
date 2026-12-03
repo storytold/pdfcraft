@@ -36,17 +36,29 @@ $p = Get-Printer -Name $queue
 if ($p.Shared -or $p.PortName -ne $port -or $p.DriverName -ne $model) { throw 'Unexpected queue destination' }
 Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
 Get-PrintConfiguration -PrinterName $queue | Select-Object PrinterName,Color,PaperSize,DuplexingMode | ConvertTo-Json | Set-Content "$out/defaults.json"
-foreach ($case in 'color','gray','range') {
+$releasedArchive = Join-Path $env:RUNNER_TEMP 'pdfcraft-0.23.2-portable.zip'
+curl.exe --fail --location --silent --show-error --retry 2 --max-time 240 'https://github.com/storytold/pdfcraft/releases/download/v0.23.2/pdfcraft-0.23.2-windows-x64-portable.zip' -o $releasedArchive
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ((Get-FileHash $releasedArchive).Hash -ne '8FF837BE2C27953DA6E22EEA943915E491352EB0C7E70440850D88712AB17F4D') { throw 'Unexpected v0.23.2 release package' }
+Expand-Archive $releasedArchive -DestinationPath baseline
+$baselineCli = @(Get-ChildItem baseline -Recurse -Filter pdfcraft-cli.exe)
+if ($baselineCli.Count -ne 1) { throw 'Missing release CLI' }
+python .github/qa/konica-comparison-fixtures.py
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+foreach ($version in 'release', 'candidate') {
+  $exe = if ($version -eq 'release') { $baselineCli[0].FullName } else { $cli[0].FullName }
+  Get-FileHash $exe | Select-Object Hash | ConvertTo-Json | Set-Content "$out/$version-executable.json"
+  foreach ($kind in 'text','image') {
+    $case = "$version-$kind"
     if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'Dirty queue or capture destination' }
-    $options = @{doc=1;printer=$queue;layout='actual';orientation='portrait';paper='Letter';grayscale=($case -eq 'gray')}
-    if ($case -eq 'range') { $options.pages = '2,4' }
-    $steps = @(@{tool='doc_open';args=@{path=$source[0].FullName}}, @{tool='doc_print';args=$options})
+    $options = @{doc=1;printer=$queue;layout='actual';orientation='portrait';paper='Letter';grayscale=$false}
+    $steps = @(@{tool='doc_open';args=@{path=(Join-Path $out.FullName "$kind.pdf")}}, @{tool='doc_print';args=$options})
     $script = Join-Path $out.FullName "$case-request.json"
     ConvertTo-Json -InputObject $steps -Depth 6 | Set-Content -LiteralPath $script
-    & $cli[0].FullName run --script $script --report > "$out/$case-receipt.json" 2> "$out/$case-stderr.txt"
+    & $exe run --script $script --report > "$out/$case-receipt.json" 2> "$out/$case-stderr.txt"
     if ($LASTEXITCODE) { throw "Packaged CLI failed for $case" }
     $report = Get-Content -Raw "$out/$case-receipt.json" | ConvertFrom-Json
-    $sheets = if ($case -eq 'range') { 2 } else { 4 }
+    $sheets = 3
     if (!$report.ok -or $report.steps[-1].result[0].sheets -ne $sheets) { throw "Unexpected receipt for $case" }
     $limit = [datetime]::UtcNow.AddSeconds(90)
     do {
@@ -60,4 +72,5 @@ foreach ($case in 'color','gray','range') {
         Start-Sleep -Milliseconds 250
     } while ([datetime]::UtcNow -lt $limit)
     if (!(Test-Path -LiteralPath "$out/$case.prn")) { throw "No finished $case PCL stream" }
+}
 }
