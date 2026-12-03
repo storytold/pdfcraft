@@ -1179,13 +1179,7 @@ fn file_layer(on_top: bool, behind: bool, sheet: impl FnOnce() -> Option<egui::T
 /// The marks laid out on the preview's page: what the preview closure drew over the picture, and
 /// `over` over them, the picture of what OK keeps drawn over an updated header and footer.
 /// `file` is Source ▸ File's picture, once rendered, and where it goes.
-fn overlay(
-    kind: MarkKind,
-    d: &MarksDraft,
-    size: (f64, f64),
-    over: Option<egui::TextureId>,
-    file: Option<(Picture, Layer)>,
-) -> SharedOverlay {
+fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>, file: Option<(Picture, Layer)>) -> SharedOverlay {
     let hf = d.hf.clone();
     let (bg_scale, bg_opacity) = (d.bg.scale, d.bg.opacity);
     let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
