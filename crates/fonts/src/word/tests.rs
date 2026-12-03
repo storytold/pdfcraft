@@ -13,6 +13,8 @@ fn be16(out: &mut Vec<u8>, values: &[u16]) {
 
 /// The parts of a minimal synthetic TrueType font: `.notdef`, a triangle and an empty glyph.
 struct Font {
+    /// The `OS/2` table's version.
+    os2_version: u16,
     fs_type: u16,
     selection: u16,
     /// `(character, glyph)` pairs of its Windows Unicode BMP `cmap`; none: no `cmap`.
@@ -25,7 +27,7 @@ struct Font {
 
 impl Default for Font {
     fn default() -> Self {
-        Font { fs_type: 0, selection: 0x0040, cmap: vec![(0x41, 1), (0x20, 2)], os2_len: 96, cff: false, loca: [0, 0, 15, 15] }
+        Font { os2_version: 4, fs_type: 0, selection: 0x0040, cmap: vec![(0x41, 1), (0x20, 2)], os2_len: 96, cff: false, loca: [0, 0, 15, 15] }
     }
 }
 
@@ -55,7 +57,7 @@ impl Font {
                 d.copy_from_slice(&v.to_be_bytes());
             }
         };
-        put(0, 4);
+        put(0, self.os2_version);
         put(4, 400);
         put(6, 5);
         put(8, self.fs_type);
@@ -117,8 +119,12 @@ fn a_font_whose_licence_forbids_editable_embedding_is_refused() {
     assert_eq!(face(0x0004), Err(Refusal::PreviewAndPrint));
     assert_eq!(face(0x0002), Err(Refusal::Restricted));
     assert_eq!(face(0x0001), Err(Refusal::NoPermissions), "the reserved bit alone grants nothing");
-    assert!(face(0x000C).is_ok(), "of several usage bits the least restrictive counts");
-    assert_eq!(face(0x0006), Err(Refusal::PreviewAndPrint));
+    let legacy = |fs_type| word_face(&Font { os2_version: 2, fs_type, ..Font::default() }.bytes(), "Synthetic", true);
+    assert!(legacy(0x000C).is_ok(), "of several usage bits of a version 2 table the least restrictive counts");
+    assert_eq!(face(0x000C), Err(Refusal::PreviewAndPrint), "from version 3 the usage bits are exclusive");
+    assert_eq!(face(0x000A), Err(Refusal::Restricted), "and of several the most restrictive counts");
+    assert_eq!(legacy(0x0006), Err(Refusal::PreviewAndPrint));
+    assert_eq!(face(0x0006), Err(Refusal::Restricted));
     assert_eq!(face(0x0200), Err(Refusal::BitmapOnly));
     assert_eq!(face(0x0208), Err(Refusal::BitmapOnly));
     assert_eq!(face(0x0100), Err(Refusal::NoSubsetting), "a subset of a font that may not be subset");

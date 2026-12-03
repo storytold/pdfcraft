@@ -31,6 +31,8 @@ struct Program {
     cmap: Vec<(u32, u16)>,
     upem: u16,
     ascender: u16,
+    /// The `OS/2` table's version.
+    os2_version: u16,
     fs_type: u16,
     selection: u16,
     fpgm: Option<Vec<u8>>,
@@ -49,6 +51,7 @@ impl Default for Program {
             cmap: vec![(0x41, 1), (0x42, 2), (0x20, 3)],
             upem: 1000,
             ascender: 800,
+            os2_version: 4,
             fs_type: 0,
             selection: 0x0040,
             fpgm: Some(vec![0xB0, 0x00, 0x2C, 0x00, 0x2D]),
@@ -137,7 +140,7 @@ impl Program {
         t.insert(*b"maxp", maxp);
         let mut os2 = vec![0u8; 96];
         let mut put = |at: usize, v: u16| os2[at..at + 2].copy_from_slice(&v.to_be_bytes());
-        put(0, 4);
+        put(0, self.os2_version);
         put(4, 400);
         put(6, 5);
         put(8, self.fs_type);
@@ -280,7 +283,9 @@ fn a_merge_keeps_the_programs_licence() {
     assert_eq!(licensed(0x0004).0, Err(Refusal::PreviewAndPrint));
     assert_eq!(licensed(0x0002).0, Err(Refusal::Restricted));
     assert_eq!(licensed(0x0200).0, Err(Refusal::BitmapOnly));
-    assert!(licensed(0x000C).0.is_ok(), "of several usage bits the least restrictive counts");
+    assert_eq!(licensed(0x000C).0, Err(Refusal::PreviewAndPrint), "a version 4 table's usage bits are exclusive");
+    let legacy = |p: Program| Program { os2_version: 2, fs_type: 0x000C, ..p };
+    assert!(merge(&[legacy(part_a()), legacy(part_b())]).is_ok(), "of several usage bits of a version 2 table the least restrictive counts");
     let face = merge(&[Program { fs_type: 0x0008, ..part_a() }, Program { fs_type: 0x0008, ..part_b() }]).unwrap();
     assert_eq!(FontRef::new(&face.bytes).unwrap().os2().unwrap().fs_type(), 0x0008, "the licence is written as it is");
 }

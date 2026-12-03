@@ -116,11 +116,16 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes([*s.first()?, *s.get(1)?, *s.get(2)?, *s.get(3)?]))
 }
 
-/// The embedding permissions `fs_type` gives a document that can be edited. Of several usage bits
-/// the least restrictive counts (OpenType, "OS/2" table, fsType: versions 0 to 2 may set more
-/// than one); the reserved bit 0 alone grants nothing.
-fn permitted(fs_type: u16, subset: bool) -> Result<(), Refusal> {
+/// The embedding permissions `fs_type` of an `OS/2` table of `version` gives a document that can
+/// be edited (OpenType, "OS/2" table, fsType). Versions 0 to 2 may set several usage bits, and the
+/// least restrictive counts. From version 3 the usage bits are exclusive: a font that sets several
+/// has no one licence, and the most restrictive it names counts. The reserved bit 0 alone grants
+/// nothing.
+fn permitted(version: u16, fs_type: u16, subset: bool) -> Result<(), Refusal> {
     let usage = fs_type & 0x000F;
+    if version >= 3 && (usage & (RESTRICTED | PREVIEW_PRINT | EDITABLE)).count_ones() > 1 {
+        return Err(if usage & RESTRICTED != 0 { Refusal::Restricted } else { Refusal::PreviewAndPrint });
+    }
     if usage & EDITABLE == 0 && usage != 0 {
         return Err(if usage & PREVIEW_PRINT != 0 {
             Refusal::PreviewAndPrint
@@ -389,8 +394,9 @@ impl<'a> Source<'a> {
         }
         // The permissions come first: a font that may not be embedded is not looked at further.
         let os2 = raw(b"OS/2").filter(|t| t.len() >= 78).ok_or(Refusal::NoPermissions)?;
+        let version = u16_at(os2, 0).ok_or(Refusal::NoPermissions)?;
         let fs_type = u16_at(os2, 8).ok_or(Refusal::NoPermissions)?;
-        permitted(fs_type, subset)?;
+        permitted(version, fs_type, subset)?;
         let selection = u16_at(os2, 62).ok_or(Refusal::NoPermissions)?;
         let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
         for tag in KEPT {
