@@ -1,0 +1,48 @@
+name: Compare Secure Print on the packaged RC and native Konica PCL driver
+on:
+  push:
+    branches: [verify/pdfcraft-0232-konica-secure-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  secure:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15688010021'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: pkg
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: fixture
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15668778945'
+          merge-multiple: true
+          run-id: 46998721167
+          github-token: ${{ github.token }}
+          path: operator-kit
+      - name: Install native accessibility client on disposable runner
+        run: python -m pip install pywinauto==0.6.9 pywin32==311
+      - name: Run real driver Properties without recording anything from credential fields
+        run: ./.github/qa/konica-secure-setup.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rc-konica-secure-redacted-evidence
+          path: |
+            secure-evidence/signature.json
+            secure-evidence/driver.json
+            secure-evidence/facts.json
