@@ -1776,12 +1776,15 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
         );
     }
 
-    // A private attribute whose text holds the word `obj` but no object header (no numbers before
-    // it) is no PDF body: the signature stays valid.
-    let private = der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(b"my obj/file"))]);
-    let signature = id.key.sign(DigestAlg::Sha256, &private).unwrap();
-    let s = check(&with_cms(&signed, &id, Signer { attrs: Some(&private), signature: &signature, encap_type: DATA, econtent: None }));
-    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    // A private attribute whose text holds the word `obj` but no object header is no PDF body: no
+    // number before it, or one number without a generation. The signature stays valid. (Each
+    // `obj` ends at a delimiter: the next attribute's tag, 0x30, reads as a digit.)
+    for text in [&b"my obj/file"[..], b"1 obj/x", b"version 2 obj/x"] {
+        let private = der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(text))]);
+        let signature = id.key.sign(DigestAlg::Sha256, &private).unwrap();
+        let s = check(&with_cms(&signed, &id, Signer { attrs: Some(&private), signature: &signature, encap_type: DATA, econtent: None }));
+        assert_eq!(s.status, Status::Valid, "{}: {:?}", String::from_utf8_lossy(text), s.details);
+    }
 
     // adbe.pkcs7.sha1 without signed attributes: the signature covers the encapsulated SHA-1
     // digest of the document, which is no PDF and no attribute set. (The `/SubFilter` is
