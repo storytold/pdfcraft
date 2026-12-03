@@ -1717,6 +1717,35 @@ fn a_ruled_two_by_two_grid_is_a_table() {
     assert!(tables(&blocks, &underlines).0.is_empty(), "a rule between the rows alone is no grid");
 }
 
+/// A page with a tagged table still finds a separate untagged ruled grid of two rows: the tagged
+/// table's tags say nothing about text outside it.
+#[test]
+fn a_ruled_grid_beside_a_tagged_table_is_a_table() {
+    let mut blocks = vec![
+        block("Name", 25.0, 250.0, 55.0, 261.0),
+        block("Value", 165.0, 250.0, 195.0, 261.0),
+        block("Alpha", 25.0, 225.0, 55.0, 236.0),
+        block("One", 165.0, 225.0, 185.0, 236.0),
+    ];
+    for (row, y) in [(0u32, 600.0), (1, 580.0)] {
+        for (cell, x) in [(0u32, 25.0), (1, 165.0)] {
+            let tag = CellTag { table: 3, row, cell, ..CellTag::default() };
+            blocks.push(Block { cell: Some(tag), ..block("Tagged", x, y, x + 40.0, y + 11.0) });
+        }
+    }
+    let grid = vec![
+        [20.0, 270.0, 300.0, 270.0],
+        [20.0, 245.0, 300.0, 245.0],
+        [20.0, 220.0, 300.0, 220.0],
+        [20.0, 220.0, 20.0, 270.0],
+        [160.0, 220.0, 160.0, 270.0],
+        [300.0, 220.0, 300.0, 270.0],
+    ];
+    let (found, consumed) = tables(&blocks, &grid);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(consumed.iter().all(|used| *used), "{consumed:?}");
+}
+
 /// A grid drawn with inside lines only gets inside borders in Word, not a box the page never
 /// draws; an outer line far from the table (a page rule) is not its frame.
 #[test]

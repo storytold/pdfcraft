@@ -1099,9 +1099,14 @@ fn ruled(blocks: &[Block], rules: &[[f64; 4]], rows: &[Vec<usize>], edges: &[f64
 /// are a table only when `rules` (the page's ruled lines) draw its grid. Returns the tables and,
 /// per block, whether a table consumed it (so `items` can drop it from the paragraph flow).
 pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
-    // A Tagged PDF says where its tables are; guessing from the layout would only disagree.
+    // A Tagged PDF says where its tables are; guessing from the layout would only disagree. Its
+    // untagged text is looked at as an untagged page's is: a ruled grid set apart from the tagged
+    // tables is still a table.
     let (mut found, mut consumed) = if blocks.iter().any(|b| b.cell.is_some()) {
-        tagged_tables(blocks, rules)
+        let (mut found, mut consumed) = tagged_tables(blocks, rules);
+        in_rest(blocks, rules, &mut found, &mut consumed, &|b| b.cell.is_none(), super::lattice::tables);
+        in_rest(blocks, rules, &mut found, &mut consumed, &|b| b.cell.is_none(), layout_tables);
+        (found, consumed)
     } else {
         // Tables whose grid is drawn come from the grid; the layout finds the others in what is left.
         let (mut found, mut consumed) = super::lattice::tables(blocks, rules);
