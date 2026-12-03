@@ -48,6 +48,11 @@ try {
     $requested[93] = 0
     $fromPublic = $converter.ConvertDevModeToPrintTicket($requested, 'JobScope')
     $results['public_dm_color_1'] = @(Colours ($fromPublic.GetXmlStream()))
+    $fromPublicResult = $converter.ConvertPrintTicketToDevMode($fromPublic, 'PrinterDefault', 'JobScope')
+    $results['public_1_without_merge'] = [ordered]@{
+        output_dm_color = [BitConverter]::ToInt16($fromPublicResult, 92)
+        round_trip = @(Colours (($converter.ConvertDevModeToPrintTicket($fromPublicResult, 'JobScope')).GetXmlStream()))
+    }
     foreach ($kind in 'Grayscale', 'Monochrome') {
         $change = [System.Printing.PrintTicket]::new()
         $change.OutputColor = $kind
@@ -61,6 +66,15 @@ try {
             output_dm_color = [BitConverter]::ToInt16($mode, 92)
             round_trip = @(Colours ($again.GetXmlStream()))
         }
+    }
+    Set-PrintConfiguration -PrinterName $Queue -Color:$false
+    $printer.Refresh()
+    $configured = $printer.DefaultPrintTicket
+    $configuredMode = $converter.ConvertPrintTicketToDevMode($configured, 'PrinterDefault', 'JobScope')
+    $results['driver_queue_color_false'] = [ordered]@{
+        requested = (Get-PrintConfiguration -PrinterName $Queue).Color
+        output_dm_color = [BitConverter]::ToInt16($configuredMode, 92)
+        colour_ticket = @(Colours ($configured.GetXmlStream()))
     }
     $results | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 $Output
     Get-Content $Output
