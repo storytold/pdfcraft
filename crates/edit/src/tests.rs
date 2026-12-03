@@ -18305,3 +18305,16 @@ fn a_tight_line_keeps_its_word_spaces() {
     let doc = text_page("BT /F1 10 Tf 72 700 Td [(with)-196(nested)-196(loops.)-196(The)-196(narra)1(ti)25(v)15(e)] TJ ET");
     assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "with nested loops. The narrative");
 }
+
+/// Adjustments side by side in `TJ` move the pen by their sum: out and back again is no gap, and
+/// a gap split in two is one space.
+#[test]
+fn tj_adjustments_side_by_side_move_by_their_sum() {
+    let read = |tj: &str| {
+        let doc = text_page(&format!("BT /F1 10 Tf 72 700 Td [{tj}] TJ ET"));
+        let lines = text::text_lines(&doc, 0).unwrap();
+        (lines[0].text.clone(), lines[0].ink.len())
+    };
+    assert_eq!(read("(foo) -160 160 (bar)"), ("foobar".to_string(), 1));
+    assert_eq!(read("(foo) -100 -100 (bar)"), ("foo bar".to_string(), 2));
+}

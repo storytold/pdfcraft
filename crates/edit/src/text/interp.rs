@@ -564,6 +564,18 @@ fn typical_tracking(gaps: &mut [f64], limit: f64) -> f64 {
 /// (TeX shrinks a Times space of 0.25 em to 0.167 em); kerning inside a word stays under 0.1 em.
 const WORD_GAP_EM: f64 = 0.15;
 
+/// `TJ`'s pieces with each run of adjacent numbers summed into one.
+fn net_adjustments(pieces: Vec<Object>) -> Vec<Object> {
+    let mut out: Vec<Object> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        match (piece.as_f64(), out.last_mut()) {
+            (Some(n), Some(last)) if let Some(before) = last.as_f64() => *last = Object::Real(before + n),
+            _ => out.push(piece),
+        }
+    }
+    out
+}
+
 fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f64 {
     let mut gaps = Vec::new();
     let mut previous = false;
@@ -849,6 +861,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     };
     // Tc is already included in the pen advance; TJ may encode tracking instead.
     let tracking = if op.is("TJ") { tj_tracking(&pieces, &m, ts.size, ts.scale) } else { 0.0 };
+    // Adjustments side by side move the pen once, by their sum: `-160 160` between two glyphs is
+    // no gap, so neither a space nor the end of a word.
+    let pieces = net_adjustments(pieces);
     let trm0 = tm.then(&ts.ctm);
     let start = trm0.apply(0.0, ts.rise);
     let mut text = String::new();
