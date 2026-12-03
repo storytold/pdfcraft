@@ -1,127 +1,59 @@
-//! Launcher-owned nightly-v1 bootstrap. Selected before logging, updates, fonts or saved state.
-//! Stable launches retain their original arguments and directory policy. No environment mutation.
+//! Nightly-v1 bootstrap backed by `craft_nightly`. Selected before logging, updates, fonts or
+//! saved state. Stable launches retain their original arguments and directory policy.
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
 
-pub const VERSION: &str = "nightly-v1";
+use craft_nightly::{BuildFlavor, Launch, Profile, ProfileError, StartupOptions};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Profile {
-    Stable,
-    NightlyV1(PathBuf),
-}
+use crate::profile_root;
 
-impl Profile {
-    pub fn is_nightly(&self) -> bool {
-        matches!(self, Self::NightlyV1(_))
-    }
-
-    pub fn root(&self) -> Option<&Path> {
-        match self {
-            Self::Stable => None,
-            Self::NightlyV1(root) => Some(root),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Launch {
-    pub profile: Profile,
-    pub args: Vec<OsString>,
-}
-
-static PROFILE: OnceLock<Profile> = OnceLock::new();
-
+/// Returns the active process profile, defaulting to [`Profile::Stable`] before initialization.
 pub fn current() -> &'static Profile {
-    PROFILE.get().unwrap_or(&Profile::Stable)
+    craft_nightly::current().unwrap_or(&Profile::Stable)
 }
 
-pub fn install(profile: Profile) -> Result<(), String> {
-    PROFILE.set(profile).map_err(|_| "the launch profile was already selected".into())
-}
-
-/// Recognize only the agreed literal selector/root pair before `--`. Everything after it is
-/// a file, even when it looks like a profile flag. No filesystem or startup hook runs here.
-pub fn parse(args: Vec<OsString>) -> Result<Launch, String> {
-    let mut selector = None;
-    let mut root = None;
-    let mut other = Vec::new();
-    let mut files = Vec::new();
-    let mut iter = args.iter();
-    let mut delimiter = false;
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            delimiter = true;
-            files.extend(iter.cloned());
-            break;
-        }
-        if arg == "--launch-profile" || arg == "--profile-root" {
-            let slot = if arg == "--launch-profile" { &mut selector } else { &mut root };
-            if slot.is_some() {
-                return Err("the profile selector and root must each occur exactly once".into());
-            }
-            let value = iter.next().filter(|v| !v.is_empty()).ok_or("the profile selector/root needs a value")?;
-            if value.to_string_lossy().starts_with("--") {
-                return Err("the profile selector/root needs a value".into());
-            }
-            *slot = Some(value.clone());
-        } else if arg.to_string_lossy().starts_with("--launch-profile=") || arg.to_string_lossy().starts_with("--profile-root=") {
-            return Err("the nightly protocol requires separate literal selector/root argument tokens".into());
-        } else {
-            other.push(arg.clone());
-        }
-    }
-    match (selector, root) {
-        (None, None) => Ok(Launch { profile: Profile::Stable, args }),
-        (Some(version), Some(root)) if version == VERSION => {
-            if !delimiter || !other.is_empty() {
-                return Err("nightly-v1 accepts only its selector/root followed by -- and file names".into());
-            }
-            let root = PathBuf::from(root);
-            if !root.is_absolute() || root.components().any(|c| matches!(c, Component::ParentDir)) {
-                return Err("the nightly profile root must be absolute and contain no parent traversal".into());
-            }
-            Ok(Launch { profile: Profile::NightlyV1(root), args: std::iter::once(OsString::from("--")).chain(files).collect() })
-        }
-        (Some(_), Some(_)) => Err("unsupported launch profile (expected nightly-v1)".into()),
-        _ => Err("--launch-profile and --profile-root must be supplied together".into()),
-    }
-}
-
-/// The Launcher's version check: the selector/root pair followed by exactly `--version` (or `-V`),
-/// answered like a plain version query. Only [`parse`]'s lexical checks apply; the root is never
-/// validated or touched, and `-- --version` stays a file name.
-pub fn version_query(args: &[OsString]) -> bool {
-    let Some((last, pair)) = args.split_last() else { return false };
-    if last != "--version" && last != "-V" {
-        return false;
-    }
-    let lexical = pair.iter().cloned().chain(std::iter::once(OsString::from("--"))).collect();
-    matches!(parse(lexical), Ok(Launch { profile: Profile::NightlyV1(_), args }) if args.len() == 1)
-}
-
-/// Validation finishes before the caller's first startup effect. Stable never calls the nightly
-/// root validator, so its old portable/config resolution stays unchanged.
-pub fn prepare(mut launch: Launch, validate: impl FnOnce(&Path) -> Result<PathBuf, String>) -> Result<Launch, String> {
-    if let Profile::NightlyV1(root) = &launch.profile {
-        launch.profile = Profile::NightlyV1(validate(root)?);
-    }
-    Ok(launch)
-}
-
-/// Resolve the selected private root before the caller's first startup effect.
-pub fn validate_root(root: &Path, env: impl Fn(&str) -> Option<OsString>, exe: Option<&Path>) -> Result<PathBuf, String> {
-    crate::profile_root::validate(root, env, exe, crate::profile_root::probe_writable)
+/// Parses startup arguments for `flavor`, validates and prepares the isolated profile root for
+/// nightly builds (self-isolating into [`craft_nightly::canonical_profile_root`] on direct
+/// launch), and installs the process-wide profile.
+pub fn prepare(flavor: BuildFlavor, args: impl IntoIterator<Item = OsString>) -> Result<Launch, ProfileError> {
+    let spec = profile_root::spec();
+    craft_nightly::prepare_launch(flavor, &spec, args, &StartupOptions::new())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Launch, Profile, VERSION, parse, prepare, version_query};
-    use std::cell::Cell;
     use std::ffi::OsString;
     use std::path::PathBuf;
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    use craft_nightly::launch_arguments;
+    use craft_nightly::{BuildFlavor, NIGHTLY_V1_CONTRACT, Profile, ProfileError, StartupOptions, canonical_profile_root, parse_startup};
+
+    use crate::profile_root;
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    struct TempProfileDir(PathBuf);
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    impl TempProfileDir {
+        fn new(label: &str) -> Self {
+            #[cfg(unix)]
+            let base = std::fs::canonicalize(std::path::Path::new("/tmp")).unwrap_or_else(|_| PathBuf::from("/tmp"));
+            #[cfg(windows)]
+            let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+            let dir = base.join(format!("pc-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    impl Drop for TempProfileDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -132,86 +64,147 @@ mod tests {
     }
 
     fn nightly() -> Vec<OsString> {
-        args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--"])
+        args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--"])
+    }
+
+    /// What [`super::prepare`] returns for `argv`, without installing the profile process-wide.
+    /// `cargo test` runs every unit test of the binary in one process, and an installed nightly
+    /// profile would make the stable icon, app id and title tests that run after it see nightly.
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn prepare_without_installing(argv: Vec<OsString>) -> Result<craft_nightly::Launch, ProfileError> {
+        let spec = profile_root::spec();
+        let mut launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv, &StartupOptions::new())?;
+        if let Profile::NightlyV1(root) = &launch.profile {
+            launch.profile = Profile::NightlyV1(craft_nightly::validate_and_prepare_root(root, &spec)?);
+        }
+        Ok(launch)
     }
 
     #[test]
     fn stable_arguments_and_directory_policy_are_unchanged() {
+        let spec = profile_root::spec();
         for argv in [args(&[]), args(&["--new-window", "a.pdf"]), args(&["--", "--launch-profile", "file.pdf"])] {
-            let launch = prepare(parse(argv.clone()).unwrap(), |_| panic!("stable must never validate a nightly root")).unwrap();
-            assert_eq!(launch, Launch { profile: Profile::Stable, args: argv });
+            let launch = parse_startup(BuildFlavor::Stable, &spec, argv.clone(), &StartupOptions::new()).unwrap();
+            assert_eq!(launch.profile, Profile::Stable);
+            assert_eq!(launch.passthrough_args, argv);
+            assert!(launch.leading_flags.is_empty());
+            assert!(!launch.has_launcher_separator());
         }
     }
 
     #[test]
-    fn exact_version_and_root_are_parsed_without_reinterpreting_file_names() {
+    fn stable_build_refuses_nightly_launch_flags() {
+        let spec = profile_root::spec();
+        let err = parse_startup(BuildFlavor::Stable, &spec, nightly(), &StartupOptions::new()).unwrap_err();
+        assert!(matches!(err, ProfileError::NightlyFlagsInStableBuild));
+    }
+
+    #[test]
+    fn direct_nightly_launch_self_isolates_into_canonical_profile_root() {
+        let spec = profile_root::spec();
+        let expected_root = canonical_profile_root("pdfcraft").unwrap();
+        for argv in [args(&[]), args(&["document.pdf"]), args(&["--two-paged", "document.pdf"])] {
+            let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
+            assert_eq!(launch.profile, Profile::NightlyV1(expected_root.clone()));
+            assert_eq!(launch.passthrough_args, argv);
+        }
+    }
+
+    #[test]
+    fn explicit_launcher_arguments_override_root_and_preserve_file_names() {
+        let spec = profile_root::spec();
         let mut argv = nightly();
         argv.extend(args(&["--profile-root", "document with spaces.pdf"]));
-        let launch = parse(argv).unwrap();
+        let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv, &StartupOptions::new()).unwrap();
         assert_eq!(launch.profile, Profile::NightlyV1(PathBuf::from(absolute())));
-        assert_eq!(launch.args, args(&["--", "--profile-root", "document with spaces.pdf"]));
+        assert_eq!(launch.passthrough_args, args(&["--profile-root", "document with spaces.pdf"]));
     }
 
     #[test]
-    fn missing_duplicate_unknown_and_conflicting_profile_arguments_are_refused() {
+    fn malformed_nightly_launch_flags_are_refused() {
+        let spec = profile_root::spec();
         for argv in [
-            args(&["--launch-profile", VERSION]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT]),
             args(&["--profile-root", absolute()]),
             args(&["--launch-profile", "future-v2", "--profile-root", absolute(), "--"]),
-            args(&["--launch-profile", VERSION, "--launch-profile", VERSION, "--profile-root", absolute(), "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--profile-root", absolute(), "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", "relative", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", "", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--new-window", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute()]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--"]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--profile-root", absolute(), "--"]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", "", "--"]),
+            args(&["--new-window", "--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--"]),
         ] {
-            assert!(parse(argv).is_err());
+            assert!(parse_startup(BuildFlavor::NightlyV1, &spec, argv, &StartupOptions::new()).is_err());
         }
     }
 
     #[test]
-    fn the_launcher_version_check_is_a_version_query_only_in_its_exact_form() {
-        let pair = &["--launch-profile", VERSION, "--profile-root", absolute()];
-        let reversed = &["--profile-root", absolute(), "--launch-profile", VERSION];
-        for flag in ["--version", "-V"] {
-            for form in [pair, reversed] {
-                let mut argv = args(form);
-                argv.push(flag.into());
-                assert!(version_query(&argv), "{argv:?}");
-            }
-        }
+    fn nightly_version_queries_are_recognized_for_direct_and_launcher_invocations() {
+        let spec = profile_root::spec();
         for argv in [
             args(&["--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--", "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--version", "--"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--new-window", "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--version", "--version"]),
-            args(&["--version", "--launch-profile", VERSION, "--profile-root", absolute()]),
-            args(&["--launch-profile", "future-v2", "--profile-root", absolute(), "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", "relative", "--version"]),
-            args(&["--launch-profile", VERSION, "--version"]),
-            args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--help"]),
+            args(&["-V"]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--version"]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "-V"]),
+            args(&["--profile-root", absolute(), "--launch-profile", NIGHTLY_V1_CONTRACT, "--version"]),
+            args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--", "--version"]),
         ] {
-            assert!(!version_query(&argv), "{argv:?}");
+            let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
+            assert!(launch.is_version_query(), "{argv:?}");
         }
-        assert!(parse(args(&["--launch-profile", VERSION, "--profile-root", absolute(), "--version"])).is_err());
+        for argv in [args(&[]), args(&["--help"]), args(&["--version", "--version"])] {
+            let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &StartupOptions::new()).unwrap();
+            assert!(!launch.is_version_query(), "{argv:?}");
+        }
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
-    fn failed_root_validation_never_reaches_startup_or_falls_back_to_stable() {
-        let reached = Cell::new(false);
-        let result = prepare(parse(nightly()).unwrap(), |_| Err("read-only or unsafe profile".into())).map(|_| reached.set(true));
-        assert!(result.is_err());
-        assert!(!reached.get());
+    fn linux_nightly_profile_accepts_existing_single_instance_socket() {
+        use std::os::unix::net::UnixListener;
+
+        let tmp = TempProfileDir::new("si");
+        let profile = tmp.0.join("p");
+        let single_instance = profile.join("single-instance");
+        std::fs::create_dir_all(&single_instance).unwrap();
+        let expected_root = std::fs::canonicalize(&profile).unwrap();
+
+        let sock_path = single_instance.join("instance.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        // Live listener socket already present inside <profile>/single-instance/.
+        let live_launch = prepare_without_installing(launch_arguments(&profile, &args(&["doc.pdf"]))).unwrap();
+        assert_eq!(live_launch.profile, Profile::NightlyV1(expected_root.clone()));
+        assert_eq!(live_launch.passthrough_args, args(&["doc.pdf"]));
+
+        // Leftover/stale socket remaining after the previous instance exits.
+        drop(listener);
+        assert!(std::fs::symlink_metadata(&sock_path).is_ok(), "stale socket remains on disk");
+        let stale_launch = prepare_without_installing(launch_arguments(&profile, &args(&["after-exit.pdf"]))).unwrap();
+        assert_eq!(stale_launch.profile, Profile::NightlyV1(expected_root));
+        assert_eq!(stale_launch.passthrough_args, args(&["after-exit.pdf"]));
     }
 
+    #[cfg(windows)]
     #[test]
-    fn successful_root_validation_keeps_the_persistent_root_not_the_binary_tag() {
-        let checked = PathBuf::from(absolute()).join("checked");
-        let launch = prepare(parse(nightly()).unwrap(), |_| Ok(checked.clone())).unwrap();
-        assert_eq!(launch.profile.root(), Some(checked.as_path()));
-        assert!(launch.profile.is_nightly());
-        assert_eq!(super::current(), &Profile::Stable);
-        assert!(super::validate_root(std::path::Path::new("relative"), |_| None, None).is_err());
+    fn windows_nightly_profile_accepts_existing_single_instance_socket() {
+        let tmp = TempProfileDir::new("si");
+        let profile = tmp.0.join("p");
+        let single_instance = profile.join("single-instance");
+        std::fs::create_dir_all(&single_instance).unwrap();
+        let expected_root = std::fs::canonicalize(&profile).unwrap();
+
+        let sock_path = single_instance.join("instance-s1.sock");
+        let listener = uds_windows::UnixListener::bind(&sock_path).unwrap();
+
+        // Live AF_UNIX listener socket already present inside <profile>\single-instance\.
+        let live_launch = prepare_without_installing(launch_arguments(&profile, &args(&["doc.pdf"]))).unwrap();
+        assert_eq!(live_launch.profile, Profile::NightlyV1(expected_root.clone()));
+        assert_eq!(live_launch.passthrough_args, args(&["doc.pdf"]));
+
+        // Leftover/stale socket remaining after the previous instance exits.
+        drop(listener);
+        assert!(std::fs::symlink_metadata(&sock_path).is_ok(), "stale socket remains on disk");
+        let stale_launch = prepare_without_installing(launch_arguments(&profile, &args(&["after-exit.pdf"]))).unwrap();
+        assert_eq!(stale_launch.profile, Profile::NightlyV1(expected_root));
+        assert_eq!(stale_launch.passthrough_args, args(&["after-exit.pdf"]));
     }
 }
