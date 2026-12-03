@@ -106,4 +106,8 @@ mod paragraph_spacing_break_tests;
 #[cfg(test)]
 mod paragraph_spacing_tests;
 #[cfg(test)]
+mod raised_row_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_rise_tests;

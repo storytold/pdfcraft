@@ -75,7 +75,21 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
     byte_of(text, chars.start)..byte_of(text, chars.end)
 }
 
-/// Format text ▸ Superscript or Subscript on `text`: on the `selection`, or all of it without one
+/// The size and rise of a raised, lowered or restored range `rise` when the size around it was
+/// picked as `chosen`; the range's own without one. The ratios are `ScriptRatios::default()`, the
+/// ones the panel's runs use (`LineEditor::runs`).
+fn rise_at(chosen: Option<f64>, rise: &pdfcraft_engine::RangeStyle) -> (Option<f64>, Option<f64>) {
+    use pdfcraft_engine::text_script::{Script, ScriptRatios};
+    let ratios = ScriptRatios::default();
+    match (chosen, rise.rise.and_then(Script::of_rise)) {
+        (Some(base), Some(script)) => (Some(base * ratios.size), Some(base * ratios.rise(script))),
+        (Some(base), None) => (Some(base), rise.rise),
+        (None, _) => (rise.size, rise.rise),
+    }
+}
+
+/// Format text ▸ Superscript or Subscript on text being added, which has no runs to raise: the
+/// Unicode forms of the characters of `text` in the `selection`, or all of it without one
 /// ([`pdfcraft_engine::text_script::toggle`]). A selection follows the converted characters and keeps
 /// which end is the caret. Whether the text changed.
 pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelection>, script: pdfcraft_engine::text_script::Script) -> bool {
@@ -299,6 +313,9 @@ pub struct LineEditor {
     /// character spacing (pt) and horizontal scale (%), and what they were.
     pub extras: Extras,
     extras0: Extras,
+    /// Superscript or Subscript pressed and not yet applied: the raised or lowered runs
+    /// ([`pdfcraft_engine::text_script::Runs::rise_ranges`]), in bytes of `text`.
+    rise: Vec<pdfcraft_engine::RangeStyle>,
     /// The box's own Undo and Redo, which starts from the text the page has.
     pub(crate) history: TypingHistory,
 }
@@ -327,6 +344,7 @@ impl PartialEq for LineEditor {
             && self.size_chosen == other.size_chosen
             && self.extras == other.extras
             && self.extras0 == other.extras0
+            && self.rise == other.rise
     }
 }
 
@@ -384,7 +402,12 @@ impl LineEditor {
 
     /// Whether the paragraph with `text` in it differs from what was opened.
     fn changes_with(&self, text: &str) -> bool {
-        text != self.original || self.look != self.look0 || self.extras != self.extras0 || self.family_chosen || self.size_chosen
+        text != self.original
+            || self.look != self.look0
+            || self.extras != self.extras0
+            || self.family_chosen
+            || self.size_chosen
+            || !self.rise.is_empty()
     }
 
     /// Extra width permitted by the editor. Source containers now remain fixed.
@@ -445,9 +468,51 @@ impl LineEditor {
                 underline: style.underline.take(),
                 char_spacing: style.char_spacing.take(),
                 scale: style.scale.take(),
+                rise: None,
             });
         }
+        // A raised or lowered selection takes the selection's other formatting with it: ranges
+        // may not overlap. A size picked too is the size the runs are raised or lowered from.
+        // `style.ranges` starts empty, so it holds at most the selection's range pushed above,
+        // and `pop` takes exactly that. The raised ranges skip spaces, so formatting picked in
+        // the same pass reaches only the raised runs, not the spaces between them.
+        if !self.rise.is_empty() {
+            let picked = style.ranges.pop();
+            let chosen = picked.as_ref().and_then(|p| p.size).or(style.size);
+            for rise in &self.rise {
+                let mut range = picked.clone().map_or_else(|| rise.clone(), |p| pdfcraft_engine::RangeStyle { range: rise.range.clone(), ..p });
+                (range.size, range.rise) = rise_at(chosen, rise);
+                style.ranges.push(range);
+            }
+        }
         style
+    }
+
+    /// The paragraph's text and the runs it keeps from the page, while it is open.
+    fn runs<'a>(&'a self, spans: &'a [(Range<usize>, usize)]) -> Option<pdfcraft_engine::text_script::Runs<'a>> {
+        let (_, lines) = self.source.as_ref()?;
+        Some(pdfcraft_engine::text_script::Runs { text: &self.text, spans, lines, ratios: Default::default() })
+    }
+
+    /// The script the selection (all of the text without one) is raised or lowered in by text rise.
+    pub(crate) fn script(&self) -> Option<pdfcraft_engine::text_script::Script> {
+        let (block, _) = self.source.as_ref()?;
+        let spans = block.edited_spans(&self.text);
+        let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        self.runs(&spans)?.script(selection.as_ref())
+    }
+
+    /// Format text ▸ Superscript or Subscript on the selection, or all of the text without one:
+    /// the runs drawn smaller on a raised or lowered baseline, their characters unchanged, or back
+    /// on the baseline when they already are. Whether anything is to change.
+    pub(crate) fn toggle_rise(&mut self, script: pdfcraft_engine::text_script::Script) -> bool {
+        let Some((block, _)) = self.source.as_ref() else { return false };
+        let spans = block.edited_spans(&self.text);
+        let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        let rise = self.runs(&spans).map(|runs| runs.rise_ranges(selection.as_ref(), script)).unwrap_or_default();
+        let changed = !rise.is_empty();
+        self.rise = rise;
+        changed
     }
 
     /// An explicit size commit also normalizes a mixed selection to the displayed value.
@@ -464,6 +529,7 @@ impl LineEditor {
         self.family_chosen = false;
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
+        self.rise.clear();
         self.original = self.text.clone();
         self.selection = None;
         // The page now has this text: the box's history restarts, even when the format left the
@@ -863,6 +929,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         size_chosen: false,
         extras: Extras::default(),
         extras0: Extras::default(),
+        rise: Vec::new(),
     });
 }
 
@@ -1546,9 +1613,44 @@ mod tests {
             size_chosen: false,
             extras: Extras::default(),
             extras0: Extras::default(),
+            rise: Vec::new(),
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
         };
         (app, ed)
+    }
+
+    /// A size picked with Superscript is the size the run is raised from: 20 pt gives a 12 pt run
+    /// raised 6.8 pt, not the raise worked out from the size the paragraph had.
+    #[test]
+    fn a_size_picked_with_superscript_is_the_size_it_is_raised_from() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.choose_size(20.0);
+        let ranges = ed.style().ranges;
+        assert!(!ranges.is_empty());
+        for r in &ranges {
+            let (size, rise) = (r.size.unwrap_or_default(), r.rise.unwrap_or_default());
+            assert!((size - 12.0).abs() < 1e-9 && (rise - 6.8).abs() < 1e-9, "{ranges:?}");
+        }
+    }
+
+    /// A pending Superscript is a change to apply, and once applied it is no longer pending: the
+    /// next apply has nothing to raise again.
+    #[test]
+    fn a_pending_script_is_a_change_until_it_is_applied() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(!ed.changes_with(&ed.text.clone()));
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        assert!(ed.changes_with(&ed.text.clone()), "a pending script is a change");
+        ed.applied();
+        assert!(!ed.changes_with(&ed.text.clone()), "applied, nothing is pending");
+        assert!(ed.style().ranges.is_empty(), "{:?}", ed.style().ranges);
     }
 
     #[test]
@@ -1806,6 +1908,7 @@ mod tests {
             look0: pdfcraft_engine::AddedText::default(),
             extras: Extras { line_spacing: 1.33, underline: true, ..Default::default() },
             extras0: Extras::default(),
+            rise: Vec::new(),
             history: TypingHistory::new(Typed::of("Paragraph text".into(), None, Vec::new())),
         };
         let style = ed.style();

@@ -969,23 +969,45 @@ impl Automation {
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
-    /// of its editor text, written as `text_edit` writes the paragraph.
+    /// of its editor text, written as `text_edit` writes the paragraph: a raised or lowered run
+    /// (`mode` "rise", the default) or the Unicode forms of its characters ("characters").
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Script, toggle};
+        use pdfcraft_engine::text_script::{MIN_SCRIPT_SHIFT, Runs, Script, ScriptRatios, toggle};
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
             "subscript" => Script::Sub,
             other => return Err(ToolError::InvalidArgs(format!("unknown script {other:?} (superscript, subscript)"))),
         };
+        let characters = match a.opt_str("mode")?.unwrap_or("rise") {
+            "rise" => false,
+            "characters" => true,
+            other => return Err(ToolError::InvalidArgs(format!("unknown mode {other:?} (rise, characters)"))),
+        };
+        let defaults = ScriptRatios::default();
+        let ratios = ScriptRatios::new(
+            a.opt_num("size_ratio")?.unwrap_or(defaults.size),
+            a.opt_num("superscript_rise")?.unwrap_or(defaults.superscript_rise),
+            a.opt_num("subscript_drop")?.unwrap_or(defaults.subscript_drop),
+        )
+        .ok_or_else(|| ToolError::InvalidArgs("size_ratio must be in (0, 1], superscript_rise and subscript_drop in [0, 1]".into()))?;
+        // A run drawn smaller on the baseline reads as plain text, so the next call would shrink it again.
+        if !characters && ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
+            let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
+            return Err(ToolError::InvalidArgs(format!(
+                "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a run on the baseline does not read as {name}"
+            )));
+        }
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
-        let text = {
+        let (block, lines) = {
             let doc = self.doc(a)?;
             let blocks = doc.text_blocks(page);
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
-            blocks.get(index).map(|b| b.editor_text.clone()).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?
+            let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+            (block, doc.text_lines(page))
         };
+        let text = block.editor_text.as_str();
         let range = match a.opt_ints("range")? {
             None => None,
             Some(r) => {
@@ -1005,9 +1027,33 @@ impl Automation {
                 Some(range)
             }
         };
-        let (toggled, _) = toggle(&text, range.as_ref(), script)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled });
+        let args = if characters {
+            let (toggled, _) = toggle(text, range.as_ref(), script)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
+        } else {
+            let runs = Runs::of(&block, &lines).with_ratios(ratios);
+            let styles = runs.rise_ranges(range.as_ref(), script);
+            let clearing = runs.script(range.as_ref()) == Some(script);
+            if !clearing && styles.iter().any(|r| r.rise.map(Script::of_rise) != Some(Some(script))) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
+                )));
+            }
+            let ranges: Vec<Value> =
+                styles.into_iter().map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise })).collect();
+            if ranges.is_empty() {
+                return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
+            }
+            if ranges.len() > crate::json::MAX_STYLE_RANGES {
+                return Err(ToolError::InvalidArgs(format!(
+                    "the range has {} runs of different sizes, more than the {} one edit can style: choose a shorter range",
+                    ranges.len(),
+                    crate::json::MAX_STYLE_RANGES
+                )));
+            }
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": text, "ranges": ranges })
+        };
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),
