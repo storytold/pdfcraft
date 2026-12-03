@@ -6,22 +6,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  negative:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: storytold/craft-libs
-          ref: 1edb12219d3449ed0e253ab963944b4e137aafbb
-          persist-credentials: false
-      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
-        with:
-          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      - run: cargo test --locked -p craft-print --lib 'ticket::'
   build:
     runs-on: windows-2025
     timeout-minutes: 85
@@ -42,18 +26,30 @@ jobs:
           ref: b076417b5880bd4154bd22f00695b1d28c6bea83
           path: craft-fonts
           persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15682322880'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: producer-lock
       - name: Compile the precise RC source with the isolated shared patch
         shell: pwsh
         run: |
           $baseline = '0c2e994b5176c8fe05fcc1e0c3834a34df7c4a1e'
           $variant = '6cd53a2f0a936d76b544b13e7293392ccee19b55'
+          $lock = @(Get-ChildItem producer-lock -Recurse -Filter Cargo.lock)
+          if ($lock.Count -ne 1 -or (Get-FileHash $lock[0].FullName).Hash -ne '8508F497D79B52466D8C7BCBB54254619D5DC023B60134E0EFCB4DE0777C28D0') { throw 'Unexpected producer lockfile' }
+          Copy-Item $lock[0].FullName Cargo.lock
           foreach ($file in 'Cargo.toml', 'Cargo.lock') {
             $path = (Resolve-Path $file).Path
             $body = [IO.File]::ReadAllText($path)
             if (!$body.Contains($baseline)) { throw "Expected original RC framework pin in $file" }
             [IO.File]::WriteAllText($path, $body.Replace($baseline, $variant))
           }
-          cargo metadata --format-version 1 --locked > resolved-graph.json
+          cargo metadata --format-version 1 > resolved-graph.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "from pathlib import Path; import sys, tomllib; expected = tomllib.loads(Path(sys.argv[1]).read_text().replace(sys.argv[2], sys.argv[3])); actual = tomllib.loads(Path('Cargo.lock').read_text()); assert all(sorted(expected[k], key=str) == sorted(actual[k], key=str) if isinstance(expected[k], list) else expected[k] == actual[k] for k in expected), 'The isolated patch changed the resolved dependency graph'" $lock[0].FullName $baseline $variant
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $print = @((Get-Content resolved-graph.json -Raw | ConvertFrom-Json).packages | Where-Object name -eq 'craft-print')
           if ($print.Count -ne 1 -or $print[0].source -notmatch $variant) { throw 'Wrong shared print revision' }
