@@ -563,7 +563,7 @@ impl Automation {
             (None, Some(printer)) => {
                 let actual_printer = resolved_printer.as_deref().unwrap_or(printer);
                 Destination::Printer(
-                    spool_job(
+                    Box::new(spool_job(
                         a,
                         actual_printer,
                         self.doc(a)?.name.clone(),
@@ -571,7 +571,7 @@ impl Automation {
                         media.as_deref(),
                         settings.raster.as_ref(),
                         pass_sheets.as_deref().unwrap_or(&laid_out),
-                    )?,
+                    )?),
                     windows_form,
                 )
             }
@@ -613,11 +613,25 @@ impl Automation {
                 write_atomic(&path, &bytes)?;
                 out["path"] = json!(path.to_string_lossy());
             }
-            Destination::Printer(mut job, form) => {
+            Destination::Printer(job, form) => {
+                let mut job = *job;
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS
                 // (v4) drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
+                // The isolated helper takes no named Windows form yet: a job on a selected form goes
+                // through the in-process spooler, without a queue job ID.
+                #[cfg(windows)]
+                if form.is_none()
+                    && let Some(spool) = &self.print_spool
+                {
+                    let receipt = spool::submit_isolated(spool, bytes, &job).map_err(|e| failed(e.to_string()))?;
+                    out["job"] = json!(receipt.message);
+                    if let Some(spool::JobId::Windows(id)) = receipt.job_id {
+                        out["queue_job_id"] = json!(id);
+                    }
+                    return Ok(out);
+                }
                 out["job"] = json!(spool::submit_form_with_progress(&bytes, &job, form.as_ref(), &mut |_, _| {}).map_err(|e| failed(e.to_string()))?);
             }
         }
@@ -628,7 +642,7 @@ impl Automation {
 /// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.
 enum Destination {
     File(std::path::PathBuf),
-    Printer(spool::Job, Option<spool::WindowsPaperForm>),
+    Printer(Box<spool::Job>, Option<spool::WindowsPaperForm>),
 }
 
 /// "WxH" with a unit (in, mm, cm or pt) as a portrait paper size in points; each side 1 to 200

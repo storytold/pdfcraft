@@ -8,6 +8,11 @@ pub use craft_print::{
     parse_windows_printers, ppd_text, printers_parsed,
 };
 
+#[cfg(windows)]
+pub use craft_print::{
+    spool::{Spool, isolated::helper_main},
+    submission::{JobId, Receipt},
+};
 /// Windows: the in-box DLLs printing draws and describes jobs with. The executables delay-load
 /// them (`apps/pdfcraft{,-cli}/build.rs`, and `build.rs` for this crate's tests: the same list)
 /// so a Windows installation without them still starts (#2630); a call into a missing
@@ -433,6 +438,25 @@ fn spooled(job: &Job) -> Job {
 /// Submit a PDF to the system print spooler for the configured `job`.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
     submit_form_with_progress(pdf, job, None, &mut |_, _| {})
+}
+
+/// Submit an automation job through a host that dispatches the private Windows helper.
+/// The app still prepares the same font and duplex choices before the shared worker takes over.
+#[cfg(windows)]
+pub fn submit_isolated(spool: &Spool, pdf: Vec<u8>, job: &Job) -> Result<Receipt, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() {
+        return Err(unavailable(dll));
+    }
+    let job = job.clone();
+    let pdf = match spooled_pdf(&pdf, crate::font_names::RENAME_FOR_SPOOLER) {
+        std::borrow::Cow::Owned(rewritten) => rewritten,
+        std::borrow::Cow::Borrowed(_) => pdf,
+    };
+    spool
+        .submit_with_receipt(pdf, job)
+        .recv()
+        .map_err(|_| crate::PrintError::Spool("The print worker stopped without a reply. Check the printer's queue before printing again.".into()))?
+        .map_err(|error| crate::PrintError::Spool(error.to_string()))
 }
 
 /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the
