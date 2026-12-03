@@ -11,29 +11,21 @@ def run(name, key, w, h):
     return json.loads(line)
 
 client = cups.Connection()
-rows = client.getPrinterAttributes(queue, requested_attributes=["media-col-database"]).get("media-col-database", [])
-if isinstance(rows, dict):
-    rows = [rows]
-Path(results, "driver-media-col.json").write_text(json.dumps(rows, indent=2))
-records = []
-for r in rows:
-    dims = r.get("media-size", {})
-    w, h = dims.get("x-dimension"), dims.get("y-dimension")
-    key = r.get("media-key") or r.get("media-size-name")
-    if not key or not isinstance(w, int) or not isinstance(h, int):
-        continue
+driver=subprocess.check_output([sys.argv[0].replace("print-margins-live.py","print-margins-oracle"),queue],text=True)
+Path(results,"driver-media-col.json").write_text(json.dumps(driver.splitlines(),indent=2))
+records=[]
+for line in driver.splitlines():
+    key, *numbers = line.split("\t")
+    w,h,*margins=map(int,numbers)
     pts = 72 / 2540
-    margins = [r.get("media-"+edge+"-margin") for edge in ["left","bottom","right","top"]]
-    if not all(isinstance(n,int) for n in margins):
-        continue
     if w not in range(20900,21100) or h not in range(29600,29800):
         continue
     got = run(queue, key, w*pts, h*pts)
-    assert got and all(abs(a-n*pts)<0.001 for a,n in zip(got,margins)), (key,got,r)
+    assert got and all(abs(a-n*pts)<0.001 for a,n in zip(got,margins)), (key,got,margins)
     assert run(queue+"/photo",key,w*pts,h*pts)==got
     assert run(queue,key,612,792) is None
     records.append({"key":key,"hundredths_mm":margins,"points":got})
-assert records, rows
+assert records, driver
 assert any(all(edge==0 for edge in r["hundredths_mm"]) for r in records), records
 assert any(len(set(r["hundredths_mm"]))==4 for r in records), records
 assert run(queue,"missing-form",595,842) is None
