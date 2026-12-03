@@ -839,6 +839,13 @@ fn parse_ppd_papers(ppd: &str) -> Vec<spool::PpdPaper> {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn same_label_forms_remain_distinguishable_to_saved_print_setups() {
+    let forms = parse_ppd_papers("*PaperDimension A/Stock: \"300 400\"\n*PaperDimension B/Stock: \"300 400\"\n");
+    assert_eq!(forms.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["Stock (A)", "Stock (B)"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn ppd_papers_come_from_the_ppd() {
     let papers = parse_ppd_papers(LABEL_PPD);
     let listed: Vec<(&str, &str, (f64, f64))> = papers.iter().map(|p| (p.key.as_str(), p.label.as_str(), p.size)).collect();
