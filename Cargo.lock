@@ -10501,15 +10501,9 @@ name = "winprint"
 version = "0.2.1"
 source = "git+https://github.com/storytold/winprint.rs?rev=eb3383e2914b331451b2a8a5828493aca90eb5eb#eb3383e2914b331451b2a8a5828493aca90eb5eb"
 dependencies = [
- "flate2",
  "fmt-derive",
- "reqwest",
  "scopeguard",
- "sigstore-trust-root",
- "sigstore-types",
- "sigstore-verify",
  "strum",
- "tar",
  "thiserror 2.0.21",
  "windows",
  "windows-core",
