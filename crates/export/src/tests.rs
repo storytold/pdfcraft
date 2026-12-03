@@ -36,7 +36,7 @@ fn varied_page(n: usize) -> Page {
     }
 }
 
-fn lookup_steps(f: impl FnOnce()) -> usize {
+pub(crate) fn lookup_steps(f: impl FnOnce()) -> usize {
     LOOKUP_STEPS.with(|c| c.set(0));
     f();
     LOOKUP_STEPS.with(|c| c.get())

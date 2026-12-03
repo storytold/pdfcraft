@@ -3887,6 +3887,18 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
 mod tests {
     use super::*;
 
+    /// Pictures with no paragraph beside them are compared with a bounded number of paragraphs in
+    /// all, not each with every paragraph of the page.
+    #[test]
+    fn icons_are_looked_for_within_a_budget() {
+        let far = crate::layout::Block { text: "Text".into(), size: 10.0, rect: [72.0, 700.0, 300.0, 710.0], ..crate::layout::Block::default() };
+        let image = Image { ext: "png", bytes: b"png".as_slice().into(), rect: [400.0, 100.0, 408.0, 108.0], size: [8.0; 2], rotation: 0.0 };
+        let mut items: Vec<Item> = (0..3000).map(|_| Item::Para(vec![crate::layout::Run { block: &far, text: "Text".into() }], 0)).collect();
+        items.extend((0..3000).map(|_| Item::Img(&image)));
+        let steps = crate::tests::lookup_steps(|| assert!(icons::icon_paragraphs(&items).is_empty()));
+        assert!(steps <= 1_010_000, "{steps} steps");
+    }
+
     /// An icon goes in the cell it was found beside even when Word's table joins a narrow empty
     /// slot before that cell to it ([`snap_columns`]).
     #[test]

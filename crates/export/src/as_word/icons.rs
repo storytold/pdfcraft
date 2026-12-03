@@ -66,6 +66,10 @@ pub fn drawn_icons(page: &crate::layout::Page, regions: &[[f64; 4]]) -> Vec<bool
 /// At most this many icons of a page are looked at.
 pub(super) const MAX_ICONS: usize = 200;
 
+/// At most this many items (paragraphs, table cells) a page's pictures are compared with to find
+/// their icons, matched or not: past it, the pictures left stay in the flow.
+const ICON_BUDGET: usize = 1_000_000;
+
 /// [`drawn_icons`] for one region, the page's layout aside.
 fn icon_at(page: &crate::layout::Page, region: [f64; 4]) -> bool {
     if !icon_sized(region) {
@@ -105,6 +109,7 @@ pub(super) fn wrapped(page: &crate::layout::Page, im: &Image) -> bool {
 /// one of whose lines is beside it. The first such paragraph in reading order takes it.
 pub(super) fn icon_paragraphs<'a>(items: &[Item<'a>]) -> Vec<(usize, usize, &'a Image)> {
     let mut out = Vec::new();
+    let mut budget = ICON_BUDGET;
     for (k, it) in items.iter().enumerate() {
         let Item::Img(im) = it else { continue };
         if out.len() >= MAX_ICONS {
@@ -113,10 +118,18 @@ pub(super) fn icon_paragraphs<'a>(items: &[Item<'a>]) -> Vec<(usize, usize, &'a 
         if !icon_sized(im.rect) || im.rotation.abs() > UPRIGHT {
             continue;
         }
+        let mut spent = false;
         let para = items.iter().take(MAX_BESIDE_BLOCKS).position(|it| match it {
-            Item::Para(runs, _) => runs.iter().any(|r| beside(r.block, im.rect)),
+            Item::Para(runs, _) => runs.iter().any(|r| {
+                crate::layout::count_lookup_steps(1);
+                spent |= !crate::flow::step(&mut budget);
+                !spent && beside(r.block, im.rect)
+            }),
             _ => false,
         });
+        if spent {
+            break;
+        }
         if let Some(p) = para {
             out.push((k, p, *im));
         }
@@ -147,6 +160,7 @@ pub(super) fn icon_cells<'a>(items: &[Item<'a>], taken: &[usize]) -> Vec<(usize,
         return out;
     }
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[2] >= r[0] && r[3] >= r[1];
+    let mut budget = ICON_BUDGET;
     for (k, it) in items.iter().enumerate() {
         let Item::Img(im) = it else { continue };
         if out.len() >= MAX_ICONS {
@@ -167,6 +181,10 @@ pub(super) fn icon_cells<'a>(items: &[Item<'a>], taken: &[usize]) -> Vec<(usize,
             for (ri, row) in t.rows.iter().enumerate().take(MAX_BESIDE_BLOCKS) {
                 let mut column = 0usize;
                 for c in row {
+                    crate::layout::count_lookup_steps(1);
+                    if !crate::flow::step(&mut budget) {
+                        return out;
+                    }
                     let slot = column;
                     column = column.saturating_add(c.span.max(1));
                     let cr = c.rect;
