@@ -1437,6 +1437,18 @@ impl<'a> Builder<'a> {
         Some(key)
     }
 
+    /// Sets the icons of the cells of `src` ([`Builder::cell_icons`]) in `t`, the table written
+    /// for it. An icon's cell is a slot of the table as found; Word's table may have joined narrow
+    /// slots ([`snap_columns`]).
+    fn set_cell_icons(&mut self, src: &Table, t: &mut craft_wordmodel::Table) {
+        let icons = std::mem::take(&mut self.cell_icons);
+        let joined = if icons.is_empty() || self.rtf.is_some() { Vec::new() } else { snapped(src).1 };
+        for mut icon in icons {
+            icon.column = snapped_slot(&joined, icon.column);
+            self.set_in_cell(t, &icon);
+        }
+    }
+
     /// Sets `icon` in its cell of `t`, before or after the cell's text, or leaves it out when the
     /// table has no such cell or the picture can't be added.
     fn set_in_cell(&mut self, t: &mut craft_wordmodel::Table, icon: &icons::CellIcon<'a>) {
@@ -1613,14 +1625,7 @@ impl<'a> Builder<'a> {
                 } else {
                     table(&src)
                 };
-                // An icon's cell is a slot of the table as found; Word's table may have joined
-                // narrow slots ([`snap_columns`]).
-                let icons = std::mem::take(&mut self.cell_icons);
-                let joined = if icons.is_empty() || self.rtf.is_some() { Vec::new() } else { snapped(&src).1 };
-                for mut icon in icons {
-                    icon.column = snapped_slot(&joined, icon.column);
-                    self.set_in_cell(&mut t, &icon);
-                }
+                self.set_cell_icons(&src, &mut t);
                 // A table under a row of pictures, a column under each, is their captions: the
                 // pictures become its first row, so each stays over its caption.
                 if let Some((at, ims, media)) = row
