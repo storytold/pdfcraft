@@ -1,0 +1,118 @@
+name: Exercise early and late PdfCraft print cancellation
+on:
+  push:
+    branches: [verify/pdfcraft-cancel-preparing-4859]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+  CARGO_INCREMENTAL: '0'
+  PDFCRAFT_SYSTEM_FONTS: '0'
+jobs:
+  cancel:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        if: runner.os == 'Linux'
+        with:
+          packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers poppler-utils
+      - name: Choose the large build drive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $drive = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $drive.Root "cancel-tests-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Build once and stage the native test executable for replay
+        shell: python
+        run: |
+          import json, os, pathlib, shutil, subprocess
+          opts = ['cargo','--config','profile.dev.package."*".opt-level=0','test','--locked','-p','pdfcraft-ui-egui','--lib','--no-run','--message-format=json-render-diagnostics']
+          dst = pathlib.Path('probe')
+          dst.mkdir()
+          with subprocess.Popen(opts, stdout=subprocess.PIPE, text=True, encoding='utf-8') as process:
+              for line in process.stdout:
+                  obj = json.loads(line)
+                  if obj.get('reason') == 'compiler-artifact' and obj.get('executable') and obj['profile']['test']:
+                      exe = pathlib.Path(obj['executable'])
+                      shutil.copy2(exe, dst / ('ui-tests' + exe.suffix))
+              if process.wait():
+                  raise SystemExit(process.returncode)
+          assert any(dst.iterdir())
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: print-cancel-tests-${{ runner.os }}
+          path: probe/
+          if-no-files-found: error
+      - name: Run existing print UI checks and the queued cancellation regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          probe/ui-tests workflows::print_ui --test-threads=1 | tee evidence/ui.log
+          grep -E 'cancelling_the_displayed_print_job_leaves_the_next_job_queued.*ok' evidence/ui.log
+          probe/ui-tests notices::tests --test-threads=1 | tee evidence/notices.log
+      - name: Exercise the real Windows spooler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected a disposable runner' }
+          Start-Service Spooler
+          $driver = 'Microsoft Print to PDF'
+          if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+          $tag = [Guid]::NewGuid().ToString('N')
+          $queue = "PdfCraft cancellation $tag"
+          $port = Join-Path $env:RUNNER_TEMP "$tag.pdf"
+          Add-PrinterPort -Name $port
+          Add-Printer -Name $queue -DriverName $driver -PortName $port -KeepPrintedJobs
+          try {
+              $env:PDFCRAFT_TEST_PRINT_CANCEL_QUEUE = $queue
+              ./probe/ui-tests.exe --ignored late_print_cancel_keeps_the_spooler_receipt | Tee-Object evidence/late.log
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              $deadline = (Get-Date).AddSeconds(45)
+              while (!(Test-Path -LiteralPath $port) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+              $jobs = @(Get-PrintJob -PrinterName $queue)
+              if ($jobs.Count -ne 1) { throw "Expected one retained submission, found $($jobs.Count)" }
+              $jobs | Select-Object ID,JobStatus,TotalPages | ConvertTo-Json > evidence/queue.json
+              Copy-Item -LiteralPath $port -Destination evidence/printed.pdf
+          } finally {
+              Get-PrintJob -PrinterName $queue | Remove-PrintJob
+              Remove-Printer -Name $queue
+          }
+      - name: Count submissions and inspect the captured Linux job
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/print-command"
+          cat >"$RUNNER_TEMP/print-command/lp" <<'SH'
+          #!/bin/sh
+          set -eu
+          cat >"$(mktemp "$GITHUB_WORKSPACE/evidence/lp-XXXXXX.pdf")"
+          echo "request id is PdfCraft-Test-7"
+          SH
+          chmod +x "$RUNNER_TEMP/print-command/lp"
+          export PATH="$RUNNER_TEMP/print-command:$PATH"
+          export PDFCRAFT_TEST_PRINT_CANCEL_QUEUE=PdfCraft-Test
+          probe/ui-tests --ignored late_print_cancel_keeps_the_spooler_receipt | tee evidence/late.log
+          files=(evidence/lp-*.pdf)
+          test "${#files[@]}" = 1
+          pdfinfo "${files[0]}" | tee evidence/output-metadata.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: print-cancel-output-${{ runner.os }}
+          path: evidence/
