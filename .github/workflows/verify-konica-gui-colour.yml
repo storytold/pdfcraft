@@ -53,8 +53,12 @@ jobs:
             Where-Object { $_.name -eq 'craft-print' -and $_.source -match $baseline })
           if ($print.Count -ne 1) { throw 'Wrong shared print revision' }
           $checkout = Split-Path -Parent $print[0].manifest_path
-          if ($checkout -notmatch '[\/]git[\/]checkouts[\/]' -or (git -C $checkout rev-parse HEAD) -ne $baseline -or
-              (git -C framework-replay rev-parse HEAD) -ne $variant) { throw 'Unexpected source checkout for the QA overlay' }
+          $resolved = (Resolve-Path -LiteralPath $checkout).Path.Replace([char]92, [char]47)
+          $frameworkHead = (git -C framework-replay rev-parse HEAD).Trim()
+          Write-Host "Resolved craft-print: $resolved. Isolated overlay: $frameworkHead"
+          if (!$resolved.Contains('/git/checkouts/') -or !$resolved.EndsWith('/crates/print') -or $frameworkHead -ne $variant) {
+            throw 'Unexpected source checkout for the QA overlay'
+          }
           foreach ($relative in 'src/ticket.rs', 'src/ticket/tests.rs', 'src/windows.rs') {
             $from = Join-Path 'framework-replay/crates/print' $relative
             $to = Join-Path $checkout $relative
