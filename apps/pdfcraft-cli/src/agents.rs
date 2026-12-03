@@ -23,7 +23,6 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,7 +33,7 @@ use craft::automation::security::{self, ProofRole};
 use craft::control::agents::{
     self as shared, AgentFolders, Consent, FOLDERS_TOOL, FOLDERS_TOOL_DESCRIPTION, HeadlessFolders, Route, WhenAppClosed, folders_answer,
 };
-use pdfcraft_automation::file_access::AutomationRoots;
+use pdfcraft_automation::file_access::{Access, AutomationRoots};
 use pdfcraft_automation::mcp::Sessions;
 use pdfcraft_automation::{Automation, Content};
 use serde_json::{Value, json};
@@ -274,21 +273,14 @@ fn folders(read: Option<PathBuf>, write: Option<PathBuf>) -> AgentFolders {
     folders
 }
 
-/// A session without a window the shared lookup chose: its folders, made into an [`Automation`]
-/// on its first call.
+/// The folders of a session without a window the shared lookup chose.
 pub struct Headless {
-    id: u64,
     folders: AgentFolders,
     roots: Option<Arc<AutomationRoots>>,
 }
 
 type SharedWindow = Arc<Mutex<Window>>;
 type SharedHeadless = Arc<Headless>;
-
-/// The id of the session that runs the document tools while the window is the route.
-const BESIDE_WINDOW: u64 = 0;
-/// Ids of the sessions without a window; 0 is [`BESIDE_WINDOW`].
-static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// The automation roots for `folders`; `None` (nothing confined) only when `confine` is off and
 /// there are no folders, as a plain `mcp` without root flags works. `Err` when agent folders are
@@ -304,7 +296,7 @@ fn roots_for(folders: &AgentFolders, confine: bool) -> Result<Option<Arc<Automat
     Ok(roots)
 }
 
-/// Makes each new session's [`Automation`] from its automation roots (with `--root`, if given).
+/// Makes the command's session from its first automation roots (with `--root`, if given).
 pub type Maker = Box<dyn Fn(Option<Arc<AutomationRoots>>) -> Result<Automation, String>>;
 
 /// What plain `pdfcraft-cli mcp` needs to find the window.
@@ -342,17 +334,19 @@ impl LiveConfig {
 }
 
 /// Plain `pdfcraft-cli mcp`: the window tools go to the open window while the person lets agents
-/// use it; the document tools run in a session of this command's, with the agent folders while
-/// the window is the route, otherwise with the folders the shared lookup chose (the closed-app
-/// choice). A session that went headless stays headless.
+/// use it; the document tools run in one session of this command's for its whole run, as plain
+/// `mcp` always had. Its documents stay when the route or the folders change; what it may open
+/// and save follows the route: the agent folders while the window is the route, otherwise the
+/// folders the shared lookup chose (the closed-app choice).
 pub struct LiveSessions {
     live: shared::Live<SharedWindow, SharedHeadless>,
     make: Maker,
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
     command_folders: AgentFolders,
-    /// The session the document tools run in now: its id, its folders, whether it is confined.
-    current: Option<(u64, AgentFolders, bool, Automation)>,
+    session: Option<Automation>,
+    /// The folders the session holds now, and whether it is confined.
+    applied: Option<(AgentFolders, bool)>,
 }
 
 impl LiveSessions {
@@ -365,12 +359,19 @@ impl LiveSessions {
             Ok(Arc::new(Mutex::new(window)))
         };
         let settings_dir = config_dir.clone();
+        let command_folders = folders(read_root.clone(), write_root.clone());
         let headless = move |wanted: &HeadlessFolders| -> Result<SharedHeadless, String> {
-            let folders = folders(wanted.read.first().cloned(), wanted.write.clone());
+            // The command's own roots count as a pair, as given: the shared lookup fills a root the
+            // command left out from Preferences, which would grant access the command didn't.
+            let folders = if command_folders.read.is_some() || command_folders.write.is_some() {
+                command_folders.clone()
+            } else {
+                folders(wanted.read.first().cloned(), wanted.write.clone())
+            };
             // Agents the person let in get only folders; a session for others keeps `mcp`'s old reach.
             let confine = allowed() && read_settings(&settings_dir).allow_agent_control;
             let roots = roots_for(&folders, confine)?;
-            Ok(Arc::new(Headless { id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed), folders, roots }))
+            Ok(Arc::new(Headless { folders, roots }))
         };
         let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
         shared_cfg.when_closed = when_closed;
@@ -380,46 +381,77 @@ impl LiveSessions {
         shared_cfg.launch_timeout = launch_timeout;
         shared_cfg.default_folder = default_folder.clone();
         let command_folders = folders(read_root, write_root);
-        Self { live: shared::Live::new(shared_cfg), make, config_dir, default_folder, command_folders, current: None }
+        Self { live: shared::Live::new(shared_cfg), make, config_dir, default_folder, command_folders, session: None, applied: None }
+    }
+
+    /// Whether the command was given folders of its own: then they alone count, as given (a root
+    /// left out grants none of its access), not filled in from Preferences.
+    fn has_command_folders(&self) -> bool {
+        self.command_folders.read.is_some() || self.command_folders.write.is_some()
     }
 
     /// The folders agents in the open window use: the command's own, else the agent folders of
     /// Preferences (the default agent folder for an empty one).
     fn window_folders(&self) -> AgentFolders {
-        let own = read_settings(&self.config_dir).folders_with(self.default_folder.as_deref());
-        folders(self.command_folders.read.clone().or(own.read), self.command_folders.write.clone().or(own.write))
+        if self.has_command_folders() {
+            return self.command_folders.clone();
+        }
+        read_settings(&self.config_dir).folders_with(self.default_folder.as_deref())
     }
 
-    /// The folders the session the document tools run in now uses, and whether it is confined.
+    /// The folders the session uses now, and whether it is confined.
     fn current_folders(&mut self) -> Result<(AgentFolders, bool), String> {
         self.session()?;
-        Ok(self.current.as_ref().map(|(_, folders, confined, _)| (folders.clone(), *confined)).unwrap_or_default())
+        Ok(self.applied.clone().unwrap_or_default())
+    }
+
+    /// The command's own folders refuse a path a window request names (`ui.open`, `ui.pick`)
+    /// before it is sent: the window checks only its own agent folders.
+    fn check_window_paths(&self, method: &str, params: &Value) -> Result<(), String> {
+        if !self.has_command_folders() {
+            return Ok(());
+        }
+        let Some(roots) = AutomationRoots::new(self.command_folders.read.as_deref(), self.command_folders.write.as_deref())? else { return Ok(()) };
+        let check = |path: &Value, access: Access| path.as_str().map_or(Ok(()), |path| roots.check(path, access));
+        match method {
+            "ui.open" => check(&params["path"], Access::Read),
+            "ui.pick" => {
+                for file in params["files"].as_array().into_iter().flatten() {
+                    check(file, Access::Read)?;
+                }
+                check(&params["folder"], Access::Read)?;
+                check(&params["save"], Access::Write)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
 impl Sessions for LiveSessions {
     fn session(&mut self) -> Result<&mut Automation, String> {
-        let (id, folders, roots) = match self.live.resolve()? {
-            Route::Headless(h) => (h.id, h.folders.clone(), h.roots.clone()),
+        let (folders, roots) = match self.live.resolve()? {
+            Route::Headless(h) => (h.folders.clone(), h.roots.clone()),
             Route::Window(_) => {
                 let folders = self.window_folders();
-                // The same folders keep the session and its documents; changed ones make a new one.
-                if self.current.as_ref().is_some_and(|(id, kept, ..)| *id == BESIDE_WINDOW && *kept == folders) {
-                    return self.current.as_mut().map(|(.., session)| session).ok_or_else(|| "no session".to_string());
+                if self.session.is_some() && self.applied.as_ref().is_some_and(|(kept, confined)| *confined && *kept == folders) {
+                    return self.session.as_mut().ok_or_else(|| "no session".to_string());
                 }
                 let roots = roots_for(&folders, true).map_err(|e| format!("PdfCraft's agent folders can't be used: {e}"))?;
-                self.current = None;
-                (BESIDE_WINDOW, folders, roots)
+                (folders, roots)
             }
         };
-        if self.current.as_ref().is_none_or(|(current, ..)| *current != id) {
-            let confined = roots.is_some();
-            self.current = Some((id, folders, confined, (self.make)(roots)?));
+        let want = (folders, roots.is_some());
+        if self.session.is_none() || self.applied.as_ref() != Some(&want) {
+            // The open documents and their undo history stay; only the folders change, and every
+            // later open or save is checked against the new ones.
+            let session = match self.session.take() {
+                Some(session) => session.with_automation_roots(roots),
+                None => (self.make)(roots)?,
+            };
+            self.session = Some(session);
+            self.applied = Some(want);
         }
-        match self.current.as_mut() {
-            Some((.., session)) => Ok(session),
-            None => Err("no session".into()),
-        }
+        self.session.as_mut().ok_or_else(|| "no session".to_string())
     }
 
     fn extra_tools(&self) -> Vec<Value> {
@@ -438,11 +470,14 @@ impl Sessions for LiveSessions {
             }));
         }
         let (_, method) = WINDOW_TOOLS.iter().find(|(tool, _)| *tool == name)?;
-        Some(window_request(name, method, args).and_then(|(method, params)| match self.live.resolve()? {
-            Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
-            Route::Headless(_) => Err(format!(
-                "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents on in ArtCraft Launcher › Settings › AI agents. The document tools work here."
-            )),
+        Some(window_request(name, method, args).and_then(|(method, params)| {
+            self.check_window_paths(&method, &params)?;
+            match self.live.resolve()? {
+                Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
+                Route::Headless(_) => Err(format!(
+                    "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents on in ArtCraft Launcher › Settings › AI agents. The document tools work here."
+                )),
+            }
         }))
     }
 

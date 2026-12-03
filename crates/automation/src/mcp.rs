@@ -234,7 +234,7 @@ impl<S: Sessions> McpServer<S> {
                     Err(e) => Ok(tool_error(&e.to_string())),
                 }
             }
-            "resources/list" => Ok(json!({ "resources": self.resource_list() })),
+            "resources/list" => Ok(json!({ "resources": self.resource_list()? })),
             "resources/templates/list" => Ok(json!({ "resourceTemplates": resource_templates() })),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).ok_or((INVALID_PARAMS, "resources/read needs a uri".to_string()))?;
@@ -465,8 +465,10 @@ fn resource_templates() -> Value {
 }
 
 impl<S: Sessions> McpServer<S> {
-    fn resource_list(&mut self) -> Vec<Value> {
-        let docs = self.automation.session().ok().and_then(|a| a.call("doc_list", &json!({})).ok()).and_then(|c| match c.into_iter().next() {
+    fn resource_list(&mut self) -> Result<Vec<Value>, (i64, String)> {
+        // A route that can't be used is the call's error, not an empty session.
+        let session = self.automation.session().map_err(|e| (INVALID_PARAMS, e))?;
+        let docs = session.call("doc_list", &json!({})).ok().and_then(|c| match c.into_iter().next() {
             Some(Content::Json(v)) => v["documents"].as_array().cloned(),
             _ => None,
         });
@@ -489,7 +491,7 @@ impl<S: Sessions> McpServer<S> {
             json!({"uri":"pdfcraft://document","name":"Open documents","mimeType":"application/json","description":"Session document state, as doc_inspect without arguments."}),
             json!({"uri":"pdfcraft://commands","name":"Command catalog","mimeType":"application/json","description":"Commands and mapped tool schemas, as command_list without arguments."}),
         ]);
-        out
+        Ok(out)
     }
 
     fn read_resource(&mut self, uri: &str) -> Result<Value, (i64, String)> {

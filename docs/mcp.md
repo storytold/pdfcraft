@@ -153,12 +153,19 @@ writes no client configuration of its own. The switch counts while the suite's `
   - The document tools don't reach the window's tabs yet: while the window is open they run in the
     command's own session, held to the agent folders, and `ui_open` shows a saved result in the
     window.
+  - That session lasts as long as the command, as it always did: its open documents, unsaved
+    edits and undo history stay when the app opens or quits and when the person changes the agent
+    folders. Only the folders it may open from and save to follow: every later open or save is
+    checked against the folders in force then.
   - `agent_folders` tells the agent which folders it may use (`read_folder`, `write_folder`, and
     `confined`).
   - With the app closed, the closed-app choice decides (`--when-closed` overrides it): **launch**
     starts PdfCraft and waits for it, **headless** works without a window in the agent folders, and
-    **error** says to open PdfCraft. The command's own `--automation-*-root` folders win over the
-    agent folders.
+    **error** says to open PdfCraft.
+  - The command's own `--automation-read-root` and `--automation-write-root` replace the agent
+    folders as a pair, as given: a root left out grants none of its access, rather than falling
+    back to Preferences. A path a window tool names (`ui_open`, `ui.pick`) must also lie inside
+    them; it is refused before it reaches the window.
   - While the switch doesn't name PdfCraft, `mcp` works as before: no window, and only the folders
     the command was given. `--headless` always works that way.
 

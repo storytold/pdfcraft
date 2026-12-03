@@ -174,7 +174,8 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     let args = args.as_slice();
     validate_options("mcp", args, MCP_OPTIONS)?;
     let compact = args.iter().any(|a| a == "--compact");
-    let when_closed = match flag(args, "--when-closed") {
+    // `value_of_flag` refuses `--when-closed` given without a value.
+    let when_closed = match super::options::value_of_flag("mcp", args, MCP_OPTIONS, "--when-closed")? {
         Some(name) => Some(
             craft::control::agents::WhenAppClosed::parse(name).ok_or(format!("mcp: --when-closed takes launch, headless or error, not {name:?}"))?,
         ),

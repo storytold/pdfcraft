@@ -69,3 +69,12 @@ fn headless_mcp_has_no_window_tools() {
     assert!(!names.iter().any(|n| n.starts_with("ui_") || n == "agent_folders"), "{names:?}");
     let _ = std::fs::remove_dir_all(base);
 }
+
+// `--when-closed` without a value stops the command instead of falling back to the saved choice.
+#[test]
+fn when_closed_needs_a_value() {
+    let out = Command::new(BIN).args(["mcp", "--when-closed"]).stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success(), "a bare --when-closed must not start a server");
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--when-closed"), "{}", String::from_utf8_lossy(&out.stderr));
+}

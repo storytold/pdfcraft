@@ -160,3 +160,81 @@ fn a_window_without_the_token_is_refused() {
     assert_eq!(answered.load(Ordering::SeqCst), 0, "no request reached it");
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// `sessions` for a command given its own `--automation-read-root`/`--automation-write-root`.
+fn sessions_with_roots(dir: &Path, folder: &Path, read: Option<&Path>, write: Option<&Path>) -> LiveSessions {
+    let mut cfg = LiveConfig::new(dir.to_path_buf());
+    cfg.allowed = || true;
+    cfg.default_folder = Some(folder.to_path_buf());
+    cfg.read_root = read.map(Path::to_path_buf);
+    cfg.write_root = write.map(Path::to_path_buf);
+    LiveSessions::new(cfg, Box::new(|roots| Ok(Automation::new().with_automation_roots(roots))))
+}
+
+// A command root given alone stays alone: the other direction isn't filled in from the agent
+// folders of Preferences, and a window path outside the command's read folder never reaches the
+// window.
+#[test]
+fn the_commands_own_folders_are_not_filled_in_from_preferences() {
+    let base = temp("command-roots");
+    let (dir, folder, input, outside) = (base.join("settings"), base.join("agents"), base.join("in"), base.join("elsewhere"));
+    for d in [&dir, &folder, &input, &outside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let token = generate_token().unwrap();
+    let (port, answered) = fake_window(token.clone());
+    publish(&dir, port, &token);
+    let mut s = sessions_with_roots(&dir, &folder, Some(&input), None);
+
+    let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
+    assert!(folders["read_folder"].as_str().is_some_and(|f| Path::new(f) == input));
+    assert!(folders["write_folder"].is_null(), "no write folder was given, so none is used: {folders}");
+    let refused = tool(&mut s, "ui_open", json!({"path": outside.join("x.pdf").to_string_lossy()})).unwrap_err();
+    assert!(refused.contains("outside the read root"), "{refused}");
+    assert_eq!(answered.load(Ordering::SeqCst), 0, "the refused path wasn't sent to the window");
+    tool(&mut s, "ui_open", json!({"path": input.join("x.pdf").to_string_lossy()})).unwrap();
+    assert_eq!(answered.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+// The person changing the agent folders keeps the command's open documents and their unsaved
+// edits; only what the session may open and save follows the new folders.
+#[test]
+fn documents_stay_when_the_agent_folders_change() {
+    let base = temp("folders-change");
+    let (dir, folder, other) = (base.join("settings"), base.join("agents"), base.join("other"));
+    for d in [&dir, &folder, &other] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let token = generate_token().unwrap();
+    let (port, _) = fake_window(token.clone());
+    publish(&dir, port, &token);
+    let mut s = sessions(&dir, || true, &folder);
+    s.session().unwrap().call("doc_create", &json!({"from": "blank", "pages": 1, "width": 100, "height": 100})).unwrap();
+
+    let other_text = other.to_string_lossy();
+    std::fs::write(dir.join("agents.json"), json!({"readRoot": other_text, "writeRoot": other_text}).to_string()).unwrap();
+    let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
+    assert!(folders["write_folder"].as_str().is_some_and(|f| Path::new(f) == other), "{folders}");
+    let documents = json_of(s.session().unwrap().call("doc_inspect", &json!({})).unwrap());
+    assert_eq!(documents["documents"].as_array().map(Vec::len), Some(1), "the unsaved document is still open: {documents}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+// With the app closed and agents allowed, the closed-app session too takes a command root given
+// alone as it is, without a write folder from Preferences.
+#[test]
+fn a_closed_app_keeps_the_commands_own_folders_as_given() {
+    let base = temp("closed-roots");
+    let (dir, folder, input) = (base.join("settings"), base.join("agents"), base.join("in"));
+    for d in [&dir, &folder, &input] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut s = sessions_with_roots(&dir, &folder, Some(&input), None);
+    std::fs::write(dir.join("agents.json"), json!({"whenAppClosed": "headless"}).to_string()).unwrap();
+
+    let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
+    assert!(folders["read_folder"].as_str().is_some_and(|f| Path::new(f) == input), "{folders}");
+    assert!(folders["write_folder"].is_null(), "{folders}");
+    let _ = std::fs::remove_dir_all(base);
+}

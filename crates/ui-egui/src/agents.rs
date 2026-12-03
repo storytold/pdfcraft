@@ -164,8 +164,11 @@ pub(crate) fn sync(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some(link) = agents.link.as_mut() else { return };
     let update = link.sync(allowed.then_some(&agents.settings), &WindowHost::of(ctx));
     if update.stopped {
+        // Keys and clicks an agent queued must not run once its folders are no longer in force.
+        if app.agent_input.take().is_some() {
+            WindowHost::of(ctx).withdraw_injected(egui::ViewportId::ROOT);
+        }
         app.control = None;
-        app.agent_input = None;
     }
     if let Some(requests) = update.requests {
         app.control = Some(ControlChannel::new(requests));
