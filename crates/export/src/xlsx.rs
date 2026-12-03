@@ -63,8 +63,8 @@ struct XlsxStyles {
     fonts: Vec<(i64, bool, bool, String)>,
     /// Custom number formats, numbered from 164 as Excel's own are.
     formats: Vec<String>,
-    /// (font index, number format id); index + 1 is the cell's `s`.
-    xfs: Vec<(usize, usize)>,
+    /// (font index, number format id, wrapped); index + 1 is the cell's `s`.
+    xfs: Vec<(usize, usize, bool)>,
 }
 
 impl XlsxStyles {
@@ -80,8 +80,9 @@ impl XlsxStyles {
         }
     }
 
-    /// The cell style for `font` (from [`Self::font`]) and `format` ("" = General).
-    fn style(&mut self, font: usize, format: &str) -> usize {
+    /// The cell style for `font` (from [`Self::font`]) and `format` ("" = General); `wrap` breaks
+    /// its text into lines within the column's width, set at the top of the row.
+    fn style(&mut self, font: usize, format: &str, wrap: bool) -> usize {
         let id = if format.is_empty() {
             0
         } else {
@@ -93,10 +94,10 @@ impl XlsxStyles {
                 }
             }
         };
-        match self.xfs.iter().position(|x| *x == (font, id)) {
+        match self.xfs.iter().position(|x| *x == (font, id, wrap)) {
             Some(i) => i + 1,
             None => {
-                self.xfs.push((font, id));
+                self.xfs.push((font, id, wrap));
                 self.xfs.len()
             }
         }
@@ -145,14 +146,20 @@ fn xlsx_bounded(pages: &[Page], title: &str, layout: XlsxSheets, separators: cel
     let mut page_no = 1;
     let mut sheets: Vec<Sheet> = Vec::new();
     let mut sheet = new_sheet(&base, &mut names);
-    let cell = |styles: &mut XlsxStyles, col: usize, row: usize, font: usize, text: &str| -> String {
+    // `wrap`: a table cell's text wraps within its column, as it does on the page; a paragraph's
+    // row runs on across the empty cells beside it.
+    let cell = |styles: &mut XlsxStyles, col: usize, row: usize, font: usize, text: &str, wrap: bool| -> String {
         let r = format!("{}{row}", col_name(col));
         match cells::classify_in(text, separators) {
-            cells::Value::Number { value, format } => format!("<c r=\"{r}\" s=\"{}\"><v>{value}</v></c>", styles.style(font, &format)),
-            cells::Value::Date { serial, format } => format!("<c r=\"{r}\" s=\"{}\"><v>{serial}</v></c>", styles.style(font, &format)),
+            cells::Value::Number { value, format } => format!("<c r=\"{r}\" s=\"{}\"><v>{value}</v></c>", styles.style(font, &format, false)),
+            cells::Value::Date { serial, format } => format!("<c r=\"{r}\" s=\"{}\"><v>{serial}</v></c>", styles.style(font, &format, false)),
             cells::Value::Text => {
                 let text: String = text.chars().take(XLSX_CELL_CHARS).collect();
-                format!("<c r=\"{r}\" s=\"{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>", styles.style(font, ""), esc(&text))
+                format!(
+                    "<c r=\"{r}\" s=\"{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                    styles.style(font, "", wrap),
+                    esc(&text)
+                )
             }
         }
     };
@@ -174,7 +181,7 @@ fn xlsx_bounded(pages: &[Page], title: &str, layout: XlsxSheets, separators: cel
                 let Some(first) = b.first().map(|r| r.block) else { continue };
                 let text: String = b.iter().map(|r| r.text.as_str()).collect();
                 let font = styles.font(first.size, first.bold, first.italic, first.color);
-                let xml = cell(&mut styles, 0, row, font, &text);
+                let xml = cell(&mut styles, 0, row, font, &text, false);
                 sheet.rows.push(format!("<row r=\"{row}\">{xml}</row>"));
             }
             Item::Table(t) => {
@@ -196,7 +203,7 @@ fn xlsx_bounded(pages: &[Page], title: &str, layout: XlsxSheets, separators: cel
                             break;
                         }
                         let font = styles.font(c.size, c.bold, c.italic, c.color);
-                        xml.push_str(&cell(&mut styles, col, row, font, &c.text));
+                        xml.push_str(&cell(&mut styles, col, row, font, &c.text, true));
                         let last = (col + c.span.max(1) - 1).min(max_cols - 1);
                         if last > col {
                             sheet.merges.push(format!("{}{row}:{}{row}", col_name(col), col_name(last)));
@@ -301,9 +308,15 @@ fn xlsx_bounded(pages: &[Page], title: &str, layout: XlsxSheets, separators: cel
 <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>",
     );
     out.push_str(&format!("<cellXfs count=\"{}\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>", styles.xfs.len() + 1));
-    for (font, fmt) in &styles.xfs {
+    for (font, fmt, wrap) in &styles.xfs {
         let apply = if *fmt == 0 { "" } else { " applyNumberFormat=\"1\"" };
-        out.push_str(&format!("<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"{apply}/>"));
+        if *wrap {
+            out.push_str(&format!(
+                "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"{apply} applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>"
+            ));
+        } else {
+            out.push_str(&format!("<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"{apply}/>"));
+        }
     }
     out.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
     let rels = format!(
@@ -353,6 +366,23 @@ mod tests {
             rules: Vec::new(),
             background: None,
         }
+    }
+
+    /// A table's text wraps within its column, at the top of the row, as it does on the page; a
+    /// paragraph's row does not (it runs on across the empty cells beside it), nor does a number.
+    #[test]
+    fn table_text_wraps_and_paragraphs_do_not() {
+        let x = xlsx(&[crate::tests::readme_page()], "README", XlsxSheets::WholeDocument);
+        let (sheet, styles) = (part(&x, "xl/worksheets/sheet1.xml"), part(&x, "xl/styles.xml"));
+        let xfs: Vec<&str> = styles.split("<cellXfs").nth(1).unwrap_or_default().split("<xf ").skip(1).collect();
+        let wraps = |cell: &str| -> bool {
+            let at = sheet.find(&format!("<c r=\"{cell}\" s=\"")).unwrap_or_else(|| panic!("{cell} in {sheet}"));
+            let s: usize = sheet[at..].split('"').nth(3).and_then(|n| n.parse().ok()).unwrap_or_default();
+            xfs.get(s).is_some_and(|xf| xf.split("</xf>").next().unwrap_or_default().contains("<alignment vertical=\"top\" wrapText=\"1\"/>"))
+        };
+        // Rows: the title, the summary, "Code", the headings, then capture.py's row.
+        assert!(!wraps("A2"), "a paragraph runs on: {sheet}");
+        assert!(wraps("A4") && wraps("C4") && wraps("C5"), "headings and cells wrap: {sheet}\n{styles}");
     }
 
     /// Text from a PDF is never a formula: what starts like one goes in as a string, and no cell
