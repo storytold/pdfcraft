@@ -465,7 +465,12 @@ impl PdfCraftApp {
         let printer = self.print_tasks.running[at].printer.clone();
         crate::notices::end_progress(self, crate::notices::ProgressKey::Print(ticket));
         if cancel.cancel() {
-            self.print_tasks.jobs.reprioritize(|key, priority| (*key != ticket).then_some(priority));
+            let dropped = self.print_tasks.jobs.reprioritize(|key, priority| (*key != ticket).then_some(priority));
+            if dropped.is_empty() {
+                // A worker can finish between polling and taking the queue lock.
+                self.poll_jobs();
+                return;
+            }
             self.print_tasks.running.remove(at);
             self.notify(crate::i18n::fmt(tl!("Print job cancelled before sending to {printer}."), &[("printer", &printer)]));
         } else {
