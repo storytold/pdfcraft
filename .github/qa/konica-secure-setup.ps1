@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows-local-port.ps1')
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires disposable hosted Windows' }
 $out = New-Item -ItemType Directory secure-evidence
 $archive = Join-Path $env:RUNNER_TEMP 'KM_Universal_3.9.1310.0.zip'
@@ -47,7 +48,7 @@ try {
     $testStatus = $LASTEXITCODE
 } finally {
     Remove-Printer -Name $queue -ErrorAction Continue
-    Remove-PrinterPort -Name $port -ErrorAction Continue
+    try { Remove-CaptureLocalPort -Name $port } catch { Write-Warning "Private port cleanup on disposable runner: $_" }
     if (Test-Path -LiteralPath $port) { Remove-Item -LiteralPath $port -Force }
 }
 exit $testStatus

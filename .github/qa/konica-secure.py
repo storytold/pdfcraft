@@ -253,7 +253,8 @@ def app_job(binary, cli, source, queue, case, secure):
 
     with sp.Popen([binary, *args, source], stdout=sp.DEVNULL, stderr=sp.DEVNULL) as process:
         try:
-            wait_for(widgets, "the packaged desktop could not initialize its authenticated UI control")
+            wait_for(lambda: Path(source).name in json.dumps(widgets()),
+                     "the packaged desktop could not open the fixture using authenticated UI control")
             require(call("command", id="print.dialog") is not None, "the packaged desktop rejected the Print command")
             props = wait_for(lambda: clickable({"properties", "print settings"}), "the packaged Print dialog has no Properties control")
             case["print_opened"] = True
@@ -290,7 +291,10 @@ app, cli, kit, source, queue, port, output = sys.argv[1:]
 JOB_PORT = Path(port)
 evidence = Path(output) / "facts.json"
 facts = {}
-previous_default = win32print.GetDefaultPrinter()
+try:
+    previous_default = win32print.GetDefaultPrinter()
+except RuntimeError:
+    previous_default = None
 win32print.SetDefaultPrinter(queue)
 
 
@@ -333,7 +337,8 @@ try:
     case("packaged_secure", lambda result: app_job(app, cli, source, queue, result, True))
     case("packaged_following_plain", lambda result: app_job(app, cli, source, queue, result, False))
 finally:
-    win32print.SetDefaultPrinter(previous_default)
+    if previous_default:
+        win32print.SetDefaultPrinter(previous_default)
 
 compare = facts["comparison"] = {}
 plain = facts["packaged_following_plain"].get("capture", {})
