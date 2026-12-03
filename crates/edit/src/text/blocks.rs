@@ -127,7 +127,8 @@ impl TextBlock {
             let (Some(gap), [(_, row), (next, _)]) = (self.row_breaks.get(j).and_then(|b| b.wrap_gap(self.rect[2])), pair) else {
                 break;
             };
-            let join = if row.ends_with('-') {
+            // Only a hyphen the row already ended in is the wrap's: one typed there stays.
+            let join = if row.ends_with('-') && old.get(j).is_some_and(|was| was.ends_with('-')) {
                 FlowJoin::Hyphen
             } else if row.ends_with(char::is_whitespace) {
                 FlowJoin::Spaces(0)

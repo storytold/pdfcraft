@@ -4692,6 +4692,43 @@ fn a_word_typed_into_a_full_row_flows_on_instead_of_adding_a_row() {
     assert!(after.text.contains("because INSERTED no concrete"), "{}", after.text);
 }
 
+/// A hyphen typed at the end of a full row is the writer's, not the wrap's: when the row flows on
+/// into the next, the hyphen stays and the rows rejoin with their space.
+#[test]
+fn a_hyphen_typed_at_a_wrap_stays() {
+    let rows = [
+        "Dynamic languages are more difficult to compile than static ones",
+        "extraordinarily because no concrete type information is available",
+        "unquestionably slow for programs.",
+    ];
+    let content: String = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            format!(
+                "BT /F1 12 Tf 72 {} Td ({row}) Tj ET
+",
+                700 - 14 * i as i64
+            )
+        })
+        .collect();
+    let block = text::text_blocks(&text_page(&content), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(
+        block.editor_text,
+        rows.join(
+            "
+"
+        )
+    );
+    let draft = block.editor_text.replacen("static ones", "static ones-", 1);
+    assert_eq!(block.flowing_breaks(&draft).first().map(|b| b.1), Some(text::FlowJoin::Spaces(1)), "the row flows on with its space");
+    assert!(
+        block.flowed(&draft).starts_with("Dynamic languages are more difficult to compile than static ones- extraordinarily"),
+        "{}",
+        block.flowed(&draft)
+    );
+}
+
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
 /// as the single space an ordinary word gap leaves. Narrowing drops the whole gap, as any wrap
 /// does (#4199's own test: `wrapped("aa  bb  cc", 6.0) == ["aa  bb", "cc"]`); widening it back
