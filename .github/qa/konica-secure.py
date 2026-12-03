@@ -108,9 +108,13 @@ def clean_label(name):
     return re.sub(r"[&:.…]", "", name).strip().lower()
 
 
-def owned_dialogs(pid):
-    return [window for window in Desktop(backend="win32").windows(process=pid)
-            if window.class_name() == "#32770" and window.is_visible()]
+def owned_windows(pid):
+    return [window for window in Desktop(backend="win32").windows(process=pid) if window.is_visible()]
+
+
+def editable_fields(window):
+    return [edit for edit in window.descendants(class_name="Edit")
+            if visible(edit) and not (edit.style() & win32con.ES_READONLY)]
 
 
 def matching_button(window, names):
@@ -125,7 +129,7 @@ def count_controls(window):
 
 def set_secure(pid, case):
     def properties_dialog():
-        return next((window for window in owned_dialogs(pid)
+        return next((window for window in owned_windows(pid)
                      if window.descendants(class_name="SysTabControl32")), None)
 
     modal = wait_for(properties_dialog, "no native Properties tabbed dialog appeared")
@@ -158,27 +162,34 @@ def set_secure(pid, case):
     require(case["secure_method_selected"], "the output-method control did not retain Secure Print")
 
     def credentials_dialog():
-        return next((window for window in owned_dialogs(pid) if window.handle != modal.handle and
-                     len([edit for edit in window.descendants(class_name="Edit") if visible(edit)]) == 2 and
-                     matching_button(window, {"ok"})), None)
+        windows = [window for window in owned_windows(pid) if window.handle != modal.handle]
+        windows.extend(window for window in modal.descendants(class_name="#32770") if visible(window))
+        return next((window for window in windows if 2 <= len(editable_fields(window)) <= 3
+                     and matching_button(window, {"ok"})), None)
 
     if not credentials_dialog():
         settings = wait_for(lambda: matching_button(modal, {"user settings", "user setting"}) or credentials_dialog(),
                             "the driver did not expose a credential dialog or User Settings button", 8)
         if settings.class_name() == "Button":
-            win32gui.PostMessage(settings.handle, win32con.BM_CLICK, 0, 0)
-    prompt = wait_for(credentials_dialog, "the driver did not present exactly two credential entry controls", 8)
-    edits = sorted((edit for edit in prompt.descendants(class_name="Edit") if visible(edit)), key=lambda edit: edit.rectangle().top)
-    credential_id = "Q" + secrets.token_hex(4)
+            case["user_settings_button_available"] = True
+            settings.click_input()
+    try:
+        prompt = wait_for(credentials_dialog, "the driver did not expose a recognized credential dialog", 8)
+    finally:
+        case["native_window_control_counts"] = [count_controls(window) for window in owned_windows(pid)]
+    edits = sorted(editable_fields(prompt), key=lambda edit: edit.rectangle().top)
+    case["credential_field_count"] = len(edits)
+    credential_id = "Q" + secrets.token_hex(3).upper()
     credential_password = str(secrets.randbelow(90000000) + 10000000)
     # Never read, print, serialize or capture these controls or their values.
     edits[0].set_edit_text(credential_id)
-    edits[1].set_edit_text(credential_password)
-    win32gui.PostMessage(matching_button(prompt, {"ok"}).handle, win32con.BM_CLICK, 0, 0)
+    for edit in edits[1:]:
+        edit.set_edit_text(credential_password)
+    matching_button(prompt, {"ok"}).click_input()
     wait_for(lambda: not credentials_dialog(), "driver rejected the synthetic credential", 8)
     case["synthetic_credentials_accepted"] = True
     ok = wait_for(lambda: matching_button(modal, {"ok"}), "Properties has no enabled OK button", 8)
-    win32gui.PostMessage(ok.handle, win32con.BM_CLICK, 0, 0)
+    ok.click_input()
     wait_for(lambda: not properties_dialog(), "Properties remained open after acceptance", 8)
     case["driver_properties_accepted"] = True
 
@@ -272,9 +283,15 @@ def app_job(binary, cli, source, queue, case, secure):
                             click.kill()
                             click.wait(timeout=10)
             button = wait_for(lambda: clickable({"print"}), "the packaged Print dialog has no enabled Print button")
-            require(call("click", id=button["id"]) is not None, "the packaged desktop rejected the Print button")
-            case["print_pressed"] = True
-            case["capture"] = read_capture(JOB_PORT)
+            with sp.Popen([cli, "ui", *args, "click", f"id={button['id']}"], stdout=sp.DEVNULL, stderr=sp.DEVNULL) as click:
+                case["print_requested"] = True
+                try:
+                    case["capture"] = read_capture(JOB_PORT)
+                finally:
+                    case["print_control_exit_before_cleanup"] = click.poll()
+                    if click.poll() is None:
+                        click.kill()
+                        click.wait(timeout=10)
             call("quit")
         finally:
             if process.poll() is None:
