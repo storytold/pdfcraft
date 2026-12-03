@@ -23,6 +23,8 @@ use crate::PdfCraftApp;
 /// The jobs that hold a progress card, one card each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgressKey {
+    #[cfg(not(target_arch = "wasm32"))]
+    NetworkScan,
     /// Optimize or Reduce File Size.
     Optimize,
     /// An export.
@@ -61,6 +63,8 @@ pub enum ProgressRequest {
 pub fn title(key: ProgressKey) -> String {
     match key {
         ProgressKey::Optimize => tl!("Optimizing").to_owned(),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProgressKey::NetworkScan => tl!("Scanning").to_owned(),
         ProgressKey::Export => tl!("Exporting").to_owned(),
         ProgressKey::Action => tl!("Working").to_owned(),
         ProgressKey::Print => tl!("Printing").to_owned(),
@@ -211,6 +215,8 @@ fn route(app: &mut PdfCraftApp, end: &NoticeEnd) {
     }
     match key {
         ProgressKey::Optimize => app.cancel_optimize(),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProgressKey::NetworkScan => crate::workflows::network_scan::cancel(app),
         ProgressKey::ScanClean => app.cancel_scan_clean(),
         ProgressKey::Ocr if app.ocr_batch.is_some() => app.cancel_ocr_batch(),
         ProgressKey::Ocr => app.cancel_ocr(),

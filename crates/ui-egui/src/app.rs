@@ -266,6 +266,11 @@ impl PdfCraftApp {
             export_jobs: queue(&host, &wake, "pdfcraft-export"),
             font_scan: queue(&host, &wake, "pdfcraft-font-scan"),
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
+            scanner_address: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            network_scan: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            network_scan_jobs: queue(&host, &wake, "pdfcraft-network-scan"),
             host,
             host_date_language: None,
             wake,

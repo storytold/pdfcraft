@@ -422,6 +422,11 @@ pub struct PdfCraftApp {
     // A browser has no background print work: the type is empty there.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) print_tasks: print_ui::PrintTasks,
+    pub(crate) scanner_address: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) network_scan: workflows::network_scan::ScanState,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) network_scan_jobs: workflows::network_scan::ScanQueue,
     pub palette_open: bool,
     pub all_tools_expanded: bool,
     /// The All tools view fills the workspace (its sidebar's expand button).

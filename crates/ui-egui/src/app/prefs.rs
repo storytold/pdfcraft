@@ -143,6 +143,7 @@ impl PdfCraftApp {
             show_secured_notice: Some(self.show_secured_notice),
             text_links: Some(self.text_links),
             pinned_folders: json_text(&self.pinned.folders),
+            scanner_address: self.scanner_address.clone(),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
@@ -356,6 +357,7 @@ impl PdfCraftApp {
             self.text_links = on;
         }
         self.pinned.restore(&parsed(&s.pinned_folders).unwrap_or(serde_json::Value::Null));
+        self.scanner_address = s.scanner_address.clone();
         self.pinned.restore_collapsed(&parsed(&s.pinned_folders_collapsed).unwrap_or(serde_json::Value::Null));
         if let Some(items) = &s.pinned_tools {
             let mut tools: Vec<String> = Vec::new();

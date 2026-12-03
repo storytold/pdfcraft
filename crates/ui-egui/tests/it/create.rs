@@ -15,6 +15,83 @@ fn png() -> Vec<u8> {
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let session = pdfcraft_engine::Session::default();
+    let front = session.create_blank(300.0, 450.0, 1).unwrap();
+    let back = session.create_blank(450.0, 300.0, 1).unwrap();
+    let caps = r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version><p:MakeAndModel>Test feeder</p:MakeAndModel><s:AdfDuplexInputCaps><s:MaxWidth>2550</s:MaxWidth><s:MaxHeight>4200</s:MaxHeight><s:SettingProfile><s:ColorMode>RGB24</s:ColorMode><p:DocumentFormat>application/pdf</p:DocumentFormat><s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution></s:SettingProfile></s:AdfDuplexInputCaps></s:ScannerCapabilities>"#;
+    let server = std::thread::spawn(move || {
+        let steps: [(&str, u16, &str, &[u8]); 6] = [
+            ("GET /eSCL/ScannerCapabilities ", 200, "", caps.as_bytes()),
+            ("POST /eSCL/ScanJobs ", 201, "Location: /eSCL/ScanJobs/42\r\n", b""),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &front),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &back),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 404, "", b""),
+            ("GET /eSCL/ScannerStatus ", 200, "", b"<ScannerStatus/>"),
+        ];
+        for (prefix, status, fields, data) in steps {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert!(first.starts_with(prefix), "{first}");
+            let mut length = 0;
+            for line in (&mut reader).lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            if prefix.starts_with("POST") {
+                assert!(String::from_utf8(body).unwrap().contains("<scan:Duplex>true</scan:Duplex>"));
+            }
+            let mut stream = reader.into_inner();
+            write!(stream, "HTTP/1.1 {status} Reply\r\n{fields}Content-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
+            stream.write_all(data).unwrap();
+        }
+    });
+    let jobs = Arc::new(ManualJobs::new());
+    let mut h = scripted(Arc::new(ScriptedFiles::new()), jobs.clone(), egui::vec2(1000.0, 800.0), |_| {});
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, "create.scanner");
+    h.run_steps(3);
+    let field = h.get_by_role_and_label(Role::TextInput, "Scanner address");
+    field.click();
+    field.type_text(&address);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Connect").click();
+    h.run_steps(2);
+    jobs.run_all();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Scan").click();
+    h.run_steps(2);
+    jobs.run_all();
+    h.run_steps(3);
+    let docs = h.state().session.docs();
+    assert_eq!(docs.len(), 1);
+    let doc = &docs[0];
+    assert!(doc.path.is_none() && doc.dirty);
+    let sizes: Vec<_> = doc.info.pages.iter().map(|p| (p.width, p.height)).collect();
+    assert_eq!(sizes, [(300.0, 450.0), (450.0, 300.0)]);
+    server.join().unwrap();
+}
+
 /// A harness whose app asks `files` for its picks and runs its background work when the test steps `jobs`.
 fn scripted(
     files: Arc<ScriptedFiles>,

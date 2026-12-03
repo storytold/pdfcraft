@@ -1,0 +1,14 @@
+[package]
+name = "pdfcraft-network-scan"
+description = "Acquire PDF documents from an eSCL scanner on the local network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+roxmltree = "0.21"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+url = "2.5"

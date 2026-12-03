@@ -6986,11 +6986,11 @@ title = "Scan from TWAIN/WIA/ICA/SANE scanners"
 area = "I"
 tier = "P2"
 milestone = "M14"
-status = "planned"
-commands = []
+status = "partial"
+commands = ["create.scanner"]
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/network-scan/src/tests.rs::both_sides_arrive_in_device_order_once", "crates/network-scan/src/tests.rs::jam_keeps_previously_delivered_documents"]
+notes = "Desktop File > Create > Create PDF from scanner accepts a local eSCL address and reads supported settings before scanning. The scanner must offer PDF output. Network acquisition supports the glass and one or both feeder sides when advertised. Native TWAIN, WIA, ICA and SANE acquisition, automatic discovery and browser scanning are outside this implementation."
 
 [[feature]]
 id = "ocr.scan-presets"
