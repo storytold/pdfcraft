@@ -39,8 +39,14 @@ pub(crate) fn open_console(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if app.deferred_console.is_some() {
-            restore_and_focus(ctx, console_viewport_id());
+        if let Some(window) = &app.deferred_console {
+            let mut window = window.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(ConsoleAction::Close { reopen }) = window.actions.last_mut() {
+                // Finish the old window's queued actions in the regular logic pass before reopening.
+                *reopen = true;
+            } else {
+                restore_and_focus(ctx, console_viewport_id());
+            }
         }
         app.js_console.open = true;
     }
@@ -291,7 +297,7 @@ pub(crate) struct ConsoleWindow {
 enum ConsoleAction {
     Run { document: DocId, source: String },
     Clear,
-    Close,
+    Close { reopen: bool },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -341,7 +347,7 @@ impl ConsoleWindow {
     fn request_close(&mut self, ctx: &egui::Context) {
         if !self.closed {
             self.closed = true;
-            self.actions.push(ConsoleAction::Close);
+            self.actions.push(ConsoleAction::Close { reopen: false });
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
@@ -417,8 +423,9 @@ pub(crate) fn poll_deferred_console(app: &mut PdfCraftApp, ctx: &egui::Context) 
                 app.run_console_source(ctx, &source);
             }
             ConsoleAction::Clear => app.js_console.clear_log(),
-            ConsoleAction::Close => {
+            ConsoleAction::Close { reopen } => {
                 app.close_console(ctx);
+                app.js_console.open = reopen;
                 break;
             }
             ConsoleAction::Run { .. } => {}
@@ -513,6 +520,36 @@ mod tests {
         input.viewports.insert(viewport, egui::ViewportInfo { minimized: Some(true), ..Default::default() });
         let output = ctx.run_logic(&input, |ctx| open_console(&mut app, ctx));
         assert_eq!(output.viewport_commands[&viewport], [egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus]);
+    }
+
+    #[test]
+    fn reopening_a_closing_console_keeps_its_draft_and_runs_queued_script_once() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        let document = app.active_ids().unwrap().1;
+        app.set_option(&ctx, "js-console", "open").unwrap();
+
+        let mut window = ConsoleWindow::new(&app, &ctx);
+        window.actions.push(ConsoleAction::Run { document, source: "6 * 7".into() });
+        window.input = "next script".into();
+        window.edited = true;
+        window.request_close(&ctx);
+        app.deferred_console = Some(Arc::new(Mutex::new(window)));
+
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            app.set_option(ctx, "js-console", "open").unwrap();
+            poll_deferred_console(&mut app, ctx);
+        });
+        assert!(app.console_open(), "the reopen request survives the queued close");
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| show_deferred_console(&mut app, ui.ctx()));
+        output.textures_delta.clear();
+        assert!(output.viewport_output[&console_viewport_id()].commands.contains(&egui::ViewportCommand::Visible(true)));
+        poll_deferred_console(&mut app, &ctx);
+        assert_eq!(app.js_console.input, "next script");
+        assert_eq!(app.js_console.log.as_slice(), ["> 6 * 7", "42"]);
     }
 
     #[test]

@@ -74,9 +74,9 @@ when the document window is full screen, or when it is maximized on Wayland.
 
 The opt-in UI control channel opens and closes it with `ui.set` key `js-console`, value
 `open` or `closed`; `ui.state.js_console_open` reports its state independently of `dialog`.
-The existing `dialog=js-console` setting still opens it, while `dialog=none` closes only
-the document's dialog on desktop. Script execution remains available headlessly through
-`js_run`.
+The existing `dialog=js-console` setting also opens it. On desktop, `dialog=none` closes
+document dialogs and Preferences. Use `js-console=closed` to close the desktop console.
+Script execution remains available headlessly through `js_run`.
 
 `app.popUpMenuEx` supports nested menus, separators, marked/disabled items, explicit return
 values and cancellation. `app.response` supports named and positional parameters, defaults,
