@@ -140,6 +140,14 @@ pub fn app_with_clipboard(clipboard: RecordingClipboard) -> PdfCraftApp {
     PdfCraftApp::with_host(host(), services(clipboard))
 }
 
+/// Opens the Preferences page `page`: its entry in the dialog's list, the first thing the dialog names so (the
+/// window's own "Fill & Sign" names another thing, and the open page its heading).
+pub fn preferences_page(h: &mut egui_kittest::Harness<'static, PdfCraftApp>, page: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Preferences").query_all_by_label(page).next().expect("the page's entry").click();
+    h.run_steps(3);
+}
+
 /// An app built over `host`, with the tests' services: the one way a test gives the app a host, so
 /// jobs and picked files run when the test steps.
 /// Installs the framework runtime on a harness's context, as the app's window does, with a system

@@ -5,12 +5,11 @@ use craft::theme::{
 };
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing, clicked,
-};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing};
 use craft::ui::display::Badge;
 use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Env;
 use craft::ui::style::DataColor;
 use egui::Color32;
 
@@ -101,19 +100,28 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
 /// The All tools sidebar body: the tool list, the first few tools until View more shows them all. Its Expand and
 /// Close belong to the dock's group header.
 fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    // The rows reach past the panel's inset by their own, so their icons start under the panel's title.
+    let pad = Env::of(ui).tokens.space.pad.control;
+    let room = ui.available_rect_before_wrap().expand2(egui::vec2(pad, 0.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| all_tools_list(app, ui));
+}
+
+fn all_tools_list(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let shown = if app.all_tools_expanded { TOOL_GROUPS.len() } else { COLLAPSED_TOOLS.min(TOOL_GROUPS.len()) };
+    let (more, more_icon) = if app.all_tools_expanded { ("View less", "chevron_up") } else { ("View more", "chevron_down") };
     let pins: Vec<bool> = TOOL_GROUPS[..shown].iter().map(|g| app.is_tool_pinned(g.id)).collect();
     let out = List::<usize>::new(tl!("All tools").to_owned())
         .natural_height(true)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .selection(Bind::given(Selection::default()))
-        .show_items(ui, &Rows(shown), &mut |at, _| match (TOOL_GROUPS.get(*at), pins.get(*at)) {
+        .show_items(ui, &Rows(shown + 1), &mut |at, _| match (TOOL_GROUPS.get(*at), pins.get(*at)) {
             (Some(g), Some(pinned)) => tool_row(g, *pinned),
-            _ => ListRow::spacer(),
+            _ => ListRow::new(tl!(more).to_owned()).icon(IconSpec::svg(IconId::new(more_icon))).ink(RowInk::Muted),
         });
     for event in out.events {
         match event {
+            CollectionEvent::Activate(at) if at >= shown => app.all_tools_expanded = !app.all_tools_expanded,
             CollectionEvent::Activate(at) => {
                 if let Some(g) = TOOL_GROUPS.get(at) {
                     app.select_tool(ui.ctx(), g.id);
@@ -126,10 +134,6 @@ fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
             _ => {}
         }
-    }
-    let more = if app.all_tools_expanded { "View less" } else { "View more" };
-    if clicked(craft::ui::buttons::Link::new(tl!(more).to_owned()).show(ui).response()) {
-        app.all_tools_expanded = !app.all_tools_expanded;
     }
 }
 
@@ -161,7 +165,11 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
 /// to the dock's group header.
 fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
     if g.id == "edit" {
-        edit_panel(app, ui, g);
+        // Its sections are inset in the panel's own inset: they reach past that, so their headings start under the
+        // panel's title.
+        let pad = Env::of(ui).tokens.space.pad.regular;
+        let room = ui.available_rect_before_wrap().expand2(egui::vec2(pad, 0.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| edit_panel(app, ui, g));
         return;
     }
     if let Availability::Planned(m) = g.availability {

@@ -4,12 +4,14 @@ use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
+use craft::theme::TypeRole;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::HelpEntry;
 use craft::ui::patterns::panels::CommandPalette;
+use craft::ui::runtime::env::Env;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
 use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
@@ -46,9 +48,12 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    Row::new().show(ui, |ui, _| {
+    Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
         if menus {
-            app.menu_bar_ui(ui);
+            // The bar beside them insets its controls by the control pad: the titles take the same inset above and
+            // below, so the row reads on one line, and none before the first, which starts on the panels' edge.
+            let pad = Env::of(ui).tokens.space.pad.control.round() as i8;
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(0, pad)).show(ui, |ui| app.menu_bar_ui(ui));
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
         let compact_search = ui.available_width() < 140.0 + 116.0;
@@ -58,6 +63,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
         let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
+            .sizing(Sizing::FillWidth)
             .trailing(|ui, _| {
                 if hidden.toolbar {
                     return;
@@ -84,7 +90,19 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     Some(at) => strip.shown(at),
                     None => strip,
                 };
-                let out = strip.show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)));
+                // The underline stands under the label inside the tab; the same room above it puts the label, not the
+                // label and its underline, on the line of the menus and the search. The bar fills the slot's height, so
+                // what stands in a frame starts at its top, the control pad above the others.
+                let top = {
+                    let env = Env::of(ui);
+                    env.tokens.space.gap.tight + env.tokens.stroke.thick + env.tokens.space.pad.control
+                };
+                let out = egui::Frame::new()
+                    .inner_margin(egui::Margin { top: top.round() as i8, ..egui::Margin::ZERO })
+                    .show(ui, |ui| {
+                        strip.show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(TypeRole::Label))
+                    })
+                    .inner;
                 for event in out.response.events {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))

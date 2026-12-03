@@ -16,7 +16,9 @@ use craft::ui::contract::{
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::style::DataColor;
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
 
 use crate::PdfCraftApp;
@@ -41,7 +43,7 @@ struct StripEntry {
     modified: bool,
     closable: bool,
     tooltip: Option<String>,
-    icon: Option<IconId>,
+    icon: Option<IconSpec<'static>>,
 }
 
 /// The strip of `place`: its tabs (with group pills) in pane order, then (main strip only) Combine files.
@@ -102,6 +104,11 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     show_tab_context_menu(app, ui, place, &response);
 }
 
+/// A document's icon on its tab, in the red a PDF file is known by.
+fn document_icon() -> IconSpec<'static> {
+    IconSpec::svg(IconId::new("file-text")).data_color(DataColor::new(egui::Color32::from_rgb(220, 38, 38)))
+}
+
 fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (Vec<StripEntry>, HashSet<TabGroupId>, bool) {
     let mut entries: Vec<StripEntry> = Vec::new();
     let mut seen_groups: HashSet<TabGroupId> = HashSet::new();
@@ -125,7 +132,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
                     modified: false,
                     closable: false,
                     tooltip: Some(tip),
-                    icon: Some(IconId::new(if g.collapsed { "chevron-right" } else { "chevron-down" })),
+                    icon: Some(IconSpec::svg(IconId::new(if g.collapsed { "chevron-right" } else { "chevron-down" }))),
                 });
             }
             if app.group(gid).is_some_and(|g| g.collapsed) {
@@ -146,7 +153,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
             modified: doc.dirty,
             closable: !view.pinned,
             tooltip,
-            icon: view.pinned.then(|| IconId::new("pin")),
+            icon: Some(if view.pinned { IconSpec::svg(IconId::new("pin")) } else { document_icon() }),
         });
     }
 
@@ -188,6 +195,8 @@ fn show_strip_row<'a>(
         let memory = ui.scope_id().with("document-tabs-trailing-width");
         let held = ui.ctx().data_mut(|d| d.get_temp::<f32>(memory).unwrap_or(0.0));
         let slot = ui.allocate_exact_size(egui::vec2(held, strip.response.response.rect.height()), egui::Sense::hover()).0;
+        // The strip stands on the row's line; a plain allocation starts at the row's top.
+        let slot = egui::Rect::from_x_y_ranges(slot.x_range(), strip.response.response.rect.y_range());
         let all_show = strip.tab_rects.len() == item_count;
         let after = match strip.tab_rects.last() {
             Some((_, rect)) if all_show => Some(rect.right() + ui.spacing().item_spacing.x),

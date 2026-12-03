@@ -57,13 +57,12 @@ fn settled<'a>(h: &'a mut Harness<'static, PdfCraftApp>, label: &'a str) -> egui
 fn about_dialog_has_contributors_and_models_tabs() {
     let mut h = harness(|app| app.set_option(&egui::Context::default(), "dialog", "about").unwrap());
     settled(&mut h, "Contributors").click();
-    // The owner is always in the compiled-in credits (contributors/contributors.json), shown by username.
-    settled(&mut h, "@echelon");
-    settled(&mut h, "Table").click();
-    settled(&mut h, "PRs");
-    settled(&mut h, "Display name").click();
-    settled(&mut h, "Brandon Thomas");
+    // The owner is always in the compiled-in credits (contributors/contributors.json), shown by the name they asked for.
+    let owner = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_label_contains("Brandon Thomas").next().is_some();
+    h.run_steps(6);
+    assert!(owner(&h), "the contributors are listed");
+    assert!(h.query_all_by_label_contains("commits").next().is_some(), "with what they did");
     settled(&mut h, "Models").click();
-    h.run_steps(4);
-    assert!(h.query_all_by_label("Anthropic").count() >= 1);
+    h.run_steps(6);
+    assert!(!owner(&h) && h.query_all_by_label_contains("Anthropic").next().is_some(), "the models are listed");
 }

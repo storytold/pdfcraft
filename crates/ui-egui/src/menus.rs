@@ -531,7 +531,7 @@ impl PdfCraftApp {
         if *self.window_menu_bar != bar {
             *self.window_menu_bar = bar;
         }
-        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
+        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).show(ui);
     }
 
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when

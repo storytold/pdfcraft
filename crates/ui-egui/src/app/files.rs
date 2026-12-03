@@ -493,6 +493,10 @@ impl PdfCraftApp {
                 self.set_left_open(left_open);
             }
         }
+        // A document opens with its tools on it; Read mode hides them.
+        if activate {
+            crate::side_panels::show_toolbar(self);
+        }
         if let Some(p) = path {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(std::path::Path::new(&p));

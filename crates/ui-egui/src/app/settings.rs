@@ -31,6 +31,9 @@ pub struct Layout {
     pub pinned_folders_collapsed: Option<String>,
     pub pinned_tools: Option<Vec<String>>,
     pub theme: Option<ModeChoice>,
+    /// The id of the interface theme of the light mode, and of the dark one.
+    pub theme_light: Option<String>,
+    pub theme_dark: Option<String>,
     pub scroll_speed: Option<crate::scroll_speed::ScrollSpeed>,
     pub invert_middle_drag: Option<bool>,
     pub animation_effects: Option<MotionChoice>,
@@ -219,6 +222,8 @@ impl Recent {
 #[serde(default)]
 pub struct Hotbar {
     pub tools: Option<Vec<String>>,
+    /// JSON text: what holds the floating toolbar in the page area.
+    pub snap: Option<String>,
 }
 
 impl Hotbar {
@@ -617,6 +622,8 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
             theme,
+            theme_light: r.string("theme_light"),
+            theme_dark: r.string("theme_dark"),
             scroll_speed: r.typed("scroll_speed"),
             invert_middle_drag: r.bool("invert_middle_drag"),
             animation_effects,
@@ -724,7 +731,8 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         Some(legacy) if legacy.is_object() => Some(crate::hotbar::migrate_legacy(legacy).0),
         _ => None,
     };
-    let hotbar = Hotbar { tools: hotbar_tools };
+    let hotbar_snap = root.get("hotbar").and_then(|hotbar| hotbar.get("snap")).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let hotbar = Hotbar { tools: hotbar_tools, snap: hotbar_snap };
 
     let dock = {
         let r = Reader::new(&root, Dock::KEY, &mut errors);

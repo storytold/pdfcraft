@@ -39,12 +39,20 @@ const ORDER: [(PageOrder, &str); 5] = [
 const BOOKLET: [(BookletSubset, &str); 3] =
     [(BookletSubset::BothSides, "both"), (BookletSubset::FrontOnly, "front"), (BookletSubset::BackOnly, "back")];
 const BINDING: [(Binding, &str); 2] = [(Binding::Left, "left"), (Binding::Right, "right")];
+const TWO_SIDED: [(Option<spool::Duplex>, &str); 4] = [
+    (None, "printer"),
+    (Some(spool::Duplex::Off), "off"),
+    (Some(spool::Duplex::LongEdge), "long_edge"),
+    (Some(spool::Duplex::ShortEdge), "short_edge"),
+];
 const CONTENT: [(Content, &str); 4] = [
     (Content::Document, "document"),
     (Content::DocumentAndMarkups, "document_and_markups"),
     (Content::DocumentAndStamps, "document_and_stamps"),
     (Content::FormFieldsOnly, "form_fields_only"),
 ];
+/// The characters of a note's line.
+const NOTE_CHARS: usize = 52;
 /// The pages-per-sheet counts the dialog offers.
 const PER_SHEET: [usize; 5] = [2, 4, 6, 9, 16];
 /// The id of the typed columns by rows grid among the pages-per-sheet choices.
@@ -94,7 +102,27 @@ fn number(key: &str, label: Label, (lo, hi): (f64, f64), value: f64, step: f64, 
 }
 
 fn note(key: &str, text: impl AsRef<str>) -> Param {
-    Param::read_only_text(key, Label::default(), lbl(text))
+    Param::read_only_text(key, Label::default(), lbl(broken_lines(text.as_ref(), NOTE_CHARS))).full_width()
+}
+
+/// `text` broken at spaces into lines of at most `most` characters: the settings column scrolls sideways, so a note has
+/// no edge to wrap at and a long one would push the column past its pane. A word longer than that keeps its line.
+fn broken_lines(text: &str, most: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut line = 0;
+    for word in text.split(' ') {
+        let chars = word.chars().count();
+        if line > 0 && line + 1 + chars > most {
+            out.push('\n');
+            line = 0;
+        } else if line > 0 {
+            out.push(' ');
+            line += 1;
+        }
+        out.push_str(word);
+        line += chars;
+    }
+    out
 }
 
 fn unit_kind(unit: Unit) -> UnitKind {
@@ -156,20 +184,50 @@ fn handling_tabs(d: &PrintDraft) -> Param {
     .full_width()
 }
 
-/// The dialog's sections for this draft. `has_area` offers the selected area; `no_printers` says the spooler listed
-/// none.
+/// The dialog's rows for this draft: one form, so its captions share a column, with each section a card under its
+/// heading. The row with the widest caption comes first ([`captions_align`]). `has_area` offers the selected area;
+/// `no_printers` says the spooler listed none.
 pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool, no_printers: bool) -> Vec<PrintSection> {
-    let mut sections = vec![paper_section(d, sizes, units, no_printers)];
-    if d.show_driver_options
-        && let Some(section) = driver_section(d)
-    {
-        sections.push(section);
+    let mut params = pages_rows(d, sizes.len(), units, has_area);
+    params.extend(paper_rows(d, sizes, units, no_printers));
+    if d.show_driver_options {
+        params.extend(driver_rows(d));
     }
-    sections.push(pages_section(d, sizes.len(), units, has_area));
-    sections.push(sizing_section(d));
-    sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
-    sections.push(advanced_section(d));
-    sections
+    params.extend(sizing_rows(d));
+    params.extend(advanced_rows(d));
+    vec![PrintSection::new(lbl(tl!("Print")), params).untitled()]
+}
+
+/// Whether the rows' captions can share a column. The framework measures a row in the scrolling settings column at the
+/// captions seen so far, so a caption wider than the first one would cut off the fields of the rows before it: in a
+/// language where the first caption isn't the widest, and beside a driver's own option names, each field follows its
+/// own caption instead.
+pub(super) fn captions_align(d: &PrintDraft) -> bool {
+    let chars = |text: &str| text.trim_end_matches(':').chars().count();
+    let widest = chars(tl!("Comments & Forms"));
+    let others = [
+        tl!("Pages"),
+        tl!("More options:"),
+        tl!("Two-sided"),
+        tl!("Paper:"),
+        tl!("Name"),
+        tl!("Width"),
+        tl!("Height"),
+        tl!("Size"),
+        tl!("Custom scale"),
+        tl!("Tile scale:"),
+        tl!("Overlap:"),
+        tl!("Pages per sheet:"),
+        tl!("Columns"),
+        tl!("Rows"),
+        tl!("Page order:"),
+        tl!("Booklet subset:"),
+        tl!("Binding:"),
+        tl!("Creep:"),
+        tl!("Orientation:"),
+        tl!("Resolution:"),
+    ];
+    !d.show_driver_options && others.iter().all(|text| chars(text) < widest)
 }
 
 fn content_row(d: &PrintDraft) -> Param {
@@ -185,7 +243,7 @@ fn content_row(d: &PrintDraft) -> Param {
     choice("content", lbl(tl!("Comments & Forms")), opts, id_of(&CONTENT, d.content))
 }
 
-fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers: bool) -> PrintSection {
+fn paper_rows(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers: bool) -> Vec<Param> {
     let detecting = d.papers_loading();
     // Each paper is keyed by its name, which no two papers share: a list that changes under the
     // dialog (a printer's own sizes arriving) leaves a pick on the paper it named.
@@ -220,7 +278,18 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     if let Some(source) = source {
         buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
     }
-    let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
+    let sides = options(
+        &TWO_SIDED,
+        vec![
+            (None, lbl(tl!("Printer default"))),
+            (Some(spool::Duplex::Off), lbl(tl!("One-sided"))),
+            (Some(spool::Duplex::LongEdge), lbl(tl!("Long edge"))),
+            (Some(spool::Duplex::ShortEdge), lbl(tl!("Short edge"))),
+        ],
+    );
+    // A booklet's layout decides its sides.
+    let two_sided = choice("two_sided", lbl(tl!("Two-sided")), sides, id_of(&TWO_SIDED, d.duplex)).shown(d.handling != Handling::Booklet);
+    let mut params = vec![Param::section(lbl(tl!("Paper"))), two_sided, paper, button_row("paper_actions", Label::default(), buttons)];
 
     let sides = (0.0, crate::print_paper::MAX_SIDE * units.per_point());
     let kind = unit_kind(units);
@@ -259,7 +328,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
             tl!("No printers were found. Check that the printer is installed and the print spooler is running, then open Print again."),
         ));
     }
-    PrintSection::new(lbl(tl!("Paper")), params).untitled()
+    params
 }
 
 /// The paper the custom row has typed, when the paper list would take it.
@@ -269,26 +338,29 @@ pub(super) fn typed_custom_paper(d: &PrintDraft, units: Unit) -> Option<CustomPa
     CustomPaper::new(name, side(width)?, side(height)?)
 }
 
-/// Printer properties: the driver's options grouped as the driver groups them, as their own section while Properties…
-/// is open. `None` while the driver's options have not been asked for.
-fn driver_section(d: &PrintDraft) -> Option<PrintSection> {
-    let title = lbl(tl!("Printer properties"));
-    let loading = d.driver_options.is_none() && d.driver_options_loading.is_some();
-    let section = |params: Vec<Param>| {
-        PrintSection::new(title.clone(), params).button("driver.done", lbl(tl!("Done")), true).button(
-            "driver.reset",
-            lbl(tl!("Reset to printer defaults")),
-            !d.driver_choices.is_empty(),
-        )
-    };
-    if loading {
-        return Some(section(vec![note("note.driver_loading", tl!("Reading the printer's settings…"))]));
+/// Printer properties: the driver's options grouped as the driver groups them, under their own heading while Properties…
+/// is open. Nothing while the driver's options have not been asked for.
+fn driver_rows(d: &PrintDraft) -> Vec<Param> {
+    let mut params = vec![
+        Param::section(lbl(tl!("Printer properties"))),
+        button_row(
+            "driver_actions",
+            Label::default(),
+            vec![
+                ("driver.done", lbl(tl!("Done")), true, None),
+                ("driver.reset", lbl(tl!("Reset to printer defaults")), !d.driver_choices.is_empty(), None),
+            ],
+        ),
+    ];
+    if d.driver_options.is_none() && d.driver_options_loading.is_some() {
+        params.push(note("note.driver_loading", tl!("Reading the printer's settings…")));
+        return params;
     }
-    let (_, driver) = d.driver_options.as_ref()?;
+    let Some((_, driver)) = d.driver_options.as_ref() else { return Vec::new() };
     if driver.is_empty() {
-        return Some(section(vec![note("note.driver_none", tl!("This printer offers no settings of its own."))]));
+        params.push(note("note.driver_none", tl!("This printer offers no settings of its own.")));
+        return params;
     }
-    let mut params = Vec::new();
     for chunk in driver.chunk_by(|a, b| a.group == b.group) {
         let group = chunk.first().map_or("", |o| o.group.as_str());
         if !group.is_empty() {
@@ -301,7 +373,7 @@ fn driver_section(d: &PrintDraft) -> Option<PrintSection> {
             params.push(choice(&driver_key(&o.key), lbl(&o.label), opts, current));
         }
     }
-    Some(section(params))
+    params
 }
 
 /// The field key of a driver option.
@@ -309,7 +381,7 @@ fn driver_key(option: &str) -> String {
     format!("driver.{option}")
 }
 
-fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> PrintSection {
+fn pages_rows(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> Vec<Param> {
     let mut which = vec![(Which::All, lbl(tl!("All"))), (Which::Current, lbl(tl!("Current page"))), (Which::Range, lbl(tl!("Pages")))];
     // Offered only when an area was chosen with Snapshot (its menu's Print area…).
     if let (true, Some((page, a))) = (has_area, d.area) {
@@ -327,22 +399,21 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
         &SUBSET,
         vec![(Subset::All, lbl(tl!("All pages in range"))), (Subset::Odd, lbl(tl!("Odd pages only"))), (Subset::Even, lbl(tl!("Even pages only")))],
     );
-    PrintSection::new(
-        lbl(tl!("Pages to Print")),
-        vec![
-            radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
-            // Typed text, not a from-to range: it reads page labels ("iii", "1-4").
-            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))).enabled_when("which", "range"),
-            choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
-            check("reverse", lbl(tl!("Reverse pages")), d.reverse),
-        ],
-    )
+    vec![
+        Param::section(lbl(tl!("Pages to Print"))),
+        content_row(d),
+        radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
+        // Typed text, not a from-to range: it reads page labels ("iii", "1-4").
+        Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))).enabled_when("which", "range"),
+        choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
+        check("reverse", lbl(tl!("Reverse pages")), d.reverse),
+    ]
 }
 
-fn sizing_section(d: &PrintDraft) -> PrintSection {
+fn sizing_rows(d: &PrintDraft) -> Vec<Param> {
     let on = |tab: &'static str| move |p: Param| p.visible_when("handling", tab);
     let (size, poster, multiple, booklet, label) = (on("size"), on("poster"), on("multiple"), on("booklet"), on("label"));
-    let mut params = vec![handling_tabs(d)];
+    let mut params = vec![Param::section(lbl(tl!("Page Sizing & Handling"))), handling_tabs(d)];
 
     let sizing = vec![
         ("fit".to_owned(), lbl(tl!("Fit"))),
@@ -350,7 +421,7 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
         ("shrink".to_owned(), lbl(tl!("Shrink oversized pages"))),
         ("custom".to_owned(), row_label(tl!("Custom scale:"))),
     ];
-    params.push(size(radio("size", lbl(tl!("Size")), sizing, print::names::size_mode(d.size))));
+    params.push(size(choice("size", lbl(tl!("Size")), sizing, print::names::size_mode(d.size))));
     let scale = (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
     params.push(size(
         number("custom_scale", lbl(tl!("Custom scale")), scale, d.custom_scale, 1.0, 0, UnitKind::Percent).enabled_when("size", "custom"),
@@ -419,24 +490,19 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
             (Orientation::Landscape, lbl(tl!("Landscape"))),
         ],
     );
-    params.push(radio("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation)));
-    PrintSection::new(lbl(tl!("Page Sizing & Handling")), params)
+    params.push(choice("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation)));
+    params
 }
 
-fn advanced_section(d: &PrintDraft) -> PrintSection {
+fn advanced_rows(d: &PrintDraft) -> Vec<Param> {
     let dpi: Vec<(String, Label)> = IMAGE_DPI.iter().map(|v| ((*v as u32).to_string(), lbl(format!("{} dpi", *v as u32)))).collect();
-    PrintSection::new(
-        lbl(tl!("Advanced")),
-        vec![
-            check("as_image", lbl(tl!("Print as image")), d.as_image),
-            choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).enabled_when("as_image", true),
-            note(
-                "note.image",
-                tl!("Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."),
-            ),
-        ],
-    )
-    .folded(d.as_image)
+    vec![
+        Param::section(lbl(tl!("Advanced"))),
+        check("as_image", lbl(tl!("Print as image")), d.as_image).tooltip(lbl(tl!(
+            "Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."
+        ))),
+        choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).visible_when("as_image", true),
+    ]
 }
 
 /// The values of every row the draft decides.
@@ -466,6 +532,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("content", id_of(&CONTENT, d.content));
     f.set("as_image", d.as_image);
     f.set("dpi", (d.dpi.round() as u32).to_string());
+    f.set("two_sided", id_of(&TWO_SIDED, d.duplex));
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
     if let Some((name, width, height)) = &d.custom_new {
@@ -521,6 +588,11 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && h != d.handling
     {
         d.set_handling(h);
+    }
+    if on("two_sided")
+        && let Some(v) = text("two_sided").and_then(|t| value_of(&TWO_SIDED, t))
+    {
+        d.duplex = v;
     }
     if on("paper")
         && let Some(p) = text("paper").and_then(|t| d.paper_index(t))

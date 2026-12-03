@@ -45,7 +45,7 @@ fn preferences_shown(h: &H) -> bool {
 }
 
 fn click(h: &mut H, label: &str) {
-    // Preferences is one scrolling page: bring the row into view first.
+    // A page scrolls: bring the row into view first.
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).scroll_to_me();
     h.run_steps(3);
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).click();
@@ -159,6 +159,7 @@ fn edited(case: &Case) -> H {
     let mut h = harness();
     h.state_mut().open_preferences();
     h.run_steps(4);
+    crate::support::preferences_page(&mut h, case.page);
     (case.edit)(&mut h);
     h
 }

@@ -95,6 +95,7 @@ pub mod fonts;
 mod frame_guard;
 mod hooks;
 pub(crate) mod icons;
+mod look;
 pub(crate) mod notices;
 mod persist;
 mod platform;
@@ -303,9 +304,6 @@ pub struct PdfCraftApp {
     /// The height of the notice bars over the document, as the last pass drew them: the dock keeps the floating
     /// toolbar below them.
     pub(crate) notice_inset: f32,
-    /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
-    /// left edge as the pane closes and opens.
-    pub(crate) toolbar_tools_open: bool,
     /// Whether the window was narrow (under [`panels::side_panels::NARROW_WINDOW`]) when the Tools pane's width was last set: a
     /// narrow window keeps the pane at production's width, a wide one gives it the width Format text needs.
     pub(crate) window_narrow: bool,
@@ -338,8 +336,16 @@ pub struct PdfCraftApp {
     /// The continuations of the colour pickers open on the dialog host.
     pub(crate) colour_picks: colour_picker::ColourPicks,
     pub(crate) hotbar: hotbar::Hotbar,
+    /// The Print dialog just opened (`print_keeps_copies_unfocused`).
+    pub(crate) print_opened: bool,
+    /// The fingers on a touch screen.
+    pub(crate) touch: app::touch::Touch,
     /// Preferences ▸ Appearance: light, dark, or as the system says.
     pub theme_preference: craft::theme::ModeChoice,
+    /// The interface theme of the light mode.
+    pub theme_light: craft::theme::ThemeId,
+    /// The interface theme of the dark mode.
+    pub theme_dark: craft::theme::ThemeId,
     /// The suite the Appearance page reads its themes from: an in-memory one, as PdfCraft keeps
     /// its own appearance in its settings rather than in the suite's shared selection.
     pub(crate) suite: craft::theme_store::SuiteClient,
