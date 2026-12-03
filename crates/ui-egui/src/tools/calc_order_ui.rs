@@ -641,7 +641,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         hovered = shown.hovered;
         for event in shown.events {
             let moved = match event {
-                CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     let name = keys.last().and_then(|k| order.fields.iter().find(|f| f.obj == *k)).map(|f| f.name.clone());
                     if let Some(name) = name {
                         act = Some(Act::Select(name));

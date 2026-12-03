@@ -792,7 +792,8 @@ fn selection_note_posts_highlight_and_hovers_author_and_comment() {
     assert_eq!(c[0].subtype, "Highlight");
     assert_eq!(c[0].contents.as_deref(), Some("Check these words"));
     assert!(!c[0].quads.is_empty());
-    let hover = format!("{}\nCheck these words", c[0].author.as_deref().expect("comment has an author"));
+    // The tooltip's accessible name reads its line break as a space.
+    let hover = format!("{} Check these words", c[0].author.as_deref().expect("comment has an author"));
     h.set_option("panel", "none").unwrap();
     h.state_mut().views[0].session.comments.clear_selection();
     h.hover_at(pos2(0.0, 0.0));
@@ -3163,7 +3164,7 @@ fn imported_commented_markup_keeps_author_at_rotated_zoomed_page_edges() {
                 h.run_steps(4);
                 support::settle(&mut h);
                 hover_markup_at(&mut h, 285.0, 190.0);
-                h.get_by_label("Ada\nFirst multiline comment");
+                h.get_by_label("Ada First multiline comment");
                 if subtype == "Highlight"
                     && matches!((page_rotation, view_rotation, zoom), (0, 0, "50") | (90, 90, "125"))
                     && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS")

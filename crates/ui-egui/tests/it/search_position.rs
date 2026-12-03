@@ -209,8 +209,8 @@ fn zooming_and_stepping_in_any_order_shows_the_match() {
     for round in 0..80 {
         let same_frame = next(3) == 0;
         match next(4) {
-            0 => h.state_mut().views[0].view.zoom_step(true),
-            1 => h.state_mut().views[0].view.zoom_step(false),
+            0 => h.state_mut().views[0].view.zoom_step(true, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP),
+            1 => h.state_mut().views[0].view.zoom_step(false, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP),
             2 => {
                 let z = [0.2, 0.75, 1.5, 6.0, 10.0][next(5) as usize];
                 set_zoom(&mut h, z);

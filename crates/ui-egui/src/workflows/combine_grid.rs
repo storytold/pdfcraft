@@ -258,7 +258,7 @@ pub(crate) fn grid(app: &mut PdfCraftApp, ui: &mut egui::Ui, checks: &[Result<us
     let mut selection_changed = false;
     for event in shown.response.events {
         match event {
-            CollectionEvent::Selection(_) => selection_changed = true,
+            CollectionEvent::Selection { .. } => selection_changed = true,
             CollectionEvent::Reorder(EditEvent::Commit { after: mv, .. } | EditEvent::Set { after: mv, .. }) => {
                 let revision = app.combine_tab.revision;
                 let ids: Vec<u64> = app.combine_draft.iter().map(|f| f.id).collect();

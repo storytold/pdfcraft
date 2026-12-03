@@ -62,7 +62,7 @@ fn dont_save() -> &'static str {
 
 /// The next Save's picker answers `path`.
 fn queue_save(path: &std::path::Path) {
-    FILES.with(|f| f.queue(craft::host::Picked::Paths(vec![path.to_path_buf()])));
+    FILES.with(|f| f.queue(craft::host::Picked::Saved { path: path.to_path_buf(), file_type: None }));
 }
 
 /// The next picker answers `paths`; a file among them is also put in the file service's memory, for what
@@ -6237,7 +6237,9 @@ fn pages_panel_command_click_picks_pages_without_moving_the_document() {
 
 #[test]
 fn pages_panel_shift_click_picks_a_range_and_a_plain_click_starts_over() {
-    let mut h = pages_panel(6);
+    // Five pages: the selection's count line above the thumbnails leaves room for five whole rows,
+    // and a row that does not fit whole is not shown.
+    let mut h = pages_panel(5);
     // A plain click goes to the page and is the anchor of the next range.
     h.get_by_label("Page 2").click_modifiers(Modifiers::NONE);
     h.run_steps(2);
@@ -6252,13 +6254,13 @@ fn pages_panel_shift_click_picks_a_range_and_a_plain_click_starts_over() {
     h.run_steps(2);
     assert_eq!(picked(&h), [0, 1]);
     // ⇧ with no earlier click ranges from the current page.
-    h.get_by_label("Page 6").click_modifiers(Modifiers::NONE);
+    h.get_by_label("Page 5").click_modifiers(Modifiers::NONE);
     h.run_steps(2);
     assert!(picked(&h).is_empty(), "a plain click drops the selection");
-    assert_eq!(h.state().views[0].current(), 5);
-    h.get_by_label("Page 5").click_modifiers(Modifiers::SHIFT);
+    assert_eq!(h.state().views[0].current(), 4);
+    h.get_by_label("Page 4").click_modifiers(Modifiers::SHIFT);
     h.run_steps(2);
-    assert_eq!(picked(&h), [4, 5]);
+    assert_eq!(picked(&h), [3, 4]);
 }
 
 #[test]
@@ -8589,9 +8591,10 @@ fn a_click_on_a_paragraph_released_just_below_it_opens_it() {
     let mut h = edit_page(pdfcraft_ui_egui::QuickTool::EditText);
     let id = h.state().views[0].id;
     let block = h.state().session.get(id).unwrap().text_blocks(0)[0].clone();
-    // The box reaches 2 px below the text: pressed 1 px inside it, released 3 px below it.
+    // The box reaches 2 px below the text: pressed 1 px inside it, released 1 px below it. A release
+    // farther than the click slop (3 px) from the press is a drag.
     let bottom = point_on(&h, (block.rect[0] + block.rect[2]) / 2.0, block.rect[1]) + egui::vec2(0.0, 2.0);
-    slipping_click(&mut h, bottom - egui::vec2(0.0, 1.0), bottom + egui::vec2(0.0, 3.0));
+    slipping_click(&mut h, bottom - egui::vec2(0.0, 1.0), bottom + egui::vec2(0.0, 1.0));
     assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph pressed is open for typing");
 }
 
@@ -10579,7 +10582,7 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     }
     use egui::accesskit::Role;
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
-    assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
+    assert_eq!(size_node.value().as_deref(), Some("12 pt"), "size text input value is 12 pt");
 
     // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
     // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
@@ -10594,9 +10597,10 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     h.query_all_by_label("Times").next().expect("the Times row").click();
     h.run_steps(4);
 
-    // Font combo box for the whole block is now Mixed because Heading is Helvetica and Paragraph is Times
+    // The whole block now mixes fonts (Heading is Helvetica, Paragraph is Times), so the family
+    // field is left empty, on screen and in its accessible value.
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
-    assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
+    assert_eq!(font_node.value().as_deref(), Some(""), "whole block has mixed fonts");
 
     // Apply Times to the whole block
     font_node.click();

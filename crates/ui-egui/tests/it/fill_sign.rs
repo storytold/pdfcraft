@@ -106,11 +106,13 @@ fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui
     h.query_all_by_role_and_label(egui::accesskit::Role::Button, command).next().unwrap_or_else(|| panic!("no toolbar slot named {command:?}"))
 }
 
-/// The row of the Fill & Sign slot's flyout that runs `command` (its label).
+/// The row of the Fill & Sign slot's flyout that runs `command` (its label). A row whose command
+/// carries a check state is a check item.
 fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
-        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
+        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio | egui::accesskit::Role::MenuItemCheckBox)
+            && n.label().as_deref() == Some(command.as_str())
     })
 }
 
@@ -2042,7 +2044,13 @@ fn drag_frame(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32,
     let area = h.get_by_label("Photo").rect();
     let mut view = craft::behavior::CanvasView::new(area, craft::behavior::kurbo::Point::ORIGIN, 1.0);
     let target = craft::ui::canvas::ViewTarget::new(craft::behavior::kurbo::Size::new(800.0, 600.0));
-    craft::ui::canvas::ViewCommands::FitOnScreen.apply(&mut view, &target, None, h.ctx.pixels_per_point());
+    craft::ui::canvas::ViewCommands::FitOnScreen.apply(
+        &mut view,
+        &target,
+        None,
+        h.ctx.pixels_per_point(),
+        &craft::behavior::canvas::ZoomScheme::PHOTOSHOP,
+    );
     let to_screen = |p: (f32, f32)| view.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.0), f64::from(p.1)));
     let (a, b) = (to_screen(from), to_screen(to));
     h.hover_at(a);
@@ -2295,7 +2303,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
     // The save after the answer doesn't ask twice in a row, but the failed one left the signature
     // unsaved: the next save asks again.
     // The refused file stays refused, so the retry is a Save As, answered with a file that writes.
-    files.queue(Picked::Paths(vec![good.clone()]));
+    files.queue(Picked::Saved { path: good.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::As), "asks again");
     h.run_steps(2);

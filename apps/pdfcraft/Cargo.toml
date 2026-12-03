@@ -12,6 +12,10 @@ workspace = true
 # Help ▸ Check for updates (issue #28): one HTTPS request to GitHub, over rustls with the OS's
 # trusted roots. No bundled root list (webpki-roots and webpki-root-certs are CDLA-licensed).
 pdfcraft-ui-egui = { workspace = true }
+# The connected monitors for menus, dialogs and floating windows (`desktop_monitors`), and on Windows the
+# full-resolution taskbar and Alt+Tab icon (`ICON_BIG`, issue #3818). Already in the tree through eframe and
+# covered by the workspace's winit patch.
+winit = { version = "0.30", default-features = false }
 # The framework, through its facade (contract head): host, platform, automation, pages and quit,
 # and the UI runtime and window policy the window is installed with.
 craft = { workspace = true, features = ["platform", "automation", "pages", "quit", "ui", "window"] }
@@ -67,10 +71,6 @@ winsafe = { version = "0.0.29", default-features = false, features = ["user", "a
 # socket. `std` has no Unix sockets on Windows, and calling Winsock directly needs unsafe, which
 # our workspace forbids. Already in the lockfile through zbus; pinned exactly, review before bumping.
 uds_windows = "=1.2.1"
-# Full-resolution taskbar and Alt+Tab icon (`ICON_BIG`, issue #3818). Set both window icons
-# directly so eframe cannot replace ICON_BIG with a system-sized copy. Already in the tree
-# through eframe and covered by the workspace's winit patch.
-winit = { version = "0.30", default-features = false }
 
 [build-dependencies]
 # Icon + VERSIONINFO for pdfcraft.exe; build.rs only uses it when targeting Windows.
