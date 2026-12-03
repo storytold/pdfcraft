@@ -379,7 +379,9 @@ mod native {
         fn recheck_closes(&mut self, ctx: &egui::Context) {
             fn recheck(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 // The UI can commit work after logic approved the close in this frame.
-                if app.window_close_ready && (app.work_at_risk() || !app.pending_opens.is_empty() || app.password_prompt.is_some()) {
+                if app.window_close_ready
+                    && (app.work_at_risk() || !app.pending_opens.is_empty() || !app.window_open_requests.is_empty() || app.password_prompt.is_some())
+                {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
                     ctx.request_repaint();
@@ -850,6 +852,37 @@ mod native {
                     assert!(!host.root.views.is_empty(), "the accepted file finishes opening");
                 }
             }
+        }
+
+        #[test]
+        fn closing_a_child_waits_for_a_routed_open_held_by_a_dialog() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("child.pdf").to_string_lossy().into_owned();
+            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            std::fs::write(&path, bytes.as_slice()).unwrap();
+            host.root.open_bytes(&ctx, "child.pdf", Some(path.clone()), bytes.as_ref().clone()).unwrap();
+            let view = host.root.views.last().unwrap();
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert!(child.execute(&ctx, "export.text"));
+                assert!(child.modal_open());
+            }));
+            assert_eq!(host.root.open_path_then(&ctx, &path, Some("page.insert_blank")), crate::OpenOutcome::Focused);
+            host.route_opens(&ctx);
+            assert!(!host.windows[0].app.window_open_requests.is_empty());
+
+            host.windows[0].app.window_close_ready = true;
+            host.recheck_closes(&ctx);
+            assert!(!host.windows[0].app.window_close_ready, "the held open must not be dropped on close");
+            let pages = host.root.session.get(id).unwrap().info.pages.len();
+            host.windows[0].app.set_option(&ctx, "dialog", "none").unwrap();
+            host.route_opens(&ctx);
+            assert!(host.windows[0].app.window_open_requests.is_empty());
+            assert!(host.root.session.get(id).unwrap().info.pages.len() > pages, "the held command reaches the child document");
         }
 
         #[test]

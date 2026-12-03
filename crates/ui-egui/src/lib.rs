@@ -194,6 +194,7 @@ type Queue<K, R> = craft::host::queue::JobQueue<K, R>;
 struct PendingOpen {
     token: u64,
     name: String,
+    from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
     path: Option<String>,
     stamp: Option<craft::platform::watch::FileStamp>,
     activate: bool,

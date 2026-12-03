@@ -384,6 +384,7 @@ impl Session {
             id: DocId(0),
             source_id: DocId(0),
             attachment_ids: Default::default(),
+            attachment_rebase: None,
             attachment_basis: Arc::downgrade(editor.as_ref().map_or(&bytes, |editor| editor.cos.bytes())),
             name,
             path,
