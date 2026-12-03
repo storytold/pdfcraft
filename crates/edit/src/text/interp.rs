@@ -775,6 +775,9 @@ impl MarkedContent {
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
             if tail.iter().any(|s| s.glyph_count > 0) {
+                // Runs that only move the pen (a numeric `TJ`) paint nothing to measure: the
+                // span's natural width is its glyph runs' alone.
+                let natural = tail.iter().filter(|s| s.glyph_count > 0).map(|s| s.natural).reduce(Natural::join).flatten();
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
@@ -789,8 +792,8 @@ impl MarkedContent {
                         ];
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
-                        first.natural = Natural::join(first.natural, item.natural);
                     }
+                    first.natural = natural;
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.

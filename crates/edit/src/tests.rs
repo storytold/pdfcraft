@@ -12533,6 +12533,17 @@ fn a_rows_natural_width_leaves_out_its_spacing() {
     }
 }
 
+/// A numeric-only `TJ` inside an `/ActualText` span, first or between its glyph runs, moves the
+/// pen but paints nothing: the span's natural width is still its glyphs'.
+#[test]
+fn an_actual_text_span_with_a_bare_adjustment_keeps_its_natural_width() {
+    let content = "BT /F1 10 Tf 20 300 Td /Span <</ActualText (Spacing)>> BDC [-50] TJ (Spa) Tj [-50] TJ (cing) Tj EMC ET";
+    let read = text::reading_blocks_checked(&text_page(content), 0).unwrap();
+    let natural = read.row_natural.first().and_then(|r| r.first()).copied().flatten();
+    let expected = pdfcraft_fonts::Std14::Helvetica.text_width("Spacing", 10.0);
+    assert!(natural.is_some_and(|n| (n.glyphs - expected).abs() < 0.01), "{natural:?} vs {expected}");
+}
+
 /// #3803: Tesseract and PDFium write invisible (`3 Tr`) OCR layers in a `/Glyphless` CIDFontType2
 /// whose `/ToUnicode` and `/W` cover Latin text while `/CIDToGIDMap` maps every CID to GID 1 (a
 /// solid rectangle). Rewriting such text as visible (`0 Tr`) must substitute a real font rather
