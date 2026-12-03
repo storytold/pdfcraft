@@ -202,8 +202,13 @@ fn xfa_list_box_validates_and_exits_as_the_focus_leaves_it_in_the_app() {
             r#"<script contentType="application/x-javascript">var l = xfa.form.form.log; l.rawValue = (l.rawValue == null || l.rawValue == "" ? "" : l.rawValue + "|") + "{what}";</script>"#
         )
     };
-    let events = |n: &str, activities: &[&str]| activities.iter().map(|a| format!(r#"<event activity="{a}">{}</event>"#, log(&format!("{n} {a}")))).collect::<String>();
-    let validate = format!(r#"<validate scriptTest="error"><script contentType="application/x-javascript">{};true;</script></validate>"#, "xfa.form.form.log.rawValue += '|list validate'");
+    let events = |n: &str, activities: &[&str]| {
+        activities.iter().map(|a| format!(r#"<event activity="{a}">{}</event>"#, log(&format!("{n} {a}")))).collect::<String>()
+    };
+    let validate = format!(
+        r#"<validate scriptTest="error"><script contentType="application/x-javascript">{};true;</script></validate>"#,
+        "xfa.form.form.log.rawValue += '|list validate'"
+    );
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">

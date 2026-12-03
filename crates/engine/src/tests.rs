@@ -8628,13 +8628,29 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let before = std::collections::HashMap::new();
     let mut left = crate::xfa::FocusLeft::default();
     let mut out = crate::js::JsOutput::default();
-    let mut stopped =
-        crate::xfa::XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: true, highlight: false, time_scale: 1, answers: Default::default(), relaid: false };
+    let mut stopped = crate::xfa::XfaRun {
+        page_count: 1,
+        out: &mut out,
+        datasets: None,
+        ran_away: true,
+        highlight: false,
+        time_scale: 1,
+        answers: Default::default(),
+        relaid: false,
+    };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &before, None, &mut stopped, &mut left).unwrap();
     assert!(left.exited.is_empty(), "no exit ran: {left:?}");
     let mut out = crate::js::JsOutput::default();
-    let mut running =
-        crate::xfa::XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, highlight: false, time_scale: 1, answers: Default::default(), relaid: false };
+    let mut running = crate::xfa::XfaRun {
+        page_count: 1,
+        out: &mut out,
+        datasets: None,
+        ran_away: false,
+        highlight: false,
+        time_scale: 1,
+        answers: Default::default(),
+        relaid: false,
+    };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &before, None, &mut running, &mut left).unwrap();
     assert_eq!(left.exited.len(), 1, "the exit ran: {left:?}");
 }

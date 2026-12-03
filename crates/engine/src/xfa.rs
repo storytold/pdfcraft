@@ -1558,7 +1558,7 @@ pub(crate) fn on_changes(
         // still to run when it loses focus.
         for at in [button, Some(som.as_str())].into_iter().flatten().filter(|_| !keeps_focus) {
             let mut ran_exit = false;
-            for ev in r.events_of(&som, "exit") {
+            for ev in r.events_of(at, "exit") {
                 ran_exit |= r.run(&ev, &value)?.is_some();
             }
             if ran_exit {
