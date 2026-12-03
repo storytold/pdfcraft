@@ -28,7 +28,8 @@ const INVISIBLE_CLIP: i64 = 7;
 /// text rendering mode 3, and every `Tr` in it and in the forms it draws (nested ones too, up to
 /// [`MAX_HIDDEN_FORMS`] of them) sets mode 3, or 7 for a clipping mode. Forms inherit the mode
 /// they are drawn in (§8.10.1), so a form that never sets one is left as it is. An error, and
-/// `doc` unchanged, when the page's content can't be read in full.
+/// `doc` unchanged, when the page's content can't be read in full, or when a form it draws is left
+/// unread (past [`MAX_HIDDEN_FORMS`] or the walk's other limits): its text could still show.
 pub fn hide_text(doc: &mut Document, page: usize) -> Result<(), EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
@@ -41,8 +42,11 @@ pub fn hide_text(doc: &mut Document, page: usize) -> Result<(), EditError> {
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
 
     // The forms to rewrite, found before anything changes.
-    let mut walk = Walk { doc, seen: HashSet::new(), path: Vec::new(), budget: FormBudget::new(decode), rewrites: Vec::new() };
+    let mut walk = Walk { doc, seen: HashSet::new(), path: Vec::new(), budget: FormBudget::new(decode), rewrites: Vec::new(), unread: false };
     walk.forms(&ops, &resources);
+    if walk.unread || walk.budget.truncated {
+        return Err(EditError::Invalid("the page draws more forms than can be read; cannot draw it without its text".into()));
+    }
     let rewrites = walk.rewrites;
 
     let mut content = vec![Op::new("Tr", vec![num(INVISIBLE as f64)])];
@@ -62,19 +66,30 @@ struct Walk<'a> {
     path: Vec<ObjRef>,
     budget: FormBudget,
     rewrites: Vec<(ObjRef, Stream)>,
+    /// A form the page draws was left unread: the cap on forms was reached before it.
+    unread: bool,
 }
 
 impl Walk<'_> {
     fn forms(&mut self, ops: &[Op], resources: &Dict) {
+        let doc = self.doc;
         let mut held = None;
-        if resource_dict(self.doc, resources, b"XObject", &mut held).is_none() {
-            return;
-        }
+        let Some(xobjects) = resource_dict(doc, resources, b"XObject", &mut held) else { return };
         for op in ops.iter().filter(|op| op.is("Do")) {
-            if self.seen.len() >= MAX_HIDDEN_FORMS {
-                return;
-            }
             let Some(name) = op.last_name() else { continue };
+            // A form already read is not read again: it was rewritten once, wherever it is drawn.
+            let named = xobjects.get(name).and_then(Object::as_ref);
+            if named.is_some_and(|r| self.seen.contains(&r)) {
+                continue;
+            }
+            if self.seen.len() >= MAX_HIDDEN_FORMS {
+                let form = |r: ObjRef| matches!(&*doc.get(r), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form"));
+                if named.is_some_and(form) {
+                    self.unread = true;
+                    return;
+                }
+                continue;
+            }
             let Some(form) = form_call(self.doc, resources, name, Matrix::IDENTITY, &self.path, &mut self.budget) else { continue };
             // Only a form of its own can be rewritten; forms are always streams, so always one.
             let Some(r) = form.obj else { continue };

@@ -103,14 +103,40 @@ fn hiding_text_survives_hostile_content() {
     hide_text(&mut doc, 0).unwrap();
     let mut empty = page("", &[]);
     hide_text(&mut empty, 0).unwrap();
-    // Many forms, each setting a mode: only the first MAX_HIDDEN_FORMS are rewritten.
-    let count = MAX_HIDDEN_FORMS + 50;
-    let forms: Vec<String> = (0..count).map(|k| format!("BT {} Tr /F1 9 Tf (a) Tj ET", k % 8)).collect();
-    let content: String = (0..count).map(|k| format!("/Fm{k} Do ")).collect();
+    // As many forms as are walked, each setting a mode, every one drawn twice: all rewritten.
+    let forms: Vec<String> = (0..MAX_HIDDEN_FORMS).map(|k| format!("BT {} Tr /F1 9 Tf (a) Tj ET", k % 8)).collect();
+    let content: String = (0..MAX_HIDDEN_FORMS).map(|k| format!("/Fm{k} Do ")).collect::<String>().repeat(2);
     let mut many = page(&content, &forms.iter().map(String::as_str).collect::<Vec<_>>());
     let before = many.modified_objects().len();
     hide_text(&mut many, 0).unwrap();
     let changed = many.modified_objects().len() - before;
     // The forms, the page and its new content.
     assert!(changed <= MAX_HIDDEN_FORMS + 2, "{changed} objects changed");
+}
+
+/// A page drawing more distinct forms than are walked can't be drawn without its text: a form
+/// past the cap keeps its own text rendering mode, so its text would still show. The page is
+/// refused and left as it was, rather than reported as text-free.
+#[test]
+fn hiding_text_refuses_forms_past_the_cap() {
+    let count = MAX_HIDDEN_FORMS + 1;
+    let forms: Vec<String> = (0..count).map(|k| format!("BT 0 Tr /F1 9 Tf {} 20 Td (a) Tj ET", k % 150)).collect();
+    let content: String = (0..count).map(|k| format!("/Fm{k} Do ")).collect();
+    let mut many = page(&content, &forms.iter().map(String::as_str).collect::<Vec<_>>());
+    let modified = many.modified_objects();
+    assert!(matches!(hide_text(&mut many, 0), Err(EditError::Invalid(_))));
+    assert_eq!(many.modified_objects(), modified, "nothing changed");
+}
+
+/// A form left unread by the walk's other limits (forms nested deeper than are read) refuses the
+/// page too.
+#[test]
+fn hiding_text_refuses_forms_nested_past_the_limit() {
+    let depth = crate::MAX_FORM_DEPTH + 2;
+    let forms: Vec<String> =
+        (0..depth).map(|k| if k + 1 < depth { format!("/Fm{} Do", k + 1) } else { "BT 0 Tr /F1 9 Tf (a) Tj ET".into() }).collect();
+    let mut nested = page("/Fm0 Do", &forms.iter().map(String::as_str).collect::<Vec<_>>());
+    let modified = nested.modified_objects();
+    assert!(matches!(hide_text(&mut nested, 0), Err(EditError::Invalid(_))));
+    assert_eq!(nested.modified_objects(), modified, "nothing changed");
 }
