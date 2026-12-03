@@ -1,10 +1,16 @@
 //! Office documents (Word, Excel, PowerPoint, OpenDocument, RTF) to PDF through an installed
-//! LibreOffice, run as a separate process: the "LibreOffice sidecar" of
-//! `docs/file-format-parity.md`. PdfCraft never parses these formats itself.
+//! converter run as a separate process. PdfCraft never parses these formats itself: the
+//! document's own app lays it out.
+//!
+//! - Word-processing files go to an installed WordCraft first ([`wordcraft`], the "WordCraft
+//!   sidecar"): the Craft word processor, whose `wordcraft-cli convert` lays a document out and
+//!   writes the PDF.
+//! - Everything else, and Word files when WordCraft is missing or fails, goes to LibreOffice (the
+//!   "LibreOffice sidecar" of `docs/file-format-parity.md`).
 //!
 //! Detection ([`is_office`]) is pure and works everywhere. Conversion ([`office_to_pdf`]) runs
-//! only on desktop builds: each run gets its own temporary folder and a fresh LibreOffice
-//! profile with macros and untrusted links turned off, and is stopped after [`TIMEOUT`].
+//! only on desktop builds: each run gets its own temporary folder (and, for LibreOffice, a fresh
+//! profile with macros and untrusted links turned off), and is stopped after [`TIMEOUT`].
 
 use crate::CreateError;
 
@@ -48,16 +54,48 @@ pub fn office_to_pdf(name: &str, _bytes: &[u8]) -> Result<Vec<u8>, CreateError> 
     Err(CreateError::Office(format!("{name}: Office documents open only in the desktop app, which converts them with LibreOffice")))
 }
 
-/// Convert the Office document `bytes` named `name` to PDF bytes with LibreOffice.
+/// Convert the Office document `bytes` named `name` to PDF bytes: a word-processing file with
+/// WordCraft when it is installed, anything else (or a Word file WordCraft couldn't convert)
+/// with LibreOffice.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
-    let program = native::libreoffice().ok_or_else(|| {
-        CreateError::Office(format!(
-            "{name}: opening Word, Excel and PowerPoint files needs LibreOffice, which isn't installed (get it free from libreoffice.org)"
-        ))
-    })?;
-    native::convert_with(&program, name, bytes, TIMEOUT)
+    convert_in_order(name, bytes, wordcraft::wordcraft(), native::libreoffice())
 }
+
+/// [`office_to_pdf`] with the converters it found: WordCraft first for what it opens, then
+/// LibreOffice. When both fail, the error names both, so the user knows what was tried.
+#[cfg(not(target_arch = "wasm32"))]
+fn convert_in_order(
+    name: &str,
+    bytes: &[u8],
+    wordcraft: Option<std::path::PathBuf>,
+    libreoffice: Option<std::path::PathBuf>,
+) -> Result<Vec<u8>, CreateError> {
+    let word = office_extension(name).is_some_and(wordcraft::opens);
+    let mut wordcraft_said = None;
+    if word && let Some(program) = &wordcraft {
+        match wordcraft::convert_with(program, name, bytes, TIMEOUT) {
+            Ok(pdf) => return Ok(pdf),
+            Err(e) => wordcraft_said = Some(e.to_string()),
+        }
+    }
+    match (libreoffice, wordcraft_said) {
+        (Some(program), None) => native::convert_with(&program, name, bytes, TIMEOUT),
+        (Some(program), Some(said)) => {
+            native::convert_with(&program, name, bytes, TIMEOUT).map_err(|e| CreateError::Office(format!("{said}; LibreOffice also failed: {e}")))
+        }
+        (None, Some(said)) => Err(CreateError::Office(said)),
+        (None, None) if word => Err(CreateError::Office(format!(
+            "{name}: opening Word documents needs WordCraft or LibreOffice, and neither is installed (get WordCraft from getartcraft.com/apps/wordcraft, or LibreOffice free from libreoffice.org)"
+        ))),
+        (None, None) => Err(CreateError::Office(format!(
+            "{name}: opening Excel and PowerPoint files needs LibreOffice, which isn't installed (get it free from libreoffice.org)"
+        ))),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod wordcraft;
 
 /// Where LibreOffice is installed, if it is: `PDFCRAFT_SOFFICE`, then the `PATH`, then the
 /// usual install folders.
@@ -371,6 +409,21 @@ mod tests {
         // A multi-byte name never splits a character.
         assert!(!is_office("résumé.dócx", DOCX_HEAD));
         assert!(is_office("résumé.docx", DOCX_HEAD));
+    }
+
+    /// Which converter a file goes to, and what the user is told when none can take it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn word_files_try_wordcraft_then_libreoffice_and_say_what_is_missing() {
+        let error = |name: &str, wordcraft: Option<std::path::PathBuf>| convert_in_order(name, DOCX_HEAD, wordcraft, None).unwrap_err().to_string();
+        // Nothing installed: a Word file names both converters, a spreadsheet only LibreOffice.
+        assert!(error("Report.docx", None).contains("WordCraft or LibreOffice"));
+        assert!(error("Sheet.xlsx", None).contains("needs LibreOffice"));
+        // WordCraft never sees a spreadsheet, even when it is installed.
+        let wordcraft = std::env::temp_dir().join("pdfcraft-no-such-wordcraft").join("wordcraft-cli");
+        assert!(error("Sheet.xlsx", Some(wordcraft.clone())).contains("needs LibreOffice"));
+        // A WordCraft that fails, with no LibreOffice to fall back on: its own error.
+        assert!(error("Report.docx", Some(wordcraft)).contains("couldn't start WordCraft"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

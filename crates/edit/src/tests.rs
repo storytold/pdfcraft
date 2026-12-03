@@ -6,6 +6,8 @@ use super::*;
 
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
+#[path = "paint_tests.rs"]
+mod paint;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
 
@@ -4658,6 +4660,99 @@ fn a_wrapped_line_rejoins_when_widened_and_a_typed_break_stays() {
     assert_eq!(text::text_blocks(&typed, 0).unwrap()[0].editor_text, "One\nTwo\nThree\nfour");
 }
 
+/// Edit text hands a paragraph's rows over with a newline after each. A word typed into a full
+/// row of a wrapped paragraph flows on into the rows after it, as in a word processor: before,
+/// the rest of the row became a short row of its own, so the paragraph grew a row and its last
+/// row ran over whatever was below it. The rows above the edit stay as they were, and a typed
+/// break still ends the flow.
+#[test]
+fn a_word_typed_into_a_full_row_flows_on_instead_of_adding_a_row() {
+    let rows = [
+        "Dynamic languages are more difficult to compile than static ones",
+        "extraordinarily because no concrete type information is available",
+        "notwithstanding which traditional compilers emit generic code",
+        "unquestionably slow for programs.",
+        "A typed break follows this short line.",
+    ];
+    let content: String = rows.iter().enumerate().map(|(i, row)| format!("BT /F1 12 Tf 72 {} Td ({row}) Tj ET\n", 700 - 14 * i as i64)).collect();
+    let doc = text_page(&content);
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, rows.join("\n"), "one paragraph, a row per line");
+    let draft = block.editor_text.replacen("because no", "because INSERTED no", 1);
+    let breaks = block.flowing_breaks(&draft);
+    assert_eq!(breaks.len(), 2, "rows 2, 3 and 4 flow; the short row 4 ends the flow: {breaks:?}");
+
+    let mut doc = doc;
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let after = text::text_blocks(&reopen(&doc), 0).unwrap().into_iter().next().unwrap();
+    let rows_after: Vec<&str> = after.editor_text.split('\n').collect();
+    assert_eq!(rows_after.len(), rows.len(), "the paragraph grew a row: {:?}", after.editor_text);
+    assert_eq!(rows_after.first(), rows.first(), "the row above the edit changed");
+    assert_eq!(rows_after.last(), rows.last(), "the row after the typed break changed");
+    assert!(after.text.contains("because INSERTED no concrete"), "{}", after.text);
+}
+
+/// A hyphen typed at the end of a full row is the writer's, not the wrap's: when the row flows on
+/// into the next, the hyphen stays and the rows rejoin with their space.
+#[test]
+fn a_hyphen_typed_at_a_wrap_stays() {
+    let rows = [
+        "Dynamic languages are more difficult to compile than static ones",
+        "extraordinarily because no concrete type information is available",
+        "unquestionably slow for programs.",
+    ];
+    let content: String = rows.iter().enumerate().map(|(i, row)| format!("BT /F1 12 Tf 72 {} Td ({row}) Tj ET\n", 700 - 14 * i as i64)).collect();
+    let block = text::text_blocks(&text_page(&content), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, rows.join("\n"));
+    let draft = block.editor_text.replacen("static ones", "static ones-", 1);
+    assert_eq!(block.flowing_breaks(&draft).first().map(|b| b.1), Some(text::FlowJoin::Spaces(1)), "the row flows on with its space");
+    assert!(
+        block.flowed(&draft).starts_with("Dynamic languages are more difficult to compile than static ones- extraordinarily"),
+        "{}",
+        block.flowed(&draft)
+    );
+}
+
+/// A draft that joins two rows and breaks the line somewhere else keeps as many rows, but its
+/// newline is a typed one, not the wrap that was there: it stays, and nothing flows.
+#[test]
+fn a_break_typed_in_place_of_a_wrap_stays() {
+    let rows = [
+        "Dynamic languages are more difficult to compile than static ones",
+        "extraordinarily because no concrete type information is available",
+        "unquestionably slow for programs.",
+    ];
+    let content: String = rows.iter().enumerate().map(|(i, row)| format!("BT /F1 12 Tf 72 {} Td ({row}) Tj ET\n", 700 - 14 * i as i64)).collect();
+    let block = text::text_blocks(&text_page(&content), 0).unwrap().into_iter().next().unwrap();
+    let typed = block.editor_text.replacen("ones\nextraordinarily because", "ones extraordinarily\nbecause", 1);
+    assert_eq!(typed.matches('\n').count(), rows.len() - 1);
+    assert!(block.flowing_breaks(&typed).is_empty());
+    assert_eq!(block.flowed(&typed), typed, "the typed break stays");
+}
+
+/// A wrap that rejoins with two spaces puts a byte into the text when a row flows on through it:
+/// a styled range after the wrap moves with its characters, so the colour goes on the word it
+/// was given for, not on the space before it.
+#[test]
+fn a_styled_range_after_a_wrap_moves_with_the_flow() {
+    let mut doc = text_page("BT /F1 24 Tf 20 150 Td (One  Two) Tj ET");
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { width: Some(45.0), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!((block.editor_text.as_str(), block.reflow_text.as_str()), ("One\nTwo", "One  Two"));
+    let draft = "Onex\nTwo";
+    assert_eq!(block.flowed(draft), "Onex  Two");
+    let red = [1.0, 0.0, 0.0];
+    let range =
+        RangeStyle { range: 5..8, family: None, resource: None, size: None, color: Some(red), underline: None, char_spacing: None, scale: None };
+    let mut doc = doc;
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &BlockStyle { ranges: vec![range], width: Some(400.0), ..Default::default() }).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let colours: Vec<(String, [f64; 3])> = lines.iter().map(|l| (l.text.trim().to_string(), l.color)).collect();
+    assert!(colours.iter().any(|(t, c)| t == "Two" && *c == red), "{colours:?}");
+    assert!(colours.iter().all(|(t, c)| *c != red || t == "Two"), "{colours:?}");
+}
+
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
 /// as the single space an ordinary word gap leaves. Narrowing drops the whole gap, as any wrap
 /// does (#4199's own test: `wrapped("aa  bb  cc", 6.0) == ["aa  bb", "cc"]`); widening it back
@@ -4740,6 +4835,25 @@ fn an_unmarked_full_line_rejoins_and_a_short_break_stays() {
     let doc = text_page(short);
     let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
     assert_eq!(block.reflow_text, "One\nTwo", "{}", block.reflow_text);
+}
+
+/// A ragged line that stopped short because its next word had no room is a wrap, however far
+/// short, also in text set at 1 pt and scaled up by its matrix, as LibreOffice writes it.
+#[test]
+fn a_ragged_wrap_rejoins_when_the_next_word_had_no_room() {
+    let ragged = "BT /F1 1 Tf 12 0 0 12 72 700 Tm (This sentence is long enough to fill a measure, and more.) Tj ET \
+                  BT /F1 1 Tf 12 0 0 12 72 685.6 Tm (This line is shorter than the line above it,) Tj ET \
+                  BT /F1 1 Tf 12 0 0 12 72 671.2 Tm (incomprehensibilities, so.) Tj ET";
+    let doc = text_page(ragged);
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.rows.len(), 3, "{}", block.editor_text);
+    assert_eq!(
+        block.reflow_text,
+        "This sentence is long enough to fill a measure, and more. This line is shorter than the line above it, incomprehensibilities, so.",
+        "{}",
+        block.reflow_text
+    );
+    assert_eq!(block.row_breaks.len(), 2);
 }
 
 /// The letter the screenshots edit. Widening example 1, or adding a row there, must leave the
@@ -7473,6 +7587,40 @@ fn a_line_drawn_twice_is_replaced_everywhere() {
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Hello there", "world"]);
 }
 
+/// A tool that re-shows one piece of a line on its own (the date of "Approximate start:
+/// ____01/15/2026" drawn a second time over the first) left that piece behind when the line was
+/// edited: the old date printed over the new one, in doubled, interleaved characters. The same
+/// date elsewhere on the page is not a copy and stays.
+#[test]
+fn a_piece_of_a_line_drawn_again_goes_with_the_line() {
+    let src = "BT /F1 12 Tf 72 700 Td (Approximate start: ) Tj ET BT /F1 12 Tf 174.7 700 Td (____) Tj ET \
+               BT /F1 12 Tf 201.4 700 Td (01/15/2026) Tj ET BT /F1 12 Tf 201.4 700 Td (01/15/2026) Tj ET \
+               BT /F1 12 Tf 72 600 Td (01/15/2026) Tj ET";
+    let mut doc = text_page(src);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let line = blocks.iter().position(|b| b.text.starts_with("Approximate")).unwrap();
+    text::replace_block(&mut doc, 0, line, "Approximate start: ____02/20/2099").unwrap();
+    let doc = reopen(&doc);
+    let mut texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["01/15/2026", "Approximate start: ____02/20/2099"], "the redrawn date went with its line; the other stayed");
+}
+
+/// A separate `1` drawn over the `8`s of `1 88888888` is part of that line's text, and its ink lies
+/// on one of the line's words, but not on the line's `1`: it is no copy, and it stays when the line
+/// is edited.
+#[test]
+fn a_word_drawn_over_a_different_word_is_no_copy() {
+    // Helvetica 12: "1 " is 10.008 wide, so the 8s start at 82.008.
+    let src = "BT /F1 12 Tf 72 700 Td (1 88888888) Tj ET BT /F1 12 Tf 82.008 700 Td (1) Tj ET";
+    let mut doc = text_page(src);
+    let line = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == "1 88888888").unwrap();
+    text::replace_block(&mut doc, 0, line, "1 99999999").unwrap();
+    let mut texts: Vec<String> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["1", "1 99999999"], "the separate 1 stays");
+}
+
 #[test]
 fn replacing_a_line_keeps_a_distinct_nearby_line() {
     // 12 pt lines 6 pt apart: the glyph boxes overlap by more than half the smaller box,
@@ -7531,6 +7679,95 @@ fn text_blocks_split_at_headings_and_blank_lines() {
     assert_eq!(count(heading), 3);
     assert_eq!(count(page(12, 14, &["Para one a", "para one b"], 340) + &page(12, 14, &["Para two a", "para two b"], 340 - 42)), 2);
     assert_eq!(count(page(24, 29, &["VISIBLE", "HIDDEN"], 340)), 1);
+}
+
+/// Writers that justify by scaling (LibreOffice) give each line of a paragraph its own `Tz`,
+/// a fraction of a percent apart: the lines are still one paragraph, not one each.
+#[test]
+fn justified_lines_with_slightly_different_scales_are_one_paragraph() {
+    let blocks = |a: f64, b: f64| {
+        let content = format!(
+            "BT /F1 12 Tf {a} Tz 40 700 Td (First line of a justified paragraph) Tj ET\nBT /F1 12 Tf {b} Tz 40 686 Td (second line of the same paragraph) Tj ET"
+        );
+        text::text_blocks(&text_page(&content), 0).unwrap().len()
+    };
+    assert_eq!(blocks(100.06, 99.84), 1);
+    assert_eq!(blocks(100.0, 100.0), 1);
+    assert_eq!(blocks(100.0, 80.0), 2, "a visibly different scale is a different paragraph");
+}
+
+/// A one-page Tagged PDF in Helvetica: `content`'s marked-content sequences are numbered by MCID,
+/// and `parents` lists each MCID's structure element (`8 0 R`, `9 0 R`: two paragraphs whose type
+/// `Standard` the role map makes `P`).
+fn tagged_text_page(content: &str, parents: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /StructParents 0 /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /StructTreeRoot /K [7 0 R] /RoleMap << /Standard /P >> /ParentTree << /Nums [0 [{parents}]] >> >>"),
+        "<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 9 0 R] >>".into(),
+        "<< /Type /StructElem /S /Standard /P 7 0 R /Pg 3 0 R >>".into(),
+        "<< /Type /StructElem /S /Standard /P 7 0 R /Pg 3 0 R >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// A Tagged PDF says which lines are one paragraph (ISO 32000-2 §14.7): a line after a hard break
+/// stays with its paragraph however wide the gap, a paragraph set at the same leading as the one
+/// before stays apart, and a period drawn as its own text object touching the line joins it.
+#[test]
+fn tagged_paragraphs_decide_what_edit_text_groups() {
+    // "its last line" in Helvetica 12 is 58.416 points wide: the period starts where it ends.
+    let content = "/Standard <</MCID 0>> BDC BT /F1 12 Tf 40 700 Td (First line of the first paragraph) Tj ET EMC\n\
+                   /Standard <</MCID 1>> BDC BT /F1 12 Tf 40 670 Td (ends after a hard break) Tj ET EMC\n\
+                   /Standard <</MCID 2>> BDC BT /F1 12 Tf 40 656 Td (Second paragraph at the same leading) Tj ET EMC\n\
+                   /Standard <</MCID 3>> BDC BT /F1 12 Tf 40 642 Td (its last line) Tj ET EMC\n\
+                   /Standard <</MCID 4>> BDC BT /F1 12 Tf 98.416 642 Td (.) Tj ET EMC";
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    let tagged = tagged_text_page(content, "8 0 R 8 0 R 9 0 R 9 0 R 9 0 R");
+    let blocks = texts(&tagged);
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert!(blocks[0].starts_with("First line") && blocks[0].ends_with("hard break"), "{blocks:?}");
+    assert!(blocks[1].starts_with("Second paragraph") && blocks[1].ends_with("line."), "{blocks:?}");
+    // Without a structure tree the same page falls back to what its geometry says.
+    let untagged = texts(&text_page(content));
+    assert_ne!(untagged, blocks, "{untagged:?}");
+}
+
+/// OCR lines (invisible text over a scan) stay apart even when the structure tree puts them in
+/// one paragraph: the scan fixes where each one is, so they never rewrap together.
+#[test]
+fn tagged_ocr_lines_stay_apart() {
+    let content = "/Standard <</MCID 0>> BDC BT 3 Tr /F1 12 Tf 40 700 Td (First scanned line of a paragraph) Tj ET EMC\n\
+                   /Standard <</MCID 1>> BDC BT 3 Tr /F1 12 Tf 40 686 Td (second scanned line of it) Tj ET EMC";
+    let blocks: Vec<String> = text::text_blocks(&tagged_text_page(content, "8 0 R 8 0 R"), 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(blocks, ["First scanned line of a paragraph", "second scanned line of it"]);
+}
+
+/// Untagged text between two structure elements' runs on one baseline joins the run before it,
+/// but does not bridge the two elements into one row.
+#[test]
+fn untagged_text_does_not_bridge_two_tagged_runs() {
+    let content = "/Standard <</MCID 0>> BDC BT /F1 12 Tf 40 700 Td (Alpha) Tj ET EMC\n\
+                   BT /F1 12 Tf 76 700 Td (and) Tj ET\n\
+                   /Standard <</MCID 1>> BDC BT /F1 12 Tf 100 700 Td (Beta) Tj ET EMC";
+    let blocks: Vec<String> = text::text_blocks(&tagged_text_page(content, "8 0 R 9 0 R"), 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks.last().map(String::as_str), Some("Beta"));
 }
 
 #[test]
@@ -9586,6 +9823,29 @@ fn actual_text_from_named_property_list() {
     ]);
     let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
     assert_eq!(reading, ["Form text"]);
+}
+
+/// An `/ActualText` that holds U+FFFD or a control character does not say what its glyphs are (a
+/// tab leader written as U+0008 and one U+FFFD per dot): the glyphs' own text is read instead.
+/// One made of text, tabs included, still replaces the glyphs.
+#[test]
+fn actual_text_that_lost_its_characters_leaves_the_glyphs_text() {
+    for (actual, drawn, expected) in [
+        ("<FEFF0008FFFDFFFDFFFD>", "(...)", "..."),
+        ("<FEFFFFFDFFFD>", "(--)", "--"),
+        ("<FEFF0041FFFD0042>", "(AxB)", "AxB"),
+        ("<FEFF0001>", "(Glyphs)", "Glyphs"),
+        ("<FEFF007F0041>", "(Mark)", "Mark"),
+        ("(Hello World)", "(Glyphs)", "Hello World"),
+        ("<FEFF00410009004200E9>", "(Glyphs)", "A\tB\u{e9}"),
+    ] {
+        let doc = text_page(&format!("/Span <</ActualText {actual}>> BDC BT /F1 12 Tf 72 700 Td {drawn} Tj ET EMC"));
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [expected], "{actual}");
+        let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert_eq!(reading, [expected], "{actual}");
+        assert!(!reading.concat().contains('\u{FFFD}'), "{actual}");
+    }
 }
 
 #[test]
@@ -11961,6 +12221,68 @@ fn a_tj_with_a_surplus_array_reads_the_last_one() {
     assert_eq!(lines[0].text, "LASTARR", "the operand immediately before TJ, as the page draws: {lines:?}");
 }
 
+/// A producer that places every glyph with a `cm` of its own (p1040's tax table headers) sets
+/// one word in many text objects: it reads as the word, not one letter per line ("M arried"),
+/// and a gap a word space wide between two such words is still a space.
+#[test]
+fn a_word_set_one_glyph_per_matrix_reads_as_one_word() {
+    // Helvetica advances at 10 pt; the second word starts a space (2.78 pt) after the first.
+    let mut x = 72.0;
+    let mut content = String::new();
+    for (glyph, advance) in [
+        ("M", 8.33),
+        ("a", 5.56),
+        ("r", 3.33),
+        ("r", 3.33),
+        ("i", 2.22),
+        ("e", 5.56),
+        ("d", 5.56),
+        (" ", 2.78),
+        ("o", 5.56),
+        ("n", 5.56),
+        ("e", 5.56),
+    ] {
+        // The space is not drawn: only the gap says it is there.
+        if glyph != " " {
+            content.push_str(&format!("q 1 0 0 1 {x:.2} 700 cm BT /F1 10 Tf 0 0 Td ({glyph}) Tj ET Q\n"));
+        }
+        x += advance;
+    }
+    let lines = text::text_lines(&text_page(&content), 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["Married one"]);
+}
+
+/// Two column headers set that way on one baseline ("Single" and "Married" over p1040's tax
+/// tables), a column gap apart, read as two lines and two blocks, each at its own place, though
+/// the gap is narrower than reading allows between the words of a justified line.
+#[test]
+fn headers_of_two_columns_set_one_glyph_per_matrix_stay_apart() {
+    // Helvetica advances at 10 pt; "Married" starts 1.28 em after "Single" ends.
+    let mut content = String::new();
+    let mut x = 72.0;
+    for (glyph, advance) in [("S", 6.67), ("i", 2.22), ("n", 5.56), ("g", 5.56), ("l", 2.22), ("e", 5.56), (" ", 12.8)] {
+        if glyph != " " {
+            content.push_str(&format!(
+                "q 1 0 0 1 {x:.2} 700 cm BT /F1 10 Tf 0 0 Td ({glyph}) Tj ET Q
+"
+            ));
+        }
+        x += advance;
+    }
+    let married = x;
+    for (glyph, advance) in [("M", 8.33), ("a", 5.56), ("r", 3.33), ("r", 3.33), ("i", 2.22), ("e", 5.56), ("d", 5.56)] {
+        content.push_str(&format!(
+            "q 1 0 0 1 {x:.2} 700 cm BT /F1 10 Tf 0 0 Td ({glyph}) Tj ET Q
+"
+        ));
+        x += advance;
+    }
+    let blocks = text::reading_blocks(&text_page(&content), 0).unwrap();
+    let words: Vec<(&str, f64)> = blocks.iter().map(|b| (b.text.trim(), b.rect[0])).collect();
+    assert_eq!(words.iter().map(|w| w.0).collect::<Vec<_>>(), ["Single", "Married"], "{words:?}");
+    assert!((words[1].1 - married).abs() < 0.5, "Married starts where the page sets it: {words:?}");
+}
+
 /// A producer wrote `0.0001 Tc` on one word of a line (Word through macOS Quartz). That spacing
 /// can't be seen, so the word stays on its line; spacing that can be seen still keeps runs apart.
 #[test]
@@ -12162,6 +12484,65 @@ fn reading_keeps_dotted_leader_entries_whole_and_in_order() {
             "Ordinary body text. Still the same paragraph.",
         ]
     );
+}
+
+/// The blocks after a dotted-leader entry keep their own lines: reading grouped them apart from
+/// the entry and indexed their lines from that group's start, so their row boxes were the page's
+/// first lines' (off the block, on p1040's contents page) and exports set them in the wrong place.
+#[test]
+fn rows_after_a_contents_entry_lie_inside_their_block() {
+    let content = "BT /F1 12 Tf 72 700 Td (Scope) Tj ET BT /F1 12 Tf 250 700 Td (..........) Tj ET BT /F1 12 Tf 500 700 Td (3) Tj ET
+                   q 1 0 0 1 20 -300 cm BT /F1 12 Tf 72 600 Td (Body text under a matrix.) Tj ET                    BT /F1 12 Tf 72 582 Td (Its second row.) Tj ET Q";
+    let read = text::reading_blocks_checked(&text_page(content), 0).unwrap();
+    assert_eq!(read.blocks.len(), 2, "{:?}", read.blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+    assert_eq!(read.row_rects.len(), read.blocks.len(), "every block has its rows' boxes");
+    for (block, rows) in read.blocks.iter().zip(&read.row_rects) {
+        assert_eq!(rows.len(), block.rows.len(), "{}", block.text);
+        let inside =
+            |r: &[f64; 4]| r[0] >= block.rect[0] - 0.5 && r[1] >= block.rect[1] - 0.5 && r[2] <= block.rect[2] + 0.5 && r[3] <= block.rect[3] + 0.5;
+        assert!(rows.iter().all(inside), "{}: {rows:?} outside {:?}", block.text, block.rect);
+    }
+    // The entry's one row reaches from its title to its page number.
+    let entry = read.row_rects.first().and_then(|r| r.first()).unwrap();
+    assert!(entry[2] > 500.0 && entry[0] < 80.0, "{entry:?}");
+}
+
+/// A row's natural width is its visible glyphs' advances in its own font, at its size, horizontal
+/// scaling and matrix: the character and word spacing that set it wider leave it unchanged, and
+/// the font's space is measured apart.
+#[test]
+fn a_rows_natural_width_leaves_out_its_spacing() {
+    let text = "Spacing sets words apart";
+    let ink: String = text.chars().filter(|c| *c != ' ').collect();
+    for (size, tz, scale) in [(9.0, 100.0, 1.0), (12.0, 85.0, 1.0), (10.0, 110.0, 2.0)] {
+        let mut glyphs = Vec::new();
+        let mut set = Vec::new();
+        for (tc, tw) in [(0.0, 0.0), (0.5, 0.0), (0.0, 3.0), (-0.3, 1.5)] {
+            let content = format!("q {scale} 0 0 {scale} 0 0 cm BT /F1 {size} Tf {tz} Tz {tc} Tc {tw} Tw 20 300 Td ({text}) Tj ET Q");
+            let read = text::reading_blocks_checked(&text_page(&content), 0).unwrap();
+            let natural = read.row_natural.first().and_then(|r| r.first()).copied().flatten().unwrap();
+            let row = read.row_rects.first().and_then(|r| r.first()).copied().unwrap();
+            let expected = pdfcraft_fonts::Std14::Helvetica.text_width(&ink, size) * tz / 100.0 * scale;
+            assert!((natural.glyphs - expected).abs() < 0.01, "{size} {tz} {tc} {tw}: {natural:?} vs {expected}");
+            let space = pdfcraft_fonts::Std14::Helvetica.text_width(" ", size) * tz / 100.0 * scale;
+            assert!(natural.space.is_some_and(|s| (s - space).abs() < 0.01), "{natural:?}");
+            glyphs.push(natural.glyphs);
+            set.push(row[2] - row[0]);
+        }
+        assert!(glyphs.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-6), "{glyphs:?}");
+        assert!(set.iter().skip(1).take(2).all(|w| *w > set[0] + 1.0), "{set:?}");
+    }
+}
+
+/// A numeric-only `TJ` inside an `/ActualText` span, first or between its glyph runs, moves the
+/// pen but paints nothing: the span's natural width is still its glyphs'.
+#[test]
+fn an_actual_text_span_with_a_bare_adjustment_keeps_its_natural_width() {
+    let content = "BT /F1 10 Tf 20 300 Td /Span <</ActualText (Spacing)>> BDC [-50] TJ (Spa) Tj [-50] TJ (cing) Tj EMC ET";
+    let read = text::reading_blocks_checked(&text_page(content), 0).unwrap();
+    let natural = read.row_natural.first().and_then(|r| r.first()).copied().flatten();
+    let expected = pdfcraft_fonts::Std14::Helvetica.text_width("Spacing", 10.0);
+    assert!(natural.is_some_and(|n| (n.glyphs - expected).abs() < 0.01), "{natural:?} vs {expected}");
 }
 
 /// #3803: Tesseract and PDFium write invisible (`3 Tr`) OCR layers in a `/Glyphless` CIDFontType2
@@ -12782,6 +13163,143 @@ fn page_rules_join_decoded_streams_before_parsing_operators() {
 
     let empty = page_with(|_| (Object::Array(Vec::new()), Dict::new()));
     assert!(page_rules(&empty, 0).unwrap().is_empty());
+}
+
+#[test]
+fn page_fills_keep_opaque_upright_boxes_with_their_colours() {
+    let doc = page_with(|doc| {
+        let content = doc.add(Stream::flate(
+            Dict::new(),
+            // A navy band under a transform, a CMYK box, a thin bar (a rule), a stroked box, a
+            // curved path, then a pattern colour that `q … Q` restores, so the last box has no
+            // plain colour.
+            b"q 2 0 0 2 0 0 cm 0.1 0.2 0.3 rg 10 10 50 20 re f Q \
+              0 0 0 1 k 100 100 40 40 re f \
+              0.5 g 0 250 200 1 re f \
+              1 0 0 RG 120 200 30 30 re S \
+              0 0 1 rg 10 150 m 50 180 l 90 150 l h f \
+              /Pattern cs /P0 scn q 1 1 1 rg Q 20 200 60 60 re f",
+        ));
+        (Object::Ref(content), Dict::new())
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[20.0, 20.0, 120.0, 60.0], [100.0, 100.0, 140.0, 140.0]]);
+    assert_eq!(fills[0].color, [0.1, 0.2, 0.3]);
+    assert_eq!(fills[1].color, [0.0, 0.0, 0.0], "CMYK black");
+    assert_eq!(page_fills(&doc, 1), Err(EditError::NoSuchPage(1)));
+}
+
+#[test]
+fn page_fills_read_boxes_drawn_as_four_lines() {
+    // LibreOffice draws a band as `m l l l l h f*`; an open four-corner path filled is a box too.
+    // A slanted quadrilateral and a box with a curve beside it are artwork.
+    let doc = page_with(|doc| {
+        let content = doc.add(Stream::flate(
+            Dict::new(),
+            b"0.08 0.2 0.3 rg 46.75 601.45 m 565.15 601.45 l 565.15 537.85 l 46.75 537.85 l 46.75 601.45 l h f* \
+              1 0.95 0.82 rg 40 100 m 80 100 l 80 140 l 40 140 l f \
+              0 g 10 10 m 50 10 l 60 40 l 10 40 l h f \
+              10 200 m 50 200 l 50 240 l 10 240 l h 60 200 m 70 210 80 210 90 200 c f",
+        ));
+        (Object::Ref(content), Dict::new())
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[46.75, 537.85, 565.15, 601.45], [40.0, 100.0, 80.0, 140.0]]);
+    assert_eq!(fills[1].color, [1.0, 0.95, 0.82]);
+}
+
+/// A band a form XObject paints is the page's: forms are read where `Do` draws them, under the
+/// transform in force and clipped to their boxes, forms inside forms too, with the page's colour
+/// back after each; a form that draws itself is read once.
+#[test]
+fn page_fills_read_the_bands_forms_paint() {
+    let forms = [
+        ("Band".to_string(), "0.2 0.4 0.8 rg 0 0 612 60 re f /Inner Do".to_string()),
+        ("Inner".to_string(), "0.9 0.1 0.1 rg 36 8 540 30 re f".to_string()),
+        ("Loop".to_string(), "/Loop Do 0 1 0 rg 100 100 50 50 re f".to_string()),
+        ("Back".to_string(), "1 1 0 rg -50 -60 800 900 re f".to_string()),
+    ];
+    let doc = page_with_forms("q 1 0 0 1 0 -20 cm /Band Do Q /Loop Do 20 300 40 40 re f q 0.5 0 0 0.5 100 100 cm /Back Do Q", &forms);
+    let fills = page_fills(&doc, 0).unwrap();
+    let got: Vec<([f64; 4], [f64; 3])> = fills.iter().map(|f| (f.rect, f.color)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ([0.0, -20.0, 612.0, 40.0], [0.2, 0.4, 0.8]),
+            ([36.0, -12.0, 576.0, 18.0], [0.9, 0.1, 0.1]),
+            ([100.0, 100.0, 150.0, 150.0], [0.0, 1.0, 0.0]),
+            ([20.0, 300.0, 60.0, 340.0], [0.0, 0.0, 0.0]),
+            // Painted past the form's box, which clips it, scaled with it onto the page.
+            ([100.0, 100.0, 406.0, 496.0], [1.0, 1.0, 0.0]),
+        ]
+    );
+}
+
+#[test]
+fn page_fills_leave_out_translucent_fills_and_stay_bounded() {
+    let doc = page_with(|doc| {
+        let gs: Dict = [(b"ca".to_vec(), Object::Real(0.5))].into_iter().collect();
+        let ext: Dict = [(b"Half".to_vec(), Object::Dict(gs))].into_iter().collect();
+        let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
+        // The translucent box comes first, so the limit cannot be what leaves it out.
+        let many = "q /Half gs 0 0 100 100 re f Q 0 0 1 rg ".to_string() + &"10 10 50 50 re ".repeat(MAX_FILLS + 10) + "f";
+        let content = doc.add(Stream::flate(Dict::new(), many.as_bytes()));
+        (Object::Ref(content), resources)
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.len(), MAX_FILLS);
+    assert!(fills.iter().all(|f| f.rect == [10.0, 10.0, 60.0, 60.0]), "the half-transparent box is left out");
+}
+
+/// A pie slice, a chart's slanted line and a turned box are drawing, reported by the box of their
+/// points and control points; boxes, rules, clipping paths and paths painted fully transparent
+/// are not.
+#[test]
+fn page_paths_report_the_curves_and_slanted_lines_a_page_paints() {
+    let doc = page_with(|doc| {
+        let gs = |k: &[u8]| -> Object { Object::Dict([(k.to_vec(), Object::Real(0.0))].into_iter().collect()) };
+        let ext: Dict = [(b"Clear".to_vec(), gs(b"ca")), (b"NoInk".to_vec(), gs(b"CA"))].into_iter().collect();
+        let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
+        let content = doc.add(Stream::flate(
+            Dict::new(),
+            // A slice (a curve) filled blue under a transform; a slanted line stroked red 4 wide;
+            // a box and a rule; a curve only clipped to (inside `q … Q`, so it clips nothing after
+            // it); a box turned 45 degrees, filled; a curve filled fully transparent, and one
+            // stroked fully transparent.
+            b"q 2 0 0 2 0 0 cm 0 0 1 rg 50 50 m 50 70 l 60 70 70 60 70 50 c h f Q \
+              1 0 0 RG 4 w 10 10 m 40 30 l S \
+              0 g 100 100 30 30 re f 100 200 m 150 200 l S \
+              q 10 250 m 20 260 30 260 40 250 c W n Q \
+              q 0.7071 0.7071 -0.7071 0.7071 150 20 cm 0 g 0 0 10 10 re f Q \
+              q /Clear gs 10 150 m 20 160 30 160 40 150 c f Q \
+              q /NoInk gs 10 150 m 20 160 30 160 40 150 c S Q",
+        ));
+        (Object::Ref(content), resources)
+    });
+    let paths = page_paths(&doc, 0).unwrap();
+    let rects: Vec<[f64; 4]> = paths.iter().map(|p| p.rect.map(|v| (v * 100.0).round() / 100.0)).collect();
+    assert_eq!(rects, vec![[100.0, 100.0, 140.0, 140.0], [8.0, 8.0, 42.0, 32.0], [142.93, 20.0, 157.07, 34.14]]);
+    assert_eq!(paths.iter().map(|p| p.color).collect::<Vec<_>>(), vec![Some([0.0, 0.0, 1.0]), Some([1.0, 0.0, 0.0]), Some([0.0; 3])]);
+    // The boxes are still fills, and only they.
+    let (fills, again) = page_fills_and_paths(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[100.0, 100.0, 130.0, 130.0]]);
+    assert_eq!(again, paths);
+    assert_eq!(page_paths(&doc, 1), Err(EditError::NoSuchPage(1)));
+}
+
+/// A form's curves are the page's, clipped to the form's box; the count is bounded.
+#[test]
+fn page_paths_read_forms_and_stay_bounded() {
+    let forms = [("Pie".to_string(), "0 0 1 rg 500 500 m 700 500 700 900 500 900 c f".to_string())];
+    let doc = page_with_forms("q 1 0 0 1 0 -100 cm /Pie Do Q", &forms);
+    let paths = page_paths(&doc, 0).unwrap();
+    assert_eq!(paths.iter().map(|p| p.rect).collect::<Vec<_>>(), vec![[500.0, 400.0, 612.0, 692.0]], "clipped to the form's box");
+
+    let doc = page_with(|doc| {
+        let many = "0 g ".to_string() + &"0 0 m 10 10 20 10 30 0 c f ".repeat(MAX_PATHS + 10);
+        (Object::Ref(doc.add(Stream::flate(Dict::new(), many.as_bytes()))), Dict::new())
+    });
+    assert_eq!(page_paths(&doc, 0).unwrap().len(), MAX_PATHS);
 }
 
 #[test]
@@ -17751,4 +18269,65 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     .unwrap();
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
+}
+
+/// Each rule keeps the colour it is painted in: a stroke its stroking colour (restored with the
+/// state by `Q`, black until set), a thin filled bar its fill colour, in any of the device spaces.
+#[test]
+fn painted_rules_keep_their_colours() {
+    let doc = image_page_with(
+        "q 0 0 1 RG 3 w 10 10 m 100 10 l S Q 10 20 m 100 20 l S 1 0 0 rg 10 30 90 1 re f /DeviceCMYK CS 0 0 0 1 SC q 2 0 0 2 0 0 cm 0.5 w 5 20 m 50 20 l S Q",
+    );
+    let rule = |rect: [f64; 4], color: Option<[f64; 3]>, width: f64| crate::PaintedRule { rect, color, width };
+    assert_eq!(
+        crate::painted_rules(&doc, 0).unwrap(),
+        [
+            rule([10.0, 10.0, 100.0, 10.0], Some([0.0, 0.0, 1.0]), 3.0),
+            rule([10.0, 20.0, 100.0, 20.0], Some([0.0; 3]), 1.0),
+            rule([10.0, 30.0, 100.0, 31.0], Some([1.0, 0.0, 0.0]), 1.0),
+            rule([10.0, 40.0, 100.0, 40.0], Some([0.0; 3]), 1.0),
+        ],
+        "a width restored by Q, the default width, a bar's thickness, a width scaled by the transform"
+    );
+}
+
+/// Fills and rules painted in a named colour space (an ICC profile, as Word writes its PDFs)
+/// keep their colours: a table's header shading and its coloured rules.
+#[test]
+fn fills_and_rules_in_an_icc_space_keep_their_colours() {
+    let doc = page_with(|doc| {
+        let profile: Dict = [(b"N".to_vec(), Object::Int(3))].into_iter().collect();
+        let icc = doc.add(Stream::flate(profile, b""));
+        let space = Object::Array(vec![Object::Name(b"ICCBased".to_vec()), Object::Ref(icc)]);
+        let spaces: Dict = [(b"CS0".to_vec(), space)].into_iter().collect();
+        let resources: Dict = [(b"ColorSpace".to_vec(), Object::Dict(spaces))].into_iter().collect();
+        let content =
+            doc.add(Stream::flate(Dict::new(), b"/CS0 cs 0.553 0.702 0.886 scn 84 632 77 15 re f* /CS0 CS 0.2 0.4 0.6 SCN 84 600 m 400 600 l S"));
+        (Object::Ref(content), resources)
+    });
+    let fills = page_fills(&doc, 0).unwrap();
+    assert_eq!(fills.iter().map(|f| f.color).collect::<Vec<_>>(), vec![[0.553, 0.702, 0.886]]);
+    let rules = crate::painted_rules(&doc, 0).unwrap();
+    assert_eq!(rules.iter().map(|r| (r.rect, r.color)).collect::<Vec<_>>(), [([84.0, 600.0, 400.0, 600.0], Some([0.2, 0.4, 0.6]))]);
+}
+
+/// A line typeset tight leaves its word spaces as `TJ` gaps smaller than a space (0.196 em
+/// here, as TeX squeezes a full line); they still read as spaces.
+#[test]
+fn a_tight_line_keeps_its_word_spaces() {
+    let doc = text_page("BT /F1 10 Tf 72 700 Td [(with)-196(nested)-196(loops.)-196(The)-196(narra)1(ti)25(v)15(e)] TJ ET");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "with nested loops. The narrative");
+}
+
+/// Adjustments side by side in `TJ` move the pen by their sum: out and back again is no gap, and
+/// a gap split in two is one space.
+#[test]
+fn tj_adjustments_side_by_side_move_by_their_sum() {
+    let read = |tj: &str| {
+        let doc = text_page(&format!("BT /F1 10 Tf 72 700 Td [{tj}] TJ ET"));
+        let lines = text::text_lines(&doc, 0).unwrap();
+        (lines[0].text.clone(), lines[0].ink.len())
+    };
+    assert_eq!(read("(foo) -160 160 (bar)"), ("foobar".to_string(), 1));
+    assert_eq!(read("(foo) -100 -100 (bar)"), ("foo bar".to_string(), 2));
 }

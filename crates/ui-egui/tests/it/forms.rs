@@ -198,6 +198,29 @@ fn read_only_widgets_are_skipped_by_tab_navigation() {
     assert_eq!(focused(&h), Some(("last".into(), 0)));
 }
 
+/// A text field being typed in is named by its tooltip (`/TU`), the name the form gives it, not its
+/// internal field name; a field without one keeps its field name.
+#[test]
+fn a_text_fields_editor_is_named_by_its_tooltip() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    let named = |h: &Harness<'static, PdfCraftApp>, label: &str| {
+        h.query_by(|n| n.role() == Role::MultilineTextInput && n.is_focused() && n.label().as_deref() == Some(label)).is_some()
+    };
+    click_field(&mut h, "name", 0);
+    assert!(named(&h, "Your name"), "form.pdf's name field has the tooltip Your name");
+    // Close the editor first, so this test does not depend on the click-to-click focus handoff.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    click_field(&mut h, "city", 0);
+    assert!(named(&h, "city"), "no tooltip: the field name");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    set_city(&mut h, pdfcraft_engine::FieldProps { tooltip: Some("Where you live".into()), ..Default::default() });
+    click_field(&mut h, "city", 0);
+    assert!(named(&h, "Where you live"));
+}
+
 /// A `/TU` of only spaces shows no tooltip (no empty box under the pointer).
 #[test]
 fn a_blank_tooltip_shows_nothing() {

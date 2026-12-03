@@ -24,7 +24,7 @@ impl TableCell for Cell {
 /// Image omission is this export's policy; formatting and syntax live in the shared writer.
 pub fn markdown(pages: &[Page]) -> String {
     let mut writer = Writer::new();
-    for item in items(pages) {
+    for item in items(pages, &super::flow::Words::of(pages)) {
         match item {
             Item::Para(runs, level) => {
                 // Heading weight comes from the heading marker, as in the HTML export.

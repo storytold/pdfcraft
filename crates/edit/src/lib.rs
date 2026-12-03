@@ -42,9 +42,13 @@ pub mod backdrop;
 pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops};
 pub use text::strip_subset_tag;
 mod background;
-pub use background::page_background;
+pub use background::{page_background, page_background_of};
 mod rules;
-pub use rules::page_rules;
+pub use rules::{PaintedRule, page_rules, painted_rules, painted_rules_of};
+mod fills;
+mod hide_text;
+pub use fills::{Fill, MAX_FILLS, MAX_PATHS, PathMark, page_fills, page_fills_and_paths, page_fills_and_paths_of, page_paths};
+pub use hide_text::{MAX_HIDDEN_FORMS, hide_text};
 pub mod objects;
 pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
@@ -54,16 +58,19 @@ mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};
 pub mod images;
 mod ungroup;
-pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
+pub use images::{
+    ArrangeOrder, ImageChange, PageImage, change_image, page_images, page_images_of, reading_images, reading_images_of, rect_to_rect,
+    turn_about_centre, turn_by_degrees,
+};
 pub mod bidi;
 pub mod indic;
 mod linebreak;
 pub mod paragraph_align;
 pub mod text;
 pub use text::{
-    BlockKey, BlockStyle, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextLine, TextSession,
-    block_overlapping, clear_block, glyph_text_lines, glyph_text_lines_with_blank_clips, reading_blocks, reading_blocks_checked, replace_block,
-    replace_line, rewrite_block, text_blocks, text_lines,
+    BlockKey, BlockStyle, FlowJoin, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, Natural, RangeStyle, ReadingBlocks, RowBreak, RunSources,
+    StructureCache, TableCell, TextBlock, TextLine, TextSession, block_overlapping, clear_block, glyph_text_lines, glyph_text_lines_with_blank_clips,
+    reading_blocks, reading_blocks_checked, reading_blocks_within, replace_block, replace_line, rewrite_block, text_blocks, text_lines,
 };
 pub mod printer_marks;
 pub use printer_marks::{PrinterMarks, add_printer_marks};
@@ -99,6 +106,8 @@ pub use place::{add_type3_fonts, stamp, stamp_with_fonts, undrawable_message};
 
 #[cfg(test)]
 mod find_replace_rows_tests;
+#[cfg(test)]
+mod hide_text_tests;
 #[cfg(test)]
 mod marked_isolation_tests;
 #[cfg(test)]

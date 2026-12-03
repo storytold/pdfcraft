@@ -377,6 +377,48 @@ fn mac_subset_cmap_uses_pdf_unicode_without_changing_source_program() {
     assert!(append_editor_cmap(&mut broken, &std::collections::BTreeMap::from([(65, 1)])).is_none());
 }
 
+/// A LibreOffice subset: a symbolic TrueType program whose only cmap is a (3,0) symbol one at
+/// 0xF000 + code, with codes given out in order of first use, so code 0x41 is not `A`. The editor
+/// looks Unicode up in the program: its copy must reach the glyph ToUnicode says each character is,
+/// and must not show the glyph of code 0x41 for a typed `A`.
+#[test]
+fn a_symbol_cmap_subset_shows_each_character_with_its_own_glyph() {
+    use skrifa::MetadataProvider as _;
+    let original = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    let charmap = skrifa::FontRef::new(original).unwrap().charmap();
+    let gid = |c: char| u16::try_from(charmap.map(c).unwrap().to_u32()).unwrap();
+    // Code 0x41 is the first glyph used, `p`; code 0x42 is `A`.
+    let symbol: Vec<u16> = [4, 40, 0, 6, 4, 1, 2, 0xF041, 0xF042, 0xFFFF, 0, 0xF041, 0xF042, 0xFFFF]
+        .into_iter()
+        .chain([gid('p').wrapping_sub(0xF041), gid('A').wrapping_sub(0xF042), 1, 0, 0, 0])
+        .collect();
+    let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0, 12];
+    cmap.extend(symbol.iter().flat_map(|w| w.to_be_bytes()));
+    let mut subset = original.to_vec();
+    let count = u16::from_be_bytes(subset[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &subset[*i..*i + 4] == b"cmap").unwrap();
+    let offset = subset.len() as u32;
+    subset[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+    subset[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    subset.extend_from_slice(&cmap);
+
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &subset)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Flags".to_vec(), Object::Int(4));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let unicode = doc.add(Object::Stream(Stream::flate(Dict::new(), b"2 beginbfchar <41> <0070> <42> <0041> endbfchar")));
+    let source = font(
+        &mut doc,
+        vec![("Subtype", Object::name("TrueType")), ("FontDescriptor", Object::Dict(descriptor)), ("ToUnicode", Object::Ref(unicode))],
+    );
+    let editor = embedded_sfnt(&doc, &source).unwrap();
+    let face = skrifa::FontRef::new(&editor).unwrap();
+    let shown = |c: char| face.charmap().map(c).map(|g| g.to_u32());
+    assert_eq!(shown('p'), Some(u32::from(gid('p'))), "p shows the glyph of code 0x41");
+    assert_eq!(shown('A'), Some(u32::from(gid('A'))), "A shows its own glyph, not code 0x41's p");
+}
+
 /// The metrics read that adapts a program's cmap is paid for from the editor's allowance too: a
 /// step short of the program, its ToUnicode and the program again for its widths and for the
 /// readings of its codes by glyph name and as Mac OS Roman, the metrics are read past the allowance

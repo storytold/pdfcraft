@@ -8162,6 +8162,171 @@ fn office_exports_take_the_documents_language() {
     assert!(String::from_utf8(d.export_office(compare::OfficeFormat::HtmlSimple)).unwrap().contains("<html>\n"));
 }
 
+/// A Word export embeds the program of a font Word lacks when its licence lets it, found in the
+/// fonts of the forms a page draws too, and lists the font it can't embed with the reason.
+#[test]
+fn a_word_export_embeds_the_programs_its_licences_permit() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    let mut restricted = inter.to_vec();
+    // OS/2 fsType = Restricted License (OpenType, "OS/2" table).
+    let tables = usize::from(u16::from_be_bytes([restricted[4], restricted[5]]));
+    let os2 = (0..tables).map(|i| 12 + 16 * i).find(|&at| &restricted[at..at + 4] == b"OS/2").unwrap();
+    let os2 = u32::from_be_bytes(restricted[os2 + 8..os2 + 12].try_into().unwrap()) as usize;
+    restricted[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
+    let font = |base: &str, descriptor: usize| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar 32 /LastChar 126 /Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>"
+        )
+    };
+    let descriptor = |base: &str, program: usize| {
+        format!(
+            "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 {program} 0 R >>"
+        )
+    };
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F2 6 0 R >> /XObject << /X1 5 0 R >> >> >>",
+        )
+        .stream("", b"q /X1 Do Q BT /F2 12 Tf 20 120 Td (Kept apart) Tj ET")
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 7 0 R >> >>",
+            b"BT /F1 12 Tf 20 200 Td (Hello world) Tj ET",
+        )
+        .obj(font("ABCDEF+Restricted-Regular", 9))
+        .obj(font("ABCDEF+Inter-Regular", 8))
+        .obj(descriptor("ABCDEF+Inter-Regular", 10))
+        .obj(descriptor("ABCDEF+Restricted-Regular", 11))
+        .stream(&format!("/Length1 {}", inter.len()), inter)
+        .stream(&format!("/Length1 {}", restricted.len()), &restricted)
+        .build();
+    let mut s = Session::new();
+    let id = s.open("fonts.pdf", None, Arc::new(pdf), None).unwrap();
+    let export = s.get(id).unwrap().export_office_checked(compare::OfficeFormat::Docx);
+    let note = |f: &str| export.fonts.iter().find(|n| n.font == f).unwrap_or_else(|| panic!("{f}: {:?}", export.fonts));
+    assert_eq!(note("ABCDEF+Inter-Regular").embedded.as_deref(), Some("Inter"), "{}", note("ABCDEF+Inter-Regular").reason);
+    let refused = note("ABCDEF+Restricted-Regular");
+    assert_eq!(refused.embedded, None);
+    assert!(refused.reason.contains("restricts embedding"), "{}", refused.reason);
+    // Zip entry names are stored as they are: the package holds the one font part.
+    let named = |n: &[u8]| export.bytes.windows(n.len()).filter(|w| *w == n).count();
+    assert!(named(b"word/fonts/font1.odttf") > 0 && named(b"word/fonts/font2.odttf") == 0);
+}
+
+/// Pages that share one resource dictionary are read once for their fonts: a long document's
+/// repeats neither use up the cap on font dictionaries, so a font only a later page uses is still
+/// found, nor decode a shared font's program again on every page.
+#[test]
+fn a_word_export_reads_shared_page_fonts_once() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    // More shared fonts on more pages than `MAX_EXPORT_FONT_DICTS` counts once per page.
+    let (shared_pages, fillers) = (65usize, 64usize);
+    let last_page = 3 + shared_pages;
+    let resources = last_page + 1;
+    let first_filler = resources + 1;
+    let (inter_font, late_font) = (first_filler + fillers, first_filler + fillers + 1);
+    let (descriptor, program) = (late_font + 1, late_font + 2);
+    let kids: Vec<String> = (3..=last_page).map(|k| format!("{k} 0 R")).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        kids.len()
+    ));
+    for _ in 0..shared_pages {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources {resources} 0 R >>"));
+    }
+    pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /L {late_font} 0 R >> >> >>"));
+    let names: Vec<String> = (0..fillers).map(|k| format!("/F{k} {} 0 R", first_filler + k)).collect();
+    pdf = pdf.obj(format!("<< /Font << {} /I {inter_font} 0 R >> >>", names.join(" ")));
+    for k in 0..fillers {
+        pdf = pdf.obj(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Filler{k} >>"));
+    }
+    let font = |base: &str| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar 32 /LastChar 126 /Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>"
+        )
+    };
+    let pdf = pdf
+        .obj(font("ABCDEF+Inter-Regular"))
+        .obj(font("GHIJKL+Late-Regular"))
+        .obj(format!(
+            "<< /Type /FontDescriptor /FontName /ABCDEF+Inter-Regular /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 {program} 0 R >>"
+        ))
+        .stream(&format!("/Length1 {}", inter.len()), inter)
+        .build();
+    let cos = pdfcraft_cos::Document::open(Arc::new(pdf)).unwrap();
+    let block = |font: &str| pdfcraft_export::Block { text: "Text".into(), font: font.into(), ..pdfcraft_export::Block::default() };
+    let pages =
+        vec![pdfcraft_export::Page { blocks: vec![block("ABCDEF+Inter-Regular"), block("GHIJKL+Late-Regular")], ..pdfcraft_export::Page::default() }];
+    let total = 64 << 20;
+    let mut budget = pdfcraft_cos::DecodeBudget::new(total, 0);
+    let (programs, descriptors) = compare::font_programs_within(&cos, &pages, &mut budget);
+    let found: Vec<&str> = programs.iter().map(|p| p.base_font.as_str()).collect();
+    assert!(found.contains(&"ABCDEF+Inter-Regular") && found.contains(&"GHIJKL+Late-Regular"), "{found:?}");
+    // Each font's descriptor is read with it: Nonsymbolic, and no PANOSE number.
+    let mut flags: Vec<(&str, Option<u32>)> = descriptors.iter().map(|d| (d.base_font.as_str(), d.flags)).collect();
+    flags.sort_unstable();
+    assert_eq!(flags, [("ABCDEF+Inter-Regular", Some(32)), ("GHIJKL+Late-Regular", Some(32))]);
+    assert!(descriptors.iter().all(|d| d.panose.is_none()));
+    // Each of the two fonts decodes its program once.
+    let spent = total - budget.remaining();
+    assert!(spent <= 2 * inter.len(), "decoded {spent} bytes of a {}-byte program", inter.len());
+}
+
+/// A resource dictionary a page reaches through forms nested to the depth limit is read again
+/// when another page reaches it less deep: the font of a form inside it is found.
+#[test]
+fn a_word_export_follows_shared_resources_reached_less_deep() {
+    let depth = compare::MAX_FORM_DEPTH;
+    // Objects: 3 and 4 the pages, 5 the shared resources, 6 the form in them, 7 its font, 8 its
+    // descriptor, then the chain of forms from page 3 down to the shared resources.
+    let chain = 9;
+    let mut pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /XObject << /X {chain} 0 R >> >> >>"))
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources 5 0 R >>")
+        .obj("<< /XObject << /Inner 6 0 R >> >>")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F 7 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Deep-Regular /FontDescriptor 8 0 R >>")
+        .obj("<< /Type /FontDescriptor /FontName /Deep-Regular /Flags 34 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>");
+    // Form k's resources are at depth k + 1; the last form's are the shared ones, at `depth`.
+    for k in 0..depth {
+        let resources = if k + 1 == depth { "5 0 R".to_string() } else { format!("<< /XObject << /X {} 0 R >> >>", chain + k + 1) };
+        pdf = pdf.stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources {resources}"), "");
+    }
+    let cos = pdfcraft_cos::Document::open(Arc::new(pdf.build())).unwrap();
+    let block = pdfcraft_export::Block { text: "Text".into(), font: "Deep-Regular".into(), ..pdfcraft_export::Block::default() };
+    let pages = vec![pdfcraft_export::Page { blocks: vec![block], ..pdfcraft_export::Page::default() }];
+    let mut budget = pdfcraft_cos::DecodeBudget::new(64 << 20, 0);
+    let (_, descriptors) = compare::font_programs_within(&cos, &pages, &mut budget);
+    assert_eq!(descriptors.iter().map(|d| (d.base_font.as_str(), d.flags)).collect::<Vec<_>>(), [("Deep-Regular", Some(34))]);
+}
+
+/// A Word export reads what a composite font's descriptor, its descendant's, says of its face:
+/// its flags and the PANOSE number of its style, the last ten bytes of the 12-byte string.
+#[test]
+fn a_word_export_reads_a_composite_fonts_descriptor() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F 4 0 R >> >> >>")
+        .obj("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Slab-Regular /Encoding /Identity-H /DescendantFonts [5 0 R] >>")
+        .obj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Slab-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R >>")
+        .obj("<< /Type /FontDescriptor /FontName /ABCDEF+Slab-Regular /Flags 34 /Style << /Panose <0801020005030000000200 04> >> /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>")
+        .build();
+    let cos = pdfcraft_cos::Document::open(Arc::new(pdf)).unwrap();
+    let block = pdfcraft_export::Block { text: "Text".into(), font: "ABCDEF+Slab-Regular".into(), ..pdfcraft_export::Block::default() };
+    let pages = vec![pdfcraft_export::Page { blocks: vec![block], ..pdfcraft_export::Page::default() }];
+    let mut budget = pdfcraft_cos::DecodeBudget::new(64 << 20, 0);
+    let (_, descriptors) = compare::font_programs_within(&cos, &pages, &mut budget);
+    assert_eq!(
+        descriptors,
+        [pdfcraft_export::FontDescriptor { base_font: "ABCDEF+Slab-Regular".into(), flags: Some(34), panose: Some([2, 0, 5, 3, 0, 0, 0, 2, 0, 4]) }]
+    );
+}
+
 #[test]
 fn exporting_office_files_keeps_images() {
     let mut s = Session::new();
@@ -8264,6 +8429,42 @@ fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     assert!((b.rect[0] - 248.0).abs() < 0.01, "crop and UserUnit applied: {b:?}");
     assert_eq!(b.size, 48.0);
     assert_eq!((pages[0].width, pages[0].height), (520.0, 360.0));
+}
+
+/// Exporting a long document to Word reads its page tree once, not once for each thing it reads
+/// of each page: looking every page up by its index took time in the square of the page count
+/// (a 437-page document spent most of its export walking its page tree). Generous: walking the
+/// tree for each of this many pages takes over ten times as long.
+#[test]
+fn word_export_of_many_pages_walks_the_page_tree_once() {
+    const PAGES: usize = 2000;
+    let mut session = Session::new();
+    let id = session.open("long.pdf", None, Arc::new(fixture(PAGES)), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let started = std::time::Instant::now();
+    let docx = doc.export_office(compare::OfficeFormat::Docx);
+    let took = started.elapsed();
+    assert!(!docx.is_empty());
+    assert!(took < std::time::Duration::from_secs(5), "{PAGES} pages took {took:?}");
+}
+
+/// Text drawn wholly outside the crop box (a printer's proof marks above the page) is not
+/// exported: a viewer never shows it, and in Word it took a header that pushed the body down.
+#[test]
+fn office_export_leaves_out_text_outside_the_crop_box() {
+    use pdfcraft_cos::{Document as CosDocument, ObjRef, Object, SaveOptions, write_full};
+    let exported = |crop: [i64; 4]| {
+        let mut pdf = CosDocument::open(Arc::new(fixture(1))).unwrap();
+        let mut page = pdf.get(ObjRef::new(4, 0)).as_dict().unwrap().clone();
+        page.set("CropBox", Object::Array(crop.map(Object::Int).to_vec()));
+        pdf.set(ObjRef::new(4, 0), page);
+        let mut session = Session::new();
+        let id = session.open("proof.pdf", None, Arc::new(write_full(&pdf, &SaveOptions::default()).unwrap()), None).unwrap();
+        session.get(id).unwrap().export_pages()[0].blocks.iter().map(|b| b.text.clone()).collect::<Vec<_>>()
+    };
+    // "Page 1" is drawn at y 150: inside the upper crop, below the lower one.
+    assert_eq!(exported([0, 100, 200, 300]), ["Page 1"]);
+    assert!(exported([0, 0, 200, 140]).is_empty());
 }
 
 #[test]
@@ -13076,6 +13277,25 @@ fn exporting_to_word_keeps_the_page_background() {
     assert!(docx.windows(b"word/settings.xml".len()).any(|w| w == b"word/settings.xml"), "Word is told to show the page colour");
 }
 
+/// A line that ends with room left for the next word was broken by hand (Shift+Enter in a word
+/// processor): the export keeps it as a newline inside the paragraph, which the writers keep as a
+/// line break (#4723), and still rejoins the lines that wrapped.
+#[test]
+fn exporting_office_keeps_typed_line_breaks_inside_a_paragraph() {
+    let content = "BT /F1 12 Tf 72 250 Td (Administrative manager: permit applications, City coordination and) Tj ET\n\
+                   BT /F1 12 Tf 72 236 Td (payments. Copy invoices to the office address given above today.) Tj ET\n\
+                   BT /F1 12 Tf 72 222 Td (Short line.) Tj ET\n\
+                   BT /F1 12 Tf 72 208 Td (Next line after the break.) Tj ET";
+    let pdf = one_line_page("/Font << /F1 4 0 R >>", content);
+    let mut session = Session::new();
+    let id = session.open("breaks.pdf", None, Arc::new(pdf), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let pages = doc.export_pages();
+    let texts: Vec<&str> = pages[0].blocks.iter().map(|b| b.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("Short line.\nNext line after the break.")), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("coordination and\npayments")), "a wrap rejoins: {texts:?}");
+}
+
 /// A table of contents' entries with dotted leaders export to an office document as paragraphs, in
 /// reading order, not as a table.
 #[test]
@@ -16863,4 +17083,267 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// A page with no text and no pictures that still draws (lettering set as outlines) keeps its
+/// drawing in an Office export as a picture of the page; a blank page gets none.
+#[test]
+fn exporting_office_keeps_a_page_drawn_without_text() {
+    let pdf = |content: &'static [u8]| {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>")
+            .stream("", content)
+            .build()
+    };
+    let mut s = Session::new();
+    // A letter's outline, filled: a curve, no font.
+    let drawn = s.open("drawn.pdf", None, Arc::new(pdf(b"0 0 0 rg 50 50 m 50 150 l 100 200 150 200 150 150 c 150 50 l h f")), None).unwrap();
+    let blank = s.open("blank.pdf", None, Arc::new(pdf(b"")), None).unwrap();
+    let media = |docx: &[u8]| docx.windows(16).filter(|w| *w == b"word/media/image").count();
+    let docx = s.get(drawn).unwrap().export_office(compare::OfficeFormat::Docx);
+    assert!(media(&docx) > 0, "the drawing is pictured");
+    let docx = s.get(blank).unwrap().export_office(compare::OfficeFormat::Docx);
+    assert_eq!(media(&docx), 0, "a blank page stays blank");
+}
+
+/// The pictures an Office export draws of a page share the budget of the pictures the pages
+/// hold: one past what is left is not made, its page is reported, and what it would have
+/// replaced stays.
+#[test]
+fn drawn_pictures_are_charged_to_the_export_image_budget() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>")
+        .stream("", "0 0 0 rg 50 50 m 50 150 l 100 200 150 200 150 150 c 150 50 l h f")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("drawn.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert_eq!(compare::image_room(&pages), compare::MAX_EXPORT_IMAGE_BYTES);
+    let mut room = 64;
+    assert_eq!(d.picture_drawn_pages(&mut pages, &mut room), vec![0], "the page is reported");
+    assert!(pages[0].images.is_empty() && !pages[0].paths.is_empty(), "its drawing stays");
+    assert_eq!(room, 64);
+    let mut room = 1 << 20;
+    assert!(d.picture_drawn_pages(&mut pages, &mut room).is_empty());
+    let [picture] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+    assert_eq!(room, (1 << 20) - picture.bytes.len(), "the picture is charged");
+    assert_eq!(compare::image_room(&pages), compare::MAX_EXPORT_IMAGE_BYTES - picture.bytes.len());
+}
+
+/// The picture an Office export draws of a page holds what the page prints: an annotation shown
+/// on screen but without the Print flag stays out of it, one with it is in it.
+#[test]
+fn a_drawn_page_picture_leaves_out_annotations_that_do_not_print() {
+    let pdf = |flags: u8| {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R] >>")
+            .stream("", "0 0 0 rg 50 50 m 50 150 l 100 200 150 200 150 150 c 150 50 l h f")
+            .obj(format!("<< /Type /Annot /Subtype /Square /Rect [200 200 280 280] /F {flags} /AP << /N 6 0 R >> >>"))
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 80 80]", "1 0 0 rg 0 0 80 80 re f")
+            .build()
+    };
+    let red = |flags: u8| {
+        let mut s = Session::new();
+        let id = s.open("drawn.pdf", None, Arc::new(pdf(flags)), None).unwrap();
+        let d = s.get(id).unwrap();
+        let mut pages = d.export_pages();
+        assert!(d.picture_drawn_pages(&mut pages, &mut { usize::MAX }).is_empty());
+        let [picture] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+        let rgba = craft_image_codecs::decode(&picture.bytes).unwrap().to_rgba8();
+        rgba.chunks(4).filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60).count()
+    };
+    assert_eq!(red(0), 0, "an annotation that doesn't print is not pictured");
+    assert!(red(4) > 0, "one that prints is");
+}
+
+/// A font's weight and slant come from its style name, URW's abbreviations included.
+#[test]
+fn weight_and_slant_read_style_abbreviations() {
+    let w = compare::weight_and_slant;
+    assert_eq!(w("KUYGUP+NimbusRomNo9L-Regu"), (false, false));
+    assert_eq!(w("TACTGM+NimbusRomNo9L-Medi"), (true, false));
+    assert_eq!(w("FCXRUF+NimbusRomNo9L-ReguItal"), (false, true));
+    assert_eq!(w("NimbusRomNo9L-MediItal"), (true, true));
+    // Medium is lighter than bold.
+    assert_eq!(w("Inter-Medium"), (false, false));
+    assert_eq!(w("Inter-MediumItalic"), (false, true));
+    assert_eq!(w("Arial,BoldItalic"), (true, true));
+    assert_eq!(w("MinionPro-It"), (false, true));
+    assert_eq!(w("Helvetica-Oblique"), (false, true));
+    assert_eq!(w("FrutigerLTStd-BdIt"), (true, true));
+    assert_eq!(w("TimesNewRomanPS-BoldMT"), (true, false));
+    // A family that merely contains the letters stays upright and regular.
+    assert_eq!(w("Digital-Regular"), (false, false));
+    assert_eq!(w("Mediator"), (false, false));
+    assert_eq!(w("Sans-Circuit"), (false, false));
+}
+
+/// The paths a page paints with curves (a pie's slices) reach the export, on the page as it is
+/// shown (here under a crop box), with their colours; its boxes stay fills.
+#[test]
+fn exported_pages_carry_their_curved_paths() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [12 20 612 792] /Contents 4 0 R >>")
+        .stream("", "0 0 1 rg 100 100 m 200 100 l 200 150 150 200 100 200 c h f 1 0 0 rg 300 300 50 50 re f")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("pie.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let paths: Vec<([f64; 4], Option<[f64; 3]>)> = pages[0].paths.iter().map(|p| (p.rect, p.color)).collect();
+    assert_eq!(paths, vec![([88.0, 80.0, 188.0, 180.0], Some([0.0, 0.0, 1.0]))]);
+    assert_eq!(pages[0].fills.iter().map(|f| f.rect).collect::<Vec<_>>(), vec![[288.0, 280.0, 338.0, 330.0]]);
+}
+
+/// A figure a page places as a group of artwork (a form XObject drawing a curved shape, with two
+/// labels and a small picture) is pictured for Word without its text: the picture covers the
+/// figure and shows the shape, its labels, which stay text boxes, are not in it, and the small
+/// picture stays as the file holds it, on top of it.
+#[test]
+fn a_drawn_figure_is_pictured_without_its_labels() {
+    let body: String =
+        (0..8).map(|k| format!("BT /F1 10 Tf 72 {} Td (Body line {k} of the paper, set in its column.) Tj ET ", 700 - 14 * k)).collect();
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm0 5 0 R >> >> >>")
+        .stream("", format!("{body} q 1 0 0 1 300 400 cm /Fm0 Do Q 305 545 m 340 545 l S"))
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 150] /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 7 0 R >> >>",
+            "0 0 1 rg 20 20 m 20 80 l 60 120 100 120 100 80 c 100 20 l h f \
+             BT 0 Tr /F1 10 Tf 120 100 Td (Interpret) Tj ET BT /F1 10 Tf 120 40 Td (Record) Tj ET q 30 0 0 20 160 5 cm /Im0 Do Q",
+        )
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [128u8])
+        .build();
+    let mut s = Session::new();
+    let id = s.open("figure.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert!(pages[0].images.len() == 1 && pages[0].blocks.iter().any(|b| b.text == "Interpret"), "the figure draws a small picture");
+    assert_eq!(pages[0].rules.len(), 1, "a line the page draws over the figure");
+    d.picture_drawn_figures(&mut pages, &mut { usize::MAX });
+    assert!(pages[0].rules.is_empty() && pages[0].rule_widths.is_empty(), "the picture holds the line");
+    // The picture of the figure, and on it the small picture as the file holds it.
+    let [picture, part] = pages[0].images.as_slice() else { panic!("two pictures: {:?}", pages[0].images.len()) };
+    assert_eq!(part.rect, [460.0, 405.0, 490.0, 425.0], "the small picture stays as it is, on top");
+    let r = picture.rect;
+    assert!(r[0] <= 300.0 && r[1] <= 400.0 && r[2] >= 500.0 && r[3] >= 550.0 && r[2] - r[0] < 202.0, "the figure's box: {r:?}");
+    let img = craft_image_codecs::decode(&picture.bytes).unwrap();
+    let (w, rgba) = (img.width(), img.to_rgba8());
+    let scale = f64::from(w) / (r[2] - r[0]);
+    let px = |x: f64, y: f64| {
+        let (i, j) = (((x - r[0]) * scale) as usize, ((r[3] - y) * scale) as usize);
+        let k = (j * w as usize + i) * 4;
+        [rgba[k], rgba[k + 1], rgba[k + 2]]
+    };
+    assert_eq!(px(360.0, 460.0), [0, 0, 255], "the curved shape is drawn");
+    // Where the labels are set (page 420–470 across, from their baselines up).
+    let mut inked = 0;
+    for (x, y) in
+        (0..50).flat_map(|i| (0..8).flat_map(move |j| [(420.0 + f64::from(i), 501.0 + f64::from(j)), (420.0 + f64::from(i), 441.0 + f64::from(j))]))
+    {
+        inked += usize::from(px(x, y).iter().any(|c| *c < 200));
+    }
+    assert_eq!(inked, 0, "the labels are not in the picture");
+}
+
+/// A pie chart a page draws with curves in its own content, with its labels set around it, is
+/// pictured for Word without its text: the picture holds the slices and reaches the labels,
+/// which stay text (boxes on it), and the slices are no longer paths to draw.
+#[test]
+fn a_chart_drawn_with_curves_is_pictured_with_room_for_its_labels() {
+    let body: String =
+        (0..8).map(|k| format!("BT /F1 10 Tf 72 {} Td (Body line {k} of the paper, set in its column.) Tj ET ", 700 - 14 * k)).collect();
+    let slices = "0.2 0.4 0.8 rg 420 450 m 500 450 l 500 467 465 480 420 480 c h B                   0.9 0.5 0.1 rg 420 450 m 420 480 l 375 480 340 467 340 450 c h B                   0.3 0.7 0.3 rg 420 450 m 340 450 l 340 433 375 420 420 420 c h B                   0.8 0.2 0.2 rg 420 450 m 420 420 l 465 420 500 433 500 450 c h B";
+    let labels = "0 g BT /F1 10 Tf 360 490 Td (Wages 40%) Tj ET BT /F1 10 Tf 380 402 Td (Taxes 35%) Tj ET                   BT /F1 10 Tf 510 446 Td (Other 25%) Tj ET";
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream("", format!("{body} {slices} {labels}"))
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("pie.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert_eq!(pages[0].paths.len(), 4, "four slices");
+    d.picture_drawn_figures(&mut pages, &mut { usize::MAX });
+    assert!(pages[0].paths.is_empty(), "the picture holds the slices");
+    for label in ["Wages 40%", "Taxes 35%", "Other 25%"] {
+        assert!(pages[0].blocks.iter().any(|b| b.text.contains(label)), "{label} stays text");
+    }
+    let [picture] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+    let r = picture.rect;
+    assert!(r[0] <= 340.0 && r[1] <= 402.0 && r[2] >= 555.0 && r[3] >= 497.0 && r[2] < 600.0 && r[3] < 520.0, "the pie and its labels: {r:?}");
+    let img = craft_image_codecs::decode(&picture.bytes).unwrap();
+    let (w, rgba) = (img.width(), img.to_rgba8());
+    let scale = f64::from(w) / (r[2] - r[0]);
+    let px = |x: f64, y: f64| {
+        let (i, j) = (((x - r[0]) * scale) as usize, ((r[3] - y) * scale) as usize);
+        let k = (j * w as usize + i) * 4;
+        [rgba[k], rgba[k + 1], rgba[k + 2]]
+    };
+    assert_eq!(px(470.0, 460.0), [51, 102, 204], "a slice is drawn");
+    // Where the labels are set, from their baselines up.
+    let inked = (0..40)
+        .flat_map(|i| (0..7).flat_map(move |j| [(362.0 + f64::from(i), 491.0 + f64::from(j)), (512.0 + f64::from(i), 447.0 + f64::from(j))]))
+        .filter(|&(x, y)| px(x, y).iter().any(|c| *c < 200))
+        .count();
+    assert_eq!(inked, 0, "the labels are not in the picture");
+}
+
+/// An icon a page sets in its text as a small group of artwork with a word on it (a "tip" sign
+/// that the lines beside it wrap around) is pictured for Word with its word: the picture is at
+/// the icon's box and shows it, and the word is no longer text that would flow as a paragraph of
+/// its own.
+#[test]
+fn an_icon_set_in_the_text_is_pictured_with_its_word() {
+    // Lines beside the icon start right of it; the lines below it start at the column's edge.
+    let body: String = (0..8)
+        .map(|k| {
+            let x = if k < 3 { 112 } else { 72 };
+            format!("BT /F1 10 Tf {x} {} Td (Line {k} of the note, wrapped around the sign.) Tj ET ", 700 - 12 * k)
+        })
+        .collect();
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm0 5 0 R >> >> >>")
+        .stream("", format!("{body} q 1 0 0 1 72 676 cm /Fm0 Do Q"))
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 34 34] /Resources << /Font << /F1 6 0 R >> >>",
+            "0 0 0 rg 2 2 30 30 re f 1 1 1 rg BT /F1 9 Tf 8 13 Td (TIP) Tj ET",
+        )
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("icon.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert!(pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the sign's word is text: {:?}", pages[0].blocks);
+    // Past the image budget the icon stays as it is.
+    d.picture_drawn_icons(&mut pages, &mut 16);
+    assert!(pages[0].images.is_empty() && pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the icon stays");
+    d.picture_drawn_icons(&mut pages, &mut { usize::MAX });
+    assert!(!pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the word is in the picture");
+    let [icon] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+    let r = icon.rect;
+    assert!(r[0] >= 71.0 && r[2] <= 107.0 && r[1] >= 675.0 && r[3] <= 711.0, "at the icon's box: {r:?}");
+    let rgba = craft_image_codecs::decode(&icon.bytes).unwrap().to_rgba8();
+    let px: Vec<&[u8]> = rgba.chunks(4).collect();
+    // Dark over more than half of it, with light strokes of the word inside the dark square.
+    assert!(px.iter().filter(|p| p[0] < 60).count() * 2 > px.len(), "the sign is drawn");
+    assert!(px.iter().any(|p| p[0] > 200), "its word is drawn on it");
+    // The body text stays text.
+    assert!(pages[0].blocks.iter().any(|b| b.text.contains("Line 0")), "{:?}", pages[0].blocks);
 }

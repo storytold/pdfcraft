@@ -1,7 +1,8 @@
 use super::interp::{Carry, interpret};
 use super::lines::{content_streams, joined, page_dict, reading_lines, rewritten_contents, show_side_effects, splice, text_lines};
 use super::rewrite::{LineEdit, coincident_ops, rewrite_block};
-use super::{Document, EditError, HashMap, Object, Op, TextLine, group_blocks, regions};
+use super::structure::StructureCache;
+use super::{Document, EditError, HashMap, Natural, Object, Op, TextLine, group_blocks, regions};
 
 /// An editable text region: adjacent runs on visual rows, followed by aligned rows.
 /// A region may contain several source fonts, sizes, colours and weights.
@@ -28,6 +29,10 @@ pub struct TextBlock {
     /// What a width change reflows. A wrap rejoins with a space; a break that was typed, or a
     /// short line that still had room for the next word, stays a newline.
     pub reflow_text: String,
+    /// For each row after the first, what tells a wrap from a typed line break before it: one
+    /// fewer than `rows`, or empty when the rows can't be told apart. `reflow_text` decides with
+    /// the block alone; a reader that knows the column or cell the text was set in decides better.
+    pub row_breaks: Vec<RowBreak>,
     /// Byte ranges in `editor_text` and their source line indexes.
     pub spans: Vec<(std::ops::Range<usize>, usize)>,
     /// Every line is invisible text (rendering mode 3): an OCR layer over a scanned image, whose
@@ -36,12 +41,168 @@ pub struct TextBlock {
     pub invisible: bool,
 }
 
+/// The break between two rows of a [`TextBlock`], as the page drew it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowBreak {
+    /// The row before the break, in user space.
+    pub before: [f64; 4],
+    /// The first word of the row after it, in user space: a wrap is a break where this word had
+    /// no room left on the row before.
+    pub next_word: [f64; 4],
+    /// What a rewrite marked: `Some(true)` a typed break (`/PCHard`), `Some(false)` a wrap
+    /// (`/PCSoft`), `None` unmarked, to be told from the layout.
+    pub marked: Option<bool>,
+    /// The separator characters a wrap consumed (0 for a Chinese/Japanese word split).
+    pub gap: usize,
+}
+
+impl RowBreak {
+    /// `Some(gap)` when the break is a wrap that rejoins with `gap` separators, `None` when it is a
+    /// typed break. A marked break says which it is; an unmarked one is a wrap when it looks like an
+    /// ordinary wrapped body line in a paragraph whose right edge is `right` ([`wraps`]).
+    pub fn wrap_gap(&self, right: f64) -> Option<usize> {
+        match self.marked {
+            Some(true) => None,
+            Some(false) => Some(self.gap),
+            None => wraps(self.before, self.next_word, right).then_some(1),
+        }
+    }
+}
+
+/// Whether a row whose box is `before` wrapped onto the next row, whose first word's box is
+/// `next_word`, in a paragraph whose right edge is `right`: the word had no room left on the row
+/// up to that edge. A short row defines that edge by its own letters, so it never wrapped.
+pub(crate) fn wraps(before: [f64; 4], next_word: [f64; 4], right: f64) -> bool {
+    // The size on the page: a row's box is about 1.15 times its size tall.
+    let size = ((before[3] - before[1]).abs() / 1.15).max(1.0);
+    let slack = right - before[2];
+    let width = before[2] - before[0];
+    width >= size * 8.0 && (next_word[2] - next_word[0]) + size * 0.25 > slack
+}
+
+/// How a draft's text flows through a row break [`TextBlock::flowing_breaks`] found to be a wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowJoin {
+    /// The rows rejoin with this many spaces (none after a row ending in a space).
+    Spaces(usize),
+    /// The row before ends in a hyphen the wrap put there: the word rejoins without it.
+    Hyphen,
+}
+
 impl TextBlock {
     /// The one size a rewrite and the editor set an OCR phrase in, in place of each word's own
     /// (#3313): the block's size, which for invisible text is its words' median. `None` for
     /// visible text, whose runs keep their sizes.
     pub fn phrase_size(&self) -> Option<f64> {
         (self.invisible && self.size.is_finite() && self.size > 0.0).then_some(self.size)
+    }
+
+    /// The row breaks of `draft` the text flows through: each one's byte offset (its `\n`) and how
+    /// the rows rejoin. The editor's text ends every row with a newline, so without this a word
+    /// typed into a full row wraps onto a short row of its own and the paragraph grows a row, over
+    /// whatever is below it. When the first row the draft changes got longer, the text flows on
+    /// from it through every following break that was a wrap ([`RowBreak::wrap_gap`]), as in a
+    /// word processor, up to the first typed break. The rows before it, the rows from that typed
+    /// break on, and every row of a draft whose edit made no row longer keep their breaks, so a
+    /// row the edit doesn't reach keeps its own operators. A draft with a line break typed or
+    /// removed keeps its rows as they are, and so does one that changes more than one row: its
+    /// newlines may not be the paragraph's own (one removed and another typed), and a typed one
+    /// must not be taken for a wrap.
+    pub fn flowing_breaks(&self, draft: &str) -> Vec<(usize, FlowJoin)> {
+        let old: Vec<&str> = self.editor_text.split('\n').collect();
+        if draft == self.editor_text || old.len() != self.row_breaks.len() + 1 {
+            return Vec::new();
+        }
+        let mut new: Vec<(usize, &str)> = Vec::new();
+        let mut start = 0;
+        for row in draft.split('\n') {
+            new.push((start, row));
+            start += row.len() + 1;
+        }
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| **a == b.1).count();
+        let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| **a == b.1).count();
+        let grew = matches!((old.get(prefix), new.get(prefix)), (Some(was), Some((_, is))) if is.chars().count() > was.chars().count());
+        if new.len() != old.len() || !grew || prefix + suffix + 1 < old.len() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (j, pair) in new.windows(2).enumerate().skip(prefix) {
+            let (Some(gap), [(_, row), (next, _)]) = (self.row_breaks.get(j).and_then(|b| b.wrap_gap(self.rect[2])), pair) else {
+                break;
+            };
+            // Only a hyphen the row already ended in is the wrap's: one typed there stays.
+            let join = if row.ends_with('-') && old.get(j).is_some_and(|was| was.ends_with('-')) {
+                FlowJoin::Hyphen
+            } else if row.ends_with(char::is_whitespace) {
+                FlowJoin::Spaces(0)
+            } else {
+                FlowJoin::Spaces(gap)
+            };
+            out.push((next - 1, join));
+        }
+        out
+    }
+
+    /// What the editor shows in place of characters of `draft` so its rows flow as the rewrite
+    /// will set them ([`Self::flowed`]), keeping one character for each, so its caret and
+    /// selection still count the draft's characters: each byte offset with the character to show.
+    /// A break that rejoins with a space shows one; a hyphenated word's hyphen and break, and a
+    /// break that rejoins with nothing, show a zero-width space, which still lets a row end there.
+    pub fn flowing_shown(&self, draft: &str) -> Vec<(usize, char)> {
+        let mut out = Vec::new();
+        for (at, join) in self.flowing_breaks(draft) {
+            match join {
+                FlowJoin::Hyphen => out.extend([(at.saturating_sub(1), '\u{200B}'), (at, '\u{200B}')]),
+                FlowJoin::Spaces(0) => out.push((at, '\u{200B}')),
+                FlowJoin::Spaces(_) => out.push((at, ' ')),
+            }
+        }
+        out
+    }
+
+    /// `draft` with the row breaks [`Self::flowing_breaks`] finds rejoined, as a rewrite sets it.
+    pub fn flowed(&self, draft: &str) -> String {
+        let breaks = self.flowing_breaks(draft);
+        if breaks.is_empty() {
+            return draft.to_owned();
+        }
+        let mut out = String::with_capacity(draft.len());
+        let mut from = 0;
+        for (at, join) in breaks {
+            let row = draft.get(from..at).unwrap_or_default();
+            match join {
+                FlowJoin::Hyphen => out.push_str(row.strip_suffix('-').unwrap_or(row)),
+                FlowJoin::Spaces(n) => {
+                    out.push_str(row);
+                    out.push_str(&" ".repeat(n));
+                }
+            }
+            from = at + 1;
+        }
+        out.push_str(draft.get(from..).unwrap_or_default());
+        out
+    }
+
+    /// `style` with its byte ranges ([`BlockStyle::ranges`], [`BlockStyle::sources`]), given in
+    /// `draft`, moved to where they fall in [`Self::flowed`]'s text: a wrap rejoined with no
+    /// space, with more than one, or past a hyphen it drops, takes bytes out or puts them in before
+    /// the ranges after it. A range only over what the flow drops goes.
+    pub(crate) fn flowed_style(&self, draft: &str, style: &BlockStyle) -> BlockStyle {
+        let breaks = self.flowing_breaks(draft);
+        if breaks.is_empty() || (style.ranges.is_empty() && style.sources.is_empty()) {
+            return style.clone();
+        }
+        let at = |p: usize| flowed_offset(&breaks, p);
+        BlockStyle {
+            ranges: style
+                .ranges
+                .iter()
+                .map(|r| RangeStyle { range: at(r.range.start)..at(r.range.end), ..r.clone() })
+                .filter(|r| !r.range.is_empty())
+                .collect(),
+            sources: style.sources.iter().map(|(r, source)| (at(r.start)..at(r.end), *source)).filter(|(r, _)| !r.is_empty()).collect(),
+            ..style.clone()
+        }
     }
 
     /// Whether `draft` says what the paragraph says, give or take space around it. Spacing inside
@@ -101,6 +262,28 @@ impl TextBlock {
         }
         result
     }
+}
+
+/// Where byte offset `at` of a draft lands in its [`TextBlock::flowed`] text, given the draft's
+/// [`TextBlock::flowing_breaks`] (in order): each break replaces its newline (and a hyphen before
+/// it) with its spaces. An offset inside what a break drops lands where the break's spaces start.
+fn flowed_offset(breaks: &[(usize, FlowJoin)], at: usize) -> usize {
+    let (mut removed, mut added) = (0usize, 0usize);
+    for &(b, join) in breaks {
+        let (start, end, spaces) = match join {
+            FlowJoin::Hyphen => (b.saturating_sub(1), b.saturating_add(1), 0),
+            FlowJoin::Spaces(n) => (b, b.saturating_add(1), n),
+        };
+        if at <= start {
+            break;
+        }
+        if at < end {
+            return start.saturating_sub(removed).saturating_add(added);
+        }
+        removed = removed.saturating_add(end - start);
+        added = added.saturating_add(spaces);
+    }
+    at.saturating_sub(removed).saturating_add(added)
 }
 
 /// Changed words [`TextBlock::edited_spans`] aligns before it treats the draft as one change.
@@ -411,14 +594,77 @@ pub struct ReadingBlocks {
     /// is missing from `blocks`; [`crate::reading_images`] walks the same forms and misses
     /// their images too.
     pub truncated: bool,
+    /// For each of `blocks`, the table cell a Tagged PDF puts it in (by its first line), so
+    /// exports rebuild the author's tables instead of guessing them from the layout.
+    pub cells: Vec<Option<super::structure::TableCell>>,
+    /// For each of `blocks`, the block-level structure element (a Tagged PDF's paragraph) its
+    /// first line belongs to, by object number. Reading splits a paragraph where its style
+    /// changes; blocks of one element are runs of one paragraph.
+    pub elements: Vec<Option<u32>>,
+    /// For each of `blocks`, the heading level its structure element's type gives it (1 to 6
+    /// for `H1` to `H6`, 0 for a paragraph or any other type); `None` untagged.
+    pub levels: Vec<Option<u8>>,
+    /// For each of `blocks`, the box of each of its rows (the lines on it together), top down, in
+    /// user space.
+    pub row_rects: Vec<Vec<[f64; 4]>>,
+    /// For each of `blocks`, the boxes of the words on each of its rows (the lines' `ink`), in
+    /// user space, row by row as in `row_rects`: the spaces between them are the row's word
+    /// spaces, which a justified line stretches.
+    pub row_words: Vec<Vec<Vec<[f64; 4]>>>,
+    /// For each of `blocks`, what each of its rows measures in its own fonts ([`Natural`]), row
+    /// by row as in `row_rects`; `None` for a row whose widths are not all known.
+    pub row_natural: Vec<Vec<Option<Natural>>>,
 }
 
 /// [`reading_blocks`], saying whether the limits that bound reading left text out. A page
 /// whose `/Contents` alone runs past its decode budget is an [`EditError::Invalid`], not a
 /// truncated result.
 pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBlocks, EditError> {
-    let (lines, truncated) = reading_lines(doc, page)?;
-    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+    reading_blocks_within(&mut StructureCache::new(doc), &page_dict(doc, page)?)
+}
+
+/// [`reading_blocks_checked`] of page `p` of a run of pages of a document, which share what
+/// `structure` reads of its structure tree: reading every page of a long Tagged PDF reads each
+/// part of its tree once rather than once for every page. The run hands each page in from one
+/// walk of the page tree ([`pdfcraft_model::pages`]), as looking pages up by index one after
+/// another takes time in the square of their count.
+pub fn reading_blocks_within(structure: &mut StructureCache, p: &pdfcraft_model::Page) -> Result<ReadingBlocks, EditError> {
+    let (lines, truncated) = reading_lines(structure, p)?;
+    let blocks = regions::group_reading_blocks(&lines);
+    let tagged = lines.iter().any(|l| l.element.is_some());
+    let (in_table, levels_of) = if tagged { structure.page_cells_and_levels(&p.dict) } else { Default::default() };
+    let elements: Vec<Option<u32>> = blocks.iter().map(|b| b.lines.first().and_then(|&i| lines.get(i)).and_then(|l| l.element)).collect();
+    let cells = elements.iter().map(|e| e.and_then(|e| in_table.get(&e).copied())).collect();
+    let levels = elements.iter().map(|e| e.and_then(|e| levels_of.get(&e).copied())).collect();
+    // Each row's box: the boxes of the lines on it, together.
+    let row_rects = blocks
+        .iter()
+        .map(|b| {
+            b.rows
+                .iter()
+                .filter_map(|row| {
+                    row.iter()
+                        .filter_map(|&i| lines.get(i))
+                        .map(|l| l.rect)
+                        .reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])
+                })
+                .collect()
+        })
+        .collect();
+    let row_words = blocks
+        .iter()
+        .map(|b| b.rows.iter().map(|row| row.iter().filter_map(|&i| lines.get(i)).flat_map(|l| l.ink.iter().copied()).collect()).collect())
+        .collect();
+    let row_natural = blocks
+        .iter()
+        .map(|b| {
+            b.rows
+                .iter()
+                .map(|row| row.iter().filter_map(|&i| lines.get(i)).try_fold(Natural::default(), |n, l| Natural::join(Some(n), l.natural)))
+                .collect()
+        })
+        .collect();
+    Ok(ReadingBlocks { blocks, truncated, cells, elements, levels, row_rects, row_words, row_natural })
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.

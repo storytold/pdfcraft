@@ -1096,7 +1096,15 @@ impl ImageState {
 /// The images and Form artwork page `page` (0-based) draws, in drawing order.
 /// Forms stay intact: no traversal or rewriting of their internal objects is needed.
 pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
-    let p = page_of(doc, page)?;
+    page_images_of(doc, &page_of(doc, page)?)
+}
+
+/// [`page_images`] of page `p` of `doc`.
+///
+/// Reading every page of a document one after another hands each page in from one walk of the
+/// page tree ([`pdfcraft_model::pages`]): looking a page up by its index walks the tree up to it,
+/// which over a long document's pages takes time in the square of their count.
+pub fn page_images_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PageImage>, EditError> {
     let xo = xobjects(doc, &p.dict);
     let mut out = Vec::new();
     // The streams are one stream in pieces, so the graphics state and operators carry over.
@@ -1177,6 +1185,15 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
 /// XObjects (Export to Word, HTML and RTF). Read-only: indexes into this list are not
 /// [`page_images`] indexes, so they can't be passed to [`change_image`].
 pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    reading_images_of(doc, &page_of(doc, page)?)
+}
+
+/// [`reading_images`] of page `p` of `doc`.
+///
+/// Reading every page of a document one after another hands each page in from one walk of the
+/// page tree ([`pdfcraft_model::pages`]): looking a page up by its index walks the tree up to it,
+/// which over a long document's pages takes time in the square of their count.
+pub fn reading_images_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PageImage>, EditError> {
     /// The CTM and `q` stack carry from one page stream to the next (§7.8.2); a form starts
     /// its own.
     /// The forms being read (cycle guard) and how many were entered (the page's budget).
@@ -1248,7 +1265,6 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         }
         Ok(())
     }
-    let p = page_of(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut out = Vec::new();
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());

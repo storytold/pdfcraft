@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
 use super::interp::{Carry, Clip, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
-use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
+use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Natural, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
 
 impl TextLine {
     /// The baseline's height in user space.
@@ -486,6 +486,7 @@ fn text_lines_in(
     let ops = pieces.parse().ops;
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    carry.elements = std::rc::Rc::new(super::structure::page_elements(doc, &p.dict));
     let shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
     if let Some(blank_clips) = blank_clips {
         blank_clips.extend(shown.iter().filter(|s| (4..=7).contains(&s.state.render_mode) && !s.may_draw_outline).map(|s| s.op));
@@ -505,10 +506,10 @@ fn text_lines_in(
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
-            let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
+            let (near, gap) = pen.continues(&s, reach(lines.last(), bt, &s));
             piece == si
                 && lines.last().is_some_and(|l| {
-                    l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
+                    l.scope == s.scope && l.element == s.element && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
                 })
                 && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
                 && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
@@ -535,6 +536,7 @@ fn text_lines_in(
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
+            l.natural = Natural::join(l.natural, s.natural);
             l.runs.push((s.text.clone(), l.ink.len(), spaced));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
@@ -553,6 +555,7 @@ fn text_lines_in(
                 rect: s.rect,
                 frame: s.frame,
                 ink: s.ink.clone(),
+                natural: s.natural,
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
                 size: s.size,
@@ -564,6 +567,7 @@ fn text_lines_in(
                 face: s.face.clone(),
                 stream: si,
                 scope: s.scope,
+                element: s.element,
                 paint: s.paint.clone(),
                 containers: s.containers.clone(),
                 logical_order: s.logical_order,
@@ -609,6 +613,27 @@ fn text_lines_in(
     Ok(lines)
 }
 
+/// How far (in sizes) after the end of `line`, whose last run was in text object `bt`, run `s` may
+/// start and still continue it: within one text object, a wide justified space; across objects, a
+/// word gap stretched by justification. An object the CTM moves away from where the line's first
+/// one stands (a producer placing every glyph with its own `cm`) continues the line only across
+/// a word space: at a wider gap it is the next column's header, set in the same way (a table
+/// whose column headings stand side by side).
+fn reach(line: Option<&TextLine>, bt: usize, s: &Shown) -> f64 {
+    if bt == s.bt {
+        return 3.0;
+    }
+    if line.is_some_and(|l| moved(&l.origin.ctm, &s.state.ctm.0)) { MOVED_REACH } else { 1.5 }
+}
+
+/// [`reach`] for an object the CTM moves: about a word space, short of a column gap.
+pub(super) const MOVED_REACH: f64 = 0.6;
+
+/// Whether CTM `b` moves text away from where CTM `a` puts it.
+pub(super) fn moved(a: &[f64; 6], b: &[f64; 6]) -> bool {
+    a.iter().zip(b).skip(4).any(|(a, b)| (a - b).abs() >= 1e-6)
+}
+
 /// Joining independent text objects is safe only when they use the same text and graphics
 /// transforms and spacing. In particular, a nearby rotated label isn't part of this line.
 fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
@@ -619,9 +644,12 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
     // can't be seen. Some producers still write it (`0.0001 Tc` on one word of a line).
     let em = shown.state.size.abs() / 1000.0;
     line.scope == shown.scope
+        && line.element == shown.element
         && line.paint == shown.paint
         && same(&line.origin.tm[..4], &shown.tm.0[..4])
-        && same(&line.origin.ctm, &shown.state.ctm.0)
+        // The CTM may move each object: a producer that places every glyph with its own `cm`
+        // sets one word in many objects. The pen checks where they sit.
+        && same(&line.origin.ctm[..4], &shown.state.ctm.0[..4])
         && within(&[a.char_spacing, a.word_spacing], &[b.char_spacing, b.word_spacing], em.max(1e-6))
         && same(&[a.scale, a.rise], &[b.scale, b.rise])
         && a.fill.len() == b.fill.len()
@@ -633,8 +661,9 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
-        lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
-            && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
+        lines.last().is_some_and(|l| {
+            l.scope == s.scope && l.element == s.element && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
+        }) && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
             && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
             && (s.text.trim().is_empty()
                 || lines.last().is_some_and(|l| {
@@ -644,7 +673,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                         && fill_color(&s.state.fill) == l.color
                         && same_paint(l, &s.state)
                 }))
-            && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
+            && pen.continues(&s, reach(lines.last(), bt, &s)).0
     });
     if joins && let Some(l) = lines.last_mut() {
         let gap = last.map_or(0.0, |pen| pen.continues(&s, 0.0).1);
@@ -656,6 +685,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
+        l.natural = Natural::join(l.natural, s.natural);
         l.runs.push((s.text.clone(), l.ink.len(), spaced));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
@@ -673,6 +703,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             rect: s.rect,
             frame: s.frame,
             ink: s.ink.clone(),
+            natural: s.natural,
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
             size: s.size,
@@ -684,6 +715,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             face: s.face.clone(),
             stream,
             scope: s.scope,
+            element: s.element,
             paint: s.paint.clone(),
             containers: s.containers.clone(),
             logical_order: s.logical_order,
@@ -845,8 +877,10 @@ pub(crate) fn form_call(
 /// The lines a page shows as it reads, including text drawn by form XObjects (which
 /// [`text_lines`] leaves out because it can only rewrite the page's own streams). Lines from a
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
-/// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
-pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+/// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread. The page's
+/// structure is read through `structure`, which a run of pages shares.
+pub(super) fn reading_lines(structure: &mut super::structure::StructureCache, p: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, bool), EditError> {
+    let doc = structure.document();
     struct Walk<'a> {
         doc: &'a Document,
         lines: Vec<TextLine>,
@@ -915,6 +949,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             text_left: *text_left,
             gap_space: false,
             containers,
+            elements: std::rc::Rc::default(),
             at,
         };
         let stream = w.next_stream;
@@ -929,7 +964,6 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         }
         Ok(())
     }
-    let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;
@@ -943,6 +977,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let ops = pieces.parse().ops;
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    carry.elements = std::rc::Rc::new(structure.page_elements(&p.dict));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
     // A visual-order Indic font draws pre-base vowel signs before their consonant.

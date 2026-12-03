@@ -5,7 +5,7 @@ use super::{
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
     kept_words, needs_type3, no_fallback_font, no_glyph_for, page_dict, paragraph_separator, reveal_ops, rewritten_contents, row_break,
     same_base_font, same_font, source_encodes, source_family, source_program, source_show, source_space, source_width, splice, strip_subset_tag,
-    type3_faces, type3_glyph, union, word_lines, write_type3_glyphs,
+    type3_faces, type3_glyph, union, word_lines, wraps, write_type3_glyphs,
 };
 
 #[path = "text_regions/grouping.rs"]

@@ -18,7 +18,7 @@ type Quad = [(f64, f64); 4];
 
 /// The colour space a fill colour is given in.
 #[derive(Clone, Copy, PartialEq)]
-enum Space {
+pub(crate) enum Space {
     Gray,
     Rgb,
     Cmyk,
@@ -46,7 +46,15 @@ struct State {
 /// first, or nothing. Forms and later content are not looked at.
 pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditError> {
     let pages = pdfcraft_model::pages(doc);
-    let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
+    page_background_of(doc, pages.get(page).ok_or(EditError::NoSuchPage(page))?)
+}
+
+/// [`page_background`] of page `p` of `doc`.
+///
+/// Reading every page of a document one after another hands each page in from one walk of the
+/// page tree ([`pdfcraft_model::pages`]): looking a page up by its index walks the tree up to it,
+/// which over a long document's pages takes time in the square of their count.
+pub fn page_background_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Option<Rgb>, EditError> {
     let crop = p.crop(doc);
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let gstates = resources.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
@@ -154,12 +162,12 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
 }
 
 /// CMYK to RGB, as a plain conversion without colour management.
-fn cmyk([c, m, y, k]: [f64; 4]) -> Rgb {
+pub(crate) fn cmyk([c, m, y, k]: [f64; 4]) -> Rgb {
     [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]
 }
 
 /// The colour `sc`/`scn` sets in `space`, if it is a plain one.
-fn colour(space: Space, op: &Op) -> Option<Rgb> {
+pub(crate) fn colour(space: Space, op: &Op) -> Option<Rgb> {
     match (space, op.operands.len()) {
         (Space::Gray, 1) => op.nums::<1>().map(|[g]| [g; 3]),
         (Space::Rgb, 3) => op.nums::<3>(),

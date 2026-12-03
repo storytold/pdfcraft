@@ -136,9 +136,9 @@ impl PdfCraftApp {
     pub(crate) fn ask_delete_pages(&mut self, pages: &[usize]) {
         let n = pages.len();
         let message = if n == 1 {
-            tl!("Are you Sure you want to delete this page?").to_string()
+            tl!("Are you sure you want to delete this page?").to_string()
         } else {
-            crate::i18n::fmt(tl!("Are you Sure you want to delete these {n} pages?"), &[("n", &n.to_string())])
+            crate::i18n::fmt(tl!("Are you sure you want to delete these {n} pages?"), &[("n", &n.to_string())])
         };
         let prompt = StandardPrompt::custom(message)
             .title(tl!("Delete page?"))

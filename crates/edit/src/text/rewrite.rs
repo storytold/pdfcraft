@@ -275,7 +275,9 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
     let mut drop = std::collections::HashSet::new();
     for line in lines {
         let copy = targets.iter().any(|target| {
-            let same_text = line.text.trim() == target.text.trim() || (line.origin.state.render_mode == 3) != (target.origin.state.render_mode == 3);
+            let same_text = line.text.trim() == target.text.trim()
+                || (line.origin.state.render_mode == 3) != (target.origin.state.render_mode == 3)
+                || redraws_part(line, target, area);
             same_text && overlaps_half(line.rect, target.rect, area) && on_same_baseline(line, target)
         });
         if copy {
@@ -283,6 +285,27 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
         }
     }
     drop
+}
+
+/// Whether `line` draws a piece of `target` again over the same glyphs: a date or a word a tool
+/// re-shows on its own over a line that already has it. Its text is part of the target's, and
+/// every word of it lies on one of the target's words, which, when both lines' words can be told
+/// their text, has that word's text in it: a separate `1` drawn over the `8` of `1 8` is not the
+/// target's `1` again. Left in place, the old piece would print over the new text.
+fn redraws_part(line: &TextLine, target: &TextLine, area: impl Fn([f64; 4]) -> f64 + Copy) -> bool {
+    let part = line.text.trim();
+    if part.is_empty() || line.ink.is_empty() || !target.text.contains(part) {
+        return false;
+    }
+    let (words, target_words): (Vec<&str>, Vec<&str>) = (part.split_whitespace().collect(), target.text.split_whitespace().collect());
+    if words.len() == line.ink.len() && target_words.len() == target.ink.len() {
+        return line
+            .ink
+            .iter()
+            .zip(&words)
+            .all(|(word, text)| target.ink.iter().zip(&target_words).any(|(on, under)| overlaps_half(*word, *on, area) && under.contains(text)));
+    }
+    line.ink.iter().all(|word| target.ink.iter().any(|on| overlaps_half(*word, *on, area)))
 }
 
 fn overlaps_half(a: [f64; 4], b: [f64; 4], area: impl Fn([f64; 4]) -> f64) -> bool {
@@ -1053,6 +1076,13 @@ pub(crate) fn rewrite_block_from(
 ) -> Result<LineEdit, EditError> {
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    // The draft's rows end in newlines; from its first changed row its words flow on through the
+    // paragraph's wraps instead of each overflow growing a row of its own.
+    let flowed = text.map(|draft| b.flowed(draft));
+    // Its styled ranges move with the bytes the flow takes out or puts in.
+    let moved = text.map(|draft| b.flowed_style(draft, style));
+    let style = moved.as_ref().unwrap_or(style);
+    let text = flowed.as_deref();
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.
     if style.aligns.iter().any(Option::is_some) {

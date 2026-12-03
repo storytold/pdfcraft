@@ -21,26 +21,34 @@ mod as_html;
 mod as_markdown;
 mod as_rtf;
 mod as_word;
+mod breaks;
 mod clip;
+mod columns;
 mod flow;
+mod lattice;
 mod layout;
+mod stream;
+mod typo;
 
 #[cfg(test)]
 use as_docx::MAX_MEDIA;
 pub(crate) use as_docx::hex;
-pub use as_docx::{docx, docx_with_language};
+pub use as_docx::{docx, docx_with_fonts, docx_with_language};
 pub use as_html::{html, html_simple, html_simple_with_language, html_with_language};
 pub use as_markdown::markdown;
 #[cfg(test)]
 use as_markdown::{emphasis, paragraph};
-pub use as_rtf::{rtf, rtf_with_title, rtf_with_title_checked};
+pub use as_rtf::{rtf, rtf_with_fonts, rtf_with_title, rtf_with_title_checked};
+pub use as_word::{FontDescriptor, FontNote, FontProgram};
+pub use as_word::{drawn_figure_at, drawn_icons, drawn_path_figures};
+pub use breaks::{rows, settle_breaks, settle_document_breaks};
 pub use clip::{ClipBuilder, ClipSpan, ClipStyle, ClipText, MAX_CLIP_HTML_BYTES, MAX_CLIP_SPANS, MAX_CLIP_TEXT_BYTES, clip_html, font_family};
 pub(crate) use craft_html::standalone::esc;
 #[cfg(test)]
 use craft_html::standalone::{allowed, base64};
 #[cfg(test)]
 use flow::list_item;
-pub use layout::{Block, Cell, Image, Page, Table};
+pub use layout::{Block, Cell, CellTag, Fill, Image, Natural, Page, PathMark, Row, Table, Wrap};
 #[cfg(test)]
 use layout::{LOOKUP_STEPS, MAX_COLS, body_size};
 pub(crate) use layout::{Run, flowing_paragraphs, reading_order, tables};

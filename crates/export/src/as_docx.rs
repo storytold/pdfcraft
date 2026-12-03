@@ -2,7 +2,7 @@
 //! `craft_wordmodel::Document` ([`super::as_word`]); pages that can't flow keep their layout as
 //! positioned text boxes and pictures.
 
-use super::as_word::{Meta, word_doc};
+use super::as_word::{FontDescriptor, FontNote, FontProgram, Meta, Plan, word_doc};
 use super::layout::{Image, Page};
 pub(crate) fn image_mime(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
@@ -41,9 +41,11 @@ pub(crate) fn room_for(media: &[(String, &Image)], im: &Image) -> bool {
         && media.iter().map(|(_, m)| m.bytes.len()).fold(im.bytes.len(), usize::saturating_add) <= MAX_MEDIA_BYTES
 }
 
-/// The body text's font. A reader without Arial draws it in a sans-serif: the font table says
-/// it is one (Word and LibreOffice substitute their own sans, LibreOffice Liberation Sans).
-const FONT: &str = "Arial";
+/// The body text's font, the document default (`w:docDefaults`), which the RTF export's body
+/// text takes too ([`super::as_rtf`]). A reader without Arial draws it in a sans-serif: the font
+/// table says it is one (Word and LibreOffice substitute their own sans, LibreOffice Liberation
+/// Sans).
+pub(crate) const BODY_FONT: &str = "Arial";
 
 /// The application `docProps/app.xml` names.
 const APPLICATION: &str = "PdfCraft";
@@ -58,8 +60,29 @@ pub fn docx(pages: &[Page], title: &str) -> Vec<u8> {
 /// it): the default language of its text, so Word checks the spelling in that language rather
 /// than in its own. A language that is not a well formed tag is left out.
 pub fn docx_with_language(pages: &[Page], title: &str, language: Option<&str>) -> Vec<u8> {
+    docx_with_fonts(pages, title, language, &[], &[]).0
+}
+
+/// [`docx_with_language`], embedding the PDF's own fonts where Word lacks them (`programs`, by
+/// `/BaseFont`): the text keeps the widths the PDF sets it in. What the fonts' `descriptors` say of
+/// their faces chooses the substitute of one that isn't embedded and the generic family the font
+/// table gives one that is. With each font Word lacks, what was done with it: embedded, or set in
+/// a substitute and why ([`FontNote`]).
+pub fn docx_with_fonts(
+    pages: &[Page],
+    title: &str,
+    language: Option<&str>,
+    programs: &[FontProgram],
+    descriptors: &[FontDescriptor],
+) -> (Vec<u8>, Vec<FontNote>) {
     craft_docx::set_application_name(APPLICATION);
+    let plan = Plan::new(pages, programs, descriptors);
+    let families = plan.families();
+    let renamed = plan.rename(pages);
+    let pages = renamed.as_deref().unwrap_or(pages);
+    let mut doc = word_doc(pages, &Meta { title, language, font: BODY_FONT, embedded: &families });
+    plan.apply(&mut doc);
     // Writing a document built here fails only on a hostile size the mapping already bounds; an
     // empty result is what the export returned for a package it couldn't finish.
-    craft_docx::write(&word_doc(pages, &Meta { title, language, font: FONT })).unwrap_or_default()
+    (craft_docx::write(&doc).unwrap_or_default(), plan.notes)
 }

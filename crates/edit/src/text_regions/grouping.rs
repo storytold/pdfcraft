@@ -1,9 +1,24 @@
-use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
+use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union, wraps};
+use crate::RowBreak;
+
+/// How far two rows' horizontal scales (`Tz`) may differ, as a fraction, and still be one
+/// paragraph. Writers that justify by scaling (LibreOffice) give each line its own scale, within a
+/// fraction of a percent of 100; the rewrite sets every row in the first one's scale, and a
+/// difference this small changes a line's width by less than a character.
+const SCALE_SLACK: f64 = 0.01;
+
+/// Whether two horizontal scales are the same to the eye ([`SCALE_SLACK`]).
+fn same_scale(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= SCALE_SLACK * a.abs().max(b.abs())
+}
 
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
     let at = Matrix(a.origin.tm).then(&Matrix(a.origin.ctm));
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
-    a.scope == b.scope
+    // A Tagged PDF's paragraphs decide (§14.7): text of one structure element is one plane even
+    // across marked sequences, and text of two elements never is.
+    let tagged = a.element.is_some() && b.element.is_some();
+    (if tagged { a.element == b.element } else { a.scope == b.scope })
         && a.paint == b.paint
         && a.containers == b.containers
         && [0, 2].iter().all(|axis| {
@@ -139,16 +154,35 @@ pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
         {
             // Tab leaders are a single reading row, even when the title, dots and page
             // number are separate text objects far apart. Do not merge neighbouring entries.
-            blocks.extend(group_layout(lines.get(start..offset).unwrap_or_default(), false));
+            blocks.extend(at(group_layout(lines.get(start..offset).unwrap_or_default(), false), |i| vec![start + i]));
             let mut line = first.clone();
             line.text = text;
             line.rect = row.iter().map(|line| line.rect).reduce(union).unwrap_or(first.rect);
-            blocks.extend(group_layout(std::slice::from_ref(&line), false));
+            // The entry is read as one joined line; its block stands for every line on the row.
+            let entry: Vec<usize> = (offset..offset + row.len()).collect();
+            blocks.extend(at(group_layout(std::slice::from_ref(&line), false), |_| entry.clone()));
             start = offset + row.len();
         }
         offset += row.len();
     }
-    blocks.extend(group_layout(lines.get(start..).unwrap_or_default(), false));
+    blocks.extend(at(group_layout(lines.get(start..).unwrap_or_default(), false), |i| vec![start + i]));
+    blocks
+}
+
+/// Blocks grouped from part of a page's lines, their line indexes turned into indexes into
+/// all of them by `to`, which gives the page lines a part's line stands for. Readers look rows
+/// and structure up by these indexes: left relative to the part, the blocks after a contents
+/// entry pointed at the page's first lines, and their row boxes landed outside them.
+fn at(mut blocks: Vec<TextBlock>, to: impl Fn(usize) -> Vec<usize>) -> Vec<TextBlock> {
+    for block in &mut blocks {
+        block.lines = block.lines.iter().flat_map(|&i| to(i)).collect();
+        for row in &mut block.rows {
+            *row = row.iter().flat_map(|&i| to(i)).collect();
+        }
+        for span in &mut block.spans {
+            span.1 = to(span.1).first().copied().unwrap_or(span.1);
+        }
+    }
     blocks
 }
 
@@ -237,13 +271,18 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
 
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
+    // The structure element of the row so far: untagged text between two elements' runs must not
+    // join them into one row, so a run is checked against the row's element, not only its last run.
+    let mut row_element: Option<u32> = None;
     for (i, line) in lines.iter().enumerate() {
-        let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
-            let gap = line.frame_rect()[0] - prev.frame_rect()[2];
-            // OCR words (invisible text over a scan) join only across a word space: a wider gap
-            // is a table cell or a tab stop, which a rewrite would close up.
-            let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
-            scanned
+        let element_fits = line.element.is_none() || row_element.is_none() || line.element == row_element;
+        let joins = element_fits
+            && rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
+                let gap = line.frame_rect()[0] - prev.frame_rect()[2];
+                // OCR words (invisible text over a scan) join only across a word space: a wider gap
+                // is a table cell or a tab stop, which a rewrite would close up.
+                let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
+                scanned
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
                 // A superscript or subscript run (a footnote marker, say) sits on the same visual
@@ -260,19 +299,28 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                         && (prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.max(line.size) * 0.5))
                 && gap >= -prev.size.min(line.size) * 0.2
                 && gap < prev.size.max(line.size) * 1.5
+                // Runs the CTM sets apart (every glyph placed with its own `cm`) are one row only
+                // across a word space, as they are one line: wider, they are two columns' headers.
+                && (!super::super::lines::moved(&prev.origin.ctm, &line.origin.ctm)
+                    || gap < prev.size.max(line.size) * super::super::lines::MOVED_REACH)
                 // Separate same-style text objects that merely touch or overlap, with no space
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.
                 && (prev.origin.bt_op == line.origin.bt_op
+                    // Text objects that touch inside one tagged paragraph are its runs (a period
+                    // after a link), not labels dragged together.
+                    || (prev.element.is_some() && prev.element == line.element)
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
                     || line.text.starts_with(char::is_whitespace))
-        });
+            });
         if joins && let Some(row) = rows.last_mut() {
             row.push(i);
+            row_element = row_element.or(line.element);
         } else {
             rows.push(vec![i]);
+            row_element = line.element;
         }
     }
     let mut blocks: Vec<TextBlock> = Vec::new();
@@ -292,6 +340,23 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let Some(pr) = frame_row_rect(prev_row, lines) else { return false };
             let gap = prev.frame_origin().1 - first.frame_origin().1;
             let tol = prev.size.max(first.size).max(1.0);
+            // Rows of one tagged paragraph join whatever their spacing or alignment (a short line
+            // from a hard break, a hanging indent); rows of two tagged paragraphs never do. The
+            // rewrite still needs one horizontal scale and compatible row styles.
+            match (prev.element, first.element) {
+                (Some(a), Some(b)) if a != b => return false,
+                (Some(_), Some(_)) => {
+                    // OCR lines stay apart here too (see below).
+                    return (!mixed || !(invisible(prev) || invisible(first)))
+                        && (mixed || same_style(prev, first))
+                        && same_plane(prev, first)
+                        && same_scale(prev.origin.state.scale, first.origin.state.scale)
+                        && super::super::row_style::compatible(prev_row, row, lines)
+                        && gap > 0.0
+                        && gap < tol * 3.0;
+                }
+                _ => {}
+            }
             // The block opens with a list marker and this row sits further right: the item's text
             // is at a hanging indent, so the row it wrapped onto continues it (#2564). A row at
             // the block's own left edge is already covered by the match on `pr[0]`. Both boxes are
@@ -350,7 +415,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                && same_scale(prev.origin.state.scale, first.origin.state.scale)
                 && aligned
                 && super::super::row_style::compatible(prev_row, row, lines)
                 && gap > first.size.min(prev.size) * 0.8
@@ -361,6 +426,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 text: String::new(),
                 editor_text: String::new(),
                 reflow_text: String::new(),
+                row_breaks: Vec::new(),
                 spans: Vec::new(),
                 rect,
                 base_font: first.base_font.clone(),
@@ -414,6 +480,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     }
     for block in &mut blocks {
         block.reflow_text = reflow_text(block, lines);
+        block.row_breaks = row_breaks(block, lines);
     }
     for block in blocks.iter_mut().filter(|block| block.invisible && block.lines.len() > 1) {
         // Each word counts once: neighbouring words OCR sized alike share a run.
@@ -459,6 +526,53 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     out
 }
 
+/// The breaks between `block`'s rows ([`RowBreak`]), or none when a row can't be measured or the
+/// rows don't match the editor text's lines.
+fn row_breaks(block: &TextBlock, lines: &[TextLine]) -> Vec<RowBreak> {
+    if block.editor_text.split('\n').count() != block.rows.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(block.rows.len().saturating_sub(1));
+    for pair in block.rows.windows(2) {
+        let (Some(before), Some(first)) =
+            (pair.first().and_then(|row| row_rect(row, lines)), pair.get(1).and_then(|row| row.first()).and_then(|i| lines.get(*i)))
+        else {
+            return Vec::new();
+        };
+        let marked = if first.hard_break {
+            Some(true)
+        } else if first.soft_break {
+            Some(false)
+        } else {
+            None
+        };
+        let gap = if first.soft_break { first.soft_gap } else { 1 };
+        out.push(RowBreak { before, next_word: first_word(first), marked, gap });
+    }
+    out
+}
+
+/// The box of `line`'s first word. Its ink has a box per word ([`TextLine::ink`]) when the
+/// counts agree; a glyph the ink leaves out (a ligature mapped to several letters) can split a
+/// word, and then the word takes its share of the line's width by its letters. A line of one word
+/// is the line.
+fn first_word(line: &TextLine) -> [f64; 4] {
+    let words: Vec<&str> = line.text.split_whitespace().collect();
+    let r = line.rect;
+    if words.len() <= 1 {
+        return r;
+    }
+    if line.ink.len() == words.len()
+        && let Some(first) = line.ink.first()
+    {
+        return *first;
+    }
+    let letters = |w: &str| w.chars().count() as f64;
+    let total: f64 = words.iter().map(|w| letters(w)).sum::<f64>() + (words.len() - 1) as f64;
+    let share = words.first().map_or(1.0, |w| letters(w)) / total.max(1.0);
+    [r[0], r[1], r[0] + (r[2] - r[0]) * share, r[3]]
+}
+
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`
 /// spaces — the count a `/PCSoft` marker recorded ([`TextLine::soft_gap`]), or, for a line this
 /// app did not mark (a file written elsewhere, or an older save), a single space when the
@@ -472,13 +586,9 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
         return Some(line.soft_gap);
     }
     let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
-    let next = block.rows.get(row_index).and_then(|row| row_rect(row, lines))?;
-    let size = line.size.max(1.0);
-    let slack = block.rect[2] - prev[2];
-    let width = prev[2] - prev[0];
-    // Short rows define the right edge by their own letters. A body line that fills the
-    // measure leaves almost no room for the next word.
-    (slack <= size * 0.75 && width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then_some(1)
+    // Measured on the page: `line.size` is in text space, which a matrix may scale (text set at
+    // 1 pt and scaled up).
+    wraps(prev, first_word(line), block.rect[2]).then_some(1)
 }
 
 /// The size an OCR phrase is set in. Recognize text sizes each word from its own box and a guess

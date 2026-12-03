@@ -51,7 +51,9 @@ fn nums(doc: &Document, o: &Object) -> Vec<f64> {
 }
 
 /// The colour space an operand of `cs` names: a device space, or a name in the resources'
-/// `/ColorSpace` dictionary, or (inside arrays) a family.
+/// `/ColorSpace` dictionary, or (inside arrays) a family. The abbreviations inline images use
+/// (`/G`, `/RGB`, `/CMYK`, ISO 32000-2 §8.9.7) are names a page's resources may define for
+/// spaces of their own, so they mean the device spaces only where the resources don't.
 pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8) -> Space {
     if depth > 4 {
         return Space::Gray;
@@ -59,13 +61,17 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
     let resolved = doc.resolve(operand);
     match &*resolved {
         Object::Name(n) => match n.as_slice() {
-            b"DeviceGray" | b"G" | b"CalGray" => Space::Gray,
-            b"DeviceRGB" | b"RGB" | b"CalRGB" => Space::Rgb,
-            b"DeviceCMYK" | b"CMYK" => Space::Cmyk,
+            b"DeviceGray" | b"CalGray" => Space::Gray,
+            b"DeviceRGB" | b"CalRGB" => Space::Rgb,
+            b"DeviceCMYK" => Space::Cmyk,
             b"Pattern" => Space::Pattern,
             other => match cs_res.get(other) {
                 Some(o) => space_of(doc, o, &Dict::default(), depth + 1),
-                None => Space::Gray,
+                None => match other {
+                    b"RGB" => Space::Rgb,
+                    b"CMYK" => Space::Cmyk,
+                    _ => Space::Gray,
+                },
             },
         },
         Object::Array(a) => {
@@ -176,6 +182,37 @@ fn lab(white: [f64; 3], l: f64, a: f64, b: f64) -> [f64; 3] {
         let c = clamp01(c);
         if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
     })
+}
+
+/// The colour space a `cs` or `CS` operator sets, through the `/ColorSpace` resources
+/// `cs_res`, and the colour it starts at (ISO 32000-2 §8.6.8): every component 0, which is
+/// black in the gray and RGB spaces, `[0 0 0 1]` (black) in DeviceCMYK, or full tint in a
+/// Separation or DeviceN space. A pattern starts at no plain colour.
+pub(crate) fn set_space(doc: &Document, op: &pdfcraft_content::Op, cs_res: &Dict) -> (Space, Option<[f64; 3]>) {
+    let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
+    // DeviceCMYK itself, named or through the resources; an ICC-based CMYK space starts at 0s.
+    let device_cmyk = op.operands.first().is_some_and(|o| match doc.resolve(o).as_name() {
+        Some(b"DeviceCMYK") => true,
+        Some(n) => cs_res.get(n).is_some_and(|r| doc.resolve(r).as_name() == Some(b"DeviceCMYK")),
+        None => false,
+    });
+    let initial = match &space {
+        Space::Pattern => None,
+        Space::Tint { .. } => Some(rgb(&space, &[1.0; 8])),
+        Space::Cmyk if device_cmyk => Some(rgb(&space, &[0.0, 0.0, 0.0, 1.0])),
+        _ => Some(rgb(&space, &[])),
+    };
+    (space, initial)
+}
+
+/// The colour an `sc`/`scn` (or `SC`/`SCN`) operator sets in `space`: `None` for a pattern, or
+/// when the operands are not one number per component.
+pub(crate) fn set_colour(space: &Space, op: &pdfcraft_content::Op) -> Option<[f64; 3]> {
+    if *space == Space::Pattern || op.operands.iter().any(|o| matches!(o, Object::Name(_))) {
+        return None;
+    }
+    let values: Vec<f64> = op.operands.iter().filter_map(Object::as_f64).collect();
+    (values.len() == op.operands.len() && values.len() == space.components()).then(|| rgb(space, &values))
 }
 
 /// The sRGB of `values` in `space` (missing values read as 0; a pattern reads as black).

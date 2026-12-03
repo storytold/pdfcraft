@@ -103,6 +103,9 @@ pub fn image_file_name(stem: &str, image: &pdfcraft_create::ExtractedImage, inde
     format!("{stem}_Page_{:0width$}_Image_{index:04}.{}", image.page + 1, image.extension)
 }
 
+/// A PNG of part of a page, and the box (displayed points, y up) it covers.
+pub(crate) type RegionPng = (Vec<u8>, [f64; 4]);
+
 impl Exporter {
     pub fn new(doc: &Document) -> Self {
         Self::from_source(doc.export_source())
@@ -144,6 +147,45 @@ impl Exporter {
             return Err(format!("page {}: {e}", page + 1));
         }
         encode_png(r.width, r.height, &r.rgba)
+    }
+
+    /// [`Exporter::png`], or `None` when the page draws nothing but blank paper (every pixel white
+    /// or transparent).
+    pub(crate) fn png_unless_blank(&mut self, page: usize, dpi: f64) -> Result<Option<Vec<u8>>, String> {
+        self.check(page)?;
+        let r = self.renderer.render(RenderRequest { page, scale: (dpi.clamp(18.0, 1200.0) / 72.0) as f32, ..Default::default() });
+        if let Some(e) = r.error {
+            return Err(format!("page {}: {e}", page + 1));
+        }
+        let blank = r.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0 || px[..3].iter().all(|c| *c >= 250));
+        if blank { Ok(None) } else { encode_png(r.width, r.height, &r.rgba).map(Some) }
+    }
+
+    /// The part `region` of page `page` covers (displayed points, y up from the page's foot), as a
+    /// PNG at `dpi`, and the box the picture covers (whole device pixels, so a little larger than
+    /// `region`); `None` when it draws nothing but blank paper there. At most 4096 pixels a side.
+    pub(crate) fn region_png_unless_blank(&mut self, page: usize, region: [f64; 4], dpi: f64) -> Result<Option<RegionPng>, String> {
+        self.check(page)?;
+        let Some(&(_, height)) = self.sizes.get(page) else { return Err(format!("page {} does not exist", page + 1)) };
+        if !region.iter().all(|v| v.is_finite()) || region[2] <= region[0] || region[3] <= region[1] {
+            return Err(format!("page {}: the region to draw is empty", page + 1));
+        }
+        let scale = dpi.clamp(18.0, 1200.0) / 72.0;
+        let px = |v: f64| (v * scale).clamp(0.0, f64::from(u32::MAX));
+        let (x0, y0) = (px(region[0]).floor(), px(f64::from(height) - region[3]).floor());
+        let (x1, y1) = (px(region[2]).ceil().min(x0 + 4096.0), px(f64::from(height) - region[1]).ceil().min(y0 + 4096.0));
+        let tile = pdfcraft_render::Tile { x: x0 as u32, y: y0 as u32, w: (x1 - x0).max(1.0) as u32, h: (y1 - y0).max(1.0) as u32 };
+        let r = self.renderer.render(RenderRequest { page, scale: scale as f32, tile: Some(tile), ..Default::default() });
+        if let Some(e) = r.error {
+            return Err(format!("page {}: {e}", page + 1));
+        }
+        let blank = r.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0 || px[..3].iter().all(|c| *c >= 250));
+        if blank {
+            return Ok(None);
+        }
+        let h = f64::from(height);
+        let covered = [x0 / scale, h - (y0 + f64::from(r.height)) / scale, (x0 + f64::from(r.width)) / scale, h - y0 / scale];
+        encode_png(r.width, r.height, &r.rgba).map(|png| Some((png, covered)))
     }
 
     /// Page `page` as an image file of `format`, which says the resolution it was drawn at.

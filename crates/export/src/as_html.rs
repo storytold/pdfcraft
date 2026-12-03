@@ -87,7 +87,8 @@ fn table_html(t: &Table, simple: bool) -> String {
 fn html_with_mode(pages: &[Page], title: &str, simple: bool, language: Option<&str>) -> String {
     let mut embedded: Vec<(String, &Image)> = Vec::new();
     let mut blocks: Vec<HtmlBlock<'_>> = Vec::new();
-    let items: Vec<Item<'_>> = items(pages);
+    let words = super::flow::Words::of(pages);
+    let items: Vec<Item<'_>> = items(pages, &words);
     for it in &items {
         match it {
             Item::Para(runs, lvl) => {
@@ -132,6 +133,14 @@ mod tests {
 
     fn block(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
         Block {
+            row_boxes: Vec::new(),
+            row_words: Vec::new(),
+            row_natural: Vec::new(),
+            tag_level: None,
+            cell: None,
+            rows: Vec::new(),
+            element: None,
+            font: String::new(),
             text: text.into(),
             rect: [x0, y0, x1, y1],
             size: 12.0,
@@ -146,6 +155,10 @@ mod tests {
     #[test]
     fn empty_or_control_only_runs_and_blocks_do_not_emit_empty_tags() {
         let page = Page {
+            rule_widths: Vec::new(),
+            rule_colors: Vec::new(),
+            paths: Vec::new(),
+            fills: Vec::new(),
             width: 612.0,
             height: 792.0,
             blocks: vec![
@@ -184,8 +197,8 @@ mod tests {
             rect: [0.0, 0.0, 100.0, 20.0],
             cols: vec![0.0, 50.0],
             rows: vec![vec![
-                Cell { text: "\u{1}".into(), size: 11.0, bold: true, italic: true, color: [0.0; 3], span: 1 },
-                Cell { text: "Val".into(), size: 11.0, bold: true, italic: false, color: [0.0; 3], span: 1 },
+                Cell { rect: [0.0; 4], text: "\u{1}".into(), size: 11.0, bold: true, italic: true, color: [0.0; 3], span: 1, ..Cell::default() },
+                Cell { rect: [0.0; 4], text: "Val".into(), size: 11.0, bold: true, italic: false, color: [0.0; 3], span: 1, ..Cell::default() },
             ]],
             ruled: None,
         };

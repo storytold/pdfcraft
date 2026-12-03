@@ -185,9 +185,19 @@ mod tests {
 
     #[test]
     fn flow_document_embeds_rotated_pixels_not_original_bytes() {
-        let page =
-            crate::layout::Page { width: 10.0, height: 10.0, blocks: Vec::new(), images: vec![sample(90.0)], background: None, rules: Vec::new() };
-        let (doc, _) = super::super::flow_doc(&[page], &super::super::Meta { title: "", language: None, font: "Helvetica" });
+        let page = crate::layout::Page {
+            rule_widths: Vec::new(),
+            rule_colors: Vec::new(),
+            paths: Vec::new(),
+            fills: Vec::new(),
+            width: 10.0,
+            height: 10.0,
+            blocks: Vec::new(),
+            images: vec![sample(90.0)],
+            background: None,
+            rules: Vec::new(),
+        };
+        let (doc, _) = super::super::flow_doc(&[page], &super::super::Meta { title: "", language: None, font: "Helvetica", embedded: &[] });
         let bytes = doc.media.values().next().expect("picture retained");
         let pixels = image::load_from_memory(bytes).expect("PNG").into_rgba8();
         assert_eq!(pixels.dimensions(), (1, 2));
@@ -211,10 +221,21 @@ mod tests {
     fn flow_budget_counts_reused_media_at_each_placement() {
         let im = sample(0.0);
         let cost = rtf_bytes(im.bytes.len()).expect("small");
-        let page = crate::layout::Page { width: 10.0, height: 10.0, blocks: Vec::new(), images: vec![im; 3], background: None, rules: Vec::new() };
+        let page = crate::layout::Page {
+            rule_widths: Vec::new(),
+            rule_colors: Vec::new(),
+            paths: Vec::new(),
+            fills: Vec::new(),
+            width: 10.0,
+            height: 10.0,
+            blocks: Vec::new(),
+            images: vec![im; 3],
+            background: None,
+            rules: Vec::new(),
+        };
         let (doc, omitted) = super::super::flow_doc_with_budget(
             &[page],
-            &super::super::Meta { title: "", language: None, font: "Helvetica" },
+            &super::super::Meta { title: "", language: None, font: "Helvetica", embedded: &[] },
             Budget { encoded: MAX_ENCODED - 2 * cost, raster: 0, ..Default::default() },
         );
         assert_eq!(omitted, [0]);

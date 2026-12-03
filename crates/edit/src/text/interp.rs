@@ -1,6 +1,6 @@
 use super::fallback::is_type3_fallback;
 use super::rewrite::vertical_advance;
-use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
+use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Natural, Object, Op, Rc};
 
 /// Text and graphics state captured for rewriting.
 #[derive(Clone, Debug, PartialEq)]
@@ -466,6 +466,8 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
+    /// What its visible glyphs and a space measure in its own font (see [`TextLine::natural`]).
+    pub(super) natural: Option<Natural>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -480,6 +482,8 @@ pub(super) struct Shown {
     pub(super) visual_order: bool,
     pub(super) decodable: bool,
     pub(super) scope: Option<usize>,
+    /// The block-level structure element the text is marked as part of ([`super::structure`]).
+    pub(super) element: Option<u32>,
     pub(super) paint: Paint,
     pub(super) containers: Vec<usize>,
     pub(super) logical_order: bool,
@@ -555,6 +559,23 @@ fn typical_tracking(gaps: &mut [f64], limit: f64) -> f64 {
     gaps.get(at).copied().filter(|n| n.is_finite() && *n <= limit).unwrap_or(0.0).max(0.0)
 }
 
+/// A `TJ` gap wider than this share of the text size, beyond the line's tracking, is a word space
+/// the text left out. A typeset line squeezes its spaces to about two thirds of the font's own
+/// (TeX shrinks a Times space of 0.25 em to 0.167 em); kerning inside a word stays under 0.1 em.
+const WORD_GAP_EM: f64 = 0.15;
+
+/// `TJ`'s pieces with each run of adjacent numbers summed into one.
+fn net_adjustments(pieces: Vec<Object>) -> Vec<Object> {
+    let mut out: Vec<Object> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        match (piece.as_f64(), out.last_mut()) {
+            (Some(n), Some(last)) if let Some(before) = last.as_f64() => *last = Object::Real(before + n),
+            _ => out.push(piece),
+        }
+    }
+    out
+}
+
 fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f64 {
     let mut gaps = Vec::new();
     let mut previous = false;
@@ -627,6 +648,9 @@ pub(super) struct Carry {
     /// Bytes of glyph text the rest of the page may still produce (see [`MAX_PAGE_TEXT`]).
     pub(super) text_left: usize,
     pub(super) containers: Rc<super::containers::Containers>,
+    /// For each MCID of the page's own content, its block-level structure element
+    /// ([`super::structure::page_elements`]); empty for a form, whose MCIDs are its own.
+    pub(super) elements: Rc<HashMap<i64, u32>>,
     /// The operator indices of the `Do`s, from the page down, that draw these operators.
     pub(super) at: Vec<usize>,
     /// Whether the last run ended in a space read from a gap, with the next operator a `Tj` or
@@ -670,6 +694,7 @@ impl Carry {
             layers: Vec::new(),
             text_left: MAX_PAGE_TEXT,
             containers: Rc::default(),
+            elements: Rc::default(),
             at: Vec::new(),
             gap_space: false,
         }
@@ -697,6 +722,10 @@ struct MarkedContent {
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
     actual_text: Vec<Option<(usize, usize, String)>>,
+    /// The structure element of each open sequence (its MCID's, or the enclosing one's), and the
+    /// page's MCID-to-element map.
+    elements: Vec<Option<u32>>,
+    map: Rc<HashMap<i64, u32>>,
 }
 
 impl MarkedContent {
@@ -710,6 +739,21 @@ impl MarkedContent {
         self.layers
             .push(layer.then(|| op.operands.get(1).and_then(Object::as_name).map_or_else(|| format!("@{index}").into_bytes(), <[u8]>::to_vec)));
         self.edited.push(if op.name(0) == Some(b"PCEdLine") { Some(index) } else { self.edited.last().copied().flatten() });
+        // A sequence with an MCID is a leaf of the structure tree: its element is the paragraph. One
+        // without (a nested span) is in the enclosing one; an artifact is in none (§14.8.2.2).
+        let mcid = match op.operands.get(1) {
+            Some(Object::Dict(d)) => d.get(b"MCID").and_then(Object::as_int),
+            Some(Object::Name(n)) => {
+                logical_text.and_then(|p| p.get(n)).and_then(|o| doc.dict(o)).and_then(|d| d.get(b"MCID").and_then(Object::as_int))
+            }
+            _ => None,
+        };
+        let element = match (op.name(0), mcid) {
+            (Some(b"Artifact"), _) => None,
+            (_, Some(mcid)) => self.map.get(&mcid).copied(),
+            (_, None) => self.elements.last().copied().flatten(),
+        };
+        self.elements.push(element);
         // The property list is inline or named in the resources' /Properties (§14.6.2).
         let list = logical_text.and_then(|properties| match op.operands.get(1) {
             Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
@@ -719,16 +763,21 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
+        let logical = logical.filter(|text| replaces_glyphs(text));
         self.actual_text.push(logical.map(|text| (shown_count, index, text)));
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
+        self.elements.pop();
         self.layers.pop();
         self.edited.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
             if tail.iter().any(|s| s.glyph_count > 0) {
+                // Runs that only move the pen (a numeric `TJ`) paint nothing to measure: the
+                // span's natural width is its glyph runs' alone.
+                let natural = tail.iter().filter(|s| s.glyph_count > 0).map(|s| s.natural).reduce(Natural::join).flatten();
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
@@ -744,6 +793,7 @@ impl MarkedContent {
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
                     }
+                    first.natural = natural;
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
@@ -759,6 +809,16 @@ impl MarkedContent {
             }
         }
     }
+}
+
+/// Whether an `/ActualText` string says what its glyphs mean, so it may replace them (ISO 32000-2
+/// §14.9.4). One holding U+FFFD, which Unicode reserves for a character whose value was lost (The
+/// Unicode Standard §23.8, Specials), or a control character other than tab, line feed and
+/// carriage return (general category Cc: not text) does not: the glyphs' own mapping (ToUnicode,
+/// then the encoding) reads them better. Layout programs write a tab leader's dots this way, as
+/// U+0008 and one U+FFFD per dot. An empty string still replaces: it says the glyphs mean no text.
+fn replaces_glyphs(text: &str) -> bool {
+    !text.chars().any(|c| c == char::REPLACEMENT_CHARACTER || (c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
 }
 
 struct TextRunState<'a> {
@@ -804,6 +864,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     };
     // Tc is already included in the pen advance; TJ may encode tracking instead.
     let tracking = if op.is("TJ") { tj_tracking(&pieces, &m, ts.size, ts.scale) } else { 0.0 };
+    // Adjustments side by side move the pen once, by their sum: `-160 160` between two glyphs is
+    // no gap, so neither a space nor the end of a word.
+    let pieces = net_adjustments(pieces);
     let trm0 = tm.then(&ts.ctm);
     let start = trm0.apply(0.0, ts.rise);
     let mut text = String::new();
@@ -821,6 +884,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
     let mut glyph_count = 0_usize;
+    // The advances of the visible glyphs alone (text space), and whether the font declares each.
+    let mut glyphs = 0.0;
+    let mut declared = true;
     let mut may_draw_outline = false;
     for p in &pieces {
         match p {
@@ -862,6 +928,8 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     if !blank {
+                        glyphs += m.width(code) * ts.size * ts.scale;
+                        declared &= m.width_declared(code);
                         let ink_end = x_text + m.width(code) * ts.size * ts.scale;
                         // A negative font size or `Tz` runs the glyphs backwards:
                         // the word is the union of its glyphs, whichever way they go.
@@ -881,11 +949,11 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     if vertical.is_some() {
                         // Down by n/1000 em, not scaled by `Tz`.
                         let dy = -n / 1000.0 * ts.size;
-                        if -dy > ts.size * 0.2 && !text.ends_with(' ') {
+                        if -dy > ts.size * WORD_GAP_EM && !text.ends_with(' ') {
                             text.push(' ');
                             gap_space = true;
                         }
-                        if dy.abs() > ts.size.abs() * 0.2 {
+                        if dy.abs() > ts.size.abs() * WORD_GAP_EM {
                             in_word = false;
                         }
                         y_text += dy;
@@ -893,13 +961,13 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     }
                     let dx = -n / 1000.0 * ts.size * ts.scale;
                     // A large gap inside TJ reads as a space.
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 && !text.ends_with(' ') {
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP_EM && !text.ends_with(' ') {
                         text.push(' ');
                         gap_space = true;
                     }
                     // Tracking and kerning keep a word together; a larger jump
                     // ends it (whatever the sign of the size or `Tz`).
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx < -(ts.size * ts.scale).abs() * 0.2 {
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP_EM || dx < -(ts.size * ts.scale).abs() * WORD_GAP_EM {
                         in_word = false;
                     }
                     x_text += dx;
@@ -936,6 +1004,14 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         })
         .collect();
     let size_user = (trm0.0[2].powi(2) + trm0.0[3].powi(2)).sqrt() * ts.size;
+    // Text space to user space along the baseline.
+    let along = trm0.0[0].hypot(trm0.0[1]);
+    // The font's own space (code 32, which word spacing applies to, §9.3.3), when it declares one.
+    let space =
+        (!m.composite && m.width_declared(32) && m.text_of(32).as_deref() == Some(" ")).then(|| (m.width(32) * ts.size * ts.scale * along).abs());
+    let natural = (vertical.is_none() && declared && glyph_count > 0)
+        .then(|| Natural { glyphs: (glyphs * along).abs(), space })
+        .filter(|n| n.glyphs.is_finite() && n.space.is_none_or(f64::is_finite));
     // A numeric-only TJ adjusts the current text matrix but paints no glyphs.
     // Outside an `/ActualText` replacement it must not create a phantom editable
     // line or enlarge its neighbours' boxes; inside one (such as a space gap in a
@@ -969,6 +1045,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         rect,
         frame,
         ink,
+        natural,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,
@@ -983,6 +1060,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         visual_order: m.visual_order,
         decodable,
         scope: marked.regions.last().copied().flatten(),
+        element: marked.elements.last().copied().flatten(),
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone() },
         containers: Vec::new(),
         logical_order: false,
@@ -1016,8 +1094,12 @@ pub(super) fn interpret(
     let mut stack: Vec<(Ts, Matrix, Matrix)> = std::mem::take(&mut carry.stack);
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
     let mut bt = 0usize;
-    let mut marked =
-        MarkedContent { regions: std::mem::take(&mut carry.marked), layers: std::mem::take(&mut carry.layers), ..MarkedContent::default() };
+    let mut marked = MarkedContent {
+        regions: std::mem::take(&mut carry.marked),
+        layers: std::mem::take(&mut carry.layers),
+        map: carry.elements.clone(),
+        ..MarkedContent::default()
+    };
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
