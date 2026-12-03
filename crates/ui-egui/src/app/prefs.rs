@@ -180,6 +180,7 @@ impl PdfCraftApp {
             full_screen_escape_exits: Some(self.full_screen_escape_exits),
             units: Some(self.units),
             always_default_view: Some(self.always_default_view),
+            show_form_field_reminder: Some(self.show_form_field_reminder),
             highlight_fields: Some(self.highlight_fields),
             comments_panel_closed: Some(self.comments_panel_closed),
             right_panel_closed: Some(self.right_panel_closed),
@@ -227,6 +228,7 @@ impl PdfCraftApp {
             self.comment_prefs.font_sizes().map(|(t, size)| serde_json::json!({ "tool": t.command(), "font_size": size })).collect();
         let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
         let signature = settings::Signature {
+            pad_coordinates: Some(true),
             signatures: Some({
                 let mut slots = craft::review::ui::signature::SignatureSettings::default();
                 slots.signature = self.signature.clone();
@@ -478,6 +480,9 @@ impl PdfCraftApp {
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;
         }
+        if let Some(show) = b.show_form_field_reminder {
+            self.show_form_field_reminder = show;
+        }
         if let Some(on) = b.highlight_fields {
             self.highlight_fields = on;
         }
@@ -616,9 +621,9 @@ impl PdfCraftApp {
 
     /// Saved signatures, stamps, actions and trusted certificates.
     fn apply_signature(&mut self, s: &settings::Signature) {
-        if let Some(slots) = &s.signatures {
-            self.signature = slots.signature.clone();
-            self.initials = slots.initials.clone();
+        if let Some(slots) = s.restored_slots() {
+            self.signature = slots.signature;
+            self.initials = slots.initials;
         }
         // An unreadable choice (a damaged image) falls back to the name.
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();
