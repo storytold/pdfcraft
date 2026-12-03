@@ -85,6 +85,27 @@ fn cell_pitches_look_only_at_their_rows_blocks() {
     assert!(steps <= rows * cols * cols, "{steps} steps");
 }
 
+/// Rows of text beside many blocks that can't be split into rows are each checked against them
+/// in one search, not one look at each.
+#[test]
+fn stream_rows_check_the_blocks_they_cross_in_one_search() {
+    let mut blocks = Vec::new();
+    for r in 0..1000 {
+        let y = 10.0 + r as f64 * 14.0;
+        blocks.push(block("Item", 72.0, y, 100.0, y + 10.0));
+        blocks.push(block("12.00", 300.0, y, 330.0, y + 10.0));
+    }
+    // Rotated notes, all below the rows.
+    blocks.extend((0..3000).map(|_| Block { rotation: 90.0, ..block("Note", 560.0, -400.0, 570.0, -300.0) }));
+    let steps = lookup_steps(|| {
+        crate::stream::tables(&blocks, &[]);
+    });
+    assert!(steps <= 20_000, "{steps} steps");
+    // A note beside every row still breaks them.
+    blocks.push(Block { rotation: 90.0, ..block("Margin", 560.0, 0.0, 570.0, 20_000.0) });
+    assert!(crate::stream::tables(&blocks, &[]).0.is_empty());
+}
+
 /// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
 /// that is the Word export's body face, the font its `w:docDefaults` give the text.
 #[test]

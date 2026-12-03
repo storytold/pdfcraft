@@ -62,7 +62,23 @@ pub(crate) fn tables(blocks: &[Block], _rules: &[[f64; 4]]) -> (Vec<Table>, Vec<
         return (Vec::new(), consumed);
     }
     let lines = lines(&pieces);
-    // A line a block of rows that can't be told apart reaches into can't be a table's row.
+    // A line a block of rows that can't be told apart reaches into can't be a table's row. The
+    // blocks by their bottoms, with the highest top among each and those before it: whether one
+    // spans a height is one search, however many there are.
+    let mut obstacles = obstacles;
+    obstacles.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let tops: Vec<f64> = obstacles
+        .iter()
+        .scan(f64::NEG_INFINITY, |hi, o| {
+            *hi = hi.max(o[3]);
+            Some(*hi)
+        })
+        .collect();
+    let spanned = |mid: f64| {
+        crate::layout::count_lookup_steps(1);
+        let below = obstacles.partition_point(|o| o[1] <= mid);
+        below.checked_sub(1).and_then(|k| tops.get(k)).is_some_and(|hi| mid <= *hi)
+    };
     let broken: Vec<bool> = lines
         .iter()
         .map(|cells| {
@@ -71,8 +87,7 @@ pub(crate) fn tables(blocks: &[Block], _rules: &[[f64; 4]]) -> (Vec<Table>, Vec<
                 .flat_map(|c| &c.pieces)
                 .filter_map(|&p| pieces.get(p))
                 .fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.rect[1]), hi.max(p.rect[3])));
-            let mid = (lo + hi) / 2.0;
-            obstacles.iter().any(|o| o[1] <= mid && mid <= o[3])
+            spanned((lo + hi) / 2.0)
         })
         .collect();
     let top = |l: usize| {
