@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import socket
@@ -19,6 +18,8 @@ shutil.copy2(sys.argv[1], binary)
 (root / "portable.txt").touch()
 fixture = Path("crates/ui-egui/tests/data/form.pdf").resolve()
 assert fixture.is_file()
+encryption = subprocess.check_output(["qpdf", "--show-encryption", str(fixture)], text=True)
+assert "File is not encrypted" in encryption, encryption
 queue = "CraftLogCapture"
 token = secrets.token_hex(32)
 with socket.socket() as reserved:
@@ -53,7 +54,8 @@ def connect():
     except OSError:
         return None
 
-events = {}
+events = {"fixture_print_permission": "unencrypted"}
+control = {}
 try:
     until("first desktop frame", lambda: "first UI pass finished" in logs(), 90)
     with until("control connection", connect) as conn, conn.makefile("rwb") as stream:
@@ -64,12 +66,23 @@ try:
             stream.write((json.dumps(dict(id=request_id,method=method,params=params or {}))+"\n").encode())
             stream.flush()
             resp=json.loads(stream.readline())
+            if resp.get("id") != request_id:
+                raise RuntimeError(f"{method}: reply ID differs from the request")
             if not resp.get("ok"):
                 raise RuntimeError(f"{method}: {resp.get('error')}")
             return resp.get("result")
+        def inspect(query):
+            return call("ui.inspect", {"query": query, "limit": 12})["widgets"]
+        def print_open():
+            # HostedPrint has no automation key, so ui.state.dialog is null even
+            # when the actual Print dialog is on screen.
+            widgets = inspect("Print preview image")
+            control["print_preview_widget_count"] = len(widgets)
+            return any(widget.get("label") == "Print preview image" for widget in widgets)
         def print_dialog():
-            call("ui.command", {"id":"print.dialog"})
-            until("Print dialog", lambda: call("ui.state").get("dialog"))
+            control["open_command"] = call("ui.command", {"id": "print.dialog"})
+            control["state_dialog_key"] = call("ui.state").get("dialog")
+            until("Print preview in the accessibility tree", print_open)
         def set_field(field,value):
             call("ui.dialog.set",{"dialog":"top","field":field,"value":value})
         def confirm():
@@ -77,7 +90,9 @@ try:
         def warnings(prefix):
             return [line.split(prefix,1)[1] for line in logs().splitlines() if prefix in line]
         call("auth", {"token":token})
-        until("open fixture",lambda: call("ui.state").get("active"))
+        def is_fixture_open():
+            return any(d.get("active") and d.get("path") == str(fixture) for d in call("ui.state")["documents"])
+        until("open fixture", is_fixture_open)
         print_dialog()
         # The real default queue was configured outside the app. Wait for discovery.
         def select_discovered_queue():
@@ -101,10 +116,10 @@ try:
         jobs = subprocess.check_output(["lpstat","-W","all","-o",queue],text=True).strip()
         assert not jobs,jobs
         events["cups"]={"notice":spool_message,"spool_warning":shared[0],"job_count":0}
-        until("Print dialog closed",lambda: not call("ui.state").get("dialog"))
+        until("Print dialog closed", lambda: not print_open())
         print_dialog()
         set_field("printer",None)
-        assert call("ui.state").get("dialog")
+        assert print_open()
         blocker=root/"file-in-place-of-directory"
         blocker.write_text("fixture file")
         call("ui.pick",{"save":str(blocker/"proof.pdf")})
@@ -113,22 +128,23 @@ try:
             reasons=warnings("Print dialog refused the request: ")
             if not reasons: return None
             reason=reasons[-1]
-            state=call("ui.state")
-            return reason if state.get("dialog") and reason in (state.get("notice") or "") else None
+            return reason if print_open() and inspect(reason) else None
         save_error=until("Save as PDF refusal visible and logged",held)
         assert len(warnings("Print dialog refused the request: "))==1
         assert blocker.read_text()=="fixture file"
         events["save"]={"reason":save_error,"dialog_remained_open":True}
         output=root/"saved.pdf"
+        # A held refusal remains until a form value changes.
+        set_field("copies", 2)
         call("ui.pick",{"save":str(output)})
         confirm()
-        until("successful Save as PDF retry",lambda: output.is_file() and not call("ui.state").get("dialog"))
+        until("successful Save as PDF retry",lambda: output.is_file() and not print_open())
         subprocess.run(["qpdf","--check",str(output)],check=True)
         shutil.copy2(output,results/"retry.pdf")
         before=(warnings("Print job failed: "),warnings("Print dialog refused the request: "))
         print_dialog()
         call("ui.dialog.cancel",{"dialog":"top"})
-        until("cancelled dialog",lambda: not call("ui.state").get("dialog"))
+        until("cancelled dialog",lambda: not print_open())
         assert before==(warnings("Print job failed: "),warnings("Print dialog refused the request: "))
         assert call("ui.quit").get("quitting")
         assert process.wait(timeout=20)==0
@@ -142,6 +158,8 @@ finally:
             process.kill();process.wait()
     diagnostic=[line for line in logs().splitlines() if any(p in line for p in ["shown to the user:", "Print job failed:", "Print dialog refused the request:"])]
     assert token not in str(diagnostic)
+    assert token not in str(control)
     (results/"print-warnings.txt").write_text("\n".join(diagnostic)+"\n")
     (results/"observations.json").write_text(json.dumps(events,indent=2))
+    (results/"control-summary.json").write_text(json.dumps(control, indent=2))
     print(json.dumps(events,indent=2))

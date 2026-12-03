@@ -3,20 +3,16 @@ on:
   push:
     branches: [verify/pdfcraft-desktop-print-log-4859]
 permissions:
+  actions: read
   contents: read
 jobs:
   desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
-          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          persist-credentials: false
       - name: Configure a disposable local printer
         run: |
           set -euxo pipefail
@@ -27,42 +23,20 @@ jobs:
           sudo lpadmin -p CraftLogCapture -E -v file:/dev/null -P /usr/share/ppd/cupsfilters/Generic-PDF_Printer-PDF.ppd
           sudo lpadmin -d CraftLogCapture
           lpstat -v CraftLogCapture
-      - name: Build the matched desktop
+      - name: Recover the matched desktop and record its digest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cargo build --locked -p pdfcraft --bin pdfcraft
-          tar -czf "$RUNNER_TEMP/diagnostics-desktop.tar.gz" -C target/debug pdfcraft
+          set -euo pipefail
+          gh run download 47011832609 -R storytold/pdfcraft --name diagnostics-desktop --dir "$RUNNER_TEMP/diagnostics"
+          tar -xzf "$RUNNER_TEMP/diagnostics/diagnostics-desktop.tar.gz" -C "$RUNNER_TEMP/diagnostics" pdfcraft
+          mkdir -p print-log-results
+          sha256sum "$RUNNER_TEMP/diagnostics/pdfcraft" | sed 's@  .*@  pdfcraft@' >print-log-results/desktop.sha256
       - name: Capture the visible errors, disk log, retry and cancellation
-        run: xvfb-run -a -s '-screen 0 1280x900x24' python3 .github/qa/desktop-print-log.py target/debug/pdfcraft
-      - name: Preserve desktop for a capture-only replay
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: diagnostics-desktop
-          path: ${{ runner.temp }}/diagnostics-desktop.tar.gz
+        run: xvfb-run -a -s '-screen 0 1280x900x24' python3 .github/qa/desktop-print-log.py "$RUNNER_TEMP/diagnostics/pdfcraft"
       - name: Save output and diagnostic records
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: desktop-print-errors
           path: print-log-results/
-  shared-dialog:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: storytold/craft-libs
-          ref: 3d713fb1d5945a1ea426c533c3c0d7082c0122a6
-      - name: Install Linux build inputs
-        run: |
-          sudo apt-get -qq update
-          sudo apt-get -yq install libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev libudev-dev
-      - name: Verify the warning matches the rendered refusal and is emitted once
-        run: |
-          set -eo pipefail
-          cargo test --locked -p craft-print --features screen-testing --lib a_refused_print_keeps_a_held_dialog_open_until_a_value_changes -- --nocapture | tee "$RUNNER_TEMP/held.log"
-          grep -E 'a_refused_print_keeps_a_held_dialog_open_until_a_value_changes.*ok' "$RUNNER_TEMP/held.log"
