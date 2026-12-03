@@ -667,6 +667,9 @@ impl PdfCraftApp {
                         continue;
                     }
                     if let Err(e) = app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
+                        // The parts written before this one are still there; say so before the
+                        // failure, so the user knows what landed and what did not (#7997).
+                        app.notify_split_written(&written, &dir);
                         app.notify_fmt("Couldn't write {name}: {e}", &[("name", &target), ("e", &e.to_string())]);
                         return;
                     }
@@ -1063,6 +1066,26 @@ mod tests {
         // The notice lists what was written.
         let said = crate::notices::texts(&mut app, &egui::Context::default());
         assert!(said.iter().any(|t| t.contains("a-Intro (2).pdf")), "{said:?}");
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_failed_split_write_still_lists_the_files_already_written() {
+        let out = PathBuf::from("/scripted/out");
+        let pdf = || Arc::new(b"%PDF".to_vec());
+        // The third part's write is refused; the first two still land.
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]).failing_writes(out.join("c.pdf")));
+        let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
+        app.write_split_files_then(vec![("a.pdf".into(), pdf()), ("b.pdf".into(), pdf()), ("c.pdf".into(), pdf())], "t");
+        app.process_picks(&egui::Context::default());
+        // The first two parts were written; the refused one left no file.
+        assert_eq!(files.file(&out.join("a.pdf")).as_deref(), Some(&b"%PDF"[..]));
+        assert_eq!(files.file(&out.join("b.pdf")).as_deref(), Some(&b"%PDF"[..]));
+        assert!(files.file(&out.join("c.pdf")).is_none(), "the refused write left no file");
+        // The failure notice is posted, and the parts written before it are listed.
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t.contains("Couldn't write c.pdf")), "{said:?}");
+        assert!(said.iter().any(|t| t.contains("a.pdf") && t.contains("b.pdf")), "the written files are listed: {said:?}");
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
