@@ -208,9 +208,7 @@ fn text_box(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation, name: &str
     let key = (a.page, a.index);
     if parts.allowed && !a.locked {
         let contents = a.contents.as_deref().unwrap_or_default();
-        let has_math = crate::math::parse_math_segments(contents)
-            .iter()
-            .any(|segment| matches!(segment, crate::math::MathSegment::InlineMath(_) | crate::math::MathSegment::BlockMath(_)));
+        let has_math = parts.cv.cached_math_text(contents).is_some_and(crate::math::ParsedMathText::has_math);
         let is_editing = !has_math || parts.cv.popup_editing == Some(key) || parts.cv.popup_text.as_ref().is_some_and(|(p, i, _)| (*p, *i) == key);
         if is_editing {
             let typed = parts.cv.popup_text.as_ref().filter(|(p, i, _)| (*p, *i) == key).map(|(_, _, s)| s.clone());
@@ -249,6 +247,8 @@ fn text_box(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation, name: &str
                     ui.set_width(ui.available_width());
                     if contents.trim().is_empty() {
                         ui.label(egui::RichText::new(tl!("Add a comment")).font(theme::regular(12.5)).color(parts.pal.faint));
+                    } else if let Some(parsed) = parts.cv.cached_math_text(contents) {
+                        crate::math::render_parsed_math_text(ui, parsed, theme::regular(12.5), parts.pal.ink);
                     } else {
                         crate::math::render_math_text(ui, contents, theme::regular(12.5), parts.pal.ink);
                     }
@@ -264,7 +264,12 @@ fn text_box(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation, name: &str
     } else {
         egui::Frame::NONE.fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            crate::math::render_math_text(ui, a.contents.as_deref().unwrap_or_default(), theme::regular(12.5), parts.pal.ink);
+            let contents = a.contents.as_deref().unwrap_or_default();
+            if let Some(parsed) = parts.cv.cached_math_text(contents) {
+                crate::math::render_parsed_math_text(ui, parsed, theme::regular(12.5), parts.pal.ink);
+            } else {
+                crate::math::render_math_text(ui, contents, theme::regular(12.5), parts.pal.ink);
+            }
         });
     }
 }

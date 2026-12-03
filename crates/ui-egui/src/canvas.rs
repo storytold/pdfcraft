@@ -2831,7 +2831,11 @@ fn frame_overlays(ui: &mut egui::Ui, view: &mut DocView, env: &PageEnv<'_>, prim
                 let viewport_limit = (viewport_width - 32.0).max(1.0);
                 let max_w = (crate::math::MAX_TOOLTIP_WIDTH * ui.ctx().zoom_factor()).min(viewport_limit);
                 ui.set_max_width(max_w);
-                crate::math::render_math_text(ui, &text, theme::regular(12.5), ui.visuals().text_color());
+                if let Some(parsed) = view.comments.cached_math_text(&text) {
+                    crate::math::render_parsed_math_text(ui, parsed, theme::regular(12.5), ui.visuals().text_color());
+                } else {
+                    crate::math::render_math_text(ui, &text, theme::regular(12.5), ui.visuals().text_color());
+                }
             });
         });
     }

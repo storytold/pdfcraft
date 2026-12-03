@@ -219,6 +219,8 @@ pub struct CommentView {
     /// Snapshot of `(page, index)` comment slot identity from the last `DocInfo`, used to detect
     /// when an edit removes or shifts `/Annots` entries under an active selection or editor.
     pub(crate) slots: std::collections::HashMap<(usize, usize), CommentSlot>,
+    /// Parsed math reused by comment pop-ups and hover tooltips across frames.
+    pub(crate) math_text_cache: crate::math::MathTextCache,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +270,7 @@ impl CommentView {
 
     /// Prunes comment state whose `(page, index)` slot was removed or shifted by a document change.
     pub(crate) fn document_changed(&mut self, info: &DocInfo) {
+        self.math_text_cache.clear();
         let next = Self::snapshot_slots(info);
         let page_count = info.pages.len();
         let same_slot = |page: usize, index: usize| -> bool {
@@ -463,6 +466,7 @@ impl CommentView {
     /// editor close, its unsaved text with it, rather than Save writing that text over whatever
     /// took its place; so do the pop-ups' unsaved text and drags.
     pub(crate) fn history_stepped(&mut self) {
+        self.math_text_cache.clear();
         self.clear_selection();
         self.editing = None;
         self.editor_focus = None;
@@ -490,11 +494,16 @@ impl CommentView {
         }
     }
 
+    pub(crate) fn cached_math_text(&mut self, text: &str) -> Option<&crate::math::ParsedMathText> {
+        self.math_text_cache.get(text)
+    }
+
     /// An edit other than a deletion just ran: `before` are the comments at [`Self::popup_keys`]
     /// until then, `after` the document's annotations now. When pages moved, came or went, a pop-up's (page, index)
     /// may now name another comment: what was typed in that pop-up and not saved, and a window
     /// being dragged or resized, are dropped rather than written to whatever took its place.
     pub(crate) fn popups_after_edit(&mut self, before: &[Annotation], after: &[Annotation]) {
+        self.math_text_cache.clear();
         // The same comment: its kind, author and `/NM`, at that place before and after.
         let who = |list: &[Annotation], k: (usize, usize)| {
             list.iter().find(|a| (a.page, a.index) == k).map(|a| (a.subtype.clone(), a.author.clone(), a.name.clone()))

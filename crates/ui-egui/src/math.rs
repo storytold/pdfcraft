@@ -11,12 +11,14 @@
 //! Adheres strictly to the never-crash rule: no panics, no unwrap/expect outside tests,
 //! bounded recursion, safe slicing, and graceful fallback to raw text on malformed input.
 
+use std::{collections::HashMap, sync::Arc};
+
 use egui::{Color32, FontId, Pos2, Response, Ui, Vec2, vec2};
 
 use crate::math_symbols::{self, AtomClass};
 
 /// Maximum source size parsed as math; larger comment bodies remain plain text.
-const MAX_MATH_INPUT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_MATH_INPUT_BYTES: usize = 64 * 1024;
 
 // ─── Segment parser ───────────────────────────────────────────────────────────
 
@@ -939,41 +941,106 @@ pub fn format_latex_math(latex: &str) -> Result<String, &'static str> {
     Ok(text.trim().to_string())
 }
 
+#[derive(Clone, Debug)]
+enum ParsedMathSegment {
+    PlainText(String),
+    InlineMath(Result<Arc<MathNode>, String>),
+    BlockMath(Result<Arc<MathNode>, String>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedMathText {
+    segments: Vec<ParsedMathSegment>,
+    accessible_text: String,
+    has_math: bool,
+}
+
+impl ParsedMathText {
+    fn parse(text: &str) -> Self {
+        let mut segments = Vec::new();
+        let mut accessible_text = String::with_capacity(text.len());
+        let mut has_math = false;
+
+        for segment in parse_math_segments(text) {
+            match segment {
+                MathSegment::PlainText(plain) => {
+                    accessible_text.push_str(plain);
+                    segments.push(ParsedMathSegment::PlainText(plain.to_owned()));
+                }
+                MathSegment::InlineMath(formula) => {
+                    has_math = true;
+                    match parse_math_ast(formula) {
+                        Ok(node) => {
+                            accessible_text.push_str(node_to_text(&node).trim());
+                            segments.push(ParsedMathSegment::InlineMath(Ok(Arc::new(node))));
+                        }
+                        Err(_) => {
+                            let fallback = format!("${formula}$");
+                            accessible_text.push_str(&fallback);
+                            segments.push(ParsedMathSegment::InlineMath(Err(fallback)));
+                        }
+                    }
+                }
+                MathSegment::BlockMath(formula) => {
+                    has_math = true;
+                    match parse_math_ast(formula) {
+                        Ok(node) => {
+                            accessible_text.push('\n');
+                            accessible_text.push_str(node_to_text(&node).trim());
+                            accessible_text.push('\n');
+                            segments.push(ParsedMathSegment::BlockMath(Ok(Arc::new(node))));
+                        }
+                        Err(_) => {
+                            let fallback = format!("$${formula}$$");
+                            accessible_text.push_str(&fallback);
+                            segments.push(ParsedMathSegment::BlockMath(Err(fallback)));
+                        }
+                    }
+                }
+            }
+        }
+
+        Self { segments, accessible_text, has_math }
+    }
+
+    pub(crate) fn has_math(&self) -> bool {
+        self.has_math
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MathTextCache {
+    entries: HashMap<String, ParsedMathText>,
+}
+
+impl MathTextCache {
+    const MAX_ENTRIES: usize = 32;
+
+    pub(crate) fn get(&mut self, text: &str) -> Option<&ParsedMathText> {
+        if text.len() > MAX_MATH_INPUT_BYTES {
+            return None;
+        }
+        if !self.entries.contains_key(text) {
+            if self.entries.len() >= Self::MAX_ENTRIES {
+                self.entries.clear();
+            }
+            self.entries.insert(text.to_owned(), ParsedMathText::parse(text));
+        }
+        self.entries.get(text)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 /// Formats text by converting any LaTeX formulas ($ ... $ and $$ ... $$) into
 /// formatted mathematical notation.
 pub fn format_text_with_math(text: &str) -> String {
-    let segments = parse_math_segments(text);
-    if segments.is_empty() {
-        return String::new();
+    if text.len() > MAX_MATH_INPUT_BYTES {
+        return text.to_owned();
     }
-
-    let mut out = String::with_capacity(text.len());
-    for seg in segments {
-        match seg {
-            MathSegment::PlainText(s) => out.push_str(s),
-            MathSegment::InlineMath(formula) => match format_latex_math(formula) {
-                Ok(f) => out.push_str(&f),
-                Err(_) => {
-                    out.push('$');
-                    out.push_str(formula);
-                    out.push('$');
-                }
-            },
-            MathSegment::BlockMath(formula) => match format_latex_math(formula) {
-                Ok(f) => {
-                    out.push('\n');
-                    out.push_str(&f);
-                    out.push('\n');
-                }
-                Err(_) => {
-                    out.push_str("$$");
-                    out.push_str(formula);
-                    out.push_str("$$");
-                }
-            },
-        }
-    }
-    out
+    ParsedMathText::parse(text).accessible_text
 }
 
 // ─── 2D Layout & Rendering ────────────────────────────────────────────────────
@@ -1555,7 +1622,7 @@ pub const MAX_TOOLTIP_WIDTH: f32 = 440.0;
 
 enum InlineContent {
     Text(String),
-    Math(MathNode),
+    Math(Arc<MathNode>),
 }
 
 struct InlineItem {
@@ -1576,7 +1643,7 @@ struct InlineLine {
 
 enum RenderBlock {
     Inline(Vec<InlineLine>),
-    Display(MathNode, MathBox, FontId),
+    Display(Arc<MathNode>, MathBox, FontId),
     DisplayText(String, MathBox, FontId),
 }
 
@@ -1695,18 +1762,26 @@ fn layout_inline(ui: &Ui, pieces: Vec<InlineContent>, font: &FontId, math_font: 
 /// Inherits the given `font` and `color`, ensuring proper contrast and scaling across
 /// light popup boxes and dark hover tooltips.
 pub fn render_math_text(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
-    let segments = parse_math_segments(text);
+    if text.len() > MAX_MATH_INPUT_BYTES {
+        let text_scale = (font.size / 12.5 * ui.ctx().zoom_factor()).max(0.5);
+        let viewport_limit = (ui.ctx().content_rect().width() - 32.0).max(1.0);
+        ui.set_max_width((MAX_TOOLTIP_WIDTH * text_scale).min(viewport_limit));
+        return ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).wrap());
+    }
+    let parsed = ParsedMathText::parse(text);
+    render_parsed_math_text(ui, &parsed, font, color)
+}
+
+pub(crate) fn render_parsed_math_text(ui: &mut Ui, parsed: &ParsedMathText, font: FontId, color: Color32) -> Response {
     let text_scale = (font.size / 12.5 * ui.ctx().zoom_factor()).max(0.5);
     let viewport_limit = (ui.ctx().content_rect().width() - 32.0).max(1.0);
     let max_width = (MAX_TOOLTIP_WIDTH * text_scale).min(viewport_limit);
     ui.set_max_width(max_width);
-    if segments.is_empty() {
+    if parsed.segments.is_empty() {
         return ui.allocate_response(Vec2::ZERO, egui::Sense::hover());
     }
-
-    let has_math = segments.iter().any(|s| matches!(s, MathSegment::InlineMath(_) | MathSegment::BlockMath(_)));
-    if !has_math {
-        return ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).wrap());
+    if !parsed.has_math {
+        return ui.add(egui::Label::new(egui::RichText::new(&parsed.accessible_text).font(font).color(color)).wrap());
     }
 
     let available_width = ui.available_width().min(max_width).max(1.0);
@@ -1719,17 +1794,16 @@ pub fn render_math_text(ui: &mut Ui, text: &str, font: FontId, color: Color32) -
         }
     };
 
-    for segment in segments {
+    for segment in &parsed.segments {
         match segment {
-            MathSegment::PlainText(plain) => append_plain_pieces(plain, &mut inline_pieces),
-            MathSegment::InlineMath(formula) => match parse_math_ast(formula) {
-                Ok(node) => inline_pieces.push(InlineContent::Math(node)),
-                Err(_) => append_plain_pieces(&format!("${formula}$"), &mut inline_pieces),
-            },
-            MathSegment::BlockMath(formula) => {
+            ParsedMathSegment::PlainText(plain) => append_plain_pieces(plain, &mut inline_pieces),
+            ParsedMathSegment::InlineMath(Ok(node)) => inline_pieces.push(InlineContent::Math(Arc::clone(node))),
+            ParsedMathSegment::InlineMath(Err(fallback)) => append_plain_pieces(fallback, &mut inline_pieces),
+            ParsedMathSegment::BlockMath(parsed_node) => {
                 flush_inline(&mut inline_pieces, &mut blocks);
-                match parse_math_ast(formula) {
+                match parsed_node {
                     Ok(node) => {
+                        let node = Arc::clone(node);
                         let mut display_font = math_font.clone();
                         let mut measured = measure_node(ui, &node, &display_font);
                         for _ in 0..5 {
@@ -1741,18 +1815,17 @@ pub fn render_math_text(ui: &mut Ui, text: &str, font: FontId, color: Color32) -
                         }
                         blocks.push(RenderBlock::Display(node, measured, display_font));
                     }
-                    Err(_) => {
-                        let fallback = format!("$${formula}$$");
+                    Err(fallback) => {
                         let mut fallback_font = font.clone();
-                        let mut measured = measure_text(ui, &fallback, &fallback_font);
+                        let mut measured = measure_text(ui, fallback, &fallback_font);
                         for _ in 0..5 {
                             if measured.width <= available_width || measured.width <= 0.0 {
                                 break;
                             }
                             fallback_font.size *= (available_width / measured.width).clamp(0.1, 0.95);
-                            measured = measure_text(ui, &fallback, &fallback_font);
+                            measured = measure_text(ui, fallback, &fallback_font);
                         }
-                        blocks.push(RenderBlock::DisplayText(fallback, measured, fallback_font));
+                        blocks.push(RenderBlock::DisplayText(fallback.clone(), measured, fallback_font));
                     }
                 }
             }
@@ -1778,8 +1851,7 @@ pub fn render_math_text(ui: &mut Ui, text: &str, font: FontId, color: Color32) -
         })
         .sum::<f32>();
     let (rect, response) = ui.allocate_exact_size(vec2(content_width, total_height), egui::Sense::hover());
-    let accessible_text = format_text_with_math(text);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible_text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &parsed.accessible_text));
     let mut y = rect.min.y;
     for block in blocks {
         match block {
@@ -1852,6 +1924,32 @@ mod tests {
         );
         let formatted = format_text_with_math(input);
         assert_eq!(formatted, "Given KB ⊨ α, we conclude that α is valid.");
+    }
+
+    #[test]
+    fn parsed_math_cache_reuses_formula_and_accessible_text() {
+        let input = "($KB \\models \\alpha$)";
+        let mut cache = MathTextCache::default();
+        let first = cache.get(input).expect("short math text is cached");
+        assert_eq!(first.accessible_text, "(KB ⊨ α)");
+        let ParsedMathSegment::InlineMath(Ok(first_node)) = &first.segments[1] else {
+            panic!("expected a parsed inline formula");
+        };
+        let first_node = Arc::clone(first_node);
+
+        let second = cache.get(input).expect("unchanged text remains cached");
+        let ParsedMathSegment::InlineMath(Ok(second_node)) = &second.segments[1] else {
+            panic!("expected a parsed inline formula");
+        };
+        assert!(Arc::ptr_eq(&first_node, second_node));
+
+        cache.clear();
+        let changed = cache.get("($KB \\models \\beta$)").expect("edited text is cached");
+        assert_eq!(changed.accessible_text, "(KB ⊨ β)");
+        let ParsedMathSegment::InlineMath(Ok(changed_node)) = &changed.segments[1] else {
+            panic!("expected a parsed inline formula");
+        };
+        assert!(!Arc::ptr_eq(&first_node, changed_node));
     }
 
     #[test]
