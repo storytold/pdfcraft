@@ -463,12 +463,12 @@ fn group(pages: &[Page], running: &mut Running, places: &[Vec<Option<u64>>], ima
 
 /// The rules (with their colours) of `page` that go with `band`: all of them for the body
 /// (`None`), those in the band for a part.
-fn rules_in(page: &Page, band: Option<Band>) -> impl Iterator<Item = ([f64; 4], Option<[f64; 3]>)> + '_ {
+fn rules_in(page: &Page, band: Option<Band>) -> impl Iterator<Item = ([f64; 4], Option<[f64; 3]>, f64)> + '_ {
     page.rules
         .iter()
         .enumerate()
-        .map(|(k, r)| (*r, page.rule_colors.get(k).copied().flatten()))
-        .filter(move |(r, _)| band.is_none() || self::band(*r, page.height) == band)
+        .map(|(k, r)| (*r, page.rule_colors.get(k).copied().flatten(), page.rule_widths.get(k).copied().unwrap_or(f64::NAN)))
+        .filter(move |(r, _, _)| band.is_none() || self::band(*r, page.height) == band)
 }
 
 /// `page` with only its items in `band` (`Some`) or only its body items (`None`).
@@ -480,8 +480,10 @@ pub(crate) fn split(page: &Page, running: &Running, index: usize, band: Option<B
         // Rules and fills stay with the body: they place tables and shade paragraphs there. A
         // part keeps the rules and fills in its band, which border and shade its paragraphs (a
         // line over a footer, a page number set on a coloured band).
-        rules: rules_in(page, band).map(|(r, _)| r).collect(),
-        rule_colors: rules_in(page, band).map(|(_, c)| c).collect(),
+        rules: rules_in(page, band).map(|(r, _, _)| r).collect(),
+        rule_colors: rules_in(page, band).map(|(_, c, _)| c).collect(),
+        // Each kept rule's width with it; a width the page doesn't give stays unknown.
+        rule_widths: if band.is_none() { page.rule_widths.clone() } else { rules_in(page, band).map(|(_, _, w)| w).collect() },
         fills: page.fills.iter().filter(|f| band.is_none() || self::band(f.rect, page.height) == band).copied().collect(),
         ..page.clone()
     }
@@ -643,6 +645,20 @@ mod tests {
             (1..=3).map(|p| page(vec![block(&format!("Invoice 712 | Page {p}"), 770.0), block("Body text.", 400.0)], Vec::new())).collect();
         assert_eq!(detect(&same).parts(Band::Header).sources, [0]);
         assert_eq!(fold_page("Page 12 of 120", 12), "Page # of 120");
+    }
+
+    /// A part's rules keep their own widths: a header rule after a thick body rule is as thin
+    /// as the page draws it.
+    #[test]
+    fn a_parts_rules_keep_their_widths() {
+        let p = Page {
+            rules: vec![[72.0, 400.0, 540.0, 404.0], [72.0, 760.0, 540.0, 761.0]],
+            rule_widths: vec![4.0, 1.0],
+            ..page(Vec::new(), Vec::new())
+        };
+        let header = split(&p, &Running::default(), 0, Some(Band::Header));
+        assert_eq!((header.rules.len(), header.rule_widths), (1, vec![1.0]));
+        assert_eq!(split(&p, &Running::default(), 0, None).rule_widths, [4.0, 1.0]);
     }
 
     #[test]
