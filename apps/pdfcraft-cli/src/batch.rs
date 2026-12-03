@@ -1,7 +1,5 @@
 //! Friendly flags for the same folder-job tool exposed by `run` and MCP.
 
-use craft::atomic::atomic_write;
-
 use serde_json::json;
 
 use std::path::{Path, PathBuf};
