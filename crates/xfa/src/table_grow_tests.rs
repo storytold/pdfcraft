@@ -112,6 +112,17 @@ fn a_right_to_left_row_starts_in_the_rightmost_column() {
     }
 }
 
+/// A table has at most 256 columns. A right-to-left row with more cells keeps those columns'
+/// edges, its first cell in the last; a cell past them goes after them, over none of them.
+#[test]
+fn a_right_to_left_row_longer_than_the_table_keeps_its_columns() {
+    let cells: Vec<String> = (0..=256).map(|n| cell(&format!("c{n}"), "2pt", "")).collect();
+    let all = boxes(&table("", &[row("rl-row", &cells)]));
+    let (first, last, past) = (find(&all, "c0"), find(&all, "c255"), find(&all, "c256"));
+    assert!(near(first.x, last.x + 255.0 * 2.0), "the first cell is in the last column: {first:?} {last:?}");
+    assert!(past.x >= first.x + first.w - 1e-6, "the cell past the columns goes after them: {first:?} {past:?}");
+}
+
 #[test]
 fn a_short_right_to_left_row_starts_in_the_tables_rightmost_column() {
     let full = format!(r#"<subform layout="row">{}{}{}</subform>"#, cell("l1", "72pt", "1"), cell("l2", "72pt", "2"), cell("l3", "72pt", "3"));

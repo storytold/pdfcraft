@@ -102,13 +102,15 @@ pub(super) fn spans(row: &Subform, ncols: usize) -> Vec<(usize, usize, usize)> {
 }
 
 /// [`spans`] with each first column counted from the table's left edge: a right-to-left row's
-/// first cell covers the table's last columns (XFA 3.3, "Tables", p. 328). A cell reaching
-/// past the table's `ncols` keeps its row-order column.
+/// first cell covers the table's last columns (XFA 3.3, "Tables", p. 328). In such a row a cell
+/// reaching past the table's `ncols` covers the columns it has left, from the first; a cell
+/// starting past them keeps its row-order column.
 pub(super) fn physical_spans(row: &Subform, ncols: usize, right_to_left: bool) -> Vec<(usize, usize, usize)> {
     spans(row, ncols)
         .into_iter()
         .map(|(i, col, n)| match col.checked_add(n) {
             Some(end) if right_to_left && end <= ncols => (i, ncols - end, n),
+            _ if right_to_left && col < ncols => (i, 0, ncols - col),
             _ => (i, col, n),
         })
         .collect()
