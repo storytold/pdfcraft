@@ -15838,9 +15838,8 @@ fn doc_optimize_lossless_preset_preserves_image_bytes_and_appearance() {
     use pdfcraft_cos::{Document, ObjRef, Object};
     use std::sync::Arc;
     let dir = workdir("lossless-optimize");
-    let mut jpeg = Vec::new();
     let pixels = (0..128 * 128).flat_map(|i| [(i % 128) as u8, (i / 128) as u8, 180]).collect::<Vec<_>>();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&pixels, 128, 128, image::ExtendedColorType::Rgb8).unwrap();
+    let jpeg = encode_jpeg_dpi(128, 128, craft_image_codecs::ChannelLayout::Rgb, pixels, 95, 300.0);
     std::fs::write(dir.join("image.jpg"), &jpeg).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_create", json!({"from":"images", "paths":["image.jpg"]}))["doc"].as_u64().unwrap();
