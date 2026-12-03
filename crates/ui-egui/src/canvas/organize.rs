@@ -235,7 +235,10 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         .invert_middle(cx.invert_middle)
         .reveal(reveal)
         .show(cx.ui);
-    if !seeded || shown.items != [current] {
+    // A pick the grid reported is the view's own, even one equal to the shown current page: a plain click on a tile
+    // moves the current page at its press and picks the tile when the press ends as a click, a pass later.
+    let picked = out.events.iter().any(|event| matches!(event, ThumbnailEvent::Selection(_)));
+    if !seeded || picked || shown.items != [current] {
         view.selected = shown;
     }
     view.middle_scrolling = out.auto_scrolling;
