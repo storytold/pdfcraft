@@ -297,6 +297,19 @@ fn probe_fresh(found: bool, at: Instant, now: Instant) -> bool {
     found || now.duration_since(at) < NEGATIVE_TTL
 }
 
+/// How long the packs a found Tesseract reported are offered before they are read again. The
+/// engine itself stays remembered for the session; only what the Document language list
+/// offers follows a pack installed or removed while the app runs, without a restart.
+#[cfg(not(target_arch = "wasm32"))]
+const PACKS_TTL: Duration = Duration::from_secs(30);
+
+/// Whether the packs read at `at` are due to be read again (split out so tests can pass the
+/// clock).
+#[cfg(not(target_arch = "wasm32"))]
+fn packs_due(at: Instant, now: Instant) -> bool {
+    now.duration_since(at) >= PACKS_TTL
+}
+
 /// The remembered Tesseract probe (one slot: the last location asked about).
 #[cfg(not(target_arch = "wasm32"))]
 static TESSERACT_PROBE: Mutex<Option<CachedTesseract>> = Mutex::new(None);
@@ -322,12 +335,61 @@ fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     }
     let key = configured.map(str::to_string);
     // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
-    let found = match configured {
-        Some(path) => pdfcraft_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
-        None => pdfcraft_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
-    };
+    let found = probe_tesseract(configured);
     *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedTesseract { key, found: found.clone(), at: Instant::now() });
     found
+}
+
+/// Ask the program at `configured` (else the one on the PATH) for its packs: a `--list-langs`
+/// process, up to the timeout. Reads and writes no cache.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_tesseract(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
+    match configured {
+        Some(path) => pdfcraft_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
+        None => pdfcraft_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
+    }
+}
+
+/// Put the answer of a second probe into the entry of an engine that was found: the engine
+/// that probe found, with the packs it reports now, or, when it failed, the engine already
+/// there (a found engine is remembered for the session, so a failed second probe changes
+/// nothing). Either way the packs count as read at `now`, so a program that stopped answering
+/// is not asked again on every frame.
+#[cfg(not(target_arch = "wasm32"))]
+fn relist(entry: &mut CachedTesseract, again: Option<Arc<dyn Recognizer>>, now: Instant) {
+    if again.is_some() {
+        entry.found = again;
+    }
+    entry.at = now;
+}
+
+/// Read a found Tesseract's packs again once [`PACKS_TTL`] has passed since they were read:
+/// one background thread runs the probe (the interface never waits on a process) and
+/// [`relist`] stores its answer. Until it lands the list read before stays the answer.
+#[cfg(not(target_arch = "wasm32"))]
+fn relist_packs_when_due(configured: Option<&str>) {
+    let found_here = |c: &CachedTesseract, configured: Option<&str>| c.key.as_deref() == configured && c.found.is_some();
+    let due = TESSERACT_PROBE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|c| found_here(c, configured) && packs_due(c.at, Instant::now()));
+    if !due || PROBING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let configured = configured.map(str::to_string);
+    let started = std::thread::Builder::new().name("pdfcraft-tesseract-packs".into()).spawn(move || {
+        let again = probe_tesseract(configured.as_deref());
+        // The entry may have been replaced while the probe ran (another location was asked
+        // about): only the entry this probe was started for takes its answer.
+        if let Some(entry) = TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|c| found_here(c, configured.as_deref())) {
+            relist(entry, again, Instant::now());
+        }
+        PROBING.store(false, std::sync::atomic::Ordering::Release);
+    });
+    if started.is_err() {
+        PROBING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// What the UI may know about the Tesseract probe without waiting for it.
@@ -665,7 +727,9 @@ pub fn language_for(engine: EngineChoice, language: &str) -> &'static str {
 /// languages, and with Tesseract chosen also the allow-listed languages whose pack the
 /// installed program reports (#7496). Called on the UI thread every frame, so it never waits
 /// on a process: until the background probe lands (see [`engine_probe_running`]) only the
-/// built-in languages are listed.
+/// built-in languages are listed, and the packs are read again in the background every
+/// [`PACKS_TTL`] while the list is asked for, so a pack installed while the app runs is
+/// offered without a restart.
 pub fn document_languages(engine: EngineChoice) -> Vec<(&'static str, &'static str)> {
     #[cfg(not(target_arch = "wasm32"))]
     if engine == EngineChoice::Tesseract {
@@ -673,7 +737,8 @@ pub fn document_languages(engine: EngineChoice) -> Vec<(&'static str, &'static s
         if let Probe::Known(Some(tesseract)) = tesseract_engine_now(configured.as_deref()) {
             // The probe that found the program already listed its packs, and Tesseract's
             // `languages` reports them under their tessdata names (`ara`): this reads that
-            // list and starts no process.
+            // list and waits on no process.
+            relist_packs_when_due(configured.as_deref());
             let installed: Vec<String> = tesseract.languages().into_iter().map(|(pack, _)| pack).collect();
             return languages_with(&installed);
         }
@@ -1528,6 +1593,69 @@ mod tests {
         assert!(!probe_fresh(false, old, now), "past the TTL the probe is retried");
         assert!(probe_fresh(false, now - Duration::from_secs(5), now), "a fresh failure is not re-probed");
         assert!(probe_fresh(true, old, now), "a found engine is kept");
+    }
+
+    /// The packs of a found engine are read again once [`PACKS_TTL`] has passed, and a second
+    /// probe never loses the engine: its answer replaces the engine when it found one, and a
+    /// failed one leaves the engine there (found: for the session). Both count as a reading,
+    /// so a program that stopped answering is not asked again at once.
+    #[test]
+    fn a_found_engines_packs_are_read_again_and_the_engine_is_kept() {
+        let now = Instant::now();
+        let old = now.checked_sub(Duration::from_secs(31)).unwrap();
+        assert!(packs_due(old, now), "past the TTL the packs are read again");
+        assert!(!packs_due(now - Duration::from_secs(5), now), "a fresh reading is not repeated");
+
+        let first: Arc<dyn Recognizer> = Arc::new(Fake::new());
+        let second: Arc<dyn Recognizer> = Arc::new(Fake::new());
+        let mut entry = CachedTesseract { key: None, found: Some(first.clone()), at: old };
+        relist(&mut entry, None, now);
+        assert!(entry.found.as_ref().is_some_and(|e| Arc::ptr_eq(e, &first)), "a failed second probe keeps the engine");
+        assert!(!packs_due(entry.at, now), "and counts as a reading");
+        entry.at = old;
+        relist(&mut entry, Some(second.clone()), now);
+        assert!(entry.found.as_ref().is_some_and(|e| Arc::ptr_eq(e, &second)), "a second probe that answers replaces it");
+        assert!(!packs_due(entry.at, now));
+    }
+
+    /// A pack installed while the app runs is offered once the packs are read again, and a
+    /// program that stops answering afterwards takes nothing away. The fake program lists the
+    /// packs named in a file beside it, so the test can install one; it needs a Unix shell,
+    /// like the other process fixtures.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_installed_while_the_app_runs_is_offered_once_the_packs_are_read_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-packs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("fake-tesseract");
+        std::fs::write(&program, "#!/bin/sh\necho 'List of available languages in \"/tessdata/\":'\ncat \"$0.packs\"\n").unwrap();
+        let mut perms = std::fs::metadata(&program).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&program, perms).unwrap();
+        let packs = dir.join("fake-tesseract.packs");
+        let configured = program.to_string_lossy().into_owned();
+        let offered = |entry: &CachedTesseract| {
+            let installed: Vec<String> = entry.found.as_ref().expect("the engine is there").languages().into_iter().map(|(pack, _)| pack).collect();
+            languages_with(&installed)
+        };
+
+        std::fs::write(&packs, "eng\nosd\n").unwrap();
+        let now = Instant::now();
+        let mut entry = CachedTesseract { key: Some(configured.clone()), found: probe_tesseract(Some(&configured)), at: now };
+        assert_eq!(offered(&entry), vec![("en", "English")]);
+
+        std::fs::write(&packs, "ara\neng\nosd\n").unwrap();
+        relist(&mut entry, probe_tesseract(Some(&configured)), now);
+        assert_eq!(offered(&entry), vec![("en", "English"), ("ar", "Arabic")]);
+
+        // The program lists nothing now, so the probe fails: what was offered stays.
+        std::fs::write(&packs, "").unwrap();
+        let again = probe_tesseract(Some(&configured));
+        assert!(again.is_none(), "a program that lists no packs is not found");
+        relist(&mut entry, again, now);
+        assert_eq!(offered(&entry), vec![("en", "English"), ("ar", "Arabic")]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `ocr_status` and a job judge the same location: one named by the job's settings is the
