@@ -632,9 +632,10 @@ impl crate::Document {
 
     /// Pages with no text and no pictures that still draw something (lettering set as outlines, a
     /// drawing) keep it as a lossless picture of the whole page, at [`DRAWN_PAGE_DPI`]: their text
-    /// can't be read, and the export would otherwise leave them blank. Returns the pages it could
-    /// not picture (past [`MAX_DRAWN_PAGES`], or a render that failed).
-    fn picture_drawn_pages(&self, pages: &mut [pdfcraft_export::Page]) -> Vec<usize> {
+    /// can't be read, and the export would otherwise leave them blank. Each picture is charged to
+    /// `room`, the bytes left of [`MAX_EXPORT_IMAGE_BYTES`] ([`image_room`]). Returns the pages it
+    /// could not picture (past [`MAX_DRAWN_PAGES`] or `room`, or a render that failed).
+    pub(crate) fn picture_drawn_pages(&self, pages: &mut [pdfcraft_export::Page], room: &mut usize) -> Vec<usize> {
         let mut exporter: Option<crate::export::Exporter> = None;
         let (mut pictured, mut missed) = (0usize, Vec::new());
         for (i, page) in pages.iter_mut().enumerate() {
@@ -648,6 +649,11 @@ impl crate::Document {
             let ex = exporter.get_or_insert_with(|| crate::export::Exporter::new(self));
             match ex.png_unless_blank(i, DRAWN_PAGE_DPI) {
                 Ok(Some(png)) => {
+                    let Some(left) = room.checked_sub(png.len()) else {
+                        missed.push(i);
+                        continue;
+                    };
+                    *room = left;
                     let (w, h) = (page.width, page.height);
                     page.images.push(pdfcraft_export::Image {
                         ext: "png",
@@ -675,8 +681,9 @@ impl crate::Document {
     /// [`MAX_DRAWN_FIGURES`]; a page that can't be drawn without its text keeps its figures as
     /// they were. Figures the page draws with curves or slanted lines among their parts (a pie or
     /// line chart, [`pdfcraft_export::drawn_path_figures`]), wherever their artwork is, are
-    /// pictured the same way, with the labels set around them.
-    pub(crate) fn picture_drawn_figures(&self, pages: &mut [pdfcraft_export::Page]) {
+    /// pictured the same way, with the labels set around them. Each picture is charged to `room`
+    /// ([`Self::picture_drawn_pages`]); a figure past it keeps its drawing and labels as they are.
+    pub(crate) fn picture_drawn_figures(&self, pages: &mut [pdfcraft_export::Page], room: &mut usize) {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
         let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
         let mut count = 0usize;
@@ -720,6 +727,8 @@ impl crate::Document {
             let Some(page) = pages.get_mut(i) else { continue };
             for region in regions {
                 let Ok(Some((png, rect))) = ex.region_png_unless_blank(i, region, DRAWN_FIGURE_DPI) else { continue };
+                let Some(left) = room.checked_sub(png.len()) else { continue };
+                *room = left;
                 // Beneath the pictures the page draws in it, which stay as they are.
                 let at =
                     page.images.iter().position(|im| im.rect[0] < rect[2] && rect[0] < im.rect[2] && im.rect[1] < rect[3] && rect[1] < im.rect[3]);
@@ -737,8 +746,9 @@ impl crate::Document {
     /// (a "tip" sign, [`pdfcraft_export::drawn_icons`]) become a picture of the icon with its
     /// words, at [`DRAWN_FIGURE_DPI`], which Word floats beside the paragraph that wraps around
     /// it. The page's text, boxes and lines inside it go with the picture. At most
-    /// [`MAX_DRAWN_ICONS`].
-    pub(crate) fn picture_drawn_icons(&self, pages: &mut [pdfcraft_export::Page]) {
+    /// [`MAX_DRAWN_ICONS`]. Each picture is charged to `room` ([`Self::picture_drawn_pages`]); an
+    /// icon past it keeps its drawing and words as they are.
+    pub(crate) fn picture_drawn_icons(&self, pages: &mut [pdfcraft_export::Page], room: &mut usize) {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return };
         let mut found: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
         let mut count = 0usize;
@@ -777,6 +787,8 @@ impl crate::Document {
                 // At the icon's own box: the picture's whole pixels reach a little past it, which
                 // would set it over the text beside it.
                 let Ok(Some((png, _))) = ex.region_png_unless_blank(i, region, DRAWN_FIGURE_DPI) else { continue };
+                let Some(left) = room.checked_sub(png.len()) else { continue };
+                *room = left;
                 let rect = region;
                 page.images.push(pdfcraft_export::Image {
                     ext: "png",
@@ -808,10 +820,12 @@ impl crate::Document {
         let images = !matches!(format, OfficeFormat::Markdown);
         let (mut pages, mut truncated_pages) = cos.as_deref().map(|c| self.export_pages_from(c, images, MAX_EXPORT_IMAGE_BYTES)).unwrap_or_default();
         if !matches!(format, OfficeFormat::Markdown) {
-            truncated_pages.extend(self.picture_drawn_pages(&mut pages));
+            // The pictures drawn of the pages share the budget of those the pages hold.
+            let mut room = image_room(&pages);
+            truncated_pages.extend(self.picture_drawn_pages(&mut pages, &mut room));
             if matches!(format, OfficeFormat::Docx) {
-                self.picture_drawn_icons(&mut pages);
-                self.picture_drawn_figures(&mut pages);
+                self.picture_drawn_icons(&mut pages, &mut room);
+                self.picture_drawn_figures(&mut pages, &mut room);
             }
             truncated_pages.sort_unstable();
             truncated_pages.dedup();
@@ -843,6 +857,15 @@ impl crate::Document {
         };
         OfficeExport { bytes, truncated_pages, fonts }
     }
+}
+
+/// What the pictures of `pages` leave of [`MAX_EXPORT_IMAGE_BYTES`] for those an export draws of
+/// them: each picture counted once, however many places show it.
+pub(crate) fn image_room(pages: &[pdfcraft_export::Page]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let used =
+        pages.iter().flat_map(|p| &p.images).filter(|im| seen.insert(im.bytes.as_ptr())).fold(0usize, |sum, im| sum.saturating_add(im.bytes.len()));
+    MAX_EXPORT_IMAGE_BYTES.saturating_sub(used)
 }
 
 /// Leaves out the boxes, lines and other paths `page` draws inside `rect`, which a picture of

@@ -17078,6 +17078,33 @@ fn exporting_office_keeps_a_page_drawn_without_text() {
     assert_eq!(media(&docx), 0, "a blank page stays blank");
 }
 
+/// The pictures an Office export draws of a page share the budget of the pictures the pages
+/// hold: one past what is left is not made, its page is reported, and what it would have
+/// replaced stays.
+#[test]
+fn drawn_pictures_are_charged_to_the_export_image_budget() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>")
+        .stream("", "0 0 0 rg 50 50 m 50 150 l 100 200 150 200 150 150 c 150 50 l h f")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("drawn.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let mut pages = d.export_pages();
+    assert_eq!(compare::image_room(&pages), compare::MAX_EXPORT_IMAGE_BYTES);
+    let mut room = 64;
+    assert_eq!(d.picture_drawn_pages(&mut pages, &mut room), vec![0], "the page is reported");
+    assert!(pages[0].images.is_empty() && !pages[0].paths.is_empty(), "its drawing stays");
+    assert_eq!(room, 64);
+    let mut room = 1 << 20;
+    assert!(d.picture_drawn_pages(&mut pages, &mut room).is_empty());
+    let [picture] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+    assert_eq!(room, (1 << 20) - picture.bytes.len(), "the picture is charged");
+    assert_eq!(compare::image_room(&pages), compare::MAX_EXPORT_IMAGE_BYTES - picture.bytes.len());
+}
+
 /// A font's weight and slant come from its style name, URW's abbreviations included.
 #[test]
 fn weight_and_slant_read_style_abbreviations() {
@@ -17142,7 +17169,7 @@ fn a_drawn_figure_is_pictured_without_its_labels() {
     let mut pages = d.export_pages();
     assert!(pages[0].images.len() == 1 && pages[0].blocks.iter().any(|b| b.text == "Interpret"), "the figure draws a small picture");
     assert_eq!(pages[0].rules.len(), 1, "a line the page draws over the figure");
-    d.picture_drawn_figures(&mut pages);
+    d.picture_drawn_figures(&mut pages, &mut { usize::MAX });
     assert!(pages[0].rules.is_empty() && pages[0].rule_widths.is_empty(), "the picture holds the line");
     // The picture of the figure, and on it the small picture as the file holds it.
     let [picture, part] = pages[0].images.as_slice() else { panic!("two pictures: {:?}", pages[0].images.len()) };
@@ -17189,7 +17216,7 @@ fn a_chart_drawn_with_curves_is_pictured_with_room_for_its_labels() {
     let d = s.get(id).unwrap();
     let mut pages = d.export_pages();
     assert_eq!(pages[0].paths.len(), 4, "four slices");
-    d.picture_drawn_figures(&mut pages);
+    d.picture_drawn_figures(&mut pages, &mut { usize::MAX });
     assert!(pages[0].paths.is_empty(), "the picture holds the slices");
     for label in ["Wages 40%", "Taxes 35%", "Other 25%"] {
         assert!(pages[0].blocks.iter().any(|b| b.text.contains(label)), "{label} stays text");
@@ -17243,7 +17270,10 @@ fn an_icon_set_in_the_text_is_pictured_with_its_word() {
     let d = s.get(id).unwrap();
     let mut pages = d.export_pages();
     assert!(pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the sign's word is text: {:?}", pages[0].blocks);
-    d.picture_drawn_icons(&mut pages);
+    // Past the image budget the icon stays as it is.
+    d.picture_drawn_icons(&mut pages, &mut 16);
+    assert!(pages[0].images.is_empty() && pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the icon stays");
+    d.picture_drawn_icons(&mut pages, &mut { usize::MAX });
     assert!(!pages[0].blocks.iter().any(|b| b.text.trim() == "TIP"), "the word is in the picture");
     let [icon] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
     let r = icon.rect;
