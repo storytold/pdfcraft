@@ -59,8 +59,10 @@ jobs:
           result = subprocess.run(['cargo', 'metadata', '--offline', '--format-version', '1', '--filter-platform', host], stdout=subprocess.PIPE)
           if result.returncode:
               result = subprocess.run(['cargo', 'metadata', '--format-version', '1', '--filter-platform', host], stdout=subprocess.PIPE, check=True)
-          matched = [p for p in json.loads(result.stdout)['packages'] if 'storytold/craft-libs' in (p.get('source') or '')]
-          assert matched and all(p['source'].endswith('#' + head) for p in matched), matched
+          sources = lambda packages: {p['source'] for p in packages if 'storytold/craft-libs' in (p.get('source') or '')}
+          observed = sources(json.loads(result.stdout)['packages'])
+          expected = sources(graph['packages'])
+          assert observed == expected, (observed, expected)
           with open(pathlib.Path(os.environ['CARGO_HOME']) / 'config.toml', 'a', encoding='utf-8') as config:
               print('\n[profile.dev.package."*"]\nopt-level = 0', file=config)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
