@@ -208,6 +208,8 @@ pub struct PrintDraft {
     pub pending_setup_paper: Option<(String, String)>,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
     pub papers: Vec<(String, (f64, f64))>,
+    /// Exact paper keywords from the current queue, retained alongside the visible paper labels.
+    pub paper_keys: Option<(String, std::collections::BTreeMap<String, String>)>,
     /// The sheet shown in the preview (0-based).
     pub sheet: usize,
     pub current_page: usize,
@@ -285,6 +287,7 @@ impl Default for PrintDraft {
             paper_overridden: false,
             pending_setup_paper: None,
             papers: default_papers(),
+            paper_keys: None,
             sheet: 0,
             current_page: 0,
             driver_options: None,
@@ -380,16 +383,36 @@ impl PrintDraft {
 
     /// Refresh `self.papers` with driver-reported media sizes from an optional source or the driver.
     pub fn update_printer_papers_with(&mut self, source: Option<&super::PrinterPapersSource>) {
-        let detected = if let Some(ref printer) = self.printer {
-            if let Some(source) = source { source(printer) } else { spool::printer_papers(printer) }
-        } else {
-            Vec::new()
-        };
-        self.apply_printer_papers(detected);
+        match (self.printer.clone(), source) {
+            (Some(printer), None) => self.apply_paper_catalog(&printer, spool::printer_paper_catalog(&printer)),
+            (Some(printer), Some(source)) => self.apply_printer_papers(source(&printer)),
+            (None, _) => self.apply_printer_papers(Vec::new()),
+        }
     }
 
     /// Apply driver-reported media sizes to `self.papers`, preserving the current selection.
     pub fn apply_printer_papers(&mut self, detected: Vec<(String, (f64, f64))>) {
+        self.paper_keys = None;
+        self.refresh_paper_list(detected);
+    }
+
+    /// Keep a driver's named forms scoped to the destination that supplied them.
+    pub fn apply_paper_catalog(&mut self, printer: &str, catalog: spool::PrinterPaperCatalog) {
+        if self.printer.as_deref() == Some(printer) {
+            self.paper_keys = Some((printer.into(), catalog.media_keys));
+            self.refresh_paper_list(catalog.papers);
+        }
+    }
+
+    fn media_key(&self, name: &str) -> Option<&str> {
+        let (queue, keys) = self.paper_keys.as_ref()?;
+        if self.printer.as_ref() != Some(queue) {
+            return None;
+        }
+        keys.get(name).map(String::as_str)
+    }
+
+    fn refresh_paper_list(&mut self, detected: Vec<(String, (f64, f64))>) {
         let custom_paper_idx = self.paper.checked_sub(self.papers.len());
         let before_label_custom = self.paper_before_label.and_then(|idx| idx.checked_sub(self.papers.len()));
         let before_label = if before_label_custom.is_some() { None } else { self.paper_before_label.and_then(|idx| self.papers.get(idx).cloned()) };
@@ -401,7 +424,10 @@ impl PrintDraft {
                 continue;
             }
             let norm = (size.0.min(size.1), size.0.max(size.1));
-            if !papers.iter().any(|(_, s)| {
+            if !papers.iter().any(|(label, s)| {
+                if self.media_key(&name).is_some() {
+                    return label == &name && (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5;
+                }
                 let s_norm = (s.0.min(s.1), s.0.max(s.1));
                 (s_norm.0 - norm.0).abs() <= 0.5 && (s_norm.1 - norm.1).abs() <= 0.5
             }) {
@@ -477,6 +503,11 @@ impl PrintDraft {
     pub fn find_or_add_paper(&mut self, name: String, size: (f64, f64)) -> Option<usize> {
         if !(size.0 >= 72.0 && size.1 >= 72.0 && size.0.is_finite() && size.1.is_finite()) {
             return None;
+        }
+        if self.media_key(&name).is_some()
+            && let Some(pos) = self.papers.iter().position(|(label, s)| label == &name && (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5)
+        {
+            return Some(pos);
         }
         if let Some(pos) = print::matching_paper(size) {
             Some(pos)
@@ -705,6 +736,11 @@ impl PrintDraft {
     /// The spooler job for this print: the dialog's copies, two-sided and colour settings, the
     /// driver options changed from the printer's defaults, and the chosen paper.
     pub fn job(&self, title: &str) -> spool::Job {
+        let name = (!self.paper_is_custom()).then(|| self.paper_name());
+        let media = match name.as_deref().and_then(|label| self.media_key(label)) {
+            Some(key) => ("media".into(), key.into()),
+            None => print::paper_media_option(name.as_deref(), self.paper_size()),
+        };
         spool::Job {
             printer: self.printer.clone(),
             copies: self.copies.max(1),
@@ -732,7 +768,7 @@ impl PrintDraft {
             .into_iter()
             // The sheet the PDF was laid out on, not the queue's default paper.
             // A user's custom label is not a keyword from the driver's media catalog.
-            .chain(Some(print::paper_media_option((!self.paper_is_custom()).then(|| self.paper_name()).as_deref(), self.paper_size())))
+            .chain(Some(media))
             .collect(),
             driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
         }
