@@ -214,12 +214,23 @@ fn normalize_path(path: &Path) -> PathBuf {
 mod tests {
     #[test]
     fn write_log_preserves_an_unrelated_file_at_the_staging_name() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-cli-write-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // Remove the private directory on every exit path, including a failed assertion.
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
 
-        let target = dir.join("batch.log");
-        let staging = dir.join(format!("batch.log.{}.tmp", std::process::id()));
+        // Exclusive creation of a uniquely named directory: never delete a shared PID-named path.
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "pdfcraft-cli-write-log-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        )));
+        std::fs::create_dir(&dir.0).expect("exclusive temporary directory");
+
+        let target = dir.0.join("batch.log");
+        let staging = dir.0.join(format!("batch.log.{}.tmp", std::process::id()));
         std::fs::write(&staging, b"unrelated file").unwrap();
 
         let result = super::write_log(&target, b"log content");
@@ -227,7 +238,49 @@ mod tests {
         assert!(result.is_ok(), "write_log should write the log: {result:?}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "log content");
         assert_eq!(std::fs::read_to_string(&staging).unwrap(), "unrelated file", "the predictable staging name must not clobber an unrelated file",);
+    }
 
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn write_log_preserves_an_unrelated_file_at_the_staging_name_review_regression_1() {
+        // Remove the private directory on every exit path, including a failed assertion.
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // Exclusive creation of a uniquely named directory: never delete a shared PID-named path.
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "pdfcraft-cli-write-log-review-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        )));
+        std::fs::create_dir(&dir.0).expect("exclusive temporary directory");
+
+        let target = dir.0.join("batch.log");
+        // A predictable staging name is derived from the target; seed an unrelated file at each
+        // name a hand-rolled writer would pick so clobbering any of them fails the assertion below.
+        let pid = std::process::id();
+        let sentinels = [
+            dir.0.join(format!("batch.log.{pid}.tmp")),
+            dir.0.join("batch.log.tmp"),
+            dir.0.join("batch.tmp"),
+            dir.0.join(format!("batch.{pid}.tmp")),
+            dir.0.join(".batch.log.tmp"),
+        ];
+        for sentinel in &sentinels {
+            std::fs::write(sentinel, b"unrelated file").unwrap();
+        }
+
+        let result = super::write_log(&target, b"log content");
+
+        assert!(result.is_ok(), "write_log should write the log: {result:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "log content");
+        for sentinel in &sentinels {
+            // Read defensively: a clobbering writer renames the sentinel onto the target, so a
+            // missing file must fail this assertion rather than panic before it runs.
+            let content = std::fs::read_to_string(sentinel).unwrap_or_default();
+            assert_eq!(content, "unrelated file", "the predictable staging name {} must not clobber an unrelated file", sentinel.display());
+        }
     }
 }
