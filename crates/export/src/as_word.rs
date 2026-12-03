@@ -339,7 +339,9 @@ fn table_frame(t: &Table, fills: &[Fill], rules: &[[f64; 4]]) -> (f64, f64) {
     for b in across {
         let mid = (b[1] + b[3]) / 2.0;
         let fits = b.iter().all(|v| v.is_finite()) && mid >= r[1] - pad && mid <= r[3] + pad && b[3] - b[1] <= r[3] - r[1] + 2.0 * pad;
-        if fits && b[0] < right && b[2] > left {
+        // Whether a fill or rule frames the table is judged against the table's own box, not the
+        // frame others widened: the frame is then the same whatever order the page draws them in.
+        if fits && b[0] < r[2] && b[2] > r[0] {
             left = left.min(b[0]);
             right = right.max(b[2]);
         }
@@ -3886,6 +3888,16 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rule that reaches past a table widens its frame; a rule beyond that, which never
+    /// touches the table, doesn't, in whichever order the page draws them.
+    #[test]
+    fn a_tables_frame_takes_only_rules_that_reach_it() {
+        let t = Table { rect: [100.0, 600.0, 200.0, 700.0], cols: vec![100.0], rows: Vec::new(), ruled: None };
+        let rules = [[190.0, 650.0, 300.0, 650.5], [290.0, 650.0, 500.0, 650.5]];
+        assert_eq!(table_frame(&t, &[], &rules), (100.0, 300.0));
+        assert_eq!(table_frame(&t, &[], &[rules[1], rules[0]]), (100.0, 300.0));
+    }
 
     /// Pictures with no paragraph beside them are compared with a bounded number of paragraphs in
     /// all, not each with every paragraph of the page.
