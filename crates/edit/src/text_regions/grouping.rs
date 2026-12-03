@@ -247,6 +247,13 @@ fn row_gap(prev: &TextLine, line: &TextLine, frame_gap: f64) -> f64 {
     prev.gap_to(&line.ink, frame_gap, line.size)
 }
 
+/// The edit row window as a multiple of the larger size. The cross-object cap follows the text's
+/// horizontal scale (`Tz`): a word space is as wide as the text is scaled (#7086). The same-object
+/// and reading windows keep their established 1.5.
+fn row_window(tight: bool, prev: &TextLine, line: &TextLine) -> f64 {
+    if tight { prev.origin.state.scale.abs().max(line.origin.state.scale.abs()).max(0.01) * 0.6 } else { 1.5 }
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -284,11 +291,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && frame_gap >= -prev.size.min(line.size) * 0.2
                 // Neighbouring lines share a row across about one word space; a wider gap is a
                 // table cell or a tab stop, which an edit must select on its own (#7086). Reading
-                // keeps the wider row it always grouped. A word space is as wide as the text is
-                // scaled, so `Tz` widens the window too.
-                && gap < prev.size.max(line.size)
-                    * prev.origin.state.scale.abs().max(line.origin.state.scale.abs()).max(0.01)
-                    * if tight { 0.6 } else { 1.5 }
+                // keeps the wider row it always grouped.
+                && gap < prev.size.max(line.size) * row_window(tight, prev, line)
                 // Separate same-style text objects that merely touch or overlap, with no space
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.

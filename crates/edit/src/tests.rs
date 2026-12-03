@@ -2041,32 +2041,42 @@ fn a_negative_numeric_cell_is_not_a_list_marker() {
     assert_eq!(blocks, ["-10", "AB"], "a negative value does not open a list item");
 }
 
-/// #7086: the join boundary is the previous line's last run, not where the line began: a line
-/// that starts in one BT and ends in the next joins the following run in that same BT widely.
+/// #7086: the join at a mixed-origin line's end uses the text object of its last run. A line that
+/// starts in BT1 and ends in BT2, followed by a show in that same BT2, is a same-object join for
+/// the row window even though the line's first run belongs to another object. The size change
+/// keeps the following show a separate line in `text_lines_in`, so only the row window decides:
+/// 10 pt is inside the same-object window (1.5 × 11) but outside the cross-object one (0.6 × 11).
 #[test]
 fn a_mixed_origin_line_joins_by_its_last_run() {
     let w = |s: &str| pdfcraft_fonts::helvetica_width(s, 10.0);
     let mid = 72.0 + w("AB") + w(" ");
-    let rhs = mid + w("CD") + 8.0;
+    let rhs = mid + w("CD") + 10.0;
     let content = format!(
         "BT /F1 10 Tf 1 0 0 1 72 700 Tm (AB) Tj ET \
-         BT /F1 10 Tf 1 0 0 1 {mid:.4} 700 Tm (CD) Tj 1 0 0 1 {rhs:.4} 700 Tm (ef) Tj ET"
+         BT /F1 10 Tf 1 0 0 1 {mid:.4} 700 Tm (CD) Tj /F1 11 Tf 1 0 0 1 {rhs:.4} 700 Tm (ef) Tj ET"
     );
     let doc = text_page(&content);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.len(), 2, "the size change keeps ef off the first line: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
     let blocks: Vec<_> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.editor_text).collect();
-    assert_eq!(blocks, ["AB CD ef"], "the boundary BT matches even though the line started elsewhere");
+    assert_eq!(blocks, ["AB CD ef"], "the join at the line's end uses CD's text object, so the row joins widely");
 }
 
-/// #7086: `Tz` widens a word space, so the cross-object window follows the horizontal scale.
+/// #7086: `Tz` widens a word space, so the cross-object row window follows the horizontal scale.
+/// The second run's colour keeps it a separate line in `text_lines_in`; the 8 pt gap is measured
+/// past the *scaled* end of `AB`, so only the row window decides.
 #[test]
 fn a_scaled_word_space_widens_the_cross_object_window() {
     let w = |s: &str| pdfcraft_fonts::helvetica_width(s, 10.0);
-    let rhs = 72.0 + w("AB") + 8.0;
+    // `200 Tz` doubles the advance: the second run starts 8 pt past the scaled end of `AB`.
+    let rhs = 72.0 + 2.0 * w("AB") + 8.0;
     let content = format!(
         "BT /F1 10 Tf 200 Tz 1 0 0 1 72 700 Tm (AB) Tj ET \
-         BT /F1 10 Tf 200 Tz 1 0 0 1 {rhs:.4} 700 Tm (CD) Tj ET"
+         BT /F1 10 Tf 200 Tz 0 0 1 rg 1 0 0 1 {rhs:.4} 700 Tm (CD) Tj ET"
     );
     let doc = text_page(&content);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.len(), 2, "the colour change keeps the runs separate lines: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
     let blocks: Vec<_> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.editor_text).collect();
     assert_eq!(blocks.len(), 1, "8 pt is inside 0.6 em of 20 pt-wide text: {blocks:?}");
     assert!(blocks[0].contains("AB") && blocks[0].contains("CD"), "both cells in one block: {blocks:?}");
