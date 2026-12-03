@@ -1209,6 +1209,33 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 }
 
 #[test]
+fn printer_catalog_keeps_equal_sized_forms_and_sends_the_selected_keyword() {
+    use pdfcraft_engine::print::spool::PrinterPaperCatalog;
+    let mut draft = pdfcraft_ui_egui::PrintDraft { printer: Some("Labels".into()), ..Default::default() };
+    let letter = (612.0, 792.0);
+    let glossy = ("Letter glossy".to_string(), letter);
+    let matte = ("Letter matte".to_string(), letter);
+    draft.apply_paper_catalog(
+        "Labels",
+        PrinterPaperCatalog {
+            papers: vec![glossy.clone(), matte.clone()],
+            default: Some(matte.clone()),
+            media_keys: [(glossy.0.clone(), "VendorGloss".into()), (matte.0.clone(), "VendorMatte".into())].into_iter().collect(),
+        },
+    );
+    draft.apply_default_paper(Some(matte));
+    assert_eq!(draft.paper_name(), "Letter matte");
+    assert_eq!(draft.job("form").options, [("media".into(), "VendorMatte".into())]);
+    draft.paper = draft.paper_index(&glossy.0).unwrap();
+    assert_eq!(draft.paper_size(), letter);
+    assert_eq!(draft.job("form").options, [("media".into(), "VendorGloss".into())]);
+    draft.printer = Some("Office".into());
+    draft.change_printer_papers();
+    assert!(draft.paper_index(&glossy.0).is_none());
+    assert!(!draft.job("form").options.iter().any(|(_, v)| v == "VendorGloss" || v == "VendorMatte"));
+}
+
+#[test]
 fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
     use pdfcraft_engine::print::SizeMode;
     use pdfcraft_ui_egui::PrinterSetup;

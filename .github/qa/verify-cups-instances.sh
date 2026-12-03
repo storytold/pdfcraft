@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -euxo pipefail
 export LC_ALL=C PATH="/usr/sbin:$PATH"
+if [[ $1 == setup ]]; then
 mkdir results
 test -n "$RUNNER_TEMP"
 work=$(mktemp -d "$RUNNER_TEMP/cups-presets.XXXXXX")
@@ -23,15 +24,28 @@ for line in Path(sys.argv[1]).read_text().splitlines():
         if line.startswith('*'+field+' Letter/') or line.startswith('*'+field+' Letter:'):
             out.append('*'+field+' CraftCard/Craft Card: '+entries.pop(field))
 assert not entries,entries
+for key, label, values in [('MediaType','Media type',['Plain','Glossy']),('InputSlot','Paper tray',['Auto','Labels'])]:
+    assert not any(line.startswith('*OpenUI *'+key+'/') for line in out)
+    out.extend(['*OpenUI *'+key+'/'+label+': PickOne', '*Default'+key+': '+values[0]])
+    out.extend('*'+key+' '+v+'/'+v+': ""' for v in values)
+    out.append('*CloseUI: *'+key)
 Path(sys.argv[2]).write_text('\n'.join(out)+'\n')
 PY
-lpadmin -p CraftLabel -E -v "file://$capture/label.pdf" -P "$work/label.ppd" -o PageSize=A4
-lpadmin -p CraftOffice -E -v "file://$capture/office.pdf" -P "$ppd" -o PageSize=A4
+sudo lpadmin -p CraftLabel -E -v "file://$capture/label.pdf" -P "$work/label.ppd" -o PageSize=A4
+sudo lpadmin -p CraftOffice -E -v "file://$capture/office.pdf" -P "$ppd" -o PageSize=A4
+sudo chmod o+x /etc/cups/ppd
 sudo chmod a+r /etc/cups/ppd/Craft{Label,Office}.ppd
 export HOME="$work/user"
 mkdir -p "$HOME/.cups"
-lpoptions -p CraftLabel/Card -o PageSize=CraftCard
-lpoptions -p CraftLabel/Letter -o PageSize=Letter
+lpoptions -p CraftLabel/Card -o PageSize=CraftCard -o MediaType=Glossy -o InputSlot=Labels
+lpoptions -p CraftLabel/Letter -o PageSize=Letter -o MediaType=Plain -o InputSlot=Auto
+echo "QA_CUPS_WORK=$work" >> "$GITHUB_ENV"
+echo "QA_CAPTURE=$capture" >> "$GITHUB_ENV"
+exit 0
+fi
+work=$QA_CUPS_WORK
+capture=$QA_CAPTURE
+export HOME="$work/user"
 for pair in 'CraftLabel/Card 288 432 label card' 'CraftOffice 595 842 office office' 'CraftLabel/Letter 612 792 label letter' 'CraftLabel/Card 288 432 label restored'; do
   read -r dest width height port name <<< "$pair"
   /usr/bin/python3 - "$width" "$height" "$work/input.pdf" <<'PY'
@@ -68,3 +82,8 @@ assert red>=4000, red
 print('verified',dims.groups(),red,'red pixels')
 PY
 done
+# Simulate a normal desktop user without permission to open the server PPD.
+sudo chmod 600 /etc/cups/ppd/CraftLabel.ppd
+test ! -r /etc/cups/ppd/CraftLabel.ppd
+timeout 45 target/debug/examples/queue_instance options CraftLabel/Card Glossy Labels | tee results/card-driver-options.log
+timeout 45 target/debug/examples/queue_instance options CraftLabel/Letter Plain Auto | tee results/letter-driver-options.log
