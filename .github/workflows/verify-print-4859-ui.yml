@@ -48,21 +48,32 @@ jobs:
           failed=0
           while IFS= read -r name; do
             grep -Fxq "$name: test" print-rc-evidence/test-list.txt || { echo "Missing test: $name"; failed=1; continue; }
-            (cd crates/ui-egui && "$bin" --exact "$name" --test-threads=1) 2>&1 | tee "print-rc-evidence/${name//::/-}.log" || failed=1
+            (cd crates/ui-egui && "$bin" --exact "$name" --test-threads=1 --nocapture) 2>&1 | tee "print-rc-evidence/${name//::/-}.log" || failed=1
           done <<'NAMES'
-          bookmarks::search_finds_collapsed_bookmarks_and_keeps_original_paths
+          bookmarks::a_closed_top_level_bookmark_opens_closed
           bookmarks::bookmark_search_is_per_document
+          bookmarks::search_finds_collapsed_bookmarks_and_keeps_original_paths
           control::bookmark_titles_can_be_searched_over_control
-          editing::organize_page_range_tracks_thumbnails_and_applies_typed_selection
+          control::commands_keys_and_typing
+          control::german_preferences_and_search_keep_command_ids
+          control::japanese_controls_and_search_keep_command_ids
+          control::preferences_menu_and_shortcut_allow_switching_interface_languages
+          control::ukrainian_preferences_and_search_keep_command_ids
+          editing::delete_follows_the_pointer_into_the_pages_panel_in_the_same_frame
           editing::delete_with_the_pointer_on_the_pages_panel_deletes_a_page
           editing::files_dropped_between_pages_are_inserted_there
+          editing::files_dropped_on_the_pages_panel_are_inserted_there
+          editing::organize_page_range_tracks_thumbnails_and_applies_typed_selection
+          forms::a_field_that_doesnt_scroll_stops_taking_text_when_full
+          forms::a_value_the_validate_action_rejects_reverts_and_tab_moves_on
           forms::tab_and_shift_tab_follow_widget_order_across_pages
-          forms::tabbing_into_a_filled_field_selects_it_so_typing_replaces
           forms::tabbing_back_to_the_same_field_then_saving_keeps_the_committed_value
+          forms::tabbing_into_a_filled_field_selects_it_so_typing_replaces
           pointer::a_camera_click_on_another_page_moves_the_quadrilateral_there
           pointer::a_camera_click_released_off_its_page_moves_nothing
-          ui::escape_in_the_command_palette_over_the_expanded_all_tools_leaves_the_view_open
           print::accepted_properties_changes_keep_the_print_grayscale_checkbox_in_sync
+          recent_files::the_longest_list_scrolls_in_the_smallest_window_down_to_clear
+          ui::escape_in_the_command_palette_over_the_expanded_all_tools_leaves_the_view_open
           NAMES
           exit "$failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
