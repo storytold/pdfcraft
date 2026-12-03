@@ -112,6 +112,8 @@ impl PdfCraftApp {
             driver_error: None,
             driver_settings_error: None,
             pending_setup_paper: None,
+            pending_setup_form: None,
+            windows_form_picked: false,
             current_page: current,
             sheet: 0,
             selected,
@@ -281,7 +283,7 @@ impl PdfCraftApp {
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
 
         #[cfg(not(target_arch = "wasm32"))]
-        let imageable = self.print_tasks.imageable.for_draft(d);
+        let imageable = self.print_tasks.imageable.for_draft(d, sheets.get(d.sheet).map(|sheet| sheet.size));
         #[cfg(target_arch = "wasm32")]
         let imageable = None;
 
@@ -382,7 +384,7 @@ impl PdfCraftApp {
             }
             "paper.match" => {
                 if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
-                    d.pending_setup_paper = None;
+                    d.clear_pending_setup();
                     d.paper = paper;
                     d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.

@@ -268,7 +268,7 @@ impl Rig {
 fn record_spooler(h: &mut Rig) -> Arc<Mutex<Vec<spool::Job>>> {
     let jobs: Arc<Mutex<Vec<spool::Job>>> = Arc::default();
     let sent = jobs.clone();
-    h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &spool::Job| {
+    h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &spool::Job, _form: Option<&spool::WindowsPaperForm>| {
         sent.lock().unwrap().push(job.clone());
         Ok(String::new())
     }));
@@ -1306,7 +1306,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
+    let setup = PrinterSetup { paper: "A3".into(), windows_form: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -1355,6 +1355,7 @@ fn printer_catalog_keeps_equal_sized_forms_and_sends_the_selected_keyword() {
             papers: vec![glossy.clone(), matte.clone()],
             default: Some(matte.clone()),
             media_keys: [(glossy.0.clone(), "VendorGloss".into()), (matte.0.clone(), "VendorMatte".into())].into_iter().collect(),
+            ..Default::default()
         },
     );
     draft.apply_default_paper(Some(matte));
@@ -1386,10 +1387,10 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
     h.action("paper.match");
     assert_eq!(h.state().print_draft.paper_name(), "A form");
     assert!(h.state().print_draft.paper_overridden);
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), windows_form: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None },
+    ));
     h.state_mut().print_draft.driver_error = Some("A driver error".into());
     h.pick(Some("Printer B"));
     assert_ne!(h.state().print_draft.paper_name(), "A form");
@@ -1415,10 +1416,10 @@ fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() 
     // The user's later choice wins even while the remembered form's refresh is pending.
     h.pick(Some("Printer A"));
     h.settle();
-    h.state_mut()
-        .print_draft
-        .setups
-        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None }));
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), windows_form: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None },
+    ));
     h.pick(Some("Printer B"));
     h.set("paper", json!("A4"));
     h.settle();
@@ -1890,7 +1891,7 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
         h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
         h.state_mut().default_paper_source = Some(Arc::new(|_| None));
         let log = sent.clone();
-        h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &Job| {
+        h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &Job, _form: Option<&pdfcraft_engine::print::spool::WindowsPaperForm>| {
             log.lock().unwrap().push(job.clone());
             Ok(String::new())
         }));
@@ -1977,7 +1978,7 @@ fn manual_two_sided_rig(fail: Arc<std::sync::atomic::AtomicBool>) -> (Rig, Manua
     list_printers(&mut h, &["Test_Queue"]);
     let sent = ManualSent::default();
     let record = sent.clone();
-    h.state_mut().spooler = Some(Arc::new(move |pdf: &[u8], job: &spool::Job| {
+    h.state_mut().spooler = Some(Arc::new(move |pdf: &[u8], job: &spool::Job, _form: Option<&spool::WindowsPaperForm>| {
         let doc = pdfcraft_cos::Document::open(Arc::new(pdf.to_vec())).map_err(|e| e.to_string())?;
         let pages = pdfcraft_model::pages(&doc);
         let blank = pages.iter().filter(|p| p.dict.get(b"Contents").is_none()).count();
