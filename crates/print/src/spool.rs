@@ -6,9 +6,6 @@ pub use craft_print::{
     lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text, printers_parsed,
 };
 
-#[cfg(any(windows, test))]
-mod windows_duplex;
-
 /// Windows: the in-box DLLs printing draws and describes jobs with. The executables delay-load
 /// them (`apps/pdfcraft{,-cli}/build.rs`, and `build.rs` for this crate's tests: the same list)
 /// so a Windows installation without them still starts (#2630); a call into a missing
@@ -438,10 +435,6 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
     }
     #[cfg(windows)]
     let _provider = print_ticket_provider();
-    #[cfg(windows)]
-    let resolved = windows_duplex::job(job);
-    #[cfg(windows)]
-    let job = resolved.as_ref();
     let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
     craft_print::submit(&pdf, &spooled(job)).map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
@@ -454,10 +447,6 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
     }
     #[cfg(windows)]
     let _provider = print_ticket_provider();
-    #[cfg(windows)]
-    let resolved = windows_duplex::job(job);
-    #[cfg(windows)]
-    let job = resolved.as_ref();
     let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
     craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
