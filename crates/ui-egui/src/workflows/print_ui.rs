@@ -22,6 +22,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+mod imageable;
 mod setups;
 mod sheet;
 
@@ -158,6 +159,8 @@ pub(crate) struct PrintTasks {
     /// The papers and default paper, by printer (`read_papers_in_background`).
     #[cfg(not(target_arch = "wasm32"))]
     papers: JobQueue<String, PaperInfo>,
+    #[cfg(not(target_arch = "wasm32"))]
+    imageable: imageable::Read,
     /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
     #[cfg(not(target_arch = "wasm32"))]
     two_sided: JobQueue<String, Option<bool>>,
@@ -204,6 +207,7 @@ impl PrintTasks {
                 lists: JobQueue::new(jobs.clone(), wake.clone(), options("print-printers")),
                 options: JobQueue::new(jobs.clone(), wake.clone(), options("print-options")),
                 papers: JobQueue::new(jobs.clone(), wake.clone(), options("print-papers")),
+                imageable: imageable::Read::new(jobs.clone(), wake.clone()),
                 two_sided: JobQueue::new(
                     jobs.clone(),
                     wake.clone(),
@@ -1094,6 +1098,22 @@ mod tests {
         assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
         let off = PrintDraft { duplex: Some(spool::Duplex::Off), ..PrintDraft::default() };
         assert_eq!(off.job("report.pdf").duplex, Some(spool::Duplex::Off));
+    }
+
+    /// #7207: PdfCraft sizes the pages itself (fit, actual size, shrink, custom %), so whichever
+    /// Size the dialog has, CUPS is asked not to scale the sheets again. `fit-to-page=false`
+    /// alone left a queue defaulting to `print-scaling=auto` free to shrink A4 to 97 %.
+    #[test]
+    fn every_size_asks_cups_for_no_scaling() {
+        for size in [SizeMode::Fit, SizeMode::Actual, SizeMode::Shrink, SizeMode::Custom(103.0)] {
+            let draft = PrintDraft { printer: Some("Office".into()), size, custom_scale: 103.0, ..PrintDraft::default() };
+            let job = draft.job("report.pdf");
+            assert_eq!(job.scaling, spool::Scaling::Exact, "{size:?}");
+            let args = spool::lp_args(&job);
+            let joined = args.join(" ");
+            assert!(joined.contains(" -o fit-to-page=false -o print-scaling=none"), "{size:?}: {joined}");
+            assert_eq!(args.iter().filter(|a| a.starts_with("print-scaling=")).count(), 1, "{size:?}: {joined}");
+        }
     }
 
     /// Untouched, Two-sided sends nothing, so the duplex set in the printer's Properties applies

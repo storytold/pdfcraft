@@ -512,6 +512,67 @@ pub fn printer_paper_catalog(printer: &str) -> PrinterPaperCatalog {
     }
 }
 
+/// The selected driver's unprintable margins in points, ordered left, bottom, right, top.
+/// Call off the GUI thread. Unresolved geometry is returned as `None`.
+pub fn printer_margins(printer: &str, media: &str, size: (f64, f64)) -> Option<[f64; 4]> {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        craft_print::cups::paper_margins(printer, media, size.0, size.1)
+    }
+    #[cfg(windows)]
+    {
+        let _ = media;
+        if missing_print_dll().is_some() {
+            return None;
+        }
+        let catalog = craft_print::windows_paper_catalog(printer)?;
+        windows_paper_margins(&catalog.papers, size)
+    }
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
+    {
+        let _ = (printer, media, size);
+        None
+    }
+}
+
+#[cfg(windows)]
+fn windows_paper_margins(papers: &[craft_print::WindowsPaper], (width, height): (f64, f64)) -> Option<[f64; 4]> {
+    // The Windows exact spooler chooses the driver form by size, with a quarter-millimetre
+    // tolerance. Several sizes can match (for example a borderless variant). Only display
+    // geometry if all matching forms agree and have the expected feed axes.
+    const POINTS_PER_MM: f64 = 72.0 / 25.4;
+    const TOLERANCE: f64 = 250.0;
+    let (width, height) = (1000.0 * width / POINTS_PER_MM, 1000.0 * height / POINTS_PER_MM);
+    let same = |paper: &craft_print::WindowsPaper, w: f64, h: f64| {
+        (f64::from(paper.width) - w).abs() <= TOLERANCE && (f64::from(paper.height) - h).abs() <= TOLERANCE
+    };
+    let mut matching = papers.iter().filter(|form| same(form, width, height) || same(form, height, width));
+    let first = matching.next()?;
+    let margins = first.margins?;
+    (same(first, width, height) && matching.all(|form| same(form, width, height) && form.margins == Some(margins)))
+        .then(|| margins.map(|mm| mm * POINTS_PER_MM))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn imageable_windows_forms_need_a_measured_unambiguous_match() {
+    let letter = (612.0, 792.0);
+    let plain = craft_print::WindowsPaper {
+        key: "Letter".into(),
+        name: "Letter".into(),
+        width: 215_900,
+        height: 279_400,
+        margins: Some([1.0, 2.0, 3.0, 4.0]),
+    };
+    let same = craft_print::WindowsPaper { key: "Labels".into(), ..plain.clone() };
+    assert_eq!(windows_paper_margins(&[plain.clone(), same], letter), Some([1.0, 2.0, 3.0, 4.0].map(|mm| mm * (72.0 / 25.4))));
+    for margins in [None, Some([0.0; 4])] {
+        let other = craft_print::WindowsPaper { key: "Custom".into(), margins, ..plain.clone() };
+        assert_eq!(windows_paper_margins(&[plain.clone(), other], letter), None);
+    }
+    assert_eq!(windows_paper_margins(&[plain], (595.0, 842.0)), None);
+}
+
 /// The paper sizes supported by `printer` as reported by the system / printer driver.
 /// Empty when the printer reports none or on platforms where driver capabilities are not queried.
 #[cfg(windows)]

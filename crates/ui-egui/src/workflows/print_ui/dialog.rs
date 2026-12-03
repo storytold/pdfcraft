@@ -50,6 +50,8 @@ impl PdfCraftApp {
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
         #[cfg(not(target_arch = "wasm32"))]
+        self.print_tasks.imageable.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         let (printers, listening) = if self.printer_source.is_some() {
             // The list from the last time the dialog opened, until the fresh one arrives.
             let receiver = self.list_printers();
@@ -215,6 +217,8 @@ impl PdfCraftApp {
         let ok = dialog.take_ok();
         let no_printers = dialog.state().printers.is_empty() && !dialog.state().discovering();
         if refresh {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.print_tasks.imageable.clear();
             self.refresh_printers();
         }
         let Some((sizes, labels)) = self.page_geometry(id) else { return };
@@ -253,6 +257,8 @@ impl PdfCraftApp {
             self.print_action(&action, &sizes);
         }
         if settings_clicked {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.print_tasks.imageable.clear();
             self.toggle_driver_options();
         }
         let d = &mut self.print_draft;
@@ -274,6 +280,11 @@ impl PdfCraftApp {
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let imageable = self.print_tasks.imageable.for_draft(d);
+        #[cfg(target_arch = "wasm32")]
+        let imageable = None;
+
         let thumbs = Thumbnails::<PrintPage>::in_context(ctx, "print-preview", ThumbnailOptions::new().max_side(PREVIEW_MAX_SIDE as u32));
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
@@ -285,6 +296,7 @@ impl PdfCraftApp {
             sheets: &sheets,
             too_much_creep,
             paper_px,
+            imageable,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
