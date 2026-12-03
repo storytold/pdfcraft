@@ -37,6 +37,13 @@ const OVERLAP: u32 = 1;
 /// the working copies on top of the decoded scan and the compressed tiles.
 const MAX_TILE_WORKERS: usize = 4;
 
+/// Decoded bytes, image and mask, that make starting one more worker worth it: one 8-bit grey tile
+/// ([`TILE`]²). In the real scans of #9161, compressing that much took 11 to 62 ms, more than the 7
+/// to 10 ms per image that starting workers and waiting for them cost on a 32-thread Windows
+/// machine. A 1-bit page of about 1 MB, 3 to 5 ms of work in those scans, is then cut on the
+/// calling thread as before, while a colour scan of 23 MB or more still gets all [`MAX_TILE_WORKERS`].
+const BYTES_PER_TILE_WORKER: usize = (TILE as usize) * (TILE as usize);
+
 /// What [`tile_large_images`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TileReport {
@@ -235,9 +242,10 @@ fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Til
     // Overlapping tiles blend a see-through pixel twice ([`OVERLAP`]).
     let overlap = if soft { 0 } else { OVERLAP };
     let positions: Vec<_> = spans(dims.1, overlap).flat_map(|y| spans(dims.0, overlap).map(move |x| (x, y))).collect();
+    let bytes = samples.data.len().saturating_add(mask.as_ref().map_or(0, |(_, m)| m.data.len()));
     let results = pool::map(
         &positions,
-        pool::workers(None).min(MAX_TILE_WORKERS),
+        tile_workers(bytes, pool::workers(None)),
         |&(x, y)| {
             let tile = |dict: &Dict, samples: &StoredSamples| -> Option<Stream> {
                 let mut dict = dict.clone();
@@ -257,6 +265,13 @@ fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Til
     // Keep the original unless all its tile pairs could be prepared.
     let tiles = results.into_iter().map(Option::flatten).collect::<Option<_>>()?;
     Some(Tiles { size: dims, tiles, mask_key })
+}
+
+/// Threads to cut an image of `bytes` decoded bytes (its mask's included) with, of `available`:
+/// one per [`BYTES_PER_TILE_WORKER`], at most [`MAX_TILE_WORKERS`]. One means the calling thread
+/// does it all, starting none.
+fn tile_workers(bytes: usize, available: usize) -> usize {
+    (bytes / BYTES_PER_TILE_WORKER).clamp(1, available.clamp(1, MAX_TILE_WORKERS))
 }
 
 /// The dictionary of a tile `w` × `h` of the image whose dictionary is `image`: what paints its
@@ -360,6 +375,15 @@ mod tests {
         assert_eq!(rgb16.cut(2002, (2000, 2002), (0, 1)).unwrap(), rgb16.data[12_000..12_012]);
         // Rows past the data are no tile, not a panic.
         assert_eq!(samples.cut(4004, (0, 8), (1, 3)), None);
+    }
+
+    #[test]
+    fn only_work_worth_a_thread_gets_one() {
+        // A 1-bit A4 page at 600 ppi, about 1 MB decoded: a few ms of work, done where it is.
+        assert_eq!(tile_workers(4960 * 7016 / 8, 8), 1);
+        // The same page in RGB, 104 MB: more than one worker.
+        assert!(tile_workers(4960 * 7016 * 3, 8) > 1);
+        assert_eq!(tile_workers(4960 * 7016 * 3, 1), 1, "never more than available");
     }
 
     #[test]
