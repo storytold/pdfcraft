@@ -164,8 +164,9 @@ writes no client configuration of its own. The switch counts while the suite's `
     **error** says to open PdfCraft.
   - The command's own `--automation-read-root` and `--automation-write-root` replace the agent
     folders as a pair, as given: a root left out grants none of its access, rather than falling
-    back to Preferences. A path a window tool names (`ui_open`, `ui.pick`) must also lie inside
-    them; it is refused before it reaches the window.
+    back to Preferences. The window holds every agent request to its own agent folders (a Save
+    writes the document's own path), so with folders of its own that differ from those, the
+    command's window tools are off and say so; the document tools still work.
   - While the switch doesn't name PdfCraft, `mcp` works as before: no window, and only the folders
     the command was given. `--headless` always works that way.
 

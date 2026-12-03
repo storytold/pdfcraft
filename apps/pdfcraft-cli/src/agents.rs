@@ -33,7 +33,7 @@ use craft::automation::security::{self, ProofRole};
 use craft::control::agents::{
     self as shared, AgentFolders, Consent, FOLDERS_TOOL, FOLDERS_TOOL_DESCRIPTION, HeadlessFolders, Route, WhenAppClosed, folders_answer,
 };
-use pdfcraft_automation::file_access::{Access, AutomationRoots};
+use pdfcraft_automation::file_access::AutomationRoots;
 use pdfcraft_automation::mcp::Sessions;
 use pdfcraft_automation::{Automation, Content};
 use serde_json::{Value, json};
@@ -405,25 +405,28 @@ impl LiveSessions {
         Ok(self.applied.clone().unwrap_or_default())
     }
 
-    /// The command's own folders refuse a path a window request names (`ui.open`, `ui.pick`)
-    /// before it is sent: the window checks only its own agent folders.
-    fn check_window_paths(&self, method: &str, params: &Value) -> Result<(), String> {
+    /// Whether the window tools may be used. The window holds an agent's requests to its own agent
+    /// folders (Preferences, or the default agent folder) for every file it opens or saves (Save,
+    /// Save As, exports, file picks), and it never sees the command's roots. So a command given
+    /// folders of its own reaches the window only when they are the same folders; otherwise a Save
+    /// in the window could write where the command may not.
+    fn check_window_folders(&self) -> Result<(), String> {
         if !self.has_command_folders() {
             return Ok(());
         }
-        let Some(roots) = AutomationRoots::new(self.command_folders.read.as_deref(), self.command_folders.write.as_deref())? else { return Ok(()) };
-        let check = |path: &Value, access: Access| path.as_str().map_or(Ok(()), |path| roots.check(path, access));
-        match method {
-            "ui.open" => check(&params["path"], Access::Read),
-            "ui.pick" => {
-                for file in params["files"].as_array().into_iter().flatten() {
-                    check(file, Access::Read)?;
-                }
-                check(&params["folder"], Access::Read)?;
-                check(&params["save"], Access::Write)
-            }
-            _ => Ok(()),
+        let window = read_settings(&self.config_dir).folders_with(self.default_folder.as_deref());
+        let same = |a: &Option<PathBuf>, b: &Option<PathBuf>| match (a, b) {
+            (Some(a), Some(b)) => std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok().is_some_and(|b| a == b)),
+            (None, None) => true,
+            _ => false,
+        };
+        if same(&self.command_folders.read, &window.read) && same(&self.command_folders.write, &window.write) {
+            return Ok(());
         }
+        Err(
+            "this command was started with folders of its own (--automation-read-root/--automation-write-root), and the PdfCraft window holds agents to the agent folders of its Preferences › AI Integrations instead, so the window tools are off: start the command without those flags, or set the same folders there. The document tools work."
+                .into(),
+        )
     }
 }
 
@@ -471,7 +474,7 @@ impl Sessions for LiveSessions {
         }
         let (_, method) = WINDOW_TOOLS.iter().find(|(tool, _)| *tool == name)?;
         Some(window_request(name, method, args).and_then(|(method, params)| {
-            self.check_window_paths(&method, &params)?;
+            self.check_window_folders()?;
             match self.live.resolve()? {
                 Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
                 Route::Headless(_) => Err(format!(

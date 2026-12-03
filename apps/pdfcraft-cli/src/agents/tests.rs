@@ -172,8 +172,8 @@ fn sessions_with_roots(dir: &Path, folder: &Path, read: Option<&Path>, write: Op
 }
 
 // A command root given alone stays alone: the other direction isn't filled in from the agent
-// folders of Preferences, and a window path outside the command's read folder never reaches the
-// window.
+// folders of Preferences. The window holds agents to those Preferences folders (a Save writes the
+// document's own path), so with other folders of its own the command doesn't reach the window.
 #[test]
 fn the_commands_own_folders_are_not_filled_in_from_preferences() {
     let base = temp("command-roots");
@@ -189,10 +189,16 @@ fn the_commands_own_folders_are_not_filled_in_from_preferences() {
     let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
     assert!(folders["read_folder"].as_str().is_some_and(|f| Path::new(f) == input));
     assert!(folders["write_folder"].is_null(), "no write folder was given, so none is used: {folders}");
-    let refused = tool(&mut s, "ui_open", json!({"path": outside.join("x.pdf").to_string_lossy()})).unwrap_err();
-    assert!(refused.contains("outside the read root"), "{refused}");
-    assert_eq!(answered.load(Ordering::SeqCst), 0, "the refused path wasn't sent to the window");
-    tool(&mut s, "ui_open", json!({"path": input.join("x.pdf").to_string_lossy()})).unwrap();
+    for path in [outside.join("x.pdf"), input.join("x.pdf")] {
+        let refused = tool(&mut s, "ui_open", json!({"path": path.to_string_lossy()})).unwrap_err();
+        assert!(refused.contains("window tools are off"), "{refused}");
+    }
+    assert!(tool(&mut s, "control_call", json!({"method": "ui.command", "params": {"id": "file.save"}})).is_err());
+    assert_eq!(answered.load(Ordering::SeqCst), 0, "nothing was sent to the window");
+
+    // The same folders as the window's: the window enforces them itself.
+    let mut same = sessions_with_roots(&dir, &folder, Some(&folder), Some(&folder));
+    tool(&mut same, "ui_state", json!({})).unwrap();
     assert_eq!(answered.load(Ordering::SeqCst), 1);
     let _ = std::fs::remove_dir_all(base);
 }
