@@ -1961,6 +1961,11 @@ fn spanned(
             let [rs, cs] = spans.get(k).copied().unwrap_or([1, 1]);
             let (rs, cs) = (rs.max(drawn_rows(r, k)).clamp(1, nrows - r), cs.max(1));
             let end = c.checked_add(cs).filter(|e| *e <= MAX_COLS)?;
+            // A cell whose spans reach a slot a cell above already covers overlaps it: the tags
+            // don't place the cells in one grid.
+            if (0..rs).any(|dr| (c..end).any(|dc| taken.contains(&(r + dr, dc)))) {
+                return None;
+            }
             for dr in 0..rs {
                 for dc in c..end {
                     taken.insert((r + dr, dc));

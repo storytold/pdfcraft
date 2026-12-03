@@ -4065,6 +4065,38 @@ fn a_note_set_below_the_footer_keeps_its_place() {
     }
 }
 
+/// A tagged cell whose column span reaches a slot a cell above covers by its row span does not
+/// take that slot: every cell a row span covers keeps its place below it.
+#[test]
+fn tagged_spans_that_overlap_keep_the_cells_above() {
+    let tag = |row: u32, cell: u32, row_span: u32, col_span: u32| Some(CellTag { table: 1, row, cell, row_span, col_span, ..CellTag::default() });
+    let at = |t: &str, x0: f64, y0: f64, cell| Block { cell, size: 10.0, ..block(t, x0, y0, x0 + 40.0, y0 + 10.0) };
+    let blocks = vec![
+        at("Alpha", 72.0, 700.0, tag(10, 101, 1, 1)),
+        at("Beta", 172.0, 700.0, tag(10, 102, 2, 1)),
+        at("Gamma", 72.0, 680.0, tag(11, 111, 1, 2)),
+    ];
+    for t in tables(&blocks, &[]).0 {
+        for (r, row) in t.rows.iter().enumerate() {
+            let mut col = 0;
+            for c in row {
+                for below in 1..=c.rows_below {
+                    let mut at = 0;
+                    let covered = t.rows.get(r + below).is_some_and(|next| {
+                        next.iter().any(|n| {
+                            let here = at == col;
+                            at += n.span.max(1);
+                            here && n.merged
+                        })
+                    });
+                    assert!(covered, "{:?}", t.rows);
+                }
+                col += c.span.max(1);
+            }
+        }
+    }
+}
+
 /// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
 /// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
 /// spanning two columns over its sub-headers, and a header whose words the tags put in a
