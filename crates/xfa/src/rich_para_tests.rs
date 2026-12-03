@@ -191,8 +191,6 @@ fn unreadable_paragraph_values_are_ignored() {
     assert!(got.iter().all(|l| l.0.is_finite()), "{got:?}");
 }
 
-/// A draw without a width is as wide as its paragraphs with their own margins, so a
-/// right-aligned paragraph with a left margin stays on one line, starting past the margin.
 /// The spans of a draw with no width holding the rich text `body`, set 1in into a 7.5in box in
 /// Arial 10pt, laid out with `opts`, grouped into lines top to bottom as (left edge, text).
 fn widthless(body: &str, para: &str, opts: LayoutOptions) -> Vec<(f64, String)> {
@@ -226,6 +224,8 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.05
 }
 
+/// A draw without a width is as wide as its paragraphs with their own margins, so a
+/// right-aligned paragraph with a left margin stays on one line, starting past the margin.
 #[test]
 fn a_draw_without_a_width_takes_in_paragraph_margins() {
     let got = widthless(r#"<p style="margin-left:20pt">Total balance</p>"#, r#"hAlign="right""#, LayoutOptions::default());

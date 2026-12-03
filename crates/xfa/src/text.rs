@@ -501,7 +501,7 @@ fn draw(placed: Placed, left: f64, y: f64, spans: &mut Vec<Span>) {
 pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> f64 {
     let mut embed_left = MAX_EMBEDDED;
     let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left)).collect();
-    fit_width(|box_w| unwrapped_width(rich, &paragraphs, para, base, box_w))
+    fit_width(paragraphs.len(), |box_w| unwrapped_width(rich, &paragraphs, para, base, box_w))
 }
 
 /// The width the longest of `rich`'s unwrapped lines (`paragraphs` are their words) takes in a
@@ -528,16 +528,23 @@ fn unwrapped_width(rich: &RichText, paragraphs: &[Vec<Word>], para: &Para, base:
     widest
 }
 
-/// Newton steps [`fit_width`] takes at most: one per kink in `wants`, which has a few.
-const FIT_STEPS: usize = 16;
+/// Steps [`fit_width`] takes at most per line: each passes at least one kink in `wants`, and a
+/// line has at most two (a `%` value and a hang).
+const FIT_STEPS_PER_LINE: usize = 2;
 
-/// The least box width `w` that holds what `wants(w)` asks for. With margins and indent in `%`
-/// adding up to `p` of the box, a line `T` wide with fixed margins `F` needs `(T + F) / (1 - p)`.
-/// When the `%` add up to 100 or more no width holds it, and the width without them is taken.
-fn fit_width(wants: impl Fn(f64) -> f64) -> f64 {
+/// Steps [`fit_width`] takes at most in all, so very many lines don't make it slow; past them it
+/// takes the width the last step asks for.
+const MAX_FIT_STEPS: usize = 64;
+
+/// About the least box width `w` that holds what `wants(w)` asks for, never narrower than the
+/// width without anything in `%` (`wants(0)`). With margins and indent in `%` adding up to `p`
+/// of the box, a line `T` wide with fixed margins `F` needs `(T + F) / (1 - p)`. When the `%` add
+/// up to 100 or more no width holds it, and the width without them is taken. `lines` is how many
+/// lines `wants` takes the widest of.
+fn fit_width(lines: usize, wants: impl Fn(f64) -> f64) -> f64 {
     let bare = wants(0.0).max(0.0);
     let mut w = bare;
-    for _ in 0..FIT_STEPS {
+    for _ in 0..lines.saturating_mul(FIT_STEPS_PER_LINE).saturating_add(FIT_STEPS_PER_LINE).min(MAX_FIT_STEPS) {
         let need = wants(w);
         if need <= w + 1e-9 {
             return w;
@@ -549,7 +556,7 @@ fn fit_width(wants: impl Fn(f64) -> f64) -> f64 {
         }
         w = next;
     }
-    w
+    w.max(wants(w))
 }
 
 /// The width of a space in the font of a paragraph whose words are `ws` (its first word's, or
