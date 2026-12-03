@@ -64,17 +64,15 @@ mod native {
         named: Option<NamedForm>,
     }
 
-    #[derive(Clone, PartialEq)]
+    #[derive(Clone, Debug, PartialEq)]
     struct NamedForm {
         form: spool::WindowsPaperForm,
-        job: spool::Job,
-    }
-
-    impl std::fmt::Debug for NamedForm {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            // The queue's job can carry private DEVMODE bytes.
-            f.debug_struct("NamedForm").field("form", &self.form).finish_non_exhaustive()
-        }
+        driver_settings_revision: u64,
+        duplex: Option<spool::Duplex>,
+        grayscale: bool,
+        as_image: bool,
+        copies: u32,
+        collate: bool,
     }
 
     impl Stock {
@@ -103,7 +101,15 @@ mod native {
             let media = draft.media_key(&name)?.to_owned();
             #[cfg(not(unix))]
             let media = name;
-            let named = draft.windows_form().map(|form| NamedForm { form: form.clone(), job: draft.job("") });
+            let named = draft.windows_form().map(|form| NamedForm {
+                form: form.clone(),
+                driver_settings_revision: draft.driver_settings_revision,
+                duplex: draft.chosen_duplex(),
+                grayscale: draft.grayscale,
+                as_image: draft.as_image,
+                copies: draft.copies,
+                collate: draft.collate,
+            });
             let size = if named.is_some() { oriented_sheet? } else { draft.paper_size() };
             Some(Self { destination: destination.clone(), media, size, named })
         }
@@ -134,10 +140,13 @@ mod native {
         }
 
         pub(in crate::workflows::print_ui) fn for_draft(&mut self, draft: &PrintDraft, oriented_sheet: Option<(f64, f64)>) -> Option<Imageable> {
-            self.select(Stock::selected(draft, oriented_sheet), |selected| {
+            let requested = Stock::selected(draft, oriented_sheet);
+            // Copy the potentially large private settings only when starting a new measurement.
+            let job = (requested != self.stock && requested.as_ref().is_some_and(|stock| stock.named.is_some())).then(|| draft.job(""));
+            self.select(requested, move |selected| {
                 let Stock { destination, media, size, named } = selected;
                 pdfcraft_engine::guard(|| match named {
-                    Some(NamedForm { form, job }) => spool::windows_form_margins(&form, &job, size),
+                    Some(NamedForm { form, .. }) => spool::windows_form_margins(&form, job.as_ref()?, size),
                     None => spool::printer_margins(&destination, &media, size),
                 })
                 .ok()
@@ -218,10 +227,22 @@ mod native {
                 .enumerate()
                 .find_map(|(index, a)| named[index + 1..].iter().find(|b| a.1 == b.1 && a.2.id() != b.2.id()).map(|b| (a, b)))
                 .expect("the private driver advertises distinct equal-size forms");
+            let mut automatic = PrintDraft { printer: Some(queue.clone()), ..Default::default() };
+            let mut ambiguous = catalog.clone();
+            ambiguous.default_windows_form = None;
+            automatic.apply_paper_catalog(&queue, ambiguous);
+            automatic.apply_default_paper(Some((left.to_string(), **size)));
+            assert!(automatic.windows_form().is_none(), "geometry alone cannot promote the first matching form to an explicit choice");
+            let mut confirmed = catalog.clone();
+            confirmed.default_windows_form = Some(second.id());
+            automatic.apply_paper_catalog(&queue, confirmed);
+            automatic.apply_default_paper(Some((right.to_string(), **size)));
+            assert_eq!(automatic.windows_form().unwrap().id(), second.id(), "the confirmed second form is the default");
             let mut draft = PrintDraft { printer: Some(queue.clone()), size: SizeMode::Actual, ..Default::default() };
             draft.apply_paper_catalog(&queue, catalog.clone());
             draft.paper = draft.paper_index(left).unwrap();
             draft.paper_overridden = true;
+            draft.windows_form_picked = true;
             let left_stock = Stock::selected(&draft, Some(**size)).unwrap();
             assert_eq!(left_stock.named.unwrap().form.id(), first.id());
             draft.paper = draft.paper_index(right).unwrap();
@@ -239,7 +260,7 @@ mod native {
                 .unwrap();
             let after = Stock::selected(&draft, Some(**size)).unwrap();
             assert_ne!(before, after, "Properties changes invalidate the measured result");
-            assert_eq!(after.named.as_ref().unwrap().job.driver_settings.as_ref(), Some(&settings));
+            assert_eq!(draft.job("").driver_settings.as_ref(), Some(&settings));
             draft.remember_setup();
             let mut reopened = PrintDraft { printer: Some(queue.clone()), setups: draft.setups, ..Default::default() };
             reopened.apply_setup();
@@ -249,7 +270,7 @@ mod native {
             assert_eq!(reopened.windows_form().unwrap().id(), second.id());
             assert!(reopened.job("fixture").driver_settings.is_none(), "private settings are job-only");
             let mut refreshed = catalog.clone();
-            refreshed.windows_forms.retain(|_, form| form != *second);
+            refreshed.windows_forms.retain(|_, form| form.id() != second.id());
             refreshed.papers.retain(|(label, _)| label != *right);
             reopened.apply_paper_catalog(&queue, refreshed);
             assert!(reopened.settings(1, &[]).is_err(), "an equal-size neighbour cannot replace a missing form");

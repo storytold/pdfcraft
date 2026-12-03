@@ -214,6 +214,10 @@ pub struct PrintDraft {
     pub paper_keys: Option<(String, std::collections::BTreeMap<String, String>)>,
     /// Queue-qualified Windows forms indexed by the unique paper picker label.
     pub windows_forms: std::collections::BTreeMap<String, spool::WindowsPaperForm>,
+    /// Default Windows form, if the driver confirmed its qualified identity.
+    pub default_windows_form: Option<String>,
+    /// The user selected a qualified form rather than restoring a legacy size by label.
+    pub windows_form_picked: bool,
     /// The sheet shown in the preview (0-based).
     pub sheet: usize,
     pub current_page: usize,
@@ -223,6 +227,8 @@ pub struct PrintDraft {
     pub driver_choices: std::collections::BTreeMap<String, String>,
     /// Settings for this draft only, never persisted with printer setups.
     pub driver_settings: Option<PrivateDriverSettings>,
+    /// Advances only when a new set of private Properties is accepted.
+    pub driver_settings_revision: u64,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
@@ -294,11 +300,14 @@ impl Default for PrintDraft {
             papers: default_papers(),
             paper_keys: None,
             windows_forms: Default::default(),
+            default_windows_form: None,
+            windows_form_picked: false,
             sheet: 0,
             current_page: 0,
             driver_options: None,
             driver_choices: Default::default(),
             driver_settings: None,
+            driver_settings_revision: 0,
             show_driver_options: false,
             driver_error: None,
             driver_settings_error: None,
@@ -341,6 +350,7 @@ impl PrintDraft {
                 self.duplex = Some(duplex);
             }
             self.driver_settings = Some(PrivateDriverSettings(settings));
+            self.driver_settings_revision = self.driver_settings_revision.wrapping_add(1);
             return Ok(true);
         }
         Ok(false)
@@ -400,16 +410,18 @@ impl PrintDraft {
     pub fn apply_printer_papers(&mut self, detected: Vec<(String, (f64, f64))>) {
         self.paper_keys = None;
         self.windows_forms.clear();
+        self.default_windows_form = None;
         self.refresh_paper_list(detected);
     }
 
     /// Keep a driver's named forms scoped to the destination that supplied them.
     pub fn apply_paper_catalog(&mut self, printer: &str, catalog: spool::PrinterPaperCatalog) {
         if self.printer.as_deref() == Some(printer) {
-            let selected = self.windows_form().map(spool::WindowsPaperForm::id);
+            let selected = self.windows_form().filter(|_| self.windows_form_picked).map(spool::WindowsPaperForm::id);
             let name = self.paper_name();
             self.paper_keys = Some((printer.into(), catalog.media_keys));
             self.windows_forms = catalog.windows_forms;
+            self.default_windows_form = catalog.default_windows_form;
             self.refresh_paper_list(catalog.papers);
             if let Some(id) = selected {
                 if let Some(index) = self.windows_form_index(&id) {
@@ -429,7 +441,8 @@ impl PrintDraft {
     fn windows_form_at(&self, paper: usize) -> Option<&spool::WindowsPaperForm> {
         let label = &self.papers.get(paper)?.0;
         let form = self.windows_forms.get(label)?;
-        (self.printer.as_deref() == Some(form.printer())).then_some(form)
+        let chosen = self.windows_form_picked || self.default_windows_form.as_ref().is_some_and(|id| id == &form.id());
+        (chosen && self.printer.as_deref() == Some(form.printer())).then_some(form)
     }
 
     fn windows_form_index(&self, id: &str) -> Option<usize> {
@@ -441,6 +454,7 @@ impl PrintDraft {
     pub(crate) fn clear_pending_setup(&mut self) {
         self.pending_setup_paper = None;
         self.pending_setup_form = None;
+        self.windows_form_picked = false;
     }
 
     pub(super) fn media_key(&self, name: &str) -> Option<&str> {
@@ -579,6 +593,7 @@ impl PrintDraft {
         if let Some(pos) = self.find_or_add_paper(name, size) {
             self.clear_pending_setup();
             self.paper_overridden = true;
+            self.windows_form_picked = true;
             self.paper = pos;
             if size.0 > size.1 {
                 self.orientation = Orientation::Landscape;
@@ -650,6 +665,7 @@ impl PrintDraft {
             // The paper this printer was last printed on is a choice, as one made in the dialog:
             // the driver's default paper, read in the background (#5861), must not replace it.
             self.paper_overridden = true;
+            self.windows_form_picked = windows_form.is_some();
         } else {
             self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
             self.pending_setup_form = windows_form;
@@ -668,6 +684,7 @@ impl PrintDraft {
             None => self.paper_index(&name),
         };
         if let Some(paper) = paper {
+            let named = self.pending_setup_form.is_some();
             self.clear_pending_setup();
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
@@ -675,6 +692,7 @@ impl PrintDraft {
                 self.paper = paper;
             }
             self.paper_overridden = true;
+            self.windows_form_picked = named;
         }
     }
 
@@ -783,7 +801,7 @@ impl PrintDraft {
     /// a printer whose driver doesn't take two-sided settings from other programs, so its own
     /// setting applies instead of the job being refused (#3208). Off and the printer's default
     /// stay as chosen: one-sided is accepted by every driver.
-    fn chosen_duplex(&self) -> Option<spool::Duplex> {
+    pub(super) fn chosen_duplex(&self) -> Option<spool::Duplex> {
         match self.duplex {
             Some(spool::Duplex::LongEdge | spool::Duplex::ShortEdge) if self.printer_two_sided() == Some(false) => None,
             chosen => chosen,
