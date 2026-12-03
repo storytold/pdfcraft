@@ -268,11 +268,145 @@ impl Rig {
 fn record_spooler(h: &mut Rig) -> Arc<Mutex<Vec<spool::Job>>> {
     let jobs: Arc<Mutex<Vec<spool::Job>>> = Arc::default();
     let sent = jobs.clone();
-    h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &spool::Job| {
+    h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &spool::Job, _form: Option<&spool::WindowsPaperForm>| {
         sent.lock().unwrap().push(job.clone());
         Ok(String::new())
     }));
     jobs
+}
+
+#[test]
+fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Other"]);
+    let jobs = record_spooler(&mut h);
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let selected = chosen.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 1 {
+            job.driver_settings = Some(selected.clone());
+            Ok(true)
+        } else {
+            // Even a buggy cancel callback cannot change the prior selection.
+            job.driver_settings = None;
+            Ok(false)
+        }
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Properties…").click();
+        h.run_steps(3);
+    }
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(Some("Office"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    h.ok();
+    h.run_print();
+    assert!(jobs.lock().unwrap()[0].driver_settings == Some(chosen));
+    h.open();
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none(), "a new draft starts without private settings");
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings.is_none());
+}
+
+#[test]
+fn accepted_properties_changes_keep_the_print_grayscale_checkbox_in_sync() {
+    use egui::accesskit::Toggled;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let calls = AtomicUsize::new(0);
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        let colour = match calls.fetch_add(1, Ordering::SeqCst) {
+            0 | 3 => 1u16,
+            1 => return Ok(false),
+            2 => 2u16,
+            _ => panic!("unexpected Properties request"),
+        };
+        let mut bytes = vec![0; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        bytes[72..76].copy_from_slice(&0x800u32.to_le_bytes()); // DM_COLOR
+        bytes[92..94].copy_from_slice(&colour.to_le_bytes()); // dmColor
+        job.driver_settings = Some(spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap()));
+        Ok(true)
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.set("copies", json!(2));
+    h.set("collate", json!(false));
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Print in grayscale").accesskit_node().toggled(), Some(Toggled::False));
+
+    for (grayscale, toggled) in [(true, Toggled::True), (true, Toggled::True), (false, Toggled::False), (true, Toggled::True)] {
+        h.get_by_role_and_label(Role::Button, "Properties…").click();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Print in grayscale").accesskit_node().toggled(), Some(toggled));
+        assert_eq!(h.state().print_draft.grayscale, grayscale);
+        assert_eq!(h.hosted().state().settings.copies, 2);
+        assert!(!h.hosted().state().settings.collate);
+    }
+
+    h.ok();
+    h.run_print();
+    {
+        let printed = jobs.lock().unwrap();
+        assert_eq!(printed.len(), 1);
+        assert!(printed[0].grayscale);
+        assert_eq!(printed[0].copies, 2);
+        assert!(!printed[0].collate);
+    }
+
+    h.open();
+    h.settle();
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Print in grayscale").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.state().print_draft.driver_settings.is_none());
+}
+
+#[test]
+fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    h.state_mut().driver_dialog = Some(Arc::new(|_, _| Err("driver settings unavailable".into())));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    // Page Setup owns the ordinary driver error; clearing it must not erase this failure.
+    h.state_mut().print_draft.driver_error = None;
+    h.run_steps(2);
+    assert_eq!(h.state().print_draft.driver_settings_error.as_deref(), Some("driver settings unavailable"));
+    assert!(h.query_by_label_contains("driver settings unavailable").is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().print_now(&ctx).is_err());
+    h.run_print();
+    assert!(jobs.lock().unwrap().is_empty());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
 }
 
 /// A printer list of the named printers, the first the default, with no papers of their own.
@@ -1172,7 +1306,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
+    let setup = PrinterSetup { paper: "A3".into(), windows_form: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -1200,21 +1334,105 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 
     // Switch printer via the printer change: the unoverridden custom paper resets and the old papers clear at once.
     h.pick(Some("Laser Printer"));
-    h.state_mut().print_draft.reset_unoverridden_custom_paper();
-    h.state_mut().print_draft.apply_printer_papers(Vec::new());
     assert_eq!(h.state().print_draft.paper_name(), "US Letter");
     assert!(
         !h.state().print_draft.papers.iter().any(|(n, _)| n == "Special Label 300x500"),
         "Custom label paper from previous printer cleared immediately"
     );
     assert!(h.state().print_draft.papers.iter().any(|(n, _)| n == "US Letter"), "Standard presets remain available");
+}
 
-    // Explicit override is preserved
-    h.state_mut().print_draft.papers.push(("User Custom 400x600".into(), (400.0, 600.0)));
-    h.state_mut().print_draft.paper = h.state().print_draft.papers.len() - 1;
-    h.state_mut().print_draft.paper_overridden = true;
-    h.state_mut().print_draft.reset_unoverridden_custom_paper();
-    assert_eq!(h.state().print_draft.paper_name(), "User Custom 400x600");
+#[test]
+fn printer_catalog_keeps_equal_sized_forms_and_sends_the_selected_keyword() {
+    use pdfcraft_engine::print::spool::PrinterPaperCatalog;
+    let mut draft = pdfcraft_ui_egui::PrintDraft { printer: Some("Labels".into()), ..Default::default() };
+    let letter = (612.0, 792.0);
+    let glossy = ("Letter glossy".to_string(), letter);
+    let matte = ("Letter matte".to_string(), letter);
+    draft.apply_paper_catalog(
+        "Labels",
+        PrinterPaperCatalog {
+            papers: vec![glossy.clone(), matte.clone()],
+            default: Some(matte.clone()),
+            media_keys: [(glossy.0.clone(), "VendorGloss".into()), (matte.0.clone(), "VendorMatte".into())].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    draft.apply_default_paper(Some(matte));
+    assert_eq!(draft.paper_name(), "Letter matte");
+    assert_eq!(draft.job("form").options, [("media".into(), "VendorMatte".into())]);
+    draft.paper = draft.paper_index(&glossy.0).unwrap();
+    assert_eq!(draft.paper_size(), letter);
+    assert_eq!(draft.job("form").options, [("media".into(), "VendorGloss".into())]);
+    draft.printer = Some("Office".into());
+    draft.change_printer_papers();
+    assert!(draft.paper_index(&glossy.0).is_none());
+    assert!(!draft.job("form").options.iter().any(|(_, v)| v == "VendorGloss" || v == "VendorMatte"));
+}
+
+#[test]
+fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+    let mut h = rig_on(saves(1), |app| {
+        let bytes = app.session.create_blank(300.0, 500.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "custom-page.pdf", None, bytes.as_ref().clone()).unwrap();
+    });
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source =
+        Some(Arc::new(|p| if p == "Printer A" { vec![("A form".into(), (300.0, 500.0))] } else { vec![("B form".into(), (350.0, 550.0))] }));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    h.open();
+    h.settle();
+    h.action("paper.match");
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+    assert!(h.state().print_draft.paper_overridden);
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), windows_form: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None },
+    ));
+    h.state_mut().print_draft.driver_error = Some("A driver error".into());
+    h.pick(Some("Printer B"));
+    assert_ne!(h.state().print_draft.paper_name(), "A form");
+    assert!(!h.state().print_draft.papers.iter().any(|(name, _)| name == "A form"));
+    assert!(h.state().print_draft.driver_error.is_none());
+    assert!(h.state().print_draft.papers_loading());
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "B form");
+
+    // A standard override survives a switch to an unremembered destination; app-added paper does too.
+    h.state_mut().print_draft.setups.clear();
+    h.set("paper", json!("A4"));
+    h.pick(Some("Printer A"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    h.action("custom");
+    let unit = h.state().print_draft.units.per_point();
+    h.add_custom("Shared custom", 320.0 * unit, 520.0 * unit);
+    h.pick(Some("Printer B"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "Shared custom");
+
+    // The user's later choice wins even while the remembered form's refresh is pending.
+    h.pick(Some("Printer A"));
+    h.settle();
+    h.state_mut().print_draft.setups.push((
+        "Printer B".into(),
+        PrinterSetup { paper: "B form".into(), windows_form: None, size: SizeMode::Fit, custom_scale: 100.0, duplex: None },
+    ));
+    h.pick(Some("Printer B"));
+    h.set("paper", json!("A4"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+
+    // Page Setup's nonstandard form belongs to its driver, including under Label stock.
+    let d = &mut h.state_mut().print_draft;
+    d.apply_driver_paper("A setup form".into(), (330.0, 530.0));
+    d.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
+    d.change_printer_papers();
+    assert_eq!(d.paper, pdfcraft_engine::print::LABEL_PAPER);
+    d.set_handling(pdfcraft_ui_egui::PrintHandling::Size);
+    assert_ne!(d.paper_name(), "A setup form");
 }
 
 #[test]
@@ -1673,7 +1891,7 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
         h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
         h.state_mut().default_paper_source = Some(Arc::new(|_| None));
         let log = sent.clone();
-        h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &Job| {
+        h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &Job, _form: Option<&pdfcraft_engine::print::spool::WindowsPaperForm>| {
             log.lock().unwrap().push(job.clone());
             Ok(String::new())
         }));
@@ -1745,4 +1963,184 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// Each manual two-sided job: its sides, its blank sides (a back with no page) and its two-sided setting.
+type ManualSent = Arc<Mutex<Vec<(usize, usize, Option<spool::Duplex>)>>>;
+
+/// A three-page document and one printer, whose spooler records each job and fails it while `fail` is set.
+fn manual_two_sided_rig(fail: Arc<std::sync::atomic::AtomicBool>) -> (Rig, ManualSent) {
+    let s = pdfcraft_engine::Session::new();
+    let bytes = s.create_blank(612.0, 792.0, 3).unwrap();
+    let mut h = rig_on(ScriptedFiles::new(), move |app| {
+        app.open_bytes(&egui::Context::default(), "three.pdf", None, bytes.to_vec()).unwrap();
+    });
+    list_printers(&mut h, &["Test_Queue"]);
+    let sent = ManualSent::default();
+    let record = sent.clone();
+    h.state_mut().spooler = Some(Arc::new(move |pdf: &[u8], job: &spool::Job, _form: Option<&spool::WindowsPaperForm>| {
+        let doc = pdfcraft_cos::Document::open(Arc::new(pdf.to_vec())).map_err(|e| e.to_string())?;
+        let pages = pdfcraft_model::pages(&doc);
+        let blank = pages.iter().filter(|p| p.dict.get(b"Contents").is_none()).count();
+        record.lock().unwrap().push((pages.len(), blank, job.duplex));
+        if fail.load(std::sync::atomic::Ordering::SeqCst) { Err("the printer is offline".into()) } else { Ok(String::new()) }
+    }));
+    (h, sent)
+}
+
+impl Rig {
+    /// Prints with Manual two-sided on and runs the fronts' job.
+    fn print_fronts(&mut self) {
+        self.send_fronts();
+        self.run_print();
+    }
+
+    /// Prints with Manual two-sided on; the fronts' job has not run.
+    fn send_fronts(&mut self) {
+        self.open();
+        self.settle();
+        self.pick(Some("Test_Queue"));
+        self.settle();
+        self.set("manual_duplex", json!(true));
+        let (ctx, id) = (self.ctx.clone(), self.id());
+        self.h.state_mut().dialogs.confirm_by_id(&ctx, id);
+        self.run_steps(1);
+    }
+
+    /// Whether the window asking for the printed stack is open.
+    fn second_side_asked(&self) -> bool {
+        self.query_all_by_label("Print the second side").next().is_some()
+    }
+
+    /// Answers the window: Continue (`go`) or Cancel, then runs the jobs that follow.
+    fn answer_second_side(&mut self, go: bool) {
+        let (ctx, id) = (self.ctx.clone(), self.id());
+        let dialogs = &mut self.h.state_mut().dialogs;
+        if go {
+            dialogs.confirm_by_id(&ctx, id);
+        } else {
+            dialogs.cancel_by_id(&ctx, id);
+        }
+        self.run_steps(2);
+        self.run_print();
+    }
+}
+
+/// #2860: Manual two-sided sends the fronts one-sided, then asks for the stack to be turned over;
+/// Continue sends the backs (page 2 and a blank for three pages), Cancel sends nothing more.
+#[test]
+fn manual_two_sided_prints_the_fronts_then_the_backs_on_continue() {
+    let (mut h, sent) = manual_two_sided_rig(Default::default());
+    h.print_fronts();
+    assert!(h.state().print_draft.manual_reverse, "the backs go reversed, as the stack put back printed side up needs");
+    assert_eq!(*sent.lock().unwrap(), [(2, 0, Some(spool::Duplex::Off))], "the fronts, one-sided");
+    assert!(h.second_side_asked());
+    h.answer_second_side(true);
+    assert_eq!(sent.lock().unwrap().get(1), Some(&(2, 1, Some(spool::Duplex::Off))), "page 2 and the last sheet's blank back");
+    assert!(!h.second_side_asked());
+
+    h.print_fronts();
+    assert_eq!(sent.lock().unwrap().len(), 3);
+    assert!(h.second_side_asked());
+    h.answer_second_side(false);
+    assert_eq!(sent.lock().unwrap().len(), 3, "cancelled: the backs are not sent");
+    assert!(!h.second_side_asked());
+}
+
+/// #2860: the window opens with the print and can't be continued until the fronts reach the spooler,
+/// so nothing opens over what the person is doing; and only its own button prints, as Continue can
+/// become available while they type.
+#[test]
+fn manual_two_sided_opens_at_once_and_no_stray_key_prints_the_backs() {
+    let (mut h, sent) = manual_two_sided_rig(Default::default());
+    h.send_fronts();
+    h.run_steps(4);
+    assert!(h.second_side_asked(), "open while the fronts are on their way");
+    let (ctx, id) = (h.ctx.clone(), h.id());
+    assert!(!h.h.state_mut().dialogs.confirm_by_id(&ctx, id), "Continue waits for the fronts");
+    h.run_print();
+    for key in [egui::Key::Enter, egui::Key::C, egui::Key::Space] {
+        h.key_press(key);
+        h.run_steps(4);
+        h.run_print();
+        assert_eq!(sent.lock().unwrap().len(), 1, "{key:?} prints nothing");
+        assert!(h.second_side_asked(), "{key:?} keeps the backs");
+    }
+    // Continue is still reached by keyboard.
+    for _ in 0..6 {
+        if h.get_by_role_and_label(Role::Button, "Continue").is_focused() {
+            break;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    h.run_print();
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+/// #2860: fronts the spooler refuses take their backs with them: nothing asks for the stack, and
+/// the error notice says why.
+#[test]
+fn manual_two_sided_drops_the_backs_when_the_fronts_fail() {
+    let (mut h, sent) = manual_two_sided_rig(Arc::new(true.into()));
+    h.print_fronts();
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert!(!h.second_side_asked(), "the fronts failed: nothing to turn over");
+    h.run_print();
+    assert_eq!(sent.lock().unwrap().len(), 1, "the backs are not sent");
+}
+
+/// #2860: backs the spooler refuses stay saved, and the window comes back so Continue sends only
+/// them again, on the sheets whose fronts are printed.
+#[test]
+fn manual_two_sided_offers_the_backs_again_when_they_fail() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fail = Arc::new(AtomicBool::new(false));
+    let (mut h, sent) = manual_two_sided_rig(fail.clone());
+    h.print_fronts();
+    assert!(h.second_side_asked());
+    fail.store(true, Ordering::SeqCst);
+    h.answer_second_side(true);
+    assert_eq!(sent.lock().unwrap().len(), 2);
+    assert!(h.second_side_asked(), "the backs failed: the window asks again");
+    fail.store(false, Ordering::SeqCst);
+    h.answer_second_side(true);
+    assert_eq!(sent.lock().unwrap().iter().map(|j| j.1).collect::<Vec<_>>(), [0, 1, 1], "the fronts once, the backs twice");
+    assert!(!h.second_side_asked());
+}
+
+/// #2860: backs that fail while a second Print is open come back over it, and Print never takes
+/// their place: no new fronts are sent, and Continue still sends the first job's backs.
+#[test]
+fn manual_two_sided_keeps_failed_backs_while_a_second_print_is_open() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fail = Arc::new(AtomicBool::new(false));
+    let (mut h, sent) = manual_two_sided_rig(fail.clone());
+    h.print_fronts();
+    h.run_steps(4);
+    // Continue, with the backs' job still to run, and Print opened again meanwhile.
+    fail.store(true, Ordering::SeqCst);
+    let (ctx, window) = (h.ctx.clone(), h.id());
+    assert!(h.h.state_mut().dialogs.confirm_by_id(&ctx, window));
+    h.run_steps(4);
+    h.open();
+    let print = h.id();
+    h.settle();
+    assert_eq!(sent.lock().unwrap().len(), 2, "the backs failed");
+    assert!(h.is_open(), "Print stays open");
+    assert!(h.second_side_asked(), "the backs are offered again, over Print");
+
+    fail.store(false, Ordering::SeqCst);
+    h.h.state_mut().dialogs.confirm_by_id(&ctx, print);
+    h.run_steps(4);
+    h.run_print();
+    assert_eq!(sent.lock().unwrap().len(), 2, "Print sends no new fronts");
+    assert!(h.second_side_asked(), "and the backs are still offered");
+
+    h.h.state_mut().dialogs.confirm_by_id(&ctx, window);
+    h.run_steps(4);
+    h.run_print();
+    assert_eq!(sent.lock().unwrap().iter().map(|j| j.1).collect::<Vec<_>>(), [0, 1, 1], "the first job's backs, again");
 }

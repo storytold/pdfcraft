@@ -50,6 +50,8 @@ impl PdfCraftApp {
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
         #[cfg(not(target_arch = "wasm32"))]
+        self.print_tasks.imageable.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         let (printers, listening) = if self.printer_source.is_some() {
             // The list from the last time the dialog opened, until the fresh one arrives.
             let receiver = self.list_printers();
@@ -106,6 +108,12 @@ impl PdfCraftApp {
             printer_picked: picked,
             units: self.units,
             printer: printer.clone(),
+            driver_settings: None,
+            driver_error: None,
+            driver_settings_error: None,
+            pending_setup_paper: None,
+            pending_setup_form: None,
+            windows_form_picked: false,
             current_page: current,
             sheet: 0,
             selected,
@@ -115,6 +123,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
+            self.print_draft.change_printer_papers();
             self.print_draft.apply_setup();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -210,6 +219,8 @@ impl PdfCraftApp {
         let ok = dialog.take_ok();
         let no_printers = dialog.state().printers.is_empty() && !dialog.state().discovering();
         if refresh {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.print_tasks.imageable.clear();
             self.refresh_printers();
         }
         let Some((sizes, labels)) = self.page_geometry(id) else { return };
@@ -229,14 +240,15 @@ impl PdfCraftApp {
             d.printer_picked = true;
         }
         body::draft_from_fields(d, &fields, &edited);
-        let printer_changed = chosen.is_some() && d.printer != before;
+        let printer_changed = d.printer != before;
         if printer_changed {
+            d.driver_settings = None;
+            d.driver_settings_error = None;
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
+            d.change_printer_papers();
             d.apply_setup();
-            d.reset_unoverridden_custom_paper();
-            d.apply_printer_papers(Vec::new());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
@@ -247,6 +259,8 @@ impl PdfCraftApp {
             self.print_action(&action, &sizes);
         }
         if settings_clicked {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.print_tasks.imageable.clear();
             self.toggle_driver_options();
         }
         let d = &mut self.print_draft;
@@ -268,6 +282,11 @@ impl PdfCraftApp {
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let imageable = self.print_tasks.imageable.for_draft(d, sheets.get(d.sheet).map(|sheet| sheet.size));
+        #[cfg(target_arch = "wasm32")]
+        let imageable = None;
+
         let thumbs = Thumbnails::<PrintPage>::in_context(ctx, "print-preview", ThumbnailOptions::new().max_side(PREVIEW_MAX_SIDE as u32));
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
@@ -279,14 +298,16 @@ impl PdfCraftApp {
             sheets: &sheets,
             too_much_creep,
             paper_px,
+            imageable,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok();
+        let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
-        let (duplex, booklet) = (duplex_to_ui(d.duplex), d.handling == Handling::Booklet);
+        // A booklet decides two-sided itself, and each pass of a manual two-sided print is one-sided: the row is left out.
+        let (duplex, grayscale, by_layout) = (duplex_to_ui(d.duplex), d.grayscale, d.handling == Handling::Booklet || d.manual().is_some());
 
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };
         let rows = dialog.fields_mut();
@@ -295,12 +316,14 @@ impl PdfCraftApp {
                 rows.set(key, value.clone());
             }
         }
-        // `apply_setup` can change two-sided; the dialog's other settings were just read from it.
+        // A printer setup or accepted Properties can change these after reading the dialog.
+        // Show those changes before the next pass reads the controls back into the draft.
         dialog.state_mut().settings.duplex = duplex;
+        dialog.state_mut().settings.grayscale = grayscale;
         dialog.set_sections(sections);
         dialog.set_sheet(sheet);
         dialog.set_preview_pager(pager);
-        dialog.set_duplex_by_layout(booklet);
+        dialog.set_duplex_by_layout(by_layout);
         dialog.set_settings_valid(settings_valid);
 
         if ok.is_some() {
@@ -361,6 +384,7 @@ impl PdfCraftApp {
             }
             "paper.match" => {
                 if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
+                    d.clear_pending_setup();
                     d.paper = paper;
                     d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.
@@ -397,10 +421,22 @@ impl PdfCraftApp {
     /// Properties…: the driver's preferences on Windows, otherwise the driver's options for this print, read off the
     /// GUI thread (#1818).
     fn toggle_driver_options(&mut self) {
+        let dialog = self.driver_dialog.clone();
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
-        if spool::HAS_PRINTER_PREFERENCES {
-            d.driver_error = spool::open_printer_preferences(&p).err().map(|e| e.to_string());
+        if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {
+            #[cfg(windows)]
+            let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
+            #[cfg(not(windows))]
+            let parent = None;
+            match d.driver_dialog_with(|job| match dialog {
+                Some(dialog) => dialog(job, parent),
+                None => spool::driver_settings_dialog(job, parent).map_err(|e| e.to_string()),
+            }) {
+                Ok(true) => d.driver_settings_error = None,
+                Ok(false) => {}
+                Err(e) => d.driver_settings_error = Some(e),
+            }
             return;
         }
         let read = d.driver_options.as_ref().is_none_or(|(read_for, _)| *read_for != p) && d.driver_options_loading.as_deref() != Some(p.as_str());

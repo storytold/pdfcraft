@@ -1,14 +1,18 @@
 //! System print spooler supplied by craft-print. PDF composition and permission checks
 //! stay in PdfCraft; these adapters retain the application's print-error surface.
 
+pub use craft_print::rgb;
 pub use craft_print::{
-    AUTO_SELECT, Duplex, HANDLED_OPTIONS, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption, Scaling, apply_queue_defaults, lp_args,
-    lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text, printers_parsed,
+    AUTO_SELECT, Cancel, DriverSettings, Duplex, HANDLED_OPTIONS, HAS_DRIVER_SETTINGS_DIALOG, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption,
+    Scaling, WindowsPaperForm, apply_queue_defaults, lp_args, lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd,
+    parse_windows_printers, ppd_text, printers_parsed,
 };
 
-#[cfg(any(windows, test))]
-mod windows_duplex;
-
+#[cfg(windows)]
+pub use craft_print::{
+    spool::{Spool, isolated::helper_main},
+    submission::{JobId, Receipt},
+};
 /// Windows: the in-box DLLs printing draws and describes jobs with. The executables delay-load
 /// them (`apps/pdfcraft{,-cli}/build.rs`, and `build.rs` for this crate's tests: the same list)
 /// so a Windows installation without them still starts (#2630); a call into a missing
@@ -420,7 +424,7 @@ pub(crate) fn with_job_info(job: &Job, owner: Option<&str>) -> Job {
 /// The job as the system spooler takes it.
 fn spooled(job: &Job) -> Job {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
-    let job = &with_ppd_media(job, |printer| ppd_papers_in(printer, std::path::Path::new("/etc/cups/ppd")));
+    let job = &with_ppd_media(job, queue_papers);
     #[cfg(target_os = "macos")]
     {
         with_job_info(job, std::env::var("USER").ok().as_deref())
@@ -433,33 +437,69 @@ fn spooled(job: &Job) -> Job {
 
 /// Submit a PDF to the system print spooler for the configured `job`.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
+    submit_form_with_progress(pdf, job, None, &mut |_, _| {})
+}
+
+/// Submit an automation job through a host that dispatches the private Windows helper.
+/// The app still prepares the same font and duplex choices before the shared worker takes over.
+#[cfg(windows)]
+pub fn submit_isolated(spool: &Spool, pdf: Vec<u8>, job: &Job) -> Result<Receipt, crate::PrintError> {
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
-    #[cfg(windows)]
-    let _provider = print_ticket_provider();
-    #[cfg(windows)]
-    let resolved = windows_duplex::job(job);
-    #[cfg(windows)]
-    let job = resolved.as_ref();
-    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
-    craft_print::submit(&pdf, &spooled(job)).map_err(|e| crate::PrintError::Spool(e.to_string()))
+    let job = job.clone();
+    let pdf = match spooled_pdf(&pdf, crate::font_names::RENAME_FOR_SPOOLER) {
+        std::borrow::Cow::Owned(rewritten) => rewritten,
+        std::borrow::Cow::Borrowed(_) => pdf,
+    };
+    spool
+        .submit_with_receipt(pdf, job)
+        .recv()
+        .map_err(|_| crate::PrintError::Spool("The print worker stopped without a reply. Check the printer's queue before printing again.".into()))?
+        .map_err(|error| crate::PrintError::Spool(error.to_string()))
 }
 
 /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the
 /// whole PDF at once and reports nothing).
 pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+    submit_form_cancellable(pdf, job, None, progress, &Cancel::new())
+}
+
+/// Submit with the same driver preparation and progress, allowing cancellation before the spooler takes the job.
+pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, crate::PrintError> {
+    submit_form_cancellable(pdf, job, None, progress, cancel)
+}
+
+/// Submit through the guarded spooler, optionally with a named Windows form from this queue.
+pub fn submit_form_with_progress(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<String, crate::PrintError> {
+    submit_form_cancellable(pdf, job, form, progress, &Cancel::new())
+}
+
+/// [`submit_form_with_progress`], allowing cancellation before the spooler takes the job.
+pub fn submit_form_cancellable(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &Cancel,
+) -> Result<String, crate::PrintError> {
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
     #[cfg(windows)]
     let _provider = print_ticket_provider();
-    #[cfg(windows)]
-    let resolved = windows_duplex::job(job);
-    #[cfg(windows)]
-    let job = resolved.as_ref();
     let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
-    craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
+    let job = spooled(job);
+    let submitted = match form {
+        Some(form) => craft_print::submit_to_windows_form_cancellable(&pdf, &job, form, progress, cancel),
+        None => craft_print::submit_cancellable(&pdf, &job, progress, cancel),
+    };
+    submitted.map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
 
 /// The PDF as the system spooler takes it: with `rename` (Windows), its embedded TrueType and
@@ -481,8 +521,166 @@ pub fn open_printer_preferences(printer: &str) -> Result<(), crate::PrintError> 
     craft_print::open_printer_preferences(printer).map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
 
+/// Open the driver's per-job dialog under the same DLL and provider guards as submission.
+pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bool, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() {
+        return Err(unavailable(dll));
+    }
+    #[cfg(windows)]
+    let _provider = print_ticket_provider();
+    craft_print::driver_settings_dialog(job, parent).map_err(|e| crate::PrintError::Spool(e.to_string()))
+}
+
 /// A named paper with dimensions in points `(width, height)`.
 pub type Paper = (String, (f64, f64));
+
+/// A single printer query, including the native media keyword used to feed each named CUPS form.
+#[derive(Clone, Debug, Default)]
+pub struct PrinterPaperCatalog {
+    /// Names and dimensions in feed order, in points.
+    pub papers: Vec<Paper>,
+    /// Effective default paper for this queue or instance.
+    pub default: Option<Paper>,
+    /// Exact choice keyword for each CUPS display name.
+    pub media_keys: std::collections::BTreeMap<String, String>,
+    /// Opaque Windows form choices by the corresponding unique picker label.
+    pub windows_forms: std::collections::BTreeMap<String, WindowsPaperForm>,
+    /// The driver confirmed this qualified form as the queue's default.
+    pub default_windows_form: Option<String>,
+}
+
+/// Query both the display list and the driver keys on the same worker.
+pub fn printer_paper_catalog(printer: &str) -> PrinterPaperCatalog {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        let entries = queue_papers(printer);
+        let media_keys = entries.iter().map(|p| (p.label.clone(), p.key.clone())).collect();
+        let (papers, default) = paper_info(entries);
+        PrinterPaperCatalog { papers, default, media_keys, ..Default::default() }
+    }
+    #[cfg(windows)]
+    return windows_catalog_with_legacy(printer).0;
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
+    {
+        let (papers, default) = printer_paper_info(printer);
+        PrinterPaperCatalog { papers, default, ..Default::default() }
+    }
+}
+
+/// Read the Windows picker and the legacy automation list from the same driver response.
+#[cfg(windows)]
+pub fn windows_catalog_with_legacy(printer: &str) -> (PrinterPaperCatalog, Vec<Paper>, Option<Paper>) {
+    let mut catalog = PrinterPaperCatalog::default();
+    if missing_print_dll().is_some() {
+        return (catalog, Vec::new(), None);
+    }
+    let _provider = print_ticket_provider();
+    let choices = craft_print::windows_paper_choices(printer);
+    let settings = craft_print::rgb::default_settings(printer).ok().map(|settings| DriverSettings::new(printer, settings));
+    let page = settings.as_ref().and_then(|settings| craft_print::rgb::page(printer, Some(settings.dev_mode())).ok());
+    let preferred = settings.as_ref().and_then(|settings| craft_print::windows_form_for_settings(settings, &choices)).map(WindowsPaperForm::id);
+    let mut used: std::collections::BTreeSet<_> = crate::PAPERS.iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
+    let mut legacy: Vec<Paper> = Vec::new();
+    for choice in choices {
+        let size = (choice.paper.width, choice.paper.height);
+        if !legacy.iter().any(|(label, (width, height))| label == &choice.paper.name && (width - size.0).abs() < 0.1 && (height - size.1).abs() < 0.1)
+        {
+            legacy.push((choice.paper.name.clone(), size));
+        }
+        let mut label = choice.paper.name.clone();
+        let mut sequence = 1;
+        while !used.insert(label.to_ascii_lowercase()) {
+            label = format!("{} ({sequence})", choice.paper.name);
+            sequence += 1;
+        }
+        if let Some(form) = choice.form {
+            if preferred.as_ref().is_some_and(|id| id == &form.id()) {
+                catalog.default = Some((label.clone(), size));
+            }
+            catalog.windows_forms.insert(label.clone(), form);
+        }
+        catalog.papers.push((label, size));
+    }
+    let default = page.as_ref().map(|page| resolve_paper_name(&legacy, page.paper));
+    if catalog.default.is_some() {
+        catalog.default_windows_form = preferred;
+    } else {
+        // A DEVMODE size alone cannot identify one of several named equal-size forms.
+        catalog.default = page.map(|page| resolve_paper_name(&[], page.paper));
+    }
+    (catalog, legacy, default)
+}
+
+/// Exact form margins in points, measured with the job's accepted per-job Properties.
+pub fn windows_form_margins(form: &WindowsPaperForm, job: &Job, oriented_sheet: (f64, f64)) -> Option<[f64; 4]> {
+    if missing_print_dll().is_some() {
+        return None;
+    }
+    #[cfg(windows)]
+    let _provider = print_ticket_provider();
+    form.exact_margins_mm(job, oriented_sheet).map(|edges| edges.map(|mm| mm * (72.0 / 25.4)))
+}
+
+/// The selected driver's unprintable margins in points, ordered left, bottom, right, top.
+/// Call off the GUI thread. Unresolved geometry is returned as `None`.
+pub fn printer_margins(printer: &str, media: &str, size: (f64, f64)) -> Option<[f64; 4]> {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        craft_print::cups::paper_margins(printer, media, size.0, size.1)
+    }
+    #[cfg(windows)]
+    {
+        let _ = media;
+        if missing_print_dll().is_some() {
+            return None;
+        }
+        let catalog = craft_print::windows_paper_catalog(printer)?;
+        windows_paper_margins(&catalog.papers, size)
+    }
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
+    {
+        let _ = (printer, media, size);
+        None
+    }
+}
+
+#[cfg(windows)]
+fn windows_paper_margins(papers: &[craft_print::WindowsPaper], (width, height): (f64, f64)) -> Option<[f64; 4]> {
+    // The Windows exact spooler chooses the driver form by size, with a quarter-millimetre
+    // tolerance. Several sizes can match (for example a borderless variant). Only display
+    // geometry if all matching forms agree and have the expected feed axes.
+    const POINTS_PER_MM: f64 = 72.0 / 25.4;
+    const TOLERANCE: f64 = 250.0;
+    let (width, height) = (1000.0 * width / POINTS_PER_MM, 1000.0 * height / POINTS_PER_MM);
+    let same = |paper: &craft_print::WindowsPaper, w: f64, h: f64| {
+        (f64::from(paper.width) - w).abs() <= TOLERANCE && (f64::from(paper.height) - h).abs() <= TOLERANCE
+    };
+    let mut matching = papers.iter().filter(|form| same(form, width, height) || same(form, height, width));
+    let first = matching.next()?;
+    let margins = first.margins?;
+    (same(first, width, height) && matching.all(|form| same(form, width, height) && form.margins == Some(margins)))
+        .then(|| margins.map(|mm| mm * POINTS_PER_MM))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn imageable_windows_forms_need_a_measured_unambiguous_match() {
+    let letter = (612.0, 792.0);
+    let plain = craft_print::WindowsPaper {
+        key: "Letter".into(),
+        name: "Letter".into(),
+        width: 215_900,
+        height: 279_400,
+        margins: Some([1.0, 2.0, 3.0, 4.0]),
+    };
+    let same = craft_print::WindowsPaper { key: "Labels".into(), ..plain.clone() };
+    assert_eq!(windows_paper_margins(&[plain.clone(), same], letter), Some([1.0, 2.0, 3.0, 4.0].map(|mm| mm * (72.0 / 25.4))));
+    for margins in [None, Some([0.0; 4])] {
+        let other = craft_print::WindowsPaper { key: "Custom".into(), margins, ..plain.clone() };
+        assert_eq!(windows_paper_margins(&[plain.clone(), other], letter), None);
+    }
+    assert_eq!(windows_paper_margins(&[plain], (595.0, 842.0)), None);
+}
 
 /// The paper sizes supported by `printer` as reported by the system / printer driver.
 /// Empty when the printer reports none or on platforms where driver capabilities are not queried.
@@ -500,45 +698,21 @@ pub fn printer_papers(printer: &str) -> Vec<Paper> {
 fn printer_papers_internal(printer: &str) -> Vec<Paper> {
     #[cfg(test)]
     PRINTER_BACKEND_CALLS.with(|c| c.set(c.get().saturating_add(1)));
-    use winprint::ticket::{FeatureOptionPack as _, FeatureOptionPackWithPredefined as _};
-    let Ok(devices) = winprint::printer::PrinterDevice::all() else { return Vec::new() };
-    let Some(device) = devices.into_iter().find(|d| d.name() == printer) else { return Vec::new() };
-    let Ok(capabilities) = winprint::ticket::PrintCapabilities::fetch(&device) else { return Vec::new() };
-    let mut papers = Vec::new();
-    for media in capabilities.page_media_sizes() {
-        let size = media.size();
-        let w_pts = (size.width_in_micron() as f64) * 72.0 / 25_400.0;
-        let h_pts = (size.height_in_micron() as f64) * 72.0 / 25_400.0;
-        if w_pts.is_finite() && h_pts.is_finite() && w_pts >= 72.0 && h_pts >= 72.0 && w_pts <= 14400.0 && h_pts <= 14400.0 {
-            let name = media.display_name().map(str::to_string).unwrap_or_else(|| {
-                if let Some(predefined) = media.as_predefined_name() { format!("{predefined:?}") } else { format!("{w_pts:.1} x {h_pts:.1} pt") }
-            });
-            let w_pts = (w_pts * 100.0).round() / 100.0;
-            let h_pts = (h_pts * 100.0).round() / 100.0;
-            if !papers.iter().any(|(n, (w, h)): &(String, (f64, f64))| n == &name && (*w - w_pts).abs() < 0.1 && (*h - h_pts).abs() < 0.1) {
-                papers.push((name, (w_pts, h_pts)));
-            }
-        }
-    }
-    papers
+    craft_print::printer_papers(printer).into_iter().map(|paper| (paper.name, (paper.width, paper.height))).collect()
 }
 
-/// The paper sizes supported by `printer` on CUPS: its PPD's (see [`cups_paper_info`]); none on
-/// the web.
+/// The paper sizes supported by the selected CUPS queue or queue instance.
 #[cfg(not(windows))]
 pub fn printer_papers(printer: &str) -> Vec<Paper> {
     cups_paper_info(printer).0
 }
 
-/// CUPS: the papers of the queue's PPD, each named by the driver's label, and its
-/// `*DefaultPageSize` one (the stock a label printer is set up for, an office printer's tray
-/// paper); none for a queue without a PPD and on the web. A job on one of them is fed it under
-/// the PPD's own keyword ([`with_ppd_media`]).
+/// The selected destination's paper labels and default in the print dialog.
 #[cfg(not(windows))]
 fn cups_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
-        cups_paper_info_in(printer, std::path::Path::new("/etc/cups/ppd"))
+        paper_info(queue_papers(printer))
     }
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
@@ -547,15 +721,13 @@ fn cups_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
     }
 }
 
-/// [`cups_paper_info`] with the PPD directory supplied, so tests need no system queue.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-pub(crate) fn cups_paper_info_in(printer: &str, ppd_dir: &std::path::Path) -> (Vec<Paper>, Option<Paper>) {
-    let papers = ppd_papers_in(printer, ppd_dir);
+pub(crate) fn paper_info(papers: Vec<PpdPaper>) -> (Vec<Paper>, Option<Paper>) {
     let default = papers.iter().find(|p| p.default).map(|p| (p.label.clone(), p.size));
     (papers.into_iter().map(|p| (p.label, p.size)).collect(), default)
 }
 
-/// A paper of a PPD: one `*PaperDimension` entry.
+/// A named paper for the selected destination.
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PpdPaper {
@@ -566,80 +738,49 @@ pub(crate) struct PpdPaper {
     /// Width and height in points as the driver feeds it: a label's width is across the feed,
     /// so a 2.25 × 1.25 in label and a 1.25 × 2.25 in one are different stock.
     pub size: (f64, f64),
-    /// Whether it is the PPD's `*DefaultPageSize`.
+    /// Whether it is the effective default for this destination.
     pub default: bool,
 }
 
-/// The papers of the queue's PPD in `ppd_dir`; none when the destination is not a plain name or
-/// its queue has no PPD.
+/// Keep the CUPS instance for user defaults while the shared catalog finds the queue's forms.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn ppd_papers_in(printer: &str, ppd_dir: &std::path::Path) -> Vec<PpdPaper> {
-    queue_of(printer).and_then(|queue| read_ppd(ppd_dir, queue)).map(|ppd| parse_ppd_papers(&ppd_text(&ppd))).unwrap_or_default()
+fn queue_papers(printer: &str) -> Vec<PpdPaper> {
+    if queue_of(printer).is_none() {
+        return Vec::new();
+    }
+    catalog_papers(craft_print::cups::media_catalog(printer))
 }
 
-/// The largest side a PPD paper may have, in points: PDF's own page limit (200 inches).
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-const MAX_PAPER_SIDE: f64 = 14_400.0;
-/// How many papers a PPD may list (PPDs are text files from the printer vendor).
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-const MAX_PAPERS: usize = 400;
-
-/// The paper sizes a PPD offers: its `*PaperDimension key/label: "width height"` entries in
-/// file order and as written, each named by its own label, else its `*PageSize` label, else the
-/// keyword, the `*DefaultPageSize` one marked as the default. Custom-size placeholders,
-/// translations (`*fr.PaperDimension`), repeated keywords, keywords that could not be passed as
-/// a CUPS option value, and sizes outside 1 pt to 200 in are left out. Lenient: malformed lines
-/// are skipped.
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-pub(crate) fn parse_ppd_papers(ppd: &str) -> Vec<PpdPaper> {
-    // A keyword goes to `lp -o media=<keyword>`: no space, quote, separator or `=`.
-    let keyword = |s: &str| {
-        !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b':' | b'=' | b'"' | b'\'' | b'\\' | b','))
-    };
-    // `*Prefix key/label: value` → (key, label, value), the label falling back to the key.
-    let entry = |line: &str, prefix: &str| -> Option<(String, String, String)> {
-        let (head, value) = line.trim_end_matches('\r').strip_prefix(prefix)?.split_once(':')?;
-        let head = head.trim();
-        let (key, label) = match head.split_once('/') {
-            Some((k, l)) if !l.trim().is_empty() => (k.trim(), l.trim()),
-            Some((k, _)) => (k.trim(), k.trim()),
-            None => (head, head),
-        };
-        keyword(key).then(|| (key.to_string(), label.to_string(), value.trim().to_string()))
-    };
-    let mut names: std::collections::BTreeMap<String, String> = Default::default();
-    for line in ppd.lines() {
-        if let Some((key, label, _)) = entry(line, "*PageSize ")
-            && label != key
-        {
-            names.entry(key).or_insert(label);
+#[cfg(all(any(unix, test), not(target_arch = "wasm32")))]
+pub(crate) fn catalog_papers(catalog: craft_print::cups::MediaCatalog) -> Vec<PpdPaper> {
+    // PdfCraft can address pages between one point and 200 inches per side.
+    let sides = 1.0..=14_400.0;
+    let mut papers: Vec<_> = catalog
+        .sizes
+        .into_iter()
+        .filter_map(|paper| {
+            if !sides.contains(&paper.width) || !sides.contains(&paper.height) || matches!(paper.key.as_str(), "Custom" | "Custom.WIDTHxHEIGHT") {
+                return None;
+            }
+            let default = catalog.default.as_deref() == Some(paper.key.as_str());
+            Some(PpdPaper { key: paper.key, label: paper.label, size: (paper.width, paper.height), default })
+        })
+        .collect();
+    // Vendors can use the same label for different choices. Give each such choice a stable name
+    // for the print dialog and saved setups, including when both forms have the same dimensions.
+    let mut counts = std::collections::BTreeMap::new();
+    for paper in &papers {
+        *counts.entry(paper.label.clone()).or_insert(0) += 1;
+    }
+    for paper in &mut papers {
+        let conflicts_with_preset = crate::PAPERS
+            .iter()
+            .any(|(label, size)| *label == paper.label && ((size.0 - paper.size.0).abs() > 0.5 || (size.1 - paper.size.1).abs() > 0.5));
+        if conflicts_with_preset || counts.get(&paper.label).is_some_and(|count| *count > 1) {
+            paper.label = format!("{} ({})", paper.label, paper.key);
         }
     }
-    let default_key = ppd
-        .lines()
-        .find_map(|line| line.trim_end_matches('\r').strip_prefix("*DefaultPageSize:").map(str::trim))
-        .filter(|k| keyword(k))
-        .map(str::to_string);
-    let fits = |v: f64| v.is_finite() && (1.0..=MAX_PAPER_SIDE).contains(&v);
-    let mut out: Vec<PpdPaper> = Vec::new();
-    for line in ppd.lines() {
-        if out.len() >= MAX_PAPERS {
-            break;
-        }
-        let Some((key, label, value)) = entry(line, "*PaperDimension ") else { continue };
-        if key.starts_with("Custom") || out.iter().any(|p| p.key == key) {
-            continue;
-        }
-        let mut sides = value.trim_matches('"').split_whitespace().map(|v| v.parse::<f64>().ok());
-        let (Some(Some(w)), Some(Some(h))) = (sides.next(), sides.next()) else { continue };
-        if !fits(w) || !fits(h) {
-            continue;
-        }
-        let label = if label == key { names.get(&key).cloned().unwrap_or(label) } else { label };
-        let default = default_key.as_deref() == Some(key.as_str());
-        out.push(PpdPaper { key, label, size: (w, h), default });
-    }
-    out
+    papers
 }
 
 /// The paper of `papers` of this size, within half a point a side: the one fed that way round

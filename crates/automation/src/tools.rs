@@ -130,6 +130,110 @@ impl T {
     }
 }
 
+fn doc_print_parameters() -> Value {
+    // Expand each property's schema separately so adding an option does not exhaust json!'s
+    // recursion limit for the full, flat property map.
+    let properties = [
+        ("doc".to_owned(), doc()),
+        ("pages".to_owned(), json!({ "type": "string" })),
+        ("subset".to_owned(), json!({ "type": "string", "enum": ["all", "odd", "even"] })),
+        ("reverse".to_owned(), json!({ "type": "boolean" })),
+        ("layout".to_owned(), json!({ "type": "string", "enum": ["fit", "actual", "shrink", "custom", "multiple", "booklet", "poster"] })),
+        ("scale".to_owned(), json!({ "type": "number", "exclusiveMinimum": 0 })),
+        ("per_sheet".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 256 })),
+        (
+            "cols".to_owned(),
+            json!({ "type": "integer", "minimum": 1, "maximum": 99, "description": "Custom pages per sheet: columns across the sheet; give rows too, and no per_sheet." }),
+        ),
+        (
+            "rows".to_owned(),
+            json!({ "type": "integer", "minimum": 1, "maximum": 99, "description": "Custom pages per sheet: rows down the sheet; give cols too, and no per_sheet." }),
+        ),
+        (
+            "order".to_owned(),
+            json!({ "type": "string", "enum": ["horizontal", "horizontal-reversed", "vertical", "vertical-reversed", "cut-stack"] }),
+        ),
+        ("border".to_owned(), json!({ "type": "boolean" })),
+        ("auto_rotate".to_owned(), json!({ "type": "boolean" })),
+        ("booklet_subset".to_owned(), json!({ "type": "string", "enum": ["both", "front", "back"] })),
+        ("binding".to_owned(), json!({ "type": "string", "enum": ["left", "right"] })),
+        (
+            "creep".to_owned(),
+            json!({ "type": "number", "minimum": 0, "maximum": 10, "description": "Booklet creep compensation: points each sheet's pages move toward the fold, times the sheet's place from the outside (default 0)." }),
+        ),
+        ("overlap".to_owned(), json!({ "type": "number", "minimum": 0 })),
+        ("cut_marks".to_owned(), json!({ "type": "boolean" })),
+        (
+            "marks".to_owned(),
+            json!({ "type": "array", "items": { "type": "string", "enum": ["all", "trim", "bleed", "registration", "color_bars", "page_info"] }, "description": "Printer's marks drawn around each page on the printed copy only (one page a sheet; not with as_image, color_management app or area)." }),
+        ),
+        (
+            "marks_weight".to_owned(),
+            json!({ "type": "number", "minimum": 0.1, "maximum": 4, "description": "With marks: their line weight in points (default 0.25)." }),
+        ),
+        ("orientation".to_owned(), json!({ "type": "string", "enum": ["auto", "portrait", "landscape"] })),
+        (
+            "comments_forms".to_owned(),
+            json!({ "type": "string", "enum": ["document", "document-and-markups", "document-and-stamps", "form-fields-only"] }),
+        ),
+        (
+            "paper".to_owned(),
+            json!({ "type": "string", "description": "A paper name (US Letter, A4…) or a size of its own such as 8.5x14in, 210x297mm, 10x15cm or 612x792pt (1 to 200 inches a side). The paper the document is laid out on determines the `media` option sent to the printer; any caller-supplied `media` option in `options` is replaced by this paper." }),
+        ),
+        (
+            "windows_form".to_owned(),
+            json!({ "type": "string", "description": "ID from the selected printer's windows_forms list returned by printer_papers. Leave out paper when using this form." }),
+        ),
+        ("path".to_owned(), json!({ "type": "string" })),
+        ("printer".to_owned(), json!({ "type": "string" })),
+        ("copies".to_owned(), json!({ "type": "integer", "minimum": 1, "maximum": 999 })),
+        ("collate".to_owned(), json!({ "type": "boolean" })),
+        (
+            "duplex".to_owned(),
+            json!({ "type": "string", "enum": ["off", "long-edge", "short-edge", "printer"], "description": "Two-sided printing (default off); printer uses the printer's current default: Windows sends its duplex setting when supported, otherwise preserves the driver default, including manual two-sided preferences; CUPS leaves the setting unspecified." }),
+        ),
+        ("grayscale".to_owned(), json!({ "type": "boolean" })),
+        (
+            "manual_duplex".to_owned(),
+            json!({ "type": "string", "enum": ["front", "back"], "description": "Manual two-sided printing, for a printer that prints one side: front sends the fronts of the sheets (sides 1, 3, 5…); after the printed sheets are put back so the printer prints on their blank side, top edge first as before, back sends the backs in sheet order (a blank back for the last sheet of an odd count). duplex names the edge the pages turn on (long-edge, the default, or short-edge, which turns each back 180°); each pass is sent one-sided. Not for booklets (booklet_subset) or cut-stack." }),
+        ),
+        (
+            "reverse_backs".to_owned(),
+            json!({ "type": "boolean", "description": "With manual_duplex back: send the backs last sheet first, for when the second pass feeds the last sheet of the first pass first. That is the usual case when the sheets come out printed side up and go back without being turned over, as on most front-tray printers." }),
+        ),
+        (
+            "area".to_owned(),
+            json!({ "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Print a selected area: [x0, y0, x1, y1] in points from the top-left of the displayed page, of the one page in pages, sized by layout fit/actual/shrink/custom." }),
+        ),
+        (
+            "as_image".to_owned(),
+            json!({ "type": "boolean", "description": "Print as image (Acrobat's Advanced Print Setup): every page rendered to a picture at dpi before it is placed on the paper, for printers that skip text, shading or transparency; the print is no longer searchable text, and with grayscale the pictures are grey, so the printer isn't asked for grayscale (a driver without that setting still prints them)." }),
+        ),
+        ("dpi".to_owned(), json!({ "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution for as_image (default 300)." })),
+        (
+            "options".to_owned(),
+            json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": "Printer driver options from printer_options: key → choice value. Any caller-supplied `media` option is replaced by the paper the document was laid out on." }),
+        ),
+        (
+            "color_management".to_owned(),
+            json!({ "type": "string", "enum": ["printer", "app"], "description": "Who converts the colours: printer (default, the driver does) or app, which prints the pages as images (dpi, grayscale apply) converted from sRGB into color_profile." }),
+        ),
+        (
+            "color_profile".to_owned(),
+            json!({ "type": "string", "description": "For color_management app: a name or file name from print_color_profiles, or the path of an RGB or grey ICC printer profile." }),
+        ),
+        (
+            "rendering_intent".to_owned(),
+            json!({ "type": "string", "enum": ["perceptual", "relative", "saturation", "absolute"], "description": "For color_management app: how colours the printer can't reach are mapped (default relative colorimetric)." }),
+        ),
+        (
+            "black_point_compensation".to_owned(),
+            json!({ "type": "boolean", "description": "For color_management app: map sRGB black onto the printer's darkest black, so shadows stay apart instead of clipping (default true; no effect with absolute)." }),
+        ),
+    ];
+    schema(Value::Object(properties.into_iter().collect()), &["doc"])
+}
+
 /// Every tool, in a stable order.
 pub fn tools() -> Vec<ToolDef> {
     let save_out = json!({ "type": "string", "description": "File to write. Omit to open the result as a new unsaved document instead." });
@@ -786,47 +890,7 @@ pub fn tools() -> Vec<ToolDef> {
             "Print",
             "Print with Acrobat's Print dialog options, or save the print-ready PDF. pages: a range such as \"1-3, 6, 9-\" (page labels allowed, \"(n)\" for the nth page whatever its label, unless a page is labelled exactly \"(n)\", since labels are looked up first; default all); subset odd/even (by page number, as Acrobat counts them: pages 2, 7-10 with even prints 2, 8 and 10, not every second page of the range); reverse. layout: fit (default), actual, shrink, custom (scale %), multiple (per_sheet 2/4/6/9/16, which turns the sheet to suit the grid, or a custom grid of cols across by rows down, each 1-99, on the sheet as oriented (auto prints portrait); order, border, auto_rotate; cut-stack order arranges single-sided sheets for cutting into piles and stacking left to right, top to bottom, keeping sheet order within each pile; duplex must be off), booklet (booklet_subset both/front/back, binding left/right; a booklet sets two-sided itself, as Acrobat does: both flips on the short edge, front or back prints one-sided), poster (scale %, overlap pt, cut_marks). marks (Acrobat's Marks and Bleeds, with a one-page-a-sheet layout: fit, actual, shrink or custom): a list of all, trim, bleed, registration, color_bars and page_info (document name, page n of N, date), drawn around each page on the printed copy only, in registration colour except the colour bars, at marks_weight points (0.1 to 4, default 0.25); the page is widened for them, so fit shrinks it to make room, and marks the document already has print once; not with as_image, color_management app or area. orientation auto/portrait/landscape; comments_forms document / document-and-markups (default) / document-and-stamps / form-fields-only; paper Letter/Legal/Tabloid, ARCH A/B/C/D/E1/E, ANSI C/D/E, A0/A1/A2/A3/A4/A5/A6, US #10 Envelope, a driver paper name from printer_papers, or dimensions \"<w>x<h>\"; when printer is given and paper is omitted, uses the printer's default paper if available; use layout actual for 100% in the print-ready PDF; printer drivers may still substitute paper or scale. Then path (save) or printer (a name or \"default\") with copies, collate, duplex off/long-edge/short-edge, grayscale, and options (driver options from printer_options, CUPS). color_management app (Acrobat's Color Handling, the app managing colours) prints the pages as images converted into color_profile with rendering_intent and black_point_compensation; turn the driver's own colour management off for that job, or the printer converts them again. Any caller-supplied `media` option is replaced by the paper the document was laid out on."
         )
-        .with(schema(
-            json!({
-                "doc": doc(),
-                "pages": { "type": "string" },
-                "subset": { "type": "string", "enum": ["all", "odd", "even"] },
-                "reverse": { "type": "boolean" },
-                "layout": { "type": "string", "enum": ["fit", "actual", "shrink", "custom", "multiple", "booklet", "poster"] },
-                "scale": { "type": "number", "exclusiveMinimum": 0 },
-                "per_sheet": { "type": "integer", "minimum": 1, "maximum": 256 },
-                "cols": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Custom pages per sheet: columns across the sheet; give rows too, and no per_sheet." },
-                "rows": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Custom pages per sheet: rows down the sheet; give cols too, and no per_sheet." },
-                "order": { "type": "string", "enum": ["horizontal", "horizontal-reversed", "vertical", "vertical-reversed", "cut-stack"] },
-                "border": { "type": "boolean" },
-                "auto_rotate": { "type": "boolean" },
-                "booklet_subset": { "type": "string", "enum": ["both", "front", "back"] },
-                "binding": { "type": "string", "enum": ["left", "right"] },
-                "creep": { "type": "number", "minimum": 0, "maximum": 10, "description": "Booklet creep compensation: points each sheet's pages move toward the fold, times the sheet's place from the outside (default 0)." },
-                "overlap": { "type": "number", "minimum": 0 },
-                "cut_marks": { "type": "boolean" },
-                "marks": { "type": "array", "items": { "type": "string", "enum": ["all", "trim", "bleed", "registration", "color_bars", "page_info"] }, "description": "Printer's marks drawn around each page on the printed copy only (one page a sheet; not with as_image, color_management app or area)." },
-                "marks_weight": { "type": "number", "minimum": 0.1, "maximum": 4, "description": "With marks: their line weight in points (default 0.25)." },
-                "orientation": { "type": "string", "enum": ["auto", "portrait", "landscape"] },
-                "comments_forms": { "type": "string", "enum": ["document", "document-and-markups", "document-and-stamps", "form-fields-only"] },
-                "paper": { "type": "string", "description": "A paper name (US Letter, A4…) or a size of its own such as 8.5x14in, 210x297mm, 10x15cm or 612x792pt (1 to 200 inches a side). The paper the document is laid out on determines the `media` option sent to the printer; any caller-supplied `media` option in `options` is replaced by this paper." },
-                "path": { "type": "string" },
-                "printer": { "type": "string" },
-                "copies": { "type": "integer", "minimum": 1, "maximum": 999 },
-                "collate": { "type": "boolean" },
-                "duplex": { "type": "string", "enum": ["off", "long-edge", "short-edge", "printer"], "description": "Two-sided printing (default off); printer uses the printer's current default: Windows sends its duplex setting when supported, otherwise preserves the driver default, including manual two-sided preferences; CUPS leaves the setting unspecified." },
-                "grayscale": { "type": "boolean" },
-                "area": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Print a selected area: [x0, y0, x1, y1] in points from the top-left of the displayed page, of the one page in pages, sized by layout fit/actual/shrink/custom." },
-                "as_image": { "type": "boolean", "description": "Print as image (Acrobat's Advanced Print Setup): every page rendered to a picture at dpi before it is placed on the paper, for printers that skip text, shading or transparency; the print is no longer searchable text, and with grayscale the pictures are grey, so the printer isn't asked for grayscale (a driver without that setting still prints them)." },
-                "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution for as_image (default 300)." },
-                "options": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Printer driver options from printer_options: key → choice value. Any caller-supplied `media` option is replaced by the paper the document was laid out on." },
-                "color_management": { "type": "string", "enum": ["printer", "app"], "description": "Who converts the colours: printer (default, the driver does) or app, which prints the pages as images (dpi, grayscale apply) converted from sRGB into color_profile." },
-                "color_profile": { "type": "string", "description": "For color_management app: a name or file name from print_color_profiles, or the path of an RGB or grey ICC printer profile." },
-                "rendering_intent": { "type": "string", "enum": ["perceptual", "relative", "saturation", "absolute"], "description": "For color_management app: how colours the printer can't reach are mapped (default relative colorimetric)." },
-                "black_point_compensation": { "type": "boolean", "description": "For color_management app: map sRGB black onto the printer's darkest black, so shadows stay apart instead of clipping (default true; no effect with absolute)." },
-            }),
-            &["doc"],
-        )),
+        .with(doc_print_parameters()),
         t("content_list", "List added content", "Text and images added with page_add_text/page_add_image (or Edit a PDF ▸ Add content), per page with a 1-based index, rect (points from the top-left of the page), and text style; text painted in gray or CMYK also has gray (its level) or cmyk ([c, m, y, k]).")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),

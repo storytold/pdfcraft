@@ -20,6 +20,8 @@ const MAX_NAME_BYTES: usize = 1024;
 pub struct PrinterSetup {
     /// The paper's name: a standard size's canonical name, or a custom paper's (print.page-setup).
     pub paper: String,
+    /// Optional queue-scoped identity of a saved Windows form.
+    pub windows_form: Option<String>,
     pub size: SizeMode,
     /// The percent `SizeMode::Custom` prints at.
     pub custom_scale: f64,
@@ -41,13 +43,17 @@ pub fn to_json(setups: &[(String, PrinterSetup)]) -> serde_json::Value {
     setups
         .iter()
         .map(|(printer, s)| {
-            serde_json::json!({
+            let mut entry = serde_json::json!({
                 "printer": printer,
                 "paper": s.paper,
                 "size": names::size_mode(s.size),
                 "custom_scale": s.custom_scale,
                 "duplex": names::duplex(s.duplex),
-            })
+            });
+            if let Some(form) = &s.windows_form {
+                entry["windows_form"] = serde_json::json!(form);
+            }
+            entry
         })
         .collect()
 }
@@ -72,11 +78,20 @@ pub fn from_json(v: &serde_json::Value) -> Option<Vec<(String, PrinterSetup)>> {
 fn read_entry(entry: &serde_json::Value) -> Option<(String, PrinterSetup)> {
     let printer = entry.get("printer")?.as_str().filter(|p| !p.is_empty() && p.len() <= MAX_NAME_BYTES)?;
     // A custom paper's name is kept even when the paper isn't on this list: it may be added again.
-    let paper = entry.get("paper")?.as_str().filter(|name| is_paper_name(name))?.to_string();
+    let windows_form = entry
+        .get("windows_form")
+        .and_then(serde_json::Value::as_str)
+        .filter(|key| !key.is_empty() && key.len() <= MAX_NAME_BYTES)
+        .map(str::to_string);
+    let paper = entry
+        .get("paper")?
+        .as_str()
+        .filter(|name| is_paper_name(name) || (windows_form.is_some() && !name.is_empty() && name.len() <= MAX_NAME_BYTES))?
+        .to_string();
     let custom_scale = entry.get("custom_scale")?.as_f64().filter(|s| CUSTOM_SCALE.contains(s))?;
     let size = names::parse_size_mode(entry.get("size")?.as_str()?, custom_scale)?;
     let duplex = names::parse_duplex(entry.get("duplex")?.as_str()?)?;
-    Some((printer.to_string(), PrinterSetup { paper, size, custom_scale, duplex }))
+    Some((printer.to_string(), PrinterSetup { paper, windows_form, size, custom_scale, duplex }))
 }
 
 #[cfg(test)]
@@ -84,7 +99,7 @@ mod tests {
     use super::*;
 
     fn setup(paper: usize, size: SizeMode, duplex: Option<Duplex>) -> PrinterSetup {
-        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), size, custom_scale: 62.5, duplex }
+        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), windows_form: None, size, custom_scale: 62.5, duplex }
     }
 
     #[test]
@@ -96,6 +111,15 @@ mod tests {
         record(&mut setups, "Shrinker", setup(1, SizeMode::Shrink, Some(Duplex::ShortEdge)));
         // A custom paper goes by the name it was given (print.page-setup).
         record(&mut setups, "Labeller", PrinterSetup { paper: "Label 4×6".into(), ..setup(0, SizeMode::Actual, None) });
+        record(
+            &mut setups,
+            "Windows forms",
+            PrinterSetup {
+                paper: "Letter, left feed".into(),
+                windows_form: Some("18:urn:example:driverLeftFeed".into()),
+                ..setup(0, SizeMode::Fit, None)
+            },
+        );
         assert_eq!(from_json(&to_json(&setups)), Some(setups));
     }
 

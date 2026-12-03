@@ -36,6 +36,36 @@ fn job_duplex(value: &str, layout: &Layout, two_sided: impl FnOnce() -> Option<b
     })
 }
 
+/// `doc_print`'s `manual_duplex`: which pass (`true` for the backs) and the edge the sheets turn
+/// on, from `duplex` (long edge unless it says short). A booklet already prints one side at a time
+/// with `booklet_subset`, and cut and stack needs single-sided sheets.
+fn manual_pass(a: &Args, layout: &Layout) -> Result<Option<(bool, print::manual_duplex::Flip)>> {
+    let Some(pass) = a.opt_str("manual_duplex")? else {
+        if a.opt_bool("reverse_backs")?.is_some() {
+            return Err(bad("reverse_backs needs manual_duplex"));
+        }
+        return Ok(None);
+    };
+    let back = match pass {
+        "front" => false,
+        "back" => true,
+        p => return Err(bad(format!("unknown manual_duplex {p:?}; choose front or back"))),
+    };
+    match layout {
+        Layout::Booklet { .. } => return Err(bad("a booklet prints one side at a time with booklet_subset front or back, not manual_duplex")),
+        Layout::Multiple { order: PageOrder::CutStack, .. } => {
+            return Err(bad("cut-and-stack printing needs single-sided sheets, not manual_duplex"));
+        }
+        _ => {}
+    }
+    let flip = match a.opt_str("duplex")?.unwrap_or("long-edge") {
+        "long-edge" => print::manual_duplex::Flip::LongEdge,
+        "short-edge" => print::manual_duplex::Flip::ShortEdge,
+        d => return Err(bad(format!("manual_duplex turns the sheets on duplex long-edge or short-edge, not {d:?}"))),
+    };
+    Ok(Some((back, flip)))
+}
+
 /// `printer` (a name, or "default" for the default printer) in `printers`; `None` when the list
 /// has no such printer.
 fn printer_in(printers: Vec<spool::Printer>, printer: &str) -> Option<spool::Printer> {
@@ -299,10 +329,28 @@ impl Automation {
         } else {
             printer.to_string()
         };
+        #[cfg(windows)]
+        let (catalog, papers, default_paper) = spool::windows_catalog_with_legacy(&resolved);
+        #[cfg(not(windows))]
         let (papers, default_paper) = spool::printer_paper_info(&resolved);
         let list: Vec<Value> = papers.into_iter().map(|(name, (width, height))| json!({ "name": name, "width": width, "height": height })).collect();
         let default_val = default_paper.map(|(name, (width, height))| json!({ "name": name, "width": width, "height": height }));
-        Ok(json!({ "printer": printer, "count": list.len(), "papers": list, "default": default_val }))
+        let answer = json!({ "printer": printer, "count": list.len(), "papers": list, "default": default_val });
+        #[cfg(windows)]
+        let answer = {
+            let mut answer = answer;
+            let forms: Vec<Value> = catalog
+                .papers
+                .into_iter()
+                .filter_map(|(name, (width, height))| {
+                    let form = catalog.windows_forms.get(&name)?;
+                    Some(json!({ "name": name, "width": width, "height": height, "id": form.id() }))
+                })
+                .collect();
+            answer["windows_forms"] = json!(forms);
+            answer
+        };
+        Ok(answer)
     }
 
     /// `doc_print`: lay the document out with the Print dialog's options, then save the
@@ -379,10 +427,16 @@ impl Automation {
         // name, so "default" can't become another printer while the document is rendered. The
         // queues are listed without asking every driver (#2192); only this one is asked.
         let mut asked = None;
-        let duplex = job_duplex(a.opt_str("duplex")?.unwrap_or("off"), &layout, || {
-            asked = printer.and_then(|p| printer_in(spool::printer_queues(), p));
-            spool::two_sided(&asked.as_ref()?.name)
-        })?;
+        let manual = manual_pass(a, &layout)?;
+        // Each pass of a manual two-sided print is one-sided; `duplex` named the edge it turns on.
+        let duplex = if manual.is_some() {
+            Some(spool::Duplex::Off)
+        } else {
+            job_duplex(a.opt_str("duplex")?.unwrap_or("off"), &layout, || {
+                asked = printer.and_then(|p| printer_in(spool::printer_queues(), p));
+                spool::two_sided(&asked.as_ref()?.name)
+            })?
+        };
         if (a.opt_int("cols")?.is_some() || a.opt_int("rows")?.is_some()) && !matches!(layout, Layout::Multiple { .. }) {
             return Err(bad("cols and rows need layout multiple"));
         }
@@ -408,7 +462,34 @@ impl Automation {
                 p.to_string()
             }
         });
-        let (paper, media) = resolve_paper(a.opt_str("paper")?, resolved_printer.as_deref())?;
+        let requested_paper = a.opt_str("paper")?;
+        let (paper, media, windows_form) = match a.opt_str("windows_form")? {
+            None => {
+                let (paper, media) = resolve_paper(requested_paper, resolved_printer.as_deref())?;
+                (paper, media, None)
+            }
+            Some(id) => {
+                if !cfg!(windows) {
+                    return Err(bad("windows_form is only available for Windows printers"));
+                }
+                let queue = resolved_printer.as_deref().ok_or_else(|| bad("windows_form requires a Windows printer"))?;
+                if requested_paper.is_some() {
+                    return Err(bad("choose either paper or windows_form"));
+                }
+                let catalog = spool::printer_paper_catalog(queue);
+                let (label, form) = catalog
+                    .windows_forms
+                    .into_iter()
+                    .find(|(_, form)| form.id() == id && form.printer() == queue)
+                    .ok_or_else(|| bad("windows_form is unavailable for this printer; read printer_papers again"))?;
+                let dimensions = catalog
+                    .papers
+                    .into_iter()
+                    .find_map(|(name, size)| (name == label).then_some(size))
+                    .ok_or_else(|| bad("the selected Windows form has no paper dimensions"))?;
+                (dimensions, None, Some(form))
+            }
+        };
         // Print as image (Acrobat's Advanced Print Setup): pictures at `dpi`, grey when
         // `grayscale` is also asked for.
         // App-managed colour converts those pictures into the printer's profile, so it prints
@@ -456,22 +537,43 @@ impl Automation {
         }
         let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
         let laid_out = print::layout(&sizes, &settings).map_err(|e| bad(e.to_string()))?;
-        let sheets = laid_out.len();
+        let mut sheets = laid_out.len();
+        // The sides of this pass, planned before anything runs, so a pass with nothing to print
+        // changes nothing.
+        let manual_sides = match manual {
+            None => None,
+            Some((back, flip)) => {
+                let passes =
+                    print::manual_duplex::plan(sheets, flip, a.opt_bool("reverse_backs")?.unwrap_or(false)).map_err(|e| bad(e.to_string()))?;
+                let sides = if back { passes.backs } else { passes.fronts };
+                if sides.is_empty() {
+                    return Err(bad("one side only: there is no back to print; print manual_duplex front alone"));
+                }
+                sheets = sides.len();
+                Some((back, sides))
+            }
+        };
+        // CUPS's orientation comes from the sheets this pass prints, which can all run one way
+        // in a job laid out both ways.
+        let pass_sheets = manual_sides.as_ref().map(|(_, sides)| print::manual_duplex::pass_sheets(&laid_out, sides));
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.
         let destination = match (a.opt_str("path")?, printer) {
             (Some(p), None) => Destination::File(self.resolve(p, true)?),
             (None, Some(printer)) => {
                 let actual_printer = resolved_printer.as_deref().unwrap_or(printer);
-                Destination::Printer(spool_job(
-                    a,
-                    actual_printer,
-                    self.doc(a)?.name.clone(),
-                    duplex,
-                    media.as_deref(),
-                    settings.raster.as_ref(),
-                    &laid_out,
-                )?)
+                Destination::Printer(
+                    Box::new(spool_job(
+                        a,
+                        actual_printer,
+                        self.doc(a)?.name.clone(),
+                        duplex,
+                        media.as_deref(),
+                        settings.raster.as_ref(),
+                        pass_sheets.as_deref().unwrap_or(&laid_out),
+                    )?),
+                    windows_form,
+                )
             }
             _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
         };
@@ -488,11 +590,20 @@ impl Automation {
         } else {
             Default::default()
         };
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(failed)?;
+        let mut bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(failed)?;
+        let mut pass = Value::Null;
+        if let Some((back, sides)) = &manual_sides {
+            bytes = print::manual_duplex::pass_pdf(&bytes, sides).map_err(|e| failed(e.to_string()))?;
+            let blank = sides.iter().filter(|s| s.page.is_none()).count();
+            pass = json!({ "pass": if *back { "back" } else { "front" }, "blank": blank });
+        }
         let mut out = json!({ "sheets": sheets, "pages": settings.pages.len(), "bytes": bytes.len() });
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =
                 json!({ "profile": c.profile.name(), "rendering_intent": c.intent.id(), "black_point_compensation": c.black_point });
+        }
+        if !pass.is_null() {
+            out["manual_duplex"] = pass;
         }
         if !scripts.is_empty() {
             out["will_print"] = crate::a11y::form_tools::js_output_json(&scripts);
@@ -502,12 +613,26 @@ impl Automation {
                 write_atomic(&path, &bytes)?;
                 out["path"] = json!(path.to_string_lossy());
             }
-            Destination::Printer(mut job) => {
+            Destination::Printer(job, form) => {
+                let mut job = *job;
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS
                 // (v4) drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
+                // The isolated helper takes no named Windows form yet: a job on a selected form goes
+                // through the in-process spooler, without a queue job ID.
+                #[cfg(windows)]
+                if form.is_none()
+                    && let Some(spool) = &self.print_spool
+                {
+                    let receipt = spool::submit_isolated(spool, bytes, &job).map_err(|e| failed(e.to_string()))?;
+                    out["job"] = json!(receipt.message);
+                    if let Some(spool::JobId::Windows(id)) = receipt.job_id {
+                        out["queue_job_id"] = json!(id);
+                    }
+                    return Ok(out);
+                }
+                out["job"] = json!(spool::submit_form_with_progress(&bytes, &job, form.as_ref(), &mut |_, _| {}).map_err(|e| failed(e.to_string()))?);
             }
         }
         Ok(out)
@@ -517,7 +642,7 @@ impl Automation {
 /// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.
 enum Destination {
     File(std::path::PathBuf),
-    Printer(spool::Job),
+    Printer(Box<spool::Job>, Option<spool::WindowsPaperForm>),
 }
 
 /// "WxH" with a unit (in, mm, cm or pt) as a portrait paper size in points; each side 1 to 200

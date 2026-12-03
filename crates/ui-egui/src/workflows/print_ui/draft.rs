@@ -13,6 +13,117 @@ pub enum Which {
     Area,
 }
 
+#[cfg(test)]
+mod private_driver_tests {
+    use super::*;
+
+    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
+        let mut bytes = vec![marker; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
+        let accepted = settings("Office", 0x5a);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(accepted.clone());
+                Ok(true)
+            })
+            .unwrap();
+        draft
+            .driver_dialog_with(|job| {
+                assert!(job.driver_settings.is_some());
+                job.driver_settings = None;
+                Ok(false)
+            })
+            .unwrap();
+        let mut sent = None;
+        let mut fake_spooler = |job: spool::Job| sent = Some(job);
+        fake_spooler(draft.job("fixture"));
+        let job = sent.unwrap();
+        assert!(job.driver_settings == Some(accepted.clone()));
+        assert_eq!(job.copies, 3);
+        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
+        assert!(!job.options.is_empty());
+        assert!(!format!("{draft:?}").contains("90, 90"));
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = None;
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = Some(settings("Other", 1));
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(draft.job("fixture").driver_settings == Some(accepted));
+        draft.printer = Some("Other".into());
+        assert!(draft.job("fixture").driver_settings.is_none());
+        draft.printer = None;
+        assert!(draft.job("fixture").driver_settings.is_none());
+        assert!(PrintDraft::default().driver_settings.is_none());
+    }
+
+    /// Settings whose public colour (`dmColor`) and two-sided (`dmDuplex`) fields are set.
+    fn chosen(printer: &str, color: i16, duplex: i16) -> spool::DriverSettings {
+        let mut bytes = vec![0; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        bytes[72..76].copy_from_slice(&(0x800u32 | 0x1000).to_le_bytes());
+        bytes[92..94].copy_from_slice(&color.to_le_bytes());
+        bytes[94..96].copy_from_slice(&duplex.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    /// storytold/craft-libs#4867: the colour and two-sided chosen in the driver's dialog show in
+    /// the Print dialog, so its Grayscale box and Two-sided say what the job prints.
+    #[test]
+    fn the_driver_dialogs_colour_and_two_sided_show_in_the_print_dialog() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), grayscale: true, duplex: Some(spool::Duplex::Off), ..PrintDraft::default() };
+        let colour = chosen("Office", 2, 2);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(colour.clone());
+                Ok(true)
+            })
+            .unwrap();
+        assert!(!draft.grayscale, "colour chosen in the dialog unchecks grayscale");
+        assert_eq!(draft.duplex, Some(spool::Duplex::LongEdge));
+        let grey = chosen("Office", 1, 3);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(grey.clone());
+                Ok(true)
+            })
+            .unwrap();
+        assert!(draft.grayscale);
+        assert!(draft.job("fixture").grayscale, "the job asks for the grey the dialog shows");
+        assert_eq!(draft.duplex, Some(spool::Duplex::ShortEdge));
+        // Cancel changes nothing; the printer's default two-sided stays the default.
+        draft.driver_dialog_with(|_| Ok(false)).unwrap();
+        assert!(draft.grayscale);
+        let mut default_sides = PrintDraft { printer: Some("Office".into()), ..PrintDraft::default() };
+        default_sides
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(grey.clone());
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(default_sides.duplex, None);
+        assert!(default_sides.grayscale);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handling {
     Size,
@@ -29,6 +140,16 @@ pub const CUSTOM_SCALE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 /// The resolutions the Print dialog offers for Print as image, in dots per inch.
 pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
 
+/// A driver's per-job settings can contain credentials. Never include them in debug output.
+#[derive(Clone, PartialEq)]
+pub struct PrivateDriverSettings(pub spool::DriverSettings);
+
+impl std::fmt::Debug for PrivateDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrivateDriverSettings([redacted])")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintDraft {
     /// The unit the sheet size is shown in (Preferences).
@@ -42,6 +163,13 @@ pub struct PrintDraft {
     pub grayscale: bool,
     /// `None` = the printer's own default (its Properties), as Acrobat does.
     pub duplex: Option<spool::Duplex>,
+    /// Manual two-sided (#2860): the fronts print, then the dialog asks for the stack to be
+    /// turned over before the backs print; each pass goes to the printer one-sided.
+    pub manual_duplex: bool,
+    /// The edge a manual two-sided print turns on.
+    pub manual_flip: print::manual_duplex::Flip,
+    /// Send the backs last sheet first, as the stack put back printed side up needs (the default).
+    pub manual_reverse: bool,
     pub which: Which,
     pub range: String,
     /// The pages `Which::Selected` prints (0-based, in page order); empty when none were picked.
@@ -83,8 +211,20 @@ pub struct PrintDraft {
     pub paper_before_label: Option<usize>,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
+    /// A remembered paper not yet available until this printer's catalog arrives.
+    pub pending_setup_paper: Option<(String, String)>,
+    /// Opaque identity of a saved or recently selected Windows form awaiting a fresh catalog.
+    pub pending_setup_form: Option<String>,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
     pub papers: Vec<(String, (f64, f64))>,
+    /// Exact paper keywords from the current queue, retained alongside the visible paper labels.
+    pub paper_keys: Option<(String, std::collections::BTreeMap<String, String>)>,
+    /// Queue-qualified Windows forms indexed by the unique paper picker label.
+    pub windows_forms: std::collections::BTreeMap<String, spool::WindowsPaperForm>,
+    /// Default Windows form, if the driver confirmed its qualified identity.
+    pub default_windows_form: Option<String>,
+    /// The user selected a qualified form rather than restoring a legacy size by label.
+    pub windows_form_picked: bool,
     /// The sheet shown in the preview (0-based).
     pub sheet: usize,
     pub current_page: usize,
@@ -92,9 +232,15 @@ pub struct PrintDraft {
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
     pub driver_choices: std::collections::BTreeMap<String, String>,
+    /// Settings for this draft only, never persisted with printer setups.
+    pub driver_settings: Option<PrivateDriverSettings>,
+    /// Advances only when a new set of private Properties is accepted.
+    pub driver_settings_revision: u64,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
+    /// A per-job settings failure blocks printing until the choice is replaced or discarded.
+    pub driver_settings_error: Option<String>,
     /// Label: turn a further 180°.
     pub label_flip: bool,
     /// Label: each page's printed area and text direction, read when Label is chosen
@@ -125,6 +271,10 @@ impl Default for PrintDraft {
             collate: true,
             grayscale: false,
             duplex: None,
+            manual_duplex: false,
+            manual_flip: Default::default(),
+            // The window says to put the stack back printed side up, which needs the backs reversed.
+            manual_reverse: true,
             which: Which::All,
             range: String::new(),
             selected: Vec::new(),
@@ -156,13 +306,22 @@ impl Default for PrintDraft {
             custom_new: None,
             paper_before_label: None,
             paper_overridden: false,
+            pending_setup_paper: None,
+            pending_setup_form: None,
             papers: default_papers(),
+            paper_keys: None,
+            windows_forms: Default::default(),
+            default_windows_form: None,
+            windows_form_picked: false,
             sheet: 0,
             current_page: 0,
             driver_options: None,
             driver_choices: Default::default(),
+            driver_settings: None,
+            driver_settings_revision: 0,
             show_driver_options: false,
             driver_error: None,
+            driver_settings_error: None,
             label_flip: false,
             crops: Vec::new(),
             crop_pages: None,
@@ -180,6 +339,33 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
+    /// Accepted settings also set Print in grayscale, and a Two-sided choice the dialog's own
+    /// replaces, so the dialog shows what the job prints: while grayscale is checked the job
+    /// prints grey whatever the driver's settings hold, and a chosen Two-sided wins over theirs
+    /// (storytold/craft-libs#4867).
+    pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
+        let Some(printer) = self.printer.as_deref() else { return Ok(false) };
+        let mut job = self.job("");
+        if dialog(&mut job)? {
+            let settings = job
+                .driver_settings
+                .filter(|s| s.printer() == printer)
+                .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
+            let chosen = settings.choices();
+            if let Some(grey) = chosen.grayscale {
+                self.grayscale = grey;
+            }
+            // The printer's default (no Two-sided choice) already follows the dialog.
+            if let (Some(duplex), Some(_)) = (chosen.duplex, self.duplex) {
+                self.duplex = Some(duplex);
+            }
+            self.driver_settings = Some(PrivateDriverSettings(settings));
+            self.driver_settings_revision = self.driver_settings_revision.wrapping_add(1);
+            return Ok(true);
+        }
+        Ok(false)
+    }
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
@@ -195,27 +381,26 @@ impl PrintDraft {
     /// printer's media sizes and default paper are still being read in the background off the GUI thread.
     pub fn papers_loading(&self) -> bool {
         let Some(p) = self.printer.as_deref() else { return false };
-        !self.paper_overridden && self.papers_loading.as_deref() == Some(p)
+        (!self.paper_overridden || self.pending_setup_paper.as_ref().is_some_and(|(printer, _)| printer == p))
+            && self.papers_loading.as_deref() == Some(p)
     }
 
-    /// Reset an automatically selected custom paper to a standard preset on printer change.
-    ///
-    /// If the currently selected paper does not match any standard preset and `paper_overridden` is false,
-    /// resets `paper` to 0 (the standard default preset) so printer A's custom paper does not
-    /// carry over when switching to printer B. Also resets `paper_before_label` if it refers to
-    /// an unoverridden custom paper. Explicit user overrides (`paper_overridden == true`) are preserved.
-    pub fn reset_unoverridden_custom_paper(&mut self) {
-        if !self.paper_overridden {
-            if print::matching_paper(self.paper_size()).is_none() {
-                self.paper = 0;
-            }
-            if let Some(idx) = self.paper_before_label {
-                let is_custom = self.papers.get(idx).is_none_or(|(_, s)| print::matching_paper(*s).is_none());
-                if is_custom {
-                    self.paper_before_label = Some(0);
-                }
-            }
+    /// Drop forms from the old printer, while keeping standard and app-added custom papers.
+    pub fn change_printer_papers(&mut self) {
+        let is_driver = |idx: usize| idx >= PAPERS.len() && idx < self.papers.len();
+        let current_driver = is_driver(self.paper);
+        let before_driver = self.paper_before_label.is_some_and(is_driver);
+        if current_driver {
+            self.paper = 0;
         }
+        if before_driver {
+            self.paper_before_label = Some(0);
+        }
+        if current_driver || (self.handling == Handling::Label && before_driver) {
+            self.paper_overridden = false;
+        }
+        self.clear_pending_setup();
+        self.apply_printer_papers(Vec::new());
     }
 
     /// Refresh `self.papers` with driver-reported media sizes, preserving the current selection.
@@ -225,16 +410,73 @@ impl PrintDraft {
 
     /// Refresh `self.papers` with driver-reported media sizes from an optional source or the driver.
     pub fn update_printer_papers_with(&mut self, source: Option<&super::PrinterPapersSource>) {
-        let detected = if let Some(ref printer) = self.printer {
-            if let Some(source) = source { source(printer) } else { spool::printer_papers(printer) }
-        } else {
-            Vec::new()
-        };
-        self.apply_printer_papers(detected);
+        match (self.printer.clone(), source) {
+            (Some(printer), None) => self.apply_paper_catalog(&printer, spool::printer_paper_catalog(&printer)),
+            (Some(printer), Some(source)) => self.apply_printer_papers(source(&printer)),
+            (None, _) => self.apply_printer_papers(Vec::new()),
+        }
     }
 
     /// Apply driver-reported media sizes to `self.papers`, preserving the current selection.
     pub fn apply_printer_papers(&mut self, detected: Vec<(String, (f64, f64))>) {
+        self.paper_keys = None;
+        self.windows_forms.clear();
+        self.default_windows_form = None;
+        self.refresh_paper_list(detected);
+    }
+
+    /// Keep a driver's named forms scoped to the destination that supplied them.
+    pub fn apply_paper_catalog(&mut self, printer: &str, catalog: spool::PrinterPaperCatalog) {
+        if self.printer.as_deref() == Some(printer) {
+            let selected = self.windows_form().filter(|_| self.windows_form_picked).map(spool::WindowsPaperForm::id);
+            let name = self.paper_name();
+            self.paper_keys = Some((printer.into(), catalog.media_keys));
+            self.windows_forms = catalog.windows_forms;
+            self.default_windows_form = catalog.default_windows_form;
+            self.refresh_paper_list(catalog.papers);
+            if let Some(id) = selected {
+                if let Some(index) = self.windows_form_index(&id) {
+                    self.paper = index;
+                } else {
+                    self.pending_setup_paper = Some((printer.into(), name));
+                    self.pending_setup_form = Some(id);
+                }
+            }
+        }
+    }
+
+    pub fn windows_form(&self) -> Option<&spool::WindowsPaperForm> {
+        self.windows_form_at(self.paper)
+    }
+
+    fn windows_form_at(&self, paper: usize) -> Option<&spool::WindowsPaperForm> {
+        let label = &self.papers.get(paper)?.0;
+        let form = self.windows_forms.get(label)?;
+        let chosen = self.windows_form_picked || self.default_windows_form.as_ref().is_some_and(|id| id == &form.id());
+        (chosen && self.printer.as_deref() == Some(form.printer())).then_some(form)
+    }
+
+    fn windows_form_index(&self, id: &str) -> Option<usize> {
+        self.papers.iter().position(|(label, _)| {
+            self.windows_forms.get(label).is_some_and(|form| self.printer.as_deref() == Some(form.printer()) && form.id() == id)
+        })
+    }
+
+    pub(crate) fn clear_pending_setup(&mut self) {
+        self.pending_setup_paper = None;
+        self.pending_setup_form = None;
+        self.windows_form_picked = false;
+    }
+
+    pub(super) fn media_key(&self, name: &str) -> Option<&str> {
+        let (queue, keys) = self.paper_keys.as_ref()?;
+        if self.printer.as_ref() != Some(queue) {
+            return None;
+        }
+        keys.get(name).map(String::as_str)
+    }
+
+    fn refresh_paper_list(&mut self, detected: Vec<(String, (f64, f64))>) {
         let custom_paper_idx = self.paper.checked_sub(self.papers.len());
         let before_label_custom = self.paper_before_label.and_then(|idx| idx.checked_sub(self.papers.len()));
         let before_label = if before_label_custom.is_some() { None } else { self.paper_before_label.and_then(|idx| self.papers.get(idx).cloned()) };
@@ -246,7 +488,10 @@ impl PrintDraft {
                 continue;
             }
             let norm = (size.0.min(size.1), size.0.max(size.1));
-            if !papers.iter().any(|(_, s)| {
+            if !papers.iter().any(|(label, s)| {
+                if self.media_key(&name).is_some() || self.windows_forms.contains_key(&name) {
+                    return label == &name && (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5;
+                }
                 let s_norm = (s.0.min(s.1), s.0.max(s.1));
                 (s_norm.0 - norm.0).abs() <= 0.5 && (s_norm.1 - norm.1).abs() <= 0.5
             }) {
@@ -323,6 +568,11 @@ impl PrintDraft {
         if !(size.0 >= 72.0 && size.1 >= 72.0 && size.0.is_finite() && size.1.is_finite()) {
             return None;
         }
+        if (self.media_key(&name).is_some() || self.windows_forms.contains_key(&name))
+            && let Some(pos) = self.papers.iter().position(|(label, s)| label == &name && (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5)
+        {
+            return Some(pos);
+        }
         if let Some(pos) = print::matching_paper(size) {
             Some(pos)
         } else if !name.is_empty() {
@@ -352,7 +602,9 @@ impl PrintDraft {
     /// Apply paper size and orientation chosen in printer properties or page setup.
     pub fn apply_driver_paper(&mut self, name: String, size: (f64, f64)) {
         if let Some(pos) = self.find_or_add_paper(name, size) {
+            self.clear_pending_setup();
             self.paper_overridden = true;
+            self.windows_form_picked = true;
             self.paper = pos;
             if size.0 > size.1 {
                 self.orientation = Orientation::Landscape;
@@ -389,8 +641,13 @@ impl PrintDraft {
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
-        let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+        let setup = PrinterSetup {
+            paper: self.paper_name_at(paper).to_string(),
+            windows_form: self.windows_form_at(paper).map(spool::WindowsPaperForm::id),
+            size: self.size,
+            custom_scale: self.custom_scale,
+            duplex: self.duplex,
+        };
         setups::record(&mut self.setups, &printer, setup);
     }
 
@@ -399,12 +656,18 @@ impl PrintDraft {
     /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
     /// off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
+        self.clear_pending_setup();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        if let Some(paper) = self.paper_index(&setup.paper) {
+        let windows_form = setup.windows_form.filter(|_| cfg!(windows));
+        let paper = match windows_form.as_deref() {
+            Some(id) => self.windows_form_index(id),
+            None => self.paper_index(&setup.paper),
+        };
+        if let Some(paper) = paper {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
             } else {
@@ -413,8 +676,35 @@ impl PrintDraft {
             // The paper this printer was last printed on is a choice, as one made in the dialog:
             // the driver's default paper, read in the background (#5861), must not replace it.
             self.paper_overridden = true;
+            self.windows_form_picked = windows_form.is_some();
+        } else {
+            self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
+            self.pending_setup_form = windows_form;
         }
         self.sheet = 0;
+    }
+
+    /// Resolve a remembered driver form only after this destination's catalog has arrived.
+    pub fn resolve_setup_paper(&mut self) {
+        let Some((printer, name)) = self.pending_setup_paper.clone() else { return };
+        if self.printer.as_deref() != Some(printer.as_str()) {
+            return;
+        }
+        let paper = match self.pending_setup_form.as_deref() {
+            Some(id) => self.windows_form_index(id),
+            None => self.paper_index(&name),
+        };
+        if let Some(paper) = paper {
+            let named = self.pending_setup_form.is_some();
+            self.clear_pending_setup();
+            if self.handling == Handling::Label {
+                self.paper_before_label = Some(paper);
+            } else {
+                self.paper = paper;
+            }
+            self.paper_overridden = true;
+            self.windows_form_picked = named;
+        }
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
@@ -425,6 +715,9 @@ impl PrintDraft {
 
     /// The engine settings for this draft (page count and labels from the document).
     pub fn settings(&self, count: usize, labels: &[String]) -> Result<print::Settings, String> {
+        if self.pending_setup_form.is_some() {
+            return Err("The selected printer form is unavailable. Choose a paper from the printer's current list.".into());
+        }
         let size = Layout::Size(match self.size {
             SizeMode::Custom(_) => SizeMode::Custom(self.custom_scale),
             m => m,
@@ -450,6 +743,9 @@ impl PrintDraft {
         }
         if self.cut_and_stack() && matches!(self.chosen_duplex(), Some(spool::Duplex::LongEdge | spool::Duplex::ShortEdge)) {
             return Err("Cut and stack needs Two-sided: Off. Print single-sided sheets.".into());
+        }
+        if self.cut_and_stack() && self.manual().is_some() {
+            return Err("Cut and stack needs single-sided sheets. Turn off Manual two-sided.".into());
         }
         let range = match self.which {
             Which::All | Which::Selected | Which::Current | Which::Area => None,
@@ -519,24 +815,37 @@ impl PrintDraft {
     /// a printer whose driver doesn't take two-sided settings from other programs, so its own
     /// setting applies instead of the job being refused (#3208). Off and the printer's default
     /// stay as chosen: one-sided is accepted by every driver.
-    fn chosen_duplex(&self) -> Option<spool::Duplex> {
+    pub(super) fn chosen_duplex(&self) -> Option<spool::Duplex> {
         match self.duplex {
             Some(spool::Duplex::LongEdge | spool::Duplex::ShortEdge) if self.printer_two_sided() == Some(false) => None,
             chosen => chosen,
         }
     }
 
+    /// Manual two-sided as this print takes it: the edge and whether the backs go last sheet
+    /// first. Only to a printer (not the browser's), and not for a booklet, which prints one side at a time with its
+    /// own front and back choices (the dialog hides the option meanwhile).
+    pub fn manual(&self) -> Option<(print::manual_duplex::Flip, bool)> {
+        let to_printer = self.printer.as_deref().is_some_and(|p| p != crate::web_print::BROWSER_PRINTER);
+        (self.manual_duplex && to_printer && self.handling != Handling::Booklet).then_some((self.manual_flip, self.manual_reverse))
+    }
+
     /// The spooler job for this print: the dialog's copies, two-sided and colour settings, the
     /// driver options changed from the printer's defaults, and the chosen paper.
     pub fn job(&self, title: &str) -> spool::Job {
+        let name = (!self.paper_is_custom()).then(|| self.paper_name());
+        let media = match name.as_deref().and_then(|label| self.media_key(label)) {
+            Some(key) => ("media".into(), key.into()),
+            None => print::paper_media_option(name.as_deref(), self.paper_size()),
+        };
         spool::Job {
             printer: self.printer.clone(),
             copies: self.copies.max(1),
             collate: self.collate,
             // Cut and stack needs single-sided sheets, whatever the printer's default; a booklet
             // decides two-sided itself (#2707), as far as the driver takes it (#5772), leaving the
-            // Two-sided choice as it was.
-            duplex: if self.cut_and_stack() {
+            // Two-sided choice as it was. Each pass of a manual two-sided print is one-sided.
+            duplex: if self.cut_and_stack() || self.manual().is_some() {
                 Some(spool::Duplex::Off)
             } else if self.handling == Handling::Booklet {
                 print::booklet_job_duplex(self.booklet_subset, self.printer_two_sided())
@@ -556,9 +865,9 @@ impl PrintDraft {
             .into_iter()
             // The sheet the PDF was laid out on, not the queue's default paper.
             // A user's custom label is not a keyword from the driver's media catalog.
-            .chain(Some(print::paper_media_option((!self.paper_is_custom()).then(|| self.paper_name()).as_deref(), self.paper_size())))
+            .chain(Some(media))
             .collect(),
-            driver_settings: None,
+            driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
         }
     }
 }

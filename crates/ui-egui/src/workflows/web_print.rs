@@ -6,7 +6,7 @@
 //! chosen in the browser's dialog.
 //!
 //! The planning, the print page and the job are plain Rust and tested on every target; only
-//! handing the pictures to the browser (`blob_url`, `print_in_iframe`) is wasm-only.
+//! handing the pictures to the browser is wasm-only.
 
 // Outside the browser only the tests drive the job; the app itself prints through the spooler.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -241,82 +241,6 @@ pub(crate) fn blob_url(png: Vec<u8>) -> Result<String, String> {
     opts.set_type("image/png");
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&js_sys::Array::of1(&array), &opts).map_err(err)?;
     web_sys::Url::create_object_url_with_blob(&blob).map_err(err)
-}
-
-#[cfg(target_arch = "wasm32")]
-thread_local! {
-    /// The iframe of the last browser print and its pictures, removed when the browser says the
-    /// dialog closed, or at the latest when the next print starts.
-    static LAST_FRAME: std::cell::RefCell<Option<(web_sys::HtmlIFrameElement, Vec<String>)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Remove the last print's iframe and let go of its pictures.
-#[cfg(target_arch = "wasm32")]
-fn clear_last_frame() {
-    if let Some((frame, urls)) = LAST_FRAME.with(|f| f.borrow_mut().take()) {
-        frame.remove();
-        revoke(&urls);
-    }
-}
-
-/// Open the browser's print dialog on `html` in a hidden iframe once its pictures (`urls`) are
-/// decoded. What goes wrong after this returns (a picture that won't decode, a browser that
-/// refuses to print from a frame) is pushed to `failed`, for the app to report; `wake` asks for the
-/// frame that reports it.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn print_in_iframe(
-    html: &str,
-    urls: Vec<String>,
-    failed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    wake: craft::host::Wake,
-) -> Result<(), String> {
-    use wasm_bindgen::JsCast;
-    let err = js_error;
-    clear_last_frame();
-    let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let body = document.body().ok_or("no document body")?;
-    let frame: web_sys::HtmlIFrameElement = document.create_element("iframe").map_err(err)?.dyn_into().map_err(|_| "not an iframe")?;
-    // Not `display: none` or hidden: some browsers print nothing from a frame that isn't laid out.
-    frame.set_attribute("style", "position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none").map_err(err)?;
-    frame.set_attribute("aria-hidden", "true").map_err(err)?;
-    frame.set_attribute("tabindex", "-1").map_err(err)?;
-    let on_load = {
-        let frame = frame.clone();
-        wasm_bindgen::closure::Closure::once_into_js(move || {
-            wasm_bindgen_futures::spawn_local(async move {
-                let report = |e: String| {
-                    if let Ok(mut q) = failed.lock() {
-                        q.push(e);
-                    }
-                    wake.wake();
-                };
-                let (Some(window), Some(doc)) = (frame.content_window(), frame.content_document()) else {
-                    report("the print page didn't load".into());
-                    return;
-                };
-                let images = doc.images();
-                for i in 0..images.length() {
-                    let Some(img) = images.item(i).and_then(|e| e.dyn_into::<web_sys::HtmlImageElement>().ok()) else { continue };
-                    if let Err(e) = wasm_bindgen_futures::JsFuture::from(img.decode()).await {
-                        report(format!("sheet {} couldn't be prepared for printing: {}", i + 1, err(e)));
-                        return;
-                    }
-                }
-                // Clean up when the dialog closes; browsers that don't say so are cleaned up by
-                // the next print.
-                let after = wasm_bindgen::closure::Closure::once_into_js(clear_last_frame);
-                let _ = window.add_event_listener_with_callback("afterprint", after.unchecked_ref());
-                if let Err(e) = window.print() {
-                    report(format!("the browser wouldn't open its print dialog: {}", err(e)));
-                }
-            });
-        })
-    };
-    frame.add_event_listener_with_callback("load", on_load.unchecked_ref()).map_err(err)?;
-    frame.set_srcdoc(html);
-    body.append_child(&frame).map_err(err)?;
-    LAST_FRAME.with(|f| *f.borrow_mut() = Some((frame, urls)));
-    Ok(())
 }
 
 #[cfg(test)]
