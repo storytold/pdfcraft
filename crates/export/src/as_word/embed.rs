@@ -293,9 +293,7 @@ impl Plan {
     /// Embeds the fonts Word lacks that the text `texts` (by `/BaseFont`) is set in, from the PDF's
     /// `programs`, where each may and can be embedded, with a note on each saying why or why not.
     fn embed(&mut self, texts: &BTreeMap<&str, String>, programs: &[FontProgram]) {
-        if programs.is_empty() {
-            return;
-        }
+        // Without programs each font Word lacks still gets its note: it is set in a substitute.
         let plan = self;
         let mut bytes = 0usize;
         for (&base, text) in texts {

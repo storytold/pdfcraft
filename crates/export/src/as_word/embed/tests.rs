@@ -166,6 +166,15 @@ fn every_font_word_lacks_and_does_not_get_is_listed() {
 }
 
 #[test]
+fn a_font_word_lacks_is_listed_when_the_pdf_has_no_programs() {
+    let pages = [page(vec![block("Not embedded", "ABCDEF+Missing-Regular", 700.0)])];
+    let (_, notes) = docx_with_fonts(&pages, "Plan", None, &[], &[]);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].font, "ABCDEF+Missing-Regular");
+    assert_eq!(notes[0].embedded, None);
+}
+
+#[test]
 fn of_the_programs_a_font_name_holds_the_one_that_draws_its_text_is_embedded() {
     // A PDF may set one subset name in a simple and a composite font, each with its own glyphs.
     let pages = [page(vec![block("Split text", "ABCDEF+Split-Regular", 700.0)])];
