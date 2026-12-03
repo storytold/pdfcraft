@@ -21,7 +21,7 @@ $models = @(
 )
 
 function Capture-File($Port, $Queue, $Destination) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(50)
+    $deadline = [DateTime]::UtcNow.AddSeconds(140)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ((Test-Path -LiteralPath $Port -PathType Leaf) -and !(Get-PrintJob -PrinterName $Queue)) {
             try {
@@ -96,10 +96,18 @@ foreach ($model in $models) {
         Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
         Get-PrintConfiguration -PrinterName $queue | Select-Object Color, PaperSize |
             ConvertTo-Json | Tee-Object -FilePath (Join-Path $folder.FullName 'configuration.json')
-        foreach ($case in 'baseline', 'range') {
+        foreach ($case in 'large', 'plotter') {
             if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'The private queue is not empty.' }
-            & $kit.FullName submit $case $queue | Tee-Object -FilePath (Join-Path $folder.FullName "$case-receipt.log")
-            if ($LASTEXITCODE) { throw "Submission failed: $case" }
+            $receipt = Join-Path $folder.FullName "$case-receipt.log"
+            & $kit.FullName submit $case $queue 2>&1 | Tee-Object -FilePath $receipt
+            if ($LASTEXITCODE) {
+                if ($case -ne 'plotter' -or !(Select-String -LiteralPath $receipt -Pattern 'has no (24[.]00 . 36[.]00|36[.]00 . 24[.]00) inch paper' -Quiet)) {
+                    throw "Submission failed: $case"
+                }
+                if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'Refusal produced unexpected spool output' }
+                Set-Content -LiteralPath (Join-Path $folder.FullName 'plotter-unavailable.txt') -Value 'The driver refused 24 x 36 inch stock before spooling.'
+                continue
+            }
             Capture-File $port $queue (Join-Path $folder.FullName "$case.prn")
         }
     } catch {
@@ -123,3 +131,5 @@ foreach ($model in $models) {
     }
 }
 if ($failed.Count) { throw ($failed -join [Environment]::NewLine) }
+
+exit 0

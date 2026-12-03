@@ -1,14 +1,14 @@
-name: Verify Windows PostScript output
+name: Verify long jobs and large-format Windows PostScript output
 on:
   push:
-    branches: [verify/windows-postscript-capture-4859]
+    branches: [verify/windows-postscript-large-4859]
 permissions:
   actions: read
   contents: read
 jobs:
   capture:
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

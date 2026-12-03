@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path("captured-postscript")
 VERIFY = Path("shared/crates/print/examples/print_acceptance/verify.py")
-CASES = {"baseline": [1, 2, 3, 4], "range": [2, 4]}
+CASES = {"large": list(range(1, 105)), "plotter": [1]}
 spec = importlib.util.spec_from_file_location("numbered_sheets", VERIFY)
 numbered_sheets = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(numbered_sheets)
@@ -18,6 +18,11 @@ spec.loader.exec_module(numbered_sheets)
 
 def verify(folder, case, expected):
     raw = folder / f"{case}.prn"
+    unsupported = folder / "plotter-unavailable.txt"
+    if case == "plotter" and unsupported.exists():
+        assert not raw.exists(), "an unsupported stock produced spool data"
+        print(f"{folder.name}: exact 24 x 36 inch stock refused before submission", flush=True)
+        return
     captured = raw.read_bytes()
     # A printer may wrap the PostScript in PJL. Keep the spool bytes intact and
     # pass only its DSC document to the independent interpreter.
@@ -46,23 +51,23 @@ def verify(folder, case, expected):
     pdf = folder / f"{case}-rendered.pdf"
     subprocess.run(
         ["gs", "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dNoOutputFonts", "-sDEVICE=pdfwrite", f"-sOutputFile={pdf}", document],
-        check=True, timeout=60,
+        check=True, timeout=160,
     )
     with tempfile.TemporaryDirectory(prefix="craft-postscript-") as directory:
         root = Path(directory)
-        subprocess.run(["pdftoppm", "-r", "36", pdf, root / "page"], check=True, timeout=60)
+        subprocess.run(["pdftoppm", "-r", "36", pdf, root / "page"], check=True, timeout=160)
         sheets = sorted(root.glob("page-*.ppm"), key=lambda path: int(path.stem.split("-")[-1]))
         assert len(sheets) == len(expected), (pdf, len(sheets), expected)
         # Windows' Color preference isn't reliable for the output PS class
         # driver. Verify whichever mode the physical swatches actually use.
         try:
-            numbered_sheets.verify_page(sheets[0], expected[0], plotter=False, gray=False)
+            numbered_sheets.verify_page(sheets[0], expected[0], plotter=(case == "plotter"), gray=False)
             grayscale = False
         except ValueError:
-            numbered_sheets.verify_page(sheets[0], expected[0], plotter=False, gray=True)
+            numbered_sheets.verify_page(sheets[0], expected[0], plotter=(case == "plotter"), gray=True)
             grayscale = True
         for sheet, page in zip(sheets[1:], expected[1:]):
-            numbered_sheets.verify_page(sheet, page, plotter=False, gray=grayscale)
+            numbered_sheets.verify_page(sheet, page, plotter=(case == "plotter"), gray=grayscale)
     print(f"{pdf}: verified IDs {expected} with {'gray' if grayscale else 'color'} swatches", flush=True)
     info = subprocess.check_output(["pdfinfo", pdf], text=True)
     (folder / f"{case}.pdfinfo").write_text(info)
