@@ -2,6 +2,7 @@
 //! Installed-face search and its order are the framework's `OnDemandFonts`; these tests guard
 //! PdfCraft's own catalogs against its `UiFonts` input.
 
+use craft::theme::InterfaceFont;
 use egui::epaint::text::{FontDefinitions, Fonts, TextOptions};
 use egui::{Color32, FontFamily, FontId};
 use pdfcraft_ui_egui::fonts::ui_fonts;
@@ -22,7 +23,7 @@ fn catalog(code: &str) -> String {
 /// The interface stack for the language `code` (English when it is not embedded), as one set of
 /// definitions: each family's chain, including the faces asked after the system fonts.
 fn definitions(code: &str) -> FontDefinitions {
-    ui_fonts(Lang::from_code(code).unwrap_or(Lang::EN)).stack().flat_definitions()
+    ui_fonts(Lang::from_code(code).unwrap_or(Lang::EN), InterfaceFont::Suite).stack().flat_definitions()
 }
 
 fn families() -> Vec<FontId> {
@@ -191,7 +192,7 @@ fn ui_fonts_work_without_craft_fonts() {
     assert!(layout_widths(&mut fonts, JAPANESE).iter().all(|w| w.is_finite() && *w > 0.0));
     assert!(layout_widths(&mut fonts, "PdfCraft").iter().all(|w| *w > 20.0));
     let ctx = egui::Context::default();
-    ui_fonts(Lang::EN).install(&ctx);
+    ui_fonts(Lang::EN, InterfaceFont::Suite).install(&ctx);
 }
 
 /// Latin- and Cyrillic-script catalogs (Czech, Brazilian Portuguese, German, Spanish, French, Russian, Bulgarian, Kazakh, Hungarian, Ukrainian, Italian, Slovene, Lithuanian, Greek, Turkish, Indonesian, Vietnamese, Albanian, Catalan) are drawn entirely by the app's own faces

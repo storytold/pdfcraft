@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use craft::behavior::DockSide;
+use craft::theme::InterfaceFont;
 use craft::theme::color::{Rgba, Srgba};
 use craft::theme::selection::MotionChoice;
 use craft::theme::variant::Tone;
@@ -61,6 +62,7 @@ impl PreferencesSession {
 struct PrefsDraft {
     language: String,
     ui_scale: Option<f32>,
+    ui_font: InterfaceFont,
     tools_right: bool,
     rail_right: bool,
     animation: MotionChoice,
@@ -100,6 +102,7 @@ impl PrefsDraft {
         Self {
             language: app.language.clone(),
             ui_scale: app.ui_scale,
+            ui_font: app.ui_font,
             tools_right: crate::side_panels::tools_on_right(app),
             rail_right: app.rail_side != DockSide::Start,
             animation: app.animation_effects,
@@ -143,6 +146,7 @@ impl PrefsDraft {
         Self {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
+            ui_font: InterfaceFont::Suite,
             tools_right: false,
             rail_right: true,
             animation: MotionChoice::System,
@@ -344,6 +348,11 @@ fn animation_table<'a>() -> Table<'a, MotionChoice> {
     ]
 }
 
+/// The interface font choices: the app's bundled faces (the default) or the OS's UI font.
+fn interface_font_table<'a>() -> Table<'a, InterfaceFont> {
+    vec![(InterfaceFont::Suite, "suite", tl!("Default")), (InterfaceFont::System, "system", tl!("System"))]
+}
+
 fn mode_table<'a>() -> Table<'a, Mode> {
     vec![
         (Mode::AllTools, "all", tl!("All tools")),
@@ -429,6 +438,7 @@ impl PreferencesModel for Prefs<'_> {
                 i18n::set_current(Lang::from_pref(&d.language));
             }
             ("general.scale", PrefValue::Choice(id)) => d.ui_scale = id.parse::<u16>().ok().map(|p| f32::from(p) / 100.0),
+            ("general.font", PrefValue::Choice(id)) => d.ui_font = lookup(&interface_font_table(), &id).unwrap_or(d.ui_font),
             ("general.tools_side", PrefValue::Choice(id)) => d.tools_right = lookup(&side_table(), &id).unwrap_or(d.tools_right),
             ("general.rail_side", PrefValue::Choice(id)) => d.rail_right = lookup(&side_table(), &id).unwrap_or(d.rail_right),
             ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
@@ -553,6 +563,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.language = fresh.language;
                 i18n::set_current(Lang::from_pref(&d.language));
                 d.ui_scale = fresh.ui_scale;
+                d.ui_font = fresh.ui_font;
                 d.tools_right = fresh.tools_right;
                 d.rail_right = fresh.rail_right;
                 d.animation = fresh.animation;
@@ -636,6 +647,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.language = d.language;
         i18n::set_current(Lang::from_pref(&self.app.language));
         self.app.ui_scale = d.ui_scale;
+        self.app.ui_font = d.ui_font;
         crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
         crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
         self.app.animation_effects = d.animation;
@@ -715,6 +727,8 @@ impl Prefs<'_> {
             RowSpec::new("general.language", tl!("Interface language"), RowKind::choice(language, languages)),
             RowSpec::new("general.scale", tl!("Interface size"), RowKind::choice(scale, scales))
                 .help(tl!("Auto follows the system's text size. Pages always render at the display's full resolution.")),
+            choice_row("general.font", tl!("Interface font"), d.ui_font, &interface_font_table())
+                .help(tl!("System follows the operating system's interface font. Default uses PdfCraft's bundled faces.")),
             choice_row("general.tools_side", tl!("Tools panel side"), d.tools_right, &side_table()),
             choice_row("general.rail_side", tl!("Navigation rail side"), d.rail_right, &side_table()),
             choice_row("general.animation", tl!("Animation effects"), d.animation, &animation_table()),

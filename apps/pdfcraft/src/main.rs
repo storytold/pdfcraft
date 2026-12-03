@@ -363,21 +363,22 @@ fn main() -> eframe::Result {
     // Who draws the window frame: the platform and Preferences ▸ Use system title bar decide,
     // unless `PDFCRAFT_TITLEBAR` overrides them. The store is read here and opened again by the
     // app (each window attempt opens its own: the OpenGL retry runs the creator again).
-    // The interface language is read the same way, for the fonts the runtime installs with.
+    // The interface language and font are read the same way, for the fonts the runtime installs with.
     startup_stage(startup_time, "reading startup preferences");
-    let (title_bar, saved_lang) = {
+    let (title_bar, saved_lang, saved_font) = {
         let settings = pdfcraft_ui_egui::settings::open();
         let saved = settings.get();
         let title_bar = saved.layout.system_title_bar.map_or(Default::default(), |on| {
             if on { craft::window::policy::TitleBarPref::System } else { craft::window::policy::TitleBarPref::Integrated }
         });
-        (title_bar, saved.behavior.language.clone())
+        (title_bar, saved.behavior.language.clone(), saved.view.ui_font.unwrap_or_default())
     };
     let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
+    let font = saved_font;
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
     let launch =
-        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+        Launch { startup_time, files, options, control, create_images, combine, frame, lang, font, two_paged, nightly_watch: nightly_watch.clone() };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -551,6 +552,8 @@ struct Launch {
     frame: craft::window::policy::Decision,
     /// The language the interface starts in, whose fonts are installed with the runtime.
     lang: pdfcraft_ui_egui::i18n::Lang,
+    /// The interface font choice the runtime installs with (the saved preference, else the bundled faces).
+    font: craft::theme::InterfaceFont,
     two_paged: bool,
     nightly_watch: nightly_session::Shared,
 }
@@ -571,11 +574,12 @@ fn startup_lang(saved: Option<&str>, options: &[(String, String)]) -> pdfcraft_u
 }
 
 /// Installs the framework runtime on eframe's context, with the root window's frame and the
-/// interface fonts of `lang`. Once per context, before the app is built.
+/// interface fonts of `lang` and `font`. Once per context, before the app is built.
 fn install_runtime(
     cc: &eframe::CreationContext<'_>,
     frame: craft::window::policy::Decision,
     lang: pdfcraft_ui_egui::i18n::Lang,
+    font: craft::theme::InterfaceFont,
 ) -> Result<(), String> {
     use craft::host::target::{Backend, ShellInfo};
     use craft::ui::InstallSpec;
@@ -586,7 +590,7 @@ fn install_runtime(
         .system(system)
         .app_id(app_id())
         .frame(frame);
-    craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
+    craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang, font))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
 }
@@ -639,11 +643,11 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, font, two_paged, nightly_watch } = launch;
     Box::new(move |cc| {
         started.set(true);
         startup_stage(startup_time, "renderer ready, installing fonts and runtime");
-        install_runtime(cc, frame, lang)?;
+        install_runtime(cc, frame, lang, font)?;
         let ctx = cc.egui_ctx.clone();
         let wake = craft::host::Wake::new(move || ctx.request_repaint());
         // Files a second launch hands over arrive through the single-instance server.

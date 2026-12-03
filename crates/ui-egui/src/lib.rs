@@ -365,6 +365,10 @@ pub struct PdfCraftApp {
     pub language: String,
     /// Preferences ▸ Interface size as a factor, or `None` for the usual size.
     pub ui_scale: Option<f32>,
+    /// Preferences ▸ Interface font: the app's bundled faces (`Suite`) or the OS's UI font (`System`).
+    pub ui_font: craft::theme::InterfaceFont,
+    /// The interface font the runtime's stack was last installed with; a change reinstalls it.
+    pub(crate) last_ui_font: craft::theme::InterfaceFont,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
     /// The title-bar choice last handed to the window host, so the frame policy runs only when the

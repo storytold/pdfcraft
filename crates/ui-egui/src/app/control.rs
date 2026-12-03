@@ -400,6 +400,14 @@ impl PdfCraftApp {
                 };
             }
             ("ui-scale", _) => self.ui_scale = ui_scale::parse(value)?,
+            // `--ui-font system`: the interface follows the OS's UI font (suite: the bundled faces).
+            ("ui-font", _) => {
+                self.ui_font = match value {
+                    "suite" => craft::theme::InterfaceFont::Suite,
+                    "system" => craft::theme::InterfaceFont::System,
+                    _ => return Err("ui-font must be suite or system".into()),
+                };
+            }
             // `--secured-notice false`: no notice above the pages that a document is secured.
             ("secured-notice", _) => {
                 self.show_secured_notice = match value {
