@@ -1,7 +1,7 @@
-name: Verify long jobs, large raster, stock and copy order on Universal PCL
+name: Decode the existing Universal PCL jobs and check their sheet order
 on:
   push:
-    branches: [verify/pdfcraft-konica-pcl-load-4859]
+    branches: [verify/pdfcraft-konica-pcl-output-4859]
 permissions:
   contents: read
   actions: read
@@ -10,32 +10,13 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          artifact-ids: '15688010021'
+          artifact-ids: '15687254145'
           merge-multiple: true
-          run-id: 47029086246
+          run-id: 47041476772
           github-token: ${{ github.token }}
-          path: pkg
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          artifact-ids: '15687665412'
-          merge-multiple: true
-          run-id: 47029086246
-          github-token: ${{ github.token }}
-          path: fixture
-      - name: Install raster fixture dependency
-        run: python -m pip install --disable-pip-version-check Pillow==11.3.0
-      - name: Run the packaged CLI on the signed Universal PCL v3 driver and capture its output
-        run: ./.github/qa/konica-packaged-capture.ps1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: konica-pcl-load-captures
-          path: captures/
+          path: captures
       - name: Decode each captured PCL XL job as full-colour bitmaps
         run: |
           Invoke-WebRequest -Uri 'https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostpcl-10.08.0-win64.zip' -OutFile ghostpcl.zip

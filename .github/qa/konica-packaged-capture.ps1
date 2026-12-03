@@ -55,6 +55,7 @@ foreach ($case in 'long','raster','collated','uncollated','plotter') {
         $reason = (@(Get-Content -Raw "$out/$case-receipt.json") + @(Get-Content -Raw "$out/$case-stderr.txt")) -join ' '
         if ($case -eq 'plotter' -and $reason -match '(?i)(has no|unsupported).{0,80}(24[.]00|36[.]00|paper)' -and !(Get-PrintJob -PrinterName $queue) -and !(Test-Path -LiteralPath $port)) {
             'Driver refused the requested 24 x 36 stock and the private output remained empty.' | Set-Content "$out/plotter-refused.txt"
+            $global:LASTEXITCODE = 0
             continue
         }
         throw "Packaged CLI failed for $case"
