@@ -35,18 +35,23 @@ jobs:
           ref: 3cb4ddfa1f88c2ad9014c1c8951042020b3df513
           path: winprint
           persist-credentials: false
-      - name: Install the pinned Artifex console converter on the disposable runner
+      - name: Extract the pinned Artifex console converter on the disposable runner
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Join-Path $env:RUNNER_TEMP 'gs10080w64.exe'
-          Invoke-WebRequest https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/gs10080w64.exe -OutFile $installer
+          curl.exe --fail --location --silent --show-error --connect-timeout 10 --max-time 150 --output $installer https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/gs10080w64.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Get-FileHash -LiteralPath $installer).Hash -ne '52A91B8BF09298788D7A57B9206127026C23EACD75405F0A131E26DC381DCE50') {
               throw 'The downloaded installer differs from the Artifex release.'
           }
-          $process = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
-          if ($process.ExitCode) { throw "Ghostscript setup exited with $($process.ExitCode)." }
-          $gs = Join-Path $env:ProgramFiles 'gs/gs10.08.0/bin/gswin64c.exe'
+          $folder = Join-Path $env:RUNNER_TEMP 'ghostscript-console'
+          $extract = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $extract x $installer "-o$folder" -y | Select-Object -Last 8
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $gs = Join-Path $folder 'bin/gswin64c.exe'
+          "GS_LIB=$(Join-Path $folder 'Resource/Init');$(Join-Path $folder 'lib')" >> $env:GITHUB_ENV
           if (!(Test-Path -LiteralPath $gs -PathType Leaf)) { throw 'The pinned console program is unavailable.' }
           "CRAFT_PRINT_GHOSTSCRIPT=$gs" >> $env:GITHUB_ENV
           & $gs --version

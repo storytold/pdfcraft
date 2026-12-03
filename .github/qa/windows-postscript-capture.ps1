@@ -52,12 +52,11 @@ function Capture-File($Port, $Queue, $Destination) {
 }
 
 
-function Completed-Jobs($Queue, $Title, $Since) {
+function Completed-Jobs($Queue, $Since, $After) {
+    # The disposable queue is exclusive to this script. Some print policies redact document names,
+    # and the XPS path uses the PDF file name, so correlate using this exact queue and event record IDs.
     @(Get-WinEvent -FilterHashtable @{ LogName = $logName; Id = 307; StartTime = $Since } -ErrorAction SilentlyContinue |
-        Where-Object {
-            $values = $_.Properties.Value
-            $values -contains $Queue -and $values -contains $Title
-        } |
+        Where-Object { $_.RecordId -gt $After -and $_.Properties.Value -contains $Queue } |
         ForEach-Object { $_.Properties[0].Value })
 }
 
@@ -71,7 +70,8 @@ function Capture-Cmyk($Port, $Queue, $Folder) {
     foreach ($case in 'passthrough', 'fallback', 'aborted') {
         if ((Test-Path -LiteralPath $Port) -or (Get-PrintJob -PrinterName $Queue)) { throw 'The private queue is not empty.' }
         $title = "Craft CMYK $env:GITHUB_RUN_ID $case"
-        $since = (Get-Date).AddSeconds(-1)
+        $since = (Get-Date).AddSeconds(-5)
+        $after = (Get-WinEvent -LogName $logName -MaxEvents 1 -ErrorAction SilentlyContinue).RecordId
         $env:CRAFT_PRINT_GHOSTSCRIPT = if ($case -eq 'fallback') { $kit.FullName } else { $converter.FullName }
         $env:CRAFT_QA_ABORT_POSTSCRIPT = if ($case -eq 'aborted') { '1' } else { $null }
         $receipt = Join-Path $Folder "$case-receipt.log"
@@ -87,7 +87,7 @@ function Capture-Cmyk($Port, $Queue, $Folder) {
             Start-Sleep -Seconds 3
             if (Get-PrintJob -PrinterName $Queue) { throw 'A job remained after the native abort.' }
             if ((Test-Path -LiteralPath $Port) -and (Get-Item -LiteralPath $Port).Length) { throw 'The aborted case unexpectedly wrote output.' }
-            $completed = @(Completed-Jobs $Queue $title $since)
+            $completed = @(Completed-Jobs $Queue $since $after)
             if ($completed.Count) { throw 'The aborted title unexpectedly completed in the spooler.' }
         } else {
             if ($code -or $trace -notmatch 'spooled 1 sheet') { throw "Submission failed: $case" }
@@ -100,7 +100,7 @@ function Capture-Cmyk($Port, $Queue, $Folder) {
             Capture-File $Port $Queue (Join-Path $Folder "$case.prn")
             $deadline = (Get-Date).AddSeconds(10)
             do {
-                $completed = @(Completed-Jobs $Queue $title $since)
+                $completed = @(Completed-Jobs $Queue $since $after)
                 if ($completed.Count) { break }
                 Start-Sleep -Milliseconds 250
             } while ((Get-Date) -lt $deadline)
