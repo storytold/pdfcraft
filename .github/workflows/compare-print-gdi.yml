@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          path: qa
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -57,7 +58,7 @@ jobs:
             ./fallback-tests.exe
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          Copy-Item .github/print-probe/compare-gdi.rs provider/examples/compare_gdi.rs
+          Copy-Item qa/.github/print-probe/compare-gdi.rs provider/examples/compare_gdi.rs
           if ($env:ROUTE -eq 'gdi-29') { $env:RUSTFLAGS = '--cfg provider_private_settings' }
           Push-Location provider
           cargo generate-lockfile
@@ -67,7 +68,7 @@ jobs:
           Pop-Location
       - name: Print the four numbered sheets through a disposable file queue
         shell: pwsh
-        run: ./.github/print-probe/compare-gdi.ps1
+        run: ./qa/.github/print-probe/compare-gdi.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ matrix.route }}-output
