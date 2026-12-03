@@ -15,6 +15,7 @@ mod mcp_compact;
 mod option_operands;
 mod options;
 mod owner_password;
+mod policy_sessions;
 mod render;
 mod root_arguments;
 mod run_report;

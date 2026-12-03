@@ -2,15 +2,8 @@ use super::options::{
     COMBINE_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, can_be_path_value, needs_value, positional,
     validate_options, value_of_flag,
 };
+use super::sessions::{policy_session, scriptless_session};
 use super::{Arc, CliError, ImageFormat, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Write, inspect, stdout_line};
-
-/// A session that honours the machine's administrator policy for JavaScript: opening an XFA
-/// form or applying an edit runs no document scripts where an administrator turned them off.
-fn policy_session() -> pdfcraft_engine::Session {
-    let mut s = pdfcraft_engine::Session::new();
-    s.set_javascript_lock(pdfcraft_automation::admin_javascript_lock());
-    s
-}
 
 /// Largest input file read into memory (512 MiB, as automation's `doc_open` reads).
 pub(crate) const MAX_INPUT: u64 = 512 * 1024 * 1024;
@@ -44,8 +37,7 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
     // app shows in Document Properties, and for a dynamic XFA form the laid-out pages and fields.
     // Inspection runs none of the document's scripts: an XFA form's initialize and calculate
     // scripts, which the app runs on opening, are left alone, as with JavaScript turned off.
-    let mut session = pdfcraft_engine::Session::new();
-    session.set_javascript(false);
+    let mut session = scriptless_session();
     let opened = session.open("info.pdf", None, bytes.clone(), password).ok().and_then(|id| session.get(id));
     // Dynamic XFA forms: say what laying the template out gives (what the app shows).
     let xfa_layout = opened.filter(|_| info.xfa == Some(pdfcraft_render::Xfa::Dynamic)).and_then(|d| {
