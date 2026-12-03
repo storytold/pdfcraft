@@ -1,0 +1,49 @@
+name: Verify the shared transparency inspection and cache
+
+on:
+  push:
+    branches: [verify/pdfcraft-shared-transparency-4859]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-pdfcraft-shared-transparency-4859
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SHARED_REV: 8e4d90415c7392ebf22eaaa5eca689bf0931de7f
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Resolve the shared selection in the disposable Cargo graph
+        run: |
+          set -euo pipefail
+          previous=6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8
+          git grep -l "$previous" -- '*.toml' | while IFS= read -r manifest; do
+            sed -i "s/$previous/$SHARED_REV/g" "$manifest"
+          done
+          cargo metadata --format-version 1 > "$RUNNER_TEMP/qa-shared-print-graph.json"
+          python - <<'PY'
+          import json, os, pathlib
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "qa-shared-print-graph.json"
+          sources = [p["source"] for p in json.loads(path.read_text(encoding="utf-8"))["packages"] if p["name"] == "craft-pdf"]
+          assert len(sources) == 1 and sources[0].endswith("#" + os.environ["SHARED_REV"])
+          print(sources[0])
+          PY
+      - name: Verify the original PDF/A, active transparency and resource cache tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pdfcraft-preflight --lib | tee "$RUNNER_TEMP/pdfa.log"
+          grep -F 'tests::pages_sharing_a_form_read_it_once ... ok' "$RUNNER_TEMP/pdfa.log"
+          grep -F 'transparency::tests::only_the_shared_resources_a_drawn_form_names_count_for_what_it_draws ... ok' "$RUNNER_TEMP/pdfa.log"
+          grep -F 'transparency::tests::accepts_single_element_device_colour_array_with_default_space ... ok' "$RUNNER_TEMP/pdfa.log"
