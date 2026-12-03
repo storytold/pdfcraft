@@ -690,11 +690,15 @@ fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<()
 
 /// Shows or hides `panel` in `workspace`. A side panel stays in the layout as an icon of its column: showing it
 /// expands the column with it in front, hiding it collapses the column to its icons. One closed from its tab comes
-/// back to its recorded place first.
+/// back to its recorded place first, and a toolbar coming back from a place recorded without steps gets one.
 fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) -> Result<(), DockError> {
     let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
     if panel.side().is_none() {
-        return workspace.set_visible(panel, visible, fallback, false, permissions);
+        workspace.set_visible(panel, visible, fallback, false, permissions)?;
+        if visible && panel == PanelId::Toolbar {
+            keep_toolbar_stepped(workspace);
+        }
+        return Ok(());
     }
     if visible {
         workspace.set_visible(panel, true, fallback, false, permissions)?;
@@ -1048,6 +1052,18 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    #[test]
+    fn a_toolbar_closed_without_steps_reopens_stepped() {
+        let saved = r#"{"version":4,"layout":{"root":{"Tabs":{"panels":["document"],"active":0}},"floating":[{"id":3,"panels":["toolbar"],"active":0,"rect":[280.5,99.0,29.0,412.0]}]},"hidden":[],"floated":[]}"#;
+        let mut workspace: Workspace<PanelId> = serde_json::from_str(saved).expect("saved workspace");
+        set_shown(&mut workspace, PanelId::Toolbar, false).expect("close the toolbar");
+        assert!(!workspace.layout().contains(&PanelId::Toolbar));
+        set_shown(&mut workspace, PanelId::Toolbar, true).expect("reopen the toolbar");
+        let layout = workspace.layout();
+        let steps = layout.place(&PanelId::Toolbar).and_then(|place| layout.column(&place).map(|column| column.steps));
+        assert!(matches!(steps, Some(Some(_))), "the reopened toolbar's column has steps: {steps:?}");
+    }
 
     #[test]
     fn new_workspace_floats_the_toolbar() {
