@@ -39,6 +39,7 @@ jobs:
           $staged = @(Get-WindowsDriver -Online | Where-Object { [IO.Path]::GetFileName($_.OriginalFileName) -eq 'kmmodel.inf' -and $_.ProviderName -like '*KONICA*' })
           if ($staged.Count -ne 1) { throw 'Expected exactly one installed Konica Minolta package' }
           Add-PrinterDriver -Name 'KONICA MINOLTA A3 Multi Model PS-PPD' -InfPath $staged[0].OriginalFileName
+          Add-PrinterDriver -Name 'KONICA MINOLTA A4 Multi Model PS-PPD Type 2' -InfPath $staged[0].OriginalFileName
       - name: Validate long- and short-edge tickets on the private Konica Minolta queue
         shell: pwsh
         run: ./.github/qa/verify-native-duplex.ps1 -TestBinary ./kit/duplex-tests.exe
