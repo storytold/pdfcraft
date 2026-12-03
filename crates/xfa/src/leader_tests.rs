@@ -272,6 +272,11 @@ fn a_leader_copied_by_use_is_still_found_once() {
     let two = format!("{}{}", part("H", 20, None), part("H", 30, None));
     let f = lay_default(&two, &tall("d", 4, r##"<overflow leader="#H"/>"##));
     assert!(f.warnings.iter().any(|w| w.contains("#H")), "{:?}", f.warnings);
+    // Two separate declarations equal in content are still two subforms.
+    let same = format!("{}{}", part("H", 20, None), part("H", 20, None));
+    let f = lay_default(&same, &tall("d", 4, r##"<overflow leader="#H"/>"##));
+    assert!(f.warnings.iter().any(|w| w.contains("#H")), "{:?}", f.warnings);
+    assert!(pages_with(&f, "H").is_empty(), "no leader is laid");
 }
 
 /// A table's bookend leader and trailer open and close it once, as a top-to-bottom subform's do.

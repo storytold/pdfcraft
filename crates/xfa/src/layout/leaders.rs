@@ -67,7 +67,9 @@ impl<'t> Layouter<'t> {
     /// The one subform or subform set of the template (its `<proto>` subforms included) whose
     /// `id` (for `#id`) or `name` is `spec`. Of a SOM expression only the last name is looked up.
     /// `None` when none or several different subforms match. A subform a `use` copies keeps its
-    /// `id`, so the prototype and each copy of it match: matches equal in content count once.
+    /// `id` and name, so the prototype and each copy of it match: when the template declares the
+    /// key once, matches equal in content are that one declaration and count once. Separate
+    /// declarations stay ambiguous even when equal.
     pub(super) fn find_subform(&mut self, spec: &str) -> Option<&'t Node> {
         if let Some(found) = self.found.get(spec) {
             return *found;
@@ -80,6 +82,7 @@ impl<'t> Layouter<'t> {
             }
         };
         let tpl = self.tpl;
+        let declared_twice = tpl.declared_twice.contains(if by_id { spec } else { want });
         let mut stack: Vec<&'t Node> = tpl.root.children.iter().chain(&tpl.root.protos).collect();
         let (mut found, mut count, mut seen) = (None, 0usize, 0usize);
         while let Some(n) = stack.pop() {
@@ -90,7 +93,7 @@ impl<'t> Layouter<'t> {
             match n {
                 Node::Subform(s) => {
                     let key = if by_id { s.common.id.as_deref() } else { s.common.name.as_deref() };
-                    if key == Some(want) && found.is_none_or(|f| f != n) {
+                    if key == Some(want) && (declared_twice || found.is_none_or(|f| f != n)) {
                         count += 1;
                         found = Some(n);
                     }
