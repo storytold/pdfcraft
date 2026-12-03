@@ -226,6 +226,23 @@ fn a_run_asks_for_the_style_of_the_face_embedded_for_it() {
     assert!(part(&zip, "word/document.xml").contains("<w:b/>"));
 }
 
+/// A run the PDF marks bold though it is set in the regular program is set in the regular face
+/// of its family, which has its glyphs, not the bold face embedded for other text.
+#[test]
+fn a_run_keeps_the_face_embedded_for_its_text() {
+    let pages = [page(vec![
+        Block { bold: true, ..block("Alpha", "ABCDEF+Synthetic-Regular", 700.0) },
+        Block { bold: true, ..block("Beta", "ABCDEF+Synthetic-Bold", 680.0) },
+    ])];
+    let programs = [font("ABCDEF+Synthetic-Regular", program("Alpha", 0, 0x0040)), font("ABCDEF+Synthetic-Bold", program("Beta", 0, 0x0020))];
+    let (zip, notes) = docx_with_fonts(&pages, "Plan", None, &programs, &[]);
+    assert!(notes.iter().all(|n| n.embedded.as_deref() == Some("Synthetic")), "{notes:?}");
+    let xml = part(&zip, "word/document.xml");
+    let para = |t: &str| xml.split("<w:p>").find(|p| p.contains(t)).unwrap_or_default().to_string();
+    assert!(!para("Alpha").contains("<w:b/>"), "{xml}");
+    assert!(para("Beta").contains("<w:b/>"), "{xml}");
+}
+
 #[test]
 fn two_subsets_of_a_face_share_its_name_and_another_face_does_not_take_it() {
     let pages = [page(vec![

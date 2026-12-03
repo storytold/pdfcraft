@@ -426,6 +426,13 @@ impl Plan {
         let mut pages = pages.to_vec();
         for b in pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
             if let Some(face) = self.fonts.get(&b.font).and_then(|&k| self.faces.get(k)) {
+                // Once named by its family, the run is set in the face whose slot its style asks
+                // for ([`Self::restyle`]): when that is another face's than the one embedded for
+                // its text, it asks for its own face's style, as that face's program is the one
+                // that has its glyphs.
+                if self.slot(&face.family, b.bold, b.italic) != Some((face.bold, face.italic)) {
+                    (b.bold, b.italic) = (face.bold, face.italic);
+                }
                 b.font.clone_from(&face.family);
             } else if let Some(family) = self.substitutes.get(&b.font) {
                 b.font = (*family).to_string();
