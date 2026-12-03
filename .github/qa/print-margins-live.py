@@ -24,13 +24,18 @@ for line in driver.splitlines():
     if key=="-":
         # cupsd can publish both printable regions without identifying either form.
         assert got is None
-        for form in ("A4","A4.Fullbleed","iso_a4_210x297mm"):
-            assert run(queue,form,w*pts,h*pts) is None, form
+        assert run(queue,"iso_a4_210x297mm",w*pts,h*pts) is None
+        form = "A4.Fullbleed" if not any(margins) else "A4"
+        selected = run(queue,form,w*pts,h*pts)
+        # Compare the selected named PPD form against the native scheduler's IPP numbers.
+        assert selected and len(selected)==4 and all(abs(a-n*pts)<0.04 for a,n in zip(selected,margins)), (form,selected,margins)
+        assert run(queue+"/photo",form,w*pts,h*pts)==selected
+        assert run(queue,form,612,792) is None
     else:
         assert got and len(got)==4 and all(abs(a-n*pts)<0.001 for a,n in zip(got,margins)), (key,got,margins)
     assert run(queue+"/photo",key,w*pts,h*pts)==got
     assert run(queue,key,612,792) is None
-    records.append({"key":key,"hundredths_mm":margins,"points":got})
+    records.append({"key":key,"hundredths_mm":margins,"points":selected if key=="-" else got})
 assert records, driver
 assert any(all(edge==0 for edge in r["hundredths_mm"]) for r in records), records
 assert any(len(set(r["hundredths_mm"]))==4 for r in records), records

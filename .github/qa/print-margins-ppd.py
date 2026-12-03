@@ -1,12 +1,14 @@
 """Validate installed PPD form identity, point values, saved instance, and queue state."""
 import json
+from pathlib import Path
+import re
 import subprocess
 import sys
 
 import cups
 
 candidate, queue, installed = sys.argv[1:]
-driver = cups.PPD(installed)
+driver = Path(installed).read_text(encoding="latin-1")
 records = {}
 
 def query(destination, form, w, h):
@@ -14,9 +16,9 @@ def query(destination, form, w, h):
 
 for key, expected in (("A4", [5,8,17,20]), ("A4.Fullbleed", [0,0,0,0])):
     def field(name):
-        attr = driver.findAttr(name, key)
-        assert attr, (name,key)
-        return list(map(float, attr.value.split()))
+        values = re.findall(r"^\*"+name+r" "+re.escape(key)+r'(?:/[^:]*)?:\s*"([^"]+)"', driver, re.MULTILINE)
+        assert len(values)==1, (name,key,values)
+        return list(map(float, values[0].split()))
     width, height = field("PaperDimension")
     left,bottom,right,top = field("ImageableArea")
     edges = [left,bottom,width-right,height-top]

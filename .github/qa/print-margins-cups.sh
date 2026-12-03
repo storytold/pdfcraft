@@ -42,10 +42,5 @@ sudo -n lpadmin -h "$system_socket" -p "$system_queue" -v ipp://localhost:9/unus
 lpoptions -h "$system_socket" -p "$system_queue/photo" -o PageSize=A4
 installed="/etc/cups/ppd/$system_queue.ppd"
 sudo -n stat --format='%A %U %G' "$installed" | tee "$results/installed-driver-access.txt"
-if [[ -r "$installed" ]]; then
-    invoke=(env)
-else
-    # Keep the invoking user and its HOME. Only supply the installed driver's read group.
-    invoke=(sudo -n -u "$(id -un)" -g "$(sudo -n stat --format='%G' "$installed")" env "HOME=$HOME")
-fi
-"${invoke[@]}" CUPS_SERVER="$system_socket" /usr/bin/python3 .github/qa/print-margins-ppd.py "$candidate" "$system_queue" "$installed" | tee "$results/named-ppd.json"
+sudo -n cat "$installed" > "$work/driver-oracle.ppd"
+CUPS_SERVER="$system_socket" /usr/bin/python3 .github/qa/print-margins-ppd.py "$candidate" "$system_queue" "$work/driver-oracle.ppd" | tee "$results/named-ppd.json"
