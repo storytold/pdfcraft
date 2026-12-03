@@ -798,6 +798,10 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         Some(_) => Ui::Unknown,
     };
     let value_el = child(n, "value");
+    let comb_cells = ui_el
+        .filter(|_| matches!(kind, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit))
+        .and_then(|e| child(e, "comb"))
+        .map(|c| c.attribute("numberOfCells").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0));
     let max_chars = value_el
         .and_then(|v| child(v, "text"))
         .and_then(|t| t.attribute("maxChars"))
@@ -844,6 +848,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         item_values,
         choice,
         max_chars,
+        comb_cells,
         tooltip: child(n, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         access: match n.attribute("access") {
             Some("readOnly") => Access::ReadOnly,
@@ -1274,6 +1279,34 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
             }
             Node::Area(a) => collect_page_roles(&a.children, out, depth + 1),
             Node::ExclGroup(_) | Node::Draw(_) => {}
+        }
+    }
+}
+
+/// Whether `xml` may hold an element whose local name is `local`, whatever its prefix: `false`
+/// only when the text was read to its end and has none. The cheap question to ask before
+/// [`parse`] reads a large template for one kind of element: no tree is built.
+///
+/// The text goes through the tokenizer [`parse`] reads a template with, so an element is what it
+/// is there (a start tag, with any prefix an XML name can have), and the same letters in text,
+/// an attribute value, a comment, a CDATA section or a processing instruction are not one.
+/// Markup the tokenizer refuses answers `true`: [`parse`] is the one to say what is wrong with it.
+pub fn may_have_element(xml: &str, local: &str) -> bool {
+    // A start tag spells its name out, so text without the letters has no such element.
+    if !xml.contains(local) {
+        return false;
+    }
+    // As `crate::xml::Document` reads a template: strictly, no document type, to the same depth,
+    // and past one byte order mark.
+    let mut opts = craft_xml::Options { strict: true, doctype: craft_xml::Doctype::Reject, ..Default::default() };
+    opts.limits.max_depth = crate::MAX_XML_DEPTH;
+    let mut events = opts.events(xml.strip_prefix('\u{feff}').unwrap_or(xml).as_bytes());
+    loop {
+        match events.next() {
+            Ok(Some(craft_xml::Event::Start { name, .. })) if name.split_once(':').map_or(name.as_str(), |(_, l)| l) == local => return true,
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(_) => return true,
         }
     }
 }

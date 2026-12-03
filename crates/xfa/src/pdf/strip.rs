@@ -248,6 +248,8 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
                 }
             })?;
         }
+        // COMB_BORDER_KEY (/PCXfaCombBorder) is kept on purpose: the field stays a comb after the XFA is taken out,
+        // and appearance.rs reads the key to keep drawing the template's cell dividers.
         let private: Vec<Vec<u8>> = [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, NODE_KEY, b"PCItems".as_slice()]
             .iter()
             .filter(|k| d.contains(k))

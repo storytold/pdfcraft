@@ -5433,6 +5433,23 @@ evidence = []
 notes = ""
 
 [[feature]]
+id = "form.xfa-comb"
+title = "Fill XFA comb fields in cells"
+area = "F"
+tier = "P1"
+milestone = "M12"
+status = "partial"
+commands = ["file.open"]
+tools = ["doc_open", "form_fill", "form_fields"]
+evidence = [
+  "crates/engine/src/tests.rs::static_xfa_comb_fields_update_existing_widgets",
+  "crates/engine/src/tests.rs::dynamic_xfa_comb_dividers_use_the_hidden_bottom_edge_for_full_height_lines",
+  "crates/xfa/src/tests.rs::comb_settings_use_explicit_cells_or_the_text_limit_and_ignore_scroll_policies",
+  "crates/js/src/xfa/props_tests.rs::comb_cell_counts_are_script_accessible_for_edit_widgets",
+]
+notes = "Static fields require a matching SOM binding. Author-supplied normal appearances on fields with the correct flags and character limit survive opening."
+
+[[feature]]
 id = "form.xfa-static"
 title = "View and fill static XFA forms"
 area = "F"

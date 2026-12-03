@@ -8752,6 +8752,105 @@ fn an_xfa_form_without_fields_that_forbids_dynamic_rendering_keeps_its_pages() {
     assert!(doc.bytes.len() > plain.len() && doc.bytes.starts_with(&plain[..]), "the layout is a revision");
 }
 
+/// A dynamic XFA comb field writes the PDF Comb flag and its cell count as /MaxLen.
+#[test]
+fn dynamic_xfa_comb_fields_write_the_comb_flag_and_max_len() {
+    let xdp = pdfcraft_xfa::fixtures::template(0)
+        .replace("<textEdit><border>", "<textEdit multiLine=\"1\" hScrollPolicy=\"off\"><comb numberOfCells=\"0\"/><border>");
+    let original = Arc::new(pdfcraft_xfa::fixtures::shell(&xdp));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("dynamic-comb.pdf", None, original, None).expect("opens");
+    let doc = s.get(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.max_len == Some(30)).unwrap();
+    assert!(field.is_comb());
+    assert_eq!(field.max_len, Some(30));
+    assert!(!field.has(pdfcraft_forms::flags::MULTILINE));
+    assert!(!field.has(pdfcraft_forms::flags::DO_NOT_SCROLL));
+}
+
+/// XFA comb dividers use the bottom widget edge even when it is hidden, apart from the outer
+/// border, and run the full height at equal cell intervals.
+#[test]
+fn dynamic_xfa_comb_dividers_use_the_hidden_bottom_edge_for_full_height_lines() {
+    let xdp = pdfcraft_xfa::fixtures::template(0).replace(
+        "<textEdit><border><edge presence=\"hidden\"/><edge presence=\"hidden\"/><edge/><edge presence=\"hidden\"/></border></textEdit>",
+        "<textEdit><comb numberOfCells=\"4\"/><border><edge thickness=\"1pt\"><color value=\"200,0,0\"/></edge><edge presence=\"hidden\"/><edge presence=\"hidden\" thickness=\"2.25pt\"><color value=\"0,0,255\"/></edge><edge presence=\"hidden\"/></border></textEdit>",
+    );
+    let original = Arc::new(pdfcraft_xfa::fixtures::shell(&xdp));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("dynamic-comb-edges.pdf", None, original, None).expect("opens");
+    let doc = s.get(id).unwrap();
+    let mut cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name.contains("familyName")).unwrap();
+    assert!(field.is_comb());
+    assert_eq!(field.max_len, Some(4));
+    assert!(
+        pdfcraft_forms::set_value(&mut cos, &field.name, &pdfcraft_forms::FieldValue::Text("ABCDE".into())).is_err(),
+        "the effective cell count limits the accepted value"
+    );
+    pdfcraft_forms::set_value(&mut cos, &field.name, &pdfcraft_forms::FieldValue::Text("ABCD".into())).expect("fits four cells");
+    let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name.contains("familyName")).unwrap();
+    let appearance = normal_appearance(&cos, field.widgets[0].obj.num);
+    let mut text_positions = Vec::new();
+    let mut cell_x = None;
+    for op in pdfcraft_content::ops(appearance.as_bytes()) {
+        match op.op.as_slice() {
+            b"Tm" => {
+                let [_, _, _, _, x, _] = op.operands.as_slice() else { panic!("invalid text matrix") };
+                cell_x = x.as_f64();
+            }
+            b"Tj" => text_positions.push(cell_x.take().expect("each comb character has a text matrix")),
+            b"BT" | b"ET" => cell_x = None,
+            _ => {}
+        }
+    }
+    assert_eq!(text_positions.len(), 4, "one shown character per cell: {appearance}");
+    let cell_width = (field.widgets[0].rect[2] - field.widgets[0].rect[0]) / 4.0;
+    for pair in text_positions.windows(2) {
+        assert!(((pair[1] - pair[0]) - cell_width).abs() < 0.01, "characters occupy equal-width cells: {text_positions:?}");
+    }
+    assert_comb_dividers(&appearance, &field.widgets[0].rect, field.max_len.unwrap(), [0.0, 0.0, 1.0], 2.25);
+}
+
+/// Read the stroke and geometry through PDF operators so whitespace and numeric spelling
+/// can vary. The fixture gives the bottom edge a colour distinct from the outer border.
+fn assert_comb_dividers(appearance: &str, rect: &[f64; 4], cells: usize, bottom_rgb: [f64; 3], bottom_width: f64) {
+    let width = rect[2] - rect[0];
+    let height = rect[3] - rect[1];
+    let close = |a: f64, b: f64| (a - b).abs() < 0.001;
+    let mut rgb = Vec::new();
+    let mut line_width = None;
+    let mut start = None;
+    let mut pending = Vec::new();
+    let mut dividers = Vec::new();
+    for op in pdfcraft_content::ops(appearance.as_bytes()) {
+        let values: Vec<_> = op.operands.iter().filter_map(|v| v.as_f64()).collect();
+        match (op.op.as_slice(), values.as_slice()) {
+            (b"RG", _) => rgb = values,
+            (b"w", [w]) => line_width = Some(*w),
+            (b"m", [x, y]) => start = Some((*x, *y)),
+            (b"l", [x, y]) => {
+                if let Some(from) = start.replace((*x, *y)) {
+                    pending.push((from, (*x, *y)));
+                }
+            }
+            (b"S", _) => {
+                if rgb == bottom_rgb && line_width.is_some_and(|w| close(w, bottom_width)) {
+                    dividers.append(&mut pending);
+                }
+                pending.clear();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(dividers.len(), cells - 1);
+    for (i, ((x, bottom), (end_x, top))) in dividers.into_iter().enumerate() {
+        assert!(close(x, width * (i + 1) as f64 / cells as f64));
+        assert!(close(x, end_x) && close(bottom, 0.0) && close(top, height));
+    }
+}
+
 /// A static XFA form's fields take their values from the datasets on opening, and edits are
 /// written back there.
 #[test]
@@ -8781,6 +8880,339 @@ fn static_xfa_forms_take_their_values_from_the_datasets_and_write_them_back() {
     assert_eq!(d2.form.iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap().value, vec!["Grace".to_string()]);
     assert!(!d2.dirty);
     assert!(!d2.info.warnings.iter().any(|w| w.contains("taken from this form's XFA data")), "nothing was rewritten");
+}
+
+/// A static XFA comb updates an existing field's flags, limit and appearance without laying out pages.
+#[test]
+fn static_xfa_comb_fields_update_existing_widgets() {
+    let template = r#"<subform name="form1" layout="tb">
+ <pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="page1" layout="tb"><field name="name" presence="hidden" w="3in" h="0.3in"><ui><textEdit multiLine="1" hScrollPolicy="off"><comb numberOfCells="0"/><border><edge thickness="1pt"><color value="200,0,0"/></edge><edge presence="hidden"/><edge presence="hidden" thickness="2.25pt"><color value="0,0,255"/></edge><edge presence="hidden"/></border></textEdit></ui><value><text maxChars="5"/></value></field></subform>
+</subform>"#;
+    let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, "<form1><page1><name>Ada</name></page1></form1>");
+    let mut source = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    let field = pdfcraft_forms::fields(&source).into_iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap();
+    let invalid = pdfcraft_forms::flags::MULTILINE | pdfcraft_forms::flags::DO_NOT_SCROLL | pdfcraft_forms::flags::RICH_TEXT;
+    source
+        .update_dict(field.obj, |d| {
+            d.set(b"Ff".to_vec(), pdfcraft_cos::Object::Int(i64::from(invalid)));
+            d.set(b"MaxLen".to_vec(), pdfcraft_cos::Object::Int(99));
+        })
+        .unwrap();
+    let original = Arc::new(pdfcraft_cos::write_incremental(&source, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("static-comb.pdf", None, original, None).expect("opens");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.xfa, Some(pdfcraft_render::Xfa::Static));
+    assert!(doc.xfa.is_none(), "static page layout is preserved");
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap();
+    assert!(field.is_comb());
+    assert_eq!(field.max_len, Some(5), "zero cells fall back to maxChars");
+    assert_eq!(field.value, vec!["Ada"]);
+    assert!(!field.has(pdfcraft_forms::flags::MULTILINE));
+    assert!(field.has(pdfcraft_forms::flags::DO_NOT_SCROLL));
+    assert!(!field.has(pdfcraft_forms::flags::RICH_TEXT));
+    let appearance = normal_appearance(&cos, field.widgets[0].obj.num);
+    assert_comb_dividers(&appearance, &field.widgets[0].rect, field.max_len.unwrap(), [0.0, 0.0, 1.0], 2.25);
+    assert!(doc.info.warnings.iter().any(|w| w.contains("Comb settings") && w.contains(&field.name)));
+
+    // Other authoring tools have no private border dictionary. Give their already correct
+    // widget a normal appearance, then check opening does not append a PDF revision to it.
+    let mut authored = cos;
+    authored
+        .update_dict(field.widgets[0].obj, |d| {
+            d.remove(pdfcraft_xfa::COMB_BORDER_KEY);
+        })
+        .unwrap();
+    let saved = Arc::new(pdfcraft_cos::write_incremental(&authored, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let reopened = s.open("authored-comb.pdf", None, saved.clone(), None).unwrap();
+    assert_eq!(s.get(reopened).unwrap().bytes.as_slice(), saved.as_slice());
+}
+
+/// Flags controlling scrolling and spell checking do not invalidate a producer's comb.
+#[test]
+fn static_comb_open_preserves_authored_flags_and_appearance_bytes() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+    let template = r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb numberOfCells="3"/></textEdit></ui></field></subform></subform>"#;
+    for (flags, max_len) in [(29_360_128, 3), (25_165_824, 3), (pdfcraft_forms::flags::FILE_SELECT, 17), (pdfcraft_forms::flags::PASSWORD, 17)] {
+        let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, "");
+        let mut source = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        let field = pdfcraft_forms::fields(&source).into_iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Text).unwrap();
+        let stream = source.add(Object::Stream(Stream::from_raw(Dict::new(), b"q 0 0 1 rg 2 1 4 8 re f Q".to_vec())));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(stream));
+        source
+            .update_dict(field.widgets[0].obj, |d| {
+                d.set(b"AP".to_vec(), Object::Dict(ap));
+                d.remove(pdfcraft_xfa::COMB_BORDER_KEY);
+            })
+            .unwrap();
+        source
+            .update_dict(field.obj, |d| {
+                d.set(b"Ff".to_vec(), Object::Int(i64::from(flags)));
+                d.set(b"MaxLen".to_vec(), Object::Int(max_len));
+            })
+            .unwrap();
+        let original = Arc::new(pdfcraft_cos::write_incremental(&source, &pdfcraft_cos::SaveOptions::default()).unwrap());
+        let mut session = Session::new();
+        let id = session.open("authored.pdf", None, original.clone(), None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert!(doc.bytes.as_slice() == original.as_slice(), "opening rewrote a field with flags {flags}");
+        assert!(!doc.info.warnings.iter().any(|w| w.contains("Comb settings updated")));
+    }
+}
+
+#[test]
+fn static_comb_max_len_respects_both_template_limits() {
+    for (cells, max_chars) in [(7, 4), (4, 7)] {
+        let template = format!(
+            r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb numberOfCells="{cells}"/></textEdit></ui><value><text maxChars="{max_chars}"/></value></field></subform></subform>"#
+        );
+        let bytes = Arc::new(pdfcraft_xfa::fixtures::static_shell_with_template(&template, ""));
+        let mut session = Session::new();
+        let id = session.open("limited-comb.pdf", None, bytes, None).unwrap();
+        let cos = pdfcraft_cos::Document::open(session.get(id).unwrap().bytes.clone()).unwrap();
+        let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.is_comb()).unwrap();
+        assert_eq!(field.max_len, Some(cells.min(max_chars)));
+    }
+}
+
+#[test]
+fn static_comb_reports_the_implicit_limit_even_on_an_unchanged_reopen() {
+    let template =
+        r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb/></textEdit></ui></field></subform></subform>"#;
+    let mut bytes = Arc::new(pdfcraft_xfa::fixtures::static_shell_with_template(template, ""));
+    for pass in 0..2 {
+        let mut session = Session::new();
+        let id = session.open("default-comb.pdf", None, bytes.clone(), None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert!(doc.info.warnings.iter().any(|w| w.contains("name") && w.contains("one character")));
+        if pass == 1 {
+            assert!(bytes.as_slice() == doc.bytes.as_slice());
+        }
+        bytes = doc.bytes.clone();
+    }
+}
+
+/// Two widgets share one correct comb field. One has a producer-supplied appearance, the
+/// other has no appearance, and neither has a private comb border or an explicit XFA border.
+#[test]
+fn repairing_an_undrawn_comb_widget_keeps_its_authored_sibling() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+    let template = r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb numberOfCells="3"/></textEdit></ui></field></subform></subform>"#;
+    let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, "");
+    let mut source = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    let field = pdfcraft_forms::fields(&source).into_iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Text).unwrap();
+    let page = source.get(field.obj).as_dict().unwrap().get(b"P").unwrap().as_ref().unwrap();
+    let mut widget = Dict::new();
+    widget.set(b"Subtype".to_vec(), Object::name("Widget"));
+    widget.set(b"Rect".to_vec(), Object::Array(field.widgets[0].rect.iter().map(|x| Object::Real(*x)).collect()));
+    widget.set(b"P".to_vec(), Object::Ref(page));
+    widget.set(b"Parent".to_vec(), Object::Ref(field.obj));
+    let missing = source.add(Object::Dict(widget.clone()));
+    let authored_stream = source.add(Object::Stream(Stream::from_raw(Dict::new(), b"q 1 0 0 rg 0 0 10 10 re f Q".to_vec())));
+    let mut ap = Dict::new();
+    ap.set(b"N".to_vec(), Object::Ref(authored_stream));
+    widget.set(b"AP".to_vec(), Object::Dict(ap));
+    let drawn = source.add(Object::Dict(widget));
+    source
+        .update_dict(field.obj, |d| {
+            d.remove(b"Subtype");
+            d.remove(b"Type");
+            d.remove(b"Rect");
+            d.remove(b"P");
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(drawn), Object::Ref(missing)]));
+            d.set(b"Ff".to_vec(), Object::Int(i64::from(pdfcraft_forms::flags::COMB)));
+            d.set(b"MaxLen".to_vec(), Object::Int(3));
+        })
+        .unwrap();
+    source
+        .update_dict(page, |d| {
+            let mut annots = d.get(b"Annots").unwrap().as_array().unwrap().to_vec();
+            annots.retain(|a| a.as_ref() != Some(field.obj));
+            annots.extend([Object::Ref(drawn), Object::Ref(missing)]);
+            d.set(b"Annots".to_vec(), Object::Array(annots));
+        })
+        .unwrap();
+    let original = Arc::new(pdfcraft_cos::write_incremental(&source, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let mut session = Session::new();
+    let id = session.open("comb-widgets.pdf", None, original, None).unwrap();
+    let cos = pdfcraft_cos::Document::open(session.get(id).unwrap().bytes.clone()).unwrap();
+    let normal_ref = |widget| {
+        let w = cos.get(widget);
+        let ap = cos.resolve(w.as_dict()?.get(b"AP")?);
+        ap.as_dict()?.get(b"N")?.as_ref()
+    };
+    assert_eq!(normal_ref(drawn), Some(authored_stream));
+    assert!(normal_ref(missing).is_some_and(|new| new != authored_stream));
+}
+
+/// An explicit SOM binding survives a renamed AcroForm field. Without it, an unrelated
+/// partial name must not claim the template field's data or its comb settings.
+#[test]
+fn renamed_static_comb_uses_the_same_som_as_dataset_values() {
+    let template = r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb numberOfCells="4"/></textEdit></ui></field></subform></subform>"#;
+    for bound in [true, false] {
+        let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, "<form1><page1><name>1234</name></page1></form1>");
+        let mut source = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        let text = pdfcraft_forms::fields(&source).into_iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Text).unwrap();
+        source
+            .update_dict(text.obj, |d| {
+                d.set(b"T".to_vec(), pdfcraft_cos::PdfString::literal(b"local_name".to_vec()));
+                if bound {
+                    d.set(pdfcraft_xfa::SOM_KEY.to_vec(), pdfcraft_cos::PdfString::literal(text.name.as_bytes().to_vec()));
+                }
+            })
+            .unwrap();
+        let original = Arc::new(pdfcraft_cos::write_incremental(&source, &pdfcraft_cos::SaveOptions::default()).unwrap());
+        let mut session = Session::new();
+        let id = session.open("static.pdf", None, original, None).unwrap();
+        let doc = session.get(id).unwrap();
+        let field = doc.form.iter().find(|f| f.name == "form1[0].page1[0].local_name").unwrap();
+        assert_eq!(field.value.iter().any(|v| v == "1234"), bound);
+        assert_eq!(field.is_comb(), bound);
+        assert_eq!(field.max_len, bound.then_some(4));
+    }
+}
+
+/// A stored text value may be longer than the template's comb count. Opening preserves it.
+/// Signed forms retain their comb settings while the existing dataset synchronization still runs.
+#[test]
+fn static_xfa_comb_open_preserves_existing_values_and_signed_bytes() {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+    let template = r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb numberOfCells="3"/></textEdit></ui></field></subform></subform>"#;
+    for (signed, data) in [(false, ""), (true, ""), (true, "<form1><page1><name>updated</name></page1></form1>")] {
+        let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, data);
+        let mut source = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        let fields = pdfcraft_forms::fields(&source);
+        let name = fields.iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Text).unwrap().obj;
+        source.update_dict(name, |d| d.set(b"V".to_vec(), PdfString::literal(b"123456".to_vec()))).unwrap();
+        if signed {
+            let widget = fields.iter().find(|f| f.obj != name).unwrap().obj;
+            let mut signature = Dict::new();
+            signature.set(b"Type".to_vec(), Object::name("Sig"));
+            signature.set(b"Contents".to_vec(), Object::String(PdfString { bytes: vec![1], hex: true }));
+            let value = source.add(Object::Dict(signature));
+            source
+                .update_dict(widget, |d| {
+                    d.set(b"FT".to_vec(), Object::name("Sig"));
+                    d.set(b"V".to_vec(), Object::Ref(value));
+                })
+                .unwrap();
+        }
+        assert_eq!(pdfcraft_sign::has_signatures(&source), signed);
+        let original = Arc::new(pdfcraft_cos::write_incremental(&source, &pdfcraft_cos::SaveOptions::default()).unwrap());
+        let mut session = Session::new();
+        let id = session.open("comb.pdf", None, original.clone(), None).unwrap();
+        let doc = session.get(id).unwrap();
+        let field = doc.form.iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Text).unwrap();
+        assert_eq!(field.value, vec![if data.is_empty() { "123456" } else { "updated" }]);
+        assert_eq!(field.is_comb(), !signed);
+        if signed {
+            assert_eq!(field.max_len, None);
+            let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+            assert!(!cos.get(field.widgets[0].obj).as_dict().unwrap().contains(pdfcraft_xfa::COMB_BORDER_KEY));
+            if data.is_empty() {
+                assert!(doc.bytes == original, "without dataset changes the signed form keeps its original bytes");
+            }
+        } else {
+            assert_eq!(field.max_len, Some(3));
+        }
+    }
+}
+
+/// The form's own data is taken as it was before comb support, a value longer than its field's
+/// comb included: it is kept, as a stored one is, and the field is still a comb.
+#[test]
+fn static_xfa_data_longer_than_its_comb_is_still_taken() {
+    let template = r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit><comb numberOfCells="3"/></textEdit></ui></field></subform></subform>"#;
+    let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, "<form1><page1><name>TooLong</name></page1></form1>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("comb.pdf", None, Arc::new(bytes), None).expect("opens");
+    let doc = s.get(id).unwrap();
+    let field = doc.form.iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap();
+    assert_eq!(field.value, vec!["TooLong".to_string()], "the data's value is taken");
+    assert!(field.is_comb() && field.max_len == Some(3), "and the comb settings still apply");
+    assert!(!doc.info.warnings.iter().any(|w| w.contains("could not be applied")), "{:?}", doc.info.warnings);
+}
+
+/// A static form whose template the reader cannot take (here an undeclared prefix; the OPM SF-86's
+/// is past the XML reader's limits) opened without a warning before comb support and still does:
+/// when it only uses the word (the SF-86 asks about "combat" and "combined" service) it is not
+/// read for comb settings at all, and when it has a comb field there is nothing to apply.
+#[test]
+fn a_static_xfa_template_that_cannot_be_read_adds_no_comb_warning() {
+    let words = r#"<subform name="form1"><subform name="page1"><draw undeclared:x="1"><value><text>combat or combined service</text></value></draw><field name="name"/></subform></subform>"#;
+    let comb = r#"<subform name="form1"><subform name="page1"><field name="name" undeclared:x="1"><ui><textEdit><comb numberOfCells="3"/></textEdit></ui></field></subform></subform>"#;
+    for template in [words, comb] {
+        let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(template, "");
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("unreadable-template.pdf", None, Arc::new(bytes), None).expect("opens");
+        let warnings = &s.get(id).unwrap().info.warnings;
+        assert!(!warnings.iter().any(|w| w.contains("comb settings")), "{template}: {warnings:?}");
+    }
+}
+
+/// A comb is a `<comb>` element under whatever prefix its template gives the XFA namespace: any
+/// XML name, a middle dot or a combining mark in it included. The check made before the template
+/// is read for combs once took only letters, digits and `_-.` for a prefix, and such a form
+/// silently got no comb settings.
+#[test]
+fn a_static_xfa_comb_is_applied_under_any_namespace_prefix() {
+    const NS: &str = "http://www.xfa.org/schema/xfa-template/3.3/";
+    // Every prefix is tried before any is judged, so a failure names each one that is wrong.
+    let mut wrong = Vec::new();
+    for prefix in ["x", "a\u{b7}b", "e\u{301}"] {
+        let template = format!(
+            r#"<subform name="form1" xmlns:{prefix}="{NS}"><subform name="page1"><field name="name"><ui><textEdit><{prefix}:comb numberOfCells="3"/></textEdit></ui></field></subform></subform>"#
+        );
+        let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(&template, "");
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("comb.pdf", None, Arc::new(bytes), None).expect("opens");
+        let doc = s.get(id).unwrap();
+        let field = doc.form.iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap();
+        let comb_warning = doc.info.warnings.iter().any(|w| w.contains("comb settings"));
+        if !field.is_comb() || field.max_len != Some(3) || comb_warning {
+            wrong.push(format!("prefix {prefix:?}: comb {}, cells {:?}, warnings {:?}", field.is_comb(), field.max_len, doc.info.warnings));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `<comb/>` written in a comment, a CDATA section or a processing instruction is not a comb
+/// field, so the template is not read for comb settings on its account. Seen here on a form too
+/// large for that reading: it opens with no comb warning, as it does without the markup.
+#[test]
+fn comb_markup_outside_an_element_does_not_have_the_template_read_for_combs() {
+    // Five levels of subforms that each repeat 50 times: past the form tree's limit.
+    let mut rows = r#"<field name="leaf"><ui><textEdit/></ui></field>"#.to_string();
+    for level in (0..5).rev() {
+        rows = format!(r#"<subform name="s{level}"><occur min="50" max="-1" initial="50"/>{rows}</subform>"#);
+    }
+    let template = |extra: &str| format!(r#"<subform name="form1"><subform name="page1"><field name="name"/>{extra}</subform>{rows}</subform>"#);
+    let comb_warnings = |template: String| {
+        let bytes = pdfcraft_xfa::fixtures::static_shell_with_template(&template, "");
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("large.pdf", None, Arc::new(bytes), None).expect("opens");
+        let warnings = &s.get(id).unwrap().info.warnings;
+        warnings.iter().filter(|w| w.contains("comb settings")).cloned().collect::<Vec<_>>()
+    };
+    // With a comb field the template is read for it, and this one is too large: the warning
+    // the cases below must not show.
+    let real = comb_warnings(template(r#"<field name="code"><ui><textEdit><comb numberOfCells="3"/></textEdit></ui></field>"#));
+    assert!(real.iter().any(|w| w.contains("exceeded its limit")), "{real:?}");
+    // Every case is tried before any is judged, so a failure names each one that is wrong.
+    let not_elements = [
+        r#"<!-- was: <comb numberOfCells="3"/> -->"#,
+        r#"<draw><value><text><![CDATA[<comb numberOfCells="3"/>]]></text></value></draw>"#,
+        r#"<?note <comb numberOfCells="3"/> ?>"#,
+    ];
+    let wrong: Vec<String> = not_elements
+        .into_iter()
+        .filter_map(|markup| Some(comb_warnings(template(markup))).filter(|w| !w.is_empty()).map(|w| format!("{markup}: {w:?}")))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A static XFA exclusion group laid out as a radio group with `/Opt [(1) (2)]` and on states

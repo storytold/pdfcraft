@@ -326,7 +326,7 @@ pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Opti
         .into_iter()
         .find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj))
         .ok_or_else(|| FormError::NoSuchField(name.into()))?;
-    redraw_widgets_of(doc, &f, only)
+    redraw_widgets_of(doc, &f, |index, _| only.is_none_or(|only| only == index))
 }
 
 /// [`redraw_field`] for each field [`fields`] lists that `keep` accepts. The form's fields are
@@ -337,17 +337,26 @@ pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Opti
 pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
     for f in fields(doc) {
         if keep(doc, &f) {
-            redraw_widgets_of(doc, &f, None).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
+            redraw_widgets_of(doc, &f, |_, _| true).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
         }
     }
     Ok(())
 }
 
+/// Redraw just the listed widget objects, reading the form once. Other widgets of the same
+/// field can have their own authored appearances, which a repair to one widget should preserve.
+pub fn redraw_selected_widgets(doc: &mut Document, selected: &std::collections::HashSet<ObjRef>) -> Result<(), FormError> {
+    for f in fields(doc) {
+        redraw_widgets_of(doc, &f, |_, w| selected.contains(&w.obj)).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
+    }
+    Ok(())
+}
+
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
-fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
+fn redraw_widgets_of(doc: &mut Document, f: &Field, keep: impl Fn(usize, &Widget) -> bool) -> Result<(), FormError> {
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
-        if only.is_some_and(|only| only != index) {
+        if !keep(index, w) {
             continue;
         }
         let mut missing = None;

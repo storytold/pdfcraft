@@ -21,6 +21,155 @@ pub(crate) fn xfa_redraw(doc: &mut pdfcraft_cos::Document) -> Result<(), String>
     pdfcraft_forms::redraw_fields(doc, |doc, f| !signed(doc, f)).map_err(|e| e.to_string())
 }
 
+/// Apply comb settings from a static XFA template to existing text fields. The live form tree
+/// includes hidden and unplaced fields, which have no page item to look up.
+pub(crate) fn xfa_apply_static_comb_fields(
+    doc: &pdfcraft_cos::Document,
+    warnings: &mut Vec<String>,
+) -> Result<Option<(pdfcraft_cos::Document, Vec<String>)>, String> {
+    // A static form is complete without its template: packets or a template that cannot be read
+    // leave the fields as the file has them, as they do for every other reader of them on opening
+    // (the data's values, the form's scripts), rather than add a warning to a form that opens.
+    let Ok(Some(packets)) = pdfcraft_xfa::read_packets(doc) else { return Ok(None) };
+    // A `<comb>` element is all the template is read for here, and the word alone is not one: the
+    // OPM SF-86 has no comb field but asks about "combat" and "combined" service, and reading its
+    // 14 MB template for that found nothing to apply and a template past the XML reader's limits.
+    if packets.needs_rendering || !packets.has_fields || !pdfcraft_xfa::may_have_element(&packets.xdp, "comb") {
+        return Ok(None);
+    }
+    // Converting existing widgets would modify the field flags and appearances covered by a signature.
+    if pdfcraft_sign::has_signatures(doc) {
+        return Ok(None);
+    }
+    let Ok(tpl) = pdfcraft_xfa::template_of(doc) else { return Ok(None) };
+    let data = pdfcraft_xfa::data_of(doc);
+    let uses = pdfcraft_xfa::page_area_uses(doc, &tpl);
+    let live = pdfcraft_xfa::form_tree_paged(&tpl, data.as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
+    if live.truncated {
+        return Err("the static XFA form tree exceeded its limit while reading comb fields".into());
+    }
+    let mut combs = std::collections::HashMap::new();
+    collect_static_comb_fields(&live.root, &mut combs);
+    if combs.is_empty() {
+        return Ok(None);
+    }
+    // On a copy, adopted whole: a failure part-way leaves the caller's fields as they were.
+    let mut working = doc.clone();
+    let changed = write_static_comb_fields(&mut working, &combs, warnings)?;
+    Ok((!changed.is_empty()).then_some((working, changed)))
+}
+
+#[derive(Clone, Copy)]
+struct StaticComb {
+    cells: usize,
+    border: Option<pdfcraft_xfa::model::CombBorder>,
+    default_limit: bool,
+}
+
+/// Give each text field whose template field is in `combs` (by SOM path: its cells and divider
+/// style) the Comb flag, that `/MaxLen` and a redrawn appearance. Returns the fields changed.
+fn write_static_comb_fields(
+    doc: &mut pdfcraft_cos::Document,
+    combs: &std::collections::HashMap<String, StaticComb>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    let mut changed_widgets = std::collections::HashSet::new();
+    for field in pdfcraft_forms::fields(doc) {
+        if field.kind != pdfcraft_forms::FieldKind::Text || field.has(pdfcraft_forms::flags::PASSWORD | pdfcraft_forms::flags::FILE_SELECT) {
+            continue;
+        }
+        let som = pdfcraft_xfa::data::field_som(doc, field.obj, &field.name);
+        let Some(&StaticComb { cells, border, default_limit }) = combs.get(&som) else { continue };
+        if default_limit && warnings.len() < MAX_XFA_WARNINGS {
+            note_warnings(warnings, &[format!("{}: the comb has no cell count or character limit; it accepts one character", field.name)]);
+        }
+        let max_len = cells.min(100_000);
+        if max_len == 0 {
+            continue;
+        }
+        let flags = (field.flags | pdfcraft_forms::flags::COMB) & !(pdfcraft_forms::flags::MULTILINE | pdfcraft_forms::flags::RICH_TEXT);
+        let settings_changed = flags != field.flags || field.max_len != Some(max_len);
+        let mut field_changed = settings_changed;
+        if settings_changed {
+            doc.update_dict(field.obj, |d| {
+                d.set(b"Ff".to_vec(), pdfcraft_cos::Object::Int(i64::from(flags)));
+                d.set(b"MaxLen".to_vec(), pdfcraft_cos::Object::Int(max_len as i64));
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        for widget in &field.widgets {
+            // A foreign producer can draw the comb correctly with no private border key.
+            // Keep its authored appearance intact when its flags and cell count already agree.
+            let object = doc.get(widget.obj);
+            let Some(d) = object.as_dict() else { continue };
+            let normal = d.get(b"AP").and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
+            let drawn = matches!(normal.as_deref(), Some(pdfcraft_cos::Object::Stream(_)));
+            if !settings_changed && drawn && !d.contains(pdfcraft_xfa::COMB_BORDER_KEY) {
+                continue;
+            }
+            let border_matches = comb_border_matches(doc, widget.obj, border);
+            if !settings_changed && drawn && border_matches {
+                continue;
+            }
+            if !border_matches {
+                doc.update_dict(widget.obj, |d| match border {
+                    Some(edge) => {
+                        let mut comb = pdfcraft_cos::Dict::new();
+                        comb.set(b"C".to_vec(), pdfcraft_cos::Object::Array(edge.color.0.iter().map(|v| pdfcraft_cos::Object::Real(*v)).collect()));
+                        comb.set(b"W".to_vec(), pdfcraft_cos::Object::Real(edge.thickness));
+                        d.set(pdfcraft_xfa::COMB_BORDER_KEY.to_vec(), pdfcraft_cos::Object::Dict(comb));
+                    }
+                    None => {
+                        d.remove(pdfcraft_xfa::COMB_BORDER_KEY);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            }
+            changed_widgets.insert(widget.obj);
+            field_changed = true;
+        }
+        if field_changed {
+            changed.push(field.name);
+        }
+    }
+    if !changed_widgets.is_empty() {
+        pdfcraft_forms::redraw_selected_widgets(doc, &changed_widgets).map_err(|e| e.to_string())?;
+    }
+    Ok(changed)
+}
+
+fn collect_static_comb_fields(node: &pdfcraft_xfa::FormNode, combs: &mut std::collections::HashMap<String, StaticComb>) {
+    if node.kind == Some(pdfcraft_xfa::NodeKind::Field)
+        && let Some(cells) = node.comb_cells
+    {
+        combs.insert(node.som.clone(), StaticComb { cells, border: node.comb_border, default_limit: node.default_comb_limit });
+    }
+    for child in &node.children {
+        collect_static_comb_fields(child, combs);
+    }
+}
+
+fn comb_border_matches(doc: &pdfcraft_cos::Document, widget: pdfcraft_cos::ObjRef, expected: Option<pdfcraft_xfa::model::CombBorder>) -> bool {
+    let object = doc.get(widget);
+    let Some(dict) = object.as_dict() else { return false };
+    let Some(expected) = expected else { return !dict.contains(pdfcraft_xfa::COMB_BORDER_KEY) };
+    let Some(comb) = dict.get(pdfcraft_xfa::COMB_BORDER_KEY).map(|v| doc.resolve(v)) else { return false };
+    let Some(comb) = comb.as_dict() else { return false };
+    let Some(color) = comb.get(b"C").map(|v| doc.resolve(v)) else { return false };
+    let Some(color) = color.as_array() else { return false };
+    if color.len() != 3 {
+        return false;
+    }
+    let correct_color = color
+        .iter()
+        .zip(expected.color.0)
+        .all(|(actual, wanted)| doc.resolve(actual).as_f64().is_some_and(|actual| (actual - wanted).abs() < 0.000_001));
+    let correct_width =
+        comb.get(b"W").map(|v| doc.resolve(v)).and_then(|v| v.as_f64()).is_some_and(|actual| (actual - expected.thickness).abs() < 0.000_001);
+    correct_color && correct_width
+}
+
 /// A warning for each field whose appearance PdfCraft drew with `?` for a character its font
 /// can't draw (laying out an XFA form's own values).
 pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String> {
