@@ -204,6 +204,56 @@ mod native {
             assert_eq!(reads.select(Some(stock("Letter.FullBleed")), |_| None), Some(full_bleed));
             assert!(reads.select(None, |_| None).is_none());
         }
+
+        #[cfg(windows)]
+        #[test]
+        fn a_windows_form_keeps_its_identity_and_properties_across_preview_and_preset() {
+            let Ok(queue) = std::env::var("PDFCRAFT_TEST_WINDOWS_FORM_QUEUE") else { return };
+            assert!(queue.starts_with("PdfCraft form QA "));
+            let catalog = super::spool::printer_paper_catalog(&queue);
+            let named: Vec<_> =
+                catalog.papers.iter().filter_map(|(name, size)| catalog.windows_forms.get(name).map(|form| (name, size, form))).collect();
+            let ((left, size, first), (right, _, second)) = named
+                .iter()
+                .enumerate()
+                .find_map(|(index, a)| named[index + 1..].iter().find(|b| a.1 == b.1 && a.2.id() != b.2.id()).map(|b| (a, b)))
+                .expect("the private driver advertises distinct equal-size forms");
+            let mut draft = PrintDraft { printer: Some(queue.clone()), size: SizeMode::Actual, ..Default::default() };
+            draft.apply_paper_catalog(&queue, catalog.clone());
+            draft.paper = draft.paper_index(left).unwrap();
+            draft.paper_overridden = true;
+            let left_stock = Stock::selected(&draft, Some(**size)).unwrap();
+            assert_eq!(left_stock.named.unwrap().form.id(), first.id());
+            draft.paper = draft.paper_index(right).unwrap();
+            assert_eq!(draft.windows_form().unwrap().id(), second.id());
+            let before = Stock::selected(&draft, Some(**size)).unwrap();
+            let mut bytes = vec![0x5a; 228];
+            bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+            bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+            let settings = super::spool::DriverSettings::new(&queue, super::spool::rgb::DevMode::from_bytes(bytes).unwrap());
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = Some(settings.clone());
+                    Ok(true)
+                })
+                .unwrap();
+            let after = Stock::selected(&draft, Some(**size)).unwrap();
+            assert_ne!(before, after, "Properties changes invalidate the measured result");
+            assert_eq!(after.named.as_ref().unwrap().job.driver_settings.as_ref(), Some(&settings));
+            draft.remember_setup();
+            let mut reopened = PrintDraft { printer: Some(queue.clone()), setups: draft.setups, ..Default::default() };
+            reopened.apply_setup();
+            assert!(reopened.settings(1, &[]).is_err(), "a saved Windows form waits for the current queue");
+            reopened.apply_paper_catalog(&queue, catalog.clone());
+            reopened.resolve_setup_paper();
+            assert_eq!(reopened.windows_form().unwrap().id(), second.id());
+            assert!(reopened.job("fixture").driver_settings.is_none(), "private settings are job-only");
+            let mut refreshed = catalog.clone();
+            refreshed.windows_forms.retain(|_, form| form != *second);
+            refreshed.papers.retain(|(label, _)| label != *right);
+            reopened.apply_paper_catalog(&queue, refreshed);
+            assert!(reopened.settings(1, &[]).is_err(), "an equal-size neighbour cannot replace a missing form");
+        }
     }
 }
 
