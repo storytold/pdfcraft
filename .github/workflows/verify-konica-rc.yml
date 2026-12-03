@@ -1,0 +1,75 @@
+name: Print the narrow Windows RC with the Konica Minolta Universal PCL driver
+on:
+  push:
+    branches: [verify/pdfcraft-0232-konica-pcl-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  output:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15688010021'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: pkg
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: fixture
+      - name: Run the packaged CLI on the signed Universal PCL v3 driver and capture its output
+        run: ./.github/qa/konica-packaged-capture.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rc-konica-pcl-captures
+          path: captures/
+      - name: Decode each captured PCL XL job as full-colour bitmaps
+        run: |
+          Invoke-WebRequest -Uri 'https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostpcl-10.08.0-win64.zip' -OutFile ghostpcl.zip
+          if ((Get-FileHash ghostpcl.zip).Hash -ne 'E3950C0B21ED687F0609AC5A6EC0DA57ECB5160FB2F68832E3E9309A0B3491C7') { throw 'Unexpected decoder package' }
+          Expand-Archive ghostpcl.zip -DestinationPath ghostpcl
+          $exe = @(Get-ChildItem ghostpcl -Filter 'gpcl*win64.exe' -Recurse)
+          if ($exe.Count -ne 1) { throw 'Missing GhostPCL' }
+          $dir = New-Item -ItemType Directory decoded
+          foreach ($case in 'color','gray','range') {
+            & $exe[0].FullName -dSAFER -dBATCH -dNOPAUSE -sDEVICE=png16m -r144 "-sOutputFile=$($dir.FullName)/$case-%d.png" "captures/$case.prn"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rc-konica-pcl-images
+          path: decoded/
+  inspect:
+    needs: output
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: rc-konica-pcl-images
+          path: decoded
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: tesseract-ocr python3-pil
+      - name: Check dimensions, exact page sequence, red marks and neutral grayscale marks
+        run: /usr/bin/python3 .github/qa/konica-pcl-images.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rc-konica-pcl-measurements
+          path: decoded/measurements.json
