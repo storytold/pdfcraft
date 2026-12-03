@@ -1,5 +1,6 @@
 """Verify the built PdfCraft web app through Chromium's real print preview and PDF output."""
 import functools
+import csv
 import http.server
 import io
 import json
@@ -82,9 +83,26 @@ def choose_print(driver, selected=None):
         active = result(driver, "ui.state")["active"]
         assert active["selected_pages"] == [selected], active
     result(driver, "ui.command", {"id": "print.dialog"})
-    tree = result(driver, "ui.inspect", {"query": "Print", "limit": 50})
-    (RESULTS / f"dialog-{selected or 'denied'}.json").write_text(json.dumps(tree, indent=2))
-    return command(driver, "ui.dialog.confirm", {"dialog": "top"})
+    assert result(driver, "ui.state")["dialog"] == "print"
+    screenshot = ImageGrab.grab()
+    screenshot.save(RESULTS / f"dialog-{selected or 'denied'}.png")
+    words = csv.DictReader(io.StringIO(recognize(screenshot, ("tsv",))), delimiter="\t")
+    buttons = [
+        row for row in words if row.get("text") == "Print"
+        and int(row["left"]) > screenshot.width * 0.65 and int(row["top"]) > screenshot.height * 0.8
+    ]
+    assert len(buttons) == 1, buttons
+    button, = buttons
+    x = int(button["left"]) + int(button["width"]) // 2
+    y = int(button["top"]) + int(button["height"]) // 2
+    subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)
+
+
+def recognize(image, config=()):
+    encoded = io.BytesIO()
+    image.save(encoded, format="PNG")
+    return subprocess.check_output(
+        ["tesseract", "stdin", "stdout", "--psm", "11", *config], input=encoded.getvalue()).decode()
 
 
 def preview(name, color):
@@ -94,9 +112,7 @@ def preview(name, color):
         count = sum(max(abs(a - b) for a, b in zip(pixel, color)) < 18
                     for pixel in screenshot.resize((320, 240)).getdata())
         if count > 300:
-            image = io.BytesIO()
-            screenshot.crop((screenshot.width // 2, 0, screenshot.width, screenshot.height)).save(image, format="PNG")
-            words = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11"], input=image.getvalue()).decode().lower()
+            words = recognize(screenshot.crop((screenshot.width // 2, 0, screenshot.width, screenshot.height))).lower()
             if "destination" in words and "save as pdf" in words:
                 screenshot.save(RESULTS / f"{name}.png")
                 print(f"{name}: native Save as PDF preview, {count} matching pixels", flush=True)
@@ -153,20 +169,21 @@ def verify_pdf(path):
 
 
 def denied_print(driver):
-    opened = command(driver, "ui.command", {"id": "print.dialog"})
-    if opened.get("ok"):
-        command(driver, "ui.dialog.confirm", {"dialog": "top"})
-    def denied(browser):
-        tree = result(browser, "ui.inspect", {"limit": 350})
-        message = json.dumps([opened, tree]).lower()
-        if "don't allow printing" in message or "printing is not allowed" in message:
-            return tree
-        return False
-    tree = WebDriverWait(driver, 10).until(denied)
-    (RESULTS / "denied-dialog.json").write_text(json.dumps(tree, indent=2))
-    assert not driver.execute_script("return !!document.querySelector('iframe[srcdoc]')")
-    assert len(pdf_files()) == 1
-    ImageGrab.grab().save(RESULTS / "print-denied.png")
+    choose_print(driver)
+    deadline = time.monotonic() + 15
+    while True:
+        screenshot = ImageGrab.grab()
+        words = recognize(screenshot).replace("’", "'")
+        if "don't allow printing" in " ".join(words.lower().split()):
+            screenshot.save(RESULTS / "print-denied.png")
+            (RESULTS / "print-denied.txt").write_text(words)
+            assert not driver.execute_script("return !!document.querySelector('iframe[srcdoc]')")
+            assert len(pdf_files()) == 1
+            print("PdfCraft reported that the document's security settings don't allow printing", flush=True)
+            return
+        if time.monotonic() > deadline:
+            raise TimeoutError(words)
+        time.sleep(0.35)
 
 
 def main():
@@ -194,16 +211,14 @@ def main():
             print("Chrome", driver.capabilities["browserVersion"], flush=True)
             try:
                 open_app(driver, url, "low")
-                answer = choose_print(driver, 2)
-                assert answer.get("ok"), answer
+                choose_print(driver, 2)
                 preview("selected-red", RED)
                 key("Escape")
                 WebDriverWait(driver, 20).until(
                     lambda browser: not browser.execute_script("return !!document.querySelector('iframe[srcdoc]')"))
                 assert not pdf_files()
                 ImageGrab.grab().save(RESULTS / "cancelled-red.png")
-                answer = choose_print(driver, 3)
-                assert answer.get("ok"), answer
+                choose_print(driver, 3)
                 preview("retry-blue", BLUE)
                 verify_pdf(save_pdf())
                 open_app(driver, url, "none")
