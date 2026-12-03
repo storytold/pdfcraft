@@ -17,8 +17,15 @@ jobs:
         with:
           repository: storytold/craft-libs
           ref: ${{ env.OVERLAY_REV }}
-      - name: Run the combined shared Windows tests with the original lockfile
-        run: cargo test --locked -p craft-print --lib
+      - name: Run the combined shared Windows tests and record the standalone resolved lock
+        run: |
+          cargo test -p craft-print --lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --stat -- Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: combined-shared-test-lockfile
+          path: Cargo.lock
   package:
     needs: shared
     runs-on: windows-2025
