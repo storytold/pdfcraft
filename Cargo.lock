@@ -6474,8 +6474,12 @@ name = "pdfcraft-network-scan"
 version = "0.23.1"
 dependencies = [
  "roxmltree 0.21.2",
+ "rustix 1.1.6",
+ "tempfile",
  "ureq",
  "url",
+ "windows",
+ "windows-future",
 ]
 
 [[package]]

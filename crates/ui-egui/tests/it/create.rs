@@ -67,10 +67,29 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
         }
     });
     let jobs = Arc::new(ManualJobs::new());
-    let mut h = scripted(Arc::new(ScriptedFiles::new()), jobs.clone(), egui::vec2(1000.0, 800.0), |_| {});
+    let mut h = scripted(Arc::new(ScriptedFiles::new()), jobs.clone(), egui::vec2(1000.0, 800.0), |app| {
+        app.printer_source = Some(Arc::new(|| {
+            vec![pdfcraft_engine::print::spool::Printer {
+                name: "Test print queue".into(),
+                description: String::new(),
+                default: false,
+                two_sided: None,
+            }]
+        }));
+    });
     let ctx = h.ctx.clone();
     h.state_mut().run_command(&ctx, "create.scanner");
     h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Scanner address").is_none());
+    let printer = "Test print queue, No scan service available";
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while h.query_by_role_and_label(Role::ListItem, printer).is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    assert!(h.get_by_role_and_label(Role::ListItem, printer).accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Enter an IP address or hostname").click();
+    h.run_steps(2);
     let field = h.get_by_role_and_label(Role::TextInput, "Scanner address");
     field.click();
     field.type_text(&address);
@@ -90,6 +109,23 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
     let sizes: Vec<_> = doc.info.pages.iter().map(|p| (p.width, p.height)).collect();
     assert_eq!(sizes, [(300.0, 450.0), (450.0, 300.0)]);
     server.join().unwrap();
+    if let Some(path) = std::env::var_os("PDFCRAFT_SCANNER_PICKER_SHOT").map(PathBuf::from) {
+        let mut preview = scripted(Arc::new(ScriptedFiles::new()), Arc::new(ManualJobs::new()), egui::vec2(1080.0, 720.0), |_| {});
+        let ctx = preview.ctx.clone();
+        preview.state_mut().run_command(&ctx, "create.scanner");
+        preview.run_steps(3);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while preview.get_by_role_and_label(Role::Button, "Refresh").accesskit_node().is_disabled() {
+            assert!(std::time::Instant::now() < deadline, "device discovery timed out");
+            std::thread::sleep(Duration::from_millis(30));
+            preview.run_steps(1);
+        }
+        let _gpu = crate::gpu();
+        preview.render().unwrap().save(&path).unwrap();
+        preview.get_by_role_and_label(Role::Button, "Enter an IP address or hostname").click();
+        preview.run_steps(3);
+        preview.render().unwrap().save(path.with_file_name("manual-fallback.png")).unwrap();
+    }
 }
 
 /// A harness whose app asks `files` for its picks and runs its background work when the test steps `jobs`.

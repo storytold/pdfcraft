@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::net::IpAddr;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -46,6 +47,29 @@ pub struct Acquisition {
     pub warning: Option<String>,
 }
 
+/// Each measurement names its unit. A network transfer may contain a multi-page PDF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanEvent {
+    Scanning,
+    ImagesScanned(u32),
+    Receiving {
+        transfer: usize,
+        bytes: u64,
+        length: Option<u64>,
+    },
+    Received(usize),
+    WindowsTransfer {
+        files: u32,
+        bytes: u64,
+    },
+    #[cfg(target_os = "linux")]
+    SanePage {
+        page: usize,
+        percent: Option<u8>,
+    },
+    PreparingPdf,
+}
+
 impl Scanner {
     pub fn new(address: &str) -> Result<Self, String> {
         let input = address.trim();
@@ -82,7 +106,18 @@ impl Scanner {
     }
 
     fn xml(&self, path: &str) -> Result<String, String> {
-        let mut response = self.agent.get(self.endpoint(path)?.as_str()).call().map_err(|e| format!("Cannot reach the scanner: {e}"))?;
+        self.xml_with_timeout(path, Duration::from_secs(60))
+    }
+
+    fn xml_with_timeout(&self, path: &str, timeout: Duration) -> Result<String, String> {
+        let mut response = self
+            .agent
+            .get(self.endpoint(path)?.as_str())
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .call()
+            .map_err(|e| format!("Cannot reach the scanner: {e}"))?;
         if response.status() != 200 {
             return Err(format!("The scanner returned HTTP {} for {path}.", response.status()));
         }
@@ -126,6 +161,37 @@ impl Scanner {
         cancelled: impl Fn() -> bool + Sync,
         progress: impl Fn(usize),
     ) -> Result<Acquisition, String> {
+        self.acquire_inner(
+            caps,
+            settings,
+            &cancelled,
+            &|event| {
+                if let ScanEvent::Received(count) = event {
+                    progress(count);
+                }
+            },
+            None,
+        )
+    }
+
+    pub fn acquire_with_progress(
+        &self,
+        caps: &Capabilities,
+        settings: Settings,
+        cancelled: impl Fn() -> bool + Sync,
+        progress: impl Fn(ScanEvent) + Sync,
+    ) -> Result<Acquisition, String> {
+        self.acquire_inner(caps, settings, &cancelled, &progress, Some(&|n| progress(ScanEvent::ImagesScanned(n))))
+    }
+
+    fn acquire_inner(
+        &self,
+        caps: &Capabilities,
+        settings: Settings,
+        cancelled: &(impl Fn() -> bool + Sync),
+        progress: &impl Fn(ScanEvent),
+        image_count: Option<&(dyn Fn(u32) + Sync)>,
+    ) -> Result<Acquisition, String> {
         let ticket = caps.ticket(settings)?;
         if cancelled() {
             return Err("Scan cancelled.".into());
@@ -143,6 +209,7 @@ impl Scanner {
         let location =
             res.headers().get("Location").and_then(|v| v.to_str().ok()).ok_or("The scanner accepted the job without returning its location.")?;
         let job = self.job_location(location)?;
+        progress(ScanEvent::Scanning);
         let mut output = Acquisition::default();
         // A feeder may wait for a full stack before sending one PDF. Release it even while the worker
         // is blocked inside NextDocument. The monitor exits as soon as this job's receiver finishes.
@@ -158,7 +225,25 @@ impl Scanner {
                     }
                 }
             });
-            let result = self.receive(&job, feeder, &mut output, &cancelled, &progress);
+            // Query only our job while a scanner buffers pages. A slow status endpoint must
+            // never occupy the cancellation monitor or prevent it from releasing the feeder.
+            let (status_done, status_stop) = mpsc::channel::<()>();
+            if let Some(report) = image_count {
+                scope.spawn(move || {
+                    let mut last = 0;
+                    while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
+                        if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200))
+                            && let Some(n) = read_status(&xml, Some(current), feeder).images
+                            && n > last
+                        {
+                            last = n;
+                            report(n);
+                        }
+                    }
+                });
+            }
+            let result = self.receive(&job, feeder, &mut output, cancelled, progress);
+            drop(status_done);
             drop(finished);
             (result, monitor.join().unwrap_or(false))
         });
@@ -189,7 +274,7 @@ impl Scanner {
         feeder: bool,
         output: &mut Acquisition,
         cancelled: &impl Fn() -> bool,
-        progress: &impl Fn(usize),
+        progress: &impl Fn(ScanEvent),
     ) -> Result<(), String> {
         let next = format!("{}/NextDocument", job.as_str());
         let mut bytes: u64 = 0;
@@ -201,6 +286,7 @@ impl Scanner {
             let mut res = self
                 .agent
                 .get(&next)
+                .header("Accept-Encoding", "identity")
                 .config()
                 .timeout_global(Some(Duration::from_secs(300)))
                 .build()
@@ -214,18 +300,36 @@ impl Scanner {
                     if output.documents.len() >= MAX_DOCUMENTS {
                         return Err("The scan reached the document limit.".into());
                     }
-                    let pdf = res
-                        .body_mut()
-                        .with_config()
-                        .limit(PDF_LIMIT.min(JOB_LIMIT - bytes))
-                        .read_to_vec()
-                        .map_err(|e| format!("Could not read the scanned PDF: {e}"))?;
+                    let limit = PDF_LIMIT.min(JOB_LIMIT - bytes);
+                    // The header measures wire bytes; the reader may yield decoded bytes.
+                    let identity = res.headers().get("Content-Encoding").is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"));
+                    let body = res.body_mut();
+                    let length = body.content_length().filter(|n| *n > 0 && identity);
+                    let mut reader = body.with_config().limit(limit).reader();
+                    let mut buffer = [0; 32 * 1024];
+                    let mut pdf = Vec::new();
+                    loop {
+                        if cancelled() {
+                            return Err("Scan cancelled.".into());
+                        }
+                        let n = reader.read(&mut buffer).map_err(|e| format!("Could not read the scanned PDF: {e}"))?;
+                        if n == 0 {
+                            break;
+                        }
+                        pdf.extend_from_slice(&buffer[..n]);
+                        progress(ScanEvent::Receiving { transfer: output.documents.len() + 1, bytes: pdf.len() as u64, length });
+                    }
+                    // Cancellation may close an unknown-length response while read() is
+                    // blocked. That EOF does not confirm the current PDF was complete.
+                    if cancelled() {
+                        return Err("Scan cancelled.".into());
+                    }
                     if !pdf.starts_with(b"%PDF-") {
                         return Err("The scanner returned a document that is not a PDF.".into());
                     }
                     bytes += pdf.len() as u64;
                     output.documents.push(pdf);
-                    progress(output.documents.len());
+                    progress(ScanEvent::Received(output.documents.len()));
                     waiting = Instant::now();
                 }
                 status @ (404 | 410 | 503) => {
@@ -273,6 +377,7 @@ impl Scanner {
 
 #[derive(Default)]
 struct State {
+    images: Option<u32>,
     empty: bool,
     completed: bool,
     processing: bool,
@@ -293,6 +398,7 @@ fn read_status(xml: &str, job: Option<&Url>, feeder: bool) -> State {
             if !value("JobUri").is_some_and(|u| job.join(u).is_ok_and(|v| v.path() == job.path())) {
                 continue;
             }
+            state.images = value("ImagesCompleted").and_then(|v| v.trim().parse().ok());
             match value("JobState") {
                 Some("Completed") => state.completed = true,
                 Some("Processing" | "Pending") => state.processing = true,

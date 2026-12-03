@@ -82,7 +82,8 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 stop.store(true, Ordering::Release);
                 continue;
             }
-            write!(stream, "HTTP/1.1 {status} Reply\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            let length = if headers.contains("Transfer-Encoding: chunked") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+            write!(stream, "HTTP/1.1 {status} Reply\r\n{headers}{length}Connection: close\r\n\r\n").unwrap();
             stream.write_all(&body).unwrap();
             if method == "DELETE"
                 && let Some(mut waiting) = held_transfer.take()
@@ -129,6 +130,48 @@ fn both_sides_arrive_in_device_order_once() {
     let complete = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(complete.documents, [b"%PDF-front".to_vec(), b"%PDF-back".to_vec()]);
     assert!(complete.warning.is_none());
+    server.join().unwrap();
+}
+
+#[test]
+fn reports_partial_bytes_for_fixed_and_chunked_transfers_without_guessing_a_job_total() {
+    use std::sync::Mutex;
+    let mut first = b"%PDF-front".to_vec();
+    first.resize(128 * 1024, b' ');
+    let mut second = b"%PDF-back".to_vec();
+    second.resize(96 * 1024, b' ');
+    let mut chunk = format!("{:x}\r\n", second.len()).into_bytes();
+    chunk.extend_from_slice(&second);
+    chunk.extend_from_slice(b"\r\n0\r\n\r\n");
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", first.clone()),
+        Reply("GET", NEXT, 200, "Transfer-Encoding: chunked\r\n", chunk),
+        Reply("GET", NEXT, 410, "", vec![]),
+        status("ScannerAdfEmpty"),
+    ]);
+    let seen = Mutex::new(Vec::new());
+    let job = scanner.acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |ev| seen.lock().unwrap().push(ev)).unwrap();
+    let events = seen.into_inner().unwrap();
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ScanEvent::Receiving { transfer: 1, bytes, length: Some(n) } if 0 < *bytes && bytes < n && *n == first.len() as u64)
+        )
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, ScanEvent::Receiving { transfer: 2, bytes, length: None } if 0 < *bytes && *bytes < second.len() as u64))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|e| match e {
+                ScanEvent::Received(n) => Some(*n),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(job.documents, [first, second]);
     server.join().unwrap();
 }
 

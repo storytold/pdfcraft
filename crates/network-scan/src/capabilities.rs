@@ -5,6 +5,8 @@ const PWG: &str = "http://www.pwg.org/schemas/2010/12/sm";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    #[cfg(target_os = "linux")]
+    DeviceDefault,
     Glass,
     Feeder,
     Duplex,
@@ -12,6 +14,8 @@ pub enum Source {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Colour {
+    #[cfg(target_os = "linux")]
+    DeviceDefault,
     Colour,
     Gray,
     Mono,
@@ -20,6 +24,8 @@ pub enum Colour {
 impl Colour {
     fn wire(self) -> &'static str {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::DeviceDefault => "",
             Self::Colour => "RGB24",
             Self::Gray => "Grayscale8",
             Self::Mono => "BlackAndWhite1",
@@ -36,7 +42,7 @@ pub enum Paper {
 }
 
 impl Paper {
-    fn dimensions(self, maximum: (u32, u32)) -> (u32, u32) {
+    pub(crate) fn dimensions(self, maximum: (u32, u32)) -> (u32, u32) {
         match self {
             Self::Letter => (2550, 3300),
             Self::A4 => (2480, 3508),
@@ -47,19 +53,29 @@ impl Paper {
 }
 
 #[derive(Clone, Debug)]
-struct Profile {
-    mode: Source,
-    min: (u32, u32),
-    max: (u32, u32),
-    colours: Vec<Colour>,
-    resolutions: Vec<u32>,
+pub(crate) struct Profile {
+    pub(crate) mode: Source,
+    pub(crate) min: (u32, u32),
+    pub(crate) max: (u32, u32),
+    pub(crate) colours: Vec<Colour>,
+    pub(crate) resolutions: Vec<u32>,
+}
+
+impl Profile {
+    pub(crate) fn region(&self, settings: Settings) -> Option<(u32, u32)> {
+        if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.resolutions.contains(&settings.dpi) {
+            return None;
+        }
+        let (w, h) = settings.paper.dimensions(self.max);
+        ((self.min.0..=self.max.0).contains(&w) && (self.min.1..=self.max.1).contains(&h)).then_some((w, h))
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Capabilities {
     pub model: String,
-    version: String,
-    profiles: Vec<Profile>,
+    pub(crate) version: String,
+    pub(crate) profiles: Vec<Profile>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,6 +113,15 @@ fn discrete_dpi(profile: Node<'_, '_>) -> Vec<u32> {
 }
 
 impl Capabilities {
+    pub fn supports(&self, settings: Settings) -> bool {
+        self.region(settings).is_some()
+    }
+
+    /// Add settings available through another transport for this same device.
+    pub fn include(&mut self, other: &Self) {
+        self.profiles.extend_from_slice(&other.profiles);
+    }
+
     pub(crate) fn parse(xml: &str) -> Result<Self, String> {
         let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Invalid scanner capabilities: {e}"))?;
         let root = doc.root_element();
@@ -142,14 +167,29 @@ impl Capabilities {
     }
 
     pub fn sources(&self) -> Vec<Source> {
-        [Source::Glass, Source::Feeder, Source::Duplex].into_iter().filter(|s| self.profiles.iter().any(|p| p.mode == *s)).collect()
+        [
+            Source::Glass,
+            Source::Feeder,
+            Source::Duplex,
+            #[cfg(target_os = "linux")]
+            Source::DeviceDefault,
+        ]
+        .into_iter()
+        .filter(|s| self.profiles.iter().any(|p| p.mode == *s))
+        .collect()
     }
 
     pub fn colours(&self, source: Source) -> Vec<Colour> {
-        [Colour::Colour, Colour::Gray, Colour::Mono]
-            .into_iter()
-            .filter(|c| self.profiles.iter().any(|p| p.mode == source && p.colours.contains(c)))
-            .collect()
+        [
+            Colour::Colour,
+            Colour::Gray,
+            Colour::Mono,
+            #[cfg(target_os = "linux")]
+            Colour::DeviceDefault,
+        ]
+        .into_iter()
+        .filter(|c| self.profiles.iter().any(|p| p.mode == source && p.colours.contains(c)))
+        .collect()
     }
 
     pub fn resolutions(&self, source: Source, colour: Colour) -> Vec<u32> {
@@ -161,10 +201,7 @@ impl Capabilities {
     }
 
     fn region(&self, s: Settings) -> Option<(u32, u32)> {
-        self.profiles.iter().filter(|p| p.mode == s.source && p.colours.contains(&s.colour) && p.resolutions.contains(&s.dpi)).find_map(|p| {
-            let (w, h) = s.paper.dimensions(p.max);
-            ((p.min.0..=p.max.0).contains(&w) && (p.min.1..=p.max.1).contains(&h)).then_some((w, h))
-        })
+        self.profiles.iter().find_map(|p| p.region(s))
     }
 
     pub fn papers(&self, source: Source, colour: Colour, dpi: u32) -> Vec<Paper> {
@@ -175,9 +212,15 @@ impl Capabilities {
     }
 
     pub(crate) fn ticket(&self, s: Settings) -> Result<String, String> {
+        #[cfg(target_os = "linux")]
+        if s.source == Source::DeviceDefault || s.colour == Colour::DeviceDefault {
+            return Err("The eSCL scan ticket needs an advertised source and colour mode.".into());
+        }
         let (w, h) = self.region(s).ok_or("The scanner does not support that combination of settings.")?;
         let input = if s.source == Source::Glass { "Platen" } else { "Feeder" };
         let duplex = match s.source {
+            #[cfg(target_os = "linux")]
+            Source::DeviceDefault => return Err("The eSCL scan ticket needs an advertised source.".into()),
             Source::Glass => "",
             Source::Feeder => "<scan:Duplex>false</scan:Duplex>",
             Source::Duplex => "<scan:Duplex>true</scan:Duplex>",

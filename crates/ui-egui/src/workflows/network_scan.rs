@@ -1,42 +1,39 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
 use craft::host::queue::Priority;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
-use pdfcraft_network_scan::{Capabilities, Colour, Paper, Scanner, Settings, Source};
+use pdfcraft_network_scan::{Capabilities, Colour, Paper, Settings, Source};
 
-use crate::notices::{self, ProgressKey, ProgressNotice};
 use crate::{PdfCraftApp, Queue};
 
-const ADDRESS: &str = "create.scanner.address";
+mod device;
+mod picker;
+mod progress;
+use device::Connection;
+use picker::Picker;
+use progress::ScanProgress;
 const OPTIONS: &str = "create.scanner.settings";
 
 pub(crate) enum Outcome {
-    Connected(String, Scanner, Capabilities),
+    Connected(String, Box<Connection>, Capabilities),
+    ConnectionFailed { address: String, manual: bool, reason: String },
     Scanned(Arc<Vec<u8>>, Option<String>),
 }
 
 #[derive(Default)]
 pub(crate) struct ScanState {
-    connected: Option<(Scanner, Capabilities)>,
+    connected: Option<(Box<Connection>, Capabilities)>,
     active: Option<Arc<ScanProgress>>,
-    last_count: usize,
-}
-
-#[derive(Default)]
-struct ScanProgress {
-    stop: AtomicBool,
-    received: AtomicUsize,
 }
 
 pub(crate) type ScanQueue = Queue<(), Result<Outcome, String>>;
 
 fn source_name(s: Source) -> (&'static str, String) {
     match s {
+        #[cfg(target_os = "linux")]
+        Source::DeviceDefault => ("default", tl!("Device default").to_string()),
         Source::Glass => ("glass", tl!("Flatbed").to_string()),
         Source::Feeder => ("feeder", tl!("Feeder, one side").to_string()),
         Source::Duplex => ("duplex", tl!("Feeder, both sides").to_string()),
@@ -45,6 +42,8 @@ fn source_name(s: Source) -> (&'static str, String) {
 
 fn colour_name(c: Colour) -> (&'static str, String) {
     match c {
+        #[cfg(target_os = "linux")]
+        Colour::DeviceDefault => ("default", tl!("Device default").to_string()),
         Colour::Colour => ("colour", tl!("Colour").to_string()),
         Colour::Gray => ("gray", tl!("Grayscale").to_string()),
         Colour::Mono => ("mono", tl!("Black and white").to_string()),
@@ -91,7 +90,9 @@ fn settings_form(fields: &mut DialogFields, caps: &Capabilities) -> (Settings, V
         let (id, name) = colour_name(v);
         (id.into(), name)
     });
-    let (dpi, d) = choice(fields, "dpi", tl!("Resolution (dpi)"), &caps.resolutions(source, colour), 300, |v| (v.to_string(), v.to_string()));
+    let (dpi, d) = choice(fields, "dpi", tl!("Resolution (dpi)"), &caps.resolutions(source, colour), 300, |v| {
+        (v.to_string(), if v == 0 { tl!("Device default").to_string() } else { v.to_string() })
+    });
     let (paper, p) = choice(fields, "paper", tl!("Paper size"), &caps.papers(source, colour, dpi), Paper::Letter, |v| {
         let (id, name) = paper_name(v);
         (id.into(), name)
@@ -101,47 +102,44 @@ fn settings_form(fields: &mut DialogFields, caps: &Capabilities) -> (Settings, V
 }
 
 pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    if app.network_scan.active.is_some() {
+    if let Some(active) = &app.network_scan.active {
+        active.reveal();
         app.notify_tr("A scanner request is already running.");
         return;
     }
-    let fields = DialogFields::from_pairs([("address", app.scanner_address.clone().unwrap_or_default())]);
-    let dialog = HostedParamDialog::new(ctx, ADDRESS, fields, |f| {
-        let params = vec![Param::new("address", tl!("Scanner address"), ParamKind::text(""))];
-        let enabled = f.text("address").is_some_and(|v| !v.trim().is_empty());
-        ParamDialog::new(ADDRESS, tl!("Create PDF from scanner"), params)
-            .values(Bind::bound(f))
-            .footer_note(tl!("Enter the local IP address or hostname of your network scanner.").to_string())
-            .ok_label(tl!("Connect").into())
-            .ok_enabled(enabled)
-    });
+    let dialog = Picker::new(ctx, app.scanner_address.clone().unwrap_or_default(), app.printer_source.clone(), None);
     crate::dialogs::host::open(app, dialog);
 }
 
-fn options(app: &mut PdfCraftApp, ctx: &egui::Context, caps: Capabilities) {
+fn options(app: &mut PdfCraftApp, ctx: &egui::Context, caps: Capabilities, driver: Option<Capabilities>) {
     let dialog = HostedParamDialog::new(ctx, OPTIONS, DialogFields::new(), move |f| {
-        let (_, params) = settings_form(f, &caps);
+        let (settings, mut params) = settings_form(f, &caps);
+        let connection = if driver.as_ref().is_some_and(|c| c.supports(settings)) {
+            if cfg!(target_os = "linux") { tl!("Linux scanner driver (SANE)") } else { tl!("Windows scanner driver") }
+        } else {
+            tl!("Direct network")
+        };
+        params.insert(1, Param::read_only_text("connection", tl!("Connection"), connection.to_string()));
         ParamDialog::new(OPTIONS, tl!("Create PDF from scanner"), params).values(Bind::bound(f)).ok_label(tl!("Scan").into())
     });
     crate::dialogs::host::open(app, dialog);
 }
 
 fn start(app: &mut PdfCraftApp, label: String, can_cancel: bool) -> Arc<ScanProgress> {
-    let progress = Arc::new(ScanProgress::default());
+    let progress = Arc::new(ScanProgress::new(label, can_cancel));
     app.network_scan.active = Some(progress.clone());
-    app.network_scan.last_count = 0;
-    notices::set_progress(app, ProgressKey::NetworkScan, ProgressNotice { label, fraction: 0.0, cancellable: can_cancel });
     progress
 }
 
 pub(crate) fn cancel(app: &mut PdfCraftApp) {
     if let Some(active) = &app.network_scan.active {
         active.stop.store(true, Ordering::Release);
-        notices::set_progress(
-            app,
-            ProgressKey::NetworkScan,
-            ProgressNotice { label: tl!("Cancelling scan…").to_string(), fraction: 0.0, cancellable: false },
-        );
+    }
+}
+
+pub(crate) fn show_progress(app: &PdfCraftApp, ui: &mut egui::Ui) {
+    if let Some(active) = &app.network_scan.active {
+        crate::notices::job_area(ui.ctx(), "scanner-progress", usize::from(app.opening_notice.is_some())).show(ui.ctx(), |ui| active.draw(ui));
     }
 }
 
@@ -154,43 +152,33 @@ fn combine(mut documents: Vec<Vec<u8>>) -> Result<Arc<Vec<u8>>, String> {
 }
 
 pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    if let Some(answer) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(ADDRESS)).and_then(|v| v.ok()) {
-        let address = answer.fields.text("address").unwrap_or_default().trim().to_owned();
+    if let Some(choice) = app.dialogs.take::<Picker>().and_then(|v| v.ok()) {
         start(app, tl!("Reading scanner settings…").to_string(), false);
-        app.network_scan_jobs.submit((), Priority::VISIBLE, move |_| {
-            let scanner = Scanner::new(&address)?;
-            let caps = scanner.capabilities()?;
-            Ok(Outcome::Connected(address, scanner, caps))
-        });
+        app.network_scan_jobs.submit((), Priority::VISIBLE, move |_| Ok(Connection::open(choice)));
     }
-    if let Some(answer) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(OPTIONS)) {
-        if let (Some(mut answer), Some((scanner, caps))) = (answer.ok(), app.network_scan.connected.take()) {
-            let (settings, _) = settings_form(&mut answer.fields, &caps);
-            let progress = start(app, tl!("Waiting for the scanner…").to_string(), true);
-            let wake = app.wake.clone();
-            app.network_scan_jobs.submit((), Priority::VISIBLE, move |cancel| {
-                let scan = scanner.acquire(
-                    &caps,
-                    settings,
-                    || cancel.is_cancelled() || progress.stop.load(Ordering::Acquire),
-                    |n| {
-                        progress.received.store(n, Ordering::Release);
-                        wake.wake();
-                    },
-                )?;
-                Ok(Outcome::Scanned(combine(scan.documents)?, scan.warning))
-            });
-        }
+    if let Some(answer) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(OPTIONS))
+        && let (Some(mut answer), Some((scanner, caps))) = (answer.ok(), app.network_scan.connected.take())
+    {
+        let (settings, _) = settings_form(&mut answer.fields, &caps);
+        let progress = start(app, tl!("Waiting for the scanner…").to_string(), true);
+        app.network_scan_jobs.submit((), Priority::VISIBLE, move |cancel| {
+            scanner.scan(settings, || cancel.is_cancelled() || progress.stop.load(Ordering::Acquire), |event| progress.record(event))
+        });
     }
     if let Some(done) = app.network_scan_jobs.try_recv() {
         app.network_scan.active = None;
-        notices::end_progress(app, ProgressKey::NetworkScan);
         match done.result {
             Ok(Outcome::Connected(address, scanner, caps)) => {
                 app.scanner_address = Some(address);
                 app.save_settings();
+                let driver = scanner.driver_caps().cloned();
                 app.network_scan.connected = Some((scanner, caps.clone()));
-                options(app, ctx, caps);
+                options(app, ctx, caps, driver);
+            }
+            Ok(Outcome::ConnectionFailed { address, manual, reason }) => {
+                let address = if manual { address } else { app.scanner_address.clone().unwrap_or_default() };
+                let dialog = Picker::new(ctx, address, app.printer_source.clone(), Some((manual, reason)));
+                crate::dialogs::host::open(app, dialog);
             }
             Ok(Outcome::Scanned(bytes, warning)) => {
                 if let Err(e) = app.open_new_document("Scan.pdf", bytes) {
@@ -201,13 +189,6 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 }
             }
             Err(e) => app.notify_fmt("Scanner: {error}", &[("error", &e)]),
-        }
-    } else if let Some(active) = &app.network_scan.active {
-        let n = active.received.load(Ordering::Acquire);
-        if n != app.network_scan.last_count && !active.stop.load(Ordering::Acquire) {
-            app.network_scan.last_count = n;
-            let label = crate::i18n::fmt(tl!("Receiving scan… documents received: {count}"), &[("count", &n.to_string())]);
-            notices::set_progress(app, ProgressKey::NetworkScan, ProgressNotice { label, fraction: 0.0, cancellable: true });
         }
     }
 }
