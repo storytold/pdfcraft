@@ -175,7 +175,7 @@ impl PdfCraftApp {
             }
         }
         self.sync_views(ctx);
-        self.sync_comment_type_filters();
+        self.sync_comment_visibility();
         if let Some(v) = self.active.and_then(|i| self.views.get_mut(i)) {
             self.panes.focus = v.pane.place;
             if v.pane.shown_seq != self.panes.top_seq || self.panes.top_seq == 0 {
@@ -185,13 +185,16 @@ impl PdfCraftApp {
         }
     }
 
-    pub(crate) fn sync_comment_type_filters(&mut self) {
+    pub(crate) fn sync_comment_visibility(&mut self) {
         for view in &mut self.views {
             let Some(doc) = self.session.get(view.id) else { continue };
-            if view.session.comments.set_hidden_types(doc.hidden_comment_types()) {
+            let all_changed = view.session.comments.set_all_hidden(doc.comments_hidden());
+            let types_changed = view.session.comments.set_hidden_types(doc.hidden_comment_types());
+            if all_changed || types_changed {
                 view.invalidate_content();
             }
-            if view.session.comments.drop_hidden_selection(&doc.info.annotations, doc.edit_generation()) {
+            let selection_changed = view.session.comments.drop_hidden_selection(&doc.info.annotations, doc.edit_generation());
+            if selection_changed || (all_changed && doc.comments_hidden()) {
                 view.session.flash = None;
             }
         }

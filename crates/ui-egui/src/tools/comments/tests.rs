@@ -6,6 +6,28 @@ use craft::review::annotate::{AnnotationEdit, pick_at};
 use craft::review::{AnnotationId, ThreadId};
 
 #[test]
+fn a_different_page_at_the_same_position_discards_its_comment_state() {
+    let annotations = [
+        Annotation { page: 0, index: 0, ..annotation("Circle", None, false) },
+        Annotation { page: 1, index: 0, ..annotation("Circle", None, false) },
+    ];
+    let old = DocInfo { page_objects: vec![Some((3, 0)), Some((4, 0))], annotations: annotations.to_vec(), ..Default::default() };
+    let updated = DocInfo { page_objects: vec![Some((3, 0)), Some((5, 0))], ..old.clone() };
+    let mut view = CommentView::from_info(&old);
+    view.select_keys(&[(0, 0), (1, 0)]);
+    view.open_editor(1, 0, "Unfinished edit".into());
+    view.composer = Some(Composer { page: 1, at: [10.0, 10.0], kind: ComposerKind::Reply(0), text: "Unfinished reply".into(), focus: false });
+    view.popup_drafts.insert((1, 0), Default::default());
+
+    view.document_changed(&updated);
+
+    assert_eq!(view.selection(), [(0, 0)]);
+    assert!(view.panel.editing.is_none());
+    assert!(view.composer.is_none());
+    assert!(view.popup_drafts.is_empty());
+}
+
+#[test]
 fn history_steps_close_drafts_for_existing_comments_and_keep_new_notes() {
     let mut view = CommentView::default();
     for (kind, keep_draft) in [(ComposerKind::Edit(1), false), (ComposerKind::Reply(1), false), (ComposerKind::Note, true)] {

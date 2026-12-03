@@ -61,6 +61,15 @@ pub struct Composer {
     pub focus: bool,
 }
 
+impl Composer {
+    fn annotation_target(&self) -> Option<(usize, usize)> {
+        match self.kind {
+            ComposerKind::Edit(index) | ComposerKind::Reply(index) => Some((self.page, index)),
+            _ => None,
+        }
+    }
+}
+
 /// A released drawing gesture waiting for the page raster to show its annotation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settling {
@@ -123,8 +132,10 @@ impl CommentView {
 /// Per-document commenting state. The selection lives on [`Self::tool`] (`tool.selected`), the one store.
 #[derive(Default)]
 pub struct CommentView {
+    all_hidden: bool,
     hidden_types: Vec<String>,
     hidden_annotations: Option<(u64, HashSet<(usize, usize)>)>,
+    page_objects: Vec<Option<(i32, i32)>>,
     /// The annotation tool on the page: its selection, drawing and in-flight edit.
     pub tool: AnnotateTool,
     /// Copied comments hanging on the pointer as one bundle: a click puts their centre there, on the
@@ -191,7 +202,7 @@ pub(crate) struct CommentSlot {
 impl CommentView {
     /// Initial commenting state for `info`, recording its current annotation slots.
     pub(crate) fn from_info(info: &DocInfo) -> Self {
-        Self { slots: Self::snapshot_slots(info), ..Default::default() }
+        Self { slots: Self::snapshot_slots(info), page_objects: info.page_objects.clone(), ..Default::default() }
     }
 
     /// Captures `(page, index)` comment slot identity for every comment in `info`.
@@ -216,6 +227,10 @@ impl CommentView {
 
     /// Prunes comment state whose `(page, index)` slot was removed or shifted by a document change.
     pub(crate) fn document_changed(&mut self, info: &DocInfo) {
+        if self.page_objects != info.page_objects {
+            let old_pages = std::mem::replace(&mut self.page_objects, info.page_objects.clone());
+            self.drop_shifted_page_state(|page| old_pages.get(page) != info.page_objects.get(page));
+        }
         let next = Self::snapshot_slots(info);
         let page_count = info.pages.len();
         let same_slot = |page: usize, index: usize| -> bool {
@@ -332,6 +347,21 @@ impl CommentView {
         &self.hidden_types
     }
 
+    /// Hide all changes the page view; the Comments panel remains available.
+    pub(crate) fn set_all_hidden(&mut self, hidden: bool) -> bool {
+        if self.all_hidden == hidden {
+            return false;
+        }
+        self.all_hidden = hidden;
+        if hidden {
+            self.clear_selection();
+            if self.composer.as_ref().and_then(Composer::annotation_target).is_some() {
+                self.composer = None;
+            }
+        }
+        true
+    }
+
     pub(crate) fn set_hidden_types(&mut self, types: &[String]) -> bool {
         if self.hidden_types == types {
             return false;
@@ -342,12 +372,9 @@ impl CommentView {
     }
 
     pub(crate) fn drop_hidden_selection(&mut self, annotations: &[Annotation], generation: u64) -> bool {
-        let reply_target = match &self.composer {
-            Some(Composer { page, kind: ComposerKind::Reply(index), .. }) => Some((*page, *index)),
-            _ => None,
-        };
+        let composer_target = self.composer.as_ref().and_then(Composer::annotation_target);
         if self.hidden_types.is_empty()
-            || (self.tool.selected.is_empty() && self.member.is_none() && self.panel.editing.is_none() && reply_target.is_none())
+            || (self.tool.selected.is_empty() && self.member.is_none() && self.panel.editing.is_none() && composer_target.is_none())
         {
             return false;
         }
@@ -370,10 +397,29 @@ impl CommentView {
         if self.panel.editing.as_ref().is_some_and(|(thread, _, _)| hidden.contains(&bridge::thread_key(*thread))) {
             self.panel.editing = None;
         }
-        if reply_target.is_some_and(|target| hidden.contains(&target)) {
+        if composer_target.is_some_and(|target| hidden.contains(&target)) {
             self.composer = None;
         }
         previous != primary
+    }
+
+    /// Page indices on the affected pages may now point into a different page.
+    pub(crate) fn drop_shifted_page_state(&mut self, shifted: impl Fn(usize) -> bool) {
+        if !self.tool.drawing().is_empty() && shifted(self.tool.page) {
+            self.tool.cancel_drawing();
+        }
+        self.tool.selected.retain(|id| !shifted(bridge::key_of(*id).0));
+        if self.member.is_some_and(|(member, group)| shifted(member.0) || shifted(group.0)) {
+            self.member = None;
+        }
+        if self.composer.as_ref().is_some_and(|draft| shifted(draft.page)) {
+            self.composer = None;
+        }
+        if self.panel.editing.as_ref().is_some_and(|(thread, _, _)| shifted(bridge::thread_key(*thread).0)) {
+            self.panel.editing = None;
+        }
+        self.popup_drafts.retain(|&(page, _), _| !shifted(page));
+        self.popup_ids.retain(|&(page, _), _| !shifted(page));
     }
 
     /// What Delete acts on: the group member clicked, while its group is still the selection,
@@ -453,7 +499,7 @@ impl CommentView {
     pub(crate) fn history_stepped(&mut self) {
         self.clear_selection();
         self.panel.editing = None;
-        if self.composer.as_ref().is_some_and(|draft| matches!(draft.kind, ComposerKind::Edit(_) | ComposerKind::Reply(_))) {
+        if self.composer.as_ref().and_then(Composer::annotation_target).is_some() {
             self.composer = None;
         }
         self.popup_drafts.clear();

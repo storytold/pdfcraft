@@ -528,7 +528,7 @@ impl Panels<'_> {
         if let Some(types) = hidden_types
             && self.app.session.set_hidden_comment_types(id, &types)
         {
-            self.app.sync_comment_type_filters();
+            self.app.sync_comment_visibility();
         }
         if let Some(command) = command {
             self.app.run_command(&ui.ctx().clone(), command);

@@ -22,17 +22,6 @@ fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
 }
 
-/// Clear an unfinished page-anchored drawing or composer if its page moved or was removed.
-fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted: impl Fn(usize) -> bool) {
-    // The shape being clicked out is on the tool's page.
-    if !view.session.comments.tool.drawing().is_empty() && shifted(view.session.comments.tool.page) {
-        view.session.comments.tool.cancel_drawing();
-    }
-    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && shifted(c.page)) {
-        view.session.comments.composer = None;
-    }
-}
-
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
 /// is the page's annotations before a delete or a paste of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
@@ -46,25 +35,30 @@ fn select_after_edit(
 ) {
     match edit {
         Edit::MovePages { pages, to } => {
-            clear_shifted_page_comment_state(view, |_| true);
-            let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
+            let moved: std::collections::BTreeSet<_> = pages.iter().copied().collect();
+            let n = moved.len();
             let to = (*to).min(info.pages.len() - n);
+            if let (Some(first), Some(last)) = (moved.first(), moved.last()) {
+                let affected = (*first).min(to)..=(*last).max(to + n - 1);
+                view.session.comments.drop_shifted_page_state(|page| affected.contains(&page));
+            }
             view.select_pages(&(to..to + n).collect::<Vec<_>>());
         }
-        Edit::ReversePages { pages } => clear_shifted_page_comment_state(view, |page| pages.contains(&page)),
+        Edit::ReversePages { pages } => view.session.comments.drop_shifted_page_state(|page| pages.contains(&page)),
         Edit::DuplicatePages { pages, at: Some(at) } => {
-            clear_shifted_page_comment_state(view, |page| page >= *at);
+            view.session.comments.drop_shifted_page_state(|page| page >= *at);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
         Edit::InsertBlankPage { at, .. } => {
-            clear_shifted_page_comment_state(view, |page| page >= *at);
+            view.session.comments.drop_shifted_page_state(|page| page >= *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
+        Edit::InsertPagesFrom { at, .. } => view.session.comments.drop_shifted_page_state(|page| page >= *at),
         Edit::DeletePages { pages } => {
             if let Some(&first) = pages.iter().min() {
-                clear_shifted_page_comment_state(view, |page| page >= first);
+                view.session.comments.drop_shifted_page_state(|page| page >= first);
             }
             view.clear_page_selection(None);
         }

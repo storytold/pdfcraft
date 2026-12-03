@@ -3645,6 +3645,44 @@ fn hiding_the_reply_target_closes_its_composer() {
 }
 
 #[test]
+fn hiding_the_edited_comment_closes_its_composer() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    right_click_pt(&mut h, (60.0, 50.0));
+    h.get_by_role_and_label(Role::MenuItem, "Edit text…").click();
+    h.run_steps(3);
+
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Oval".into()]));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().map(|draft| draft.text.as_str()), Some("Primary"));
+
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Oval".into(), "Rectangle".into()]));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_none());
+}
+
+#[test]
+fn hiding_all_comments_closes_the_canvas_composer_and_clears_the_selection() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    right_click_pt(&mut h, (60.0, 50.0));
+    h.get_by_role_and_label(Role::MenuItem, "Edit text…").click();
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_some());
+    assert_eq!(h.state().views[0].session.comments.selection(), [(0, 0)]);
+
+    assert!(h.execute("comment.hide_all"));
+    h.run_steps(3);
+    assert!(h.state().session.get(id).unwrap().comments_hidden());
+    assert!(h.state().views[0].session.comments.composer.is_none());
+    assert!(h.state().views[0].session.comments.selection().is_empty());
+
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(comments(&h).iter().any(|a| a.subtype == "Square"));
+}
+
+#[test]
 fn hiding_a_type_promotes_the_remaining_selected_comment() {
     let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
     let id = h.state().views[0].id;
