@@ -10,7 +10,7 @@ import subprocess as sp
 import sys
 import time
 
-from pywinauto import Desktop
+from pywinauto import Desktop, keyboard
 import win32con
 import win32gui
 import win32print
@@ -155,9 +155,14 @@ def set_secure(pid, case):
     case["basic_controls"] = count_controls(modal)
     control, label = wait_for(secure_combo, "the driver does not expose an enabled Secure Print output method", 12)
     index = control.item_texts().index(label)
-    win32gui.SendMessage(control.handle, win32con.CB_SETCURSEL, index, 0)
-    command = win32gui.GetDlgCtrlID(control.handle) | (win32con.CBN_SELCHANGE << 16)
-    win32gui.PostMessage(win32gui.GetParent(control.handle), win32con.WM_COMMAND, command, control.handle)
+    # A genuine drop-down selection delivers both CBN_SELCHANGE and CBN_SELENDOK.
+    # Setting the combo index alone can leave a driver's stored output mode unchanged.
+    modal.set_focus()
+    size = control.rectangle()
+    control.click_input(coords=(size.width() - 8, size.height() // 2))
+    wait_for(lambda: win32gui.SendMessage(control.handle, win32con.CB_GETDROPPEDSTATE, 0, 0),
+             "the native Output Method list did not drop down", 5)
+    keyboard.send_keys("{HOME}" + "{DOWN}" * index + "{ENTER}", pause=0.07)
     case["secure_method_selected"] = clean_label(control.selected_text()) == "secure print"
     require(case["secure_method_selected"], "the output-method control did not retain Secure Print")
 
@@ -172,15 +177,21 @@ def set_secure(pid, case):
                             "the driver did not expose a credential dialog or User Settings button", 8)
         if settings.class_name() == "Button":
             case["user_settings_button_available"] = True
-            settings.click_input()
+            # Keyboard activation also works for the overlapping driver property-sheet pages.
+            settings.set_focus()
+            keyboard.send_keys("{SPACE}")
     try:
         prompt = wait_for(credentials_dialog, "the driver did not expose a recognized credential dialog", 8)
     finally:
-        case["native_window_control_counts"] = [count_controls(window) for window in owned_windows(pid)]
+        windows = owned_windows(pid)
+        case["native_window_control_counts"] = [count_controls(window) for window in windows]
+        case["driver_owned_foreground_window"] = any(window.handle == win32gui.GetForegroundWindow() for window in windows)
+        case["visible_secure_dialog_caption"] = any(clean_label(window.window_text()) in {"secure print", "user settings"} for window in windows)
+        case["modal_enabled_after_user_settings"] = modal.is_enabled()
     edits = sorted(editable_fields(prompt), key=lambda edit: edit.rectangle().top)
     case["credential_field_count"] = len(edits)
     credential_id = "Q" + secrets.token_hex(3).upper()
-    credential_password = str(secrets.randbelow(90000000) + 10000000)
+    credential_password = "Qa" + str(secrets.randbelow(900000) + 100000)
     # Never read, print, serialize or capture these controls or their values.
     edits[0].set_edit_text(credential_id)
     for edit in edits[1:]:
