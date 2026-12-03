@@ -790,6 +790,12 @@ pub struct Run {
     pub size: Option<f64>,
     /// `xfa-font-horizontal-scale`, as a fraction.
     pub h_scale: Option<f64>,
+    /// The CSS `color` of the text; `None` keeps its container's.
+    pub color: Option<Color>,
+    /// The CSS `font-family` (or `font` shorthand family) of the text, a typeface name mapped as
+    /// a `<font typeface>` is; `None` keeps its container's. Shared by every run in that
+    /// family, not copied.
+    pub typeface: Option<std::sync::Arc<str>>,
     /// A floating field embedded in the text (`xfa:embed="#id"`), shown by its value.
     pub embed: Option<String>,
     /// Where the text links to (`<a href="…">`), as the template writes it: shared by every run
