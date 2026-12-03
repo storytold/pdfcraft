@@ -2,21 +2,54 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft::behavior::IconId;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::host::queue::Priority;
+use craft::theme::{
+    Variant,
+    variant::{Emphasis, Tone},
+};
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
+use craft::ui::display::{Badge, Shade, Text};
+use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::ComboBox;
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft_ui::buttons::Button;
+use craft::ui::style::TypeRole;
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props, Show};
-use egui::{Align, Color32, Layout, RichText};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use egui::{Align, Layout};
 use pdfcraft_engine::print;
 
 use crate::PdfCraftApp;
 use crate::workflows::print_ui::{self, Handling, PrintDraft, Which};
 
+/// One valid PDF discovered while scanning a folder for batch printing.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub(crate) struct ScannedPdf {
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: Arc<Vec<u8>>,
+    pub page_sizes: Vec<(f64, f64)>,
+    pub page_labels: Vec<String>,
+}
+
+/// Source data needed to render a sheet preview off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+struct PreviewSource {
+    bytes: Option<Arc<Vec<u8>>>,
+    path: Option<PathBuf>,
+    page: usize,
+    size: (f64, f64),
+}
+
 #[derive(Clone, Debug)]
 pub struct BatchPrintItem {
+    /// Monotonic identifier assigned when the item enters the list so asynchronous print
+    /// completions never target a shifted row or a different dialog session.
+    pub id: u64,
     pub name: String,
     pub path: Option<PathBuf>,
     pub doc_id: Option<pdfcraft_engine::DocId>,
@@ -39,21 +72,39 @@ pub enum BatchPrintStep {
 pub struct BatchPrintDraft {
     pub open: bool,
     pub session_id: u64,
+    next_item_id: u64,
+    pub folder_scan_id: u64,
+    pub scanning_folder: bool,
     pub step: BatchPrintStep,
     pub items: Vec<BatchPrintItem>,
     pub preview_cache: HashMap<usize, egui::TextureHandle>,
+    pub preview_ready: HashMap<usize, (bool, egui::ColorImage)>,
     pub last_grayscale: bool,
     pub preview_sheet: usize,
     pub settings_initialized: bool,
 }
 
 impl BatchPrintDraft {
+    /// Allocate a fresh monotonic item ID (never reset across sessions).
+    pub fn allocate_item_id(&mut self) -> u64 {
+        self.next_item_id = self.next_item_id.wrapping_add(1).max(1);
+        self.next_item_id
+    }
+
+    /// Clear cached preview textures and pending rendered images.
+    pub fn clear_previews(&mut self) {
+        self.preview_cache.clear();
+        self.preview_ready.clear();
+    }
+
+    /// Reset the dialog draft for a fresh session while keeping `next_item_id` monotonic.
     pub fn clear(&mut self) {
         self.step = BatchPrintStep::SelectFiles;
         self.items.clear();
-        self.preview_cache.clear();
+        self.clear_previews();
         self.preview_sheet = 0;
         self.settings_initialized = false;
+        self.scanning_folder = false;
     }
 
     pub fn select_all(&mut self, select: bool) {
@@ -68,51 +119,62 @@ impl BatchPrintDraft {
         }
     }
 
-    pub fn add_folder_pdfs(&mut self, dir: &Path) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        let mut pdf_files: Vec<PathBuf> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                pdf_files.push(path);
-            }
-        }
+    /// Read and inspect all readable `.pdf` files in `dir` without touching app state.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn scan_folder_pdfs(dir: &Path) -> Vec<ScannedPdf> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        let mut pdf_files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+            .collect();
         pdf_files.sort();
 
+        let mut scanned = Vec::with_capacity(pdf_files.len());
         for path in pdf_files {
-            if self.items.iter().any(|i| i.path.as_deref() == Some(&path)) {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let arc_bytes = Arc::new(bytes);
+            let Ok(info) = pdfcraft_render::inspect(arc_bytes.clone(), None) else { continue };
+            if info.pages.is_empty() {
                 continue;
             }
+            let page_sizes = info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
+            let page_labels = info.pages.iter().map(|p| p.label.clone()).collect();
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let mut page_sizes = Vec::new();
-            let mut page_labels = Vec::new();
-            let mut file_arc = None;
-            if let Ok(bytes) = std::fs::read(&path) {
-                let arc_bytes = Arc::new(bytes);
-                file_arc = Some(arc_bytes.clone());
-                if let Ok(info) = pdfcraft_render::inspect(arc_bytes, None) {
-                    for p in info.pages {
-                        page_sizes.push((f64::from(p.width), f64::from(p.height)));
-                        page_labels.push(p.label);
-                    }
-                }
-            }
-            if page_sizes.is_empty() {
+            scanned.push(ScannedPdf { name, path, bytes: arc_bytes, page_sizes, page_labels });
+        }
+        scanned
+    }
+
+    /// Append pre-scanned folder PDFs, skipping paths already present in the list.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn append_scanned_pdfs(&mut self, scanned: Vec<ScannedPdf>) {
+        for pdf in scanned {
+            if self.items.iter().any(|i| i.path.as_deref() == Some(pdf.path.as_path())) {
                 continue;
             }
-            let page_count = page_sizes.len();
+            let id = self.allocate_item_id();
+            let page_count = pdf.page_sizes.len();
             self.items.push(BatchPrintItem {
-                name,
-                path: Some(path),
+                id,
+                name: pdf.name,
+                path: Some(pdf.path),
                 doc_id: None,
-                bytes: file_arc,
+                bytes: Some(pdf.bytes),
                 page_count,
-                page_sizes,
-                page_labels,
+                page_sizes: pdf.page_sizes,
+                page_labels: pdf.page_labels,
                 selected: true,
                 is_tab: false,
             });
         }
+    }
+
+    /// Scan `dir` synchronously and add its PDFs (used by tests).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn add_folder_pdfs(&mut self, dir: &Path) {
+        let scanned = Self::scan_folder_pdfs(dir);
+        self.append_scanned_pdfs(scanned);
     }
 }
 
@@ -130,6 +192,7 @@ impl PdfCraftApp {
 
     /// Add all open documents to batch print draft.
     pub fn batch_print_add_open_documents(&mut self) {
+        let mut to_add = Vec::new();
         for view in &self.views {
             if let Some(doc) = self.session.get(view.id)
                 && !self.batch_print.items.iter().any(|i| i.doc_id == Some(doc.id))
@@ -137,26 +200,37 @@ impl PdfCraftApp {
                 let page_sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
                 let page_labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
                 let page_count = doc.info.pages.len();
-                self.batch_print.items.push(BatchPrintItem {
-                    name: doc.name.clone(),
-                    path: doc.path.as_ref().map(PathBuf::from),
-                    doc_id: Some(doc.id),
-                    bytes: Some(doc.bytes.clone()),
-                    page_count,
-                    page_sizes,
-                    page_labels,
-                    selected: true,
-                    is_tab: true,
-                });
+                to_add.push((doc.name.clone(), doc.path.as_ref().map(PathBuf::from), doc.id, doc.bytes.clone(), page_count, page_sizes, page_labels));
             }
+        }
+        for (name, path, doc_id, bytes, page_count, page_sizes, page_labels) in to_add {
+            let id = self.batch_print.allocate_item_id();
+            self.batch_print.items.push(BatchPrintItem {
+                id,
+                name,
+                path,
+                doc_id: Some(doc_id),
+                bytes: Some(bytes),
+                page_count,
+                page_sizes,
+                page_labels,
+                selected: true,
+                is_tab: true,
+            });
         }
     }
 
-    /// Prepare print draft for batch print settings, reading printers in the background.
+    /// Prepare print draft for batch print settings, reading printers and papers in the background.
     pub fn prepare_batch_print_settings(&mut self) {
-        let raw_printers = print_ui::listed_printers();
-        self.record_listed(&raw_printers);
-        let printers = print_ui::offered_printers(&raw_printers);
+        #[cfg(not(target_arch = "wasm32"))]
+        let printers = if self.printer_source.is_some() {
+            let _ = self.list_printers();
+            self.print_tasks.listed.clone()
+        } else {
+            self.sync_listed()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let printers = self.sync_listed();
 
         if !self.batch_print.settings_initialized {
             let mut keep = std::mem::take(&mut self.print_draft);
@@ -222,7 +296,7 @@ impl PdfCraftApp {
         }
     }
 
-    /// Ask for a folder of PDFs to include in batch printing.
+    /// Ask for a folder of PDFs to include in batch printing, scanning it off the UI thread.
     pub fn batch_print_pick_folder(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -230,10 +304,70 @@ impl PdfCraftApp {
             let session_id = self.batch_print.session_id;
             self.pick_first(craft::host::PickRequest::folder("batch_print.folder").title(title), None, move |app, _, dir| {
                 if app.batch_print.open && app.batch_print.session_id == session_id {
-                    app.batch_print.add_folder_pdfs(&dir);
+                    app.batch_print.folder_scan_id = app.batch_print.folder_scan_id.wrapping_add(1);
+                    let scan_id = app.batch_print.folder_scan_id;
+                    app.batch_print.scanning_folder = true;
+                    app.print_tasks.batch_folders.submit(scan_id, Priority::VISIBLE, move |_| {
+                        let scanned = pdfcraft_engine::guard(|| BatchPrintDraft::scan_folder_pdfs(&dir)).unwrap_or_default();
+                        (session_id, scanned)
+                    });
                 }
             });
         }
+    }
+
+    /// Collect finished background folder scans and preview renders for the active session.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_batch_print(&mut self) {
+        while let Some(done) = self.print_tasks.batch_folders.try_recv() {
+            let (session_id, scanned) = done.result;
+            if self.batch_print.open && self.batch_print.session_id == session_id {
+                self.batch_print.scanning_folder = false;
+                self.batch_print.append_scanned_pdfs(scanned);
+            }
+        }
+        while let Some(done) = self.print_tasks.batch_previews.try_recv() {
+            let (session_id, sheet_idx, gray) = done.key;
+            if self.batch_print.open
+                && self.batch_print.session_id == session_id
+                && self.print_draft.grayscale == gray
+                && let Some(img) = done.result
+            {
+                self.batch_print.preview_ready.insert(sheet_idx, (gray, img));
+            }
+        }
+    }
+
+    /// Lay out and spool one document `doc_id` as part of the active batch print job.
+    fn print_batch_doc(&mut self, ctx: &egui::Context, doc_id: pdfcraft_engine::DocId, name: &str, printer: &str, target: (u64, u64)) -> bool {
+        if self.session.get(doc_id).is_some_and(|d| d.allows_printing()) {
+            let before = self.session.get(doc_id).map(|d| d.edit_generation());
+            self.run_document_actions(ctx, doc_id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint);
+            if self.session.get(doc_id).map(|d| d.edit_generation()) != before && self.print_draft.handling == Handling::Label {
+                self.print_draft.crop_pages = None;
+                self.read_label_crops(doc_id);
+            }
+        }
+        if self.print_draft.handling == Handling::Label {
+            self.print_draft.crop_pages = None;
+            self.read_label_crops(doc_id);
+        }
+        let Some(doc) = self.session.get(doc_id) else {
+            return false;
+        };
+        let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
+        let Ok(settings) = self.print_draft.settings(doc.info.pages.len(), &labels) else {
+            return false;
+        };
+        let Ok(bytes) = self.session.print_pdf(doc_id, &settings) else {
+            return false;
+        };
+        let mut job = self.print_draft.job(name);
+        let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
+        if let Ok(sheets) = print::layout(&sizes, &settings) {
+            print::add_cups_orientation(&mut job.options, &sheets);
+        }
+        self.send_to_printer(printer.to_string(), bytes, job, Some(target)).is_ok()
     }
 
     /// Print each selected document with the current print settings.
@@ -242,75 +376,45 @@ impl PdfCraftApp {
             return false;
         }
 
-        let selected: Vec<(usize, BatchPrintItem)> =
-            self.batch_print.items.iter().enumerate().filter(|(_, i)| i.selected).map(|(idx, i)| (idx, i.clone())).collect();
-
+        let selected: Vec<BatchPrintItem> = self.batch_print.items.iter().filter(|i| i.selected).cloned().collect();
         if selected.is_empty() {
             return false;
         }
 
-        let printer = self.print_draft.printer.clone();
-        if printer.is_none() {
+        let Some(printer) = self.print_draft.printer.clone() else {
             self.notify_tr("Batch printing requires a physical or system printer (Save as PDF not supported for batch)");
             return false;
-        }
+        };
 
         if self.print_draft.papers_loading() {
             self.notify_tr("Waiting for printer paper setup to finish");
             return false;
         }
 
-        // Ensure printer's two-sided support is obtained/cached if unknown before building jobs
-        if let Some(ref p) = printer
-            && !self.print_draft.two_sided.contains_key(p)
+        // Ensure printer's two-sided support is obtained/cached if unknown before building jobs.
+        if !self.print_draft.two_sided.contains_key(&printer)
             && let Some(ref source) = self.two_sided_source
         {
-            let support = pdfcraft_engine::guard(|| source(p)).unwrap_or(None);
-            self.print_draft.two_sided.insert(p.clone(), support);
+            let support = pdfcraft_engine::guard(|| source(&printer)).unwrap_or(None);
+            self.print_draft.two_sided.insert(printer.clone(), support);
         }
 
+        let session_id = self.batch_print.session_id;
         let mut queued_count = 0usize;
         let mut failed_count = 0usize;
 
-        for (idx, item) in &selected {
+        for item in &selected {
+            let target = (session_id, item.id);
             let mut succeeded = false;
 
             if let Some(doc_id) = item.doc_id {
-                if let Some(doc) = self.session.get(doc_id) {
-                    let before = doc.edit_generation();
-                    self.session.run_document_actions(doc_id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint);
-                    if self.session.get(doc_id).map(|d| d.edit_generation()) != Some(before) && self.print_draft.handling == Handling::Label {
-                        self.print_draft.crop_pages = None;
-                        self.read_label_crops(doc_id);
-                    }
+                let doc_name = self.session.get(doc_id).map(|d| d.name.clone());
+                if let Some(name) = doc_name {
+                    succeeded = self.print_batch_doc(ctx, doc_id, &name, &printer, target);
                 }
-                if self.print_draft.handling == Handling::Label {
-                    self.print_draft.crop_pages = None;
-                    self.read_label_crops(doc_id);
-                }
-                if let Some(doc) = self.session.get(doc_id) {
-                    let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
-                    if let Ok(settings) = self.print_draft.settings(doc.info.pages.len(), &labels)
-                        && let Ok(bytes) = self.session.print_pdf(doc_id, &settings)
-                    {
-                        let mut job = self.print_draft.job(&doc.name);
-                        let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
-                        if let Ok(sheets) = print::layout(&sizes, &settings) {
-                            print::add_cups_orientation(&mut job.options, &sheets);
-                        }
-                        if self.print_draft.handling == Handling::Booklet && self.print_draft.printer_two_sided().is_none() {
-                            job.duplex = None;
-                        }
-                        if let Some(ref p) = printer
-                            && self.send_to_printer(p.clone(), bytes, job, Some(*idx)).is_ok()
-                        {
-                            succeeded = true;
-                        }
-                    }
-                }
-            } else if let Some(path) = &item.path {
+            } else {
                 #[cfg(not(target_arch = "wasm32"))]
-                {
+                if let Some(path) = &item.path {
                     let file_bytes = match &item.bytes {
                         Some(b) => Some(b.clone()),
                         None => std::fs::read(path).ok().map(Arc::new),
@@ -318,30 +422,7 @@ impl PdfCraftApp {
                     if let Some(file_bytes) = file_bytes {
                         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                         if let Ok(temp_id) = self.session.open(&name, Some(path.to_string_lossy().to_string()), file_bytes, None) {
-                            if self.print_draft.handling == Handling::Label {
-                                self.print_draft.crop_pages = None;
-                                self.read_label_crops(temp_id);
-                            }
-                            if let Some(doc) = self.session.get(temp_id) {
-                                let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
-                                if let Ok(settings) = self.print_draft.settings(doc.info.pages.len(), &labels)
-                                    && let Ok(bytes) = self.session.print_pdf(temp_id, &settings)
-                                {
-                                    let mut job = self.print_draft.job(&name);
-                                    let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
-                                    if let Ok(sheets) = print::layout(&sizes, &settings) {
-                                        print::add_cups_orientation(&mut job.options, &sheets);
-                                    }
-                                    if self.print_draft.handling == Handling::Booklet && self.print_draft.printer_two_sided().is_none() {
-                                        job.duplex = None;
-                                    }
-                                    if let Some(ref p) = printer
-                                        && self.send_to_printer(p.clone(), bytes, job, Some(*idx)).is_ok()
-                                    {
-                                        succeeded = true;
-                                    }
-                                }
-                            }
+                            succeeded = self.print_batch_doc(ctx, temp_id, &name, &printer, target);
                             self.session.close(temp_id);
                         }
                     }
@@ -356,6 +437,7 @@ impl PdfCraftApp {
         }
 
         if queued_count > 0 {
+            self.print_draft.remember_setup();
             self.notify_fmt("Sent {n} documents to printer", &[("n", &queued_count.to_string())]);
         }
         if failed_count > 0 {
@@ -399,7 +481,6 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             let d = &mut app.batch_print;
             let mut remove_idx = None;
 
-            // Toolbar buttons
             ui.horizontal(|ui| {
                 #[cfg(not(target_arch = "wasm32"))]
                 if Button::new(tl!("Add folder…")).show(ui).clicked() {
@@ -416,42 +497,43 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     d.select_all(false);
                 }
                 if Button::new(tl!("Clear list")).show(ui).clicked() {
-                    d.preview_cache.clear();
+                    d.clear_previews();
                     d.items.clear();
                 }
             });
 
+            if d.scanning_folder {
+                ui.add_space(4.0);
+                Text::new(tl!("Scanning folder…")).shade(Shade::Muted).show(ui);
+            }
+
             ui.add_space(8.0);
 
-            // Document list
             let max_h = 320.0;
             egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(200.0).auto_shrink([false, false]).show(ui, |ui| {
                 if d.items.is_empty() {
                     ui.add_space(40.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(tl!("No documents in batch print list."));
-                        ui.label(tl!("Click 'All open documents' or 'Add folder…' to populate files."));
+                        Text::new(tl!("No documents in batch print list.")).show(ui);
+                        Text::new(tl!("Click 'All open documents' or 'Add folder…' to populate files.")).shade(Shade::Muted).show(ui);
                     });
                     return;
                 }
 
                 for (idx, item) in d.items.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        Checkbox::new(Bind::bound(&mut item.selected)).show(ui);
-                        if item.is_tab {
-                            ui.colored_label(Color32::from_rgb(46, 160, 67), format!("[{}]", tl!("Tab")));
-                        } else {
-                            ui.colored_label(Color32::from_rgb(56, 139, 253), format!("[{}]", tl!("File")));
-                        }
-                        ui.label(&item.name);
+                        Checkbox::new(Bind::bound(&mut item.selected)).label(item.name.clone()).show(ui);
+                        let (badge_text, badge_tone) = if item.is_tab { (tl!("Tab"), Tone::Good) } else { (tl!("File"), Tone::Info) };
+                        Badge::new(badge_text).variant(Variant::look(Emphasis::Soft, badge_tone)).show(ui);
 
                         if item.page_count > 0 {
                             let p_text = crate::i18n::fmt(tl!("({n} p.)"), &[("n", &item.page_count.to_string())]);
-                            ui.label(RichText::new(p_text).color(ui.visuals().weak_text_color()));
+                            Text::new(p_text).shade(Shade::Muted).show(ui);
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if Button::new("✕").show(ui).clicked() {
+                            let remove_label = crate::i18n::fmt(tl!("Remove {name}"), &[("name", &item.name)]);
+                            if IconButton::new(IconId::new("close")).label(remove_label).show(ui).clicked() {
                                 remove_idx = Some(idx);
                             }
                         });
@@ -462,23 +544,22 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
             if let Some(idx) = remove_idx {
                 d.items.remove(idx);
-                d.preview_cache.clear();
+                d.clear_previews();
             }
 
             ui.add_space(8.0);
-            if total_selected_pages > 0 {
-                let text = crate::i18n::fmt(
+            let summary = if total_selected_pages > 0 {
+                crate::i18n::fmt(
                     tl!("Selected: {selected} / {total} documents ({pages} pages)"),
                     &[("selected", &selected_count.to_string()), ("total", &total_count.to_string()), ("pages", &total_selected_pages.to_string())],
-                );
-                ui.label(text);
+                )
             } else {
-                let text = crate::i18n::fmt(
+                crate::i18n::fmt(
                     tl!("Selected: {selected} / {total} documents"),
                     &[("selected", &selected_count.to_string()), ("total", &total_count.to_string())],
-                );
-                ui.label(text);
-            }
+                )
+            };
+            Text::new(summary).show(ui);
             true
         });
 
@@ -496,16 +577,9 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 
     if shown.accepted.is_some() || shown.picked == Some(0) {
-        app.batch_print.preview_cache.clear();
+        app.batch_print.clear_previews();
         app.batch_print.step = BatchPrintStep::Settings;
         app.prepare_batch_print_settings();
-    }
-}
-
-fn apply_grayscale(img: &mut egui::ColorImage) {
-    for c in &mut img.pixels {
-        let lum = (f32::from(c.r()) * 0.299 + f32::from(c.g()) * 0.587 + f32::from(c.b()) * 0.114).round() as u8;
-        *c = Color32::from_rgba_premultiplied(lum, lum, lum, c.a());
     }
 }
 
@@ -521,29 +595,21 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let is_grayscale = app.print_draft.grayscale;
     if app.batch_print.last_grayscale != is_grayscale {
-        app.batch_print.preview_cache.clear();
+        app.batch_print.clear_previews();
         app.batch_print.last_grayscale = is_grayscale;
     }
 
-    // Extract sizes and labels for all selected items
     let mut all_sizes: Vec<(f64, f64)> = Vec::new();
-    let mut all_labels: Vec<String> = Vec::new();
     let mut selected_count = 0usize;
-
     for item in app.batch_print.items.iter().filter(|i| i.selected) {
         selected_count += 1;
-        for (&size, label) in item.page_sizes.iter().zip(&item.page_labels) {
-            all_sizes.push(size);
-            all_labels.push(label.clone());
-        }
+        all_sizes.extend_from_slice(&item.page_sizes);
     }
-
     let total_pages = all_sizes.len();
 
     let mut open = true;
     let mut form_state = BatchPrintFormState;
-    let raw_printers = print_ui::listed_printers();
-    let printers = print_ui::offered_printers(&raw_printers);
+    let printers = app.print_tasks.listed.clone();
 
     let back_btn = FooterButton::new(tl!("Back to documents"), DialogRole::Other);
 
@@ -552,13 +618,14 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .opened(Bind::bound(&mut open))
         .ok_label(tl!("Print"))
         .ok_enabled(can_print)
+        .accept_stays_open(true)
         .extra_buttons(vec![back_btn])
         .show(ui, |ui, _, _| {
             let summary_text = crate::i18n::fmt(
                 tl!("Batch Print: {documents} documents · {pages} total pages"),
                 &[("documents", &selected_count.to_string()), ("pages", &total_pages.to_string())],
             );
-            ui.label(RichText::new(summary_text).strong());
+            Text::new(summary_text).role(TypeRole::Heading).show(ui);
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
@@ -566,8 +633,7 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     ui.set_width(320.0);
 
-                    // Printer selection
-                    let entries: Vec<Entry<String>> = printers.iter().map(|p| Entry::new(p.name.clone(), p.name.clone())).collect();
+                    let entries: Vec<Entry<String>> = printers.iter().map(|p| Entry::new(p.name.clone(), p.label.clone())).collect();
                     let mut current_printer = app.print_draft.printer.clone().unwrap_or_default();
                     let _ = ComboBox::new(tl!("Printer"), Bind::bound(&mut current_printer), &entries).show(ui);
                     if !current_printer.is_empty() && app.print_draft.printer.as_deref() != Some(&current_printer) {
@@ -580,16 +646,16 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         #[cfg(not(target_arch = "wasm32"))]
                         app.read_papers_in_background(current_printer);
                     }
+                    if printers.is_empty() {
+                        Text::new(tl!("No printers found.")).shade(Shade::Muted).show(ui);
+                    }
 
                     ui.add_space(6.0);
 
-                    // Copies
-                    ui.horizontal(|ui| {
-                        ui.label(tl!("Copies:"));
+                    Field::new(tl!("Copies")).show(ui, |ui, _| {
                         ui.add(egui::DragValue::new(&mut app.print_draft.copies).range(1..=999));
                     });
 
-                    // Grayscale & Collate
                     Checkbox::new(Bind::bound(&mut app.print_draft.grayscale)).label(tl!("Grayscale (black and white)")).show(ui);
                     Checkbox::new(Bind::bound(&mut app.print_draft.collate)).label(tl!("Collate")).show(ui);
 
@@ -626,17 +692,22 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 // Right side: preview
                 ui.vertical(|ui| {
                     ui.set_min_width(260.0);
-                    let d = &mut app.batch_print;
-                    let sheet_idx = d.preview_sheet.min(total_pages.saturating_sub(1));
+                    let session_id = app.batch_print.session_id;
+                    let sheet_idx = app.batch_print.preview_sheet.min(total_pages.saturating_sub(1));
                     ui.horizontal(|ui| {
-                        if Button::new("◀").enabled(sheet_idx > 0).show(ui).clicked() {
-                            d.preview_sheet = sheet_idx.saturating_sub(1);
+                        if IconButton::new(IconId::new("chevron-left")).label(tl!("Previous sheet")).enabled(sheet_idx > 0).show(ui).clicked() {
+                            app.batch_print.preview_sheet = sheet_idx.saturating_sub(1);
                         }
                         let sheet_text =
                             crate::i18n::fmt(tl!("Sheet {s} / {n}"), &[("s", &(sheet_idx + 1).to_string()), ("n", &total_pages.max(1).to_string())]);
-                        ui.label(sheet_text);
-                        if Button::new("▶").enabled(sheet_idx + 1 < total_pages).show(ui).clicked() {
-                            d.preview_sheet = sheet_idx.saturating_add(1);
+                        Text::new(sheet_text).show(ui);
+                        if IconButton::new(IconId::new("chevron-right"))
+                            .label(tl!("Next sheet"))
+                            .enabled(sheet_idx + 1 < total_pages)
+                            .show(ui)
+                            .clicked()
+                        {
+                            app.batch_print.preview_sheet = sheet_idx.saturating_add(1);
                         }
                     });
 
@@ -644,38 +715,34 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
                     if !all_sizes.is_empty() {
                         let p = sheet_idx;
-                        if !d.preview_cache.contains_key(&p)
-                            && let Some((bytes, doc_p)) = find_page_render_source(&d.items, &app.session, p)
-                        {
-                            let (w, h) = all_sizes.get(p).copied().unwrap_or((595.0, 842.0));
-                            let scale = (800.0_f32 / (w.max(h) as f32)).clamp(0.2, 3.0);
-                            let config = pdfcraft_render::RenderConfig { system_fonts: true, ..Default::default() };
-                            let mut r = pdfcraft_render::PageRenderer::new(bytes, config);
-                            let out = r.render(pdfcraft_render::RenderRequest {
-                                page: doc_p,
-                                kind: pdfcraft_render::RequestKind::Pixels,
-                                tile: None,
-                                scale,
-                                tag: 0,
-                                preview: true,
-                            });
-                            if out.error.is_none() && out.width > 0 && out.height > 0 {
-                                let mut img = egui::ColorImage::from_rgba_unmultiplied([out.width as usize, out.height as usize], &out.rgba);
-                                if is_grayscale {
-                                    apply_grayscale(&mut img);
-                                }
-                                let handle = ctx.load_texture(format!("batch-sheet-{p}"), img, egui::TextureOptions::LINEAR);
-                                const MAX_PREVIEW_CACHE: usize = 6;
-                                if d.preview_cache.len() >= MAX_PREVIEW_CACHE
-                                    && let Some(&farthest) = d.preview_cache.keys().max_by_key(|&&k| (k as isize - p as isize).abs())
+                        if !app.batch_print.preview_cache.contains_key(&p) {
+                            if let Some((gray, img)) = app.batch_print.preview_ready.remove(&p)
+                                && gray == is_grayscale
+                            {
+                                insert_preview_texture(&ctx, &mut app.batch_print.preview_cache, p, img);
+                            } else {
+                                #[cfg(not(target_arch = "wasm32"))]
                                 {
-                                    d.preview_cache.remove(&farthest);
+                                    let key = (session_id, p, is_grayscale);
+                                    if !app.print_tasks.batch_previews.contains(&key)
+                                        && let Some(src) = find_preview_source(&app.batch_print.items, &app.session, &all_sizes, p)
+                                    {
+                                        app.print_tasks.batch_previews.submit(key, Priority::VISIBLE, move |_| {
+                                            pdfcraft_engine::guard(|| render_preview_image(src, is_grayscale)).unwrap_or(None)
+                                        });
+                                    }
                                 }
-                                d.preview_cache.insert(p, handle);
+                                #[cfg(target_arch = "wasm32")]
+                                if let Some((bytes, doc_p)) = find_page_render_source_sync(&app.batch_print.items, &app.session, p)
+                                    && let Some(img) =
+                                        render_bytes_image(bytes, doc_p, all_sizes.get(p).copied().unwrap_or((595.0, 842.0)), is_grayscale)
+                                {
+                                    insert_preview_texture(&ctx, &mut app.batch_print.preview_cache, p, img);
+                                }
                             }
                         }
 
-                        if let Some(texture) = d.preview_cache.get(&p) {
+                        if let Some(texture) = app.batch_print.preview_cache.get(&p) {
                             let size = texture.size_vec2();
                             let max_preview = egui::vec2(240.0, 320.0);
                             let aspect = size.x / size.y.max(1.0);
@@ -685,6 +752,8 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 egui::vec2(max_preview.y * aspect, max_preview.y)
                             };
                             ui.image((texture.id(), preview_size));
+                        } else {
+                            Text::new(tl!("Rendering preview…")).shade(Shade::Muted).show(ui);
                         }
                     }
                 });
@@ -693,39 +762,91 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             true
         });
 
-    if shown.picked == Some(1) {
-        // "Back to documents" extra button was clicked
-        app.batch_print.preview_cache.clear();
+    if shown.picked == Some(2) {
+        // "Back to documents" (`extra_buttons[0]`: 0 is OK, 1 is Cancel) was clicked.
+        app.batch_print.clear_previews();
         app.batch_print.step = BatchPrintStep::SelectFiles;
+        return;
+    }
+
+    if shown.accepted.is_some() || shown.picked == Some(0) {
+        if app.print_batch_now(&ctx) {
+            app.batch_print.clear();
+            app.batch_print.open = false;
+        }
         return;
     }
 
     if shown.closed.is_some() || !open {
         app.batch_print.clear();
         app.batch_print.open = false;
-        return;
-    }
-
-    if (shown.accepted.is_some() || shown.picked == Some(0)) && app.print_batch_now(&ctx) {
-        app.batch_print.clear();
-        app.batch_print.open = false;
     }
 }
 
-fn find_page_render_source(items: &[BatchPrintItem], session: &pdfcraft_engine::Session, mut page_idx: usize) -> Option<(Arc<Vec<u8>>, usize)> {
+fn insert_preview_texture(ctx: &egui::Context, cache: &mut HashMap<usize, egui::TextureHandle>, page: usize, img: egui::ColorImage) {
+    const MAX_PREVIEW_CACHE: usize = 6;
+    if cache.len() >= MAX_PREVIEW_CACHE
+        && let Some(&farthest) = cache.keys().max_by_key(|&&k| (k as isize - page as isize).abs())
+    {
+        cache.remove(&farthest);
+    }
+    let handle = ctx.load_texture(format!("batch-sheet-{page}"), img, egui::TextureOptions::LINEAR);
+    cache.insert(page, handle);
+}
+
+fn render_bytes_image(bytes: Arc<Vec<u8>>, doc_page: usize, size: (f64, f64), grayscale: bool) -> Option<egui::ColorImage> {
+    let (w, h) = size;
+    let scale = (800.0_f32 / (w.max(h) as f32)).clamp(0.2, 3.0);
+    let config = pdfcraft_render::RenderConfig { system_fonts: true, ..Default::default() };
+    let mut r = pdfcraft_render::PageRenderer::new(bytes, config);
+    let out = r.render(pdfcraft_render::RenderRequest {
+        page: doc_page,
+        kind: pdfcraft_render::RequestKind::Pixels,
+        tile: None,
+        scale,
+        tag: 0,
+        preview: true,
+    });
+    if out.error.is_some() || out.width == 0 || out.height == 0 {
+        return None;
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([out.width as usize, out.height as usize], &out.rgba);
+    Some(if grayscale { crate::canvas::grayscale(img) } else { img })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn find_preview_source(
+    items: &[BatchPrintItem],
+    session: &pdfcraft_engine::Session,
+    all_sizes: &[(f64, f64)],
+    global_idx: usize,
+) -> Option<PreviewSource> {
+    let mut page_idx = global_idx;
     for item in items.iter().filter(|i| i.selected) {
         if page_idx < item.page_sizes.len() {
-            let bytes = if let Some(b) = &item.bytes {
-                Some(b.clone())
-            } else if let Some(path) = &item.path {
-                std::fs::read(path).ok().map(Arc::new)
-            } else if let Some(id) = item.doc_id
-                && let Some(doc) = session.get(id)
-            {
-                Some(doc.bytes.clone())
-            } else {
-                None
-            };
+            let bytes = item.bytes.clone().or_else(|| item.doc_id.and_then(|id| session.get(id)).map(|d| d.bytes.clone()));
+            let size = all_sizes.get(global_idx).copied().unwrap_or((595.0, 842.0));
+            return Some(PreviewSource { bytes, path: item.path.clone(), page: page_idx, size });
+        }
+        page_idx -= item.page_sizes.len();
+    }
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn render_preview_image(src: PreviewSource, grayscale: bool) -> Option<egui::ColorImage> {
+    let bytes = match src.bytes {
+        Some(b) => b,
+        None => std::fs::read(src.path?).ok().map(Arc::new)?,
+    };
+    render_bytes_image(bytes, src.page, src.size, grayscale)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn find_page_render_source_sync(items: &[BatchPrintItem], session: &pdfcraft_engine::Session, mut page_idx: usize) -> Option<(Arc<Vec<u8>>, usize)> {
+    for item in items.iter().filter(|i| i.selected) {
+        if page_idx < item.page_sizes.len() {
+            let bytes = item.bytes.clone().or_else(|| item.doc_id.and_then(|id| session.get(id)).map(|d| d.bytes.clone()));
             return bytes.map(|b| (b, page_idx));
         }
         page_idx -= item.page_sizes.len();
@@ -735,33 +856,39 @@ fn find_page_render_source(items: &[BatchPrintItem], session: &pdfcraft_engine::
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use craft::host::ManualJobs;
+    use pdfcraft_engine::print::spool;
+
     use super::*;
+    use crate::workflows::print_ui::PrintTasks;
+
+    fn sample_item(draft: &mut BatchPrintDraft, name: &str, pages: usize, is_tab: bool) -> BatchPrintItem {
+        let id = draft.allocate_item_id();
+        BatchPrintItem {
+            id,
+            name: name.to_string(),
+            path: None,
+            doc_id: None,
+            bytes: None,
+            page_count: pages,
+            page_sizes: vec![(595.0, 842.0); pages],
+            page_labels: (1..=pages).map(|n| n.to_string()).collect(),
+            selected: true,
+            is_tab,
+        }
+    }
 
     #[test]
     fn batch_print_draft_selection_and_clearing() {
         let mut draft = BatchPrintDraft::default();
-        draft.items.push(BatchPrintItem {
-            name: "doc1.pdf".to_string(),
-            path: None,
-            doc_id: None,
-            bytes: None,
-            page_count: 5,
-            page_sizes: vec![(595.0, 842.0); 5],
-            page_labels: (1..=5).map(|n| n.to_string()).collect(),
-            selected: true,
-            is_tab: true,
-        });
-        draft.items.push(BatchPrintItem {
-            name: "doc2.pdf".to_string(),
-            path: None,
-            doc_id: None,
-            bytes: None,
-            page_count: 10,
-            page_sizes: vec![(595.0, 842.0); 10],
-            page_labels: (1..=10).map(|n| n.to_string()).collect(),
-            selected: true,
-            is_tab: false,
-        });
+        let first = sample_item(&mut draft, "doc1.pdf", 5, true);
+        let second = sample_item(&mut draft, "doc2.pdf", 10, false);
+        let second_id = second.id;
+        assert_ne!(first.id, second_id);
+        draft.items.push(first);
+        draft.items.push(second);
 
         assert_eq!(draft.items.len(), 2);
         assert_eq!(draft.items.iter().filter(|i| i.selected).map(|i| i.page_count).sum::<usize>(), 15);
@@ -776,9 +903,195 @@ mod tests {
 
         draft.settings_initialized = true;
         draft.preview_sheet = 3;
+        draft.scanning_folder = true;
         draft.clear();
         assert!(draft.items.is_empty());
         assert!(!draft.settings_initialized);
+        assert!(!draft.scanning_folder);
         assert_eq!(draft.preview_sheet, 0);
+        // Item IDs stay monotonic across clear() so a later session cannot collide with an earlier one.
+        let third_id = draft.allocate_item_id();
+        assert!(third_id > second_id);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn scan_folder_pdfs_reads_valid_pdfs_sorted_and_skips_non_pdfs() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("pdfcraft-batch-print-test-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let valid = include_bytes!("../../tests/data/form.pdf");
+        std::fs::write(dir.0.join("b.pdf"), valid).unwrap();
+        std::fs::write(dir.0.join("a.PDF"), valid).unwrap();
+        std::fs::write(dir.0.join("notes.txt"), b"not a pdf").unwrap();
+        std::fs::write(dir.0.join("corrupt.pdf"), b"%PDF-broken").unwrap();
+
+        let mut draft = BatchPrintDraft::default();
+        draft.add_folder_pdfs(&dir.0);
+        let names: Vec<&str> = draft.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"a.PDF") && names.contains(&"b.pdf"));
+        assert!(draft.items.iter().all(|i| i.selected && !i.is_tab && i.page_count > 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn completion_only_deselects_matching_session_and_item_id() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(jobs.clone(), craft::host::Wake::none());
+        app.spooler = Some(Arc::new(|_pdf, _job| Ok(String::new())));
+
+        app.batch_print.open = true;
+        app.batch_print.session_id = 1;
+        let first = sample_item(&mut app.batch_print, "first.pdf", 1, true);
+        let second = sample_item(&mut app.batch_print, "second.pdf", 1, true);
+        let second_id = second.id;
+        app.batch_print.items.push(first);
+        app.batch_print.items.push(second);
+
+        // Removing row 0 shifts `second` to index 0; completing `second_id` must still target `second`
+        // and stale session jobs must not affect a newer session.
+        app.batch_print.items.remove(0);
+        let job = app.print_draft.job("second.pdf");
+        app.send_to_printer("Office".into(), Vec::new(), job.clone(), Some((99, second_id))).unwrap();
+        jobs.run_all();
+        app.poll_print();
+        assert!(app.batch_print.items[0].selected, "stale session completion leaves the active session untouched");
+
+        app.send_to_printer("Office".into(), Vec::new(), job, Some((1, second_id))).unwrap();
+        jobs.run_all();
+        app.poll_print();
+        assert!(!app.batch_print.items[0].selected, "matching session + item id deselects the printed item");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn batch_print_booklet_preserves_short_edge_duplex_when_driver_support_unknown() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(jobs.clone(), craft::host::Wake::none());
+        app.printer_source =
+            Some(Arc::new(|| vec![spool::Printer { name: "Network".into(), default: true, two_sided: None, description: String::new() }]));
+
+        let spooled: Arc<std::sync::Mutex<Vec<spool::Job>>> = Arc::default();
+        let log = spooled.clone();
+        app.spooler = Some(Arc::new(move |_pdf, job| {
+            log.lock().unwrap().push(job.clone());
+            Ok(String::new())
+        }));
+
+        let pdf = include_bytes!("../../tests/data/form.pdf").to_vec();
+        app.open_bytes(&ctx, "one.pdf", None, pdf).unwrap();
+        app.open_batch_print(&ctx);
+        app.prepare_batch_print_settings();
+        jobs.run_all();
+        app.poll_print();
+
+        app.print_draft.printer = Some("Network".into());
+        app.print_draft.papers_loading = None;
+        app.print_draft.handling = Handling::Booklet;
+
+        assert!(app.print_batch_now(&ctx));
+        jobs.run_all();
+        app.poll_print();
+
+        let jobs_sent = spooled.lock().unwrap();
+        assert_eq!(jobs_sent.len(), 1);
+        assert_eq!(jobs_sent[0].duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn batch_print_dialog_ui_flow_scans_folder_renders_preview_and_spools() {
+        use craft::host::{Host, Picked, ScriptedFiles};
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("pdfcraft-ui-batch-print-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("folder-doc.pdf"), include_bytes!("../../tests/data/form.pdf")).unwrap();
+
+        let jobs = Arc::new(ManualJobs::new());
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.clone()])]));
+        let host = Arc::new(Host::builder(crate::APP_INFO).jobs(jobs.clone()).files(files).build());
+
+        let spooled: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let log = spooled.clone();
+
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests_on(host);
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.printer_source =
+                Some(Arc::new(|| vec![spool::Printer { name: "Office".into(), default: true, two_sided: None, description: String::new() }]));
+            app.printer_papers_source = Some(Arc::new(|_| Vec::new()));
+            app.default_paper_source = Some(Arc::new(|_| None));
+            app.spooler = Some(Arc::new(move |_pdf, job| {
+                log.lock().unwrap().push(job.title.clone());
+                Ok(String::new())
+            }));
+            app.open_bytes(&cc.egui_ctx, "open-tab.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+            app
+        });
+        h.run_steps(4);
+
+        let ctx = h.ctx.clone();
+        h.state_mut().open_batch_print(&ctx);
+        h.run_steps(3);
+        assert!(h.state().batch_print.open);
+        assert_eq!(h.state().batch_print.items.len(), 1);
+
+        h.get_by_label("Add folder…").click();
+        h.run_steps(3);
+        jobs.run_all();
+        h.run_steps(3);
+        assert_eq!(h.state().batch_print.items.len(), 2, "folder PDF added off the UI thread");
+
+        h.get_by_label("Print settings").click();
+        for _ in 0..8 {
+            h.run_steps(2);
+            jobs.run_all();
+        }
+        h.run_steps(3);
+        assert!(!h.state().batch_print.preview_cache.is_empty(), "sheet preview rendered off the UI thread");
+
+        // Going back to document selection and returning to settings preserves the flow.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Back to documents").click();
+        h.run_steps(2);
+        assert_eq!(h.state().batch_print.step as u8, BatchPrintStep::SelectFiles as u8);
+        h.get_by_label("Print settings").click();
+        for _ in 0..8 {
+            h.run_steps(2);
+            jobs.run_all();
+        }
+        h.run_steps(3);
+
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Print").click();
+        h.run_steps(3);
+        jobs.run_all();
+        h.run_steps(3);
+
+        assert!(!h.state().batch_print.open);
+        let titles = spooled.lock().unwrap();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"open-tab.pdf".to_string()));
+        assert!(titles.contains(&"folder-doc.pdf".to_string()));
     }
 }

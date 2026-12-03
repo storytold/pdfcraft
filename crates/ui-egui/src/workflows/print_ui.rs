@@ -83,8 +83,8 @@ pub(crate) struct RunningPrint {
     pub(crate) printer: String,
     /// `(sent, sheets)`, set by the job as the spooler takes each sheet.
     pub(crate) count: Arc<super::job_count::JobCount>,
-    /// Originating batch row in `batch_print.items`, if this job belongs to a batch print.
-    pub(crate) batch_item: Option<usize>,
+    /// Originating `(session_id, item_id)` in `batch_print`, if this job belongs to a batch print.
+    pub(crate) batch_target: Option<(u64, u64)>,
 }
 
 /// The Print dialog's work in the background: the printer list, the per-printer reads and the
@@ -105,6 +105,12 @@ pub(crate) struct PrintTasks {
     /// The jobs being spooled, by ticket.
     #[cfg(not(target_arch = "wasm32"))]
     jobs: JobQueue<u64, Result<String, String>>,
+    /// Folder PDF scans for batch printing, keyed by scan id.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) batch_folders: JobQueue<u64, (u64, Vec<crate::dialogs::batch_print::ScannedPdf>)>,
+    /// Sheet preview renders for batch printing, keyed by `(session_id, sheet_idx, grayscale)`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) batch_previews: JobQueue<(u64, usize, bool), Option<egui::ColorImage>>,
     /// The jobs being spooled, oldest first.
     #[cfg(not(target_arch = "wasm32"))]
     running: Vec<RunningPrint>,
@@ -146,7 +152,9 @@ impl PrintTasks {
                     // A read for each pick, in the order the picks came.
                     QueueOptions { lanes: TWO_SIDED_READS, name: "print-two-sided", order: QueueOrder::OldestFirst },
                 ),
-                jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
+                jobs: JobQueue::new(jobs.clone(), wake.clone(), options("print-jobs")),
+                batch_folders: JobQueue::new(jobs.clone(), wake.clone(), options("batch-print-folders")),
+                batch_previews: JobQueue::new(jobs, wake.clone(), options("batch-print-previews")),
                 running: Vec::new(),
                 next_ticket: 0,
                 papers_cache: std::collections::HashMap::new(),
@@ -285,7 +293,7 @@ impl PdfCraftApp {
     /// the returned channel for the dialog to take (`HostedPrint::listen`); `poll_print` records
     /// the spooler's own list. A job that died closes the channel.
     #[cfg(not(target_arch = "wasm32"))]
-    fn list_printers(&mut self) -> std::sync::mpsc::Receiver<Vec<craft::print::ui::Printer>> {
+    pub(crate) fn list_printers(&mut self) -> std::sync::mpsc::Receiver<Vec<craft::print::ui::Printer>> {
         let (tx, rx) = std::sync::mpsc::channel();
         let source = self.printer_source.clone();
         self.print_tasks.lists.submit((), Priority::VISIBLE, move |_| {
@@ -436,6 +444,7 @@ impl PdfCraftApp {
             }
             self.poll_two_sided();
             self.poll_jobs();
+            self.poll_batch_print();
         }
     }
 
@@ -448,7 +457,7 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result, finished.batch_item);
+            self.report_print_job(&finished.printer, done.result, finished.batch_target);
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -516,14 +525,16 @@ impl PdfCraftApp {
     }
 
     /// Report the outcome of a finished print job to the user.
-    fn report_print_job(&mut self, printer: &str, result: Result<String, String>, batch_item: Option<usize>) {
-        if let Some(row) = batch_item
+    fn report_print_job(&mut self, printer: &str, result: Result<String, String>, batch_target: Option<(u64, u64)>) {
+        if let Some((session_id, item_id)) = batch_target
             && result.is_ok()
+            && self.batch_print.open
+            && self.batch_print.session_id == session_id
         {
-            if let Some(target) = self.batch_print.items.get_mut(row) {
+            if let Some(target) = self.batch_print.items.iter_mut().find(|item| item.id == item_id) {
                 target.selected = false;
             }
-            self.batch_print.preview_cache.clear();
+            self.batch_print.clear_previews();
         }
         match result {
             Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)])),
@@ -598,7 +609,7 @@ impl PdfCraftApp {
         printer: String,
         bytes: Vec<u8>,
         mut job: spool::Job,
-        batch_item: Option<usize>,
+        batch_target: Option<(u64, u64)>,
     ) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
@@ -625,7 +636,7 @@ impl PdfCraftApp {
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
-        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count, batch_item });
+        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count, batch_target });
         self.show_print_progress(&printer, None);
         Ok(PrintStart::Sent)
     }
@@ -637,10 +648,10 @@ impl PdfCraftApp {
         printer: String,
         bytes: Vec<u8>,
         job: spool::Job,
-        batch_item: Option<usize>,
+        batch_target: Option<(u64, u64)>,
     ) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        self.report_print_job(&printer, Ok(msg), batch_item);
+        self.report_print_job(&printer, Ok(msg), batch_target);
         Ok(PrintStart::Sent)
     }
 
@@ -979,7 +990,7 @@ mod tests {
         };
 
         let count = Arc::new(crate::JobCount::default());
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), batch_item: None });
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), batch_target: None });
         app.show_print_progress("Office", None);
         let (started, cancellable) = card(&mut app).expect("a card shows while the job runs");
         assert!(!cancellable);
@@ -1009,7 +1020,7 @@ mod tests {
             ticket: 1,
             printer: "Office".into(),
             count: Arc::new(crate::JobCount::default()),
-            batch_item: None,
+            batch_target: None,
         });
         app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
         jobs.run_all();
