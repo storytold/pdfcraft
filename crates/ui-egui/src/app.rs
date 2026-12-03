@@ -971,24 +971,29 @@ impl PdfCraftApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::RefCell;
 
     thread_local! {
-        static LOGGED: RefCell<Vec<(log::Level, String)>> = const { RefCell::new(Vec::new()) };
+        static WARNINGS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     }
 
-    /// Keeps what each thread logs, for that thread's test to read.
     struct Capture;
 
     impl log::Log for Capture {
-        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-            true
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() == log::Level::Warn
         }
 
         fn log(&self, record: &log::Record<'_>) {
-            LOGGED.with(|l| l.borrow_mut().push((record.level(), record.args().to_string())));
+            if self.enabled(record.metadata()) {
+                WARNINGS.with(|slot| {
+                    if let Some(messages) = slot.borrow_mut().as_mut() {
+                        messages.push(record.args().to_string());
+                    }
+                });
+            }
         }
 
         fn flush(&self) {}
@@ -996,15 +1001,16 @@ mod tests {
 
     #[test]
     fn an_error_the_toast_shows_is_logged_too() {
-        // #5642: a print error went from the toast before it could be read, and the log had
-        // nothing of it.
         static CAPTURE: Capture = Capture;
-        let _ = log::set_logger(&CAPTURE);
-        log::set_max_level(log::LevelFilter::Info);
-        let mut app = super::PdfCraftApp::new();
-        app.notify_error("Failed to merge print tickets");
-        assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("Failed to merge print tickets"));
-        let logged = LOGGED.with(|l| l.borrow().clone());
-        assert!(logged.contains(&(log::Level::Warn, "shown to the user: Failed to merge print tickets".into())), "{logged:?}");
+        let mut app = super::PdfCraftApp::for_unit_tests();
+        log::set_logger(&CAPTURE).expect("install the app test logger");
+        log::set_max_level(log::max_level().max(log::LevelFilter::Warn));
+        WARNINGS.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
+        let reason = "Failed to merge print tickets";
+        app.notify_error(reason);
+        let warnings = WARNINGS.with(|slot| slot.borrow_mut().take().unwrap_or_default());
+        assert_eq!(warnings, [format!("shown to the user: {reason}")]);
+        let notices = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(notices.iter().any(|message| message.lines().any(|line| line == reason)), "{notices:?}");
     }
 }
