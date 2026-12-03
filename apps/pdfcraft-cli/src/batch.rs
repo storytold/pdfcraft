@@ -94,11 +94,7 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
                     log_error = Some(format!("batch: --log {path} is a directory"));
                 } else if protected.iter().any(|p| same_file(&target, p)) {
                     log_error = Some(format!("batch: --log {path} would overwrite a batch input or output"));
-                } else if let Err(e) = pdfcraft_platform::staging::write_atomically(
-                    &target,
-                    log.unwrap_or_default().as_bytes(),
-                    pdfcraft_platform::staging::StagingName::SuffixThenTag,
-                ) {
+                } else if let Err(e) = write_log(&target, log.unwrap_or_default().as_bytes()) {
                     log_error = Some(format!("batch: cannot write --log {path}: {e}"));
                 }
             }
@@ -113,6 +109,24 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     }
     print_result?;
     if failed { Err("batch: one or more files failed; see the JSON report".into()) } else { Ok(()) }
+}
+
+/// Write the log without truncating its destination until the whole text is on disk: a sibling
+/// temporary file is written and then renamed over the target, and removed again when the rename
+/// fails. The temporary name carries the process id so two batches cannot share one.
+fn write_log(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "log path has no file name"))?;
+    let mut temp = dir.join(name);
+    temp.as_mut_os_string().push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&temp, bytes)?;
+    match std::fs::rename(&temp, target) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(e)
+        }
+    }
 }
 
 /// Whether `a` and `b` name the same file, normalizing `.` and `..` components and resolving
