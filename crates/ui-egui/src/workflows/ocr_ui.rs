@@ -1049,17 +1049,23 @@ impl PdfCraftApp {
             return;
         }
         let read = found.iter().filter(|p| p.skipped.is_none()).count();
-        let skipped = found.len() - read;
+        let skipped_text = found.iter().filter(|p| p.skipped_because_text()).count();
+        let unreadable: Vec<&OcrPage> = found.iter().filter(|p| p.skipped.is_some() && !p.skipped_because_text()).collect();
         // The guard refuses a result that no longer fits its document (the user edited, or
         // redacted, while the worker was out); its reason says so.
         match self.session.apply_ocr_checked(doc, &found, &guard) {
             Ok(words) => {
+                // Nothing was read: a failure with the real reason, never "already had text".
+                if read == 0 && !unreadable.is_empty() {
+                    self.notify_error(failed(&unreadable_message(&unreadable)));
+                    return;
+                }
                 if let Some(info) = self.session.get(doc).map(|d| d.info.clone())
                     && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
                 {
                     view.document_changed(ctx, &info);
                 }
-                // An automatic run that found nothing (a page that has text of its own) says nothing.
+                // An automatic run that read nothing (a page that has text of its own) says nothing.
                 if automatic && words == 0 {
                     return;
                 }
@@ -1070,12 +1076,18 @@ impl PdfCraftApp {
                 };
                 let pages_part = if read == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &read.to_string())]) };
                 let mut msg = crate::i18n::fmt(tl!("{words} on {pages}"), &[("words", &words_part), ("pages", &pages_part)]);
-                if skipped > 0 {
-                    msg.push_str(&if skipped == 1 {
+                if skipped_text > 0 {
+                    msg.push_str(&if skipped_text == 1 {
                         crate::i18n::fmt(tl!("; 1 page already had text"), &[])
                     } else {
-                        crate::i18n::fmt(tl!("; {n} pages already had text"), &[("n", &skipped.to_string())])
+                        crate::i18n::fmt(tl!("; {n} pages already had text"), &[("n", &skipped_text.to_string())])
                     });
+                }
+                // A partial reading is not a full success: the pages left unread are named
+                // with the real reason.
+                if !unreadable.is_empty() {
+                    msg.push_str("; ");
+                    msg.push_str(&unreadable_message(&unreadable));
                 }
                 // The pages' own notes (the editable output's unrenderable-character warning,
                 // for one) are part of the result: said here, not dropped.
@@ -1124,12 +1136,23 @@ pub(crate) fn run_batch_files(
         let r = pdfcraft_engine::ocr::recognize_file(&name, Arc::new(bytes), None, settings.clone(), recognizers, javascript, |_, _| true);
         match r {
             Ok(res) if res.skipped() => skipped += 1,
+            // A file in which nothing could be read is a failure with the real reason, never
+            // a recognized bucket: nothing is written for it.
+            Ok(res) if res.read_nothing() => {
+                failed.push(format!("{name}: {}", unreadable_message(&res.unreadable_pages())));
+            }
             Ok(res) => match write(&name, &res) {
                 Ok(()) => {
                     ok += 1;
                     words += res.words();
                     if let Some(note) = low_confidence_note(&name, &res, settings.low_confidence_threshold) {
                         notes.push(note);
+                    }
+                    // A partial reading is not a full success: the pages left unread are
+                    // named with the real reason.
+                    let unreadable = res.unreadable_pages();
+                    if !unreadable.is_empty() {
+                        notes.push(format!("{name}: {}", unreadable_message(&unreadable)));
                     }
                 }
                 Err(e) => failed.push(format!("{name}: {e}")),
@@ -1146,6 +1169,24 @@ pub(crate) fn low_confidence_note(name: &str, res: &pdfcraft_engine::ocr::FileRe
     let (count, pages) = pdfcraft_engine::ocr::low_confidence_pages(&res.pages, threshold)?;
     let list = pages.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
     Some(crate::i18n::fmt(tl!("{name}: {n} low-confidence word(s) on pages {pages}"), &[("name", name), ("n", &count.to_string()), ("pages", &list)]))
+}
+
+/// "{n} pages could not be read: {reasons}", the distinct reasons in first-seen order.
+fn unreadable_message(pages: &[&OcrPage]) -> String {
+    let mut reasons = Vec::new();
+    for p in pages {
+        if let Some(why) = &p.skipped
+            && !reasons.contains(why)
+        {
+            reasons.push(why.clone());
+        }
+    }
+    let reasons = reasons.join("; ");
+    if pages.len() == 1 {
+        crate::i18n::fmt(tl!("1 page could not be read: {reason}"), &[("reason", &reasons)])
+    } else {
+        crate::i18n::fmt(tl!("{n} pages could not be read: {reasons}"), &[("n", &pages.len().to_string()), ("reasons", &reasons)])
+    }
 }
 
 /// The batch summary: what was read, the skipped files as their own bucket, the failures, the
@@ -1421,6 +1462,28 @@ mod tests {
         }
     }
 
+    /// A failing engine: every reading fails with a named reason.
+    struct Failing;
+
+    impl Recognizer for Failing {
+        fn id(&self) -> &'static str {
+            "failing"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn languages(&self) -> Vec<(String, String)> {
+            vec![("en".into(), "English".into())]
+        }
+        fn recognize(
+            &self,
+            _image: &pdfcraft_ocr::OcrImage,
+            _options: &pdfcraft_ocr::RecognizeOptions,
+        ) -> Result<Vec<pdfcraft_ocr::Line>, pdfcraft_engine::ocr::OcrError> {
+            Err(pdfcraft_engine::ocr::OcrError::Recognize("the engine failed".into()))
+        }
+    }
+
     /// A batch over two text files (the engine never runs on them: they are skipped files):
     /// the summary counts them in their own bucket, nothing is written, and a cancel before
     /// the first file leaves the rest not run.
@@ -1477,6 +1540,57 @@ mod tests {
         let count = JobCount::default();
         let msg = run_batch_files(files, settings, &recognizers, true, &count, &wake, |_, _| Err("disk full".into()));
         assert!(msg.contains("; failed: scan.pdf: disk full"), "{msg}");
+    }
+
+    /// #8156: a page that could not be read is reported with the real reason, not "already
+    /// had text"; a run that read nothing is a failure, not "Recognized 0 words".
+    #[test]
+    fn a_page_that_could_not_be_read_is_reported_as_failed() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let doc = app.active_ids().unwrap().1;
+        app.ocr_run = Some(run_of(&app, false, false));
+        deliver(
+            &app,
+            &jobs,
+            doc,
+            Ok(vec![OcrPage {
+                page: 0,
+                words: vec![],
+                already_on_page: 0,
+                skipped: Some("the page could not be rendered".into()),
+                notes: Vec::new(),
+            }]),
+        );
+        app.poll_ocr(&egui::Context::default());
+        let posted = posted(&mut app);
+        assert!(!posted.contains("already had text"), "{posted}");
+        assert!(posted.contains("could not be read"), "{posted}");
+        assert!(posted.contains("the page could not be rendered"), "{posted}");
+        assert!(posted.contains("failed"), "{posted}");
+    }
+
+    /// #8156: a file in which nothing could be read (the engine fails) is a failure with
+    /// the real reason, never a recognized bucket, and nothing is written for it.
+    #[test]
+    fn batch_reports_a_file_nothing_could_be_read_as_failed() {
+        let s = pdfcraft_engine::Session::new();
+        let pdf = s.create_from_text("t", "fake scan").expect("fixture");
+        let files = vec![("scan.pdf".into(), pdf.to_vec())];
+        let count = JobCount::default();
+        let wake = craft::host::Wake::none();
+        let recognizers = Recognizers { primary: Arc::new(Failing), secondary: None };
+        let settings = OcrSettings { skip_text_pages: false, ..Default::default() };
+        let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = writes.clone();
+        let msg = run_batch_files(files, settings, &recognizers, true, &count, &wake, move |_, _| {
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing is written for a file nothing could be read");
+        assert!(msg.contains("; failed: scan.pdf:"), "{msg}");
+        assert!(msg.contains("could not be read"), "{msg}");
+        assert!(msg.contains("the engine failed"), "{msg}");
+        assert!(!msg.contains("in 1 file"), "a file nothing could be read is not a recognized bucket: {msg}");
     }
 
     /// The batch note follows the settings' low-confidence threshold (60 by default), not a

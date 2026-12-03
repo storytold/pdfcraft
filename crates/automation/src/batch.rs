@@ -95,6 +95,11 @@ impl<'a> Recipe<'a> {
                     let recognizers = ocr::recognizers(&self.ocr).map_err(|e| failed(format!("ocr: {e}")))?;
                     let result = ocr::recognize_file(name, bytes, None, self.ocr.clone(), &recognizers, self.javascript, |_, _| true)
                         .map_err(|e| failed(format!("ocr: {e}")))?;
+                    // A file in which nothing could be read is a failure with the real
+                    // reason, never a recognized output.
+                    if result.read_nothing() {
+                        return Err(failed(format!("nothing could be read: {}", result.unreadable_reasons().join("; "))));
+                    }
                     log.push(
                         json!({"step":"ocr","words":result.words(),"skipped_pages":result.pages.iter().filter(|p| p.skipped.is_some()).count()}),
                     );
