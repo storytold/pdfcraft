@@ -145,6 +145,7 @@ pub(crate) fn run_here(
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
     let mut host_state = XHost::new(root, reuse, &event.target, doc);
     host_state.activity = event.activity.clone();
+    host_state.answers = event.answers.clone();
     let current = host_state.current;
     ctx.insert_data(RefCell::new(host_state));
     // The document's fields, for `event.target.getField(…)`: the form object model's own field
@@ -243,6 +244,7 @@ pub(crate) fn run_here(
         out.notes = h.notes();
         out.effects = h.effects;
         out.console = h.console;
+        out.messages = h.messages;
     }
     clip_result(&mut out);
     out
