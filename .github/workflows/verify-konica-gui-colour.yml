@@ -26,6 +26,12 @@ jobs:
           ref: b076417b5880bd4154bd22f00695b1d28c6bea83
           path: craft-fonts
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: 6cd53a2f0a936d76b544b13e7293392ccee19b55
+          path: framework-replay
+          persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
           artifact-ids: '15682322880'
@@ -41,18 +47,20 @@ jobs:
           $lock = @(Get-ChildItem producer-lock -Recurse -Filter Cargo.lock)
           if ($lock.Count -ne 1 -or (Get-FileHash $lock[0].FullName).Hash -ne '8508F497D79B52466D8C7BCBB54254619D5DC023B60134E0EFCB4DE0777C28D0') { throw 'Unexpected producer lockfile' }
           Copy-Item $lock[0].FullName Cargo.lock
-          foreach ($file in 'Cargo.toml', 'Cargo.lock') {
-            $path = (Resolve-Path $file).Path
-            $body = [IO.File]::ReadAllText($path)
-            if (!$body.Contains($baseline)) { throw "Expected original RC framework pin in $file" }
-            [IO.File]::WriteAllText($path, $body.Replace($baseline, $variant))
+          cargo metadata --format-version 1 --locked > resolved-graph.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $print = @((Get-Content resolved-graph.json -Raw | ConvertFrom-Json).packages |
+            Where-Object { $_.name -eq 'craft-print' -and $_.source -match $baseline })
+          if ($print.Count -ne 1) { throw 'Wrong shared print revision' }
+          $checkout = Split-Path -Parent $print[0].manifest_path
+          if ($checkout -notmatch '[\/]git[\/]checkouts[\/]' -or (git -C $checkout rev-parse HEAD) -ne $baseline -or
+              (git -C framework-replay rev-parse HEAD) -ne $variant) { throw 'Unexpected source checkout for the QA overlay' }
+          foreach ($relative in 'src/ticket.rs', 'src/ticket/tests.rs', 'src/windows.rs') {
+            $from = Join-Path 'framework-replay/crates/print' $relative
+            $to = Join-Path $checkout $relative
+            Copy-Item -LiteralPath $from -Destination $to -Force
+            if ((Get-FileHash $from).Hash -ne (Get-FileHash $to).Hash) { throw 'The QA source overlay did not take effect' }
           }
-          cargo metadata --format-version 1 > resolved-graph.json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -c "from pathlib import Path; import sys, tomllib; expected = tomllib.loads(Path(sys.argv[1]).read_text().replace(sys.argv[2], sys.argv[3])); actual = tomllib.loads(Path('Cargo.lock').read_text()); assert all(sorted(expected[k], key=str) == sorted(actual[k], key=str) if isinstance(expected[k], list) else expected[k] == actual[k] for k in expected), 'The isolated patch changed the resolved dependency graph'" $lock[0].FullName $baseline $variant
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $print = @((Get-Content resolved-graph.json -Raw | ConvertFrom-Json).packages | Where-Object name -eq 'craft-print')
-          if ($print.Count -ne 1 -or $print[0].source -notmatch $variant) { throw 'Wrong shared print revision' }
           cargo build --locked -p pdfcraft -p pdfcraft-cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $dir = New-Item -ItemType Directory qa-package
