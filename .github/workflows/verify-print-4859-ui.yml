@@ -1,0 +1,73 @@
+name: PDFCraft print RC UI checks (#4859)
+on:
+  push:
+    branches: [verify/pdfcraft-print-4859-ui]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+jobs:
+  regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - uses: storytold/craft-common-actions/actions/install-linux-deps@main
+        with:
+          deb-arch: amd64
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: print-4859-ui-witness
+          save-if: false
+      - name: Check named RC regression witnesses
+        shell: bash
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p print-rc-evidence
+          cargo test --locked -p pdfcraft-ui-egui --test it --no-run --message-format=json > print-rc-evidence/compile.json
+          bin=$(python3 -c 'import json; r=[m["executable"] for m in map(json.loads,open("print-rc-evidence/compile.json")) if m.get("reason")=="compiler-artifact" and m.get("target",{}).get("kind")==["test"] and m.get("target",{}).get("name")=="it" and m.get("executable")]; assert len(r)==1, r; print(r[0])')
+          "$bin" --list > print-rc-evidence/test-list.txt
+          failed=0
+          while IFS= read -r name; do
+            grep -Fxq "$name: test" print-rc-evidence/test-list.txt || { echo "Missing test: $name"; failed=1; continue; }
+            (cd crates/ui-egui && "$bin" --exact "$name" --test-threads=1) 2>&1 | tee "print-rc-evidence/${name//::/-}.log" || failed=1
+          done <<'NAMES'
+          bookmarks::search_finds_collapsed_bookmarks_and_keeps_original_paths
+          bookmarks::bookmark_search_is_per_document
+          control::bookmark_titles_can_be_searched_over_control
+          editing::organize_page_range_tracks_thumbnails_and_applies_typed_selection
+          editing::delete_with_the_pointer_on_the_pages_panel_deletes_a_page
+          editing::files_dropped_between_pages_are_inserted_there
+          forms::tab_and_shift_tab_follow_widget_order_across_pages
+          forms::tabbing_into_a_filled_field_selects_it_so_typing_replaces
+          forms::tabbing_back_to_the_same_field_then_saving_keeps_the_committed_value
+          pointer::a_camera_click_on_another_page_moves_the_quadrilateral_there
+          pointer::a_camera_click_released_off_its_page_moves_nothing
+          ui::escape_in_the_command_palette_over_the_expanded_all_tools_leaves_the_view_open
+          print::accepted_properties_changes_keep_the_print_grayscale_checkbox_in_sync
+          NAMES
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-print-4859-ui-evidence
+          path: print-rc-evidence
+          if-no-files-found: error
