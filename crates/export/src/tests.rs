@@ -3682,6 +3682,29 @@ fn the_body_runs_down_to_the_footer() {
     assert!(bottoms.iter().all(|b| *b == "800"), "{bottoms:?}");
 }
 
+/// A page shorter than two inches has a default bottom margin under Word's smallest one; a
+/// footer repeated on such pages still exports, with the room below the body bounded by that
+/// margin.
+#[test]
+fn short_pages_with_a_footer_export() {
+    let pages: Vec<Page> = (1..=3)
+        .map(|n| Page {
+            width: 300.0,
+            height: 100.0,
+            blocks: vec![
+                line(&format!("Ticket body {n}."), 20.0, 200.0, 60.0),
+                Block { size: 8.0, ..block(&format!("ACME | Page {n}"), 100.0, 2.0, 200.0, 10.0) },
+            ],
+            ..Page::default()
+        })
+        .collect();
+    let xml = part(&docx(&pages, "Short"), "word/document.xml");
+    let bottoms: Vec<f64> = xml.split("w:bottom=\"").skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect();
+    assert_eq!(bottoms.len(), 3, "{xml}");
+    // An eighth of 100pt is 12.5pt (250 twentieths).
+    assert!(bottoms.iter().all(|b| *b <= 250.0), "{bottoms:?}");
+}
+
 /// A running header keeps its lines as the PDF sets them: a title at the left and the page number
 /// at the right of one line are one paragraph with a right tab stop, and a date set flush right
 /// below them is a right-aligned line of its own. The footer's first line takes no room from the

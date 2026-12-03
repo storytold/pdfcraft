@@ -3782,7 +3782,9 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         let footer_distance = if footer.framed(i) { Some(0.0) } else { footer.distance(i) };
         let mut sec = measured_section(page, margins, header.distance(i), footer_distance);
         if let Some(top) = footer.top(i).filter(|_| !footer.framed(i)) {
-            let room = (top + FOOTER_GAP).clamp(geometry::MIN_MARGIN, f64::from(sec.margin_bottom)) as f32;
+            // At least Word's smallest margin where the section's own allows it: a page under two
+            // inches tall has a smaller one, and the room never exceeds it.
+            let room = (top + FOOTER_GAP).max(geometry::MIN_MARGIN).min(f64::from(sec.margin_bottom)) as f32;
             sec.margin_bottom = sec.margin_bottom.min(room);
         } else if margins.is_some_and(|m| m[2] <= f64::from(sec.margin_bottom) + 0.01) {
             // The lowest line of the PDF's text ends at the measured margin, at its descenders;
