@@ -208,6 +208,11 @@ fn edit_form(doc: &mut Document, f: impl FnOnce(&mut Dict)) {
     .unwrap();
 }
 
+/// The empty signature field "Approval" given a `/DA` of `da`.
+fn set_approval_da(doc: &mut Document, da: &str) {
+    doc.update_dict(r(6), |w| w.set(b"DA".to_vec(), PdfString::text(da))).unwrap();
+}
+
 /// What a row must be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Expect {
@@ -320,6 +325,14 @@ const LEGITIMATE: &[Case] = &[
         },
         rows: &[("Approval", Valid)],
     },
+    Case {
+        name: "a P=2 certification, then the empty field signed with its /DA rewritten (as in PDFBOX-6264)",
+        file: || {
+            let certified = sign_edited(&form(), Some(2), None, |doc| set_approval_da(doc, "/Helv 0 Tf 0 g"));
+            sign_edited(&certified, None, Some("Approval"), |doc| set_approval_da(doc, "/HerosBFO-Regular 16 Tf 0 0 0 rg"))
+        },
+        rows: &[("Signature1", Valid), ("Approval", Valid)],
+    },
 ];
 
 /// Changes that must leave the earlier signature not Valid.
@@ -398,6 +411,14 @@ const ATTACKS: &[Case] = &[
     Case {
         name: "a P=1 certification, then an approval signature",
         file: || counter_sign(&sign(&form(), Some(1), None)),
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=2 certification, then the empty field's /DA rewritten with nothing signed",
+        file: || {
+            let certified = sign_edited(&form(), Some(2), None, |doc| set_approval_da(doc, "/Helv 0 Tf 0 g"));
+            edit_after(&certified, |doc| set_approval_da(doc, "/HerosBFO-Regular 16 Tf 0 0 0 rg"))
+        },
         rows: &[("Signature1", NotValid)],
     },
 ];
