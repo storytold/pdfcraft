@@ -12,6 +12,12 @@
 //! obfuscated part (`.odttf`) is defined for them. A font is taken only where its own `OS/2`
 //! `fsType` lets it be embedded in a document that can be edited (OpenType, "OS/2" table): every
 //! other font is refused with the reason, and the document is set in a substitute as before.
+//!
+//! The rebuilt font keeps no `GSUB` or `GPOS`: a subset's are often gone, and a merge renumbers
+//! the glyphs they name. A word processor shapes the text it sets with the font's own tables, so
+//! a letter whose glyph depends on its neighbours (an Arabic letter's joining form, a Devanagari
+//! conjunct) would show in one form wherever it stands. Such characters are left out of the
+//! `cmap`: text in them is not covered by the font, and is set in a substitute that shapes it.
 
 use std::collections::BTreeMap;
 
@@ -34,6 +40,13 @@ const PREVIEW_PRINT: u16 = 0x0004;
 const EDITABLE: u16 = 0x0008;
 const NO_SUBSETTING: u16 = 0x0100;
 const BITMAP_ONLY: u16 = 0x0200;
+
+/// Whether `c` is of a script whose letters take their glyph from their context through `GSUB`:
+/// cursive joining (Arabic, Syriac, N'Ko, Mandaic, Mongolian), or conjuncts and reordering (the
+/// Indic scripts, Tibetan, Myanmar, Khmer). A rebuilt font has no `GSUB` to do it with.
+fn contextual(c: char) -> bool {
+    matches!(u32::from(c), 0x0600..=0x08FF | 0x0900..=0x0DFF | 0x0F00..=0x109F | 0x1780..=0x18AF)
+}
 
 /// `fsSelection` bits (OpenType, "OS/2" table).
 const SEL_ITALIC: u16 = 0x0001;
@@ -413,7 +426,7 @@ impl<'a> Source<'a> {
         for (cp, gid) in font.charmap().mappings() {
             let Ok(gid) = u16::try_from(gid.to_u32()) else { continue };
             let Some(c) = char::from_u32(cp) else { continue };
-            if gid == 0 || gid >= glyphs {
+            if gid == 0 || gid >= glyphs || contextual(c) {
                 continue;
             }
             // A subset keeps every glyph id but empties the glyphs its text does not use, while the

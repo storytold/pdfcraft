@@ -141,6 +141,19 @@ fn a_font_without_readable_permissions_is_refused() {
 }
 
 #[test]
+fn letters_that_need_contextual_shaping_are_not_mapped() {
+    // The rebuilt font has no GSUB: Arabic text set in it would show its letters unjoined.
+    let font = Font { cmap: vec![(0x41, 1), (0x0628, 1), (0x0915, 1), (0x20, 2)], ..Font::default() };
+    let face = word_face(&font.bytes(), "Synthetic", true).unwrap();
+    let charmap = FontRef::new(&face.bytes).unwrap().charmap();
+    assert_eq!(charmap.map('A').map(|g| g.to_u32()), Some(1));
+    assert_eq!(charmap.map('\u{0628}'), None, "Arabic beh");
+    assert_eq!(charmap.map('\u{0915}'), None, "Devanagari ka");
+    let arabic = Font { cmap: vec![(0x0628, 1), (0x0644, 1)], ..Font::default() };
+    assert_eq!(word_face(&arabic.bytes(), "Synthetic", true), Err(Refusal::NoUnicode));
+}
+
+#[test]
 fn a_character_whose_glyph_a_subset_emptied_is_not_mapped() {
     // Glyph 2 has no outline: right for a space, wrong for a letter the subset dropped.
     let font = Font { cmap: vec![(0x20, 2), (0x41, 1), (0x42, 2), (0xA0, 2)], ..Font::default() };
