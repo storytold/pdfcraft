@@ -1,8 +1,10 @@
 //! The UI control channel: lets an agent see and drive the running app.
 //!
-//! **Opt-in only.** Nothing here runs unless the app is started with `--control <file>` (or a
-//! test attaches a [`ControlChannel`]). The transport is the framework's `server::listen`: loopback
-//! only, a random port, and every connection must first present the random token written to `<file>`.
+//! **Opt-in only.** Nothing here runs unless the app is started with `--control <file>`, the
+//! ArtCraft Launcher's AI agents switch lets agents into the window ([`crate::agents`], whose
+//! requests run held to the agent folders), or a test attaches a [`ControlChannel`]. The transport
+//! is the framework's `server::listen`: loopback only, and every connection must first prove it
+//! holds the token.
 //!
 //! The channel, the injected-input queue, the screenshot queue and the access tree belong to the
 //! framework (`craft::automation`). This module is the app's method table over it: the framework's
@@ -73,6 +75,8 @@ impl PdfCraftApp {
     /// Answers the control requests of this frame and finishes the screenshots that are due. Runs in the
     /// logic phase; the runtime and fonts are installed at creation (L-227), so every frame can answer.
     pub(crate) fn control_logic(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agents::sync(self, ctx);
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
         let document = Some(self.capture_document());
@@ -80,8 +84,15 @@ impl PdfCraftApp {
         let finished = channel.captures.drain(motion::now(), document);
         channel.finish_captures(finished, &mut |_path, _png| Err("ui.screenshot writes no files; omit path".to_string()));
         channel.poll_input(&host);
+        // The agents link's requests run held to the agent folders; the launch options' as before.
+        let guard = self.agent_guard.clone();
         while let Some(req) = channel.next_request() {
-            let reply = self.answer(ctx, &req);
+            let reply = crate::agent_scope::confine(guard.as_ref(), || self.answer(ctx, &req));
+            if let Some(guard) = &guard
+                && matches!(reply, Reply::AfterInput)
+            {
+                self.hold_agent_input(guard.clone());
+            }
             let settle = settle_ms(ctx.global_style().animation_time);
             channel.settle(req, reply, document, settle);
         }
