@@ -1,0 +1,90 @@
+name: Recheck the packaged Windows print dialog and original four grayscale sheets
+on:
+  push:
+    branches: [verify/pdfcraft-0232-artifact-replay-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15688010021'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: pkg
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: smoke
+      - name: Open File > Print with the portable desktop and capture the dialog
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem pkg -Recurse -Filter '*-portable.zip')
+          if ($zip.Count -ne 1) { throw 'Expected one portable archive' }
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath unpack
+          python .github/qa/packaged-print-dialog.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-desktop-print-evidence
+          path: verified/
+  sheets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: smoke
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils tesseract-ocr python3-pil
+      - name: Check page order, four red source patches, and four converted gray patches
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          for variant in four-pages printed; do
+            pdfinfo "smoke/$variant.pdf" | tee "evidence/$variant-info.txt"
+            grep -Eq '^Pages: +4$' "evidence/$variant-info.txt"
+            pdftoppm -r 144 -png "smoke/$variant.pdf" "evidence/$variant"
+          done
+          for i in 1 2 3 4; do
+            tesseract "evidence/printed-$i.png" stdout 2>/dev/null | tee "evidence/page-$i.txt" | grep -E "RC PAGE $i"
+            /usr/bin/python3 - "$i" <<'PY'
+          from PIL import Image, ImageStat
+          import sys
+          page = sys.argv[1]
+          for label in ('four-pages','printed'):
+              image=Image.open(f'evidence/{label}-{page}.png').convert('RGB')
+              assert image.size == (1224,1584), image.size
+              patch=ImageStat.Stat(image.crop((160,910,305,970))).mean
+              print(label,page,patch)
+              if label == 'four-pages':
+                  assert patch[0] > 240 and max(patch[1:]) < 15, patch
+              else:
+                  assert max(patch) < 225 and max(patch)-min(patch) < 4, patch
+                  from PIL import ImageChops
+                  r,g,b=image.split()
+                  for left,right in ((r,g),(r,b),(g,b)):
+                      assert ImageChops.difference(left,right).getextrema()[1] < 16
+          PY
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: four-pages-independent-grayscale
+          path: evidence/
