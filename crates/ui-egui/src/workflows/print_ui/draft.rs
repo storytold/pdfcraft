@@ -251,7 +251,7 @@ impl PrintDraft {
         }
     }
 
-    fn media_key(&self, name: &str) -> Option<&str> {
+    pub(super) fn media_key(&self, name: &str) -> Option<&str> {
         let (queue, keys) = self.paper_keys.as_ref()?;
         if self.printer.as_ref() != Some(queue) {
             return None;

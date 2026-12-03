@@ -16,6 +16,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+mod imageable;
 mod setups;
 mod sheet;
 
@@ -97,6 +98,8 @@ pub(crate) struct PrintTasks {
     /// The papers and default paper, by printer (`read_papers_in_background`).
     #[cfg(not(target_arch = "wasm32"))]
     papers: JobQueue<String, PaperInfo>,
+    #[cfg(not(target_arch = "wasm32"))]
+    imageable: imageable::Read,
     /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
     #[cfg(not(target_arch = "wasm32"))]
     two_sided: JobQueue<String, Option<bool>>,
@@ -138,6 +141,7 @@ impl PrintTasks {
                 lists: JobQueue::new(jobs.clone(), wake.clone(), options("print-printers")),
                 options: JobQueue::new(jobs.clone(), wake.clone(), options("print-options")),
                 papers: JobQueue::new(jobs.clone(), wake.clone(), options("print-papers")),
+                imageable: imageable::Read::new(jobs.clone(), wake.clone()),
                 two_sided: JobQueue::new(
                     jobs.clone(),
                     wake.clone(),
