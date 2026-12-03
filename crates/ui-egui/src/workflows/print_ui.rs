@@ -52,7 +52,7 @@ pub type PrinterPapersSource = std::sync::Arc<dyn Fn(&str) -> Vec<spool::Paper> 
 
 /// What takes a print job in place of the system spooler: a test's stand-in, which gets the
 /// print-ready PDF and the job and answers as the spooler would. Called off the GUI thread.
-pub type Spooler = std::sync::Arc<dyn Fn(&[u8], &spool::Job) -> Result<String, String> + Send + Sync>;
+pub type Spooler = std::sync::Arc<dyn Fn(&[u8], &spool::Job, Option<&spool::WindowsPaperForm>) -> Result<String, String> + Send + Sync>;
 /// A per-job driver dialog, replaceable by a host test.
 pub type DriverDialog = std::sync::Arc<dyn Fn(&mut spool::Job, Option<isize>) -> Result<bool, String> + Send + Sync>;
 
@@ -391,8 +391,10 @@ impl PdfCraftApp {
                 d.apply_paper_catalog(&printer, catalog);
             }
             d.resolve_setup_paper();
-            d.pending_setup_paper = None;
-            if !d.paper_overridden && default_paper.is_some() {
+            if d.pending_setup_form.is_none() {
+                d.clear_pending_setup();
+            }
+            if !d.paper_overridden && d.pending_setup_form.is_none() && default_paper.is_some() {
                 d.apply_default_paper(default_paper);
             }
         }
@@ -581,7 +583,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_to_printer(printer, bytes, job, self.print_draft.windows_form().cloned())
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -597,7 +599,13 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(
+        &mut self,
+        printer: String,
+        bytes: Vec<u8>,
+        mut job: spool::Job,
+        form: Option<spool::WindowsPaperForm>,
+    ) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -613,8 +621,8 @@ impl PdfCraftApp {
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
                 match &spooler {
-                    Some(submit) => submit(&bytes, &job),
-                    None => spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
+                    Some(submit) => submit(&bytes, &job, form.as_ref()),
+                    None => spool::submit_form_with_progress(&bytes, &job, form.as_ref(), &mut |sent, sheets| {
                         progress.set(sent, sheets);
                         wake.wake();
                     })
@@ -630,7 +638,13 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(
+        &mut self,
+        printer: String,
+        bytes: Vec<u8>,
+        job: spool::Job,
+        _form: Option<spool::WindowsPaperForm>,
+    ) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)

@@ -206,10 +206,14 @@ pub struct PrintDraft {
     pub paper_overridden: bool,
     /// A remembered paper not yet available until this printer's catalog arrives.
     pub pending_setup_paper: Option<(String, String)>,
+    /// Opaque identity of a saved or recently selected Windows form awaiting a fresh catalog.
+    pub pending_setup_form: Option<String>,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
     pub papers: Vec<(String, (f64, f64))>,
     /// Exact paper keywords from the current queue, retained alongside the visible paper labels.
     pub paper_keys: Option<(String, std::collections::BTreeMap<String, String>)>,
+    /// Queue-qualified Windows forms indexed by the unique paper picker label.
+    pub windows_forms: std::collections::BTreeMap<String, spool::WindowsPaperForm>,
     /// The sheet shown in the preview (0-based).
     pub sheet: usize,
     pub current_page: usize,
@@ -286,8 +290,10 @@ impl Default for PrintDraft {
             paper_before_label: None,
             paper_overridden: false,
             pending_setup_paper: None,
+            pending_setup_form: None,
             papers: default_papers(),
             paper_keys: None,
+            windows_forms: Default::default(),
             sheet: 0,
             current_page: 0,
             driver_options: None,
@@ -372,7 +378,7 @@ impl PrintDraft {
         if current_driver || (self.handling == Handling::Label && before_driver) {
             self.paper_overridden = false;
         }
-        self.pending_setup_paper = None;
+        self.clear_pending_setup();
         self.apply_printer_papers(Vec::new());
     }
 
@@ -393,15 +399,48 @@ impl PrintDraft {
     /// Apply driver-reported media sizes to `self.papers`, preserving the current selection.
     pub fn apply_printer_papers(&mut self, detected: Vec<(String, (f64, f64))>) {
         self.paper_keys = None;
+        self.windows_forms.clear();
         self.refresh_paper_list(detected);
     }
 
     /// Keep a driver's named forms scoped to the destination that supplied them.
     pub fn apply_paper_catalog(&mut self, printer: &str, catalog: spool::PrinterPaperCatalog) {
         if self.printer.as_deref() == Some(printer) {
+            let selected = self.windows_form().map(spool::WindowsPaperForm::id);
+            let name = self.paper_name();
             self.paper_keys = Some((printer.into(), catalog.media_keys));
+            self.windows_forms = catalog.windows_forms;
             self.refresh_paper_list(catalog.papers);
+            if let Some(id) = selected {
+                if let Some(index) = self.windows_form_index(&id) {
+                    self.paper = index;
+                } else {
+                    self.pending_setup_paper = Some((printer.into(), name));
+                    self.pending_setup_form = Some(id);
+                }
+            }
         }
+    }
+
+    pub fn windows_form(&self) -> Option<&spool::WindowsPaperForm> {
+        self.windows_form_at(self.paper)
+    }
+
+    fn windows_form_at(&self, paper: usize) -> Option<&spool::WindowsPaperForm> {
+        let label = &self.papers.get(paper)?.0;
+        let form = self.windows_forms.get(label)?;
+        (self.printer.as_deref() == Some(form.printer())).then_some(form)
+    }
+
+    fn windows_form_index(&self, id: &str) -> Option<usize> {
+        self.papers.iter().position(|(label, _)| {
+            self.windows_forms.get(label).is_some_and(|form| self.printer.as_deref() == Some(form.printer()) && form.id() == id)
+        })
+    }
+
+    pub(crate) fn clear_pending_setup(&mut self) {
+        self.pending_setup_paper = None;
+        self.pending_setup_form = None;
     }
 
     pub(super) fn media_key(&self, name: &str) -> Option<&str> {
@@ -425,7 +464,7 @@ impl PrintDraft {
             }
             let norm = (size.0.min(size.1), size.0.max(size.1));
             if !papers.iter().any(|(label, s)| {
-                if self.media_key(&name).is_some() {
+                if self.media_key(&name).is_some() || self.windows_forms.contains_key(&name) {
                     return label == &name && (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5;
                 }
                 let s_norm = (s.0.min(s.1), s.0.max(s.1));
@@ -504,7 +543,7 @@ impl PrintDraft {
         if !(size.0 >= 72.0 && size.1 >= 72.0 && size.0.is_finite() && size.1.is_finite()) {
             return None;
         }
-        if self.media_key(&name).is_some()
+        if (self.media_key(&name).is_some() || self.windows_forms.contains_key(&name))
             && let Some(pos) = self.papers.iter().position(|(label, s)| label == &name && (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5)
         {
             return Some(pos);
@@ -538,7 +577,7 @@ impl PrintDraft {
     /// Apply paper size and orientation chosen in printer properties or page setup.
     pub fn apply_driver_paper(&mut self, name: String, size: (f64, f64)) {
         if let Some(pos) = self.find_or_add_paper(name, size) {
-            self.pending_setup_paper = None;
+            self.clear_pending_setup();
             self.paper_overridden = true;
             self.paper = pos;
             if size.0 > size.1 {
@@ -576,8 +615,13 @@ impl PrintDraft {
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
-        let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+        let setup = PrinterSetup {
+            paper: self.paper_name_at(paper).to_string(),
+            windows_form: self.windows_form_at(paper).map(spool::WindowsPaperForm::id),
+            size: self.size,
+            custom_scale: self.custom_scale,
+            duplex: self.duplex,
+        };
         setups::record(&mut self.setups, &printer, setup);
     }
 
@@ -586,13 +630,17 @@ impl PrintDraft {
     /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
     /// off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
-        self.pending_setup_paper = None;
+        self.clear_pending_setup();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        if let Some(paper) = self.paper_index(&setup.paper) {
+        let paper = match setup.windows_form.as_deref() {
+            Some(id) => self.windows_form_index(id),
+            None => self.paper_index(&setup.paper),
+        };
+        if let Some(paper) = paper {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
             } else {
@@ -603,6 +651,7 @@ impl PrintDraft {
             self.paper_overridden = true;
         } else {
             self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
+            self.pending_setup_form = setup.windows_form;
         }
         self.sheet = 0;
     }
@@ -613,8 +662,12 @@ impl PrintDraft {
         if self.printer.as_deref() != Some(printer.as_str()) {
             return;
         }
-        if let Some(paper) = self.paper_index(&name) {
-            self.pending_setup_paper = None;
+        let paper = match self.pending_setup_form.as_deref() {
+            Some(id) => self.windows_form_index(id),
+            None => self.paper_index(&name),
+        };
+        if let Some(paper) = paper {
+            self.clear_pending_setup();
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
             } else {
@@ -632,6 +685,9 @@ impl PrintDraft {
 
     /// The engine settings for this draft (page count and labels from the document).
     pub fn settings(&self, count: usize, labels: &[String]) -> Result<print::Settings, String> {
+        if self.pending_setup_form.is_some() {
+            return Err("The selected printer form is unavailable. Choose a paper from the printer's current list.".into());
+        }
         let size = Layout::Size(match self.size {
             SizeMode::Custom(_) => SizeMode::Custom(self.custom_scale),
             m => m,

@@ -61,10 +61,24 @@ mod native {
         destination: String,
         media: String,
         size: (f64, f64),
+        named: Option<NamedForm>,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct NamedForm {
+        form: spool::WindowsPaperForm,
+        job: spool::Job,
+    }
+
+    impl std::fmt::Debug for NamedForm {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            // The queue's job can carry private DEVMODE bytes.
+            f.debug_struct("NamedForm").field("form", &self.form).finish_non_exhaustive()
+        }
     }
 
     impl Stock {
-        fn selected(draft: &PrintDraft) -> Option<Self> {
+        fn selected(draft: &PrintDraft, oriented_sheet: Option<(f64, f64)>) -> Option<Self> {
             if draft.handling != Handling::Size || draft.paper_is_custom() {
                 return None;
             }
@@ -74,7 +88,11 @@ mod native {
                 _ => return None,
             }
             let destination = draft.printer.as_ref()?;
-            if draft.papers_loading.as_ref() == Some(destination) || destination == crate::web_print::BROWSER_PRINTER {
+            if draft.papers_loading.as_ref() == Some(destination)
+                || draft.pending_setup_form.is_some()
+                || draft.driver_settings_error.is_some()
+                || destination == crate::web_print::BROWSER_PRINTER
+            {
                 return None;
             }
             if draft.driver_choices.keys().any(|name| name.eq_ignore_ascii_case("orientation-requested")) {
@@ -85,7 +103,9 @@ mod native {
             let media = draft.media_key(&name)?.to_owned();
             #[cfg(not(unix))]
             let media = name;
-            Some(Self { destination: destination.clone(), media, size: draft.paper_size() })
+            let named = draft.windows_form().map(|form| NamedForm { form: form.clone(), job: draft.job("") });
+            let size = if named.is_some() { oriented_sheet? } else { draft.paper_size() };
+            Some(Self { destination: destination.clone(), media, size, named })
         }
     }
 
@@ -113,13 +133,16 @@ mod native {
             self.measured = None;
         }
 
-        pub(in crate::workflows::print_ui) fn for_draft(&mut self, draft: &PrintDraft) -> Option<Imageable> {
-            self.select(Stock::selected(draft), |selected| {
-                let Stock { destination, media, size } = selected;
-                pdfcraft_engine::guard(|| spool::printer_margins(&destination, &media, size))
-                    .ok()
-                    .flatten()
-                    .map(|margins| Imageable { size, margins })
+        pub(in crate::workflows::print_ui) fn for_draft(&mut self, draft: &PrintDraft, oriented_sheet: Option<(f64, f64)>) -> Option<Imageable> {
+            self.select(Stock::selected(draft, oriented_sheet), |selected| {
+                let Stock { destination, media, size, named } = selected;
+                pdfcraft_engine::guard(|| match named {
+                    Some(NamedForm { form, job }) => spool::windows_form_margins(&form, &job, size),
+                    None => spool::printer_margins(&destination, &media, size),
+                })
+                .ok()
+                .flatten()
+                .map(|margins| Imageable { size, margins })
             })
         }
 
@@ -150,20 +173,20 @@ mod native {
         fn selected_stock_can_use_actual_or_custom_one_hundred_percent() {
             let mut draft = PrintDraft { printer: Some("Office".into()), size: SizeMode::Actual, ..Default::default() };
             draft.paper_keys = Some(("Office".into(), [("US Letter".into(), "Letter.FullBleed".into())].into()));
-            let actual = Stock::selected(&draft).unwrap();
+            let actual = Stock::selected(&draft, None).unwrap();
             #[cfg(unix)]
             assert_eq!(actual.media, "Letter.FullBleed");
             draft.size = SizeMode::Custom(100.0);
-            assert_eq!(Stock::selected(&draft), Some(actual));
+            assert_eq!(Stock::selected(&draft, None), Some(actual));
             draft.custom_scale = 103.0;
-            assert!(Stock::selected(&draft).is_none());
+            assert!(Stock::selected(&draft, None).is_none());
             draft.size = SizeMode::Fit;
-            assert!(Stock::selected(&draft).is_none());
+            assert!(Stock::selected(&draft, None).is_none());
             draft.size = SizeMode::Actual;
             draft.papers_loading = draft.printer.clone();
-            assert!(Stock::selected(&draft).is_none());
+            assert!(Stock::selected(&draft, None).is_none());
             draft.printer = None;
-            assert!(Stock::selected(&draft).is_none());
+            assert!(Stock::selected(&draft, None).is_none());
         }
 
         #[test]
@@ -171,7 +194,7 @@ mod native {
             let jobs = Arc::new(ManualJobs::new());
             let mut reads = Read::new(jobs.clone(), Wake::none());
             let size = (612.0, 792.0);
-            let stock = |media: &str| Stock { destination: "Office".into(), media: media.into(), size };
+            let stock = |media: &str| Stock { destination: "Office".into(), media: media.into(), size, named: None };
             let plain = Imageable { size, margins: [5.0, 10.0, 15.0, 20.0] };
             assert!(reads.select(Some(stock("Letter")), move |_| Some(plain)).is_none());
             jobs.run_all();

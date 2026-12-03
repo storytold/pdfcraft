@@ -4,8 +4,8 @@
 pub use craft_print::rgb;
 pub use craft_print::{
     AUTO_SELECT, DriverSettings, Duplex, HANDLED_OPTIONS, HAS_DRIVER_SETTINGS_DIALOG, HAS_PRINTER_PREFERENCES, Job, Printer, PrinterOption, Scaling,
-    apply_queue_defaults, lp_args, lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text,
-    printers_parsed,
+    WindowsPaperForm, apply_queue_defaults, lp_args, lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd,
+    parse_windows_printers, ppd_text, printers_parsed,
 };
 
 #[cfg(any(windows, test))]
@@ -435,22 +435,22 @@ fn spooled(job: &Job) -> Job {
 
 /// Submit a PDF to the system print spooler for the configured `job`.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
-    if let Some(dll) = missing_print_dll() {
-        return Err(unavailable(dll));
-    }
-    #[cfg(windows)]
-    let _provider = print_ticket_provider();
-    #[cfg(windows)]
-    let resolved = windows_duplex::job(job);
-    #[cfg(windows)]
-    let job = resolved.as_ref();
-    let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
-    craft_print::submit(&pdf, &spooled(job)).map_err(|e| crate::PrintError::Spool(e.to_string()))
+    submit_form_with_progress(pdf, job, None, &mut |_, _| {})
 }
 
 /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the
 /// whole PDF at once and reports nothing).
 pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+    submit_form_with_progress(pdf, job, None, progress)
+}
+
+/// Submit through the guarded spooler, optionally with a named Windows form from this queue.
+pub fn submit_form_with_progress(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<String, crate::PrintError> {
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -461,7 +461,12 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
     #[cfg(windows)]
     let job = resolved.as_ref();
     let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
-    craft_print::submit_with_progress(&pdf, &spooled(job), progress).map_err(|e| crate::PrintError::Spool(e.to_string()))
+    let job = spooled(job);
+    let submitted = match form {
+        Some(form) => craft_print::submit_to_windows_form_cancellable(&pdf, &job, form, progress, &craft_print::Cancel::new()),
+        None => craft_print::submit_with_progress(&pdf, &job, progress),
+    };
+    submitted.map_err(|e| crate::PrintError::Spool(e.to_string()))
 }
 
 /// The PDF as the system spooler takes it: with `rename` (Windows), its embedded TrueType and
@@ -505,6 +510,8 @@ pub struct PrinterPaperCatalog {
     pub default: Option<Paper>,
     /// Exact choice keyword for each CUPS display name.
     pub media_keys: std::collections::BTreeMap<String, String>,
+    /// Opaque Windows form choices by the corresponding unique picker label.
+    pub windows_forms: std::collections::BTreeMap<String, WindowsPaperForm>,
 }
 
 /// Query both the display list and the driver keys on the same worker.
@@ -514,13 +521,51 @@ pub fn printer_paper_catalog(printer: &str) -> PrinterPaperCatalog {
         let entries = queue_papers(printer);
         let media_keys = entries.iter().map(|p| (p.label.clone(), p.key.clone())).collect();
         let (papers, default) = paper_info(entries);
-        PrinterPaperCatalog { papers, default, media_keys }
+        PrinterPaperCatalog { papers, default, media_keys, ..Default::default() }
     }
-    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    #[cfg(windows)]
+    {
+        let mut catalog = PrinterPaperCatalog::default();
+        if missing_print_dll().is_some() {
+            return catalog;
+        }
+        let _provider = print_ticket_provider();
+        let mut used: std::collections::BTreeSet<_> = crate::PAPERS.iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
+        let mut driver_sizes = Vec::new();
+        for choice in craft_print::windows_paper_choices(printer) {
+            let size = (choice.paper.width, choice.paper.height);
+            driver_sizes.push((choice.paper.name.clone(), size));
+            let mut label = choice.paper.name.clone();
+            let mut sequence = 1;
+            while !used.insert(label.to_ascii_lowercase()) {
+                label = format!("{} ({sequence})", choice.paper.name);
+                sequence += 1;
+            }
+            if let Some(form) = choice.form {
+                catalog.windows_forms.insert(label.clone(), form);
+            }
+            catalog.papers.push((label, size));
+        }
+        let settings = craft_print::rgb::default_settings(printer).ok();
+        let page = settings.as_ref().and_then(|settings| craft_print::rgb::page(printer, Some(settings)).ok());
+        catalog.default = page.map(|page| resolve_paper_name(&driver_sizes, page.paper));
+        catalog
+    }
+    #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
     {
         let (papers, default) = printer_paper_info(printer);
         PrinterPaperCatalog { papers, default, ..Default::default() }
     }
+}
+
+/// Exact form margins in points, measured with the job's accepted per-job Properties.
+pub fn windows_form_margins(form: &WindowsPaperForm, job: &Job, oriented_sheet: (f64, f64)) -> Option<[f64; 4]> {
+    if missing_print_dll().is_some() {
+        return None;
+    }
+    #[cfg(windows)]
+    let _provider = print_ticket_provider();
+    form.exact_margins_mm(job, oriented_sheet).map(|edges| edges.map(|mm| mm * (72.0 / 25.4)))
 }
 
 /// The selected driver's unprintable margins in points, ordered left, bottom, right, top.

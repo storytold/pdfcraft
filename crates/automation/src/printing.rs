@@ -302,7 +302,23 @@ impl Automation {
         let (papers, default_paper) = spool::printer_paper_info(&resolved);
         let list: Vec<Value> = papers.into_iter().map(|(name, (width, height))| json!({ "name": name, "width": width, "height": height })).collect();
         let default_val = default_paper.map(|(name, (width, height))| json!({ "name": name, "width": width, "height": height }));
-        Ok(json!({ "printer": printer, "count": list.len(), "papers": list, "default": default_val }))
+        let answer = json!({ "printer": printer, "count": list.len(), "papers": list, "default": default_val });
+        #[cfg(windows)]
+        let answer = {
+            let mut answer = answer;
+            let catalog = spool::printer_paper_catalog(&resolved);
+            let forms: Vec<Value> = catalog
+                .papers
+                .into_iter()
+                .filter_map(|(name, (width, height))| {
+                    let form = catalog.windows_forms.get(&name)?;
+                    Some(json!({ "name": name, "width": width, "height": height, "id": form.id() }))
+                })
+                .collect();
+            answer["windows_forms"] = json!(forms);
+            answer
+        };
+        Ok(answer)
     }
 
     /// `doc_print`: lay the document out with the Print dialog's options, then save the
@@ -408,7 +424,34 @@ impl Automation {
                 p.to_string()
             }
         });
-        let (paper, media) = resolve_paper(a.opt_str("paper")?, resolved_printer.as_deref())?;
+        let requested_paper = a.opt_str("paper")?;
+        let (paper, media, windows_form) = match a.opt_str("windows_form")? {
+            None => {
+                let (paper, media) = resolve_paper(requested_paper, resolved_printer.as_deref())?;
+                (paper, media, None)
+            }
+            Some(id) => {
+                if !cfg!(windows) {
+                    return Err(bad("windows_form is only available for Windows printers"));
+                }
+                let queue = resolved_printer.as_deref().ok_or_else(|| bad("windows_form requires a Windows printer"))?;
+                if requested_paper.is_some() {
+                    return Err(bad("choose either paper or windows_form"));
+                }
+                let catalog = spool::printer_paper_catalog(queue);
+                let (label, form) = catalog
+                    .windows_forms
+                    .into_iter()
+                    .find(|(_, form)| form.id() == id && form.printer() == queue)
+                    .ok_or_else(|| bad("windows_form is unavailable for this printer; read printer_papers again"))?;
+                let dimensions = catalog
+                    .papers
+                    .into_iter()
+                    .find_map(|(name, size)| (name == label).then_some(size))
+                    .ok_or_else(|| bad("the selected Windows form has no paper dimensions"))?;
+                (dimensions, None, Some(form))
+            }
+        };
         // Print as image (Acrobat's Advanced Print Setup): pictures at `dpi`, grey when
         // `grayscale` is also asked for.
         // App-managed colour converts those pictures into the printer's profile, so it prints
@@ -463,15 +506,10 @@ impl Automation {
             (Some(p), None) => Destination::File(self.resolve(p, true)?),
             (None, Some(printer)) => {
                 let actual_printer = resolved_printer.as_deref().unwrap_or(printer);
-                Destination::Printer(spool_job(
-                    a,
-                    actual_printer,
-                    self.doc(a)?.name.clone(),
-                    duplex,
-                    media.as_deref(),
-                    settings.raster.as_ref(),
-                    &laid_out,
-                )?)
+                Destination::Printer(
+                    spool_job(a, actual_printer, self.doc(a)?.name.clone(), duplex, media.as_deref(), settings.raster.as_ref(), &laid_out)?,
+                    windows_form,
+                )
             }
             _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
         };
@@ -502,12 +540,12 @@ impl Automation {
                 write_atomic(&path, &bytes)?;
                 out["path"] = json!(path.to_string_lossy());
             }
-            Destination::Printer(mut job) => {
+            Destination::Printer(mut job, form) => {
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS
                 // (v4) drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
+                out["job"] = json!(spool::submit_form_with_progress(&bytes, &job, form.as_ref(), &mut |_, _| {}).map_err(|e| failed(e.to_string()))?);
             }
         }
         Ok(out)
@@ -517,7 +555,7 @@ impl Automation {
 /// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.
 enum Destination {
     File(std::path::PathBuf),
-    Printer(spool::Job),
+    Printer(spool::Job, Option<spool::WindowsPaperForm>),
 }
 
 /// "WxH" with a unit (in, mm, cm or pt) as a portrait paper size in points; each side 1 to 200
