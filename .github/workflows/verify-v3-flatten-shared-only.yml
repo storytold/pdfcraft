@@ -1,0 +1,32 @@
+name: Verify the shared legacy raster document layer
+
+on:
+  push:
+    branches: [verify/pdfcraft-v3-flatten-shared-only-4859]
+
+permissions:
+  contents: read
+
+jobs:
+  shared:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: c255776213f6466eda228e89825961415bc1f23b
+          persist-credentials: false
+      - name: Resolve the optional PDF test features in the disposable lock
+        run: cargo metadata --format-version 1 --features craft-pdf/cos >/dev/null
+      - name: Test shared opaque sheet placement, replacement and cancellation
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-pdf --features cos --lib spool_raster::tests | tee "$RUNNER_TEMP/raster-document.log"
+          grep -F 'spool_raster::tests::flattening_preserves_the_geometry_and_unrendered_page ... ok' "$RUNNER_TEMP/raster-document.log"
+          grep -F 'spool_raster::tests::flattening_discards_completed_pages_when_a_later_page_is_cancelled ... ok' "$RUNNER_TEMP/raster-document.log"
