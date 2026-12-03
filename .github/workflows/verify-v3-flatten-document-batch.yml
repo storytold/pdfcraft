@@ -1,0 +1,108 @@
+name: Verify the shared legacy print spool copy
+
+on:
+  push:
+    branches: [verify/pdfcraft-v3-flatten-document-batch-4859]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-pdfcraft-v3-flatten-document-batch-4859
+  cancel-in-progress: true
+
+env:
+  SHARED_REV: c255776213f6466eda228e89825961415bc1f23b
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  shared:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: c255776213f6466eda228e89825961415bc1f23b
+          persist-credentials: false
+      - name: Test shared opaque sheet placement, replacement and cancellation
+        run: |
+          set -euo pipefail
+          cargo test --locked -p craft-pdf --features cos --lib spool_raster::tests | tee "$RUNNER_TEMP/raster-document.log"
+          grep -F 'spool_raster::tests::flattening_preserves_the_geometry_and_unrendered_page ... ok' "$RUNNER_TEMP/raster-document.log"
+          grep -F 'spool_raster::tests::flattening_discards_completed_pages_when_a_later_page_is_cancelled ... ok' "$RUNNER_TEMP/raster-document.log"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Select a separate build directory on the runner
+        shell: pwsh
+        run: |
+          $drive = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $drive.Root "v3-flatten-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Verify the exact framework revision in the disposable Cargo graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/qa/flatten-docs-setup.py
+          cargo metadata --format-version 1 > "$RUNNER_TEMP/v3-flatten-graph.json"
+          python - <<'PY'
+          import json, os, pathlib
+          graph = pathlib.Path(os.environ["RUNNER_TEMP"]) / "v3-flatten-graph.json"
+          packages = json.loads(graph.read_text(encoding="utf-8"))["packages"]
+          for crate in ("craft-print", "craft-pdf", "craft-xfdf", "craft-cms", "craft-xml"):
+              sources = [p["source"] for p in packages if p["name"] == crate]
+              print(crate, sources)
+              assert len(sources) == 1 and sources[0].endswith("#" + os.environ["SHARED_REV"])
+          PY
+      - name: Compare old and shared PdfCraft spool copies on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PDFCRAFT_FLATTEN_CAPTURE_DIR="$PWD/v3-flatten-results"
+          mkdir -p "$PDFCRAFT_FLATTEN_CAPTURE_DIR"
+          cargo test --locked -p pdfcraft-engine --lib spooler::tests | tee "$PDFCRAFT_FLATTEN_CAPTURE_DIR/engine.log"
+          grep -F 'matched_legacy_spool_copies_are_byte_identical ... ok' "$PDFCRAFT_FLATTEN_CAPTURE_DIR/engine.log"
+          grep -F 'v3_spool_composition_keeps_driver_private_settings_and_job_options ... ok' "$PDFCRAFT_FLATTEN_CAPTURE_DIR/engine.log"
+          grep -F 'pages_sharing_a_transparent_resource_they_dont_draw_are_not_flattened ... ok' "$PDFCRAFT_FLATTEN_CAPTURE_DIR/engine.log"
+          cargo test --locked -p pdfcraft-preflight --lib transparency::tests | tee "$PDFCRAFT_FLATTEN_CAPTURE_DIR/preflight.log"
+          cargo test --locked -p pdfcraft-print --lib | tee "$PDFCRAFT_FLATTEN_CAPTURE_DIR/print.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: matched-legacy-spool-copies
+          path: v3-flatten-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  inspect:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: matched-legacy-spool-copies
+          path: legacy
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: qpdf
+      - name: Check both print-ready files in each matched pair
+        run: |
+          set -euo pipefail
+          for case in mixed gray rotated; do
+            cmp "legacy/$case-baseline.pdf" "legacy/$case-candidate.pdf"
+            qpdf --check "legacy/$case-candidate.pdf"
+          done
+          sha256sum legacy/*.pdf
