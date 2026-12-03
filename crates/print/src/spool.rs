@@ -422,7 +422,7 @@ pub(crate) fn with_job_info(job: &Job, owner: Option<&str>) -> Job {
 /// The job as the system spooler takes it.
 fn spooled(job: &Job) -> Job {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
-    let job = &with_ppd_media(job, |printer| ppd_papers_in(printer, std::path::Path::new("/etc/cups/ppd")));
+    let job = &with_ppd_media(job, queue_papers);
     #[cfg(target_os = "macos")]
     {
         with_job_info(job, std::env::var("USER").ok().as_deref())
@@ -535,22 +535,18 @@ fn printer_papers_internal(printer: &str) -> Vec<Paper> {
     papers
 }
 
-/// The paper sizes supported by `printer` on CUPS: its PPD's (see [`cups_paper_info`]); none on
-/// the web.
+/// The paper sizes supported by the selected CUPS queue or queue instance.
 #[cfg(not(windows))]
 pub fn printer_papers(printer: &str) -> Vec<Paper> {
     cups_paper_info(printer).0
 }
 
-/// CUPS: the papers of the queue's PPD, each named by the driver's label, and its
-/// `*DefaultPageSize` one (the stock a label printer is set up for, an office printer's tray
-/// paper); none for a queue without a PPD and on the web. A job on one of them is fed it under
-/// the PPD's own keyword ([`with_ppd_media`]).
+/// The selected destination's paper labels and default in the print dialog.
 #[cfg(not(windows))]
 fn cups_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
-        cups_paper_info_in(printer, std::path::Path::new("/etc/cups/ppd"))
+        paper_info(queue_papers(printer))
     }
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
     {
@@ -559,15 +555,13 @@ fn cups_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
     }
 }
 
-/// [`cups_paper_info`] with the PPD directory supplied, so tests need no system queue.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-pub(crate) fn cups_paper_info_in(printer: &str, ppd_dir: &std::path::Path) -> (Vec<Paper>, Option<Paper>) {
-    let papers = ppd_papers_in(printer, ppd_dir);
+pub(crate) fn paper_info(papers: Vec<PpdPaper>) -> (Vec<Paper>, Option<Paper>) {
     let default = papers.iter().find(|p| p.default).map(|p| (p.label.clone(), p.size));
     (papers.into_iter().map(|p| (p.label, p.size)).collect(), default)
 }
 
-/// A paper of a PPD: one `*PaperDimension` entry.
+/// A named paper for the selected destination.
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PpdPaper {
@@ -578,80 +572,34 @@ pub(crate) struct PpdPaper {
     /// Width and height in points as the driver feeds it: a label's width is across the feed,
     /// so a 2.25 × 1.25 in label and a 1.25 × 2.25 in one are different stock.
     pub size: (f64, f64),
-    /// Whether it is the PPD's `*DefaultPageSize`.
+    /// Whether it is the effective default for this destination.
     pub default: bool,
 }
 
-/// The papers of the queue's PPD in `ppd_dir`; none when the destination is not a plain name or
-/// its queue has no PPD.
+/// Keep the CUPS instance for user defaults while the shared catalog finds the queue's forms.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn ppd_papers_in(printer: &str, ppd_dir: &std::path::Path) -> Vec<PpdPaper> {
-    queue_of(printer).and_then(|queue| read_ppd(ppd_dir, queue)).map(|ppd| parse_ppd_papers(&ppd_text(&ppd))).unwrap_or_default()
+fn queue_papers(printer: &str) -> Vec<PpdPaper> {
+    if queue_of(printer).is_none() {
+        return Vec::new();
+    }
+    catalog_papers(craft_print::cups::media_catalog(printer))
 }
 
-/// The largest side a PPD paper may have, in points: PDF's own page limit (200 inches).
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-const MAX_PAPER_SIDE: f64 = 14_400.0;
-/// How many papers a PPD may list (PPDs are text files from the printer vendor).
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-const MAX_PAPERS: usize = 400;
-
-/// The paper sizes a PPD offers: its `*PaperDimension key/label: "width height"` entries in
-/// file order and as written, each named by its own label, else its `*PageSize` label, else the
-/// keyword, the `*DefaultPageSize` one marked as the default. Custom-size placeholders,
-/// translations (`*fr.PaperDimension`), repeated keywords, keywords that could not be passed as
-/// a CUPS option value, and sizes outside 1 pt to 200 in are left out. Lenient: malformed lines
-/// are skipped.
-#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-pub(crate) fn parse_ppd_papers(ppd: &str) -> Vec<PpdPaper> {
-    // A keyword goes to `lp -o media=<keyword>`: no space, quote, separator or `=`.
-    let keyword = |s: &str| {
-        !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b':' | b'=' | b'"' | b'\'' | b'\\' | b','))
-    };
-    // `*Prefix key/label: value` → (key, label, value), the label falling back to the key.
-    let entry = |line: &str, prefix: &str| -> Option<(String, String, String)> {
-        let (head, value) = line.trim_end_matches('\r').strip_prefix(prefix)?.split_once(':')?;
-        let head = head.trim();
-        let (key, label) = match head.split_once('/') {
-            Some((k, l)) if !l.trim().is_empty() => (k.trim(), l.trim()),
-            Some((k, _)) => (k.trim(), k.trim()),
-            None => (head, head),
-        };
-        keyword(key).then(|| (key.to_string(), label.to_string(), value.trim().to_string()))
-    };
-    let mut names: std::collections::BTreeMap<String, String> = Default::default();
-    for line in ppd.lines() {
-        if let Some((key, label, _)) = entry(line, "*PageSize ")
-            && label != key
-        {
-            names.entry(key).or_insert(label);
-        }
-    }
-    let default_key = ppd
-        .lines()
-        .find_map(|line| line.trim_end_matches('\r').strip_prefix("*DefaultPageSize:").map(str::trim))
-        .filter(|k| keyword(k))
-        .map(str::to_string);
-    let fits = |v: f64| v.is_finite() && (1.0..=MAX_PAPER_SIDE).contains(&v);
-    let mut out: Vec<PpdPaper> = Vec::new();
-    for line in ppd.lines() {
-        if out.len() >= MAX_PAPERS {
-            break;
-        }
-        let Some((key, label, value)) = entry(line, "*PaperDimension ") else { continue };
-        if key.starts_with("Custom") || out.iter().any(|p| p.key == key) {
-            continue;
-        }
-        let mut sides = value.trim_matches('"').split_whitespace().map(|v| v.parse::<f64>().ok());
-        let (Some(Some(w)), Some(Some(h))) = (sides.next(), sides.next()) else { continue };
-        if !fits(w) || !fits(h) {
-            continue;
-        }
-        let label = if label == key { names.get(&key).cloned().unwrap_or(label) } else { label };
-        let default = default_key.as_deref() == Some(key.as_str());
-        out.push(PpdPaper { key, label, size: (w, h), default });
-    }
-    out
+#[cfg(all(any(unix, test), not(target_arch = "wasm32")))]
+pub(crate) fn catalog_papers(catalog: craft_print::cups::MediaCatalog) -> Vec<PpdPaper> {
+    // PdfCraft can address pages between one point and 200 inches per side.
+    let sides = 1.0..=14_400.0;
+    catalog
+        .sizes
+        .into_iter()
+        .filter_map(|paper| {
+            if !sides.contains(&paper.width) || !sides.contains(&paper.height) || matches!(paper.key.as_str(), "Custom" | "Custom.WIDTHxHEIGHT") {
+                return None;
+            }
+            let default = catalog.default.as_deref() == Some(paper.key.as_str());
+            Some(PpdPaper { key: paper.key, label: paper.label, size: (paper.width, paper.height), default })
+        })
+        .collect()
 }
 
 /// The paper of `papers` of this size, within half a point a side: the one fed that way round
