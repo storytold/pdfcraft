@@ -4730,6 +4730,29 @@ fn a_break_typed_in_place_of_a_wrap_stays() {
     assert_eq!(block.flowed(&typed), typed, "the typed break stays");
 }
 
+/// A wrap that rejoins with two spaces puts a byte into the text when a row flows on through it:
+/// a styled range after the wrap moves with its characters, so the colour goes on the word it
+/// was given for, not on the space before it.
+#[test]
+fn a_styled_range_after_a_wrap_moves_with_the_flow() {
+    let mut doc = text_page("BT /F1 24 Tf 20 150 Td (One  Two) Tj ET");
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { width: Some(45.0), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!((block.editor_text.as_str(), block.reflow_text.as_str()), ("One\nTwo", "One  Two"));
+    let draft = "Onex\nTwo";
+    assert_eq!(block.flowed(draft), "Onex  Two");
+    let red = [1.0, 0.0, 0.0];
+    let range =
+        RangeStyle { range: 5..8, family: None, resource: None, size: None, color: Some(red), underline: None, char_spacing: None, scale: None };
+    let mut doc = doc;
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &BlockStyle { ranges: vec![range], width: Some(400.0), ..Default::default() }).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let colours: Vec<(String, [f64; 3])> = lines.iter().map(|l| (l.text.trim().to_string(), l.color)).collect();
+    assert!(colours.iter().any(|(t, c)| t == "Two" && *c == red), "{colours:?}");
+    assert!(colours.iter().all(|(t, c)| *c != red || t == "Two"), "{colours:?}");
+}
+
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
 /// as the single space an ordinary word gap leaves. Narrowing drops the whole gap, as any wrap
 /// does (#4199's own test: `wrapped("aa  bb  cc", 6.0) == ["aa  bb", "cc"]`); widening it back

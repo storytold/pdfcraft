@@ -1070,6 +1070,9 @@ pub(crate) fn rewrite_block_from(
     // The draft's rows end in newlines; from its first changed row its words flow on through the
     // paragraph's wraps instead of each overflow growing a row of its own.
     let flowed = text.map(|draft| b.flowed(draft));
+    // Its styled ranges move with the bytes the flow takes out or puts in.
+    let moved = text.map(|draft| b.flowed_style(draft, style));
+    let style = moved.as_ref().unwrap_or(style);
     let text = flowed.as_deref();
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.

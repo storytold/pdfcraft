@@ -183,6 +183,28 @@ impl TextBlock {
         out
     }
 
+    /// `style` with its byte ranges ([`BlockStyle::ranges`], [`BlockStyle::sources`]), given in
+    /// `draft`, moved to where they fall in [`Self::flowed`]'s text: a wrap rejoined with no
+    /// space, with more than one, or past a hyphen it drops, takes bytes out or puts them in before
+    /// the ranges after it. A range only over what the flow drops goes.
+    pub(crate) fn flowed_style(&self, draft: &str, style: &BlockStyle) -> BlockStyle {
+        let breaks = self.flowing_breaks(draft);
+        if breaks.is_empty() || (style.ranges.is_empty() && style.sources.is_empty()) {
+            return style.clone();
+        }
+        let at = |p: usize| flowed_offset(&breaks, p);
+        BlockStyle {
+            ranges: style
+                .ranges
+                .iter()
+                .map(|r| RangeStyle { range: at(r.range.start)..at(r.range.end), ..r.clone() })
+                .filter(|r| !r.range.is_empty())
+                .collect(),
+            sources: style.sources.iter().map(|(r, source)| (at(r.start)..at(r.end), *source)).filter(|(r, _)| !r.is_empty()).collect(),
+            ..style.clone()
+        }
+    }
+
     /// Whether `draft` says what the paragraph says, give or take space around it. Spacing inside
     /// it has to match: a typed second space is a change.
     pub fn same_words(&self, draft: &str) -> bool {
@@ -240,6 +262,28 @@ impl TextBlock {
         }
         result
     }
+}
+
+/// Where byte offset `at` of a draft lands in its [`TextBlock::flowed`] text, given the draft's
+/// [`TextBlock::flowing_breaks`] (in order): each break replaces its newline (and a hyphen before
+/// it) with its spaces. An offset inside what a break drops lands where the break's spaces start.
+fn flowed_offset(breaks: &[(usize, FlowJoin)], at: usize) -> usize {
+    let (mut removed, mut added) = (0usize, 0usize);
+    for &(b, join) in breaks {
+        let (start, end, spaces) = match join {
+            FlowJoin::Hyphen => (b.saturating_sub(1), b.saturating_add(1), 0),
+            FlowJoin::Spaces(n) => (b, b.saturating_add(1), n),
+        };
+        if at <= start {
+            break;
+        }
+        if at < end {
+            return start.saturating_sub(removed).saturating_add(added);
+        }
+        removed = removed.saturating_add(end - start);
+        added = added.saturating_add(spaces);
+    }
+    at.saturating_sub(removed).saturating_add(added)
 }
 
 /// Changed words [`TextBlock::edited_spans`] aligns before it treats the draft as one change.
