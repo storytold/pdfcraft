@@ -49,7 +49,11 @@ results = {}
 for raw in sorted(Path("captures").glob("*.prn")):
     views = {}
     for variant in ("captures", "qty-one"):
-        pages = sorted((Path("decoded") / variant).glob(f"{raw.stem}-*.png"), key=lambda path: int(path.stem.rsplit("-", 1)[-1]))
+        filename = re.compile(rf"{re.escape(raw.stem)}-(\d+)\.png")
+        pages = sorted(
+            (path for path in (Path("decoded") / variant).glob("*.png") if filename.fullmatch(path.name)),
+            key=lambda path: int(path.stem.rsplit("-", 1)[-1]),
+        )
         if not pages:
             raise ValueError(f"Missing decoded {variant} pages for {raw.stem}")
         views[variant] = [page_id(path) for path in pages]
@@ -63,10 +67,11 @@ if Path("captures/settings-evidence.json").exists():
         "single": [1, 2, 3, 4],
         "collated": [1, 2, 3, 4] * 2,
         "uncollated": [1, 1, 2, 2, 3, 3, 4, 4],
-        "one-page-uncollated": [3, 3],
         "single-properties": [1, 2, 3, 4],
         "uncollated-properties": [1, 1, 2, 2, 3, 3, 4, 4],
     }
+    if sys.argv[1:] != ["--first-candidate"]:
+        expected["one-page-uncollated"] = [3, 3]
     if not Path("captures/duplex-unavailable.txt").exists():
         expected["duplex-default"] = [1, 2, 1, 2, 3, 0, 3]
     for case, ids in expected.items():

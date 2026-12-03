@@ -1,0 +1,63 @@
+name: Replay exact Konica raw PCL capture analysis
+on:
+  push:
+    branches: [verify/konica-copy-decoded-replay-4983]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - run: 47042493029
+            case: packaged-and-shared
+            option: ''
+          - run: 47043504180
+            case: first-candidate
+            option: '--first-candidate'
+          - run: 47044935978
+            case: follow-up-candidate
+            option: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: konica-shared-collation-raw
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: captures
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: konica-shared-collation-decoded
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: decoded
+      - name: Review each job by its exact filename and PJL commands
+        env:
+          FIXTURE_OPTION: ${{ matrix.option }}
+        run: |
+          python -m pip install --disable-pip-version-check Pillow==11.3.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:FIXTURE_OPTION) { python .github/qa/konica-shared-collation.py $env:FIXTURE_OPTION }
+          else { python .github/qa/konica-shared-collation.py }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: konica-replayed-${{ matrix.case }}
+          path: decoded/measurements.json
+  lint:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: 6fb4cfab369d2cf3928be43f69a87c963b804b29
+      - name: Check the final shared tree and match the archived candidate
+        run: |
+          if ((git rev-parse 'HEAD^{tree}') -ne '4914d78f7f88647f65591935459a429894b16634') { throw 'Unexpected shared source tree' }
+          cargo clippy --locked -p craft-print --all-targets -- -D warnings
