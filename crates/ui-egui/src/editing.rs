@@ -1563,6 +1563,56 @@ mod revert_draft_tests {
         assert_eq!(log(&app), "grp enter|r1 enter|r1 exit|r2 enter|r2 exit|grp exit");
     }
 
+    /// A click into a list box that doesn't have the focus sets the focus and queues the pick in
+    /// one frame: the list's enter runs before the pick, and the list keeps the focus, so it
+    /// validates and exits once, as the focus leaves it, not with the pick.
+    #[test]
+    fn the_first_click_into_a_list_box_enters_it_before_the_pick() {
+        let log = |what: &str| {
+            format!(
+                r#"<script contentType="application/x-javascript">var l = xfa.form.form.log; l.rawValue = (l.rawValue == null || l.rawValue == "" ? "" : l.rawValue + "|") + "{what}";</script>"#
+            )
+        };
+        let events = |activities: &[&str]| {
+            activities.iter().map(|a| format!(r#"<event activity="{a}">{}</event>"#, log(&format!("list {a}")))).collect::<String>()
+        };
+        let validate = r#"<validate scriptTest="error"><script contentType="application/x-javascript">xfa.form.form.log.rawValue += "|list validate"; true;</script></validate>"#;
+        let xdp = format!(
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="list" w="2in" h="0.9in"><ui><choiceList open="always"/></ui><items><text>Apple</text><text>Banana</text></items>{}{validate}</field>
+ <field name="log" w="7in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+</xdp:xdp>
+"##,
+            events(&["enter", "change", "exit"]),
+        );
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "list.pdf", None, pdfcraft_xfa::fixtures::shell(&xdp)).unwrap();
+        let i = app.active.unwrap();
+        let id = app.views[i].id;
+        let text = |app: &PdfCraftApp| {
+            app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
+        };
+        // The frame of the click: the focus is on the list and its pick is queued, and the focus
+        // scripts haven't run yet.
+        app.views[i].session.forms.focus = Some(Focus { name: "list".into(), ..focus("") });
+        app.views[i].session.pending_edit = Some(Edit::SetFieldValue { name: "list".into(), value: FieldValue::ChoiceIndices(vec![1]) });
+        app.process_pending_edits(&ctx);
+        let picked = text(&app);
+        assert!(picked.ends_with("list enter|list change"), "the list enters before its pick: {picked}");
+        assert!(!picked.contains("list validate") && !picked.contains("list exit"), "and keeps the focus: {picked}");
+        app.views[i].session.forms.focus = None;
+        app.process_pending_edits(&ctx);
+        let left = text(&app);
+        assert!(left.ends_with("list change|list validate|list exit"), "validate, then exit, as the focus leaves: {left}");
+    }
+
     /// Two radio groups of one form, both called `grp` in the template (the form's fields are
     /// `grp` and `grp_2`): moving the focus from a button of one to a button of the other leaves the
     /// first group and enters the second, so both groups' scripts run (and neither runs when

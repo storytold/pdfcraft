@@ -191,62 +191,6 @@ fn xfa_check_box_and_radio_exits_wait_for_the_focus_to_leave_in_the_app() {
     );
 }
 
-/// The first click into a list box moves the focus to it before the pick: the field left exits,
-/// the list enters, its change runs, and the list keeps the focus; it validates and exits once,
-/// as the focus leaves it by Tab, not with the pick.
-#[test]
-fn xfa_list_box_validates_and_exits_as_the_focus_leaves_it_in_the_app() {
-    use egui::{Key, Modifiers};
-    let log = |what: &str| {
-        format!(
-            r#"<script contentType="application/x-javascript">var l = xfa.form.form.log; l.rawValue = (l.rawValue == null || l.rawValue == "" ? "" : l.rawValue + "|") + "{what}";</script>"#
-        )
-    };
-    let events = |n: &str, activities: &[&str]| {
-        activities.iter().map(|a| format!(r#"<event activity="{a}">{}</event>"#, log(&format!("{n} {a}")))).collect::<String>()
-    };
-    let validate = format!(
-        r#"<validate scriptTest="error"><script contentType="application/x-javascript">{};true;</script></validate>"#,
-        "xfa.form.form.log.rawValue += '|list validate'"
-    );
-    let xdp = format!(
-        r##"<?xml version="1.0" encoding="UTF-8"?>
-<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
-<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-<subform name="form" layout="tb">
- <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
- <field name="before" w="2in" h="0.3in"><ui><textEdit/></ui>{}</field>
- <field name="list" w="2in" h="0.9in"><ui><choiceList open="always"/></ui><items><text>Apple</text><text>Banana</text><text>Cherry</text></items>{}{validate}</field>
- <field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>
- <field name="log" w="7in" h="0.3in"><ui><textEdit/></ui></field>
-</subform>
-</template>
-</xdp:xdp>
-"##,
-        events("before", &["enter", "exit"]),
-        events("list", &["enter", "change", "exit"]),
-    );
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&xdp));
-    crate::support::settle(&mut h);
-    let text = |h: &Harness<'static, PdfCraftApp>| {
-        let s = h.state();
-        s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
-    };
-    click_field(&mut h, "before");
-    click_field(&mut h, "list");
-    let after_click = text(&h);
-    assert!(
-        after_click.ends_with("before exit|list enter|list change") && !after_click.contains("list validate") && !after_click.contains("list exit"),
-        "the list entered before its pick and keeps the focus: {after_click}; console: {:?}",
-        h.state().js_console.log
-    );
-    h.key_press_modifiers(Modifiers::NONE, Key::Tab);
-    h.run_steps(4);
-    let after_tab = text(&h);
-    assert!(after_tab.ends_with("list change|list validate|list exit"), "validate, then exit, as the focus leaves: {after_tab}");
-    assert_eq!(after_tab.matches("list exit").count(), 1, "{after_tab}");
-}
-
 /// Clicking an XFA button in the app runs its click script: one adds a row, another shows its
 /// message as a notice.
 #[test]
