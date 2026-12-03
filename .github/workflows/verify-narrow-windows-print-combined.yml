@@ -46,6 +46,7 @@ jobs:
           repository: storytold/craft-libs
           ref: ${{ env.OVERLAY_REV }}
           path: shared
+          fetch-depth: 4
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-fonts
