@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-libs
-          ref: 2e2ca5e94606020de9485cb73b274dafa67bcb81
+          ref: 680438ee7075ae07726265a0eb3d3005b953f0e1
           path: shared
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
