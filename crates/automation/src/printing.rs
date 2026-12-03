@@ -299,6 +299,9 @@ impl Automation {
         } else {
             printer.to_string()
         };
+        #[cfg(windows)]
+        let (catalog, papers, default_paper) = spool::windows_catalog_with_legacy(&resolved);
+        #[cfg(not(windows))]
         let (papers, default_paper) = spool::printer_paper_info(&resolved);
         let list: Vec<Value> = papers.into_iter().map(|(name, (width, height))| json!({ "name": name, "width": width, "height": height })).collect();
         let default_val = default_paper.map(|(name, (width, height))| json!({ "name": name, "width": width, "height": height }));
@@ -306,7 +309,6 @@ impl Automation {
         #[cfg(windows)]
         let answer = {
             let mut answer = answer;
-            let catalog = spool::printer_paper_catalog(&resolved);
             let forms: Vec<Value> = catalog
                 .papers
                 .into_iter()

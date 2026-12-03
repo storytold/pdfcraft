@@ -112,6 +112,7 @@ impl PdfCraftApp {
             driver_error: None,
             pending_setup_paper: None,
             pending_setup_form: None,
+            windows_form_picked: false,
             driver_settings_error: None,
             current_page: current,
             sheet: 0,

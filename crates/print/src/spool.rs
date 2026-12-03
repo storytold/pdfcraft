@@ -512,6 +512,8 @@ pub struct PrinterPaperCatalog {
     pub media_keys: std::collections::BTreeMap<String, String>,
     /// Opaque Windows form choices by the corresponding unique picker label.
     pub windows_forms: std::collections::BTreeMap<String, WindowsPaperForm>,
+    /// The driver confirmed this qualified form as the queue's default.
+    pub default_windows_form: Option<String>,
 }
 
 /// Query both the display list and the driver keys on the same worker.
@@ -524,38 +526,56 @@ pub fn printer_paper_catalog(printer: &str) -> PrinterPaperCatalog {
         PrinterPaperCatalog { papers, default, media_keys, ..Default::default() }
     }
     #[cfg(windows)]
-    {
-        let mut catalog = PrinterPaperCatalog::default();
-        if missing_print_dll().is_some() {
-            return catalog;
-        }
-        let _provider = print_ticket_provider();
-        let mut used: std::collections::BTreeSet<_> = crate::PAPERS.iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
-        let mut driver_sizes = Vec::new();
-        for choice in craft_print::windows_paper_choices(printer) {
-            let size = (choice.paper.width, choice.paper.height);
-            driver_sizes.push((choice.paper.name.clone(), size));
-            let mut label = choice.paper.name.clone();
-            let mut sequence = 1;
-            while !used.insert(label.to_ascii_lowercase()) {
-                label = format!("{} ({sequence})", choice.paper.name);
-                sequence += 1;
-            }
-            if let Some(form) = choice.form {
-                catalog.windows_forms.insert(label.clone(), form);
-            }
-            catalog.papers.push((label, size));
-        }
-        let settings = craft_print::rgb::default_settings(printer).ok();
-        let page = settings.as_ref().and_then(|settings| craft_print::rgb::page(printer, Some(settings)).ok());
-        catalog.default = page.map(|page| resolve_paper_name(&driver_sizes, page.paper));
-        catalog
-    }
+    return windows_catalog_with_legacy(printer).0;
     #[cfg(not(any(windows, all(unix, not(target_arch = "wasm32")))))]
     {
         let (papers, default) = printer_paper_info(printer);
         PrinterPaperCatalog { papers, default, ..Default::default() }
     }
+}
+
+/// Read the Windows picker and the legacy automation list from the same driver response.
+#[cfg(windows)]
+pub fn windows_catalog_with_legacy(printer: &str) -> (PrinterPaperCatalog, Vec<Paper>, Option<Paper>) {
+    let mut catalog = PrinterPaperCatalog::default();
+    if missing_print_dll().is_some() {
+        return (catalog, Vec::new(), None);
+    }
+    let _provider = print_ticket_provider();
+    let choices = craft_print::windows_paper_choices(printer);
+    let settings = craft_print::rgb::default_settings(printer).ok().map(|settings| DriverSettings::new(printer, settings));
+    let page = settings.as_ref().and_then(|settings| craft_print::rgb::page(printer, Some(settings.dev_mode())).ok());
+    let preferred = settings.as_ref().and_then(|settings| craft_print::windows_form_for_settings(settings, &choices)).map(WindowsPaperForm::id);
+    let mut used: std::collections::BTreeSet<_> = crate::PAPERS.iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
+    let mut legacy: Vec<Paper> = Vec::new();
+    for choice in choices {
+        let size = (choice.paper.width, choice.paper.height);
+        if !legacy.iter().any(|(label, (width, height))| label == &choice.paper.name && (width - size.0).abs() < 0.1 && (height - size.1).abs() < 0.1)
+        {
+            legacy.push((choice.paper.name.clone(), size));
+        }
+        let mut label = choice.paper.name.clone();
+        let mut sequence = 1;
+        while !used.insert(label.to_ascii_lowercase()) {
+            label = format!("{} ({sequence})", choice.paper.name);
+            sequence += 1;
+        }
+        if let Some(form) = choice.form {
+            if preferred.as_ref().is_some_and(|id| id == &form.id()) {
+                catalog.default = Some((label.clone(), size));
+            }
+            catalog.windows_forms.insert(label.clone(), form);
+        }
+        catalog.papers.push((label, size));
+    }
+    let default = page.as_ref().map(|page| resolve_paper_name(&legacy, page.paper));
+    if catalog.default.is_some() {
+        catalog.default_windows_form = preferred;
+    } else {
+        // A DEVMODE size alone cannot identify one of several named equal-size forms.
+        catalog.default = page.map(|page| resolve_paper_name(&[], page.paper));
+    }
+    (catalog, legacy, default)
 }
 
 /// Exact form margins in points, measured with the job's accepted per-job Properties.
