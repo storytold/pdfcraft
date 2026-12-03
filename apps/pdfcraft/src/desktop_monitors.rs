@@ -1,10 +1,13 @@
-//! Supply the real Windows desktop coordinates and work areas for menus and modal dialogs.
+//! Supply the real desktop coordinates for menus, modal dialogs and floating windows, with the work areas on Windows.
+//! Without the monitors, the framework guesses where the window's monitor is from its size alone, which places it
+//! wrongly beside a monitor of another size.
 
 use craft::behavior::{Monitor, MonitorKey};
-use craft::window::system::{SystemWindows, WindowSystem};
+use craft::window::system::{HeldButtons, SystemWindows, WindowSystem};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use winit::window::Window;
+#[cfg(target_os = "windows")]
 use winsafe::{HMONITOR, POINT, co};
 
 pub(super) struct DesktopWindows {
@@ -23,8 +26,12 @@ impl WindowSystem for DesktopWindows {
         SystemWindows.desktop_pointer()
     }
 
-    fn primary_held(&self) -> Option<bool> {
-        SystemWindows.primary_held()
+    fn buttons_held(&self) -> Option<HeldButtons> {
+        SystemWindows.buttons_held()
+    }
+
+    fn discard_marked_text(&self) -> bool {
+        SystemWindows.discard_marked_text()
     }
 
     fn command_held(&self) -> Option<bool> {
@@ -51,14 +58,26 @@ impl WindowSystem for DesktopWindows {
                 let pos = handle.position();
                 let monitor =
                     Monitor::new(MonitorKey::new(handle.name().unwrap_or_default(), size), [pos.x, pos.y], size, handle.scale_factor() as f32);
-                let point = POINT { x: pos.x, y: pos.y };
-                let Ok(info) = HMONITOR::MonitorFromPoint(point, co::MONITOR::DEFAULTTONULL).GetMonitorInfo() else { return monitor };
-                let work = info.rcWork;
-                let (Ok(w), Ok(h)) = (u32::try_from(work.right - work.left), u32::try_from(work.bottom - work.top)) else { return monitor };
-                monitor.with_work_px([work.left, work.top], [w, h])
+                with_work_area(monitor, [pos.x, pos.y])
             })
             .collect();
         *cached = Some((Instant::now(), displays.clone()));
         displays
     }
+}
+
+/// `monitor` with the part the taskbar leaves free, as Windows tells it for the monitor at `pos`.
+#[cfg(target_os = "windows")]
+fn with_work_area(monitor: Monitor, pos: [i32; 2]) -> Monitor {
+    let point = POINT { x: pos[0], y: pos[1] };
+    let Ok(info) = HMONITOR::MonitorFromPoint(point, co::MONITOR::DEFAULTTONULL).GetMonitorInfo() else { return monitor };
+    let work = info.rcWork;
+    let (Ok(w), Ok(h)) = (u32::try_from(work.right - work.left), u32::try_from(work.bottom - work.top)) else { return monitor };
+    monitor.with_work_px([work.left, work.top], [w, h])
+}
+
+/// `monitor` as winit lists it: elsewhere the work area is not read, and the framework keeps room for a Dock or panel.
+#[cfg(not(target_os = "windows"))]
+fn with_work_area(monitor: Monitor, _pos: [i32; 2]) -> Monitor {
+    monitor
 }
