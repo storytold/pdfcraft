@@ -369,11 +369,18 @@ fn accepted_properties_changes_keep_the_print_grayscale_checkbox_in_sync() {
 
     h.ok();
     h.run_print();
-    let printed = jobs.lock().unwrap();
-    assert_eq!(printed.len(), 1);
-    assert!(printed[0].grayscale);
-    assert_eq!(printed[0].copies, 2);
-    assert!(!printed[0].collate);
+    {
+        let printed = jobs.lock().unwrap();
+        assert_eq!(printed.len(), 1);
+        assert!(printed[0].grayscale);
+        assert_eq!(printed[0].copies, 2);
+        assert!(!printed[0].collate);
+    }
+
+    h.open();
+    h.settle();
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Print in grayscale").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.state().print_draft.driver_settings.is_none());
 }
 
 #[test]
