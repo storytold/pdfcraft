@@ -60,6 +60,9 @@ struct State {
     /// The fill opacity (`ca`); a fill that isn't opaque is left out, as its colour on the page
     /// depends on what is under it.
     alpha: f64,
+    /// A soft mask (`/SMask` in an ExtGState) is in force: what is painted shows only where the
+    /// mask lets it, which may be nowhere, so a fill's colour on the page is unknown.
+    masked: bool,
     /// The box the forms being read clip what they paint to (their `/BBox`es on the page,
     /// intersected); `None` outside forms.
     clip: Option<[f64; 4]>,
@@ -71,7 +74,7 @@ struct State {
 /// form XObjects it draws paint (ISO 32000-2 §8.10: a form's content is painted where `Do` draws
 /// it, under its `/Matrix` and the graphics state in force), within the walk's limits on forms
 /// ([`crate::MAX_FORM_DEPTH`], [`crate::MAX_FORM_VISITS`]). Curved and slanted paths, patterns,
-/// shadings and translucent fills are left out. At most [`MAX_FILLS`].
+/// shadings, translucent fills and fills under a soft mask are left out. At most [`MAX_FILLS`].
 pub fn page_fills(doc: &Document, page: usize) -> Result<Vec<Fill>, EditError> {
     Ok(page_fills_and_paths(doc, page)?.0)
 }
@@ -118,6 +121,7 @@ pub fn page_fills_and_paths_of(doc: &Document, p: &pdfcraft_model::Page) -> Resu
         line_width: 1.0,
         stroke_alpha: 1.0,
         alpha: 1.0,
+        masked: false,
         clip: None,
     };
     walk(doc, &ops, &resources, st, &mut forms, &mut out);
@@ -309,6 +313,10 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                 if let Some(ca) = gstate.and_then(|g| g.get(b"CA")).and_then(|v| doc.resolve(v).as_f64()) {
                     st.stroke_alpha = if ca.is_finite() { ca } else { 0.0 };
                 }
+                // `/None` takes the mask away; anything else sets one (ISO 32000-2 §11.6.5.2).
+                if let Some(mask) = gstate.and_then(|g| g.get(b"SMask")) {
+                    st.masked = doc.resolve(mask).as_name() != Some(b"None");
+                }
                 if let Some(w) = gstate.and_then(|g| g.get(b"LW")).and_then(|v| doc.resolve(v).as_f64()).filter(|w| w.is_finite() && *w >= 0.0) {
                     st.line_width = w;
                 }
@@ -343,6 +351,7 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                 other |= close_subpath(&mut corners, &mut rects);
                 if !other
                     && st.alpha >= 0.999
+                    && !st.masked
                     && let Some(color) = st.fill
                 {
                     let color = color.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });

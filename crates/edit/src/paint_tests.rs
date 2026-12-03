@@ -19,3 +19,15 @@ fn a_path_back_along_its_own_edge_is_no_fill() {
     let doc = painted("0 g 0 0 m 20 0 l 20 20 l 20 0 l h f 100 100 m 120 100 l 120 120 l 100 120 l h f", Dict::new());
     assert_eq!(fill_rects(&doc), [[100.0, 100.0, 120.0, 120.0]], "only the real box is a fill");
 }
+
+/// A soft mask can hide a box however opaque its fill: the box is left out while the mask is in
+/// force, and read again once `/SMask /None` takes it away or `Q` restores the unmasked state.
+#[test]
+fn fills_under_a_soft_mask_are_left_out() {
+    let mask: Dict = [(b"S".to_vec(), Object::name("Luminosity"))].into_iter().collect();
+    let gs = |v: Object| Object::Dict([(b"SMask".to_vec(), v), (b"ca".to_vec(), Object::Real(1.0))].into_iter().collect());
+    let ext: Dict = [(b"Mask".to_vec(), gs(Object::Dict(mask))), (b"Clear".to_vec(), gs(Object::name("None")))].into_iter().collect();
+    let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
+    let doc = painted("0 0 1 rg q /Mask gs 10 10 50 50 re f Q 100 10 50 50 re f /Mask gs 10 100 50 50 re f /Clear gs 100 100 50 50 re f", resources);
+    assert_eq!(fill_rects(&doc), [[100.0, 10.0, 150.0, 60.0], [100.0, 100.0, 150.0, 150.0]]);
+}
