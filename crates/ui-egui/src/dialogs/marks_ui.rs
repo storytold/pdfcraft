@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
-use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
+use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::contract::Show;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
@@ -163,6 +163,18 @@ pub struct MarksDraft {
     pub range: PageRange,
     /// Replace existing marks of this kind (Update).
     pub replace: bool,
+    /// Update: the headers and footers in the document, to pick the one to change (#5785).
+    pub header_footers: Vec<pdfcraft_engine::HeaderFooterMark>,
+    /// Update: pages whose header and footer records no settings (from before they were
+    /// recorded, or another tool), which only a page-wide replace reaches.
+    pub older_pages: Vec<usize>,
+    /// The document the choices were read from: OK changes no other.
+    pub update_doc: Option<DocId>,
+    /// Which header and footer Update changes.
+    pub updating: Option<Updating>,
+    /// The range is still the one filled in for [`Self::updating`]. It can only approximate pages
+    /// such as 1, 2 and 5: until the range is changed, OK means those pages.
+    pub range_kept: bool,
     /// Which header/footer box Insert Page Number / Insert Date type into.
     pub focused_box: usize,
     pub page_format: usize,
@@ -188,6 +200,11 @@ impl Default for MarksDraft {
             bg: Background::default(),
             range: PageRange::default(),
             replace: false,
+            header_footers: Vec::new(),
+            older_pages: Vec::new(),
+            update_doc: None,
+            updating: None,
+            range_kept: false,
             focused_box: 1,
             page_format: 0,
             date_format: 0,
@@ -199,6 +216,203 @@ impl Default for MarksDraft {
             preview: None,
         }
     }
+}
+
+/// The range that fits `pages` (0-based, ascending, not empty) most closely: from the first to
+/// the last, of odd or even pages when they are every other page.
+fn range_around(pages: &[usize]) -> PageRange {
+    let (Some(&first), Some(&last)) = (pages.first(), pages.last()) else { return PageRange::default() };
+    let every_other = pages.len() > 1 && pages.windows(2).all(|w| matches!(w, [a, b] if a.checked_add(2) == Some(*b)));
+    let subset = match every_other.then_some((first + 1) % 2) {
+        Some(0) => Subset::Even,
+        Some(_) => Subset::Odd,
+        None => Subset::All,
+    };
+    PageRange { scope: PageScope::Range, from: first.saturating_add(1), to: Some(last.saturating_add(1)), subset }
+}
+
+/// The header and footer the Update dialog changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Updating {
+    /// One of [`MarksDraft::header_footers`], alone.
+    Recorded(usize),
+    /// Those on [`MarksDraft::older_pages`], replaced page-wide with any other there.
+    Older,
+}
+
+impl Updating {
+    /// The value of the dialog's choice row (`hf.which`) for this choice.
+    fn id(self) -> String {
+        match self {
+            Self::Recorded(i) => format!("recorded.{i}"),
+            Self::Older => "older".into(),
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "older" => Some(Self::Older),
+            _ => id.strip_prefix("recorded.")?.parse().ok().map(Self::Recorded),
+        }
+    }
+}
+
+/// What Update reads from the document to offer its choices.
+pub struct UpdateChoices {
+    pub doc: DocId,
+    pub found: Vec<pdfcraft_engine::HeaderFooterMark>,
+    pub older_pages: Vec<usize>,
+    /// The header and footer added last to the current page (see `Document::newest_header_footer`).
+    pub newest: Option<Option<HeaderFooter>>,
+}
+
+impl MarksDraft {
+    /// Update opens on the newest header and footer of the current page, or else the document's
+    /// last. With none to choose (or for Add, `None`), the draft is left as it is.
+    pub fn update_choices(&mut self, choices: Option<UpdateChoices>) {
+        self.updating = None;
+        self.range_kept = false;
+        let Some(UpdateChoices { doc, found, older_pages, newest }) = choices else {
+            self.update_doc = None;
+            self.header_footers.clear();
+            self.older_pages.clear();
+            return;
+        };
+        self.update_doc = Some(doc);
+        self.header_footers = found;
+        self.older_pages = older_pages;
+        match newest {
+            Some(Some(settings)) => match self.header_footers.iter().position(|m| m.settings == settings) {
+                Some(i) => self.choose_header_footer(i),
+                None => self.choose_last(),
+            },
+            Some(None) if !self.older_pages.is_empty() => self.choose_older(),
+            _ => self.choose_last(),
+        }
+    }
+
+    fn choose_last(&mut self) {
+        match self.header_footers.len().checked_sub(1) {
+            Some(i) => self.choose_header_footer(i),
+            None if !self.older_pages.is_empty() => self.choose_older(),
+            None => {}
+        }
+    }
+
+    /// Fill the dialog with `which`, as [`Self::choose_header_footer`] or [`Self::choose_older`].
+    pub fn choose(&mut self, which: Updating) {
+        match which {
+            Updating::Recorded(i) => self.choose_header_footer(i),
+            Updating::Older => self.choose_older(),
+        }
+    }
+
+    /// Fill the dialog with header and footer `i`.
+    pub fn choose_header_footer(&mut self, i: usize) {
+        let Some(mark) = self.header_footers.get(i) else { return };
+        self.hf = mark.settings.clone();
+        self.range = range_around(&mark.pages);
+        self.updating = Some(Updating::Recorded(i));
+        self.range_kept = true;
+        self.preview = None;
+    }
+
+    /// Choose the headers and footers that record no settings. Their settings can't be read
+    /// back, so the dialog keeps what it shows.
+    pub fn choose_older(&mut self) {
+        if self.older_pages.is_empty() {
+            return;
+        }
+        self.range = range_around(&self.older_pages);
+        self.updating = Some(Updating::Older);
+        self.range_kept = true;
+        self.preview = None;
+    }
+
+    /// Whether `which` is one of the choices Update offers.
+    fn offers(&self, which: Updating) -> bool {
+        match which {
+            Updating::Recorded(i) => i < self.header_footers.len(),
+            Updating::Older => !self.older_pages.is_empty(),
+        }
+    }
+
+    /// How many headers and footers Update can choose between.
+    fn update_choice_count(&self) -> usize {
+        self.header_footers.len() + usize::from(!self.older_pages.is_empty())
+    }
+
+    /// The header and footer OK replaces alone.
+    fn updated(&self) -> Option<&pdfcraft_engine::HeaderFooterMark> {
+        match self.updating? {
+            Updating::Recorded(i) => self.header_footers.get(i),
+            Updating::Older => None,
+        }
+    }
+
+    /// The pages (0-based) of the header and footer being updated.
+    fn chosen_pages(&self) -> Option<&[usize]> {
+        match self.updating? {
+            Updating::Recorded(_) => self.updated().map(|m| m.pages.as_slice()),
+            Updating::Older => Some(&self.older_pages),
+        }
+    }
+
+    /// The range was changed by hand: OK now means the pages it shows.
+    pub fn range_changed(&mut self) {
+        self.range_kept = false;
+    }
+
+    /// The pages (0-based) OK applies to, in a document of `count` pages: those of the header
+    /// and footer being updated while its range is kept, else those the range selects.
+    pub fn pages(&self, count: usize, current: usize, selection: &[usize]) -> Vec<usize> {
+        match self.chosen_pages() {
+            Some(pages) if self.replace && self.range_kept => pages.iter().copied().filter(|&p| p < count).collect(),
+            _ => self.range.pages(count, current, selection),
+        }
+    }
+
+    /// Update read its choices from another document than `doc`: OK must not apply them there.
+    pub fn update_is_for_another(&self, doc: DocId) -> bool {
+        self.replace && self.updating.is_some() && self.update_doc.is_some_and(|d| d != doc)
+    }
+
+    /// The header and footer Update's preview takes away alone, with its place in the list, or
+    /// `None` when it takes away every header and footer on the page (Add, an older one, or
+    /// another kind).
+    fn removed_alone(&self, kind: MarkKind) -> Option<(usize, &HeaderFooter)> {
+        match (kind, self.updating?) {
+            (MarkKind::HeaderFooter, Updating::Recorded(i)) if self.replace => self.header_footers.get(i).map(|m| (i, &m.settings)),
+            _ => None,
+        }
+    }
+}
+
+fn older_header_footer_label(pages: &[usize]) -> String {
+    let pages = pages_phrase(pages, tl!("Page {pages}"), tl!("Pages {pages}"));
+    format!("{pages}: {}", tl!("an older header and footer (replaced with all others on those pages)"))
+}
+
+/// What the Update dialog calls a header and footer: its pages and the start of its text.
+fn header_footer_label(mark: &pdfcraft_engine::HeaderFooterMark) -> String {
+    const SHOWN_CHARS: usize = 40;
+    let pages = pages_phrase(&mark.pages, tl!("Page {pages}"), tl!("Pages {pages}"));
+    let text = mark.settings.text.iter().find(|t| !t.trim().is_empty()).map_or("", |t| t.trim());
+    let mut shown: String = text.chars().take(SHOWN_CHARS).collect();
+    if text.chars().nth(SHOWN_CHARS).is_some() {
+        shown.push('…');
+    }
+    format!("{pages}: {shown}")
+}
+
+/// The choices of Update's "Which header and footer" row, when there is more than one.
+fn which_choices(d: &MarksDraft) -> Option<Vec<(String, String)>> {
+    if !d.replace || d.update_choice_count() < 2 {
+        return None;
+    }
+    let recorded = d.header_footers.iter().enumerate().map(|(i, m)| (Updating::Recorded(i).id(), header_footer_label(m)));
+    let older = (!d.older_pages.is_empty()).then(|| (Updating::Older.id(), older_header_footer_label(&d.older_pages)));
+    Some(recorded.chain(older).collect())
 }
 
 const PAGE_FORMATS: [&str; 5] = ["<<1>>", "<<1 of n>>", "<<1/n>>", "<<Page 1>>", "<<Page 1 of n>>"];
@@ -254,29 +468,27 @@ fn background_tint(d: &MarksDraft, found: Option<Backdrop>) -> Color32 {
     if hidden { Color32::WHITE } else { behind(d.bg.color, d.bg.opacity) }
 }
 
-/// The page (0-based) the preview shows: the current one when the range selects it, otherwise the
-/// first page the range selects (the current one again when it selects none).
-fn preview_page(range: &PageRange, current: usize, count: usize, selection: &[usize]) -> usize {
-    let pages = range.pages(count, current, selection);
+/// The page (0-based) the preview shows: `current` when OK applies to it (`pages`), otherwise the
+/// first page it applies to (`current` again when it applies to none).
+fn preview_page(pages: &[usize], current: usize) -> usize {
     if pages.contains(&current) { current } else { pages.first().copied().unwrap_or(current) }
 }
 
 /// [`preview_page`] for the page stepped to (`stepped`), or the current page if none. A page
 /// stepped to that the range leaves out is replaced by the page shown, so widening the range again
 /// keeps that page rather than jumping back.
-fn shown_preview(range: &PageRange, stepped: &mut Option<usize>, current: usize, count: usize, selection: &[usize]) -> usize {
-    let shown = preview_page(range, stepped.unwrap_or(current), count, selection);
+fn shown_preview(pages: &[usize], stepped: &mut Option<usize>, current: usize) -> usize {
+    let shown = preview_page(pages, stepped.unwrap_or(current));
     if stepped.is_some() {
         *stepped = Some(shown);
     }
     shown
 }
 
-/// The page the preview steps to from `shown`: the range's next page after it (`forward`) or the
-/// last one before it, or `None` at either end.
-fn step_preview(range: &PageRange, shown: usize, count: usize, current: usize, selection: &[usize], forward: bool) -> Option<usize> {
-    let pages = range.pages(count, current, selection);
-    if forward { pages.into_iter().find(|&p| p > shown) } else { pages.into_iter().rev().find(|&p| p < shown) }
+/// The page the preview steps to from `shown`: the next page OK applies to after it (`forward`)
+/// or the last one before it, or `None` at either end.
+fn step_preview(pages: &[usize], shown: usize, forward: bool) -> Option<usize> {
+    if forward { pages.iter().copied().find(|&p| p > shown) } else { pages.iter().rev().copied().find(|&p| p < shown) }
 }
 
 /// The first character of the dialog's text that applying would refuse (the standard fonts can't
@@ -296,9 +508,12 @@ fn mark_file(d: &MarksDraft) -> Option<pdfcraft_engine::MarkFile> {
 
 /// The edit the dialog's OK makes.
 pub fn edit(d: &MarksDraft, kind: MarkKind, count: usize, current: usize, selection: &[usize]) -> Edit {
-    let pages = d.range.pages(count, current, selection);
+    let pages = d.pages(count, current, selection);
     match kind {
-        MarkKind::HeaderFooter => Edit::AddHeaderFooter { pages, settings: d.hf.clone(), replace: d.replace },
+        MarkKind::HeaderFooter => match d.updated().filter(|_| d.replace) {
+            Some(mark) => Edit::UpdateHeaderFooter { old: mark.settings.clone(), pages, settings: d.hf.clone() },
+            None => Edit::AddHeaderFooter { pages, settings: d.hf.clone(), replace: d.replace },
+        },
         MarkKind::Watermark => {
             let mut wm = d.wm.clone();
             if d.fit {
@@ -371,6 +586,11 @@ fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFiel
             f.set("date_format", FieldValue::Text(d.date_format.to_string()));
             f.set("hf.start", FieldValue::Int(i64::from(d.hf.start_number)));
             f.set("shrink", FieldValue::Bool(d.hf.shrink));
+            if let Some(which) = d.updating.filter(|_| d.replace) {
+                f.set("hf.which", FieldValue::Text(which.id()));
+                // Not a row: whether the range is still the one the choice filled in.
+                f.set("hf.range_kept", FieldValue::Bool(d.range_kept));
+            }
         }
         MarkKind::Watermark | MarkKind::Background => {
             f.set("source", FieldValue::Text(source_id(kind, d.use_file).into()));
@@ -435,8 +655,18 @@ fn read_fields(d: &mut MarksDraft, f: &DialogFields, kind: MarkKind, m: &MarginU
             d.focused_box = f.int("hf.focused").map_or(d.focused_box, |k| (k.max(0) as usize).min(5));
             d.page_format = f.text("page_format").and_then(|k| k.parse().ok()).filter(|k| *k < PAGE_FORMATS.len()).unwrap_or(d.page_format);
             d.date_format = f.text("date_format").and_then(|k| k.parse().ok()).filter(|k| *k < DATE_FORMATS.len()).unwrap_or(d.date_format);
-            d.hf.start_number = f.int("hf.start").map_or(d.hf.start_number, |n| n.clamp(1, 999_999) as u32);
+            // Up to what applying accepts, not what the row steps to: an existing header and footer keeps its number.
+            d.hf.start_number = f.int("hf.start").map_or(d.hf.start_number, |n| n.clamp(1, i64::from(u32::MAX)) as u32);
             d.hf.shrink = f.bool("shrink").unwrap_or(d.hf.shrink);
+            if d.replace {
+                let which = f.text("hf.which").and_then(Updating::from_id);
+                if let Some(which) = which.filter(|w| d.offers(*w)) {
+                    d.updating = Some(which);
+                }
+                // Kept until the range differs from the one the choice filled in, and not again after that.
+                d.range_kept =
+                    d.updating.is_some() && f.bool("hf.range_kept").unwrap_or(d.range_kept) && d.chosen_pages().map(range_around) == Some(d.range);
+            }
         }
         MarkKind::Watermark | MarkKind::Background => {
             d.use_file = f.text("source") == Some("file");
@@ -484,7 +714,7 @@ struct Notes {
 /// The notes for the draft `d` read from the dialog's values; `has_file` is whether the file row
 /// holds a name.
 fn notes_of(kind: MarkKind, d: &MarksDraft, has_file: bool, g: &Geometry, selection: &[usize]) -> Notes {
-    let applies = d.range.pages(g.count, g.current, selection).len();
+    let applies = d.pages(g.count, g.current, selection).len();
     let refused = undrawable(kind, d);
     let ready = refused.is_none()
         && match kind {
@@ -576,11 +806,15 @@ fn file_rows(rows: &mut Vec<Param>) {
     );
 }
 
-/// The rows of the dialog for `kind`.
-fn rows(kind: MarkKind, g: &Geometry) -> Vec<Param> {
+/// The rows of the dialog for `kind`; `which` are Update's choices of header and footer.
+fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec<Param> {
     let mut rows = Vec::new();
     match kind {
         MarkKind::HeaderFooter => {
+            if let Some(which) = which {
+                let first = which.first().map_or("", |(id, _)| id.as_str());
+                rows.push(Param::new("hf.which", tl!("Which header and footer:"), choice(which.iter().cloned(), first)));
+            }
             rows.push(Param::new("font", tl!("Font:"), choice(FACES.iter().map(|(id, f)| ((*id).to_string(), f.label().to_string())), "helvetica")));
             rows.push(Param::number("hf.size", tl!("Size"), 12.0, 0.5, 1).bounds(Some(4.0), Some(72.0)).beside_previous());
             rows.push(Param::new("hf.underline", tl!("Underline"), ParamKind::bool(false)).beside_previous());
@@ -687,9 +921,19 @@ fn title(kind: MarkKind, replace: bool) -> String {
     }
 }
 
-/// What a render job is for: the document version, the kind of mark taken away, the page and the
-/// scale (×1000) it is drawn at.
-type RenderKey = (DocId, u64, &'static str, usize, u32);
+/// What a render job is for: the document version, the kind of mark taken away, whether it is the
+/// picture over the draft ([`Layers`]), the page and the scale (×1000) it is drawn at.
+type RenderKey = (DocId, u64, Removed, bool, usize, u32);
+
+/// An Update preview's pages, made once per document version and choice of header and footer:
+/// those under the draft and, for one header and footer alone, what OK keeps drawn over it, on
+/// transparent pages. `None` where there is nothing to take away or draw over, or it can't be made.
+type Layers = ((DocId, u64, Removed), Option<SharedUnmarked>, Option<SharedUnmarked>);
+
+/// What an Update preview takes away: every mark of the dialog's kind (`None`), or the one
+/// header and footer at that place in [`MarksDraft::header_footers`] (#5785). Choosing another
+/// header and footer draws the page again, without that one and with the others.
+type Removed = (&'static str, Option<usize>);
 
 /// The dialog's preview work while it is open: the backdrop check, the pages of an Update drawn
 /// without the marks they replace, and what the rows are told. Dropping it (the dialog closed)
@@ -698,9 +942,8 @@ pub struct MarksPreview {
     kind: MarkKind,
     backdrops: JobQueue<BackdropKey, Result<Vec<Option<Backdrop>>, String>>,
     renders: JobQueue<RenderKey, Result<egui::ColorImage, String>>,
-    /// The document without its marks of `kind`, made once per document version: `None` inside
-    /// when it has none or can't be made.
-    unmarked: Option<((DocId, u64), Option<SharedUnmarked>)>,
+    /// The document without what Update replaces, and what it keeps over the draft.
+    unmarked: Option<Layers>,
     pictures: HashMap<RenderKey, egui::TextureHandle>,
     failed: HashSet<RenderKey>,
 }
@@ -753,19 +996,36 @@ impl MarksPreview {
         n
     }
 
-    /// The picture of `page` without the marks of this dialog's kind, for Update: `None` when the
-    /// thumbnail already is that (Add, no such marks, the pages can't be prepared, or `page` failed
-    /// to render). `near` are the pages a step goes to, rendered ahead.
-    fn unmarked_picture(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, page: usize, near: &[usize]) -> Option<PreviewState> {
-        let key = (doc.id, doc.edit_generation());
+    /// The picture of `page` without what Update replaces: the marks of this dialog's kind, or
+    /// only the header and footer `alone` names (its place in the list and its settings), so the
+    /// others OK keeps on the page stay in the picture. With `alone`, OK puts the new one in the
+    /// old one's place, so the picture stops there and the texture beside it, when ready, is what
+    /// is drawn after it, for the preview to paint over the draft. `None` when the thumbnail
+    /// already is that (no such marks, the pages can't be prepared, or `page` failed to render).
+    /// `near` are the pages a step goes to, rendered ahead.
+    fn unmarked_picture(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &pdfcraft_engine::Document,
+        alone: Option<(usize, &HeaderFooter)>,
+        page: usize,
+        near: &[usize],
+    ) -> Option<(PreviewState, Option<egui::TextureId>)> {
+        let removed: Removed = (dialog_key(self.kind), alone.map(|(i, _)| i));
+        let key = (doc.id, doc.edit_generation(), removed);
         if self.unmarked.as_ref().map(|u| u.0) != Some(key) {
             self.pictures.clear();
             self.failed.clear();
             self.renders.reprioritize(|_, _| None);
-            let pages = doc.without_marks(self.kind).ok().flatten().map(|p| Arc::new(Mutex::new(p)));
-            self.unmarked = Some((key, pages));
+            let (under, over) = match alone {
+                Some((_, settings)) => (doc.without_header_footer(settings), doc.over_header_footer(settings)),
+                None => (doc.without_marks(self.kind), Ok(None)),
+            };
+            let shared = |pages: Result<Option<_>, String>| pages.ok().flatten().map(|p| Arc::new(Mutex::new(p)));
+            self.unmarked = Some((key, shared(under), shared(over)));
         }
-        let pages = self.unmarked.as_ref()?.1.clone()?;
+        let (_, under, over) = self.unmarked.clone()?;
+        let layers: Vec<(bool, SharedUnmarked)> = std::iter::once((false, under?)).chain(over.map(|o| (true, o))).collect();
         while let Some(done) = self.renders.try_recv() {
             match done.result {
                 Ok(image) => {
@@ -776,23 +1036,27 @@ impl MarksPreview {
                 }
             }
         }
-        let label = dialog_key(self.kind);
         // At the preview's size in pixels.
-        let want = |p: usize| {
+        let want = |over: bool, p: usize| {
             let size = doc.info.pages.get(p)?;
             let scale = PREVIEW_SIDE * ctx.pixels_per_point() / size.width.max(size.height).max(1.0);
-            Some(((doc.id, doc.edit_generation(), label, p, (scale * 1000.0) as u32), scale))
+            Some(((doc.id, doc.edit_generation(), removed, over, p, (scale * 1000.0) as u32), scale))
         };
-        let (shown, _) = want(page)?;
-        let ahead: Vec<(RenderKey, f32)> = near.iter().filter_map(|&p| want(p)).collect();
-        let wanted: Vec<RenderKey> = std::iter::once(shown).chain(ahead.iter().map(|(k, _)| *k)).collect();
-        for (key, scale) in std::iter::once(want(page)?).chain(ahead) {
+        let (shown, _) = want(false, page)?;
+        let jobs: Vec<(RenderKey, f32, &SharedUnmarked)> = layers
+            .iter()
+            .flat_map(|(over, pages)| {
+                std::iter::once(page).chain(near.iter().copied()).filter_map(move |p| want(*over, p).map(|(k, s)| (k, s, pages)))
+            })
+            .collect();
+        let wanted: Vec<RenderKey> = jobs.iter().map(|(k, ..)| *k).collect();
+        for (key, scale, pages) in jobs {
             if self.pictures.contains_key(&key) || self.failed.contains(&key) || self.renders.contains(&key) {
                 continue;
             }
-            let priority = if key == shown { Priority::VISIBLE } else { Priority::NEAR };
-            let pages = Arc::clone(&pages);
-            let page = key.3;
+            let priority = if key.4 == page { Priority::VISIBLE } else { Priority::NEAR };
+            let pages = Arc::clone(pages);
+            let page = key.4;
             self.renders.submit(key, priority, move |cancel| {
                 if cancel.is_cancelled() {
                     return Err("cancelled".to_string());
@@ -809,10 +1073,12 @@ impl MarksPreview {
         if self.failed.contains(&shown) {
             return None;
         }
-        Some(match self.pictures.get(&shown) {
+        let picture = match self.pictures.get(&shown) {
             Some(handle) => PreviewState::Ready(egui::load::SizedTexture::from_handle(handle)),
             None => PreviewState::Pending(None),
-        })
+        };
+        let over = want(true, page).and_then(|(k, _)| self.pictures.get(&k)).map(egui::TextureHandle::id);
+        Some((picture, over))
     }
 }
 
@@ -835,8 +1101,9 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
     }
 }
 
-/// The marks laid out on the preview's page: what the preview closure drew over the picture.
-fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64)) -> SharedOverlay {
+/// The marks laid out on the preview's page: what the preview closure drew over the picture, and
+/// `over` over them, the picture of what OK keeps drawn over an updated header and footer.
+fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>) -> SharedOverlay {
     let hf = d.hf.clone();
     let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
     let file_name = d.file.as_ref().map(|f| f.0.clone());
@@ -869,6 +1136,9 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64)) -> SharedOverlay {
                     let size = (hf.font_size as f32 * s).max(5.0);
                     let font = if hf.font == FontFamily::Courier { egui::FontId::monospace(size) } else { egui::FontId::proportional(size) };
                     p.text(pos2(x, y), align, shown, font, rgb32(hf.color));
+                }
+                if let Some(texture) = over {
+                    cx.with_draw(|draw| draw.texture(r, texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
                 }
             }
             MarkKind::Watermark if use_file => {
@@ -919,12 +1189,21 @@ impl PdfCraftApp {
         let current = self.views.get(index).map_or(0, |v| v.current());
         let selection = self.selected_pages(index);
         self.marks_draft.replace = replace;
+        // Update of a header and footer offers each one in the document (#5785); every other opening, none.
+        let choices = (kind == MarkKind::HeaderFooter && replace).then(|| self.session.get(id)).flatten().map(|d| UpdateChoices {
+            doc: id,
+            found: d.header_footers(),
+            older_pages: d.unrecorded_header_footer_pages(),
+            newest: d.newest_header_footer(current),
+        });
+        self.marks_draft.update_choices(choices);
         self.marks_draft.opened(kind);
         self.marks_draft.preview = None;
         let units = MarginUnits::of(self.units);
         let geometry = Geometry { count, current, units };
         let fields = opening_fields(&self.marks_draft, kind, &units);
         let base = self.marks_draft.clone();
+        let which = which_choices(&base);
         let heading = title(kind, replace);
         // Passed inline: a closure made apart from the call gets one lifetime for its argument and result.
         // PLAN: assumed `self.dialogs: DialogHost`, `self.host`/`self.wake` (pdf-hub-w1 note 11)
@@ -935,7 +1214,8 @@ impl PdfCraftApp {
             let notes = notes_of(kind, &draft, has_file, &geometry, &selection);
             let applies = notes.applies;
             let refusal = notes.reason.clone();
-            let mut dialog = ParamDialog::new(dialog_key(kind), heading.clone(), rows(kind, &geometry))
+            let alone = draft.removed_alone(kind).is_some();
+            let mut dialog = ParamDialog::new(dialog_key(kind), heading.clone(), rows(kind, &geometry, which.as_deref()))
                 .values(craft::ui::contract::Bind::bound(fields))
                 .previews(true)
                 .ok_enabled(notes.ready)
@@ -954,7 +1234,9 @@ impl PdfCraftApp {
                         Text::new(reason.clone()).tone(craft::theme::variant::Tone::Bad).show(ui);
                     }
                     Text::new(applies).show(ui);
-                    if replace {
+                    if alone {
+                        Text::new(tl!("Replaces this header and footer, and no other.")).show(ui);
+                    } else if replace {
                         Text::new(tl!("Replaces the existing one on those pages.")).show(ui);
                     }
                 });
@@ -1055,31 +1337,48 @@ impl PdfCraftApp {
         let source = crate::canvas::pictures::DocPages::new(&self.session, doc_id).revisions(&self.views[index].revisions);
         let units = MarginUnits::of(self.units);
         let d = &mut self.marks_draft;
+        let was = d.updating;
         read_fields(d, &fields, kind, &units);
+        // Another header and footer chosen: the dialog fills in from it. A range changed from the one it filled in
+        // is meant as shown from then on.
+        let refill = match d.updating {
+            Some(which) if d.updating != was => {
+                d.choose(which);
+                Some(opening_fields(d, kind, &units))
+            }
+            _ => None,
+        };
+        let range_left = fields.bool("hf.range_kept") == Some(true) && !d.range_kept;
 
         if let Some(step) = step {
-            let shown = shown_preview(&d.range, &mut d.preview, current, count, &selection);
+            let shown = shown_preview(&d.pages(count, current, &selection), &mut d.preview, current);
             let forward = step == PagerStep::Next;
-            d.preview = step_preview(&d.range, shown, count, current, &selection, forward).or(d.preview);
+            d.preview = step_preview(&d.pages(count, current, &selection), shown, forward).or(d.preview);
         }
-        let pages = d.range.pages(count, current, &selection);
-        let target = shown_preview(&d.range, &mut d.preview, current, count, &selection);
+        let pages = d.pages(count, current, &selection);
+        let target = shown_preview(&pages, &mut d.preview, current);
         let size = doc.info.pages.get(target).map(|p| (f64::from(p.width), f64::from(p.height)));
-        let back = step_preview(&d.range, target, count, current, &selection, false);
-        let next = step_preview(&d.range, target, count, current, &selection, true);
+        let back = step_preview(&pages, target, false);
+        let next = step_preview(&pages, target, true);
 
         let backdrops = (kind == MarkKind::Background).then(|| preview.check_backdrops(d, doc, &pages));
         let near: Vec<usize> = back.into_iter().chain(next).collect();
-        let picture = match preview.unmarked_picture_for(ctx, doc, d.replace, target, &near) {
-            Some(state) => state,
-            None => thumbnail_picture(ctx, &source, target, &near),
+        let (picture, over) = match preview.unmarked_picture_for(ctx, doc, d.replace, d.removed_alone(kind), target, &near) {
+            Some(layers) => layers,
+            None => (thumbnail_picture(ctx, &source, target, &near), None),
         };
         let tint =
             (kind == MarkKind::Background && !d.use_file).then(|| DataColor::new(background_tint(d, d.backdrops.found(doc, target).flatten())));
 
         let pager = PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page };
-        let overlay = size.map(|size| overlay(kind, d, size));
+        let overlay = size.map(|size| overlay(kind, d, size, over));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            for (key, value) in refill.iter().flat_map(DialogFields::iter) {
+                dialog.set_field(key, value.clone());
+            }
+            if range_left {
+                dialog.set_field("hf.range_kept", FieldValue::Bool(false));
+            }
             dialog.set_preview(Some(picture));
             dialog.set_preview_pager(Some(pager));
             dialog.set_preview_overlay(overlay);
@@ -1099,6 +1398,12 @@ impl PdfCraftApp {
         let selection = self.selected_pages(index);
         let units = MarginUnits::of(self.units);
         read_fields(&mut self.marks_draft, &answer.fields, kind, &units);
+        // Update's choices were read from one document: another brought forward since (an OS open request, say) may
+        // hold a header and footer with the same settings.
+        if self.marks_draft.update_is_for_another(id) {
+            self.notify_tr("Another document came forward: open Update Header and Footer again on this one");
+            return;
+        }
         let edit = edit(&self.marks_draft, kind, count, current, &selection);
         self.apply_edit(ctx, edit);
     }
@@ -1126,10 +1431,11 @@ impl MarksPreview {
         ctx: &egui::Context,
         doc: &pdfcraft_engine::Document,
         replace: bool,
+        alone: Option<(usize, &HeaderFooter)>,
         page: usize,
         near: &[usize],
-    ) -> Option<PreviewState> {
-        if replace { self.unmarked_picture(ctx, doc, page, near) } else { None }
+    ) -> Option<(PreviewState, Option<egui::TextureId>)> {
+        if replace { self.unmarked_picture(ctx, doc, alone, page, near) } else { None }
     }
 }
 
@@ -1141,6 +1447,115 @@ type SharedUnmarked = Arc<Mutex<pdfcraft_engine::UnmarkedPages>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mark(pages: Vec<usize>, text: &str) -> pdfcraft_engine::HeaderFooterMark {
+        let mut settings = HeaderFooter::default();
+        settings.text[1] = text.into();
+        pdfcraft_engine::HeaderFooterMark { pages, settings }
+    }
+
+    fn updating(found: Vec<pdfcraft_engine::HeaderFooterMark>, older_pages: Vec<usize>, newest: Option<Option<HeaderFooter>>) -> MarksDraft {
+        let mut d = MarksDraft { replace: true, ..MarksDraft::default() };
+        d.update_choices(Some(UpdateChoices { doc: DocId(1), found, older_pages, newest }));
+        d
+    }
+
+    #[test]
+    fn update_applies_to_a_marks_own_pages_until_the_range_is_changed() {
+        let mut d = updating(vec![mark(vec![0, 1, 4], "Gappy")], vec![], None);
+        assert_eq!(d.range, PageRange { scope: PageScope::Range, from: 1, to: Some(5), subset: Subset::All });
+        assert_eq!(d.pages(5, 0, &[]), [0, 1, 4], "pages 1, 2 and 5, which no range shows");
+        d.range_changed();
+        assert_eq!(d.pages(5, 0, &[]), [0, 1, 2, 3, 4], "what the range shows is meant once it is changed");
+        assert!(matches!(edit(&d, MarkKind::HeaderFooter, 5, 0, &[]), Edit::UpdateHeaderFooter { pages, .. } if pages == [0, 1, 2, 3, 4]));
+    }
+
+    /// The dialog's fields carry the choice and whether the range is still the one it filled in,
+    /// so the build pass, the host pass and OK read the same pages.
+    #[test]
+    fn the_fields_keep_the_choice_and_the_kept_range() {
+        let units = MarginUnits { per: 1.0, kind: UnitKind::Points, decimals: 1 };
+        let d = updating(vec![mark(vec![0, 2], "Odd"), mark(vec![1], "Two")], vec![], None);
+        assert_eq!((d.updating, d.range.subset), (Some(Updating::Recorded(1)), Subset::All), "the last, with none newest on the page");
+        let mut f = opening_fields(&d, MarkKind::HeaderFooter, &units);
+        f.set("hf.which", FieldValue::Text("recorded.0".into()));
+        let mut read = d.clone();
+        read_fields(&mut read, &f, MarkKind::HeaderFooter, &units);
+        assert_eq!(read.updating, Some(Updating::Recorded(0)));
+        assert!(!read.range_kept, "the range shown is still the last one's until the dialog fills in the choice");
+        read.choose(Updating::Recorded(0));
+        let f = opening_fields(&read, MarkKind::HeaderFooter, &units);
+        let mut again = read.clone();
+        read_fields(&mut again, &f, MarkKind::HeaderFooter, &units);
+        assert_eq!((again.updating, again.range_kept, again.range.subset), (Some(Updating::Recorded(0)), true, Subset::Odd));
+        assert_eq!(again.pages(3, 0, &[]), [0, 2]);
+        // A choice the dialog doesn't offer is ignored.
+        let mut f = f;
+        f.set("hf.which", FieldValue::Text("recorded.9".into()));
+        read_fields(&mut again, &f, MarkKind::HeaderFooter, &units);
+        assert_eq!(again.updating, Some(Updating::Recorded(0)));
+        assert_eq!(Updating::from_id(&Updating::Older.id()), Some(Updating::Older));
+    }
+
+    #[test]
+    fn update_opens_on_the_newest_on_the_page_and_offers_older_ones_too() {
+        let found = vec![mark(vec![0], "First"), mark(vec![0], "Second")];
+        let d = updating(found.clone(), vec![], Some(Some(found[0].settings.clone())));
+        assert_eq!(d.updating, Some(Updating::Recorded(0)), "the newest on the page, not the last listed");
+        assert_eq!(which_choices(&d).map(|c| c.len()), Some(2));
+        // An older header and footer on page 1 (no settings) and a recorded one on page 2.
+        let mut d = updating(vec![mark(vec![1], "Recorded")], vec![0], Some(None));
+        assert_eq!((d.update_choice_count(), d.updating), (2, Some(Updating::Older)));
+        assert_eq!(d.pages(2, 0, &[]), [0]);
+        assert!(matches!(edit(&d, MarkKind::HeaderFooter, 2, 0, &[]), Edit::AddHeaderFooter { replace: true, .. }), "replaced page-wide");
+        d.choose_header_footer(0);
+        assert!(matches!(edit(&d, MarkKind::HeaderFooter, 2, 0, &[]), Edit::UpdateHeaderFooter { .. }));
+        let one = updating(vec![mark(vec![0], "Only")], vec![], None);
+        assert_eq!(which_choices(&one), None, "nothing to choose between");
+    }
+
+    /// FredApps on #6352: Update's preview takes away the header and footer it replaces and
+    /// keeps the others on the page, as OK does; an older one goes page-wide, as OK does too.
+    #[test]
+    fn the_preview_takes_away_what_ok_replaces() {
+        let found = vec![mark(vec![0], "First"), mark(vec![0], "Second")];
+        let mut d = updating(found.clone(), vec![1], None);
+        d.choose_header_footer(0);
+        assert_eq!(d.removed_alone(MarkKind::HeaderFooter), Some((0, &found[0].settings)));
+        d.choose_header_footer(1);
+        assert_eq!(d.removed_alone(MarkKind::HeaderFooter), Some((1, &found[1].settings)), "another choice, another picture");
+        d.choose_older();
+        assert_eq!(d.removed_alone(MarkKind::HeaderFooter), None, "an older one is replaced with every other on its pages");
+        d.choose_header_footer(0);
+        assert_eq!(d.removed_alone(MarkKind::Watermark), None);
+        d.replace = false;
+        assert_eq!(d.removed_alone(MarkKind::HeaderFooter), None, "Add takes nothing away");
+    }
+
+    #[test]
+    fn update_is_refused_on_another_document() {
+        let d = updating(vec![mark(vec![0], "Mine")], vec![], None);
+        assert!(!d.update_is_for_another(DocId(1)));
+        assert!(d.update_is_for_another(DocId(2)));
+        let mut add = d.clone();
+        add.update_choices(None);
+        assert!(!add.update_is_for_another(DocId(2)), "Add has no document of its own");
+    }
+
+    #[test]
+    fn the_preview_steps_through_the_pages_ok_applies_to() {
+        let pages = [0, 2, 4];
+        assert_eq!(preview_page(&pages, 2), 2, "the current page when OK applies to it");
+        assert_eq!(preview_page(&pages, 1), 0, "otherwise the first page");
+        assert_eq!(preview_page(&[], 1), 1, "the current page when it applies to none");
+        assert_eq!(step_preview(&pages, 0, true), Some(2));
+        assert_eq!(step_preview(&pages, 4, true), None, "the last page has no next");
+        assert_eq!(step_preview(&pages, 1, false), Some(0));
+        assert_eq!(step_preview(&pages, 0, false), None, "the first page has no previous");
+        let mut stepped = Some(3);
+        assert_eq!(shown_preview(&pages, &mut stepped, 0), 0, "a page stepped to that OK leaves out");
+        assert_eq!(stepped, Some(0));
+    }
 
     #[test]
     fn text_applying_would_refuse_is_caught_in_the_dialog() {
