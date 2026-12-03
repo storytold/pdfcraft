@@ -1054,7 +1054,7 @@ struct Builder<'a> {
     /// last row of pictures written as a table, with its pictures, while a table may still join
     /// it as their captions.
     pending_pictures: Vec<&'a Image>,
-    picture_row: Option<(usize, Vec<&'a Image>)>,
+    picture_row: Option<(usize, Vec<&'a Image>, Vec<String>)>,
     page_size: (f64, f64),
     /// While a header or footer part is built: the representative page's number, which a run
     /// holding it turns into a `PAGE` field.
@@ -1183,17 +1183,24 @@ impl<'a> Builder<'a> {
             if let Some(im) = ims.pop()
                 && let Some(media) = self.add_media(im)
             {
-                let mut p = picture(media, im, sec);
-                p.props.align = geometry::align(im.rect, column(sec));
-                if let Some(gap) = above.map(|y| y - im.rect[3]).filter(|g| g.is_finite() && *g > 0.0) {
-                    p.props.space_before = Some(layout_number(gap.min(MAX_SPACE)) as f32);
-                }
-                self.prev_bottom = Some(im.rect[1]).filter(|y| y.is_finite());
-                self.body.push(Block::Para(p));
+                self.lone_picture(media, im, above, sec);
             }
             return;
         }
         ims.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        // Each picture is added once: when one of them can't be, the others still go in, each a
+        // paragraph of its own, and none takes the media budget twice.
+        let media: Vec<Option<String>> = ims.iter().map(|im| self.add_media(im)).collect();
+        if media.iter().any(Option::is_none) {
+            let mut above = above;
+            for (im, key) in ims.iter().zip(media) {
+                if let Some(key) = key {
+                    self.lone_picture(key, im, above.take(), sec);
+                }
+            }
+            return;
+        }
+        let media: Vec<String> = media.into_iter().flatten().collect();
         // Cells meet halfway between pictures and keep as much room outside the outer ones.
         let mids: Vec<f64> = ims.windows(2).map(|w| (w[0].rect[2] + w[1].rect[0]) / 2.0).collect();
         let first = ims.first().map_or(0.0, |im| im.rect[0] - (mids.first().copied().unwrap_or(im.rect[2]) - im.rect[2]).max(0.0));
@@ -1202,7 +1209,7 @@ impl<'a> Builder<'a> {
         edges.extend(mids);
         edges.push(last);
         let widths: Vec<f32> = edges.windows(2).map(|w| (((w[1] - w[0]).max(20.0) * 20.0).round().clamp(60.0, 31680.0) / 20.0) as f32).collect();
-        let Some(row) = self.picture_cells(&ims, &widths, sec) else { return };
+        let row = picture_cells(&ims, &media, &widths, sec);
         let none = Some(Border::default());
         let props = TableProps {
             borders: Some(Borders { top: none, left: none, bottom: none, right: none, between: none, inside_v: none }),
@@ -1212,26 +1219,19 @@ impl<'a> Builder<'a> {
             ..TableProps::default()
         };
         self.body.push(Block::Table(craft_wordmodel::Table { props, grid: widths, rows: vec![row], ..Default::default() }));
-        self.picture_row = Some((self.body.len() - 1, ims));
+        self.picture_row = Some((self.body.len() - 1, ims, media));
     }
 
-    /// A row of cells of `widths`, each holding one of `ims` centred and scaled to fit; `None`
-    /// when a picture can't be embedded.
-    fn picture_cells(&mut self, ims: &[&'a Image], widths: &[f32], sec: &SectionProps) -> Option<craft_wordmodel::Row> {
-        let mut cells = Vec::with_capacity(ims.len());
-        for (im, w) in ims.iter().zip(widths) {
-            let media = self.add_media(im)?;
-            let cell_sec = SectionProps { page_w: *w, margin_left: 0.0, margin_right: 0.0, ..sec.clone() };
-            let mut p = picture(media, im, &cell_sec);
-            p.props.align = Some(Align::Center);
-            p.props.space_after = Some(0.0);
-            cells.push(craft_wordmodel::Cell {
-                props: CellProps { width: Some(*w), ..CellProps::default() },
-                blocks: vec![craft_wordmodel::para_block(p)],
-                ..Default::default()
-            });
+    /// Picture `im`, added as `media`, as a paragraph of its own, `above` (y up) the top of the
+    /// room above it.
+    fn lone_picture(&mut self, media: String, im: &Image, above: Option<f64>, sec: &SectionProps) {
+        let mut p = picture(media, im, sec);
+        p.props.align = geometry::align(im.rect, column(sec));
+        if let Some(gap) = above.map(|y| y - im.rect[3]).filter(|g| g.is_finite() && *g > 0.0) {
+            p.props.space_before = Some(layout_number(gap.min(MAX_SPACE)) as f32);
         }
-        Some(craft_wordmodel::Row { cells, ..Default::default() })
+        self.prev_bottom = Some(im.rect[1]).filter(|y| y.is_finite());
+        self.body.push(Block::Para(p));
     }
 
     /// Table `t` with the row of pictures `ims` over it, when it has a column under each
@@ -1239,14 +1239,15 @@ impl<'a> Builder<'a> {
     /// Captions centred under their pictures (each cell of `src`'s single row) keep the
     /// pictures' cells, written at body index `at`, and are centred in them.
     fn captioned(
-        &mut self,
+        &self,
         at: usize,
         ims: &[&'a Image],
+        media: &[String],
         src: &Table,
         t: &craft_wordmodel::Table,
         sec: &SectionProps,
     ) -> Option<craft_wordmodel::Table> {
-        if t.grid.len() != ims.len() {
+        if t.grid.len() != ims.len() || media.len() != ims.len() {
             return None;
         }
         let mut x = f64::from(t.props.indent.unwrap_or(0.0)) + column(sec).0;
@@ -1279,8 +1280,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let row = self.picture_cells(ims, &merged.grid, sec)?;
-        merged.rows.insert(0, row);
+        // The pictures' media, added for their row, are the same in the merged table's.
+        merged.rows.insert(0, picture_cells(ims, media, &merged.grid, sec));
         Some(merged)
     }
 
@@ -1604,9 +1605,9 @@ impl<'a> Builder<'a> {
                 }
                 // A table under a row of pictures, a column under each, is their captions: the
                 // pictures become its first row, so each stays over its caption.
-                if let Some((at, ims)) = row
+                if let Some((at, ims, media)) = row
                     && at + 1 == self.body.len()
-                    && let Some(merged) = self.captioned(at, &ims, &src, &t, sec)
+                    && let Some(merged) = self.captioned(at, &ims, &media, &src, &t, sec)
                 {
                     if let Some(slot) = self.body.get_mut(at) {
                         *slot = Block::Table(merged);
@@ -2298,6 +2299,28 @@ fn side_by_side(a: &Image, b: &Image) -> bool {
     let finite = ra.iter().chain(&rb).all(|v| v.is_finite());
     let apart = ra[2] <= rb[0] + 0.5 || rb[2] <= ra[0] + 0.5;
     finite && a.rotation.abs() <= UPRIGHT && b.rotation.abs() <= UPRIGHT && apart && same_line(ra, rb)
+}
+
+/// A row of cells of `widths`, each holding one of `ims` (added as `media`) centred and scaled to
+/// fit.
+fn picture_cells(ims: &[&Image], media: &[String], widths: &[f32], sec: &SectionProps) -> craft_wordmodel::Row {
+    let cells = ims
+        .iter()
+        .zip(media)
+        .zip(widths)
+        .map(|((im, key), w)| {
+            let cell_sec = SectionProps { page_w: *w, margin_left: 0.0, margin_right: 0.0, ..sec.clone() };
+            let mut p = picture(key.clone(), im, &cell_sec);
+            p.props.align = Some(Align::Center);
+            p.props.space_after = Some(0.0);
+            craft_wordmodel::Cell {
+                props: CellProps { width: Some(*w), ..CellProps::default() },
+                blocks: vec![craft_wordmodel::para_block(p)],
+                ..Default::default()
+            }
+        })
+        .collect();
+    craft_wordmodel::Row { cells, ..Default::default() }
 }
 
 fn picture(media: String, im: &Image, sec: &SectionProps) -> Paragraph {

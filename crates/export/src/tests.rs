@@ -3569,6 +3569,37 @@ fn pictures_side_by_side_stay_side_by_side_over_their_captions() {
     assert_eq!(xml.matches("<w:drawing>").count(), 2);
 }
 
+/// Of pictures side by side, one that can't be embedded leaves the others in, each a paragraph.
+#[test]
+fn pictures_side_by_side_keep_the_ones_that_can_be_embedded() {
+    let qr = |x0: f64| Image { rect: [x0, 500.0, x0 + 72.0, 572.0], size: [72.0, 72.0], ..page().images[0].clone() };
+    let empty = Image { bytes: [].as_slice().into(), ..qr(374.0) };
+    let p = Page { width: 612.0, height: 792.0, images: vec![qr(108.0), empty], ..Page::default() };
+    let doc = craft_docx::read(&docx(&[p], "QR")).unwrap();
+    let placed = body_objects(&doc).into_iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. })).count();
+    assert_eq!(placed, 1);
+}
+
+/// Pictures merged over their captions take the media budget once: the pictures after them still
+/// fit.
+#[test]
+fn pictures_over_their_captions_take_the_media_budget_once() {
+    let qr = |x0: f64| Image { rect: [x0, 500.0, x0 + 72.0, 572.0], size: [72.0, 72.0], ..page().images[0].clone() };
+    let tag = |row: u32, cell: u32| Some(CellTag { table: 1, row, cell, header: false, ..CellTag::default() });
+    let blocks = vec![
+        Block { cell: tag(10, 100), ..line("Scan to pay", 100.0, 180.0, 480.0) },
+        Block { cell: tag(10, 101), ..line("Scan for reviews", 360.0, 460.0, 480.0) },
+    ];
+    let first = Page { width: 612.0, height: 792.0, blocks, images: vec![qr(108.0), qr(374.0)], ..Page::default() };
+    let mut rest = page();
+    let one = rest.images[0].clone();
+    rest.images = std::iter::repeat_n(one, MAX_MEDIA - 2).collect();
+    let doc = craft_docx::read(&docx(&[first, rest], "QR")).unwrap();
+    let placed = body_objects(&doc).into_iter().filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. })).count();
+    // The two over their captions are in a table, which this does not count.
+    assert_eq!(placed, MAX_MEDIA - 2);
+}
+
 /// In two columns, the next column bounds the room of every row of a paragraph beside it, even
 /// rows that share no line with the other column's text: a wrapped row in the left column
 /// rejoins (a hyphen too) though the page's text runs on far to its right.
