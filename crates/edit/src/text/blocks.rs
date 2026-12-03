@@ -105,7 +105,9 @@ impl TextBlock {
     /// word processor, up to the first typed break. The rows before it, the rows from that typed
     /// break on, and every row of a draft whose edit made no row longer keep their breaks, so a
     /// row the edit doesn't reach keeps its own operators. A draft with a line break typed or
-    /// removed keeps its rows as they are.
+    /// removed keeps its rows as they are, and so does one that changes more than one row: its
+    /// newlines may not be the paragraph's own (one removed and another typed), and a typed one
+    /// must not be taken for a wrap.
     pub fn flowing_breaks(&self, draft: &str) -> Vec<(usize, FlowJoin)> {
         let old: Vec<&str> = self.editor_text.split('\n').collect();
         if draft == self.editor_text || old.len() != self.row_breaks.len() + 1 {
@@ -118,8 +120,9 @@ impl TextBlock {
             start += row.len() + 1;
         }
         let prefix = old.iter().zip(&new).take_while(|(a, b)| **a == b.1).count();
+        let suffix = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| **a == b.1).count();
         let grew = matches!((old.get(prefix), new.get(prefix)), (Some(was), Some((_, is))) if is.chars().count() > was.chars().count());
-        if new.len() != old.len() || !grew {
+        if new.len() != old.len() || !grew || prefix + suffix + 1 < old.len() {
             return Vec::new();
         }
         let mut out = Vec::new();

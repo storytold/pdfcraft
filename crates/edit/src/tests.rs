@@ -4701,25 +4701,9 @@ fn a_hyphen_typed_at_a_wrap_stays() {
         "extraordinarily because no concrete type information is available",
         "unquestionably slow for programs.",
     ];
-    let content: String = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            format!(
-                "BT /F1 12 Tf 72 {} Td ({row}) Tj ET
-",
-                700 - 14 * i as i64
-            )
-        })
-        .collect();
+    let content: String = rows.iter().enumerate().map(|(i, row)| format!("BT /F1 12 Tf 72 {} Td ({row}) Tj ET\n", 700 - 14 * i as i64)).collect();
     let block = text::text_blocks(&text_page(&content), 0).unwrap().into_iter().next().unwrap();
-    assert_eq!(
-        block.editor_text,
-        rows.join(
-            "
-"
-        )
-    );
+    assert_eq!(block.editor_text, rows.join("\n"));
     let draft = block.editor_text.replacen("static ones", "static ones-", 1);
     assert_eq!(block.flowing_breaks(&draft).first().map(|b| b.1), Some(text::FlowJoin::Spaces(1)), "the row flows on with its space");
     assert!(
@@ -4727,6 +4711,23 @@ fn a_hyphen_typed_at_a_wrap_stays() {
         "{}",
         block.flowed(&draft)
     );
+}
+
+/// A draft that joins two rows and breaks the line somewhere else keeps as many rows, but its
+/// newline is a typed one, not the wrap that was there: it stays, and nothing flows.
+#[test]
+fn a_break_typed_in_place_of_a_wrap_stays() {
+    let rows = [
+        "Dynamic languages are more difficult to compile than static ones",
+        "extraordinarily because no concrete type information is available",
+        "unquestionably slow for programs.",
+    ];
+    let content: String = rows.iter().enumerate().map(|(i, row)| format!("BT /F1 12 Tf 72 {} Td ({row}) Tj ET\n", 700 - 14 * i as i64)).collect();
+    let block = text::text_blocks(&text_page(&content), 0).unwrap().into_iter().next().unwrap();
+    let typed = block.editor_text.replacen("ones\nextraordinarily because", "ones extraordinarily\nbecause", 1);
+    assert_eq!(typed.matches('\n').count(), rows.len() - 1);
+    assert!(block.flowing_breaks(&typed).is_empty());
+    assert_eq!(block.flowed(&typed), typed, "the typed break stays");
 }
 
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
