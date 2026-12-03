@@ -663,9 +663,13 @@ impl PdfCraftApp {
     }
 
     /// Notify with an error's own text. Engine and OS messages are not translated: matching their
-    /// English wording would break silently whenever it changes.
+    /// English wording would break silently whenever it changes. The toast goes after a few
+    /// seconds, so the error is logged too: a reporter who couldn't read it in time finds it in
+    /// `pdfcraft.log` (#5642).
     pub fn notify_error(&mut self, error: impl std::fmt::Display) {
-        self.notify(error.to_string());
+        let error = error.to_string();
+        log::warn!("shown to the user: {error}");
+        self.notify(error);
     }
 
     /// Notify with a `{name}`-style template in the UI language (placeholders filled once).
@@ -965,5 +969,49 @@ impl PdfCraftApp {
         if self.all_tools_full && self.all_tools_tab != self.shown_tab() {
             self.all_tools_full = false;
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static WARNINGS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() == log::Level::Warn
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                WARNINGS.with(|slot| {
+                    if let Some(messages) = slot.borrow_mut().as_mut() {
+                        messages.push(record.args().to_string());
+                    }
+                });
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn an_error_the_toast_shows_is_logged_too() {
+        static CAPTURE: Capture = Capture;
+        let mut app = super::PdfCraftApp::for_unit_tests();
+        log::set_logger(&CAPTURE).expect("install the app test logger");
+        log::set_max_level(log::max_level().max(log::LevelFilter::Warn));
+        WARNINGS.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
+        let reason = "Failed to merge print tickets";
+        app.notify_error(reason);
+        let warnings = WARNINGS.with(|slot| slot.borrow_mut().take().unwrap_or_default());
+        assert_eq!(warnings, [format!("shown to the user: {reason}")]);
+        let notices = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(notices.iter().any(|message| message.lines().any(|line| line == reason)), "{notices:?}");
     }
 }
