@@ -15,7 +15,8 @@
 //!   sTypoAscender, sTypoDescender and sTypoLineGap: they set the line height and are design
 //!   values, not extremes;
 //! - equal `OS/2` fsType: one licence ([`super::permitted`] reads it, the least restrictive of
-//!   several usage bits counting only as the OpenType spec says), and equal usWeightClass,
+//!   several usage bits counting only as the OpenType spec says) that allows subsetting, since a
+//!   merge keeps only the glyphs its text reaches; and equal usWeightClass,
 //!   usWidthClass and fsSelection;
 //! - byte-equal hinting programs (`cvt `, `fpgm`, `prep`, `gasp`, each in all or none): a glyph's
 //!   instructions call the functions of its own program's `fpgm` and read its `cvt `.
@@ -30,7 +31,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{MAX_PROGRAM, Refusal, Source, WordFace, consistent, face, named, u16_at};
+use super::{MAX_PROGRAM, NO_SUBSETTING, Refusal, Source, WordFace, consistent, face, named, u16_at};
 
 /// Most programs merged into one font.
 pub const MAX_PARTS: usize = 16;
@@ -231,6 +232,11 @@ pub fn merged_word_face(programs: &[&[u8]], family: &str, subset: bool) -> Resul
     }
     if sources.iter().any(|s| s.fs_type != first.fs_type) {
         return Err(Refusal::Unmergeable(Mismatch::Permissions));
+    }
+    // A merge takes only the glyphs the text reaches: it subsets even whole programs, which a
+    // licence that forbids subsetting does not allow (OpenType, "OS/2" table, fsType bit 8).
+    if first.fs_type & NO_SUBSETTING != 0 {
+        return Err(Refusal::NoSubsetting);
     }
     if !agree(&sources, b"head", &[44, 52])? || !agree(&sources, b"OS/2", &[4, 6, 62])? {
         return Err(Refusal::Unmergeable(Mismatch::Style));

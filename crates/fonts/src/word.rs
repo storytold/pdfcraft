@@ -71,7 +71,7 @@ pub enum Refusal {
     Restricted,
     /// `fsType` Preview & Print embedding: not for a document that can be edited.
     PreviewAndPrint,
-    /// `fsType` No subsetting, and the program is a subset.
+    /// `fsType` No subsetting, and the program is a subset or would be made one (a merge).
     NoSubsetting,
     /// `fsType` Bitmap embedding only.
     BitmapOnly,
@@ -97,7 +97,7 @@ impl std::fmt::Display for Refusal {
             Refusal::NoPermissions => "it has no readable OS/2 table, so its embedding permissions are unknown",
             Refusal::Restricted => "its licence restricts embedding (fsType Restricted License)",
             Refusal::PreviewAndPrint => "its licence allows embedding for preview and print only, not in an editable document",
-            Refusal::NoSubsetting => "its licence forbids subsetting and the PDF holds only a subset",
+            Refusal::NoSubsetting => "its licence forbids subsetting, and only a subset of it can be embedded",
             Refusal::BitmapOnly => "its licence allows embedding bitmaps only",
             Refusal::Inconsistent => "its tables disagree",
             Refusal::NoUnicode => "it maps no Unicode text to its glyphs",

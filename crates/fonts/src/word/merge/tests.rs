@@ -275,7 +275,8 @@ fn a_merge_keeps_the_programs_licence() {
         (merge(&[a.clone(), b.clone()]), merged_word_face(&[&a.bytes(), &b.bytes()], "Synthetic", false))
     };
     assert_eq!(licensed(0x0100).0, Err(Refusal::NoSubsetting), "a subset of a font that may not be subset");
-    assert!(licensed(0x0100).1.is_ok(), "the whole font may be");
+    assert_eq!(licensed(0x0100).1, Err(Refusal::NoSubsetting), "a merge subsets even whole programs");
+    assert!(licensed(0x0000).1.is_ok(), "whole programs that may be subset are merged");
     assert_eq!(licensed(0x0004).0, Err(Refusal::PreviewAndPrint));
     assert_eq!(licensed(0x0002).0, Err(Refusal::Restricted));
     assert_eq!(licensed(0x0200).0, Err(Refusal::BitmapOnly));
