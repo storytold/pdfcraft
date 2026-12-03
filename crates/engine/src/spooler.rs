@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use craft_pdf::spool_raster::flatten_scale;
-use craft_pdf::spool_raster::{self, MAX_FLATTENED_BYTES};
+use craft_pdf::spool_raster::{self, Flattened};
 pub use craft_pdf::spool_raster::{FLATTEN_DPI, FLATTEN_TILE, MAX_FLATTENED_PIXELS, MAX_FLATTENED_SIDE};
-use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_full};
+use pdfcraft_cos::{SaveOptions, write_full};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, Tile};
 
 use crate::guard;
@@ -108,111 +108,45 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
     flattened_for_job(bytes, dpi, false).map(|result| result.pdf)
 }
 
-struct Flattened {
-    pdf: Vec<u8>,
-    every_sheet: bool,
-}
-
 fn flattened_for_job(bytes: Arc<Vec<u8>>, dpi: f64, grayscale: bool) -> Option<Flattened> {
     guard(|| {
-        let mut doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
+        let doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
         let pages = pdfcraft_model::pages(&doc);
-        let transparent: Vec<usize> =
-            pages.iter().enumerate().filter(|(_, p)| pdfcraft_preflight::page_uses_transparency(&doc, &p.dict)).map(|(i, _)| i).collect();
-        if transparent.is_empty() {
+        let selected: Vec<_> = pages
+            .iter()
+            .map(|page| {
+                pdfcraft_preflight::page_uses_transparency(&doc, &page.dict).then(|| {
+                    let (width, height) = page.display_size(&doc);
+                    let sheet = spool_raster::Sheet { size: [width, height], display_to_user: page.view_matrix(&doc), dpi, grayscale };
+                    spool_raster::Page { object: page.obj, sheet }
+                })
+            })
+            .collect();
+        if selected.iter().all(Option::is_none) {
             return None;
         }
-        // As Print as image renders (`print_raster`): printing is not the View event, comments
-        // are drawn, and the sheet clears to white; `PRINT_TAG` turns reading colours off. The
-        // print-ready PDF already holds the layers as they print.
+        // Keep the print renderer's font, visible layers and annotation policy. Its indices
+        // must match these imposed sheets, or a page could get another page's image.
         let config = RenderConfig { for_print: true, ..RenderConfig::default() };
         let mut renderer = PageRenderer::new(bytes, config);
-        // The renderer must list the same pages, or a sheet could get another one's picture.
         if renderer.page_count() != pages.len() {
             return None;
         }
-        let mut budget = MAX_FLATTENED_BYTES;
-        let mut done = 0usize;
-        for i in transparent {
-            let Some(page) = pages.get(i) else { continue };
-            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget, grayscale) else { continue };
-            let mut xobjects = Dict::new();
-            for (name, image) in picture.tiles {
-                xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
-            }
-            let mut resources = Dict::new();
-            resources.set("XObject", Object::Dict(xobjects));
-            let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), &picture.content)));
-            let replaced = doc.update_dict(page.obj, |d| {
-                d.set("Contents", Object::Ref(contents));
-                d.set("Resources", Object::Dict(resources));
-                d.remove(b"Annots");
-                d.remove(b"Group");
-            });
-            if replaced.is_ok() {
-                done += 1;
-            }
-        }
-        if done == 0 {
-            return None;
-        }
-        write_full(&doc, &SaveOptions::default()).ok().map(|pdf| Flattened { pdf, every_sheet: done == pages.len() })
+        spool_raster::flatten_document(
+            doc,
+            &selected,
+            || false,
+            |page, request| {
+                let tile = Tile { x: request.x, y: request.y, w: request.width, h: request.height };
+                let rendered = renderer.render(RenderRequest { page, scale: request.scale, tile: Some(tile), tag: PRINT_TAG, ..Default::default() });
+                (rendered.error.is_none() && rendered.width == tile.w && rendered.height == tile.h).then_some(rendered.rgba)
+            },
+        )
+        .ok()
+        .flatten()
     })
     .ok()
     .flatten()
-}
-
-/// A page drawn as tiles: the content that draws them, and each tile's resource name and image.
-struct Picture {
-    content: Vec<u8>,
-    tiles: Vec<(Vec<u8>, Stream)>,
-}
-
-/// Page `index` of `doc` rendered by `renderer` as tiles at `dpi` (see [`flattened`]), with the
-/// content that draws them where the page shows. `None` when a tile doesn't render, or the
-/// tiles' encoded size would pass what is left of `budget`, which a page that succeeds is
-/// charged.
-fn sheet_picture(
-    doc: &pdfcraft_cos::Document,
-    renderer: &mut PageRenderer,
-    page: &pdfcraft_model::Page,
-    index: usize,
-    dpi: f64,
-    budget: &mut usize,
-    grayscale: bool,
-) -> Option<Picture> {
-    // The PdfCraft print renderer and page geometry retain their print-layer, annotation
-    // and font policies. The shared helper handles placement and encoding of successful tiles.
-    let (w, h) = page.display_size(doc);
-    let sheet = spool_raster::Sheet { size: [w, h], display_to_user: page.view_matrix(doc), dpi, grayscale };
-    let picture = spool_raster::rasterize(
-        sheet,
-        budget,
-        || false,
-        |request| {
-            let tile = Tile { x: request.x, y: request.y, w: request.width, h: request.height };
-            let rendered =
-                renderer.render(RenderRequest { page: index, scale: request.scale, tile: Some(tile), tag: PRINT_TAG, ..Default::default() });
-            (rendered.error.is_none() && rendered.width == tile.w && rendered.height == tile.h).then_some(rendered.rgba)
-        },
-    )
-    .ok()?;
-    let tiles = picture
-        .tiles
-        .into_iter()
-        .map(|tile| {
-            let mut image = Dict::new();
-            image.set("Type", Object::name("XObject"));
-            image.set("Subtype", Object::name("Image"));
-            image.set("Width", Object::Int(i64::from(tile.width)));
-            image.set("Height", Object::Int(i64::from(tile.height)));
-            image.set("ColorSpace", Object::name(if grayscale { "DeviceGray" } else { "DeviceRGB" }));
-            image.set("BitsPerComponent", Object::Int(8));
-            image.set("Filter", Object::name("FlateDecode"));
-            (tile.name, Stream::from_raw(image, tile.flate_samples))
-        })
-        .collect();
-    Some(Picture { content: picture.content, tiles })
 }
 
 #[cfg(test)]
