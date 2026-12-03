@@ -1,0 +1,73 @@
+name: Verify print restrictions and recovery with archived PdfCraft CLI
+on:
+  push:
+    branches: [verify/pdfcraft-cli-print-permission-4859]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+  CARGO_INCREMENTAL: '0'
+  PDFCRAFT_SYSTEM_FONTS: '0'
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          repository: storytold/pdfcraft
+          github-token: ${{ github.token }}
+          run-id: 47029086246
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          path: fixture
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          repository: storytold/pdfcraft
+          github-token: ${{ github.token }}
+          run-id: 47052761739
+          artifact-ids: '15694001575'
+          merge-multiple: true
+          path: probe
+      - name: Refuse restricted documents and confirm healthy submissions on the same queues
+        run: ./.github/qa/cli-permission-output.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-cli-permission-results
+          path: evidence/
+  inspect:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pdfcraft-cli-permission-results
+          path: evidence
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils tesseract-ocr
+      - name: Compare the two complete jobs and read page selections
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in range mcp; do
+            expected=(1 2 3 4)
+            if [[ "$case" == "range" || "$case" == "mcp" ]]; then expected=(2 4); fi
+            pdfinfo "evidence/$case.pdf" | grep -Eq "^Pages: +${#expected[@]}$"
+            for idx in "${!expected[@]}"; do
+              n=$((idx+1))
+              pdftoppm -f "$n" -l "$n" -singlefile -scale-to 1600 -png "evidence/$case.pdf" "$case-$n"
+              tesseract "$case-$n.png" stdout 2>/dev/null | grep -F "RC PAGE ${expected[$idx]}"
+              if [[ "$case" == "cli" ]]; then cmp "direct-$n.png" "cli-$n.png"; fi
+              if [[ "$case" == "mcp" ]]; then cmp "range-$n.png" "mcp-$n.png"; fi
+            done
+          done
