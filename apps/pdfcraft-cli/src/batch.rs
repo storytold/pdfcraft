@@ -238,5 +238,11 @@ mod tests {
         assert!(result.is_ok(), "write_log should write the log: {result:?}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "log content");
         assert_eq!(std::fs::read_to_string(&staging).unwrap(), "unrelated file", "the predictable staging name must not clobber an unrelated file");
+
+        // A second write replaces the target's contents; the unrelated staging file survives it too.
+        let result = super::write_log(&target, b"second content");
+        assert!(result.is_ok(), "write_log should replace the log: {result:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "second content");
+        assert_eq!(std::fs::read_to_string(&staging).unwrap(), "unrelated file", "the predictable staging name must not clobber an unrelated file");
     }
 }

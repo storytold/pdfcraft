@@ -66,7 +66,7 @@ fn cli_batch_rejects_bad_flags_before_creating_outputs() {
 }
 
 #[test]
-fn cli_batch_writes_the_log_file_only_when_asked_review_regression_1() {
+fn cli_batch_log_reports_and_protects_inputs() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-regression-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("input")).unwrap();
@@ -108,7 +108,7 @@ fn cli_batch_writes_the_log_file_only_when_asked_review_regression_1() {
 }
 
 #[test]
-fn cli_batch_writes_the_log_file_only_when_asked_review_regression_2() {
+fn cli_batch_log_rejects_planned_output_paths() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-regression2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("input")).unwrap();
@@ -144,7 +144,7 @@ fn cli_batch_writes_the_log_file_only_when_asked_review_regression_2() {
 }
 
 #[test]
-fn cli_batch_writes_the_log_file_only_when_asked_review_regression_3() {
+fn cli_batch_log_rejects_a_directory_and_survives_stdout_closure() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-regression3-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("input")).unwrap();
@@ -198,6 +198,45 @@ fn cli_batch_log_accepts_a_case_distinct_path() {
     let accepted = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&case_distinct).output().unwrap();
     assert!(accepted.status.success(), "a case-distinct log destination should be accepted: {}", String::from_utf8_lossy(&accepted.stderr));
     assert!(case_distinct.exists(), "an accepted log should be written: {}", case_distinct.display());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_batch_log_cannot_escape_root() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+
+    // A relative path that climbs out of --root must be rejected and create nothing outside it.
+    let relative_name = format!("pdfcraft-cli-batch-escape-{}.log", std::process::id());
+    let escaped = dir.parent().unwrap().join(&relative_name);
+    let _ = std::fs::remove_file(&escaped);
+    let output = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["batch", "input", "--steps", "convert", "--out-dir", "out", "--root"])
+        .arg(&dir)
+        .arg("--log")
+        .arg(format!("../{relative_name}"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "a --log path escaping --root must be rejected: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(!escaped.exists(), "a rejected escaping log must not be created: {}", escaped.display());
+
+    // An absolute path outside --root must be rejected too.
+    let absolute = std::env::temp_dir().join(format!("pdfcraft-cli-batch-absolute-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&absolute);
+    let output = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["batch", "input", "--steps", "convert", "--out-dir", "out", "--root"])
+        .arg(&dir)
+        .arg("--log")
+        .arg(&absolute)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "an out-of-root --log path must be rejected: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(!absolute.exists(), "a rejected out-of-root log must not be created: {}", absolute.display());
 
     std::fs::remove_dir_all(dir).unwrap();
 }
