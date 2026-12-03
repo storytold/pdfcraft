@@ -69,7 +69,7 @@ struct State {
 }
 
 /// The page's opaque filled rectangles, in content (painting) order: rectangles (`re`) of paths
-/// filled with `f`, `F`, `f*`, `B` or `B*` in a gray, RGB or CMYK colour, upright on the page and
+/// filled with `f`, `F`, `f*`, `B`, `B*`, `b` or `b*` in a gray, RGB or CMYK colour, upright on the page and
 /// more than two points thick both ways (thinner ones are rules), the page's own and those the
 /// form XObjects it draws paint (ISO 32000-2 §8.10: a form's content is painted where `Do` draws
 /// it, under its `/Matrix` and the graphics state in force), within the walk's limits on forms
@@ -345,7 +345,7 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
             },
             b"h" => other |= close_subpath(&mut corners, &mut rects),
             b"c" | b"v" | b"y" => other = true,
-            b"f" | b"F" | b"f*" | b"B" | b"B*" => {
+            b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                 // Filling closes an open subpath. A path with curves or other shapes besides its
                 // rectangles is artwork, not a box.
                 other |= close_subpath(&mut corners, &mut rects);
@@ -364,7 +364,7 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                 }
                 (rects, other) = (Vec::new(), false);
             }
-            b"S" | b"s" | b"b" | b"b*" | b"n" => (rects, corners, other) = (Vec::new(), Vec::new(), false),
+            b"S" | b"s" | b"n" => (rects, corners, other) = (Vec::new(), Vec::new(), false),
             b"Do" => {
                 let Some(name) = op.name(0) else { continue };
                 if let Some(form) = crate::text::form_call(doc, resources, name, st.ctm, &forms.path, &mut forms.budget) {

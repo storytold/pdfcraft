@@ -40,3 +40,11 @@ fn a_stroked_drawing_is_widened_by_its_line_along_each_axis() {
     let paths = crate::page_paths(&doc, 0).unwrap();
     assert_eq!(paths.iter().map(|p| p.rect).collect::<Vec<_>>(), [[9.0, 81.0, 41.0, 108.0]]);
 }
+
+/// `b` and `b*` close, fill and stroke the path, so their boxes are filled as `B`'s are; a box only
+/// stroked (`s`) is not.
+#[test]
+fn boxes_closed_filled_and_stroked_are_fills() {
+    let doc = painted("0 0 1 rg 10 10 40 40 re b 100 10 m 140 10 l 140 50 l 100 50 l b* 10 100 40 40 re s", Dict::new());
+    assert_eq!(fill_rects(&doc), [[10.0, 10.0, 50.0, 50.0], [100.0, 10.0, 140.0, 50.0]]);
+}
