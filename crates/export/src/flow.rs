@@ -201,7 +201,9 @@ fn opens_line(i: usize, blocks: &[Block], budget: &mut usize) -> bool {
 /// labels its note the same way. The items' texts of a list all start at one tab stop,
 /// so the search looks through every block that starts there, within [`BULLET_BUDGET`].
 pub(crate) fn bullet_items(blocks: &[Block]) -> Vec<(usize, usize)> {
-    let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (b.rect[0], i)).collect();
+    // Every block by where its first row starts, as the text is matched: a block whose later rows
+    // reach back left of the bullet still starts its first row after it.
+    let mut by_start: Vec<(f64, usize)> = blocks.iter().enumerate().map(|(i, b)| (first_row(b)[0], i)).collect();
     by_start.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut budget = BULLET_BUDGET;
     let mut out = Vec::new();

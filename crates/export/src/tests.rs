@@ -149,6 +149,19 @@ fn a_blocks_breaks_read_its_rows_once() {
     assert!(steps <= 8 * n, "{steps} steps");
 }
 
+/// A bullet's text is the block whose first row starts after it, even when a later row of that
+/// block starts left of the bullet.
+#[test]
+fn a_bullets_text_is_found_by_its_first_row() {
+    let bullet = Block { size: 10.0, ..block("•", 70.0, 700.0, 77.0, 710.0) };
+    let text = Block {
+        size: 10.0,
+        row_boxes: vec![[86.0, 700.0, 300.0, 710.0], [65.0, 688.0, 300.0, 698.0]],
+        ..block("First row of the item and its second row", 65.0, 688.0, 300.0, 710.0)
+    };
+    assert_eq!(crate::flow::bullet_items(&[bullet, text]), [(0, 1)]);
+}
+
 /// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
 /// that is the Word export's body face, the font its `w:docDefaults` give the text.
 #[test]
