@@ -360,6 +360,22 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
 }
 
 /// What element `n` shares with every container and leaf ([`Common`]).
+/// The `#id`s and names that more than one subform or subform set of `template` declares,
+/// before prototype references copy any (see [`Template::declared_twice`]).
+fn declared_twice(template: XmlNode) -> std::collections::BTreeSet<String> {
+    let mut once = std::collections::BTreeSet::new();
+    let mut twice = std::collections::BTreeSet::new();
+    for n in template.descendants().filter(|n| matches!(n.tag_name().name(), "subform" | "subformSet")) {
+        let keys = n.attribute("id").map(|id| format!("#{id}")).into_iter().chain(n.attribute("name").map(str::to_string));
+        for k in keys {
+            if !once.insert(k.clone()) {
+                twice.insert(k);
+            }
+        }
+    }
+    twice
+}
+
 fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
     let (relevant, relevant_other) = parse_relevant(n.attribute("relevant"));
     Common {
@@ -1532,6 +1548,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
+    let declared_twice = declared_twice(template);
     let (expanded, mut warnings) = crate::proto::expand(template);
     let expanded_doc;
     let template = match expanded.as_deref().map(|x| crate::xml::Document::parse_with_options(x, opts())) {
@@ -1566,7 +1583,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
+    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), declared_twice, cache: Default::default() };
     let paths = crate::data::fields_with_ids(&tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
