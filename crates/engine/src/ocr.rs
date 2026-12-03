@@ -1550,7 +1550,7 @@ mod tests {
         let installed = |codes: &[&str]| codes.iter().map(|c| (*c).to_string()).collect::<Vec<_>>();
         assert_eq!(languages_with(&installed(&["ara", "eng", "osd", "script\\Arabic"])), vec![("en", "English"), ("ar", "Arabic")]);
         assert_eq!(languages_with(&installed(&["rus", "deu"])), vec![("en", "English"), ("de", "German"), ("ru", "Russian")]);
-        assert_eq!(languages_with(&installed(&["slv", "osd"])), LANGUAGES.to_vec(), "not allow-listed: not offered");
+        assert_eq!(languages_with(&installed(&["equ", "osd"])), LANGUAGES.to_vec(), "not allow-listed: not offered");
         assert_eq!(languages_with(&[]), LANGUAGES.to_vec());
         // Only Tesseract adds languages: the other choices list the built-in table whatever
         // is installed (and never start the probe for it).

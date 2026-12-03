@@ -698,7 +698,7 @@ mod tests {
     /// `ara` is installed, `osd` and script packs never do, and a missing pack is not offered.
     #[test]
     fn offered_languages_are_the_installed_allow_listed_ones() {
-        let installed = ["ara", "eng", "osd", "script\\Arabic", "script/Arabic", "slv"];
+        let installed = ["ara", "eng", "osd", "script\\Arabic", "script/Arabic", "equ"];
         assert_eq!(offered_languages(&installed), vec![("en", "English"), ("ar", "Arabic")]);
         assert_eq!(offered_languages(&["deu".to_string(), "chi_sim".to_string()]), vec![("de", "German"), ("zh", "Chinese (Simplified)")]);
         assert!(offered_languages::<&str>(&[]).is_empty());
