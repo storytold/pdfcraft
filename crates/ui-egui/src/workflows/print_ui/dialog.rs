@@ -291,7 +291,7 @@ impl PdfCraftApp {
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
-        let (duplex, booklet) = (duplex_to_ui(d.duplex), d.handling == Handling::Booklet);
+        let (duplex, grayscale, booklet) = (duplex_to_ui(d.duplex), d.grayscale, d.handling == Handling::Booklet);
 
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };
         let rows = dialog.fields_mut();
@@ -300,8 +300,10 @@ impl PdfCraftApp {
                 rows.set(key, value.clone());
             }
         }
-        // `apply_setup` can change two-sided; the dialog's other settings were just read from it.
+        // A printer setup or accepted Properties can change these after reading the dialog.
+        // Show those changes before the next pass reads the controls back into the draft.
         dialog.state_mut().settings.duplex = duplex;
+        dialog.state_mut().settings.grayscale = grayscale;
         dialog.set_sections(sections);
         dialog.set_sheet(sheet);
         dialog.set_preview_pager(pager);
