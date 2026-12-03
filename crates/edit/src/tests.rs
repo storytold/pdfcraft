@@ -12495,6 +12495,7 @@ fn rows_after_a_contents_entry_lie_inside_their_block() {
                    q 1 0 0 1 20 -300 cm BT /F1 12 Tf 72 600 Td (Body text under a matrix.) Tj ET                    BT /F1 12 Tf 72 582 Td (Its second row.) Tj ET Q";
     let read = text::reading_blocks_checked(&text_page(content), 0).unwrap();
     assert_eq!(read.blocks.len(), 2, "{:?}", read.blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+    assert_eq!(read.row_rects.len(), read.blocks.len(), "every block has its rows' boxes");
     for (block, rows) in read.blocks.iter().zip(&read.row_rects) {
         assert_eq!(rows.len(), block.rows.len(), "{}", block.text);
         let inside =
@@ -13240,7 +13241,8 @@ fn page_fills_leave_out_translucent_fills_and_stay_bounded() {
         let gs: Dict = [(b"ca".to_vec(), Object::Real(0.5))].into_iter().collect();
         let ext: Dict = [(b"Half".to_vec(), Object::Dict(gs))].into_iter().collect();
         let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
-        let many = "0 0 1 rg ".to_string() + &"10 10 50 50 re ".repeat(MAX_FILLS + 10) + "f /Half gs 0 0 100 100 re f";
+        // The translucent box comes first, so the limit cannot be what leaves it out.
+        let many = "q /Half gs 0 0 100 100 re f Q 0 0 1 rg ".to_string() + &"10 10 50 50 re ".repeat(MAX_FILLS + 10) + "f";
         let content = doc.add(Stream::flate(Dict::new(), many.as_bytes()));
         (Object::Ref(content), resources)
     });

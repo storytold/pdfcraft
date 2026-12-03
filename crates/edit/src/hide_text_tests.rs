@@ -51,14 +51,14 @@ fn dark(px: &impl Fn(u32, u32) -> [u8; 3], [x0, y0, x1, y1]: [u32; 4]) -> usize 
 }
 
 const LETTERS: &str = "BT /F1 24 Tf 20 150 Td (HHHH) Tj ET";
-const BAR: &str = "0 0 0 rg 20 20 m 20 60 l 60 60 80 40 60 20 c h f";
+const BAR: &str = "20 20 m 20 60 l 60 60 80 40 60 20 c h f";
 
 /// Text the page shows, and text its forms show in a mode of their own (a filled mode, a
 /// clipping one), is drawn invisibly; the paths the page and its forms paint, curves included,
 /// still are, in the colour a text object set before them, and text that clips still clips.
 #[test]
 fn hidden_text_leaves_the_drawing() {
-    let content = format!("{LETTERS} BT 0 0 0 rg /F1 1 Tf ET {BAR} /Fm0 Do");
+    let content = format!("{LETTERS} BT 0 0 0.4 rg /F1 1 Tf ET {BAR} /Fm0 Do");
     let form = "0 0 0 rg 120 100 60 30 re f BT /F1 24 Tf 0 Tr 20 100 Td (HHHH) Tj ET \
                 q BT 5 Tr /F1 24 Tf 120 20 Td (HH) Tj ET 0 0 0 rg 100 0 100 60 re f Q";
     let mut doc = page(&content, &[form]);
@@ -73,6 +73,7 @@ fn hidden_text_leaves_the_drawing() {
     assert_eq!(dark(&after, form_letters), 0, "a form's text is hidden");
     assert!(dark(&after, bar) > 500, "the curved shape is drawn");
     assert_eq!(dark(&after, bar), dark(&before, bar));
+    assert_eq!(after(40, 160), [0, 0, 102], "the shape keeps the colour set in the text object before it");
     assert_eq!(dark(&after, form_box), dark(&before, form_box), "a form's box is drawn");
     // The box painted after the clipping text shows only through its letters.
     assert!(dark(&after, clipped) > 50 && dark(&after, clipped) < 100 * 60 / 2, "the clip still holds");
