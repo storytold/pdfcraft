@@ -457,6 +457,9 @@ impl PdfCraftApp {
     /// Cancel only the job identified by the clicked card. Once sending starts, keep tracking its real result.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn cancel_print(&mut self, ticket: u64) {
+        // A refusal before submission leaves its token cancellable. Deliver any result already waiting
+        // before looking at that token, so a click on the old card cannot hide a driver error.
+        self.poll_jobs();
         let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == ticket) else { return };
         let Some(cancel) = self.print_tasks.running[at].cancel.take() else { return };
         let printer = self.print_tasks.running[at].printer.clone();
@@ -1057,7 +1060,7 @@ mod tests {
         app.set_option(&ctx, "language", "en").unwrap();
         app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
         let job = spool::Job { printer: Some(printer.clone()), ..Default::default() };
-        let pdf = include_bytes!("../../tests/data/form.pdf");
+        let pdf = app.session.create_from_text("Print cancellation", "PdfCraft cancellation test sheet").unwrap();
         app.send_to_printer(printer.clone(), pdf.to_vec(), job.clone()).unwrap();
         let cancelled = app.print_tasks.running[0].ticket;
         app.cancel_print(cancelled);
@@ -1066,12 +1069,59 @@ mod tests {
         jobs.run_all();
         app.cancel_print(sent);
         let messages = crate::notices::texts(&mut app, &ctx);
+        assert!(messages.iter().any(|m| m.contains("Sent to") && m.contains(&printer)), "{messages:?}");
+        assert_eq!(messages.iter().filter(|m| m.contains("cancelled before sending")).count(), 1, "{messages:?}");
+        assert!(app.print_tasks.running.is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn late_print_cancel_preserves_a_completed_preflight_refusal() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        app.print_tasks.running.push(RunningPrint { ticket: 8, printer: "Office".into(), count: Arc::default(), cancel: Some(spool::Cancel::new()) });
+        app.print_tasks.jobs.submit(8, Priority::VISIBLE, |_| Err("Driver refused the requested paper size".into()));
+        jobs.run_all();
+        app.cancel_print(8);
+        let messages = crate::notices::texts(&mut app, &ctx);
+        assert!(messages.iter().any(|m| m.contains("Driver refused the requested paper size")), "{messages:?}");
+        assert!(!messages.iter().any(|m| m.contains("cancelled")), "{messages:?}");
+    }
+
+    /// The test lp process holds the job after it starts reading the document until this test releases it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a test lp command that signals acceptance and waits for release"]
+    fn cancel_during_submission_preserves_the_pending_job_and_its_receipt() {
+        let hold = std::path::PathBuf::from(std::env::var_os("PDFCRAFT_TEST_PRINT_HOLD_DIR").expect("test lp signals"));
+        let printer = std::env::var("PDFCRAFT_TEST_PRINT_CANCEL_QUEUE").expect("test queue");
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(Arc::new(craft::host::ThreadJobs), Wake::none());
+        let pdf = app.session.create_from_text("Print cancellation", "PdfCraft in-flight print").unwrap();
+        let job = spool::Job { printer: Some(printer.clone()), ..Default::default() };
+        app.send_to_printer(printer.clone(), pdf.to_vec(), job).unwrap();
+        let ticket = app.print_tasks.running[0].ticket;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !hold.join("accepted").exists() {
+            assert!(std::time::Instant::now() < deadline, "test lp did not signal");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.cancel_print(ticket);
+        std::fs::write(hold.join("release"), b"").unwrap();
+        let messages = crate::notices::texts(&mut app, &ctx);
         assert!(messages.iter().any(|m| m.contains("Sending has already started") && m.contains(&printer)), "{messages:?}");
         assert_eq!(app.print_tasks.running.len(), 1);
-        app.poll_print();
+        while !app.print_tasks.running.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "test lp did not finish");
+            app.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let messages = crate::notices::texts(&mut app, &ctx);
-        assert!(messages.iter().any(|m| m.contains("Sent to") && m.contains(&printer)), "{messages:?}");
-        assert!(app.print_tasks.running.is_empty());
+        assert!(messages.iter().any(|m| m.contains("Sent to") && m.contains("PdfCraft-Test-7")), "{messages:?}");
     }
 
     /// Issue #1308: Current page is the page on screen, even when a later page is labelled with
