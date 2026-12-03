@@ -289,14 +289,23 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
 
 /// Whether `line` draws a piece of `target` again over the same glyphs: a date or a word a tool
 /// re-shows on its own over a line that already has it. Its text is part of the target's, and
-/// every word of it lies on one of the target's words. Left in place, the old piece would print
-/// over the new text.
+/// every word of it lies on one of the target's words, which, when both lines' words can be told
+/// their text, has that word's text in it: a separate `1` drawn over the `8` of `1 8` is not the
+/// target's `1` again. Left in place, the old piece would print over the new text.
 fn redraws_part(line: &TextLine, target: &TextLine, area: impl Fn([f64; 4]) -> f64 + Copy) -> bool {
     let part = line.text.trim();
-    !part.is_empty()
-        && !line.ink.is_empty()
-        && target.text.contains(part)
-        && line.ink.iter().all(|word| target.ink.iter().any(|on| overlaps_half(*word, *on, area)))
+    if part.is_empty() || line.ink.is_empty() || !target.text.contains(part) {
+        return false;
+    }
+    let (words, target_words): (Vec<&str>, Vec<&str>) = (part.split_whitespace().collect(), target.text.split_whitespace().collect());
+    if words.len() == line.ink.len() && target_words.len() == target.ink.len() {
+        return line
+            .ink
+            .iter()
+            .zip(&words)
+            .all(|(word, text)| target.ink.iter().zip(&target_words).any(|(on, under)| overlaps_half(*word, *on, area) && under.contains(text)));
+    }
+    line.ink.iter().all(|word| target.ink.iter().any(|on| overlaps_half(*word, *on, area)))
 }
 
 fn overlaps_half(a: [f64; 4], b: [f64; 4], area: impl Fn([f64; 4]) -> f64) -> bool {

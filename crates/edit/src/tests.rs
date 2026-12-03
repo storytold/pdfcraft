@@ -7606,6 +7606,21 @@ fn a_piece_of_a_line_drawn_again_goes_with_the_line() {
     assert_eq!(texts, ["01/15/2026", "Approximate start: ____02/20/2099"], "the redrawn date went with its line; the other stayed");
 }
 
+/// A separate `1` drawn over the `8`s of `1 88888888` is part of that line's text, and its ink lies
+/// on one of the line's words, but not on the line's `1`: it is no copy, and it stays when the line
+/// is edited.
+#[test]
+fn a_word_drawn_over_a_different_word_is_no_copy() {
+    // Helvetica 12: "1 " is 10.008 wide, so the 8s start at 82.008.
+    let src = "BT /F1 12 Tf 72 700 Td (1 88888888) Tj ET BT /F1 12 Tf 82.008 700 Td (1) Tj ET";
+    let mut doc = text_page(src);
+    let line = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == "1 88888888").unwrap();
+    text::replace_block(&mut doc, 0, line, "1 99999999").unwrap();
+    let mut texts: Vec<String> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["1", "1 99999999"], "the separate 1 stays");
+}
+
 #[test]
 fn replacing_a_line_keeps_a_distinct_nearby_line() {
     // 12 pt lines 6 pt apart: the glyph boxes overlap by more than half the smaller box,
