@@ -1,6 +1,7 @@
 //! Preferences ▸ Date format: the pattern Fill & Sign dates use.
 
 use crate::support::AppHarness as _;
+use crate::support::preferences_page;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, pos2};
 use egui_kittest::Harness;
@@ -23,13 +24,6 @@ fn shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
 /// What the Pattern box holds, valid or not.
 fn pattern(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
     h.get_by_role_and_label(Role::TextInput, "Pattern").value()
-}
-
-/// Opens the Preferences page `page`: its entry in the dialog's list, the first thing the dialog names so (the
-/// window's own "Fill & Sign" names another thing, and the open page its heading).
-fn preferences_page(h: &mut Harness<'static, PdfCraftApp>, page: &str) {
-    h.get_by_role(Role::Dialog).query_all_by_label(page).next().expect("the page's entry").click();
-    h.run_steps(3);
 }
 
 fn retype(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
@@ -166,12 +160,7 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
     h.run_steps(2);
     assert_eq!(h.state().session.date_language(), Some("es"), "open live Preferences must not reapply the previous language");
     assert_eq!(text(&h), h.state().session.today_text(None, Some("es")).unwrap());
-    // The staged window holds the draft it opened with; opened again, it shows the language set since.
-    h.set_option("dialog", "none").unwrap();
-    h.run_steps(2);
-    h.set_option("dialog", "preferences").unwrap();
-    h.run_steps(3);
-    preferences_page(&mut h, pdfcraft_ui_egui::i18n::tr(cs, "Fill & Sign"));
+    // The open window shows a language set from outside it, so OK keeps it rather than the one it opened with.
     assert!(shows(&h, "Español"));
     h.set_option("date-format", "dd mmmm yyyy").unwrap();
     h.run_steps(2);

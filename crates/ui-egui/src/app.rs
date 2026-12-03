@@ -579,7 +579,8 @@ impl PdfCraftApp {
             }
             Arc::new(sizes)
         });
-        let lang = i18n::Lang::from_pref(&self.language);
+        // Open Preferences previews its language pick, reading direction included.
+        let lang = self.drawn_language();
         let direction = if lang.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
         let system = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
