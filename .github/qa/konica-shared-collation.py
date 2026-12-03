@@ -40,6 +40,8 @@ def page_id(path):
     for _, dx, dy in sorted(offsets):
         if all(dark(x + dx, 354 + dy) for x in slots):
             return sum(1 << bit for bit, x in enumerate(slots) if dark(x + dx, 414 + dy))
+    if image.getextrema()[0] >= 240:
+        return 0
     raise ValueError(f"Missing vector page-ID registration boxes in {path}")
 
 
@@ -51,10 +53,34 @@ for raw in sorted(Path("captures").glob("*.prn")):
         if not pages:
             raise ValueError(f"Missing decoded {variant} pages for {raw.stem}")
         views[variant] = [page_id(path) for path in pages]
-    commands = re.findall(rb"(?im)@PJL\s+SET\s+(?:COPIES|QTY|COLLATE)\s*=[^\r\n]+", raw.read_bytes())
+    commands = re.findall(rb"(?im)@PJL\s+SET\s+(?:COPIES|QTY|COLLATE|DUPLEX|BINDING|MEDIATYPE|MEDIAPREPRINTED)\s*=[^\r\n]+", raw.read_bytes())
     results[raw.stem] = {"page_ids": views["captures"], "page_ids_with_header_qty_one": views["qty-one"], "pjl": [line.decode("ascii") for line in commands]}
 
 Path("decoded/measurements.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
 print(json.dumps(results, indent=2))
-if len(results) != 4:
+if Path("captures/settings-evidence.json").exists():
+    expected = {
+        "single": [1, 2, 3, 4],
+        "collated": [1, 2, 3, 4] * 2,
+        "uncollated": [1, 1, 2, 2, 3, 3, 4, 4],
+        "single-properties": [1, 2, 3, 4],
+        "uncollated-properties": [1, 1, 2, 2, 3, 3, 4, 4],
+    }
+    if not Path("captures/duplex-unavailable.txt").exists():
+        expected["duplex-default"] = [1, 2, 1, 2, 3, 0, 3]
+    for case, ids in expected.items():
+        capture = results[f"candidate-{case}"]
+        assert capture["page_ids"] == ids, f"{case}: {capture}"
+        assert capture["page_ids_with_header_qty_one"] == ids, f"{case}: {capture}"
+        for line in capture["pjl"]:
+            key, value = re.split(r"\s*=\s*", line, maxsplit=1)
+            if key.endswith(("QTY", "COPIES")):
+                assert int(value) == 1, f"{case}: {line}"
+            if case == "duplex-default" and key.endswith("DUPLEX"):
+                assert value == "ON", f"{case}: {line}"
+    media = lambda command: "MEDIATYPE" in command or "MEDIAPREPRINTED" in command
+    media_commands = lambda case: [line for line in results[f"candidate-{case}"]["pjl"] if media(line)]
+    assert media_commands("single") != media_commands("single-properties"), "The selected media did not reach PCL"
+    assert media_commands("single-properties") == media_commands("uncollated-properties"), "Copy expansion changed the selected media"
+elif len(results) != 4:
     raise SystemExit("Expected both copy orders from each binary")

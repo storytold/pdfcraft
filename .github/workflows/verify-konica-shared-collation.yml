@@ -8,25 +8,35 @@ permissions:
 jobs:
   output:
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      SHARED_REV: a8d3cfbff9842e3d677acba86e59ce3b5b90e7c6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          artifact-ids: '15688010021'
-          merge-multiple: true
-          run-id: 47029086246
-          github-token: ${{ github.token }}
-          path: pkg
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+          repository: storytold/craft-libs
+          ref: ${{ env.SHARED_REV }}
+          path: shared
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          artifact-ids: '15658648629'
-          merge-multiple: true
-          run-id: 46981594723
-          github-token: ${{ github.token }}
-          path: kit
-      - name: Capture the same numbered fixture and both copy orders from each binary
-        run: ./.github/qa/konica-shared-collation.ps1
+          repository: storytold/craft-libs
+          ref: fa63a22393bb03f40e33accbffa67c51465ee327
+          path: fixtures
+          sparse-checkout: crates/print/examples/print_acceptance
+      - name: Build and test the exact shared copy-order fix
+        working-directory: shared
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SHARED_REV) { throw 'Unexpected shared revision' }
+          Copy-Item ../.github/qa/konica-copy-candidate.rs crates/print/examples/konica_copy_candidate.rs
+          Copy-Item ../fixtures/crates/print/examples/print_acceptance crates/print/examples/print_acceptance -Recurse
+          cargo test --locked -p craft-print --lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked -p craft-print --example konica_copy_candidate
+      - name: Capture both orders, a single-copy control and native Properties on the same signed driver
+        run: ./.github/qa/konica-shared-collation.ps1 -Candidate (Resolve-Path shared/target/debug/examples/konica_copy_candidate.exe)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
