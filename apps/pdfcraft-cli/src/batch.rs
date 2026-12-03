@@ -117,8 +117,38 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
 
 /// Whether `a` and `b` name the same file, normalizing `.` and `..` components and resolving
 /// existing ancestors even when the final path does not exist yet.
+///
+/// Case is compared as-is: the compile-time OS no longer decides case folding, so on a
+/// case-sensitive volume `GOOD.pdf` and `good.pdf` are different files. The same-file guard still
+/// catches exact matches, `..` aliases and symlinks. On a case-insensitive volume `canonicalize`
+/// already reports the stored case of an existing file, and on Unix file identity (device/inode)
+/// is compared too, so case-distinct names that resolve to one file are still treated as one.
 fn same_file(a: &Path, b: &Path) -> bool {
-    normalize_path(a) == normalize_path(b)
+    if normalize_path(a) == normalize_path(b) {
+        return true;
+    }
+    match (file_identity(a), file_identity(b)) {
+        (Some(id_a), Some(id_b)) => id_a == id_b,
+        _ => false,
+    }
+}
+
+/// File identity of an existing path: `(device, inode)` on Unix. `None` when the path does not
+/// exist or the platform exposes no stable identity, so nonexistent case-distinct paths never match.
+/// On Windows and macOS `canonicalize` already resolves an existing file's stored case, so the
+/// normalized-path comparison covers case-insensitive volumes there without a platform identity.
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 /// Lexically and physically normalize a path, including paths that do not exist yet.
@@ -149,7 +179,7 @@ fn normalize_path(path: &Path) -> PathBuf {
     }
 
     if let Ok(canonical) = resolved.canonicalize() {
-        return finish_path(canonical);
+        return canonical;
     }
 
     // Canonicalize the deepest existing ancestor, then reattach the (possibly nonexistent) tail.
@@ -173,17 +203,5 @@ fn normalize_path(path: &Path) -> PathBuf {
     for name in tail.into_iter().rev() {
         result.push(name);
     }
-    finish_path(result)
-}
-
-/// Normalize casing for platforms whose filesystems are case-insensitive. This is used only for
-/// equality checks, never for opening files.
-fn finish_path(path: PathBuf) -> PathBuf {
-    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-    {
-        if let Some(text) = path.to_str() {
-            return PathBuf::from(text.to_lowercase());
-        }
-    }
-    path
+    result
 }

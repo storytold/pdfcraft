@@ -175,3 +175,29 @@ fn cli_batch_writes_the_log_file_only_when_asked_review_regression_3() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cli_batch_log_accepts_a_case_distinct_path() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+
+    let base = ["batch", "input", "--steps", "convert", "--out-dir", "out", "--dry-run"];
+
+    // The exact planned output stays protected, so the same-file guard is not weakened.
+    let planned = dir.join("out").join("good.pdf");
+    let rejected = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&planned).output().unwrap();
+    assert!(!rejected.status.success(), "the exact planned output must still be rejected: {}", String::from_utf8_lossy(&rejected.stderr));
+    assert!(!planned.exists(), "a rejected log destination must not be created: {}", planned.display());
+
+    // A dry run publishes nothing, so a log name differing only by case collides with no file the
+    // batch read or wrote and must be accepted. Comparing lowercased paths rejects it instead.
+    let case_distinct = dir.join("out").join("GOOD.pdf");
+    let accepted = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&case_distinct).output().unwrap();
+    assert!(accepted.status.success(), "a case-distinct log destination should be accepted: {}", String::from_utf8_lossy(&accepted.stderr));
+    assert!(case_distinct.exists(), "an accepted log should be written: {}", case_distinct.display());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
