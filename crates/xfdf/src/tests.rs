@@ -2008,6 +2008,34 @@ fn fdf_import_measures_a_compressed_embedded_file() {
     assert!(a.stored && a.size == junk.len(), "{a:?}");
 }
 
+/// Many comments pointing at one compressed file: it is measured once, so the import's allowance
+/// for measuring is not spent again for each of them and every comment gets the decoded size.
+#[test]
+fn fdf_import_measures_a_shared_embedded_file_once() {
+    // 1 MiB decoded, a few hundred bytes encoded; 24 comments would decode 24 MiB, past the allowance.
+    let data = vec![0u8; 1 << 20];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    let comments = 24;
+    let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [".to_vec();
+    for n in 0..comments {
+        f.extend(
+            format!("<< /Subtype /FileAttachment /NM (att{n}) /Page 0 /Rect [10 10 30 30] /FS << /UF (big.bin) /EF << /F 3 0 R >> >> >> ")
+                .into_bytes(),
+        );
+    }
+    f.extend(format!("] >> >>\nendobj\n3 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes());
+    f.extend_from_slice(&packed);
+    f.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut doc = blank();
+    let report = import(&mut doc, &f).unwrap();
+    assert_eq!(report.attachments.len(), comments);
+    assert!(
+        report.attachments.iter().all(|a| a.size == data.len() && !a.stored),
+        "a comment was left with the stored size: {:?}",
+        report.attachments.iter().filter(|a| a.stored).count()
+    );
+}
+
 /// A comment with very many embedded streams and a very long name: the report lists a bounded
 /// number of files with bounded names, and counts the rest.
 #[test]

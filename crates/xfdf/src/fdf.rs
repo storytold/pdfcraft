@@ -354,35 +354,50 @@ pub(crate) struct ImportBudget {
     /// What the import may still decode to measure embedded files (the data is dropped as soon
     /// as it is counted), over all of its comments.
     measure: usize,
+    /// What was measured of each stream (by its reference in the FDF), so one that several
+    /// comments share is decoded once.
+    measured: HashMap<ObjRef, Option<usize>>,
 }
 
 /// At most this much embedded-file data is decoded, over a whole import, to say how big a file is.
 const MAX_MEASURED_BYTES: usize = 16 * 1024 * 1024;
 
 impl ImportBudget {
-    /// The decoded length of `stream`, measured within what is left of the allowance for it (the
-    /// data is dropped at once), or `None` when it can't be: damaged, an unsupported filter, or
-    /// longer than the allowance. A refusal charges the allowance what it left, so a stream that
-    /// expands past it costs no more than one that decodes.
-    fn measure(&mut self, stream: &pdfcraft_cos::Stream) -> Option<usize> {
-        let left = self.measure;
-        if left == 0 {
-            return None;
+    /// The decoded length of `stream` (the object `at` in the FDF, when it is one), measured
+    /// within what is left of the allowance (the data is dropped at once), or `None` when it
+    /// can't be: damaged, an unsupported filter, or too much for the allowance. The allowance
+    /// pays for the stream's stored length first, so the input is bounded as well as the output
+    /// (a stream too long for what is left is not decoded), and a refusal spends what is left, so
+    /// a stream that expands past it costs no more than one that decodes. A stream is measured
+    /// once: the answer is kept for the comments that share it.
+    fn measure(&mut self, at: Option<ObjRef>, stream: &pdfcraft_cos::Stream) -> Option<usize> {
+        if let Some(known) = at.and_then(|r| self.measured.get(&r)) {
+            return *known;
         }
-        match stream.decoded_strict_within(left) {
-            Ok(data) => {
-                self.measure = left.saturating_sub(data.len());
-                Some(data.len())
+        let size = match self.measure.checked_sub(stream.raw.len()) {
+            Some(left) if left > 0 => {
+                self.measure = left;
+                match stream.decoded_strict_within(left) {
+                    Ok(data) => {
+                        self.measure = left.saturating_sub(data.len());
+                        Some(data.len())
+                    }
+                    Err(_) => {
+                        self.measure = 0;
+                        None
+                    }
+                }
             }
-            Err(_) => {
-                self.measure = 0;
-                None
-            }
+            _ => None,
+        };
+        if let Some(r) = at {
+            self.measured.insert(r, size);
         }
+        size
     }
 
     pub(crate) fn new() -> Self {
-        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES, measure: MAX_MEASURED_BYTES }
+        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES, measure: MAX_MEASURED_BYTES, measured: HashMap::new() }
     }
 
     fn spend(&mut self, values: usize, bytes: usize) -> Result<(), DataError> {
@@ -603,7 +618,7 @@ fn attachments_of(fdf: &Document, comment: &Dict, budget: &mut ImportBudget) -> 
         let (size, stored) = match declared {
             Some(n) => (n, false),
             None if stream.filters().is_empty() => (stream.raw.len(), false),
-            None => match budget.measure(stream) {
+            None => match budget.measure(entry.as_ref(), stream) {
                 Some(n) => (n, false),
                 None => (stream.raw.len(), true),
             },
