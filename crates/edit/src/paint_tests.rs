@@ -121,3 +121,21 @@ fn device_cmyk_starts_at_black() {
     let colors: Vec<[f64; 3]> = page_fills(&doc, 0).unwrap().iter().map(|f| f.color).collect();
     assert_eq!(colors, [[0.0; 3], [0.0; 3], [1.0; 3]]);
 }
+
+/// `/RGB` in `cs` is a name in the page's colour spaces when the page defines it (here a palette
+/// of one red), not the inline-image abbreviation for DeviceRGB; undefined, it still is that.
+#[test]
+fn an_abbreviated_name_in_cs_is_the_resources_first() {
+    let palette = Object::Array(vec![
+        Object::name("Indexed"),
+        Object::name("DeviceRGB"),
+        Object::Int(0),
+        Object::String(pdfcraft_cos::PdfString::literal(b"\xff\x00\x00".to_vec())),
+    ]);
+    let spaces: Dict = [(b"RGB".to_vec(), palette)].into_iter().collect();
+    let resources: Dict = [(b"ColorSpace".to_vec(), Object::Dict(spaces))].into_iter().collect();
+    let doc = painted("/RGB cs 0 scn 10 10 50 50 re f", resources);
+    assert_eq!(page_fills(&doc, 0).unwrap().iter().map(|f| f.color).collect::<Vec<_>>(), [[1.0, 0.0, 0.0]]);
+    let plain = painted("/RGB cs 0 1 0 scn 10 10 50 50 re f", Dict::new());
+    assert_eq!(page_fills(&plain, 0).unwrap().iter().map(|f| f.color).collect::<Vec<_>>(), [[0.0, 1.0, 0.0]]);
+}

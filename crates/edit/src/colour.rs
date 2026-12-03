@@ -51,7 +51,9 @@ fn nums(doc: &Document, o: &Object) -> Vec<f64> {
 }
 
 /// The colour space an operand of `cs` names: a device space, or a name in the resources'
-/// `/ColorSpace` dictionary, or (inside arrays) a family.
+/// `/ColorSpace` dictionary, or (inside arrays) a family. The abbreviations inline images use
+/// (`/G`, `/RGB`, `/CMYK`, ISO 32000-2 §8.9.7) are names a page's resources may define for
+/// spaces of their own, so they mean the device spaces only where the resources don't.
 pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8) -> Space {
     if depth > 4 {
         return Space::Gray;
@@ -59,13 +61,17 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
     let resolved = doc.resolve(operand);
     match &*resolved {
         Object::Name(n) => match n.as_slice() {
-            b"DeviceGray" | b"G" | b"CalGray" => Space::Gray,
-            b"DeviceRGB" | b"RGB" | b"CalRGB" => Space::Rgb,
-            b"DeviceCMYK" | b"CMYK" => Space::Cmyk,
+            b"DeviceGray" | b"CalGray" => Space::Gray,
+            b"DeviceRGB" | b"CalRGB" => Space::Rgb,
+            b"DeviceCMYK" => Space::Cmyk,
             b"Pattern" => Space::Pattern,
             other => match cs_res.get(other) {
                 Some(o) => space_of(doc, o, &Dict::default(), depth + 1),
-                None => Space::Gray,
+                None => match other {
+                    b"RGB" => Space::Rgb,
+                    b"CMYK" => Space::Cmyk,
+                    _ => Space::Gray,
+                },
             },
         },
         Object::Array(a) => {
