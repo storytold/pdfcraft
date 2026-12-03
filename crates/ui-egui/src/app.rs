@@ -181,6 +181,12 @@ impl PdfCraftApp {
         app
     }
 
+    /// Use the root window's application ID for native tool windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_desktop_app_id(&mut self, app_id: &'static str) {
+        self.desktop_app_id = app_id;
+    }
+
     /// The app unit tests start from: the default host (threads run its jobs, pickers answer Cancelled), no
     /// wake-ups, no autosave folder, the GitHub update source, a fresh intake and an inline watch.
     #[cfg(test)]
@@ -485,6 +491,8 @@ impl PdfCraftApp {
             recovered_paths: Default::default(),
             native_menu: None,
             window_menu_bar: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            desktop_app_id: crate::STABLE_DESKTOP_APP_ID,
             window_title: String::new(),
             page_title: String::new(),
             control: None,

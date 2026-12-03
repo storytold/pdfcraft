@@ -21,6 +21,10 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 /// PdfCraft as the framework's services know it (the host, About, recovery).
 pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
 
+/// The application ID of the stable desktop release.
+#[cfg(not(target_arch = "wasm32"))]
+pub const STABLE_DESKTOP_APP_ID: &str = "ai.storyteller.pdfcraft";
+
 /// Translate an English UI string into the current language (see [`i18n`]).
 macro_rules! tl {
     ($s:expr) => {
@@ -692,6 +696,9 @@ pub struct PdfCraftApp {
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
     pub(crate) window_menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
+    /// Application ID for native tool windows, supplied by the desktop launcher.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) desktop_app_id: &'static str,
     /// The window title last sent to the platform.
     pub window_title: String,
     /// The web page's title last set: the window title, but always with the file's name.

@@ -364,7 +364,7 @@ fn show_deferred_console(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some(window) = app.deferred_console.clone() else { return };
     let builder = egui::ViewportBuilder::default()
         .with_title(tl!("JavaScript Console"))
-        .with_app_id("ai.storyteller.pdfcraft")
+        .with_app_id(app.desktop_app_id)
         .with_inner_size([680.0, 440.0])
         .with_min_inner_size([450.0, 300.0]);
     ctx.show_viewport_deferred(viewport, builder, move |ui, _| {
@@ -520,6 +520,21 @@ mod tests {
         input.viewports.insert(viewport, egui::ViewportInfo { minimized: Some(true), ..Default::default() });
         let output = ctx.run_logic(&input, |ctx| open_console(&mut app, ctx));
         assert_eq!(output.viewport_commands[&viewport], [egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus]);
+    }
+
+    #[test]
+    fn native_console_uses_the_desktop_app_id() {
+        for app_id in [crate::STABLE_DESKTOP_APP_ID, "ai.storyteller.pdfcraft.nightly"] {
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_desktop_app_id(app_id);
+            open_console(&mut app, &ctx);
+
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| show_deferred_console(&mut app, ui.ctx()));
+            output.textures_delta.clear();
+            assert_eq!(output.viewport_output[&console_viewport_id()].builder.app_id.as_deref(), Some(app_id));
+        }
     }
 
     #[test]
