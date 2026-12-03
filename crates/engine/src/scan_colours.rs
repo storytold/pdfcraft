@@ -129,8 +129,9 @@ fn paper_colour(ring: &mut [Pixel], width: usize, stroke: usize) -> [f64; 3] {
 
 /// The darkest pixel of the lightest patch of `ring` (sorted dark to light): the pixels are laid
 /// on the tile from the light end down until a piece of `stroke` of them joined side to side is
-/// complete, and that pixel is the patch's darkest. `None` when no `stroke` pixels of the ring
-/// ever join, as in a ring smaller than a stroke.
+/// complete, and that pixel is the patch's darkest. When no `stroke` pixels of the ring ever join,
+/// as in a ring the page's edges cut into pieces smaller than a stroke, the largest piece is the
+/// patch, so that a lone speck doesn't set the light end. `None` for an empty ring.
 fn lightest_patch(ring: &[Pixel], width: usize, stroke: usize) -> Option<&Pixel> {
     // The tile's pixels, each the index in `ring` of the pixel laid there, or none yet; the pieces
     // are a forest over the ring's indices, each piece's size kept at its root.
@@ -138,6 +139,8 @@ fn lightest_patch(ring: &[Pixel], width: usize, stroke: usize) -> Option<&Pixel>
     let mut laid = vec![usize::MAX; extent];
     let mut parent: Vec<usize> = (0..ring.len()).collect();
     let mut size = vec![1usize; ring.len()];
+    // The largest piece so far: its size and the pixel that completed it.
+    let mut largest: Option<(usize, usize)> = None;
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while let Some(&p) = parent.get(i).filter(|&&p| p != i) {
             let grand = parent.get(p).copied().unwrap_or(p);
@@ -165,11 +168,15 @@ fn lightest_patch(ring: &[Pixel], width: usize, stroke: usize) -> Option<&Pixel>
             }
         }
         let r = root(&mut parent, i);
-        if size.get(r).is_some_and(|&n| n >= stroke) {
+        let n = size.get(r).copied().unwrap_or(0);
+        if n >= stroke {
             return Some(p);
         }
+        if largest.is_none_or(|(most, _)| n > most) {
+            largest = Some((n, i));
+        }
     }
-    None
+    largest.and_then(|(_, i)| ring.get(i))
 }
 
 #[cfg(test)]
@@ -211,6 +218,11 @@ mod tests {
         // Paper alone, and nothing.
         assert_eq!(paper(10, pixels(20, 0.95)), [0.95; 3]);
         assert_eq!(paper_colour(&mut [], 10, 5), [1.0; 3]);
+        // A ring smaller than a stroke (the page's edges cut it short): its largest piece is the
+        // patch, and a white speck in it is still no shade of the paper (review of #8512, fifth
+        // round).
+        let (mut ring, width) = laid(10, pixels(19, 0.784).chain(pixels(1, 1.0)));
+        assert_eq!(paper_colour(&mut ring, width, 50), [0.784; 3]);
     }
 
     #[test]
