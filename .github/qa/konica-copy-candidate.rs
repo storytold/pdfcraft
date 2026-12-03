@@ -21,10 +21,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mode = rgb::DevMode::from_bytes(std::fs::read(path)?)?;
             job.driver_settings = Some(DriverSettings::new(queue, mode));
         }
-        ("single" | "collated" | "uncollated" | "duplex-default", []) => {}
+        ("single" | "collated" | "uncollated" | "duplex-default" | "one-page-uncollated", []) => {}
         _ => return Err("unexpected case or Properties arguments".into()),
     }
-    let pages: &[u8] = if duplex_default { &[1, 2, 3] } else { &[1, 2, 3, 4] };
+    let pages: &[u8] = match case.as_str() {
+        "duplex-default" => &[1, 2, 3],
+        "one-page-uncollated" => &[3],
+        _ => &[1, 2, 3, 4],
+    };
     let result = submit_cancellable(&fixture::pdf(pages, false), &job, &mut |done, total| println!("progress={done}/{total}"), &Cancel::new())?;
     println!("{result}");
     Ok(())

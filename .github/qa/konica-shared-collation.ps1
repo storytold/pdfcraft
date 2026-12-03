@@ -57,7 +57,7 @@ $versions = @('packaged','shared')
 $cases = @('collated','uncollated')
 if ($Candidate) {
     $versions = @('candidate')
-    $cases += @('single','single-properties','uncollated-properties','duplex-default')
+    $cases += @('single','single-properties','uncollated-properties','one-page-uncollated','duplex-default')
     $propertiesPath = Join-Path $env:RUNNER_TEMP "konica-properties-$env:GITHUB_RUN_ID.bin"
     powershell.exe -NoProfile -File .github/qa/konica-copy-properties.ps1 $queue $env:KONICA_QA_CAPABILITIES $propertiesPath | Set-Content "$out/settings-evidence.json"
     if ($LASTEXITCODE -or !(Test-Path -LiteralPath $propertiesPath)) { throw 'Could not produce accepted driver Properties' }

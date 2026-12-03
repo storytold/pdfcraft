@@ -63,6 +63,7 @@ if Path("captures/settings-evidence.json").exists():
         "single": [1, 2, 3, 4],
         "collated": [1, 2, 3, 4] * 2,
         "uncollated": [1, 1, 2, 2, 3, 3, 4, 4],
+        "one-page-uncollated": [3, 3],
         "single-properties": [1, 2, 3, 4],
         "uncollated-properties": [1, 1, 2, 2, 3, 3, 4, 4],
     }
@@ -78,9 +79,11 @@ if Path("captures/settings-evidence.json").exists():
                 assert int(value) == 1, f"{case}: {line}"
             if case == "duplex-default" and key.endswith("DUPLEX"):
                 assert value == "ON", f"{case}: {line}"
-    media = lambda command: "MEDIATYPE" in command or "MEDIAPREPRINTED" in command
-    media_commands = lambda case: [line for line in results[f"candidate-{case}"]["pjl"] if media(line)]
-    assert media_commands("single") != media_commands("single-properties"), "The selected media did not reach PCL"
+    def media_commands(case):
+        return [line for line in results[f"candidate-{case}"]["pjl"] if "MEDIATYPE" in line or "MEDIAPREPRINTED" in line]
+
+    assert "@PJL SET MEDIATYPE = PAPER" in media_commands("single")
+    assert "@PJL SET MEDIATYPE = LETTERHEAD" in media_commands("single-properties")
     assert media_commands("single-properties") == media_commands("uncollated-properties"), "Copy expansion changed the selected media"
 elif len(results) != 4:
     raise SystemExit("Expected both copy orders from each binary")
