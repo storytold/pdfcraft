@@ -194,9 +194,12 @@ pattern's cell or glyph procedure, may or may not be shown, so `apply` refuses w
 a full save would follow (a private catalog key, a structure element's `/Stm`, `/PieceInfo`, a
 resource name nothing draws, the trailer) is pointed at the redacted copy. A walk of what a full
 save writes then proves no such original is left, or `apply` fails with `RedactError::Residue`.
-It fails the same way when an original is still reachable from something other than a page's
-`/Contents` and what the pages draw can't be told: a page listed twice in the page tree, or a
-stream that won't decode (#7922).
+It fails the same way when an original sits where a page could draw it other than through its
+`/Contents` (in a resource dictionary's `/XObject`, `/Pattern` or `/CharProcs`, an appearance, or
+a soft mask's `/G`) and what the pages draw can't be told: a page listed twice in the page tree,
+or a stream that won't decode. An original named nowhere like that, such as one only an orphan
+page or `/Pages` node outside the page tree lists, is pointed at its copy without reading the
+pages (#7922).
 
 ## Remove hidden information / Sanitize
 

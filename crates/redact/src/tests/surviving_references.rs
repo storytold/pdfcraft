@@ -1171,6 +1171,36 @@ fn a_content_stream_that_is_also_a_pattern_cell_or_glyph_refuses_the_redaction()
     }
 }
 
+/// Page 1's content streams, which aren't forms, are also listed by a page under the /Pages of a
+/// second /Catalog outside the page tree, and an unmarked page has an appearance that won't
+/// decode. Nothing could draw the originals but as /Contents, so what the pages draw needn't be
+/// read: Apply goes ahead and the originals leave the saved file (#7922).
+#[test]
+fn a_content_stream_only_an_orphan_page_tree_lists_leaves_without_reading_the_pages() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Old 10 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents [5 0 R 6 0 R] /Resources << /Font << /F1 7 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 9 0 R /Annots [13 0 R] >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        stream("", b"BT /F1 10 Tf 100 250 Td (MORESECRET) Tj ET"),
+        FONT.replace("95 0 R", "8 0 R").into_bytes(),
+        widths(),
+        stream("", b""),
+        b"<< /Type /Catalog /Pages 11 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [12 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 11 0 R /MediaBox [0 0 300 300] /Contents [5 0 R 6 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AP << /N 14 0 R >> >>".to_vec(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /FlateDecode", b"not deflate data"),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0], [90.0, 240.0, 170.0, 265.0]], "");
+    let out = apply(&mut doc, None);
+    assert!(out.as_ref().is_ok_and(|r| r.glyphs > 0), "{out:?}");
+    for secret in [b"SECRETTOKEN".as_slice(), b"MORESECRET"] {
+        assert!(!full_save_holds(&doc, secret), "{}: an original an orphan page lists stayed", String::from_utf8_lossy(secret));
+    }
+}
+
 /// An unmarked annotation shows the original itself, as its normal appearance or a state of its
 /// down appearance, and no `Do` draws it: it stays for that annotation (#7922).
 #[test]

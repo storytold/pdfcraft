@@ -28,8 +28,8 @@ const MAX_DIRECT_DEPTH: usize = 256;
 /// # Errors
 ///
 /// [`RedactError::TooDeep`] for an object nested past [`MAX_DIRECT_DEPTH`], and
-/// [`RedactError::Residue`] if an original is still reachable from something other than a page's
-/// `/Contents` and what the pages draw can't be told, an original (as a form, a tiling pattern's
+/// [`RedactError::Residue`] if an original sits where a page could draw it other than through its
+/// `/Contents` ([`in_drawn_place`]) and what the pages draw can't be told, an original (as a form, a tiling pattern's
 /// cell or a Type 3 glyph, whatever its dictionary says) is reached only through a pattern, soft
 /// mask or Type 3 font some content selects, or an original is still reachable afterwards.
 pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Result<(), RedactError> {
@@ -55,18 +55,21 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Resu
     }
     // An original still reachable may also be drawn some other way than as a page's /Contents: as a
     // form, an appearance, a tiling pattern's cell or a Type 3 glyph, whatever its dictionary says.
-    // What the pages draw is read only now, as it reads every page.
-    let drawn = crate::interp::forms_pages_draw(doc)?;
-    let painted: HashSet<u32> = drawn.painted.iter().map(|f| f.num).collect();
-    // An original reached only through a pattern, soft mask or Type 3 font some page selects may
-    // or may not be shown: keeping it could leave the marked text in the file, and pointing it at
-    // the copy could change what that page shows. Refuse instead.
-    if drawn.selected.iter().any(|f| copies.contains_key(&f.num) && !painted.contains(&f.num)) {
-        return Err(RedactError::Residue(1));
-    }
-    copies.retain(|num, _| !painted.contains(num));
-    if copies.is_empty() {
-        return Ok(());
+    // What the pages draw is read only when an original sits where that could be, and only now, as
+    // it reads every page.
+    if in_drawn_place(doc, reachable.iter().copied(), &copies) {
+        let drawn = crate::interp::forms_pages_draw(doc)?;
+        let painted: HashSet<u32> = drawn.painted.iter().map(|f| f.num).collect();
+        // An original reached only through a pattern, soft mask or Type 3 font some page selects
+        // may or may not be shown: keeping it could leave the marked text in the file, and
+        // pointing it at the copy could change what that page shows. Refuse instead.
+        if drawn.selected.iter().any(|f| copies.contains_key(&f.num) && !painted.contains(&f.num)) {
+            return Err(RedactError::Residue(1));
+        }
+        copies.retain(|num, _| !painted.contains(num));
+        if copies.is_empty() {
+            return Ok(());
+        }
     }
     for num in reachable {
         if copies.contains_key(&num) {
@@ -88,6 +91,79 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Resu
         return Err(RedactError::Residue(left));
     }
     Ok(())
+}
+
+/// Keys under which a dictionary is read as a list of streams by name: a resource dictionary's
+/// form XObjects, tiling patterns and Type 3 glyph procedures, and an appearance's states.
+const LISTS: [&[u8]; 6] = [b"XObject", b"Pattern", b"CharProcs", b"N", b"R", b"D"];
+/// Keys whose value is itself a stream drawn: an appearance and a soft mask's group.
+const DRAWS: [&[u8]; 4] = [b"N", b"R", b"D", b"G"];
+
+/// Whether some reference to an original, in one of the objects `nums`, sits where
+/// [`crate::interp::forms_pages_draw`] could find it drawn: as a value of a dictionary read as a
+/// list of streams ([`LISTS`]), or of a key that names a drawn stream ([`DRAWS`]). That walk
+/// records only references in those places, so when no original is in one it can neither keep
+/// nor refuse any, and needn't run: an original that only an orphan page or `/Pages` node lists,
+/// say, is pointed at its copy as any other reference is. A dictionary held by reference counts
+/// as a list when it is referenced under one of `LISTS`, or as the whole value of another object.
+/// Nesting past [`MAX_DIRECT_DEPTH`] counts as such a place.
+fn in_drawn_place(doc: &Document, nums: impl Iterator<Item = u32> + Clone, copies: &HashMap<u32, ObjRef>) -> bool {
+    let mut lists = HashSet::new();
+    for num in nums.clone() {
+        if !note_lists(&doc.get(ObjRef::new(num, doc.generation(num))), Place::Whole, &mut lists, 0) {
+            return true;
+        }
+    }
+    let mut nums = nums;
+    nums.any(|num| finds(&doc.get(ObjRef::new(num, doc.generation(num))), lists.contains(&num), copies, 0))
+}
+
+/// Where a value sits in an object.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    /// The object's whole value.
+    Whole,
+    /// A dictionary's value under this key.
+    Under(&'a [u8]),
+    /// An array's element, which no lookup reads as a list.
+    Item,
+}
+
+/// Note in `lists` each object that `object`, sitting at `place`, references under a key of
+/// [`LISTS`] or as its whole value. False when nested past [`MAX_DIRECT_DEPTH`].
+fn note_lists(object: &Object, place: Place<'_>, lists: &mut HashSet<u32>, depth: usize) -> bool {
+    if depth > MAX_DIRECT_DEPTH {
+        return false;
+    }
+    match object {
+        Object::Ref(r) => {
+            if matches!(place, Place::Whole) || matches!(place, Place::Under(key) if LISTS.contains(&key)) {
+                lists.insert(r.num);
+            }
+            true
+        }
+        Object::Array(items) => items.iter().all(|item| note_lists(item, Place::Item, lists, depth + 1)),
+        Object::Dict(dict) | Object::Stream(Stream { dict, .. }) => {
+            dict.iter().all(|(key, value)| note_lists(value, Place::Under(key.as_slice()), lists, depth + 1))
+        }
+        _ => true,
+    }
+}
+
+/// Whether `object` holds a reference to an original as a value of a list (`list`: `object` is
+/// one) or of a key of [`DRAWS`]. True when nested past [`MAX_DIRECT_DEPTH`].
+fn finds(object: &Object, list: bool, copies: &HashMap<u32, ObjRef>, depth: usize) -> bool {
+    if depth > MAX_DIRECT_DEPTH {
+        return true;
+    }
+    match object {
+        Object::Array(items) => items.iter().any(|item| finds(item, false, copies, depth + 1)),
+        Object::Dict(dict) | Object::Stream(Stream { dict, .. }) => dict.iter().any(|(k, v)| match v {
+            Object::Ref(r) => copies.contains_key(&r.num) && (list || DRAWS.contains(&k.as_slice())),
+            _ => finds(v, LISTS.contains(&k.as_slice()), copies, depth + 1),
+        }),
+        _ => false,
+    }
 }
 
 /// The object numbers every page lists in `/Contents`, an indirect array's elements included.
