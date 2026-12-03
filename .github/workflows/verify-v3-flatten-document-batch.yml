@@ -26,8 +26,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-libs
-          ref: c255776213f6466eda228e89825961415bc1f23b
+          # Exercise the draft itself. The Windows graph separately combines its runtime
+          # code with the existing shared print prerequisites.
+          ref: b121d9cb28caf62d76caef929e53c09fd32d5ef3
           persist-credentials: false
+      - name: Resolve the optional PDF test features in the disposable lock
+        run: cargo metadata --format-version 1 --features craft-pdf/cos >/dev/null
       - name: Test shared opaque sheet placement, replacement and cancellation
         run: |
           set -euo pipefail
