@@ -59,10 +59,15 @@ fn fake_window(token: String) -> (u16, Arc<AtomicUsize>) {
     (port, answered)
 }
 
-/// Publishes a window on `port` in `dir` as the app does, with `token` in the token file.
+/// Publishes a window on `port` in `dir` as the app does, with `token` in the token file, which
+/// only its owner may read.
 fn publish(dir: &Path, port: u16, token: &str) {
     let token_file = dir.join(TOKEN_FILE);
-    std::fs::write(&token_file, token).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&token_file).unwrap().write_all(token.as_bytes()).unwrap();
     write_connection(dir, &Connection::new(port, token_file, "PdfCraft test")).unwrap();
 }
 
@@ -200,9 +205,11 @@ fn the_commands_own_folders_are_not_filled_in_from_preferences() {
     let mut same = sessions_with_roots(&dir, &folder, Some(&folder), Some(&folder));
     let reply = tool(&mut same, "ui_state", json!({})).unwrap();
     assert_eq!(answered.load(Ordering::SeqCst), 1);
-    // Bound to the folders checked, which the window compares with its own when it runs it.
+    // Bound to the folders checked, as absolute paths, which the window compares with its own
+    // when it runs it.
     assert_eq!((reply["method"].as_str(), reply["params"]["method"].as_str()), (Some("agents.call"), Some("ui.state")));
-    assert!(reply["params"]["folders"]["write"].as_str().is_some_and(|f| Path::new(f) == folder), "{reply}");
+    let checked = std::fs::canonicalize(&folder).unwrap();
+    assert!(reply["params"]["folders"]["write"].as_str().is_some_and(|f| Path::new(f) == checked), "{reply}");
     let _ = std::fs::remove_dir_all(base);
 }
 

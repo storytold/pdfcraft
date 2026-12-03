@@ -476,10 +476,18 @@ impl Sessions for LiveSessions {
         Some(window_request(name, method, args).and_then(|(method, params)| {
             self.check_window_folders()?;
             // With folders of its own, the request carries them: the window runs it only while
-            // they are still its agent folders.
+            // they are still its agent folders. They go as absolute paths, so the window compares the
+            // folders checked here, not the given ones read from its own working folder.
             let (method, params) = if self.has_command_folders() {
-                let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned());
-                let folders = json!({"read": path(&self.command_folders.read), "write": path(&self.command_folders.write)});
+                let path = |p: &Option<PathBuf>| -> Result<Value, String> {
+                    match p {
+                        Some(p) => std::fs::canonicalize(p)
+                            .map(|p| json!(p.to_string_lossy()))
+                            .map_err(|e| format!("this command's folder {} can't be used: {e}", p.display())),
+                        None => Ok(Value::Null),
+                    }
+                };
+                let folders = json!({"read": path(&self.command_folders.read)?, "write": path(&self.command_folders.write)?});
                 ("agents.call".to_owned(), json!({"method": method, "params": params, "folders": folders}))
             } else {
                 (method, params)
