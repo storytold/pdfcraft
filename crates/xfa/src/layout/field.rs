@@ -103,6 +103,11 @@ impl Layouter<'_> {
                     (None, Value::Image { content_type, data, .. }) => self.draw_image(data, content_type, box_)?,
                     _ => {}
                 }
+                // A non-interactive image field is only its picture: no field to pick a new one,
+                // and its base64 data is not text to draw over it (#8665 review).
+                if f.access == Access::NonInteractive {
+                    return Ok(());
+                }
                 // Then the field itself, which clicking gives a new picture.
             }
             Ui::Barcode => {
@@ -123,9 +128,18 @@ impl Layouter<'_> {
             }
             _ => {}
         }
-        if f.access == Access::NonInteractive && f.ui != Ui::Button {
-            // Shown as text, not as a field.
-            return self.draw_value_text(&f.value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+        if f.access == Access::NonInteractive && !matches!(f.ui, Ui::Button | Ui::CheckButton) {
+            // Shown as text, not as a field: the data's value, else the template's. A check box
+            // or radio button stays a box, one that can't be changed. Only a field whose data is
+            // its text shows the data: a password stays hidden (#8665 review).
+            let shows_data = matches!(f.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList);
+            let value = self
+                .data
+                .filter(|_| shows_data)
+                .and_then(|d| d.value_at(&data_path(self.tpl, &som_path())))
+                .filter(|t| !t.trim().is_empty())
+                .map_or_else(|| f.value.clone(), |t| Value::Text(t.to_string()));
+            return self.draw_value_text(&value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
@@ -159,7 +173,7 @@ impl Layouter<'_> {
         };
         let name = self.unique_name(f.common.name.as_deref().unwrap_or("field"), f.common.name.is_none());
         let som = som_path();
-        let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
+        let read_only = matches!(f.access, Access::ReadOnly | Access::Protected | Access::NonInteractive);
         // The data's value wins over the template's default.
         let data_value: Option<String> =
             self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());

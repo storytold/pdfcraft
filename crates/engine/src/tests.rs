@@ -8613,6 +8613,30 @@ fn dynamic_xfa_forms_are_laid_out_on_open_filled_and_saved_incrementally() {
     assert_eq!(d2.form.iter().find(|f| f.name == "answer").unwrap().value, vec!["N".to_string()]);
 }
 
+/// #8416: access set on a subform or an exclusion group reaches the fields inside it: a
+/// read-only section's text field and radio buttons, and a protected group's buttons, can't be
+/// changed, and a click script that makes a section read-only locks its fields.
+#[test]
+fn xfa_access_on_a_subform_or_group_locks_what_is_inside() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::access_template()));
+    let mut s = Session::new();
+    let id = s.open("access.pdf", None, bytes, None).expect("opens");
+    let field =
+        |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap();
+    let locked = |s: &Session, n: &str| {
+        let f = field(s, n);
+        f.read_only() && f.widgets.iter().all(|w| w.read_only)
+    };
+    assert!(locked(&s, "ref"), "a field in a read-only subform");
+    assert!(locked(&s, "kind"), "a radio group in a read-only subform");
+    assert!(locked(&s, "agree"), "a protected radio group");
+    assert!(!field(&s, "name").read_only(), "a field in an open subform");
+    let lock = field(&s, "lock").name;
+    let out = s.run_javascript(id, "", Some(&lock)).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert!(locked(&s, "name"), "the click script made its subform read-only");
+}
+
 /// A signature box's XFA preSign script runs as one undoable step, showing its notice and
 /// changing the form; its postSign script runs too; a box without them runs nothing and changes
 /// nothing.

@@ -871,6 +871,38 @@ pub fn date_pictures_template() -> String {
     .to_string()
 }
 
+/// Access set on containers (#8416): `office` is `readOnly`, with a text field `ref` and a radio
+/// group `kind` inside it; `applicant` is open, with a text field `name` and a `protected` radio
+/// group `agree`; the button `lock` makes `applicant` read-only from a click script.
+pub fn access_template() -> String {
+    r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="page1" layout="tb" w="7.5in">
+  <subform name="office" layout="tb" w="7.5in" access="readOnly">
+   <field name="ref" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <exclGroup name="kind" layout="lr-tb">
+    <field name="new" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>N</text></items></field>
+    <field name="renewal" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>R</text></items></field>
+   </exclGroup>
+  </subform>
+  <subform name="applicant" layout="tb" w="7.5in">
+   <field name="name" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <exclGroup name="agree" layout="lr-tb" access="protected">
+    <field name="yes" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>Y</text></items></field>
+    <field name="no" w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>N</text></items></field>
+   </exclGroup>
+  </subform>
+  <field name="lock" w="1in" h="0.3in"><ui><button/></ui><caption><value><text>Lock</text></value></caption><event activity="click"><script contentType="application/x-javascript">applicant.access = "readOnly";</script></event></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>"##
+        .to_string()
+}
+
 /// Two signature boxes: `sign`, whose preSign script shows a notice, fills `when` and locks it, and
 /// whose postSign script fills `after`; and `plain`, with no signing scripts.
 pub fn signing_events_template() -> String {

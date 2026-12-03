@@ -255,16 +255,25 @@ impl Emitter<'_> {
     }
 
     /// The field of radio group `group`, which button `w` is a kid of: the one an earlier button
-    /// made (required too when `w` must be chosen), or a new field of the form, with `w`'s text
-    /// look and the group's SOM path (the button's without its last step).
+    /// made (required too when `w` must be chosen, and read-only only while every button is), or
+    /// a new field of the form, with `w`'s text look and the group's SOM path (the button's
+    /// without its last step). Each button is read-only on its own too; the group's flag is for
+    /// viewers that read it only there.
     fn radio_group(&mut self, w: &Widget, group: &str) -> Result<ObjRef, XfaError> {
         if let Some((p, _)) = self.radio_groups.get(group) {
             let p = *p;
-            // A later button that must be chosen makes the group required too.
-            if w.required {
+            // A later button that must be chosen makes the group required too, and one that can
+            // be changed makes it changeable.
+            if w.required || !w.read_only {
                 self.doc.update_dict(p, |g| {
-                    let ff = g.int(b"Ff").unwrap_or(0);
-                    g.set(b"Ff".to_vec(), Object::Int(ff | (1 << 1)));
+                    let mut ff = g.int(b"Ff").unwrap_or(0);
+                    if w.required {
+                        ff |= 1 << 1;
+                    }
+                    if !w.read_only {
+                        ff &= !1;
+                    }
+                    g.set(b"Ff".to_vec(), Object::Int(ff));
                 })?;
             }
             return Ok(p);
@@ -272,7 +281,8 @@ impl Emitter<'_> {
         let mut g = Dict::new();
         g.set(b"FT".to_vec(), Object::name("Btn"));
         let required = if w.required { 1 << 1 } else { 0 };
-        g.set(b"Ff".to_vec(), Object::Int((1 << 15) | (1 << 14) | required));
+        let read_only = if w.read_only { 1 } else { 0 };
+        g.set(b"Ff".to_vec(), Object::Int((1 << 15) | (1 << 14) | required | read_only));
         g.set(b"T".to_vec(), Object::String(PdfString::text(group)));
         g.set(b"V".to_vec(), Object::name("Off"));
         g.set(b"DA".to_vec(), Object::String(PdfString::literal(Self::da(&w.face))));

@@ -845,12 +845,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         choice,
         max_chars,
         tooltip: child(n, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-        access: match n.attribute("access") {
-            Some("readOnly") => Access::ReadOnly,
-            Some("protected") => Access::Protected,
-            Some("nonInteractive") => Access::NonInteractive,
-            _ => Access::Open,
-        },
+        access: parse_access(n.attribute("access")).unwrap_or_default(),
         picture: ui.and_then(|u| child(u, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
@@ -1017,6 +1012,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         set: false,
         column_widths,
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
+        access: parse_access(n.attribute("access")).unwrap_or_default(),
     }
 }
 
@@ -1052,6 +1048,7 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
             scripts: parse_events(c),
             required: must_be_filled(child(c, "validate")),
+            access: parse_access(c.attribute("access")).unwrap_or_default(),
         })),
         _ => return None,
     })
@@ -1340,6 +1337,9 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
+        if let Some(a) = parse_access(saved_root.attribute("access")) {
+            root_sf.access = a;
+        }
         apply_saved_state(&mut root_sf.children, saved_root, 0);
     }
     let mut page_roles = Vec::new();
@@ -1358,13 +1358,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {
-    Some(match a? {
-        "readOnly" => Access::ReadOnly,
-        "protected" => Access::Protected,
-        "nonInteractive" => Access::NonInteractive,
-        "open" => Access::Open,
-        _ => return None,
-    })
+    Access::parse(a?)
 }
 
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
@@ -1396,6 +1390,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
+                if let Some(a) = parse_access(c.attribute("access")) {
+                    s.access = a;
+                }
                 apply_saved_state(&mut s.children, c, depth + 1);
             }
             Node::Area(a) => {
@@ -1425,6 +1422,25 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
             Node::ExclGroup(g) => {
                 if let Some(p) = presence {
                     g.common.presence = p;
+                }
+                if let Some(a) = parse_access(c.attribute("access")) {
+                    g.access = a;
+                }
+                // Its buttons' own access, by name and occurrence, as for fields elsewhere: the
+                // second saved `b` is the group's second `b` (#8665 review).
+                let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+                for saved in children(c, "field") {
+                    let Some(name) = saved.attribute("name") else { continue };
+                    let nth = {
+                        let k = seen.entry(name).or_insert(0);
+                        *k += 1;
+                        *k - 1
+                    };
+                    if let (Some(f), Some(a)) =
+                        (g.fields.iter_mut().filter(|f| f.common.name.as_deref() == Some(name)).nth(nth), parse_access(saved.attribute("access")))
+                    {
+                        f.access = a;
+                    }
                 }
             }
         }

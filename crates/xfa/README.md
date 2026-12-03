@@ -72,7 +72,11 @@ that warning and keeps the existing layout and accepted widget values.
   fields under one for each step above it) because other viewers lay a dynamic form out again
   and find a signature by that name. A box whose path, or a part of it, the file already gives
   another field keeps its own name, and a new layout keeps a signature a generated box holds. A field or exclusion group that must be filled in gets the `Required` flag (a radio
-  group on its group field), which viewers outline when they highlight fields. Appearance streams are left empty for the forms layer to
+  group on its group field), which viewers outline when they highlight fields. A field's
+  access is the strictest of its own and its subforms' and exclusion group's (`access` on a
+  subform, subform set or group is a default for what is inside it, XFA 3.3 p. 842): `readOnly`
+  and `protected` make it read-only (a radio group's field too, when every button is), and
+  `nonInteractive` draws its value as page text. Scripts read each object's own access. Appearance streams are left empty for the forms layer to
   generate. Each field keeps its SOM path in `/PCSom`; the AcroForm gets `/PCXfaLayout` so a saved form is not laid out
   twice. The XFA packets stay, so Adobe's viewers keep rendering the form from them.
 

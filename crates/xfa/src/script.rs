@@ -246,6 +246,15 @@ impl Walker<'_> {
         self.ov.access.get(som).cloned().unwrap_or_else(|| access_name(a).to_string())
     }
 
+    /// [`Self::access`] for an object named `name`: an unnamed one shares its parent's SOM path,
+    /// so an access set there is not its own.
+    fn own_access(&self, name: Option<&str>, som: &str, a: Access) -> String {
+        match name {
+            Some(_) => self.access(som, a),
+            None => access_name(a).to_string(),
+        }
+    }
+
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
@@ -334,7 +343,7 @@ impl Walker<'_> {
                             value: String::new(),
                             numeric: false,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
-                            access: "open".into(),
+                            access: self.own_access(sf.common.name.as_deref(), &som, sf.access),
                             repeatable: sf.occur.max != Some(1),
                             occur_min: sf.occur.min,
                             occur_max: sf.occur.max,
@@ -399,7 +408,7 @@ impl Walker<'_> {
                         kind: Some(NodeKind::ExclGroup),
                         value: selected.unwrap_or_default(),
                         presence: self.presence(Some("group"), &som, g.common.presence),
-                        access: "open".into(),
+                        access: self.access(&som, g.access),
                         occur_min: 1,
                         occur_max: Some(1),
                         index: sib,
@@ -511,9 +520,10 @@ pub fn has_focus_scripts(tpl: &Template) -> bool {
     walk(&tpl.root.children, 1) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1)))
 }
 
-/// Set the presence `ov` gives each of `nodes` (children of `parent_som`) and their descendants,
-/// down to [`MAX_DEPTH`], and the access it gives a field outside an exclusion group. An unnamed
-/// draw, area or subform shares its parent's SOM path, so it takes no override of its own.
+/// Set the presence and access `ov` gives each of `nodes` (children of `parent_som`) and their
+/// descendants, down to [`MAX_DEPTH`]: access on fields, subforms, exclusion groups and the
+/// buttons in them. An unnamed draw, area or subform shares its parent's SOM path, so it takes
+/// no override of its own.
 pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Overrides, depth: usize) {
     if depth > MAX_DEPTH {
         return;
@@ -531,11 +541,14 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
         // An unnamed draw, area or subform has no SOM name: `som` is its parent's, and so are
         // the overrides under it.
         let presence = name.and_then(|_| ov.presence.get(&som)).map(|p| Presence::parse(Some(p)));
-        let access = name.and_then(|_| ov.access.get(&som)).cloned();
+        let access = name.and_then(|_| ov.access.get(&som)).map(|a| Access::parse(a).unwrap_or_default());
         match n {
             Node::Subform(s) => {
                 if let Some(p) = presence {
                     s.common.presence = p;
+                }
+                if let Some(a) = access {
+                    s.access = a;
                 }
                 apply_overrides_to(&mut s.children, &som, ov, depth + 1);
             }
@@ -550,12 +563,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                     f.common.presence = p;
                 }
                 if let Some(a) = access {
-                    f.access = match a.as_str() {
-                        "readOnly" => Access::ReadOnly,
-                        "protected" => Access::Protected,
-                        "nonInteractive" => Access::NonInteractive,
-                        _ => Access::Open,
-                    };
+                    f.access = a;
                 }
             }
             Node::Draw(d) => {
@@ -567,12 +575,18 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 if let Some(p) = presence {
                     g.common.presence = p;
                 }
+                if let Some(a) = access {
+                    g.access = a;
+                }
                 let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                 let fsibs = SomIndices::of(&fields);
                 for (fi, f) in g.fields.iter_mut().enumerate() {
                     let fsom = child_som(&som, f.common.name.as_deref().or(Some("field")), fsibs.at(fi));
                     if let Some(p) = ov.presence.get(&fsom) {
                         f.common.presence = Presence::parse(Some(p));
+                    }
+                    if let Some(a) = ov.access.get(&fsom) {
+                        f.access = Access::parse(a).unwrap_or_default();
                     }
                 }
             }
