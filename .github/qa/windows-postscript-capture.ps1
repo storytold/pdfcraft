@@ -204,3 +204,8 @@ foreach ($model in $models) {
     }
 }
 if ($failed.Count) { throw ($failed -join [Environment]::NewLine) }
+if ($CmykProbe) {
+    # The deliberately aborted child is the last probe and exits nonzero. Its
+    # response was checked above, so let PowerShell report the suite's result.
+    exit 0
+}
