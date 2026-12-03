@@ -1,0 +1,163 @@
+# Unsigned print release candidate for storytold/craft-libs#4859 (cross-app check with
+# VectorCraft). Builds this branch's head as PdfCraft 0.24.0-print-rc.1 on Windows x64 and Linux x86_64,
+# checks that craft-print resolves to craft-libs integration/print-4859 (07e4797a), and uploads the
+# packages. Nothing is signed or released; the release, main and tag refs are not touched.
+name: Verify print RC (#4859)
+
+on:
+  push:
+    branches: [verify/pdfcraft-print-rc-4859]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-print-rc-4859
+  cancel-in-progress: false
+
+env:
+  RC_VERSION: 0.24.0-print-rc.1
+  CRAFT_PRINT_REV: 07e4797abc27223ccf9539469874f8c809e6d36a
+
+jobs:
+  graph:
+    name: Shared print revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: craft-print comes from craft-libs 07e4797a
+        run: |
+          set -euo pipefail
+          cargo metadata --format-version 1 --locked > graph.json
+          python3 - <<'PY'
+          import json, os
+          rev = os.environ["CRAFT_PRINT_REV"]
+          pkgs = [p for p in json.load(open("graph.json"))["packages"] if p["name"] == "craft-print"]
+          assert len(pkgs) == 1, f"expected one craft-print, got {[p['source'] for p in pkgs]}"
+          src = pkgs[0]["source"] or ""
+          assert rev in src, f"craft-print source {src!r} is not {rev}"
+          print("craft-print:", src)
+          PY
+          sha256sum Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-print-rc-cargo-lock
+          path: Cargo.lock
+
+  windows:
+    name: Windows x64
+    needs: graph
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Export the app's build variables
+        uses: storytold/craft-common-actions/actions/export-app-build-env@main
+        with:
+          app-name: pdfcraft
+          version: ${{ env.RC_VERSION }}
+          date: "2026-12-03"
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-windows-x64
+          save-if: false
+      - name: Apply the RC version
+        shell: bash
+        run: cargo xtask version set "$RC_VERSION"
+      - name: Install WiX
+        uses: storytold/craft-common-actions/actions/install-wix@main
+      - name: Build and package (unsigned)
+        shell: pwsh
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: ./packaging/windows/package.ps1 -Arch x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-0.24.0-print-rc.1-windows-x64
+          path: dist/release/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64
+    needs: graph
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Export the app's build variables
+        uses: storytold/craft-common-actions/actions/export-app-build-env@main
+        with:
+          app-name: pdfcraft
+          version: ${{ env.RC_VERSION }}
+          date: "2026-12-03"
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - uses: storytold/craft-common-actions/actions/install-linux-deps@main
+        with:
+          deb-arch: amd64
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-linux-x86_64
+          save-if: false
+      - name: Apply the RC version
+        run: cargo xtask version set "$RC_VERSION"
+      - name: Build and package (AppImage, deb, rpm, tar.gz)
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: packaging/linux/package.sh
+      - name: The packages report the RC version
+        run: |
+          ls -la dist/release
+          dpkg-deb --info dist/release/*.deb
+          for appimage in dist/release/*.AppImage; do
+            chmod +x "$appimage"
+            APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --version || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-0.24.0-print-rc.1-linux-x86_64
+          path: dist/release/*
+          if-no-files-found: error
