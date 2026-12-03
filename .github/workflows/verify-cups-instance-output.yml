@@ -1,0 +1,45 @@
+name: PdfCraft printer switching and CUPS instance output
+on:
+  push:
+    branches: [verify/pdfcraft-cups-instance-output-4859]
+permissions:
+  contents: read
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Install print filters and app dependencies
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -yq install cups cups-filters cups-ipp-utils poppler-utils qpdf python3-reportlab python3-pil libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev xvfb libxkbcommon-x11-0
+      - name: Resolve matched source and build the batch
+        run: |
+          cargo metadata --format-version 1 > "$RUNNER_TEMP/graph.json"
+          python3 -c 'import json,os; p=[v for v in json.load(open(os.environ["RUNNER_TEMP"]+"/graph.json"))["packages"] if v["name"]=="craft-print"]; assert len(p)==1 and "34ef129397c7f03f42092686d81d295e38711689" in p[0]["source"],p; print(p[0]["source"])'
+          cargo build --locked -p pdfcraft-print --example queue_instance
+      - name: Print with two saved instances and switch queues
+        run: bash .github/qa/verify-cups-instances.sh
+      - name: Run print and UI regressions
+        if: ${{ !cancelled() }}
+        run: |
+          set -eo pipefail
+          cargo test --locked -p pdfcraft-print --lib
+          xvfb-run -a cargo test --locked -p pdfcraft-ui-egui --test it printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer -- --nocapture | tee "$RUNNER_TEMP/catalog-ui.log"
+          grep -E 'printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer.*ok' "$RUNNER_TEMP/catalog-ui.log"
+      - name: Save actual sheets and dimensions
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cups-selected-printer-forms
+          path: |
+            results/*
+            ${{ runner.temp }}/catalog-ui.log
