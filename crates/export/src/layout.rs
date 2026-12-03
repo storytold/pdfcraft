@@ -2373,21 +2373,30 @@ const MAX_CELL_ROWS: usize = 10_000;
 /// rows of the blocks the tables took (`consumed`, by index of `blocks`) whose first row lies in
 /// the cell's box, rows set side by side on one line joined, as a paragraph's lines are measured.
 /// A block whose rows are not known counts only when it is one line.
-fn cell_pitches(tables: &mut [Table], blocks: &[Block], consumed: &[bool]) {
-    let taken: Vec<&Block> = blocks.iter().zip(consumed).filter(|(_, used)| **used).map(|(b, _)| b).collect();
+pub(crate) fn cell_pitches(tables: &mut [Table], blocks: &[Block], consumed: &[bool]) {
+    // The middle of each taken block's first row, by height: a cell looks only at the blocks
+    // whose middle lies in its own band, not at every block of the page.
+    let mut taken: Vec<(f64, f64, &Block)> = blocks
+        .iter()
+        .zip(consumed)
+        .filter(|(_, used)| **used)
+        .map(|(b, _)| {
+            let f = first_row(b);
+            ((f[1] + f[3]) / 2.0, (f[0] + f[2]) / 2.0, b)
+        })
+        .filter(|(y, x, _)| y.is_finite() && x.is_finite())
+        .collect();
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] >= r[1];
     for cell in tables.iter_mut().flat_map(|t| t.rows.iter_mut().flatten()) {
         let r = cell.rect;
         if cell.merged || !finite(&r) || r == [0.0; 4] {
             continue;
         }
-        let inside = |b: &&Block| {
-            let f = first_row(b);
-            let (x, y) = ((f[0] + f[2]) / 2.0, (f[1] + f[3]) / 2.0);
-            r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3]
-        };
+        let from = taken.partition_point(|(y, _, _)| *y < r[1]);
+        let band = taken.iter().skip(from).take_while(|(y, _, _)| *y <= r[3]).inspect(|_| count_lookup_steps(1));
         let mut rows: Vec<[f64; 4]> = Vec::new();
-        for b in taken.iter().copied().filter(inside) {
+        for (_, _, b) in band.filter(|(_, x, _)| r[0] <= *x && *x <= r[2]) {
             if !b.row_boxes.is_empty() {
                 rows.extend(b.row_boxes.iter().filter(|r| finite(r)));
             } else if finite(&b.rect) && super::typo::one_line(b.rect[3] - b.rect[1], b.size.max(1.0)) {

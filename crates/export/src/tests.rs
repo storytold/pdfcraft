@@ -62,6 +62,29 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
     assert!(out.contains("\\cf3000 ") || out.contains("\\cf3000\\"), "the last colour has the last slot");
 }
 
+/// A table's cells measure their pitch over the blocks in their own row's band: a table of one
+/// block per cell costs a row's worth of blocks per cell, not the page's.
+#[test]
+fn cell_pitches_look_only_at_their_rows_blocks() {
+    let (rows, cols) = (100usize, 60usize);
+    let mut blocks = Vec::new();
+    let mut grid = Vec::new();
+    for r in 0..rows {
+        let y = 10.0 + r as f64 * 7.0;
+        let mut row = Vec::new();
+        for c in 0..cols {
+            let x = 5.0 + c as f64 * 10.0;
+            blocks.push(block("7", x, y, x + 5.0, y + 5.0));
+            row.push(layout::Cell { text: "7".into(), size: 12.0, span: 1, rect: [x, y, x + 5.0, y + 5.0], ..layout::Cell::default() });
+        }
+        grid.push(row);
+    }
+    let mut tables = vec![layout::Table { rect: [0.0, 0.0, 612.0, 792.0], cols: Vec::new(), rows: grid, ruled: None }];
+    let consumed = vec![true; blocks.len()];
+    let steps = lookup_steps(|| layout::cell_pitches(&mut tables, &blocks, &consumed));
+    assert!(steps <= rows * cols * cols, "{steps} steps");
+}
+
 /// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
 /// that is the Word export's body face, the font its `w:docDefaults` give the text.
 #[test]
