@@ -419,7 +419,10 @@ fn group(pages: &[Page], running: &mut Running, places: &[Vec<Option<u64>>], ima
         }
         for (j, k) in image_keys.get(i).into_iter().flatten().enumerate() {
             if let Some(k) = k.as_ref().filter(|_| marked(&running.images, j)) {
-                content.push((k.y, i64::MIN, k.content));
+                // A part is built from one page: a picture it shares stands where that page has it,
+                // so pages that place it elsewhere across or turned have parts of their own.
+                let (x, turn) = p.images.get(j).map_or((i64::MIN, 0), |im| (snap(im.rect[0]), snap(im.rotation)));
+                content.push((k.y, x, hash_of((k.content, turn))));
                 layout.push(hash_of((k.y, k.content)));
             }
         }
@@ -659,6 +662,17 @@ mod tests {
         let header = split(&p, &Running::default(), 0, Some(Band::Header));
         assert_eq!((header.rules.len(), header.rule_widths), (1, vec![1.0]));
         assert_eq!(split(&p, &Running::default(), 0, None).rule_widths, [4.0, 1.0]);
+    }
+
+    /// A logo on every page, at the left on some and at the right on others, is running, but a
+    /// page keeps it where it has it: the two placements are two parts.
+    #[test]
+    fn a_logo_placed_elsewhere_is_another_part() {
+        let at = |x: f64| Image { rect: [x, 740.0, x + 100.0, 780.0], ..logo() };
+        let pages: Vec<Page> = [72.0, 440.0, 72.0].iter().map(|x| page(vec![block("Body text.", 400.0)], vec![at(*x)])).collect();
+        let r = detect(&pages);
+        assert!(r.has(Band::Header));
+        assert_eq!(r.parts(Band::Header).sources, [0, 1]);
     }
 
     #[test]
