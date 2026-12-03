@@ -37,7 +37,7 @@ impl Scan {
             if budget.remaining() == 0 {
                 s.incomplete.insert(p);
             }
-            let mut w = Walk { doc, scan: &mut s, page: p, forms: HashSet::new(), budget };
+            let mut w = Walk { doc, scan: &mut s, page: p, forms: HashSet::new(), budget, parents: BTreeMap::new() };
             w.content(&data, &res, false, 0);
         }
         s
@@ -51,6 +51,8 @@ struct Walk<'a> {
     forms: HashSet<ObjRef>,
     /// Decoded bytes and form entries left for this page.
     budget: DecodeBudget,
+    /// `/StructParent` key → whether the parent tree maps it to a structure element.
+    parents: BTreeMap<i64, bool>,
 }
 
 fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
@@ -63,6 +65,17 @@ fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
 }
 
 impl Walk<'_> {
+    /// Whether `x`'s `/StructParent` resolves through the parent tree to a structure element,
+    /// which makes the XObject a content item itself (ISO 32000-1 §14.7.4.3, §14.7.4.4).
+    fn linked(&mut self, x: &Dict) -> bool {
+        let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
+        let doc = self.doc;
+        *self
+            .parents
+            .entry(key)
+            .or_insert_with(|| crate::alt::parent_tree_value(doc, key).is_some_and(|v| doc.resolve(&v).as_dict().is_some_and(|e| e.contains(b"S"))))
+    }
+
     fn sub(&self, res: &Dict, key: &[u8]) -> Dict {
         res.get(key).map(|x| self.doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
     }
@@ -100,8 +113,7 @@ impl Walk<'_> {
                     let Some(r) = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref) else { continue };
                     let obj = self.doc.get(r);
                     let Object::Stream(x) = &*obj else { continue };
-                    // An XObject with `/StructParent` is a content item itself (ISO 32000-1 §14.7.4.3).
-                    let item = inside || x.dict.contains(b"StructParent");
+                    let item = inside || self.linked(&x.dict);
                     match x.dict.name(b"Subtype") {
                         Some(b"Image") => {
                             self.scan.has_images = true;

@@ -1933,7 +1933,7 @@ fn loose_xobject_page(content: &str, image: &str, form: &str, form_content: &str
              /Resources << /XObject << /Im 6 0 R /Fm 7 0 R >> >> >>"
                 .into(),
             stream(content),
-            "<< /Type /StructTreeRoot >>".into(),
+            "<< /Type /StructTreeRoot /K 8 0 R /ParentTree 9 0 R >>".into(),
             format!(
                 "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {image} /Length 1 >>\nstream\n\u{0}\nendstream"
             ),
@@ -1941,6 +1941,10 @@ fn loose_xobject_page(content: &str, image: &str, form: &str, form_content: &str
                 "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {form} /Resources << /XObject << /Im 6 0 R >> >> /Length {} >>\nstream\n{form_content}\nendstream",
                 form_content.len()
             ),
+            "<< /Type /StructElem /S /Figure /P 5 0 R >>".into(),
+            "<< /Kids [10 0 R 11 0 R] >>".into(),
+            "<< /Limits [0 1] /Nums [1 null] >>".into(),
+            "<< /Limits [2 3] /Nums [2 8 0 R 3 null] >>".into(),
         ],
         "",
     )
@@ -1953,24 +1957,30 @@ fn untagged_findings(doc: &Document) -> Vec<String> {
 
 #[test]
 fn an_image_with_struct_parent_is_tagged_content() {
-    let tagged = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 0", "", "");
+    let tagged = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 2", "", "");
     assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
-    let loose = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", "", "", "");
-    assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"]);
+    for image in ["", "/StructParent 0", "/StructParent 1", "/StructParent 3"] {
+        let loose = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", image, "", "");
+        assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"], "{image}");
+    }
 }
 
 #[test]
 fn a_form_drawing_an_image_with_struct_parent_is_tagged_content() {
-    let tagged = loose_xobject_page("/Fm Do", "/StructParent 0", "", "/Im Do");
+    let tagged = loose_xobject_page("/Fm Do", "/StructParent 2", "", "/Im Do");
     assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
-    let loose = loose_xobject_page("/Fm Do", "", "", "/Im Do");
-    assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"]);
+    for image in ["", "/StructParent 1", "/StructParent 3"] {
+        let loose = loose_xobject_page("/Fm Do", image, "", "/Im Do");
+        assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"], "{image}");
+    }
 }
 
 #[test]
 fn a_form_with_struct_parent_is_tagged_content() {
-    let tagged = loose_xobject_page("/Fm Do", "", "/StructParent 0", "/Im Do 0 0 5 5 re f");
+    let tagged = loose_xobject_page("/Fm Do", "", "/StructParent 2", "/Im Do 0 0 5 5 re f");
     assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
-    let loose = loose_xobject_page("/Fm Do", "", "", "/Im Do 0 0 5 5 re f");
-    assert_eq!(untagged_findings(&loose), ["Page 1: 2 untagged content items"]);
+    for form in ["", "/StructParent 1", "/StructParent 3"] {
+        let loose = loose_xobject_page("/Fm Do", "", form, "/Im Do 0 0 5 5 re f");
+        assert_eq!(untagged_findings(&loose), ["Page 1: 2 untagged content items"], "{form}");
+    }
 }

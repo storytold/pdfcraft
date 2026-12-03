@@ -65,6 +65,47 @@ pub(crate) fn tree_root(doc: &Document) -> Option<Dict> {
     cat.get(b"StructTreeRoot").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())
 }
 
+/// Most nodes, and the deepest `/Kids` level, a parent-tree lookup visits.
+const MAX_TREE_NODES: usize = 4096;
+const MAX_TREE_DEPTH: usize = 32;
+
+/// The value under `key` in the structure tree's `/ParentTree` number tree (ISO 32000-1 §7.9.7,
+/// §14.7.4.4), following only the `/Kids` whose `/Limits` admit `key`. `None` when the tree has no
+/// such key or the walk passes its node or depth bound.
+pub(crate) fn parent_tree_value(doc: &Document, key: i64) -> Option<Object> {
+    let root = tree_root(doc)?.get(b"ParentTree").cloned()?;
+    let mut stack = vec![(root, 0usize)];
+    let mut visited = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        visited = visited.saturating_add(1);
+        if visited > MAX_TREE_NODES {
+            return None;
+        }
+        let Some(d) = doc.resolve(&node).as_dict().cloned() else { continue };
+        if let Some(limits) = d.get(b"Limits").and_then(|l| doc.resolve(l).as_array().cloned()) {
+            let bound = |i: usize| limits.get(i).and_then(|o| doc.resolve(o).as_int());
+            if let (Some(lo), Some(hi)) = (bound(0), bound(1))
+                && (key < lo || key > hi)
+            {
+                continue;
+            }
+        }
+        if let Some(nums) = d.get(b"Nums").and_then(|n| doc.resolve(n).as_array().cloned()) {
+            for [k, v] in nums.as_chunks::<2>().0 {
+                if doc.resolve(k).as_int() == Some(key) {
+                    return Some(v.clone());
+                }
+            }
+        }
+        if depth < MAX_TREE_DEPTH
+            && let Some(kids) = d.get(b"Kids").and_then(|k| doc.resolve(k).as_array().cloned())
+        {
+            stack.extend(kids.into_iter().rev().map(|k| (k, depth.saturating_add(1))));
+        }
+    }
+    None
+}
+
 /// The standard type of a structure type through the role map.
 pub(crate) fn standard(doc: &Document, role_map: &Dict, s: &[u8]) -> Vec<u8> {
     let mut t = s.to_vec();
