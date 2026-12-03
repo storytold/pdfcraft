@@ -327,6 +327,56 @@ fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
 }
 
 #[test]
+fn accepted_properties_changes_keep_the_print_grayscale_checkbox_in_sync() {
+    use egui::accesskit::Toggled;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let calls = AtomicUsize::new(0);
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        let colour = match calls.fetch_add(1, Ordering::SeqCst) {
+            0 | 3 => 1u16,
+            1 => return Ok(false),
+            2 => 2u16,
+            _ => panic!("unexpected Properties request"),
+        };
+        let mut bytes = vec![0; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        bytes[72..76].copy_from_slice(&0x800u32.to_le_bytes()); // DM_COLOR
+        bytes[92..94].copy_from_slice(&colour.to_le_bytes()); // dmColor
+        job.driver_settings = Some(spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap()));
+        Ok(true)
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.set("copies", json!(2));
+    h.set("collate", json!(false));
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Print in grayscale").accesskit_node().toggled(), Some(Toggled::False));
+
+    for (grayscale, toggled) in [(true, Toggled::True), (true, Toggled::True), (false, Toggled::False), (true, Toggled::True)] {
+        h.get_by_role_and_label(Role::Button, "Properties…").click();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Print in grayscale").accesskit_node().toggled(), Some(toggled));
+        assert_eq!(h.state().print_draft.grayscale, grayscale);
+        assert_eq!(h.hosted().state().settings.copies, 2);
+        assert!(!h.hosted().state().settings.collate);
+    }
+
+    h.ok();
+    h.run_print();
+    let printed = jobs.lock().unwrap();
+    assert_eq!(printed.len(), 1);
+    assert!(printed[0].grayscale);
+    assert_eq!(printed[0].copies, 2);
+    assert!(!printed[0].collate);
+}
+
+#[test]
 fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
     let mut h = harness();
     list_printers(&mut h, &["Office"]);
