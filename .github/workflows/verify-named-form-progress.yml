@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-libs
-          ref: 7db9c78e45c62bbe08e5aa49711f5b06f45bd6cd
+          ref: a4dbe96811f00d923c35ec64eb2593b2f1aecbc6
           path: shared
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,6 +29,8 @@ jobs:
         run: |
           Copy-Item ../.github/qa/selected-form-progress.rs crates/print/examples/selected_form_progress.rs
           Copy-Item ../fixtures/crates/print/examples/print_acceptance crates/print/examples/print_acceptance -Recurse
+          cargo test --locked -p craft-print --lib windows_paper::
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p craft-print --lib ticket::
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked -p craft-print --example selected_form_progress
@@ -45,6 +47,10 @@ jobs:
           Add-PrinterPort -Name $capture
           Add-Printer -Name $queue -DriverName 'Microsoft Print To PDF' -PortName $capture
           $probe = Resolve-Path shared/target/debug/examples/selected_form_progress.exe
+          & $probe measure $queue | Set-Content "$results/measured.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -File .github/qa/compare-windows-margins.ps1 $queue "$results/measured.json" | Tee-Object "$results/independent-measurements.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $probe cancel $queue | Tee-Object "$results/cancel.txt"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ((Test-Path -LiteralPath $capture) -and (Get-Item -LiteralPath $capture).Length -gt 0) { throw 'cancelled job produced a file' }

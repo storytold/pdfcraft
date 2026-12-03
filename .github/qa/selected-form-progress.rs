@@ -15,6 +15,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("queue has no named Letter")?;
     let pdf = fixture::pdf(&[2, 4], false);
     let job = Job { printer: Some(queue.clone()), title: format!("form progress {mode}"), ..Job::default() };
+    if mode == "measure" {
+        let edges = form.exact_margins_mm(&job, (612.0, 792.0)).ok_or("no validated Letter geometry")?;
+        assert!(edges.iter().all(|edge| edge.is_finite() && *edge >= 0.0));
+        assert!(form.exact_margins_mm(&job, (400.0, 500.0)).is_none());
+        let other_queue = Job { printer: Some(format!("{queue}-missing")), ..job.clone() };
+        assert!(form.exact_margins_mm(&other_queue, (612.0, 792.0)).is_none());
+        println!("{edges:?}");
+        return Ok(());
+    }
     let token = Cancel::new();
     if mode == "cancel" {
         assert!(token.cancel());
