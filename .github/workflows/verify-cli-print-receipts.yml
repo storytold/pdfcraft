@@ -1,0 +1,98 @@
+name: Compare direct and isolated PdfCraft CLI output on Windows
+on:
+  push:
+    branches: [verify/pdfcraft-cli-queue-receipts-4859]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+  CARGO_INCREMENTAL: '0'
+  PDFCRAFT_SYSTEM_FONTS: '0'
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          repository: storytold/pdfcraft
+          github-token: ${{ github.token }}
+          run-id: 47029086246
+          artifact-ids: '15687665412'
+          merge-multiple: true
+          path: fixture
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Choose an isolated build directory on the largest drive
+        shell: pwsh
+        run: |
+          $drive = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $drive.Root "pdf-cli-receipt-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Resolve only the staged framework and Windows print revision
+        run: python .github/qa/cli-receipt-lock.py
+      - name: Build the normal CLI, direct control and report test
+        shell: python
+        run: |
+          import json, os, shutil, pathlib, subprocess
+          dest = pathlib.Path('probe'); dest.mkdir()
+          cmd = ['cargo','--config','profile.dev.package."*".opt-level=0']
+          subprocess.run(cmd+['build','--locked','-p','pdfcraft-cli','--bin','pdfcraft-cli','--example','direct_print'],check=True)
+          target = pathlib.Path(os.environ['CARGO_TARGET_DIR'])/'debug'
+          shutil.copy2(target/'pdfcraft-cli.exe',dest)
+          shutil.copy2(target/'examples'/'direct_print.exe',dest)
+          with subprocess.Popen(cmd+['test','--locked','-p','pdfcraft-cli','--test','it','--no-run','--message-format=json-render-diagnostics'], stdout=subprocess.PIPE,text=True,encoding='utf-8') as proc:
+              for line in proc.stdout:
+                  obj = json.loads(line)
+                  if obj.get('reason')=='compiler-artifact' and obj['target']['name']=='it' and obj.get('executable'):
+                      shutil.copy2(obj['executable'],dest/'it.exe')
+              if proc.wait(): raise SystemExit(proc.returncode)
+          assert (dest/'it.exe').is_file()
+          for f in ['graph-notes.txt','Cargo.lock']: shutil.copy2(f,dest)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pdfcraft-cli-receipt-probes
+          path: probe/
+          if-no-files-found: error
+      - name: Compare ordinary script and MCP submissions to retained queue jobs
+        run: ./.github/qa/cli-receipt-output.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-cli-queue-results
+          path: evidence/
+  inspect:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pdfcraft-cli-queue-results
+          path: evidence
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils tesseract-ocr
+      - name: Compare the two complete jobs and read page selections
+        shell: bash
+        run: |
+          set -euo pipefail
+          for case in direct cli range mcp; do
+            expected=(1 2 3 4)
+            if [[ "$case" == "range" || "$case" == "mcp" ]]; then expected=(2 4); fi
+            pdfinfo "evidence/$case.pdf" | grep -Eq "^Pages: +${#expected[@]}$"
+            for idx in "${!expected[@]}"; do
+              n=$((idx+1))
+              pdftoppm -f "$n" -l "$n" -singlefile -scale-to 1600 -png "evidence/$case.pdf" "$case-$n"
+              tesseract "$case-$n.png" stdout 2>/dev/null | grep -F "RC PAGE ${expected[$idx]}"
+              if [[ "$case" == "cli" ]]; then cmp "direct-$n.png" "cli-$n.png"; fi
+              if [[ "$case" == "mcp" ]]; then cmp "range-$n.png" "mcp-$n.png"; fi
+            done
+          done
