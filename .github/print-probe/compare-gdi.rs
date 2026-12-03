@@ -4,7 +4,7 @@ use winprint::ticket::PrintTicket;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let queue = env::args().nth(1).ok_or("missing capture queue")?;
-    let file = PathBuf::from(env::args_os().nth(2).ok_or("missing file")?).canonicalize()?;
+    let file = std::path::absolute(PathBuf::from(env::args_os().nth(2).ok_or("missing file")?))?;
     let device = PrinterDevice::all()?.into_iter().find(|p| p.name() == queue).ok_or("capture queue missing")?;
     let ticket = PrintTicket::default();
     let mut pages = Vec::new();

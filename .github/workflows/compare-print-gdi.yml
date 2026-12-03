@@ -1,7 +1,7 @@
 name: Compare Windows PDF to GDI providers
 on:
   push:
-    branches: [verify/print-gdi-provider-comparison-4859]
+    branches: [verify/print-gdi-provider6-path-4859]
 permissions:
   contents: read
   actions: read
@@ -16,8 +16,6 @@ jobs:
         include:
           - route: gdi-6
             rev: 0244f03628f5ae21a304e6a9f59ab137e501e059
-          - route: gdi-29
-            rev: 26fb9a5ac1d3405e67a37c2299f9ab99896ed5b5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -83,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        route: [gdi-6, gdi-29]
+        route: [gdi-6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
