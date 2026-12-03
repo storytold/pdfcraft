@@ -7267,6 +7267,12 @@ fn a_line_broken_with_room_left_keeps_its_break() {
     let xml = part(&docx(&[page(516.6, NEXT)], "Authors"), "word/document.xml");
     let joined = xml.split("<w:p>").find(|p| p.contains("Orendorff")).unwrap_or_default();
     assert!(joined.contains("Jesse") && joined.contains("<w:br/>"), "{joined}");
+    // The same line ending in a space keeps its break too.
+    let mut spaced = page(516.6, NEXT);
+    spaced.blocks[2].text.push(' ');
+    let xml = part(&docx(&[spaced], "Authors"), "word/document.xml");
+    let joined = xml.split("<w:p>").find(|p| p.contains("Orendorff")).unwrap_or_default();
+    assert!(joined.contains("Jesse") && joined.contains("<w:br/>"), "{joined}");
     // A line indented from the left that runs to the measure's right edge ran on, however short
     // the next word.
     let short = "Jo Ruderman , Edwin Smith , Rick Reitmaier , Michael Bebenita , Mason Chang , Michael Franz";

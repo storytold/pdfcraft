@@ -670,8 +670,11 @@ pub(crate) fn join_wrapped<'a>(mut paras: Vec<Vec<Run<'a>>>, level: impl Fn(&[Ru
                 let on_purpose = broken_on_purpose(prev, &para);
                 if let Some(end) = prev.last_mut() {
                     soften_wrap_hyphen(&mut end.text, next, &end.block.font, words);
-                    if on_purpose && !end.text.ends_with(char::is_whitespace) {
-                        end.text.push('\n');
+                    // A break on purpose stays one after a run that ends in a space too.
+                    if on_purpose {
+                        if !end.text.ends_with('\n') {
+                            end.text.push('\n');
+                        }
                     } else if !end.text.ends_with(char::is_whitespace) && !end.text.ends_with(['-', '\u{00AD}']) && !unspaced_break(&end.text) {
                         end.text.push(' ');
                     }
