@@ -921,7 +921,10 @@ pub struct Template {
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
     /// The subform and subform-set `#id`s and names the template as written declares more than
     /// once. Copies a prototype reference makes of one declaration are not counted, so a lookup
-    /// can tell them from separate declarations that happen to be equal.
+    /// can tell them from separate declarations that happen to be equal. A subform that both
+    /// uses a prototype and repeats its name or `#id` counts as a second declaration, so a lookup
+    /// warns rather than picks one. Names count too, so two equal subforms of one name in
+    /// different places are two declarations.
     pub declared_twice: std::collections::BTreeSet<String>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
