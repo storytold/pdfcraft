@@ -1751,6 +1751,18 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
         &bare,
         "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
     );
+    // Refused, it is still checked: a change after signing it does not permit is still named.
+    let changed = edit_after(&bare, change_text);
+    invalid_because(
+        &changed,
+        "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
+    );
+    let s = check(&changed);
+    assert!(
+        s.details.iter().any(|d| d.pattern == "The document has been altered since this signature was applied in ways it does not permit ({})."),
+        "{:?}",
+        s.details
+    );
 
     // The transfer: an attribute-less signer that signs a document A the attacker chose has made
     // its signature value over A's signed bytes. When those bytes are a DER SET of attributes with

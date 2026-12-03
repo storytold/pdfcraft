@@ -268,9 +268,16 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         None => cache.digest(s.digest, bytes, l0, o1, covered),
     };
-    if let Some(why) = ambiguous_signed_message(&sd) {
-        return invalid(info, why);
-    }
+    // A signature value that could have been made for another message is invalid whatever else
+    // holds, but the rest is still checked and said, so a change after signing that the signature
+    // does not permit is still named. Every way out below that is not already invalid makes it so.
+    let refused = match ambiguous_signed_message(&sd) {
+        Some(why) => {
+            invalid(info, why);
+            true
+        }
+        None => false,
+    };
     // With signed attributes the signature is made over them, not over the document: their
     // message digest is what ties it to the signed bytes, and their content type says what those
     // bytes are (data, for a document). RFC 5652 §5.3 requires both.
@@ -321,7 +328,11 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            return unsupported(info, &e);
+            unsupported(info, &e);
+            if refused {
+                info.status = Status::Invalid;
+            }
+            return;
         }
         Err(e) => {
             info.certificate = Some(cert);
@@ -329,9 +340,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
     }
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
+    if refused {
+        info.status = Status::Invalid;
+    }
 }
 
 /// Whether `bytes` hold an indirect object header, `N G obj` (ISO 32000-2 §7.3.10), in any form
