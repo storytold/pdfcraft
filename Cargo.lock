@@ -6554,6 +6554,7 @@ name = "pdfcraft-preflight"
 version = "0.23.1"
 dependencies = [
  "craft-cms",
+ "craft-pdf",
  "craft-xml",
  "flate2",
  "pdfcraft-content",

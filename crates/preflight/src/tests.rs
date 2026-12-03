@@ -2339,7 +2339,7 @@ fn pages_sharing_a_form_read_it_once() {
     let doc = build(&objs, "");
     let list = pdfcraft_model::pages(&doc);
     let mut shared = transparency::Shared::default();
-    let reads: Vec<usize> = list.iter().map(|p| transparency::page_reads(&doc, &p.dict, &mut shared)).collect();
+    let reads: Vec<usize> = list.iter().map(|p| transparency::page_painting(&doc, &p.dict, &mut shared).dictionaries_read).collect();
     assert!(reads.first().is_some_and(|&n| n > 200), "the first page reads the chain: {reads:?}");
     assert!(reads.iter().skip(1).all(|&n| n == 2), "the others its resources and the form: {reads:?}");
     let said = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.10").count();
