@@ -13,6 +13,7 @@ static int number(ipp_t *row,const char *name,int *out) {
 }
 static const char *keyword(ipp_t *row,const char *name) {
     ipp_attribute_t *a=ippFindAttribute(row,name,IPP_TAG_KEYWORD);
+    if (!a) a=ippFindAttribute(row,name,IPP_TAG_NAME);
     return a ? ippGetString(a,0,NULL) : NULL;
 }
 int main(int argc,char **argv) {
@@ -29,6 +30,11 @@ int main(int argc,char **argv) {
     if (!db) return 4;
     for (int i=0;i<ippGetCount(db);i++) {
         ipp_t *row=ippGetCollection(db,i);
+        for (ipp_attribute_t *a=ippFirstAttribute(row);a;a=ippNextAttribute(row)) {
+            char rendered[2048];
+            ippAttributeString(a,rendered,sizeof rendered);
+            fprintf(stderr,"row %d: %s (%s) %s\n", i, ippGetName(a), ippTagString(ippGetValueTag(a)), rendered);
+        }
         const char *key=keyword(row,"media-key");
         if (!key) key=keyword(row,"media-size-name");
         ipp_attribute_t *size=ippFindAttribute(row,"media-size",IPP_TAG_BEGIN_COLLECTION);

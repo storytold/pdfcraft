@@ -4,6 +4,7 @@ on:
     branches: [verify/cups-measured-imageable-4859]
 permissions:
   contents: read
+  actions: read
 jobs:
   scale:
     runs-on: ubuntu-24.04
@@ -16,31 +17,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-libs
-          ref: 680438ee7075ae07726265a0eb3d3005b953f0e1
-          path: shared
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: storytold/craft-libs
           ref: fa63a22393bb03f40e33accbffa67c51465ee327
           path: fixtures
           sparse-checkout: crates/print/examples/print_acceptance
       - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
           packages: cups-daemon cups-client cups-ipp-utils cups-filters python3-cups libcups2-dev poppler-utils
-      - name: Build the exact previously tested probe and the native libcups oracle
-        working-directory: shared
+      - name: Reuse the compiled margin probe
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          mkdir -p crates/print/examples
-          cp ../.github/qa/print-margins-probe.rs crates/print/examples/print_margins_probe.rs
-          cargo build --locked -p craft-print --example print_margins_probe
-          cc -Wall -Wextra -Werror ../.github/qa/print-margins-oracle.c -lcups -o ../.github/qa/print-margins-oracle
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: cups-measured-margin-probe
-          path: shared/target/debug/examples/print_margins_probe
+          gh run download 47030209642 --repo "$GITHUB_REPOSITORY" --name cups-measured-margin-probe --dir probe
+          chmod +x probe/print_margins_probe
+          cc -Wall -Wextra -Werror .github/qa/print-margins-oracle.c -lcups -o .github/qa/print-margins-oracle
       - name: Compare printable bounds on two equal-size forms against independent libcups queries
-        run: bash .github/qa/print-margins-cups.sh shared/target/debug/examples/print_margins_probe
+        run: bash .github/qa/print-margins-cups.sh probe/print_margins_probe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
