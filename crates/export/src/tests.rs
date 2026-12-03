@@ -132,6 +132,23 @@ fn a_ruled_grids_cells_look_only_at_their_bands_blocks() {
     assert!(steps <= rows * cols * 4, "{steps} steps");
 }
 
+/// The breaks of a block of many rows read where its rows start and end once, not once a break.
+#[test]
+fn a_blocks_breaks_read_its_rows_once() {
+    let n = 2000usize;
+    let row = |k: usize| [72.0, 700.0 - 12.0 * k as f64, 300.0, 710.0 - 12.0 * k as f64];
+    let rows: Vec<crate::Row> = (0..n)
+        .map(|k| crate::Row {
+            text: "word word".into(),
+            wrap: k.checked_sub(1).map(|j| crate::Wrap { before: row(j), next_word: [72.0, row(k)[1], 100.0, row(k)[3]], marked: None, gap: 1 }),
+        })
+        .collect();
+    let b = Block { rows, ..block("word", 72.0, row(n - 1)[1], 300.0, 710.0) };
+    let mut p = Page { width: 612.0, height: 792.0, blocks: vec![b], ..Page::default() };
+    let steps = lookup_steps(|| crate::settle_breaks(&mut p));
+    assert!(steps <= 8 * n, "{steps} steps");
+}
+
 /// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
 /// that is the Word export's body face, the font its `w:docDefaults` give the text.
 #[test]

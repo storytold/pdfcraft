@@ -63,6 +63,7 @@ fn settle_with(page: &mut Page, words: &Words) {
             continue;
         }
         let mut out = String::new();
+        let edges = Edges::of(b);
         for (k, row) in b.rows.iter().enumerate() {
             if let (true, Some(w)) = (k > 0, row.wrap) {
                 // A marked wrap is a wrap. A break marked as typed, or unmarked, is a wrap when the
@@ -70,7 +71,7 @@ fn settle_with(page: &mut Page, words: &Words) {
                 // a wrap does, and as a wrap the paragraph rewraps at any other width. (Edit Text
                 // used to mark wraps of ragged lines as typed.)
                 let wrapped = w.marked == Some(false)
-                    || match room(page, i, b, &w, column, &gutters, &mut budget) {
+                    || match room(page, i, b, &edges, &w, column, &gutters, &mut budget) {
                         Some(room) => w.next_word[2] - w.next_word[0] + WORD_SPACE * b.size > room,
                         // Out of budget: the text it came with.
                         None => {
@@ -108,9 +109,39 @@ fn settle_with(page: &mut Page, words: &Words) {
     }
 }
 
+/// Where a block's rows start and end, read once for all its breaks ([`room`]).
+struct Edges {
+    /// The leftmost start of the rows that end at the block's right edge, and how many do.
+    flush_left: f64,
+    flush: usize,
+    /// Where the last row starts.
+    last_left: f64,
+    /// The leftmost and rightmost start of the rows after a break and the rows before one.
+    first_start: f64,
+    last_start: f64,
+}
+
+impl Edges {
+    fn of(b: &Block) -> Self {
+        let wraps = || {
+            b.rows.iter().filter_map(|r| {
+                super::layout::count_lookup_steps(1);
+                r.wrap
+            })
+        };
+        let flush_left = wraps().filter(|w| w.before[2] >= b.rect[2] - 1.0).map(|w| w.before[0]).fold(f64::INFINITY, f64::min);
+        let flush = wraps().filter(|w| w.before[2] >= b.rect[2] - 1.0).count();
+        let last_left = b.rows.iter().rev().find_map(|r| r.wrap).map_or(f64::INFINITY, |w| w.next_word[0]);
+        let starts = wraps().flat_map(|w| [w.before[0], w.next_word[0]]);
+        let (first_start, last_start) = starts.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        Edges { flush_left, flush, last_left, first_start, last_start }
+    }
+}
+
 /// The room the row before `w` had left: from its end to the right edge of its container, and,
 /// for a centred row, the room on its left as well. `None` when `budget` ran out.
-fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], gutters: &[[f64; 2]], budget: &mut usize) -> Option<f64> {
+#[allow(clippy::too_many_arguments)]
+fn room(page: &Page, i: usize, b: &Block, edges: &Edges, w: &Wrap, column: [f64; 2], gutters: &[[f64; 2]], budget: &mut usize) -> Option<f64> {
     let row = w.before;
     let size = b.size.max(1.0);
     let on_row = |r: [f64; 4]| same_line(r, row);
@@ -185,20 +216,14 @@ fn room(page: &Page, i: usize, b: &Block, w: &Wrap, column: [f64; 2], gutters: &
     // there, not somewhere in the gutter before the next column. Justified text's last row
     // starts where they do; centred rows that happen to be as wide as each other have a last row
     // that starts further in.
-    let wraps = || b.rows.iter().filter_map(|r| r.wrap);
-    let flush_left = wraps().filter(|w| w.before[2] >= b.rect[2] - 1.0).map(|w| w.before[0]).fold(f64::INFINITY, f64::min);
-    let flush = wraps().filter(|w| w.before[2] >= b.rect[2] - 1.0).count();
-    let last_left = b.rows.iter().rev().find_map(|r| r.wrap).map_or(f64::INFINITY, |w| w.next_word[0]);
-    if flush >= 2 && last_left <= flush_left + 1.0 {
+    if edges.flush >= 2 && edges.last_left <= edges.flush_left + 1.0 {
         right = right.min(b.rect[2]);
     }
     let (before, after) = ((row[0] - left).max(0.0), (right - end).max(0.0));
     // A centred row has its room on both sides. Rows that all start at one left edge are set
     // flush left, however evenly a row's room happens to fall on its two sides; centred rows of
     // different widths start at different places.
-    let starts = b.rows.iter().filter_map(|r| r.wrap).flat_map(|w| [w.before[0], w.next_word[0]]);
-    let (first_start, last_start) = starts.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
-    let flush_left = last_start - first_start <= SAME_START * size;
+    let flush_left = edges.last_start - edges.first_start <= SAME_START * size;
     let centred = !flush_left && before > size && (before - after).abs() < 0.75 * size;
     Some(if centred { before + after } else { after })
 }
