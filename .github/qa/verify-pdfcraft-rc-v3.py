@@ -24,5 +24,9 @@ for case, expected, gray in (
         postscript.verify(folder, case, expected, expected_gray=gray, resolution=600)
     except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
         failures.append(f"{case}: {error}")
+try:
+    postscript.verify(root / "imagesetter" / "installed", "gray", [1, 2, 3, 4], expected_gray=True, resolution=600)
+except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
+    failures.append(f"installed/gray: {error}")
 if failures:
     raise SystemExit("\n".join(failures))

@@ -22,6 +22,9 @@ Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath 'extracted'
 $cli = @(Get-ChildItem -LiteralPath 'extracted' -Recurse -Filter 'pdfcraft-cli.exe' -File)
 if ($cli.Count -ne 1) { throw 'Expected one packaged CLI executable.' }
 $cli = $cli[0]
+$msi = @(Get-ChildItem -LiteralPath 'candidate' -Recurse -Filter '*-windows-x64.msi' -File)
+if ($msi.Count -ne 1) { throw 'Expected one x64 MSI from the same package artifact.' }
+$msi = $msi[0]
 $version = (& $cli.FullName --version | Out-String).Trim()
 if ($LASTEXITCODE -or $version -notmatch '(?<![0-9])0\.23\.2(?![0-9])') { throw "Unexpected CLI version: $version" }
 $machine = [IO.BinaryReader]::new([IO.File]::OpenRead($cli.FullName))
@@ -87,6 +90,27 @@ if ($installed.MajorVersion -ne 3 -or [IO.Path]::GetFileName($installed.DriverPa
 }
 $port = Join-Path $folder.FullName 'incoming.prn'
 $queue = "PdfCraft RC v3 $([Guid]::NewGuid().ToString('N'))"
+function Send-Capture($Cli, $Folder, $Case) {
+    if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'The fresh queue or port contains previous data.' }
+    python .github/qa/pdfcraft-rc-v3-case.py $Cli $Folder $output.FullName $queue $Case
+    if ($LASTEXITCODE) { throw "The packaged CLI failed in $Case." }
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+        if ((Test-Path -LiteralPath $port) -and !(Get-PrintJob -PrinterName $queue)) {
+            try {
+                $stream = [IO.File]::Open($port, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+                try { $length = $stream.Length } finally { $stream.Dispose() }
+                if ($length -gt 0) {
+                    Move-Item -LiteralPath $port -Destination (Join-Path $Folder "$Case.prn")
+                    return
+                }
+            } catch [IO.IOException] {}
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    throw "No complete file arrived for $Case."
+}
+
 Add-PrinterPort -Name $port
 try {
     Add-Printer -Name $queue -DriverName $driver -PortName $port
@@ -101,26 +125,48 @@ try {
         } | ConvertTo-Json | Tee-Object -FilePath (Join-Path $folder.FullName 'driver.json')
         (Get-PrintConfiguration -PrinterName $queue).PrintTicketXML | Set-Content -LiteralPath (Join-Path $folder.FullName 'queue-default-ticket.xml')
         foreach ($case in 'color', 'gray', 'color-range') {
-            if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'The fresh queue or port contains previous data.' }
-            python .github/qa/pdfcraft-rc-v3-case.py $cli.FullName $folder.FullName $output.FullName $queue $case
-            if ($LASTEXITCODE) { throw "The packaged CLI failed in $case." }
-            $deadline = (Get-Date).AddSeconds(60)
-            $complete = $false
-            do {
-                if ((Test-Path -LiteralPath $port) -and !(Get-PrintJob -PrinterName $queue)) {
-                    try {
-                        $stream = [IO.File]::Open($port, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
-                        try { $length = $stream.Length } finally { $stream.Dispose() }
-                        if ($length -gt 0) {
-                            Move-Item -LiteralPath $port -Destination (Join-Path $folder.FullName "$case.prn")
-                            $complete = $true
-                            break
-                        }
-                    } catch [IO.IOException] {}
-                }
-                Start-Sleep -Milliseconds 250
-            } while ((Get-Date) -lt $deadline)
-            if (!$complete) { throw "No complete file arrived for $case." }
+            Send-Capture $cli.FullName $folder.FullName $case
+        }
+        $installedOutput = New-Item -ItemType Directory (Join-Path $folder.FullName 'installed')
+        # From the release WiX INSTALLFOLDER and App Paths registration for a per-machine install.
+        $installPath = Join-Path $env:ProgramFiles 'ArtCraft\PdfCraft'
+        $registryPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pdfcraft.exe'
+        if ((Test-Path -LiteralPath $installPath) -or (Test-Path -LiteralPath $registryPath)) {
+            throw 'The disposable runner already has PdfCraft installed.'
+        }
+        $msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+        $installLog = Join-Path $installedOutput.FullName 'msi-install.log'
+        $quotedMsi = '"{0}"' -f $msi.FullName
+        $install = Start-Process -FilePath $msiexec -ArgumentList @('/i', $quotedMsi, '/qn', '/norestart', 'ALLUSERS=1', '/l*v', ('"{0}"' -f $installLog)) -WindowStyle Hidden -Wait -PassThru
+        $msiSignature = Get-AuthenticodeSignature -LiteralPath $msi.FullName
+        [pscustomobject]@{
+            File = $msi.Name; ExitCode = $install.ExitCode; SignatureStatus = $msiSignature.Status.ToString()
+            SHA256 = (Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash
+        } | ConvertTo-Json | Tee-Object -FilePath (Join-Path $installedOutput.FullName 'msi-install.json')
+        if ($install.ExitCode -notin 0,3010) { throw "Silent MSI install failed: $($install.ExitCode)." }
+        try {
+            $app = Join-Path $installPath 'pdfcraft.exe'
+            $installedCli = Join-Path $installPath 'pdfcraft-cli.exe'
+            $registered = (Get-Item -LiteralPath $registryPath).GetValue('')
+            if ($registered -ine $app) { throw "Unexpected installer App Paths registration: $registered" }
+            $comparison = foreach ($binary in 'pdfcraft.exe','pdfcraft-cli.exe') {
+                $portable = Get-FileHash -LiteralPath (Join-Path $cli.Directory.FullName $binary) -Algorithm SHA256
+                $installedBinary = Get-FileHash -LiteralPath (Join-Path $installPath $binary) -Algorithm SHA256
+                if ($portable.Hash -ne $installedBinary.Hash) { throw "The installed $binary differs from the portable binary." }
+                [pscustomobject]@{ Binary = $binary; SHA256 = $installedBinary.Hash; MatchesPortable = $true }
+            }
+            $comparison | ConvertTo-Json -AsArray | Tee-Object -FilePath (Join-Path $installedOutput.FullName 'installed-and-portable-hashes.json')
+            $installedVersion = (& $installedCli --version | Out-String).Trim()
+            if ($LASTEXITCODE -or $installedVersion -ne $version) { throw 'The installed CLI did not report the portable CLI version.' }
+            $installedVersion | Set-Content -LiteralPath (Join-Path $installedOutput.FullName 'installed-cli-version.txt')
+            Send-Capture $installedCli $installedOutput.FullName 'gray'
+            python .github/qa/pdfcraft-rc-v3-installed-ui.py $installPath (Join-Path $output.FullName 'source.pdf') $installedOutput.FullName
+            if ($LASTEXITCODE) { throw 'The MSI-installed desktop did not open the synthetic document.' }
+        } finally {
+            $removeLog = Join-Path $installedOutput.FullName 'msi-uninstall.log'
+            $remove = Start-Process -FilePath $msiexec -ArgumentList @('/x', $quotedMsi, '/qn', '/norestart', '/l*v', ('"{0}"' -f $removeLog)) -WindowStyle Hidden -Wait -PassThru
+            $remove.ExitCode | Set-Content -LiteralPath (Join-Path $installedOutput.FullName 'msi-uninstall-exit.txt')
+            if ($remove.ExitCode -notin 0,3010) { Write-Warning "MSI cleanup returned $($remove.ExitCode) on the disposable runner." }
         }
     } finally { Remove-Printer -Name $queue }
 } finally {
