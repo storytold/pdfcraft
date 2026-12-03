@@ -34,6 +34,9 @@ mod imposition;
 mod settings;
 mod sheets;
 
+/// A page or a driver's paper a few points off a paper's size is matched to the nearest paper
+/// (#8620); the tolerance and the search are craft-print's, shared by every Craft app.
+pub use craft_print::{PAPER_SIZE_EPSILON, nearest_paper_size};
 pub use error::{PrintError, WORDINGS, Words, in_english};
 #[cfg(test)]
 use imposition::{PAGES_LISTED, appearance, appearance_matrix, decoded_contents, page_form, prints};
@@ -45,8 +48,7 @@ pub use settings::{
 #[cfg(test)]
 use sheets::text_direction;
 pub use sheets::{
-    LABEL_MARGIN, MARGIN, MAX_CREEP, PAPER_SIZE_EPSILON, Placement, Sheet, add_cups_orientation, cups_orientation, layout, matching_paper,
-    nearest_paper, nearest_size, text_reads_up, texts_read_up,
+    LABEL_MARGIN, MARGIN, MAX_CREEP, Placement, Sheet, add_cups_orientation, cups_orientation, layout, matching_paper, text_reads_up, texts_read_up,
 };
 pub use spool::{open_printer_preferences, printer_default_paper, printer_paper_info, printer_papers, show_printer_properties};
 
