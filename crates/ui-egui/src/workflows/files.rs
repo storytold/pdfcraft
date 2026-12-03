@@ -454,6 +454,9 @@ impl PdfCraftApp {
         let after = view.target_pages().last().map_or(0, |p| p + 1);
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let start = chosen.unwrap_or(after).min(count);
+        if std::env::var_os("PDFCRAFT_PRINT_RC_TRACE_DROP").is_some() {
+            eprintln!("print-rc drop: app insertion chosen={chosen:?}; fallback={after}; start={start}; pages={count}");
+        }
         let mut at = start;
         for file in files {
             let (name, bytes) = match file {

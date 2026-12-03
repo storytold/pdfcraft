@@ -76,6 +76,9 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(files) = dropped
         && !app.combine_showing()
     {
+        if std::env::var_os("PDFCRAFT_PRINT_RC_TRACE_DROP").is_some() {
+            eprintln!("print-rc drop: root veil took {} files; organize={organize}", files.len());
+        }
         // While the page grid shows, it takes files dropped anywhere in the window: one let go off the grid goes
         // in after the last page, as there is no gap under the pointer to say where.
         let grid = app.active_ids().filter(|(_, id)| app.session.get(*id).is_some_and(|doc| doc.allows_assembly())).map(|(index, _)| index);

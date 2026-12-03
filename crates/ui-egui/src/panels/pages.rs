@@ -90,6 +90,9 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             }
             ThumbnailEvent::ContextMenu(request) => target = Some(request.key),
             ThumbnailEvent::FilesDropped { insert, files, .. } => {
+                if std::env::var_os("PDFCRAFT_PRINT_RC_TRACE_DROP").is_some() {
+                    eprintln!("print-rc drop: Pages event insert={insert}; files={}", files.len());
+                }
                 view.panel_gap = Some(insert);
                 view.dropped_files = Some((insert, files));
             }

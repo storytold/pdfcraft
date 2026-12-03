@@ -275,6 +275,40 @@ fn escape_in_the_command_palette_over_the_expanded_all_tools_leaves_the_view_ope
 }
 
 #[test]
+fn search_button_gives_the_expanded_tools_palette_its_own_escape() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "tools", "full").unwrap());
+    let search = "Find tools and commands";
+    let field = "Search commands";
+    h.get_by_role_and_label(Role::Button, search).click();
+    h.run_steps(3);
+    let input = h.get_by_role_and_label(Role::TextInput, field);
+    assert!(input.is_focused(), "the shown palette owns the keyboard");
+    assert_eq!(input.value().unwrap_or_default(), "", "a newly opened palette has no query");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, field).is_none(), "Escape dismisses the empty palette");
+    assert!(h.state().all_tools_full, "Escape leaves expanded tools open");
+
+    h.get_by_role_and_label(Role::Button, search).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, field).type_text("print");
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, field).value().as_deref(), Some("print"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let input = h.get_by_role_and_label(Role::TextInput, field);
+    assert!(input.is_focused(), "clearing the query leaves the palette ready for typing");
+    assert_eq!(input.value().unwrap_or_default(), "");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, field).is_none());
+    assert!(h.state().all_tools_full);
+}
+
+#[test]
 fn another_workspace_from_the_mode_option_puts_the_expanded_all_tools_away() {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "tools", "full").unwrap();
