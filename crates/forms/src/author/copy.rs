@@ -80,12 +80,12 @@ fn renumbered(name: &[u8], moved: &HashMap<usize, usize>) -> Option<Vec<u8>> {
     opt_position(name).and_then(|i| moved.get(&i)).map(|j| j.to_string().into_bytes())
 }
 
-/// Rename a copied widget's on states that are `/Opt` positions (in `/AP /N`, `/AP /D` and
-/// `/AS`) after the positions its field's copied `/Opt` gives them. Other names stay.
+/// Rename a copied widget's on states that are `/Opt` positions (in `/AP /N`, `/AP /D`, `/AP /R`
+/// and `/AS`) after the positions its field's copied `/Opt` gives them. Other names stay.
 fn renumber_states(doc: &Document, w: &mut Dict, moved: &HashMap<usize, usize>) {
     if let Some(mut ap) = w.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) {
         let mut changed = false;
-        for k in [&b"N"[..], b"D"] {
+        for k in [&b"N"[..], b"D", b"R"] {
             let Some(states) = ap.get(k).map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()) else { continue };
             if states.iter().any(|(n, _)| renumbered(n, moved).is_some()) {
                 let mut out = Dict::new();
@@ -192,12 +192,24 @@ pub(super) fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widge
         field.remove(b"V");
         field.remove(b"Lock");
     }
+    if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
+        off_unless_copied(doc, picked, &mut field, b"DV");
+    }
     let moved = if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) { copy_opt(doc, f, picked, &mut field) } else { HashMap::new() };
     // Radio buttons copied without the selected one: none of the copies is selected.
     if f.kind == FieldKind::Radio && !f.value.iter().any(|v| picked.iter().any(|w| w.on_state.as_ref() == Some(v))) {
         field.set(b"V".to_vec(), Object::name("Off"));
     }
     (field, moved)
+}
+
+/// Sets the button field's `key` (`/DV`) to `Off` when it names an on state none of the copied
+/// widgets has, so resetting the copy never asks for a button it lacks.
+fn off_unless_copied(doc: &Document, picked: &[&Widget], field: &mut Dict, key: &[u8]) {
+    let Some(v) = field.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(<[u8]>::to_vec)) else { return };
+    if v != b"Off" && !picked.iter().any(|w| w.on_state.as_deref().map(crate::name_bytes).as_deref() == Some(v.as_slice())) {
+        field.set(key.to_vec(), Object::name("Off"));
+    }
 }
 
 /// A check box or radio group's /Opt holds one export value per widget: the copied ones'.
@@ -280,8 +292,12 @@ pub(super) fn attach(doc: &mut Document, page_ref: ObjRef, mut field: Dict, mut 
     match kids.pop() {
         // One widget: field and widget in one dictionary, as added fields are.
         Some(only) if kids.is_empty() => {
+            let triggers = merged_triggers(doc, &field, &only);
             for (k, v) in only.iter() {
                 field.set(k.clone(), v.clone());
+            }
+            if let Some(aa) = triggers {
+                field.set(b"AA".to_vec(), Object::Dict(aa));
             }
             let r = doc.add(Object::Dict(field));
             add_to_page(doc, page_ref, r)?;
@@ -301,4 +317,17 @@ pub(super) fn attach(doc: &mut Document, page_ref: ObjRef, mut field: Dict, mut 
             Ok(parent)
         }
     }
+}
+
+/// The field's and its single widget's `/AA` in one dictionary, for a copy where the two
+/// become one: the field's triggers (`K`, `F`, `V`, `C`) and the widget's (`E`, `X`, ...) use
+/// different keys, so both are kept, the widget's winning a key both have. `None` unless both
+/// have one.
+fn merged_triggers(doc: &Document, field: &Dict, widget: &Dict) -> Option<Dict> {
+    let aa = |d: &Dict| d.get(b"AA").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned());
+    let (mut merged, own) = (aa(field)?, aa(widget)?);
+    for (k, v) in own.iter() {
+        merged.set(k.clone(), v.clone());
+    }
+    Some(merged)
 }

@@ -171,8 +171,9 @@ pub struct PrepareView {
     pub select_added: Option<usize>,
     /// Select every field a Paste creates (the form's length before it).
     select_pasted: Option<usize>,
-    /// The widgets Copy took, as they were selected.
-    copied: Vec<(String, usize)>,
+    /// The widgets Copy took, as they were selected: field name and widget object, so a paste
+    /// after the field's widgets change still finds the same one.
+    copied: Vec<(String, Option<pdfcraft_cos::ObjRef>)>,
     /// The text Copy put on the clipboard.
     clip: String,
     /// How many times the copied fields have been pasted: each paste lands one step further.

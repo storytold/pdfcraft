@@ -7968,6 +7968,98 @@ fn copying_an_unselected_numbered_radio_button_copies_it_off() {
     assert_eq!(c.name(b"AS"), Some(&b"Off"[..]));
 }
 
+/// A radio copy made without its default button (here `size`, `/DV /S`, copied with `L` only)
+/// gets `/DV /Off`, so Clear form still resets every field, the original back to `S`.
+#[test]
+fn a_radio_copy_without_its_default_button_still_resets() {
+    let mut doc = fixture();
+    let copy = copy_field(&mut doc, "size", &[1], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    assert_eq!(c.name(b"DV"), Some(&b"Off"[..]), "no copied button is /S");
+    set_value(&mut doc, &copy, &FieldValue::Radio(Some("L".into()))).unwrap();
+    reset(&mut doc, None).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "size").value, ["S"], "the original is reset to its default");
+    assert!(field(&all, &copy).value.iter().all(|v| v == "Off"), "the copy is reset to off: {:?}", field(&all, &copy).value);
+}
+
+/// A copy with the default button keeps it as its `/DV`.
+#[test]
+fn a_radio_copy_with_its_default_button_keeps_it() {
+    let mut doc = fixture();
+    let copy = copy_field(&mut doc, "size", &[0], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    assert_eq!(c.name(b"DV"), Some(&b"S"[..]));
+}
+
+/// A check box whose on state is `/A#23B` (the name `A#B`) and whose `/DV` names it.
+fn hash_named_check_box() -> Document {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        "<< /FT /Btn /T (agree) /V /A#23B /DV /A#23B /Type /Annot /Subtype /Widget /AS /A#23B /Rect [50 700 65 715] /P 3 0 R /AP << /N << /A#23B 6 0 R /Off 6 0 R >> >> >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ])
+}
+
+/// The copied button's on state is compared as name bytes: `/A#23B` keeps a `/DV /A#23B`.
+#[test]
+fn a_copy_keeps_a_default_whose_name_has_a_hash() {
+    let mut doc = hash_named_check_box();
+    let copy = copy_field(&mut doc, "agree", &[0], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    assert_eq!(c.name(b"DV"), Some(&b"A#B"[..]), "the copied button is the default");
+}
+
+/// A renumbered button's rollover look (`/AP /R`) is renamed with `/N` and `/D`.
+#[test]
+fn copying_a_numbered_radio_button_renames_its_rollover_look() {
+    let mut doc = numbered_radio();
+    doc.update_dict(ObjRef::new(8, 0), |d| {
+        let mut ap = d.get(b"AP").and_then(|a| a.as_dict().cloned()).unwrap_or_default();
+        let mut r = Dict::new();
+        r.set(b"2".to_vec(), Object::Ref(ObjRef::new(9, 0)));
+        r.set(b"Off".to_vec(), Object::Ref(ObjRef::new(9, 0)));
+        ap.set(b"R".to_vec(), Object::Dict(r));
+        d.set(b"AP".to_vec(), Object::Dict(ap));
+    })
+    .unwrap();
+    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let all = fields(&doc);
+    let w = doc.get(field(&all, &copy).widgets[0].obj).as_dict().cloned().unwrap();
+    let rollover = w.get(b"AP").and_then(|a| a.as_dict().and_then(|a| a.get(b"R").cloned())).unwrap();
+    let mut names: Vec<String> = rollover.as_dict().unwrap().iter().map(|(k, _)| name_text(k)).collect();
+    names.sort();
+    assert_eq!(names, ["0", "Off"]);
+}
+
+/// A copy of one widget of a field is one dictionary: the field's `/AA` triggers and the
+/// widget's both survive the merge.
+#[test]
+fn a_single_widget_copy_keeps_the_field_and_widget_triggers() {
+    let mut doc = numbered_radio();
+    let pick = field(&fields(&doc), "pick").obj;
+    let js = |code: &str| {
+        let mut a = Dict::new();
+        a.set(b"S".to_vec(), Object::name("JavaScript"));
+        a.set(b"JS".to_vec(), Object::String(PdfString::literal(code.as_bytes().to_vec())));
+        Object::Dict(a)
+    };
+    let aa = |key: &[u8], code: &str| {
+        let mut d = Dict::new();
+        d.set(key.to_vec(), js(code));
+        Object::Dict(d)
+    };
+    doc.update_dict(pick, |d| d.set(b"AA".to_vec(), aa(b"C", "calc()"))).unwrap();
+    doc.update_dict(ObjRef::new(8, 0), |d| d.set(b"AA".to_vec(), aa(b"U", "up()"))).unwrap();
+    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
+    let keys: Vec<String> = c.get(b"AA").and_then(|a| a.as_dict()).unwrap().iter().map(|(k, _)| name_text(k)).collect();
+    assert!(keys.contains(&"C".to_string()) && keys.contains(&"U".to_string()), "{keys:?}");
+}
+
 #[test]
 fn a_copied_signed_signature_field_is_drawn_blank() {
     let mut doc = fixture();
