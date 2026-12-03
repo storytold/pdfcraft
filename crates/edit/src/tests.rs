@@ -17329,6 +17329,54 @@ fn a_glyph_drawn_for_a_format_character_keeps_its_text() {
     assert!(lines.iter().any(|l| l.trim() == "Item"), "the zero-width space over a space glyph is left out: {lines:?}");
 }
 
+/// One `/ActualText` span can hold letters and a box drawn for a format character ("Rx" and a
+/// box for U+2060). The span draws more glyphs than its letters account for, so it keeps the
+/// mark, and an edit of its line keeps the box or is refused as before; it never drops the box.
+/// Inside Chrome's pair the span keeps the box's mark but not the pair, unless the text is
+/// right-to-left, which keeps its bidi controls. A span with no glyph to
+/// spare still loses its marks, and so does Chrome's pair around a run whose accent is a glyph of
+/// its own.
+#[test]
+fn a_span_that_draws_a_box_beside_its_letters_keeps_the_boxs_text() {
+    let page = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (Label ) Tj /Span <</ActualText <FEFF005200782060>>> BDC (Rx) Tj /F2 12 Tf (a) Tj EMC ET \
+                BT /F1 12 Tf 1 0 0 1 72 650 Tm /Span <</ActualText <FEFF00520078200B>>> BDC (Rx) Tj EMC ( more) Tj ET \
+                BT /F1 12 Tf 1 0 0 1 72 600 Tm /Span <</ActualText <FEFF202D0052007800E9202C>>> BDC (Rxe\\264) Tj EMC ( again) Tj ET \
+                BT /F1 12 Tf 1 0 0 1 72 550 Tm (Wrapped ) Tj /Span <</ActualText <FEFF202D005200782060202C>>> BDC (Rx) Tj /F2 12 Tf (a) Tj EMC ET \
+                BT /F1 12 Tf 1 0 0 1 72 500 Tm /Span <</ActualText <FEFF202D05D005D1200B202C>>> BDC (abcde) Tj EMC ET";
+    let doc = text_page(page);
+    let boxes = |doc: &Document| page_content(doc).matches("(a) Tj").count();
+    assert_eq!(boxes(&doc), 2);
+    let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(lines.iter().any(|l| l.trim() == "Label Rx\u{2060}"), "the box keeps its text: {lines:?}");
+    assert!(lines.iter().any(|l| l.trim() == "Wrapped Rx\u{2060}"), "the box keeps its text, Chrome's pair goes: {lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains('\u{202D}') && l.contains("\u{5D0}\u{5D1}") && l.contains('\u{200B}')),
+        "right-to-left text keeping its marks keeps Chrome's pair too: {lines:?}"
+    );
+    assert!(lines.iter().any(|l| l.trim() == "Rx more"), "no glyph to spare, so the zero-width space goes: {lines:?}");
+    assert!(lines.iter().any(|l| l.trim() == "Rx\u{e9} again"), "Chrome's pair goes, whatever the glyphs: {lines:?}");
+    for label in ["Label", "Wrapped"] {
+        let (index, block) =
+            text::text_blocks(&doc, 0).unwrap().into_iter().enumerate().find(|(_, b)| b.editor_text.contains(label)).expect("the label paragraph");
+        let mut edited = doc.clone();
+        match text::rewrite_block(&mut edited, 0, index, Some(&block.editor_text.replacen(label, "Lab", 1)), &text::BlockStyle::default()) {
+            Ok(_) => {
+                let edited = reopen(&edited);
+                assert_eq!(boxes(&edited), 2, "{label}: an edit keeps the box: {:?} -> {}", block.editor_text, page_content(&edited));
+            }
+            Err(e) => assert!(e.to_string().contains("U+2060"), "{label}: refused only for the box's character: {e}"),
+        }
+        // The line as read, edited: on a reading without the box's text this drops the box.
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let line = lines.iter().position(|l| l.text.contains(label)).expect("the label line");
+        let mut edited = doc.clone();
+        match text::replace_line(&mut edited, 0, line, &lines[line].text.replacen(label, "Lab", 1)) {
+            Ok(_) => assert_eq!(boxes(&reopen(&edited)), 2, "{label}: a line edit keeps the box: {}", page_content(&edited)),
+            Err(e) => assert!(e.to_string().contains("U+2060"), "{label}: refused only for the box's character: {e}"),
+        }
+    }
+}
+
 /// Filling in a blank of a Chrome paragraph failed with "the Shippori Mincho fallback font has no
 /// glyph for U+202D": the marks, written as `/ActualText`
 /// over a space glyph at each end of the run, were in the paragraph's text and in every draft

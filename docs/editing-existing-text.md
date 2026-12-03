@@ -150,12 +150,16 @@ for U+202D. A Chrome page now reads, and edits, as the same page without the mar
 edit leaves as they were keep their operators, marks included. Right-to-left text (text with a
 right-to-left letter; the punctuation of those scripts doesn't count) keeps its bidi controls,
 because shaping it in the paragraph's own font orders it with them; the zero-width joiners
-(U+200C, U+200D) stay for shaping too. A glyph that isn't blank keeps its text even when that
-text is only such a character, as in a Unicode chart that draws a box for U+2060, so an edit
-never drops the box for want of text standing for it. A paragraph that holds such a box keeps
-the character, and an edit of it is refused, as before, for the glyph no font has. Chrome and
+(U+200C, U+200D) stay for shaping too. An `/ActualText` span that draws a glyph for such a
+character keeps it: a span whose text is only the character, as in a Unicode chart that draws a
+box for U+2060, and a span that draws more glyphs than the characters left in its text, as when
+the box sits beside its label in one span. A paragraph that holds such a box keeps the
+character, and an edit of it is refused, as before, for the glyph no font has. The count is per
+span, so a box in a span whose ligatures make up for it (no more glyphs than characters) still
+loses its character, and an edit of its line drops the box; a letter drawn as two glyphs, such
+as a base and its accent, keeps a span's marks, and its edit is refused as before. Chrome and
 Google Docs put a mark of their own on a space glyph, which is blank, or wrap the text of a run
-in them; both are left out.
+in them; both are left out of a left-to-right run with letters, whatever its glyphs.
 
 Select text within the editor before changing size, colour, font, underline or spacing to
 format that selection. Automation supports up to 1024 disjoint UTF-8 byte ranges with the

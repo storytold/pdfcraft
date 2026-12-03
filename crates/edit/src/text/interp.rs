@@ -467,6 +467,8 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
+    /// How many of its glyphs aren't blank (draw something).
+    inked: usize,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -744,6 +746,7 @@ impl MarkedContent {
                         ];
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
+                        first.inked = first.inked.saturating_add(item.inked);
                     }
                     first.extra_ops.extend([open, index]);
                     // Without the invisible format characters no font draws (Chrome wraps every
@@ -752,9 +755,17 @@ impl MarkedContent {
                     // A glyph that draws something keeps its text, though: a Unicode chart's box for
                     // U+2060 says U+2060. Left out, the box would join a neighbouring line with no
                     // text standing for it, and an edit of that line would drop it from the page.
+                    // So does a box beside letters in one span, which draws more glyphs than the
+                    // characters left account for.
                     let stripped = InvisibleMarks::of(&logical).strip(&logical).into_owned();
-                    let drawn = !first.ink.is_empty() && stripped.trim().is_empty() && !logical.trim().is_empty();
-                    let logical = if drawn { logical } else { stripped };
+                    let kept = if first.ink.is_empty() || logical.trim().is_empty() {
+                        None
+                    } else if stripped.trim().is_empty() {
+                        Some(logical.as_str())
+                    } else {
+                        drawn_marks(&logical, &stripped, first.inked)
+                    };
+                    let logical = kept.map_or(stripped, str::to_owned);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
                     first.logical_order = logical.chars().any(crate::bidi::is_rtl);
@@ -769,6 +780,28 @@ impl MarkedContent {
             }
         }
     }
+}
+
+/// The text a span with letters keeps when reading `logical` as `stripped` would leave out a mark
+/// one of its `inked` glyphs is drawn for: the span draws more glyphs than the characters left in
+/// `stripped` account for, and a mark went other than the pair Chrome wraps every run's text in
+/// (U+202A to U+202E first, U+202C last), which no glyph is drawn for. It keeps its marks, that
+/// pair aside where the text's own rule leaves it out (not in right-to-left text, which keeps its
+/// bidi controls). A ligature draws fewer glyphs than its letters, so it never counts; a letter
+/// drawn in two glyphs (a base and its accent) does, and then the span keeps its marks, as before
+/// they were left out.
+fn drawn_marks<'a>(logical: &'a str, stripped: &str, inked: usize) -> Option<&'a str> {
+    if inked <= stripped.chars().filter(|c| !c.is_whitespace()).count() {
+        return None;
+    }
+    let marks = InvisibleMarks::of(logical);
+    let inner = match (logical.chars().next(), logical.chars().next_back()) {
+        (Some(open @ '\u{202A}'..='\u{202E}'), Some('\u{202C}')) if logical.len() > open.len_utf8() && marks.drops(open) => {
+            logical.get(open.len_utf8()..logical.len().saturating_sub('\u{202C}'.len_utf8())).unwrap_or(logical)
+        }
+        _ => logical,
+    };
+    inner.chars().any(|c| marks.drops(c)).then_some(inner)
 }
 
 struct TextRunState<'a> {
@@ -830,7 +863,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
-    let mut glyph_count = 0_usize;
+    let (mut glyph_count, mut inked) = (0_usize, 0_usize);
     let mut may_draw_outline = false;
     for p in &pieces {
         match p {
@@ -842,6 +875,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     }
                     let shown = m.text_of(code);
                     let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+                    if !blank {
+                        inked = inked.saturating_add(1);
+                    }
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
@@ -979,6 +1015,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         rect,
         frame,
         ink,
+        inked,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,
