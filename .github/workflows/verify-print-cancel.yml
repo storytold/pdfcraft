@@ -79,6 +79,7 @@ jobs:
           Add-PrinterPort -Name $port
           Add-Printer -Name $queue -DriverName $driver -PortName $port -KeepPrintedJobs
           try {
+              Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
               $env:PDFCRAFT_TEST_PRINT_CANCEL_QUEUE = $queue
               ./probe/ui-tests.exe --ignored late_print_cancel_keeps_the_spooler_receipt | Tee-Object evidence/late.log
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -102,6 +103,15 @@ jobs:
           #!/bin/sh
           set -eu
           cat >"$(mktemp "$GITHUB_WORKSPACE/evidence/lp-XXXXXX.pdf")"
+          if [ -n "${PDFCRAFT_TEST_PRINT_HOLD_DIR:-}" ]; then
+            touch "$PDFCRAFT_TEST_PRINT_HOLD_DIR/accepted"
+            attempts=0
+            while [ ! -f "$PDFCRAFT_TEST_PRINT_HOLD_DIR/release" ]; do
+              attempts=$((attempts+1))
+              test "$attempts" -le 400 || exit 44
+              sleep 0.1
+            done
+          fi
           echo "request id is PdfCraft-Test-7"
           SH
           chmod +x "$RUNNER_TEMP/print-command/lp"
@@ -111,6 +121,15 @@ jobs:
           files=(evidence/lp-*.pdf)
           test "${#files[@]}" = 1
           pdfinfo "${files[0]}" | tee evidence/output-metadata.txt
+          pdftotext "${files[0]}" - | grep -F 'PdfCraft cancellation test sheet'
+          export PDFCRAFT_TEST_PRINT_HOLD_DIR="$RUNNER_TEMP/held-lp"
+          mkdir "$PDFCRAFT_TEST_PRINT_HOLD_DIR"
+          probe/ui-tests --ignored cancel_during_submission_preserves_the_pending_job_and_its_receipt | tee evidence/in-flight.log
+          grep -E 'cancel_during_submission_preserves_the_pending_job_and_its_receipt.*ok' evidence/in-flight.log
+          files=(evidence/lp-*.pdf)
+          test "${#files[@]}" = 2
+          for file in "${files[@]}"; do pdftotext "$file" -; done >evidence/messages-on-sheets.txt
+          grep -F 'PdfCraft in-flight print' evidence/messages-on-sheets.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
