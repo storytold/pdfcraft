@@ -99,17 +99,13 @@ pub(crate) fn shading(fills: &[Fill], rect: [f64; 4], page: (f64, f64)) -> Optio
 }
 
 /// Of `near`, the fills that touch `rect` and are not the page, in painting order, the one `rect`
-/// lies wholly on (give or take [`SLACK`]): the smallest, the last painted of equal ones. White
-/// fills don't count.
+/// lies wholly on (give or take [`SLACK`]) that shows: the last painted, which covers the ones
+/// before it wherever `rect` is. `None` when that one is white.
 fn band_fill<'a>(near: &[&'a Fill], rect: [f64; 4]) -> Option<&'a Fill> {
-    let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
     let white = |f: &Fill| f.color.iter().all(|c| *c >= WHITE);
     let holds = |r: [f64; 4]| r[0] - SLACK <= rect[0] && r[1] - SLACK <= rect[1] && rect[2] <= r[2] + SLACK && rect[3] <= r[3] + SLACK;
-    near.iter()
-        .enumerate()
-        .filter(|(_, f)| !white(f) && holds(f.rect))
-        .min_by(|(i, a), (j, b)| area(a.rect).total_cmp(&area(b.rect)).then(j.cmp(i)))
-        .map(|(_, f)| *f)
+    let top = near.iter().rev().find(|f| holds(f.rect))?;
+    (!white(top)).then_some(*top)
 }
 
 /// The box of the filled band `rect` lies wholly on, as [`shading`] finds its colour; `None`
@@ -229,6 +225,21 @@ pub(crate) fn cell_align(rect: [f64; 4], cell: (f64, f64)) -> Option<Align> {
 mod tests {
     use super::*;
     use crate::layout::Block;
+
+    /// The fill that shows behind text is the last painted under it: a white box painted over a
+    /// blue one hides it, and a small box painted over a large one gives its colour.
+    #[test]
+    fn the_fill_painted_last_shades_the_text() {
+        let page = (612.0, 792.0);
+        let text = [100.0, 500.0, 200.0, 512.0];
+        let blue = Fill { rect: [90.0, 490.0, 210.0, 520.0], color: [0.2, 0.4, 0.8] };
+        let white = Fill { rect: [80.0, 480.0, 300.0, 530.0], color: [1.0; 3] };
+        let grey = Fill { rect: [70.0, 470.0, 320.0, 540.0], color: [0.5; 3] };
+        assert_eq!(band(&[blue, white], text, page), None);
+        assert_eq!(band(&[white, blue], text, page), Some(blue.rect));
+        assert_eq!(band(&[grey, blue], text, page), Some(blue.rect));
+        assert_eq!(band(&[blue, grey], text, page), Some(grey.rect));
+    }
 
     #[test]
     fn margins_hold_every_body_item_within_word_limits() {
