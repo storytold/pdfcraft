@@ -765,12 +765,15 @@ impl PdfCraftApp {
                 // bottom-right box (6 digits from 1), ready to edit. Add draws a header & footer
                 // beside any the pages have, so on a document that has one the number goes alone:
                 // the boxes the last header & footer filled would be drawn a second time over it.
+                // A Bates number set there before stays, its digits, start and prefix with it.
                 let has_header_footer = self
                     .active_ids()
                     .and_then(|(_, id)| self.session.get(id))
                     .is_some_and(|d| d.marks().contains(&pdfcraft_engine::MarkKind::HeaderFooter));
                 if has_header_footer {
-                    self.marks_draft.hf.text.iter_mut().for_each(String::clear);
+                    for text in &mut self.marks_draft.hf.text {
+                        *text = bates_token(text).unwrap_or_default().to_string();
+                    }
                 }
                 if self.marks_draft.hf.text.iter().all(|t| !t.contains("<<Bates")) {
                     self.marks_draft.hf.text[5] = "<<Bates Number#6#1##>>".into();
@@ -1078,6 +1081,14 @@ fn tab_after(current: Option<usize>, count: usize, forward: bool) -> Option<usiz
         }
         (Some(i), false) => i.checked_sub(1).unwrap_or(last),
     })
+}
+
+/// The Bates number token (`<<Bates Number#6#1##>>`) a header or footer box holds, without the
+/// text around it.
+fn bates_token(text: &str) -> Option<&str> {
+    let start = text.find("<<Bates")?;
+    let rest = text.get(start..)?;
+    rest.get(..rest.find(">>")?.checked_add(2)?)
 }
 
 #[cfg(test)]

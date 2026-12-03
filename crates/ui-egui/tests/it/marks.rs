@@ -229,6 +229,25 @@ fn bates_numbering_adds_only_the_number_to_a_document_with_a_header() {
     assert_eq!(drawn(&h, "Heading"), once, "the header is drawn as often as before");
 }
 
+#[test]
+fn bates_numbering_keeps_a_bates_number_set_before() {
+    // Bates ▸ Add on a document with a header cleared every box, and offered the default number
+    // in place of the one set there: its digits, start and prefix were lost.
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[0], "Heading");
+    type_into(&mut h, BOX_LABELS[4], "Ref <<Bates Number#8#100#CASE-#>>");
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert!(h.execute("edit.bates"));
+    h.steps(3);
+    let f = fields(&h, MarkKind::HeaderFooter);
+    assert!(f.text("hf.text.0").unwrap_or_default().is_empty(), "the header's text is not offered again");
+    assert_eq!(f.text("hf.text.4"), Some("<<Bates Number#8#100#CASE-#>>"), "the Bates number set before stays, alone");
+    assert!(f.text("hf.text.5").unwrap_or_default().is_empty(), "no second number is added");
+}
+
 /// Adds the header and footer `settings` to `pages`, as an earlier session would have.
 fn add_header(h: &mut Rig, pages: Vec<usize>, settings: pdfcraft_engine::HeaderFooter) {
     let ctx = h.ctx.clone();
