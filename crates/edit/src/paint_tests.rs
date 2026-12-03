@@ -73,3 +73,15 @@ fn fills_and_drawings_respect_clipping_paths() {
     let curved = painted("0 0 m 50 100 100 0 c h W n 0 0 1 rg 0 0 100 100 re f", Dict::new());
     assert!(fill_rects(&curved).is_empty(), "the curve clips to less than its box");
 }
+
+/// A graphics state dictionary sets a stroke's width (`LW`) as `w` does, and one that makes
+/// strokes fully transparent (`CA` 0) leaves them out: they paint nothing, so they are no border.
+#[test]
+fn ruled_lines_follow_the_graphics_state_dictionary() {
+    let gs = |k: &[u8], v: f64| Object::Dict([(k.to_vec(), Object::Real(v))].into_iter().collect());
+    let ext: Dict = [(b"Wide".to_vec(), gs(b"LW", 4.0)), (b"Clear".to_vec(), gs(b"CA", 0.0))].into_iter().collect();
+    let resources: Dict = [(b"ExtGState".to_vec(), Object::Dict(ext))].into_iter().collect();
+    let doc = painted("q /Wide gs 10 10 m 100 10 l S Q 10 20 m 100 20 l S q /Clear gs 10 30 m 100 30 l S Q", resources);
+    let rules: Vec<([f64; 4], f64)> = crate::painted_rules(&doc, 0).unwrap().iter().map(|r| (r.rect, r.width)).collect();
+    assert_eq!(rules, [([10.0, 10.0, 100.0, 10.0], 4.0), ([10.0, 20.0, 100.0, 20.0], 1.0)]);
+}

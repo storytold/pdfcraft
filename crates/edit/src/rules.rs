@@ -49,7 +49,8 @@ type Paint = (Space, Option<Rgb>);
 /// [`page_rules`], each with the colour it is painted in (a stroke's stroking colour, a bar's
 /// fill colour) as sRGB components in 0..=1, black until the content sets another and `None` in
 /// a colour space with no plain colour (a pattern), and its thickness: a stroke's line width
-/// (`w`, 1 until set, saved and restored with the colours) scaled by the transform in force.
+/// (`w` or a graphics state's `LW`, 1 until set, saved and restored with the colours) scaled by
+/// the transform in force. Strokes made fully transparent (`CA` 0) paint nothing and are left out.
 pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, EditError> {
     let pages = pdfcraft_model::pages(doc);
     painted_rules_of(doc, pages.get(page).ok_or(EditError::NoSuchPage(page))?)
@@ -63,6 +64,7 @@ pub fn painted_rules(doc: &Document, page: usize) -> Result<Vec<PaintedRule>, Ed
 pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PaintedRule>, EditError> {
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let cs_res = resources.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
+    let gstates = resources.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
     let streams = crate::text::content_streams(doc, &p.dict)?;
     // Unread content can change the graphics state used by every later stream.
     if streams.iter().any(|stream| stream.read != crate::text::Read::Whole) {
@@ -76,9 +78,11 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
     // The stroking and filling colour spaces and colours, saved with the matrix.
     let black = Some([0.0; 3]);
     let (mut stroke, mut fill): (Paint, Paint) = ((Space::Gray, black), (Space::Gray, black));
-    // The line width in user space units.
+    // The line width in user space units, and the stroking opacity (`CA`): a stroke fully
+    // transparent paints nothing.
     let mut line_width = 1.0f64;
-    let mut saved: Vec<(Matrix, Paint, Paint, f64)> = Vec::new();
+    let mut stroke_alpha = 1.0f64;
+    let mut saved: Vec<(Matrix, Paint, Paint, f64, f64)> = Vec::new();
     let mut lost_saves = 0usize;
     // The current path in page space: its straight segments, its rectangles, the current point
     // and where the current subpath started.
@@ -93,7 +97,7 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
         match op.op.as_slice() {
             b"q" => {
                 if saved.len() < MAX_SAVES {
-                    saved.push((ctm, stroke.clone(), fill.clone(), line_width));
+                    saved.push((ctm, stroke.clone(), fill.clone(), line_width, stroke_alpha));
                 } else {
                     lost_saves = lost_saves.saturating_add(1);
                 }
@@ -102,7 +106,7 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
                 if lost_saves > 0 {
                     lost_saves -= 1;
                 } else if let Some(state) = saved.pop() {
-                    (ctm, stroke, fill, line_width) = state;
+                    (ctm, stroke, fill, line_width, stroke_alpha) = state;
                 }
             }
             b"cm" => {
@@ -113,6 +117,17 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
             b"w" => {
                 if let Some([w]) = op.nums::<1>().filter(|[w]| w.is_finite() && *w >= 0.0) {
                     line_width = w;
+                }
+            }
+            // A graphics state dictionary sets the line width (`LW`) and opacity (`CA`) too.
+            b"gs" => {
+                let gstate = op.name(0).and_then(|n| gstates.get(n)).map(|g| doc.resolve(g));
+                let value = |key: &[u8]| gstate.as_ref().and_then(|g| g.as_dict()?.get(key).map(|v| doc.resolve(v).as_f64())).flatten();
+                if let Some(w) = value(b"LW").filter(|w| w.is_finite() && *w >= 0.0) {
+                    line_width = w;
+                }
+                if let Some(a) = value(b"CA") {
+                    stroke_alpha = if a.is_finite() { a } else { 0.0 };
                 }
             }
             b"G" => stroke = (Space::Gray, op.nums::<1>().map(|[g]| [g; 3])),
@@ -170,7 +185,13 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
                 let scale = ((x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0)).abs().sqrt();
                 let width = (line_width * scale).clamp(0.0, MAX_WIDTH);
                 let width = if width.is_finite() { width } else { 1.0 };
-                out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned).map(|rect| PaintedRule { rect, color: stroke.1, width }));
+                if stroke_alpha > 0.0 {
+                    out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned).map(|rect| PaintedRule {
+                        rect,
+                        color: stroke.1,
+                        width,
+                    }));
+                }
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"f" | b"F" | b"f*" => {
