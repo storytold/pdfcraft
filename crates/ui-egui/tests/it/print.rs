@@ -1749,12 +1749,12 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
 
 /// Reverse pages belongs to the printer, as a stack that comes out face up does: the printer
 /// printed to with it on has it on when Print opens again, in the same session, on choosing the
-/// printer in the dialog and after a restart, while a printer printed to without it stays in
-/// order.
+/// printer in the dialog and after a restart, while a printer printed to without it, a printer
+/// never printed to and Save as PDF stay in order.
 #[test]
 fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     use pdfcraft_engine::print::spool::Job;
-    let listed = ["Office", "Stacker"];
+    let listed = ["Office", "Stacker", "Spare"];
     let sent: Arc<Mutex<Vec<Job>>> = Arc::default();
     let attach = |h: &mut Rig| {
         h.state_mut().printer_source = Some(Arc::new(move || listed.iter().map(|name| printer(name, *name == "Office")).collect()));
@@ -1795,6 +1795,19 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     h.pick(Some("Stacker"));
     h.settle();
     assert_eq!(reversed(&h), (to("Stacker"), true), "the printer's own choice, not the last one's");
+    // A printer never printed to prints in order, whatever the last one stacked; so does Save as
+    // PDF. Going back to the printer that stacks face up brings its choice back.
+    h.pick(Some("Spare"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Spare"), false), "Reverse pages doesn't follow the last printer");
+    h.pick(Some("Stacker"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Stacker"), true));
+    h.pick(None);
+    h.settle();
+    assert!(!h.state().print_draft.reverse, "Save as PDF prints in order");
+    h.pick(Some("Stacker"));
+    h.settle();
     // Cancelled, then opened on the same printer again: still the printer's.
     h.reopen();
     assert_eq!(reversed(&h), (to("Stacker"), true), "the same printer, opened again");

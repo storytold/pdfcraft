@@ -400,16 +400,17 @@ impl PrintDraft {
     }
 
     /// Bring back what the chosen printer was last printed with, when it has been printed to
-    /// (#2001); a printer never printed to keeps the dialog's choices. While Label holds the
-    /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
-    /// off the list since leaves the paper as it is.
+    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
+    /// in order: Reverse pages is the printer's own, so it doesn't follow the last printer to
+    /// the next. While Label holds the label stock, the printer's paper is what leaving Label
+    /// gives back. A custom paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
+        self.reverse = self.remembered_reverse();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        self.reverse = setup.reverse;
         if let Some(paper) = self.paper_index(&setup.paper) {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
@@ -425,13 +426,16 @@ impl PrintDraft {
 
     /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
     /// the other remembered choices carry over from the session, but this one starts over with
-    /// each job, so the printer's own is what it opens with. A printer never printed to keeps
-    /// the dialog's.
+    /// each job, so the printer's own is what it opens with.
     pub fn apply_setup_reverse(&mut self) {
-        let Some(printer) = self.printer.as_deref() else { return };
-        if let Some((_, setup)) = self.setups.iter().find(|(name, _)| name == printer) {
-            self.reverse = setup.reverse;
-        }
+        self.reverse = self.remembered_reverse();
+    }
+
+    /// Whether the chosen printer was last printed with its pages reversed. A printer never
+    /// printed to, and Save as PDF, print in order.
+    fn remembered_reverse(&self) -> bool {
+        let Some(printer) = self.printer.as_deref() else { return false };
+        self.setups.iter().any(|(name, setup)| name == printer && setup.reverse)
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
