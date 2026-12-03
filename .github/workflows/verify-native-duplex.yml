@@ -1,7 +1,7 @@
-name: Characterize vendor duplex and binding on the Konica Minolta A3 driver
+name: Validate shared production duplex on a signed Konica Minolta A3
 on:
   push:
-    branches: [verify/konica-private-duplex-4956]
+    branches: [verify/konica-duplex-production-4956]
 permissions:
   contents: read
   actions: read
@@ -15,6 +15,26 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: 8bd4910392d6820ca111f33cb37be8af7d23173f
+          path: shared
+      - name: Build once and verify queue preferences and overrides
+        working-directory: shared
+        shell: pwsh
+        run: |
+          cargo test --locked -p craft-print --lib --no-run --message-format=json > compile.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $items = @(Get-Content compile.json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'craft_print' -and $_.executable })
+          if ($items.Count -ne 1) { throw 'Expected one native print test executable' }
+          Copy-Item -LiteralPath $items[0].executable -Destination ../duplex-tests.exe
+          & ../duplex-tests.exe konica_duplex_choices --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-duplex-test-binary
+          path: duplex-tests.exe
       - name: Install the signed Konica Minolta A3 PS-PPD driver from Microsoft Update Catalog
         shell: pwsh
         run: |
@@ -34,6 +54,16 @@ jobs:
           if ($staged.Count -ne 1) { throw 'Expected exactly one installed Konica Minolta package' }
           Add-PrinterDriver -Name 'KONICA MINOLTA A3 Multi Model PS-PPD' -InfPath $staged[0].OriginalFileName
           Add-PrinterDriver -Name 'KONICA MINOLTA A4 Multi Model PS-PPD Type 2' -InfPath $staged[0].OriginalFileName
+      - name: Validate eight shared job tickets including native defaults on a fresh signed A3 queue
+        shell: pwsh
+        run: |
+          $env:CRAFT_PRINT_TEST_PRINTER = 'Craft A3 shared validation ' + [guid]::NewGuid().ToString('N')
+          Add-Printer -Name $env:CRAFT_PRINT_TEST_PRINTER -DriverName 'KONICA MINOLTA A3 Multi Model PS-PPD' -PortName 'FILE:'
+          try {
+            & ./duplex-tests.exe installed_konica_private_duplex --ignored --nocapture
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if (@(Get-PrintJob -PrinterName $env:CRAFT_PRINT_TEST_PRINTER).Count) { throw 'Unexpected spool job' }
+          } finally { Remove-Printer -Name $env:CRAFT_PRINT_TEST_PRINTER }
       - name: Validate vendor settings in portrait and landscape through the signed driver
         shell: pwsh
         run: ./.github/qa/konica-private-duplex.ps1
