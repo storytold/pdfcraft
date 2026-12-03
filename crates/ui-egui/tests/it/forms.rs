@@ -20,7 +20,7 @@ fn scripted_harness(
     zoom: &'static str,
     out: &std::path::Path,
 ) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>) {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.to_path_buf()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.to_path_buf(), file_type: None }]));
     let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);

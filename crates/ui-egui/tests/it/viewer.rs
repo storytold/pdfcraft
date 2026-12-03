@@ -1347,7 +1347,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let dir = Dir(std::env::temp_dir().join(format!("pdfcraft-title-dirty-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // The Save pick is answered with b.pdf's own name, so the title changes only by the mark.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
     assert_eq!(h.state().window_title, "b.pdf — PdfCraft");

@@ -62,7 +62,7 @@ fn dont_save() -> &'static str {
 
 /// The next Save's picker answers `path`.
 fn queue_save(path: &std::path::Path) {
-    FILES.with(|f| f.queue(craft::host::Picked::Paths(vec![path.to_path_buf()])));
+    FILES.with(|f| f.queue(craft::host::Picked::Saved { path: path.to_path_buf(), file_type: None }));
 }
 
 /// The next picker answers `paths`; a file among them is also put in the file service's memory, for what
@@ -10579,7 +10579,7 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     }
     use egui::accesskit::Role;
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
-    assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
+    assert_eq!(size_node.value().as_deref(), Some("12 pt"), "size text input value is 12 pt");
 
     // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
     // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
