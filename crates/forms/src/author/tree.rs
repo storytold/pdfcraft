@@ -400,6 +400,29 @@ pub(super) fn free_name(existing: &[Field], held: &[String], base: &str) -> Stri
         .unwrap_or_else(|| base.to_string())
 }
 
+/// `Test#3` -> `Test`; a name without a `#<digits>` suffix is returned as it is.
+pub(super) fn copy_base(own: &str) -> &str {
+    match own.rsplit_once('#') {
+        Some((base, digits)) if !base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => own,
+    }
+}
+
+/// The first free `base#N` beside `existing` fields and `held` top-level nodes, keeping the
+/// source's dotted parent path. `own` is the source's full name.
+pub(super) fn free_copy_name(existing: &[Field], held: &[String], own: &str) -> String {
+    let (prefix, last) = own.rsplit_once('.').map_or(("", own), |(p, l)| (p, l));
+    let base = copy_base(last);
+    (1..=100_000)
+        .map(|n| if prefix.is_empty() { format!("{base}#{n}") } else { format!("{prefix}.{base}#{n}") })
+        .find(|candidate| {
+            let top = candidate.split('.').next().unwrap_or(candidate);
+            !(prefix.is_empty() && held.iter().any(|h| h == top))
+                && !existing.iter().any(|f| f.name == *candidate || f.name.starts_with(&format!("{candidate}.")))
+        })
+        .unwrap_or_else(|| if prefix.is_empty() { format!("{base}#100001") } else { format!("{prefix}.{base}#100001") })
+}
+
 /// The own names (`/T`) of the nodes in the form's `/Fields`, changing nothing.
 pub(super) fn top_names(doc: &Document) -> Vec<String> {
     let Some(root) = doc.root() else { return Vec::new() };

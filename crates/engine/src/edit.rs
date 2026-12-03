@@ -363,6 +363,16 @@ pub enum Edit {
         name: String,
         pages: Vec<usize>,
     },
+    /// Copy a field's widget onto `page` as `count` independent fields, named `Test#1`, … .
+    /// `widget` and `page` are 0-based; `offset` is user-space points (+x right, +y up), multiplied
+    /// by each copy's 1-based number.
+    CopyField {
+        name: String,
+        widget: usize,
+        page: usize,
+        count: usize,
+        offset: [f64; 2],
+    },
     DeleteField {
         name: String,
     },

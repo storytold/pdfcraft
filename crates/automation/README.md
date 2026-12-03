@@ -119,6 +119,20 @@ its other colours, fonts, values and unknown PDF dictionary keys. `"none"` remov
 or fill colour. Names, rectangles, rotations and captions require the single-field form. Results keep
 `field` for single edits and return `fields` for batches. CLI and MCP use the same tool.
 
+## Copying a field on its page
+
+`form_copy_field {doc, field, widget?, page?, count?, offset?}` is the headless path for
+Prepare ▸ right-click a field ▸ **Create Copy on This Page**. Each copy is independent, with its
+own value, appearance and action dictionaries, and is named `Test#1`, `Test#2`, … after the
+source. `widget` picks the source widget (1-based, default 1) and `page` the page to copy onto
+(1-based, default the widget's page); `count` is 1–100 and `offset` moves each copy from the
+source in displayed points, right/down (default `[12, 12]`). Signature data and password values
+are not copied. The result lists the copies' names in `fields`. Undoable.
+
+```json
+{"doc": 1, "field": "email", "count": 2}
+```
+
 ## MCP server
 
 **Opt-in only.** Nothing starts it automatically, and it opens no port. It runs while `pdfcraft-cli mcp [--root DIR]` runs, normally launched by an agent from its MCP configuration. It stops when stdin closes. The CLI's `mcp` Cargo feature (on by default) compiles it out entirely when disabled.

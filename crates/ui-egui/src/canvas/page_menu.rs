@@ -55,6 +55,7 @@ pub(crate) struct PageMenuPerms {
 pub(crate) enum FieldMenu {
     Properties,
     Duplicate(String),
+    CopyOnPage { name: String, widget: usize },
 }
 
 /// What a row of the default menu does when picked.
@@ -266,7 +267,10 @@ fn field_rows(
         pick.field = Some(FieldMenu::Properties);
     }
     if MenuItem::new(tl!("Duplicate…").to_string()).enabled(can_modify).show(ui).ran {
-        pick.field = Some(FieldMenu::Duplicate(name));
+        pick.field = Some(FieldMenu::Duplicate(name.clone()));
+    }
+    if MenuItem::new(tl!("Create Copy on This Page").to_string()).enabled(can_modify).show(ui).ran {
+        pick.field = Some(FieldMenu::CopyOnPage { name, widget });
     }
     Divider::horizontal().show(ui);
     let delete = if view.session.prepare.also.is_empty() { "Delete" } else { "Delete selected fields" };

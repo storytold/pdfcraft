@@ -163,6 +163,108 @@ fn form_edit_pages(
     (changed_pages, unbaked)
 }
 
+#[cfg(test)]
+mod form_edit_routing_tests {
+    use super::{form_edit_pages, is_form_edit, signature_change_needs_refresh};
+    use pdfcraft_engine::{Edit, FieldValue, FormField, FormFieldKind, FormWidget, SignatureInfo, SignatureStatus};
+
+    fn sig(field: &str, signed: bool, status: SignatureStatus, verdict_shown: bool) -> SignatureInfo {
+        SignatureInfo {
+            field: field.into(),
+            signed,
+            page: Some(0),
+            rect: None,
+            visible: false,
+            signer: None,
+            certificate: None,
+            chain: Vec::new(),
+            date: None,
+            signing_time: None,
+            reason: None,
+            location: None,
+            contact: None,
+            sub_filter: None,
+            doc_timestamp: false,
+            certify: None,
+            revision: 1,
+            signed_len: 0,
+            digest: None,
+            algorithm: None,
+            timestamp: false,
+            timestamp_time: None,
+            status,
+            modification: pdfcraft_engine::sign::Modification::None,
+            verdict_shown,
+            details: Vec::new(),
+        }
+    }
+
+    /// A text field `name` with one widget on `page`.
+    fn field(name: &str, page: usize) -> FormField {
+        FormField {
+            name: name.into(),
+            obj: pdfcraft_cos::ObjRef::new(1, 0),
+            kind: FormFieldKind::Text,
+            value: Vec::new(),
+            default: Vec::new(),
+            flags: 0,
+            max_len: None,
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: String::new(),
+            quadding: 0,
+            tooltip: None,
+            widgets: vec![FormWidget {
+                obj: pdfcraft_cos::ObjRef::new(1, 0),
+                page: Some(page),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                on_state: None,
+                state: None,
+                tab: 0,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                mouse_up_script: None,
+                mouse_down: false,
+                list: None,
+                round: false,
+            }],
+            actions: Default::default(),
+            button: None,
+        }
+    }
+
+    #[test]
+    fn copying_a_field_refreshes_only_the_page_it_is_copied_on() {
+        let copy = Edit::CopyField { name: "a".into(), widget: 0, page: 1, count: 1, offset: [12.0, -12.0] };
+        assert!(is_form_edit(&copy), "CopyField is a form edit");
+
+        let before = vec![field("a", 1), field("b", 1)];
+        let after = vec![field("a", 1), field("b", 1), field("a#1", 1)];
+        let (pages, unbaked) = form_edit_pages(&before, &after);
+        assert_eq!(pages, std::collections::BTreeSet::from([1]));
+        assert_eq!(unbaked, vec![("a#1".to_string(), 1)]);
+
+        // A copy that only adds an unsigned signature field keeps the partial refresh.
+        let signed = sig("Signature1", true, SignatureStatus::Valid, true);
+        let unsigned = sig("a#1", false, SignatureStatus::Unknown, false);
+        assert!(!signature_change_needs_refresh(&copy, &[signed.clone()], &[signed.clone(), unsigned.clone()]));
+        // A copy that breaks an existing certification redraws every page.
+        let broken = sig("Signature1", true, SignatureStatus::Invalid, true);
+        assert!(signature_change_needs_refresh(&copy, &[signed.clone()], &[broken.clone()]));
+        assert!(signature_change_needs_refresh(
+            &Edit::SetFieldValue { name: "a".into(), value: FieldValue::Text("x".into()) },
+            &[signed.clone()],
+            &[broken.clone()]
+        ));
+        // Two signature fields sharing a name: the changed one must still force the refresh.
+        assert!(signature_change_needs_refresh(&copy, &[signed.clone(), signed], &[sig("Signature1", true, SignatureStatus::Valid, true), broken]));
+    }
+}
+
 impl PdfCraftApp {
     /// Apply an edit to the active document. Returns `true` on success; failures are shown.
     pub fn apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> bool {
@@ -243,7 +345,9 @@ impl PdfCraftApp {
                     .filter(|_| doc.info.pages.len() == page_count_before && doc.xfa.is_some() == had_xfa && doc.xfa.is_none() && is_form_edit(&edit))
                     .map(|before| form_edit_pages(&before, &doc.form));
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
-                if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
+                let signatures_changed =
+                    signatures_before.as_deref().is_some_and(|before| signature_change_needs_refresh(&edit, before, &doc.signatures));
+                if signatures_changed {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
@@ -1226,6 +1330,30 @@ fn content_page(edit: &Edit) -> Option<usize> {
     }
 }
 
+/// Whether an edit must take the full-document refresh that a signature state change forces.
+/// Copying a field may add an unsigned signature field, which changes nothing an existing signature
+/// shows; that alone keeps the partial page refresh. A certification broken by the copy, or any
+/// other change to an existing signature, still redraws every page.
+fn signature_change_needs_refresh(edit: &Edit, before: &[pdfcraft_engine::SignatureInfo], after: &[pdfcraft_engine::SignatureInfo]) -> bool {
+    if matches!(edit, Edit::CopyField { .. }) {
+        // Match one after entry per before entry, so two signature fields sharing a name cannot
+        // both hide behind the same unchanged entry.
+        let mut used = vec![false; after.len()];
+        let existing_unchanged = before.iter().all(|b| match after.iter().enumerate().find(|(i, a)| !used[*i] && a.field == b.field) {
+            Some((i, a)) => {
+                used[i] = true;
+                a.status == b.status && a.verdict_shown == b.verdict_shown
+            }
+            None => false,
+        });
+        let added_unsigned = after.iter().enumerate().filter(|(i, _)| !used[*i]).all(|(_, a)| !a.signed);
+        if existing_unchanged && added_unsigned {
+            return false;
+        }
+    }
+    crate::canvas::signature_states_changed(before, after)
+}
+
 /// A signature shows its state on its own page, which an edit elsewhere can change (a
 /// certification forbidding it, say): every page redraws. An edit that moves no page (a form edit,
 /// or one to a page's comments or content) keeps the values typed, in it and before it, showing
@@ -1320,6 +1448,7 @@ fn is_form_edit(edit: &Edit) -> bool {
             | Edit::DeleteField { .. }
             | Edit::DeleteWidget { .. }
             | Edit::DuplicateField { .. }
+            | Edit::CopyField { .. }
             | Edit::SetFieldProps { .. }
             | Edit::SetFieldImage { .. }
             | Edit::SetFieldImageTarget { .. }
