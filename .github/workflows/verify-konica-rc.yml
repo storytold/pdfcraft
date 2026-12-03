@@ -1,7 +1,7 @@
-name: Compare public v0.23.2 and the RC on three-page text and image jobs
+name: Verify long jobs, large raster, stock and copy order on Universal PCL
 on:
   push:
-    branches: [verify/pdfcraft-konica-pcl-release-comparison-4859]
+    branches: [verify/pdfcraft-konica-pcl-load-4859]
 permissions:
   contents: read
   actions: read
@@ -27,14 +27,14 @@ jobs:
           run-id: 47029086246
           github-token: ${{ github.token }}
           path: fixture
-      - name: Install the raster fixture dependency
+      - name: Install raster fixture dependency
         run: python -m pip install --disable-pip-version-check Pillow==11.3.0
       - name: Run the packaged CLI on the signed Universal PCL v3 driver and capture its output
         run: ./.github/qa/konica-packaged-capture.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: konica-release-comparison-captures
+          name: konica-pcl-load-captures
           path: captures/
       - name: Decode each captured PCL XL job as full-colour bitmaps
         run: |
@@ -44,14 +44,18 @@ jobs:
           $exe = @(Get-ChildItem ghostpcl -Filter 'gpcl*win64.exe' -Recurse)
           if ($exe.Count -ne 1) { throw 'Missing GhostPCL' }
           $dir = New-Item -ItemType Directory decoded
-          foreach ($case in 'release-text','release-image','candidate-text','candidate-image') {
+          foreach ($case in 'long','raster','collated','uncollated','plotter') {
+            if ($case -eq 'plotter' -and (Test-Path captures/plotter-refused.txt)) { Copy-Item captures/plotter-refused.txt decoded; continue }
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path "captures/$case.prn"))
+            $text = [Text.Encoding]::ASCII.GetString($bytes)
+            [regex]::Matches($text,'(?im)@PJL SET (?:COPIES|QTY|COLLATE) *=[^\r\n]+') | ForEach-Object Value | Set-Content "decoded/$case-copies.txt"
             & $exe[0].FullName -dSAFER -dBATCH -dNOPAUSE -sDEVICE=png16m -r144 "-sOutputFile=$($dir.FullName)/$case-%d.png" "captures/$case.prn"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: konica-release-comparison-images
+          name: konica-pcl-load-images
           path: decoded/
   inspect:
     needs: output
@@ -63,15 +67,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          name: konica-release-comparison-images
+          name: konica-pcl-load-images
           path: decoded
       - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
         with:
           packages: tesseract-ocr python3-pil
-      - name: Read every invoice line on the twelve decoded sheets
-        run: /usr/bin/python3 .github/qa/konica-comparison-pages.py
+      - name: Read every sheet and record printer copy instructions
+        run: /usr/bin/python3 .github/qa/konica-pcl-load-inspect.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: konica-release-comparison-measurements
+          name: konica-pcl-load-measurements
           path: decoded/measurements.json

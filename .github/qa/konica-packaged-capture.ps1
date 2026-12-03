@@ -36,31 +36,30 @@ $p = Get-Printer -Name $queue
 if ($p.Shared -or $p.PortName -ne $port -or $p.DriverName -ne $model) { throw 'Unexpected queue destination' }
 Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
 Get-PrintConfiguration -PrinterName $queue | Select-Object PrinterName,Color,PaperSize,DuplexingMode | ConvertTo-Json | Set-Content "$out/defaults.json"
-$releasedArchive = Join-Path $env:RUNNER_TEMP 'pdfcraft-0.23.2-portable.zip'
-curl.exe --fail --location --silent --show-error --retry 2 --max-time 240 'https://github.com/storytold/pdfcraft/releases/download/v0.23.2/pdfcraft-0.23.2-windows-x64-portable.zip' -o $releasedArchive
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-if ((Get-FileHash $releasedArchive).Hash -ne '8FF837BE2C27953DA6E22EEA943915E491352EB0C7E70440850D88712AB17F4D') { throw 'Unexpected v0.23.2 release package' }
-Expand-Archive $releasedArchive -DestinationPath baseline
-$baselineCli = @(Get-ChildItem baseline -Recurse -Filter pdfcraft-cli.exe)
-if ($baselineCli.Count -ne 1) { throw 'Missing release CLI' }
 python .github/qa/konica-comparison-fixtures.py
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-foreach ($version in 'release', 'candidate') {
-  $exe = if ($version -eq 'release') { $baselineCli[0].FullName } else { $cli[0].FullName }
-  Get-FileHash $exe | Select-Object Hash | ConvertTo-Json | Set-Content "$out/$version-executable.json"
-  foreach ($kind in 'text','image') {
-    $case = "$version-$kind"
+foreach ($case in 'long','raster','collated','uncollated','plotter') {
     if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'Dirty queue or capture destination' }
-    $options = @{doc=1;printer=$queue;layout='actual';orientation='portrait';paper='Letter';grayscale=$false}
-    $steps = @(@{tool='doc_open';args=@{path=(Join-Path $out.FullName "$kind.pdf")}}, @{tool='doc_print';args=$options})
+    $options = @{doc=1;printer=$queue;layout='actual';orientation='portrait';paper='Letter'}
+    $inputPdf = $source[0].FullName
+    if ($case -in 'long','raster') { $inputPdf = Join-Path $out.FullName "$case.pdf" }
+    if ($case -in 'collated','uncollated') { $options.copies = 2; $options.collate = ($case -eq 'collated') }
+    if ($case -eq 'plotter') { $options.paper = '24x36in'; $options.pages = '1' }
+    $steps = @(@{tool='doc_open';args=@{path=$inputPdf}}, @{tool='doc_print';args=$options})
     $script = Join-Path $out.FullName "$case-request.json"
     ConvertTo-Json -InputObject $steps -Depth 6 | Set-Content -LiteralPath $script
-    & $exe run --script $script --report > "$out/$case-receipt.json" 2> "$out/$case-stderr.txt"
-    if ($LASTEXITCODE) { throw "Packaged CLI failed for $case" }
+    & $cli[0].FullName run --script $script --report > "$out/$case-receipt.json" 2> "$out/$case-stderr.txt"
+    $code = $LASTEXITCODE
     $report = Get-Content -Raw "$out/$case-receipt.json" | ConvertFrom-Json
-    $sheets = 3
-    if (!$report.ok -or $report.steps[-1].result[0].sheets -ne $sheets) { throw "Unexpected receipt for $case" }
-    $limit = [datetime]::UtcNow.AddSeconds(90)
+    if ($code -or !$report.ok) {
+        $reason = (@(Get-Content -Raw "$out/$case-receipt.json") + @(Get-Content -Raw "$out/$case-stderr.txt")) -join ' '
+        if ($case -eq 'plotter' -and $reason -match '(?i)(has no|unsupported).{0,80}(24[.]00|36[.]00|paper)' -and !(Get-PrintJob -PrinterName $queue) -and !(Test-Path -LiteralPath $port)) {
+            'Driver refused the requested 24 x 36 stock and the private output remained empty.' | Set-Content "$out/plotter-refused.txt"
+            continue
+        }
+        throw "Packaged CLI failed for $case"
+    }
+    $limit = [datetime]::UtcNow.AddSeconds(180)
     do {
         if ((Test-Path -LiteralPath $port) -and !(Get-PrintJob -PrinterName $queue)) {
             try {
@@ -72,5 +71,4 @@ foreach ($version in 'release', 'candidate') {
         Start-Sleep -Milliseconds 250
     } while ([datetime]::UtcNow -lt $limit)
     if (!(Test-Path -LiteralPath "$out/$case.prn")) { throw "No finished $case PCL stream" }
-}
 }
