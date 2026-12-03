@@ -247,7 +247,6 @@ impl Session {
         if edits_pages(&edit) {
             doc.check_page_tree()?;
         }
-        let password = doc.password.clone();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         if let Some(p) = editor.cos.permissions() {
             check_permission(&edit, &p)?;
@@ -448,11 +447,13 @@ impl Session {
         }
         // A damaged page tree the editor walks like the viewer can still be written so that the
         // viewer reads another number of pages from it (a page that loses its place in the tree):
-        // the page edit is refused before it is kept.
-        if let Some(expected) = pages_after(&edit, cx.pages) {
+        // the page edit is refused before it is kept. Counted from the pages shown when the edit
+        // began (`doc.info`, refreshed only once the edit is kept), not from `cx.pages`, which an
+        // XFA run of the edit moves to the page count its layout left.
+        if let Some(expected) = pages_after(&edit, doc.info.pages.len()) {
             let written = write_incremental(&next, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()));
             let written = written.inspect_err(|_| discard_edit_callbacks(&cx))?;
-            let read = pdfcraft_render::page_count(Arc::new(written), password.as_deref());
+            let read = pdfcraft_render::page_count(Arc::new(written), doc.password.as_deref());
             page_count_after(&edit, expected, read).inspect_err(|_| discard_edit_callbacks(&cx))?;
         }
         let mut notices = edit_notices(&edit, &editor.cos, &next);
