@@ -1,0 +1,34 @@
+name: Replay PdfCraft browser print output
+on:
+  push:
+    branches: [verify/pdfcraft-web-print-runtime-4859]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the exact built app from the earlier verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/15669036633/zip > "$RUNNER_TEMP/pdfcraft-site.zip"
+          echo "0c47254dfbc131e6cdf2f92add098c6f42dc338d65ec129cda9bb3c6afa77335  $RUNNER_TEMP/pdfcraft-site.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/pdfcraft-site.zip" -d qa-site
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: xvfb xauth xdotool tesseract-ocr poppler-utils qpdf python3-selenium python3-reportlab python3-pil
+      - name: Exercise selected low-resolution pages and a denied print through the app
+        run: xvfb-run -a -s '-screen 0 1440x1100x24' /usr/bin/python3 .github/qa/verify-web-print.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-browser-print-output
+          path: browser-capture/
+          if-no-files-found: warn

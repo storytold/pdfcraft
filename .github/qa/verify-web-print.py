@@ -41,7 +41,8 @@ def fixture():
 def command(driver, method, params=None):
     return driver.execute_async_script("""
         const [method, params, receive] = arguments;
-        window.pdfcraft.request(method, params).then(receive, error => receive({ok:false, error:String(error)}));
+        window.pdfcraft.request(method, params).then(
+            result => receive({ok:true, result}), error => receive({ok:false, error:String(error)}));
         """, method, params or {})
 
 
@@ -70,16 +71,20 @@ def choose_print(driver, selected=None):
     return command(driver, "ui.dialog.confirm", {"dialog": "top"})
 
 
-def preview(name, color, visible):
+def preview(name, color):
     deadline = time.monotonic() + 55
     while True:
         screenshot = ImageGrab.grab().convert("RGB")
         count = sum(max(abs(a - b) for a, b in zip(pixel, color)) < 18
                     for pixel in screenshot.resize((320, 240)).getdata())
-        if (count > 300) == visible:
-            screenshot.save(RESULTS / f"{name}.png")
-            print(f"{name}: {count} matching pixels", flush=True)
-            return
+        if count > 300:
+            image = io.BytesIO()
+            screenshot.crop((screenshot.width // 2, 0, screenshot.width, screenshot.height)).save(image, format="PNG")
+            words = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11"], input=image.getvalue()).decode().lower()
+            if "destination" in words and "save as pdf" in words:
+                screenshot.save(RESULTS / f"{name}.png")
+                print(f"{name}: native Save as PDF preview, {count} matching pixels", flush=True)
+                return
         if time.monotonic() > deadline:
             screenshot.save(RESULTS / f"{name}-timeout.png")
             raise TimeoutError(f"{name}: {count} matching pixels")
@@ -175,15 +180,15 @@ def main():
                 open_app(driver, url, "low")
                 answer = choose_print(driver, 2)
                 assert answer.get("ok"), answer
-                preview("selected-red", RED, True)
+                preview("selected-red", RED)
                 key("Escape")
-                preview("cancelled-red", RED, False)
-                assert not pdf_files()
                 WebDriverWait(driver, 20).until(
                     lambda browser: not browser.execute_script("return !!document.querySelector('iframe[srcdoc]')"))
+                assert not pdf_files()
+                ImageGrab.grab().save(RESULTS / "cancelled-red.png")
                 answer = choose_print(driver, 3)
                 assert answer.get("ok"), answer
-                preview("retry-blue", BLUE, True)
+                preview("retry-blue", BLUE)
                 verify_pdf(save_pdf())
                 open_app(driver, url, "none")
                 denied_print(driver)
