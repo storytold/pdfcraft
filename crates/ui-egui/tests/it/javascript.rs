@@ -342,7 +342,7 @@ fn a_document_script_error_raises_no_failure_notice_of_its_own() {
     let out = pdfcraft_engine::js::JsOutput { errors: vec![doc_error.clone()], doc_errors: vec![doc_error.clone()], ..Default::default() };
     h.state_mut().handle_js(&ctx, id, out);
     h.run_steps(3);
-    assert!(failure_cards(&h).is_empty(), "{:?}", cards(&h));
+    assert!(failure_cards(&h).is_empty() && h.state().script_failure.is_none(), "{:?}", cards(&h));
     assert!(h.state().js_console.log.iter().any(|l| l.contains("boom")), "the console still has it");
     let out = pdfcraft_engine::js::JsOutput {
         errors: vec![doc_error.clone(), "ReferenceError: x is not defined".into()],
@@ -351,8 +351,9 @@ fn a_document_script_error_raises_no_failure_notice_of_its_own() {
     };
     h.state_mut().handle_js(&ctx, id, out);
     h.run_steps(3);
-    let shown = failure_cards(&h);
-    assert!(shown.len() == 1 && shown[0].0.contains("x is not defined"), "{shown:?}");
+    // The document script's own notice (main's) is still on screen, so the one failure notice waits behind it.
+    let waiting = h.state().script_failure.clone();
+    assert!(waiting.is_some_and(|e| e.contains("x is not defined")), "{:?}", cards(&h));
 }
 
 /// Scripts that only print to the console or show a message raise no failure notice: the line
