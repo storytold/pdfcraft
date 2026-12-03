@@ -1970,12 +1970,42 @@ fn fdf_import_reports_the_files_its_comments_bring_in() {
     let report = import(&mut doc, fdf).unwrap();
     assert_eq!(report.comments, 3);
     let of = |c: &str| report.attachments.iter().filter(|a| a.comment == c).collect::<Vec<_>>();
-    assert_eq!(of("att1"), vec![&Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: true }]);
+    assert_eq!(of("att1"), vec![&Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: false }]);
     let att2 = of("att2");
     assert_eq!(att2.len(), 2, "{att2:?}");
     assert!(att2.iter().any(|a| a.size == 40 && !a.stored), "a declared size is reported as declared: {att2:?}");
     assert!(of("t1").is_empty(), "a comment without a file was listed: {:?}", report.attachments);
     assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
+}
+
+/// A compressed embedded file without a declared size is reported at its decoded length, larger
+/// than the stored one; data that is not valid Flate falls back to the stored length, as stored.
+#[test]
+fn fdf_import_measures_a_compressed_embedded_file() {
+    let data = vec![b'a'; 5000];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    let stream = |packed: &[u8]| {
+        let mut o = format!("3 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes();
+        o.extend_from_slice(packed);
+        o.extend_from_slice(b"\nendstream\nendobj\n");
+        o
+    };
+    let fdf = |packed: &[u8]| {
+        let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att) /Page 0 /Rect [10 10 30 30] /FS << /UF (big.txt) /EF << /F 3 0 R >> >> >>] >> >>\nendobj\n".to_vec();
+        f.extend(stream(packed));
+        f.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        f
+    };
+    let mut doc = blank();
+    let report = import(&mut doc, &fdf(&packed)).unwrap();
+    let [a] = report.attachments.as_slice() else { panic!("{:?}", report.attachments) };
+    assert!(a.size == data.len() && a.size > packed.len() && !a.stored, "{a:?} (stored {})", packed.len());
+    // Not Flate data: the stored length, said to be stored.
+    let junk = vec![0xff; 40];
+    let mut doc = blank();
+    let report = import(&mut doc, &fdf(&junk)).unwrap();
+    let [a] = report.attachments.as_slice() else { panic!("{:?}", report.attachments) };
+    assert!(a.stored && a.size == junk.len(), "{a:?}");
 }
 
 /// A comment with very many embedded streams and a very long name: the report lists a bounded

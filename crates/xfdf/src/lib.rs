@@ -115,10 +115,11 @@ pub struct Attachment {
     pub comment: String,
     /// The file's name, from its file specification.
     pub file: String,
-    /// Its size in bytes: as the file gives it (`/Params /Size`), else as stored in the file
-    /// (`stored`), which a compressed file's real size exceeds.
+    /// Its size in bytes: as the file gives it (`/Params /Size`), else decoded from its stream,
+    /// else the stored length (`stored`), which a compressed file's real size exceeds.
     pub size: usize,
-    /// `size` is the stored length of the data, not a size the file declares.
+    /// `size` is the stored length of the data (it could not be decoded within the import's
+    /// allowance), not the file's size.
     pub stored: bool,
 }
 

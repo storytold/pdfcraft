@@ -351,11 +351,38 @@ const MAX_FDF_IMPORT_VALUES: usize = 1_000_000;
 pub(crate) struct ImportBudget {
     values: usize,
     bytes: usize,
+    /// What the import may still decode to measure embedded files (the data is dropped as soon
+    /// as it is counted), over all of its comments.
+    measure: usize,
 }
 
+/// At most this much embedded-file data is decoded, over a whole import, to say how big a file is.
+const MAX_MEASURED_BYTES: usize = 16 * 1024 * 1024;
+
 impl ImportBudget {
+    /// The decoded length of `stream`, measured within what is left of the allowance for it (the
+    /// data is dropped at once), or `None` when it can't be: damaged, an unsupported filter, or
+    /// longer than the allowance. A refusal charges the allowance what it left, so a stream that
+    /// expands past it costs no more than one that decodes.
+    fn measure(&mut self, stream: &pdfcraft_cos::Stream) -> Option<usize> {
+        let left = self.measure;
+        if left == 0 {
+            return None;
+        }
+        match stream.decoded_strict_within(left) {
+            Ok(data) => {
+                self.measure = left.saturating_sub(data.len());
+                Some(data.len())
+            }
+            Err(_) => {
+                self.measure = 0;
+                None
+            }
+        }
+    }
+
     pub(crate) fn new() -> Self {
-        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES }
+        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES, measure: MAX_MEASURED_BYTES }
     }
 
     fn spend(&mut self, values: usize, bytes: usize) -> Result<(), DataError> {
@@ -533,9 +560,11 @@ const MAX_NAME_CHARS: usize = 200;
 /// in `/EF`), one per distinct stream: `deep` copies every stream `/EF` holds, whatever its key,
 /// so every entry is looked at, not only `/F`. Up to [`MAX_LISTED_FILES`] are listed (names cut to
 /// [`MAX_NAME_CHARS`]); the second value counts the distinct streams beyond that, so a crowded
-/// `/EF` is not under-reported. The size is the file's `/Params /Size` when it gives one, else the
-/// stored length of its stream (`stored`): the data is not decoded to measure it.
-fn attachments_of(fdf: &Document, comment: &Dict) -> (Vec<Attachment>, usize) {
+/// `/EF` is not under-reported. The size is the file's `/Params /Size` when it gives one, else
+/// the decoded length of a filtered stream (measured within [`MAX_MEASURED_BYTES`] for the whole
+/// import, the data dropped at once), else the stored length (`stored`, when the data can't be
+/// decoded within that allowance).
+fn attachments_of(fdf: &Document, comment: &Dict, budget: &mut ImportBudget) -> (Vec<Attachment>, usize) {
     let none = (Vec::new(), 0);
     if comment.get(b"Subtype").is_none_or(|s| fdf.resolve(s).as_name() != Some(b"FileAttachment".as_slice())) {
         return none;
@@ -568,7 +597,18 @@ fn attachments_of(fdf: &Document, comment: &Dict) -> (Vec<Attachment>, usize) {
             .map(|p| fdf.resolve(p))
             .and_then(|p| p.as_dict().and_then(|p| p.get(b"Size").map(|n| fdf.resolve(n).as_int())).flatten())
             .and_then(|n| usize::try_from(n).ok());
-        out.push(Attachment { comment: name.clone(), file: file.clone(), size: declared.unwrap_or(stream.raw.len()), stored: declared.is_none() });
+        // Without a declared size, a filtered stream is measured decoded (within the budget); a
+        // stream that can't be, or has no filter, gives its stored length, which for an unfiltered
+        // one is the file's size.
+        let (size, stored) = match declared {
+            Some(n) => (n, false),
+            None if stream.filters().is_empty() => (stream.raw.len(), false),
+            None => match budget.measure(stream) {
+                Some(n) => (n, false),
+                None => (stream.raw.len(), true),
+            },
+        };
+        out.push(Attachment { comment: name.clone(), file: file.clone(), size, stored });
     }
     (out, omitted)
 }
@@ -626,7 +666,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         // A file attachment brings its file specification and the embedded file into the document.
         // They are kept (they are the comment's content) but said in the report, not slipped in.
-        let (attached, unlisted) = attachments_of(&fdf, &src);
+        let (attached, unlisted) = attachments_of(&fdf, &src, &mut budget);
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
