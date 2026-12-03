@@ -154,6 +154,12 @@ impl<'d> StructureCache<'d> {
         }
     }
 
+    /// `o` resolved when it is a reference, `None` when it is direct: a caller reads a direct
+    /// object where it is, `held.as_deref().unwrap_or(o)`, without copying it.
+    fn held(&mut self, o: &Object) -> Option<Arc<Object>> {
+        matches!(o, Object::Ref(_)).then(|| self.resolve(o))
+    }
+
     /// The dictionary `o` resolves to.
     fn dict(&mut self, o: &Object) -> Option<Dict> {
         self.with(o, |o| o.as_dict().cloned())
@@ -255,11 +261,16 @@ fn page_structure(cache: &mut StructureCache, page: &Dict) -> Structure {
     let (mut out, mut cells, mut levels) = (HashMap::new(), HashMap::new(), HashMap::new());
     let doc = cache.doc;
     let Some(key) = page.get(b"StructParents").and_then(|k| cache.with(k, Object::as_int)) else { return (out, cells, levels) };
-    let Some(root) = doc.trailer().get(b"Root").and_then(|r| cache.dict(r)) else { return (out, cells, levels) };
-    let Some(tree) = root.get(b"StructTreeRoot").and_then(|t| cache.dict(t)) else { return (out, cells, levels) };
+    // The catalog and the structure tree root are read where they are, not copied: the parent
+    // tree in them can hold every page's MCID arrays, and this runs for every page.
+    let Some(root) = doc.trailer().get(b"Root").cloned() else { return (out, cells, levels) };
+    let root_held = cache.held(&root);
+    let Some(tree) = root_held.as_deref().unwrap_or(&root).as_dict().and_then(|r| r.get(b"StructTreeRoot")) else { return (out, cells, levels) };
+    let tree_held = cache.held(tree);
+    let Some(tree) = tree_held.as_deref().unwrap_or(tree).as_dict() else { return (out, cells, levels) };
     let roles = tree.get(b"RoleMap").and_then(|m| cache.dict(m)).unwrap_or_default();
-    let Some(parents) = tree.get(b"ParentTree").and_then(|p| cache.dict(p)) else { return (out, cells, levels) };
-    let Some(array) = number_tree_get(cache, &parents, key) else { return (out, cells, levels) };
+    let Some(parents) = tree.get(b"ParentTree") else { return (out, cells, levels) };
+    let Some(array) = number_tree_get(cache, parents, key) else { return (out, cells, levels) };
     let Some(array) = cache.with(&array, |a| a.as_array().cloned()) else { return (out, cells, levels) };
     let mut blocks: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
     for (mcid, entry) in array.iter().enumerate().take(MAX_MCIDS) {
@@ -316,50 +327,76 @@ fn cell_of(cache: &mut StructureCache, roles: &Dict, block: ObjRef) -> Option<Ta
     None
 }
 
-/// The value a number tree (§7.9.7) holds for `key`, within the node and depth budgets.
+/// The value a number tree (§7.9.7) rooted at `root` holds for `key`, within the node and depth
+/// budgets.
 ///
 /// Nodes are borrowed as the document holds them, never copied: a leaf's `/Nums` is commonly
 /// hundreds of kilobytes of direct arrays (an MCID array per page), and the tree is looked up for
-/// every page.
-fn number_tree_get(cache: &mut StructureCache, root: &Dict, key: i64) -> Option<Object> {
-    let mut stack: Vec<(Arc<Object>, usize)> = vec![(Arc::new(Object::Dict(root.clone())), 0)];
-    let mut visited = 0usize;
+/// every page. A node's kids are read one at a time, each counted against the node budget before
+/// it is read, so a node with very many kids reads no more of them than the budget allows.
+fn number_tree_get(cache: &mut StructureCache, root: &Object, key: i64) -> Option<Object> {
+    let mut stack: Vec<(Object, usize)> = Vec::new();
+    let mut visited = 1usize;
+    if let Some(found) = number_tree_node(cache, root, key, 0, visited, &mut stack) {
+        return Some(found);
+    }
     while let Some((node, depth)) = stack.pop() {
         visited += 1;
         if visited > MAX_TREE_NODES {
             return None;
         }
-        let Some(node) = node.as_dict() else { continue };
-        if let Some(limits) = node.get(b"Limits") {
-            let outside = cache.with(limits, |limits| {
-                let limits = limits.as_array().map_or(&[][..], Vec::as_slice);
-                let bound = |i: usize| limits.get(i).and_then(Object::as_int);
-                matches!((bound(0), bound(1)), (Some(lo), Some(hi)) if key < lo || key > hi)
-            });
-            if outside {
-                continue;
-            }
+        if let Some(found) = number_tree_node(cache, &node, key, depth, visited, &mut stack) {
+            return Some(found);
         }
-        if let Some(nums) = node.get(b"Nums") {
-            let doc = cache.doc;
-            let found = cache.with(nums, |nums| {
-                let nums = nums.as_array().map_or(&[][..], Vec::as_slice);
-                // Keys are commonly direct numbers; an indirect one is resolved.
-                nums.chunks(2).find_map(|pair| match pair {
-                    [k, v] if k.as_int().or_else(|| k.as_ref().and_then(|_| doc.resolve(k).as_int())) == Some(key) => Some(v.clone()),
-                    _ => None,
-                })
-            });
-            if found.is_some() {
-                return found;
-            }
+    }
+    None
+}
+
+/// One node of [`number_tree_get`]'s walk, `depth` down, the `visited`th: the value it holds for
+/// `key`, or `None` with its kids that may hold it pushed on `stack` (no more than the node budget
+/// has left).
+fn number_tree_node(
+    cache: &mut StructureCache,
+    node: &Object,
+    key: i64,
+    depth: usize,
+    visited: usize,
+    stack: &mut Vec<(Object, usize)>,
+) -> Option<Object> {
+    let held = cache.held(node);
+    let node = held.as_deref().unwrap_or(node).as_dict()?;
+    if let Some(limits) = node.get(b"Limits") {
+        let outside = cache.with(limits, |limits| {
+            let limits = limits.as_array().map_or(&[][..], Vec::as_slice);
+            let bound = |i: usize| limits.get(i).and_then(Object::as_int);
+            matches!((bound(0), bound(1)), (Some(lo), Some(hi)) if key < lo || key > hi)
+        });
+        if outside {
+            return None;
         }
-        if depth < MAX_TREE_DEPTH
-            && let Some(kids) = node.get(b"Kids")
-        {
-            let kids = cache.with(kids, |kids| kids.as_array().cloned()).unwrap_or_default();
-            stack.extend(kids.iter().map(|kid| cache.resolve(kid)).filter(|kid| kid.as_dict().is_some()).map(|kid| (kid, depth + 1)));
+    }
+    if let Some(nums) = node.get(b"Nums") {
+        let doc = cache.doc;
+        let found = cache.with(nums, |nums| {
+            let nums = nums.as_array().map_or(&[][..], Vec::as_slice);
+            // Keys are commonly direct numbers; an indirect one is resolved.
+            nums.chunks(2).find_map(|pair| match pair {
+                [k, v] if k.as_int().or_else(|| k.as_ref().and_then(|_| doc.resolve(k).as_int())) == Some(key) => Some(v.clone()),
+                _ => None,
+            })
+        });
+        if found.is_some() {
+            return found;
         }
+    }
+    if depth < MAX_TREE_DEPTH
+        && let Some(kids) = node.get(b"Kids")
+    {
+        let room = MAX_TREE_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        cache.with(kids, |kids| {
+            let kids = kids.as_array().map_or(&[][..], Vec::as_slice);
+            stack.extend(kids.iter().take(room).map(|kid| (kid.clone(), depth + 1)));
+        });
     }
     None
 }
@@ -571,5 +608,46 @@ mod tests {
             assert_eq!(cache.page_cells_and_levels(&page), page_cells_and_levels(&doc, &page));
         }
         assert!(cache.reads <= objects, "{} objects read for {objects} in the document", cache.reads);
+    }
+
+    /// A parent-tree node with more kids than the walk may visit has them read one at a time,
+    /// each counted before it is read: the walk reads no more nodes than its budget, however wide
+    /// the node.
+    #[test]
+    fn a_wide_number_tree_is_read_within_the_node_budget() {
+        let mut doc = Document::new_empty();
+        let root = doc.add(Object::Null);
+        let kids: Vec<Object> = (0..MAX_TREE_NODES * 2).map(|_| Object::Ref(doc.add(Object::Dict(Dict::new())))).collect();
+        let tree = doc.add(Object::Dict(dict(vec![("Kids", Object::Array(kids))])));
+        doc.set(root, Object::Dict(dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Ref(tree))])));
+        let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        let mut cache = StructureCache::new(&doc);
+        assert!(cache.page_elements(&dict(vec![("StructParents", Object::Int(0))])).is_empty());
+        assert!(cache.reads <= MAX_TREE_NODES + 4, "{} objects read", cache.reads);
+    }
+
+    /// Every page reads its MCIDs from the one parent-tree leaf where the document holds it, not
+    /// from a copy of it: a copy for each page took time in the square of the page count.
+    #[test]
+    fn every_page_reads_the_parent_tree_in_place() {
+        const PAGES: i64 = 4000;
+        const MCIDS: usize = 200;
+        let mut doc = Document::new_empty();
+        let root = doc.add(Object::Null);
+        let el = |doc: &mut Document, s: &str, parent: ObjRef| doc.add(Object::Dict(dict(vec![("S", name(s)), ("P", Object::Ref(parent))])));
+        let document = el(&mut doc, "Document", root);
+        let para = el(&mut doc, "P", document);
+        let nums = (0..PAGES).flat_map(|key| [Object::Int(key), Object::Array(vec![Object::Ref(para); MCIDS])]).collect();
+        let tree = doc.add(Object::Dict(dict(vec![("Nums", Object::Array(nums))])));
+        doc.set(root, Object::Dict(dict(vec![("Type", name("StructTreeRoot")), ("ParentTree", Object::Ref(tree))])));
+        let catalog = doc.add(Object::Dict(dict(vec![("Type", name("Catalog")), ("StructTreeRoot", Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        let mut cache = StructureCache::new(&doc);
+        let start = std::time::Instant::now();
+        for key in 0..PAGES {
+            assert_eq!(cache.page_elements(&dict(vec![("StructParents", Object::Int(key))])).len(), MCIDS);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(3), "{PAGES} pages took {:?}", start.elapsed());
     }
 }
