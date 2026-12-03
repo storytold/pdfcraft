@@ -1,5 +1,7 @@
 //! Friendly flags for the same folder-job tool exposed by `run` and MCP.
 
+use craft::atomic::atomic_write;
+
 use serde_json::json;
 
 use std::path::{Path, PathBuf};
@@ -111,22 +113,12 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     if failed { Err("batch: one or more files failed; see the JSON report".into()) } else { Ok(()) }
 }
 
-/// Write the log without truncating its destination until the whole text is on disk: a sibling
-/// temporary file is written and then renamed over the target, and removed again when the rename
-/// fails. The temporary name carries the process id so two batches cannot share one.
+/// Write the log atomically by delegating to the shared `craft::atomic::atomic_write` helper.
+/// The helper stages the bytes in a non-predictable temporary file in the target's directory and
+/// removes the staging file on every error path, so an unrelated file at any fixed staging name
+/// is never clobbered and no temporary file is left behind.
 fn write_log(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = target.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "log path has no file name"))?;
-    let mut temp = dir.join(name);
-    temp.as_mut_os_string().push(format!(".{}.tmp", std::process::id()));
-    std::fs::write(&temp, bytes)?;
-    match std::fs::rename(&temp, target) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&temp);
-            Err(e)
-        }
-    }
+    craft::atomic::atomic_write(target, bytes)
 }
 
 /// Whether `a` and `b` name the same file, normalizing `.` and `..` components and resolving
@@ -218,4 +210,30 @@ fn normalize_path(path: &Path) -> PathBuf {
         result.push(name);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn write_log_preserves_an_unrelated_file_at_the_staging_name() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-cli-write-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("batch.log");
+        let staging = dir.join(format!("batch.log.{}.tmp", std::process::id()));
+        std::fs::write(&staging, b"unrelated file").unwrap();
+
+        let result = super::write_log(&target, b"log content");
+
+        assert!(result.is_ok(), "write_log should write the log: {result:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "log content");
+        assert_eq!(
+            std::fs::read_to_string(&staging).unwrap(),
+            "unrelated file",
+            "the predictable staging name must not clobber an unrelated file",
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
