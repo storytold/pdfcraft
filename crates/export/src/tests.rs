@@ -1805,6 +1805,25 @@ fn a_ruled_grid_beside_a_tagged_table_is_a_table() {
     assert!(consumed.iter().all(|used| *used), "{consumed:?}");
 }
 
+/// Text centred on a ruled grid's divider crosses it: the grid is no table, and the text is not
+/// left out of one.
+#[test]
+fn text_centred_on_a_ruled_divider_is_no_cell() {
+    let mut blocks =
+        vec![block("Name", 25.0, 250.0, 55.0, 261.0), block("Value", 165.0, 250.0, 195.0, 261.0), block("Alpha", 25.0, 225.0, 55.0, 236.0)];
+    let grid = vec![
+        [20.0, 270.0, 300.0, 270.0],
+        [20.0, 245.0, 300.0, 245.0],
+        [20.0, 220.0, 300.0, 220.0],
+        [20.0, 220.0, 20.0, 270.0],
+        [160.0, 220.0, 160.0, 270.0],
+        [300.0, 220.0, 300.0, 270.0],
+    ];
+    assert_eq!(crate::lattice::tables(&blocks, &grid).0.len(), 1);
+    blocks.push(block("Across", 140.0, 225.0, 180.0, 236.0));
+    assert!(crate::lattice::tables(&blocks, &grid).0.is_empty());
+}
+
 /// A grid drawn with inside lines only gets inside borders in Word, not a box the page never
 /// draws; an outer line far from the table (a page rule) is not its frame.
 #[test]

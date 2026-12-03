@@ -144,6 +144,14 @@ fn grid(blocks: &[Block], run: &[(HLine, HLine, Vec<f64>)], consumed: &mut [bool
         let from = candidates.partition_point(|(cy, _)| *cy <= b.y);
         let mut band: Vec<usize> = candidates.iter().skip(from).take_while(|(cy, _)| *cy < t.y).map(|(_, i)| *i).collect();
         band.sort_unstable();
+        // Text centred on one of the band's dividers is in neither cell, yet crosses the rule.
+        let on_divider = band.iter().filter_map(|&i| blocks.get(i)).any(|bl| {
+            let cx = (bl.rect[0] + bl.rect[2]) / 2.0;
+            xs.iter().any(|x| (cx - x).abs() <= f64::EPSILON * x.abs().max(1.0) && bl.rect[0] < x - TOL && bl.rect[2] > x + TOL)
+        });
+        if on_divider {
+            return None;
+        }
         let mut row = Vec::with_capacity(xs.len());
         for edge in xs.windows(2) {
             let [x0, x1] = [edge[0], edge[1]];
