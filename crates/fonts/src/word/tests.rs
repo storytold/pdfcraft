@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use skrifa::raw::TableProvider;
+use skrifa::raw::{FontRead, TableProvider};
 use skrifa::{FontRef, MetadataProvider};
 
 use super::*;
@@ -234,6 +234,25 @@ fn a_cmap_too_large_for_its_format_is_not_written() {
     // Every other character, each its own format 4 segment: past the subtable's 16-bit length.
     let map: BTreeMap<u32, u16> = (0..9000u32).map(|i| (i * 2 + 1, 1)).collect();
     assert_eq!(cmap(&map), None);
+}
+
+#[test]
+fn a_dense_range_of_unordered_glyphs_is_listed() {
+    // 9,000 consecutive characters, each glyph out of step with its neighbour's: a segment each
+    // would pass the subtable's 16-bit length; one listing them fits.
+    let map: BTreeMap<u32, u16> = (0..9000u32).map(|i| (0x4E00 + i, 1 + ((i * 7919) % 30_000) as u16)).collect();
+    let table = cmap(&map).unwrap();
+    let cmap = skrifa::raw::tables::cmap::Cmap::read(skrifa::raw::FontData::new(&table)).unwrap();
+    for (&cp, &gid) in &map {
+        assert_eq!(cmap.map_codepoint(cp).map(|g| g.to_u32()), Some(u32::from(gid)), "U+{cp:04X}");
+    }
+    assert_eq!(cmap.map_codepoint(0x4E00 + 9000u32), None);
+    // Glyphs that follow their characters still go through idDelta alone, and both mix.
+    let mut mixed: BTreeMap<u32, u16> = (0x20..0x7Fu32).map(|c| (c, (c - 0x1D) as u16)).collect();
+    mixed.extend(map.iter().map(|(&c, &g)| (c, g)));
+    let table = super::cmap(&mixed).unwrap();
+    let cmap = skrifa::raw::tables::cmap::Cmap::read(skrifa::raw::FontData::new(&table)).unwrap();
+    assert!(mixed.iter().all(|(&cp, &gid)| cmap.map_codepoint(cp).map(|g| g.to_u32()) == Some(u32::from(gid))));
 }
 
 #[test]

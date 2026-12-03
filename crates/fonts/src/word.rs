@@ -211,23 +211,53 @@ fn checksum(table: &[u8]) -> u32 {
     })
 }
 
+/// A format 4 `cmap` segment: its first and last character, and its glyphs, through `delta` or,
+/// when they don't follow the characters, listed.
+struct Segment {
+    start: u16,
+    end: u16,
+    delta: u16,
+    glyphs: Vec<u16>,
+}
+
+/// The format 4 segments of the BMP mappings `bmp`, in order: when `by_delta`, one per run of
+/// characters whose glyphs are as consecutive (idDelta alone maps it); else one per run of
+/// consecutive characters, its glyphs listed (in the glyphIdArray) unless they are consecutive.
+fn runs(bmp: &[(u16, u16)], by_delta: bool) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    for &(cp, gid) in bmp {
+        let delta = gid.wrapping_sub(cp);
+        match out.last_mut() {
+            Some(s) if s.end.checked_add(1) == Some(cp) && (!by_delta || s.delta == delta) => {
+                s.end = cp;
+                s.glyphs.push(gid);
+            }
+            _ => out.push(Segment { start: cp, end: cp, delta, glyphs: vec![gid] }),
+        }
+    }
+    for s in &mut out {
+        if s.glyphs.iter().zip(s.start..=s.end).all(|(&g, c)| g.wrapping_sub(c) == s.delta) {
+            s.glyphs.clear();
+        }
+    }
+    out
+}
+
 /// A `cmap` with a Windows Unicode BMP subtable (format 4) and, when a mapping lies past the
 /// BMP, a Windows Unicode full repertoire one (format 12) (OpenType, "cmap" table). `None` when
 /// the format 4 subtable would not fit its 16-bit length.
 fn cmap(mappings: &BTreeMap<u32, u16>) -> Option<Vec<u8>> {
-    // Format 4: one segment per run of characters whose glyphs are as consecutive, through idDelta.
-    let mut segments: Vec<(u16, u16, u16)> = Vec::new();
-    for (&cp, &gid) in mappings.range(..0xFFFF) {
-        let cp = u16::try_from(cp).ok()?;
-        let delta = gid.wrapping_sub(cp);
-        match segments.last_mut() {
-            Some((_, end, d)) if end.checked_add(1) == Some(cp) && *d == delta => *end = cp,
-            _ => segments.push((cp, cp, delta)),
-        }
+    // Format 4: segments mapped through idDelta alone, the most compact while glyphs follow their
+    // characters; where so many segments would not fit, the glyphs of a run of characters listed.
+    let bmp: Vec<(u16, u16)> = mappings.range(..0xFFFF).map(|(&cp, &gid)| u16::try_from(cp).ok().map(|cp| (cp, gid))).collect::<Option<_>>()?;
+    let mut segments = runs(&bmp, true);
+    if segments.len() >= (0xFFFF - 16) / 8 {
+        segments = runs(&bmp, false);
     }
-    segments.push((0xFFFF, 0xFFFF, 1));
+    segments.push(Segment { start: 0xFFFF, end: 0xFFFF, delta: 1, glyphs: Vec::new() });
     let count = segments.len();
-    let length = u16::try_from(16usize.checked_add(count.checked_mul(8)?)?).ok()?;
+    let listed = segments.iter().map(|s| s.glyphs.len()).sum::<usize>();
+    let length = u16::try_from(16usize.checked_add(count.checked_mul(8)?)?.checked_add(listed.checked_mul(2)?)?).ok()?;
     let seg_x2 = u16::try_from(count * 2).ok()?;
     let mut search = 1u16;
     let mut selector = 0u16;
@@ -239,11 +269,24 @@ fn cmap(mappings: &BTreeMap<u32, u16>) -> Option<Vec<u8>> {
     for v in [4, length, 0, seg_x2, search * 2, selector, seg_x2 - search * 2] {
         f4.extend_from_slice(&v.to_be_bytes());
     }
-    segments.iter().for_each(|(_, end, _)| f4.extend_from_slice(&end.to_be_bytes()));
+    segments.iter().for_each(|s| f4.extend_from_slice(&s.end.to_be_bytes()));
     f4.extend_from_slice(&0u16.to_be_bytes());
-    segments.iter().for_each(|(start, _, _)| f4.extend_from_slice(&start.to_be_bytes()));
-    segments.iter().for_each(|(_, _, delta)| f4.extend_from_slice(&delta.to_be_bytes()));
-    segments.iter().for_each(|_| f4.extend_from_slice(&0u16.to_be_bytes()));
+    segments.iter().for_each(|s| f4.extend_from_slice(&s.start.to_be_bytes()));
+    // A listed glyph is the glyph (idDelta is added to it, so it is zero).
+    segments.iter().for_each(|s| f4.extend_from_slice(&(if s.glyphs.is_empty() { s.delta } else { 0 }).to_be_bytes()));
+    // idRangeOffset: from itself to the segment's first glyph in the glyphIdArray that follows.
+    let mut before = 0usize;
+    for (i, s) in segments.iter().enumerate() {
+        let offset = if s.glyphs.is_empty() {
+            0
+        } else {
+            let at = count.checked_sub(i)?.checked_add(before)?.checked_mul(2)?;
+            before = before.checked_add(s.glyphs.len())?;
+            u16::try_from(at).ok()?
+        };
+        f4.extend_from_slice(&offset.to_be_bytes());
+    }
+    segments.iter().flat_map(|s| &s.glyphs).for_each(|g| f4.extend_from_slice(&g.to_be_bytes()));
     // Format 12, for the whole repertoire, when any of it is past the BMP.
     let f12 = mappings.range(0x1_0000..).next().is_some().then(|| {
         let mut groups: Vec<(u32, u32, u32)> = Vec::new();
