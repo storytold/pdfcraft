@@ -710,11 +710,14 @@ fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
         let now = doc.get(r);
         let shaped = match (role, &*now) {
             // `/Filter`, a name, is what PdfCraft's own store carries beside the standard keys;
-            // it names the handler and reaches no object.
+            // it names the handler and reaches no object. Any other key may hold an empty array:
+            // an extension's lists with nothing in them (PBAD declares `/PolicyArtifacts`,
+            // `/LpaArtifacts` and `/LpaSignatures`) carry nothing to read or draw. One that holds
+            // anything else is not validation data.
             (DssRole::Dss, Object::Dict(d)) => d.iter().all(|(k, v)| match k.as_slice() {
                 b"Type" | b"Certs" | b"CRLs" | b"OCSPs" | b"VRI" => true,
                 b"Filter" => matches!(v, Object::Name(_)),
-                _ => false,
+                _ => matches!(&*doc.resolve(v), Object::Array(a) if a.is_empty()),
             }),
             (DssRole::DataArray, Object::Array(a)) => a.iter().all(|e| matches!(e, Object::Ref(_)) && is_stream(e)),
             (DssRole::VriMap, Object::Dict(d)) => d.iter().all(|(_, v)| matches!(&*doc.resolve(v), Object::Dict(_))),

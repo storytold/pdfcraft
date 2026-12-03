@@ -208,6 +208,25 @@ fn edit_form(doc: &mut Document, f: impl FnOnce(&mut Dict)) {
     .unwrap();
 }
 
+/// A document security store with no evidence, carrying `extra` entries beside the standard keys,
+/// and the extension declaration that names them (as PBAD stores do).
+fn add_store(doc: &mut Document, extra: Vec<(&[u8], Object)>) {
+    let mut dss = Dict::new();
+    dss.set(b"Type".to_vec(), Object::name("DSS"));
+    dss.set(b"Certs".to_vec(), Object::Array(Vec::new()));
+    for (key, value) in extra {
+        dss.set(key.to_vec(), value);
+    }
+    let dss = doc.add(Object::Dict(dss));
+    let pbad = Dict::from_iter([(b"BaseVersion".to_vec(), Object::name("1.7")), (b"ExtensionLevel".to_vec(), Object::Int(1))]);
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        c.set(b"DSS".to_vec(), Object::Ref(dss));
+        c.set(b"Extensions".to_vec(), Object::Dict(Dict::from_iter([(b"PBAD".to_vec(), Object::Dict(pbad))])));
+    })
+    .unwrap();
+}
+
 /// The empty signature field "Approval" given a `/DA` of `da`.
 fn set_approval_da(doc: &mut Document, da: &str) {
     doc.update_dict(r(6), |w| w.set(b"DA".to_vec(), PdfString::text(da))).unwrap();
@@ -333,6 +352,16 @@ const LEGITIMATE: &[Case] = &[
         },
         rows: &[("Signature1", Valid), ("Approval", Valid)],
     },
+    Case {
+        name: "a P=1 certification, then a store with an extension's empty arrays (as in PDFBOX-3230)",
+        file: || {
+            edit_after(&sign(&form(), Some(1), None), |doc| {
+                let empty = || Object::Array(Vec::new());
+                add_store(doc, vec![(b"PolicyArtifacts".as_slice(), empty()), (b"LpaArtifacts", empty()), (b"LpaSignatures", empty())]);
+            })
+        },
+        rows: &[("Signature1", Valid)],
+    },
 ];
 
 /// Changes that must leave the earlier signature not Valid.
@@ -418,6 +447,18 @@ const ATTACKS: &[Case] = &[
         file: || {
             let certified = sign_edited(&form(), Some(2), None, |doc| set_approval_da(doc, "/Helv 0 Tf 0 g"));
             edit_after(&certified, |doc| set_approval_da(doc, "/HerosBFO-Regular 16 Tf 0 0 0 rg"))
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification, then a store whose extension key holds data",
+        file: || {
+            edit_after(&sign(&form(), Some(1), None), |doc| {
+                let mut d = Dict::new();
+                d.set(b"Length".to_vec(), Object::Int(4));
+                let artifact = doc.add(Object::Stream(Stream::from_raw(d, b"data".to_vec())));
+                add_store(doc, vec![(b"PolicyArtifacts".as_slice(), Object::Array(vec![Object::Ref(artifact)]))]);
+            })
         },
         rows: &[("Signature1", NotValid)],
     },
