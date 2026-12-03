@@ -8728,3 +8728,66 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
         lines[5]
     );
 }
+
+/// A static form whose template root `form1` holds `template` and whose data is `data`.
+fn wrapped_data_form(template: &str, data: &str) -> Document {
+    let xdp = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1">{template}</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1>{data}</form1></xfa:data></xfa:datasets></xdp:xdp>"##
+    );
+    Document::open(Arc::new(shell(&xdp))).unwrap()
+}
+
+/// #5337: a field binds to its data node inside a container the template doesn't have, and the
+/// data no field binds to is kept. A script's explicit path is not a field binding.
+#[test]
+fn a_field_binds_to_its_data_node_inside_a_container_the_template_lacks() {
+    let template = r#"<field name="TextField1"><ui><textEdit/></ui></field>"#;
+    let data = "<RootSub><TextField1>ab</TextField1><TextField3>cc</TextField3></RootSub>";
+    let field = |text: &str| {
+        vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: "form1[0].TextField1[0]".into(), data: FieldData::Text(text.into()) }]
+    };
+
+    let mut doc = wrapped_data_form(template, data);
+    assert_eq!(read_values(&doc, &field("")), vec![("form1[0].TextField1[0]".to_string(), FieldData::Text("ab".into()))]);
+    assert!(write_datasets(&mut doc, &field("XX")).unwrap().written);
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(xdp.contains("<form1><RootSub><TextField1>XX</TextField1><TextField3>cc</TextField3></RootSub></form1>"), "{xdp}");
+    assert_eq!(read_values(&doc, &field("")), vec![("form1[0].TextField1[0]".to_string(), FieldData::Text("XX".into()))]);
+
+    let mut exact = wrapped_data_form(template, data);
+    write_data_value(&mut exact, &som_to_path("form1[0].TextField1[0]"), "direct").unwrap();
+    let exact = crate::data_of(&exact).unwrap();
+    assert_eq!(exact.text_at(&som_to_path("form1[0].TextField1[0]")), Some("direct"));
+    assert_eq!(exact.text_at(&som_to_path("form1[0].RootSub[0].TextField1[0]")), Some("ab"));
+}
+
+/// A field never takes over a value that belongs to another field, or one of several namesakes.
+#[test]
+fn a_field_does_not_bind_to_another_fields_value_or_guess_between_namesakes() {
+    let name = r#"<field name="Name"><ui><textEdit/></ui></field>"#;
+    for (template, data) in [
+        (format!(r#"{name}<subform name="Address">{name}</subform>"#), "<Address><Name>Oslo</Name></Address>".to_string()),
+        (name.to_string(), "<Left><Name>A</Name></Left><Right><Name>B</Name></Right>".to_string()),
+        // Too much data to look through.
+        (name.to_string(), format!("<Root>{}<Name>A</Name></Root>", "<x/>".repeat(1000))),
+    ] {
+        let mut doc = wrapped_data_form(&template, &data);
+        let fields =
+            vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: "form1[0].Name[0]".into(), data: FieldData::Text("XX".into()) }];
+        assert!(read_values(&doc, &fields).is_empty());
+        assert!(write_datasets(&mut doc, &fields).unwrap().written);
+        let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+        assert!(xdp.contains(&data), "the other value is untouched: {xdp}");
+        assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("form1[0].Name[0]")), Some("XX"));
+    }
+}
+
+/// A password stored inside such a container is found and cleared before saving.
+#[test]
+fn a_password_inside_a_container_the_template_lacks_is_cleared() {
+    let template = r#"<field name="Secret"><ui><passwordEdit/></ui></field>"#;
+    let mut doc = wrapped_data_form(template, "<RootSub><Secret>hunter2</Secret></RootSub>");
+    assert!(crate::has_password_values(&doc));
+    crate::clear_password_values(&mut doc).unwrap();
+    assert!(!String::from_utf8(xfa_bytes(&doc)).unwrap().contains("hunter2"));
+}

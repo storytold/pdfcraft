@@ -1,6 +1,6 @@
 use super::import::datasets_packet;
 use super::merge::Op;
-use super::path::{data_path, parse_datasets_packet};
+use super::path::{Binder, data_path, parse_datasets_packet};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
 use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
@@ -193,9 +193,11 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                 candidates.push((som, path, default));
             }
         }
+        let binder = Binder::new(tpl, &data);
         candidates
             .into_iter()
             .filter_map(|(som, path, default)| {
+                let path = binder.path(path);
                 let cur = data.value_at(&path)?;
                 (!cur.is_empty() && cur != default).then_some(Want { som, path, text: default, ensure: false })
             })

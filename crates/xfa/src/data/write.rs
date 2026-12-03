@@ -1,7 +1,7 @@
 use super::build::{MAX_INDEX, build_children, fresh_datasets};
 use super::merge::{Op, Within, merge_all, readable};
 use super::path::path_som;
-use super::values::{FieldDatum, Want, wanted, with_template};
+use super::values::{FieldDatum, Want, wanted_in_data, with_template};
 use super::{DataOp, DataPath, Dict, Document, Encoding, HashMap, ObjRef, Object, PdfString, Stream, Template, XfaError, encode};
 
 /// What [`write_datasets`] did.
@@ -57,7 +57,7 @@ pub fn write_datasets_with(
     fields: &[FieldDatum],
     reuse: Option<ObjRef>,
 ) -> Result<DatasetsWrite, XfaError> {
-    let wants = with_template(doc, tpl, |t| wanted(doc, fields, t));
+    let wants = with_template(doc, tpl, |t| wanted_in_data(doc, fields, t));
     rewrite(doc, &[Op::Values(&wants)], reuse)
 }
 

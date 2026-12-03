@@ -69,6 +69,87 @@ pub fn som_to_path(som: &str) -> DataPath {
         .collect()
 }
 
+/// Most data nodes looked through for one field's value ([`Binder`]).
+const MAX_BIND_NODES: usize = 1000;
+
+/// Finds the data node of a static form's field when the data wraps it in containers the template
+/// doesn't have, as data made for an industry schema does (#5337).
+pub(super) struct Binder<'a> {
+    tpl: Option<&'a Template>,
+    data: &'a DataNode,
+    /// The names of the template's containers, collected when first needed.
+    containers: std::cell::OnceCell<std::collections::HashSet<&'a str>>,
+}
+
+impl<'a> Binder<'a> {
+    pub(super) fn new(tpl: Option<&'a Template>, data: &'a DataNode) -> Self {
+        Self { tpl, data, containers: std::cell::OnceCell::new() }
+    }
+
+    /// Where the value of the field with data path `path` is: `path` itself, unless the data has
+    /// no such node and exactly one value of that name in containers unknown to the template.
+    pub(super) fn path(&self, path: DataPath) -> DataPath {
+        self.wrapped(&path).unwrap_or(path)
+    }
+
+    fn wrapped(&self, path: &[(String, usize)]) -> Option<DataPath> {
+        let tpl = self.tpl?;
+        let ((leaf, 0), parent) = path.split_last()? else { return None };
+        let scope = self.data.get(parent)?;
+        if parent.is_empty() || scope.children.iter().any(|c| &c.name == leaf) {
+            return None;
+        }
+        let containers = self.containers.get_or_init(|| container_names(tpl));
+        let mut found = None;
+        let mut seen = 0usize;
+        let mut pending = vec![(scope, parent.to_vec())];
+        while let Some((node, at)) = pending.pop() {
+            let mut counts = std::collections::HashMap::<&str, usize>::new();
+            for child in &node.children {
+                seen += 1;
+                if seen > MAX_BIND_NODES {
+                    return None;
+                }
+                let count = counts.entry(child.name.as_str()).or_default();
+                let index = *count;
+                *count += 1;
+                let is_value = child.children.is_empty() || child.holds_picks();
+                // What a container of the template holds belongs to that container's own fields.
+                if (is_value && &child.name != leaf) || (!is_value && containers.contains(child.name.as_str())) {
+                    continue;
+                }
+                let mut below = at.clone();
+                below.push((child.name.clone(), index));
+                if !is_value {
+                    pending.push((child, below));
+                } else if found.replace(below).is_some() {
+                    return None;
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The names of every subform and area of the template.
+fn container_names(tpl: &Template) -> std::collections::HashSet<&str> {
+    let mut names: std::collections::HashSet<&str> = tpl.root.common.name.as_deref().into_iter().collect();
+    let mut pending: Vec<&[Node]> = vec![&tpl.root.children];
+    pending.extend(tpl.root.page_set.iter().flat_map(|set| &set.areas).map(|area| area.items.as_slice()));
+    while let Some(nodes) = pending.pop() {
+        for node in nodes {
+            let (common, children) = match node {
+                Node::Subform(sf) => (&sf.common, &sf.children),
+                Node::Area(a) => (&a.common, &a.children),
+                _ => continue,
+            };
+            names.extend(common.name.as_deref());
+            pending.push(children);
+        }
+    }
+    names
+}
+
 /// The data path the object at `som` binds to: [`som_to_path`] without the areas on the way.
 /// An area is a named container in the form, so it is part of SOM expressions, but only
 /// subforms, exclusion groups and fields are data scopes: what an area holds binds under the

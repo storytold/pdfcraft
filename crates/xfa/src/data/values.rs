@@ -1,5 +1,5 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{data_path, parse_datasets, som_to_path};
+use super::path::{Binder, data_path, parse_datasets, som_to_path};
 use super::{DataPath, Dict, Document, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
@@ -209,6 +209,28 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     out
 }
 
+/// [`wanted`], each value at the data node the document's data has for it ([`Binder`]).
+pub(super) fn wanted_in_data(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
+    let mut wants = wanted(doc, fields, tpl);
+    let laid_out: std::collections::HashSet<String> = fields.iter().filter(|f| is_laid_out(doc, f)).map(|f| som_of(doc, f)).collect();
+    if wants.iter().all(|w| laid_out.contains(&w.som)) {
+        return wants;
+    }
+    let Ok(Some(p)) = crate::read_packets(doc) else { return wants };
+    let Some(data) = parse_datasets(&p.xdp) else { return wants };
+    let binder = Binder::new(tpl, &data);
+    for want in wants.iter_mut().filter(|w| !laid_out.contains(&w.som)) {
+        want.path = binder.path(std::mem::take(&mut want.path));
+    }
+    wants
+}
+
+/// Whether PdfCraft laid the field out from its template (a dynamic form). The layout reads the
+/// data at the template's own paths, so these fields are written there too.
+fn is_laid_out(doc: &Document, f: &FieldDatum) -> bool {
+    doc.get(f.obj).as_dict().is_some_and(|d| d.get(crate::pdf::SOM_KEY).is_some())
+}
+
 /// The values the datasets hold for `fields`: `(field name, what it should hold)`, only for
 /// fields the data mentions.
 pub fn read_values(doc: &Document, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
@@ -226,10 +248,12 @@ pub fn read_values_with(doc: &Document, tpl: Option<&Template>, fields: &[FieldD
 fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
     let Ok(Some(p)) = crate::read_packets(doc) else { return Vec::new() };
     let Some(data) = parse_datasets(&p.xdp) else { return Vec::new() };
+    let binder = Binder::new(tpl, &data);
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
+        let path = if is_laid_out(doc, f) { path } else { binder.path(path) };
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();
         let value = match &f.data {
