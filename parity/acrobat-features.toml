@@ -8431,7 +8431,7 @@ evidence = [
     "crates/print/src/tests.rs::ppd_papers_come_from_the_ppd",
     "crates/print/src/tests.rs::a_job_on_a_ppd_paper_names_the_ppd_keyword",
     "crates/print/src/tests.rs::a_job_on_a_standard_size_names_the_ppd_keyword_of_that_size",
-    "crates/print/src/tests.rs::printer_papers_are_read_from_the_queue_ppd",
+    "crates/print/src/tests.rs::printer_papers_use_the_effective_queue_default_and_driver_labels",
     "crates/print/src/tests.rs::overlapping_paper_discovery_two_sided_and_queue_queries",
     "crates/ui-egui/tests/it/print.rs::a_custom_paper_prints_at_its_size_and_its_printer_keeps_it",
     "crates/ui-egui/src/workflows/print_paper.rs::the_paper_list_is_the_standard_sizes_then_the_custom_ones",
