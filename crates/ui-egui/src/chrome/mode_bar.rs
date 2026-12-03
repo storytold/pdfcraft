@@ -51,12 +51,22 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             app.menu_bar_ui(ui);
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
-        let compact_search = ui.available_width() < 140.0 + 116.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let wingman = app.show_wingman && !hidden.toolbar && !hidden.window_ui && !app.full_screen_document() && ui.available_width() >= 128.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let tools_width = ui.available_width() - if wingman { 94.0 } else { 0.0 };
+        #[cfg(target_arch = "wasm32")]
+        let tools_width = ui.available_width();
+        let compact_search = tools_width < 140.0 + 116.0;
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
-        let document_buttons = ui.available_width() >= 200.0;
+        let document_buttons = tools_width >= 200.0;
         // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
         let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut open = app.wingman_open;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut launcher = None;
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -72,6 +82,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     IconButton::command(IconId::new("info"), "file.properties").show(ui);
                     IconButton::command(IconId::new("save"), "file.save").show(ui);
                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if wingman {
+                    launcher = Some(craft_wingman::commands::ribbon_tile(ui, &mut open, &tl!("Wingman"), true).id);
                 }
             })
             .show(ui, |ui, _| {
@@ -93,6 +107,14 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     }
                 }
             });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.wingman_launcher = launcher;
+            if app.wingman_open && !open {
+                app.wingman.close();
+            }
+            app.wingman_open = open;
+        }
     });
     if app.palette_open {
         let ctx = ui.ctx().clone();

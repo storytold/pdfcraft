@@ -373,6 +373,15 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             at_exit: None,
+            show_wingman: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman_launcher: None,
+            #[cfg(not(target_arch="wasm32"))]
+            wingman_files: Default::default(),
             startup_time: None,
             show_secured_notice: true,
             text_links: true,

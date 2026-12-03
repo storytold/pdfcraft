@@ -16,7 +16,30 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "c0cd7347f4c596dc01ac7fdc4aca323b6ba97385eb399bc5dd40e460bacf247d"
+sha256 = "92f0435b7e7686dd9807e34fb05a18dadeb1c5a3653c4d05602f94d166123e2c"
+
+[[document]]
+source = "vendor/craft-wingman/NOTICE"
+destination = "vendor/craft-wingman/NOTICE"
+sha256 = "b985c40d586e6da03cf082dbf25d68d037be065e661ff8967a0c5cd8baad898a"
+
+[[document]]
+source = "vendor/craft-wingman/LICENSE-MIT-GridCraft"
+licences = ["MIT"]
+destination = "vendor/craft-wingman/LICENSE-MIT-GridCraft"
+sha256 = "a87109bbb1ad43ca3920a5d7ff3806863b7e8470a73f4ded97a1447ac93333f5"
+
+[[document]]
+source = "vendor/craft-wingman/LICENSE-MIT"
+licences = ["MIT"]
+destination = "vendor/craft-wingman/LICENSE-MIT"
+sha256 = "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26"
+
+[[document]]
+source = "vendor/craft-wingman/LICENSE-APACHE"
+licences = ["Apache-2.0"]
+destination = "vendor/craft-wingman/LICENSE-APACHE"
+sha256 = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"
