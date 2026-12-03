@@ -2164,7 +2164,10 @@ impl<'a> Builder<'a> {
         let paras: Vec<usize> = firsts.iter().filter_map(|&at| first_para(&self.body, at)).collect();
         let before = |b: Option<&Block>| if let Some(Block::Para(p)) = b { p.props.space_before } else { None };
         let common = paras.iter().map(|&k| before(self.body.get(k)).map_or(0.0, f64::from)).fold(f64::INFINITY, f64::min);
-        if paras.len() != firsts.len() || !(common.is_finite() && common > 0.0) {
+        // The band's last block takes the space after it; a table has no paragraph spacing, and
+        // the columns then keep their space before.
+        let ends_in_para = matches!(band_end.checked_sub(1).and_then(|k| self.body.get(k)), Some(Block::Para(_)));
+        if paras.len() != firsts.len() || !(common.is_finite() && common > 0.0) || !ends_in_para {
             return;
         }
         for &k in &paras {
@@ -3888,6 +3891,21 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Columns under a band that ends in a table keep the space before their first paragraphs:
+    /// the table can't take it after it.
+    #[test]
+    fn columns_under_a_table_keep_their_space() {
+        let page = Page { width: 612.0, height: 792.0, ..Page::default() };
+        let meta = Meta { title: "Columns", language: None, font: "Arial", embedded: &[] };
+        let mut b = Builder::new(std::slice::from_ref(&page), &meta, None);
+        let mut first = Paragraph::new();
+        first.props.space_before = Some(12.0);
+        b.body = vec![Block::Table(craft_wordmodel::Table::default()), Block::Para(Paragraph::new()), Block::Para(first)];
+        b.space_columns(1, &[2]);
+        let Some(Block::Para(p)) = b.body.get(2) else { panic!("a paragraph") };
+        assert_eq!(p.props.space_before, Some(12.0));
+    }
 
     /// A rule that reaches past a table widens its frame; a rule beyond that, which never
     /// touches the table, doesn't, in whichever order the page draws them.
