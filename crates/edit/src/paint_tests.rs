@@ -48,3 +48,16 @@ fn boxes_closed_filled_and_stroked_are_fills() {
     let doc = painted("0 0 1 rg 10 10 40 40 re b 100 10 m 140 10 l 140 50 l 100 50 l b* 10 100 40 40 re s", Dict::new());
     assert_eq!(fill_rects(&doc), [[10.0, 10.0, 50.0, 50.0], [100.0, 10.0, 140.0, 50.0]]);
 }
+
+/// A box inside another, filled even-odd or running the other way round under the nonzero rule,
+/// is a hole: neither box is a fill, as each would paint its hole. Boxes side by side, and a box
+/// inside one running the same way round under the nonzero rule, paint all of their area.
+#[test]
+fn a_box_with_a_hole_in_it_is_no_fill() {
+    let fills = |content: &str| fill_rects(&painted(&format!("0 0 1 rg {content}"), Dict::new()));
+    assert!(fills("0 0 100 100 re 30 30 40 40 re f*").is_empty(), "even-odd");
+    assert!(fills("0 0 100 100 re 70 30 -40 40 re f").is_empty(), "nonzero, the inner box the other way round");
+    assert!(fills("0 0 100 100 re 30 30 40 40 re 30 30 40 40 re B*").is_empty(), "even-odd, a box twice");
+    assert_eq!(fills("0 0 100 100 re 30 30 40 40 re f"), [[0.0, 0.0, 100.0, 100.0], [30.0, 30.0, 70.0, 70.0]], "nonzero, the same way round");
+    assert_eq!(fills("0 0 50 50 re 50 0 50 50 re f*"), [[0.0, 0.0, 50.0, 50.0], [50.0, 0.0, 100.0, 50.0]], "side by side");
+}

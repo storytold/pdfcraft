@@ -131,11 +131,22 @@ pub fn page_fills_and_paths_of(doc: &Document, p: &pdfcraft_model::Page) -> Resu
 }
 
 /// What a walk collects.
-#[derive(Default)]
 struct Painted {
     fills: Vec<Fill>,
     paths: Vec<PathMark>,
+    /// How many more pairs of rectangles the walk may compare looking for holes ([`holed`]).
+    hole_checks: usize,
 }
+
+impl Default for Painted {
+    fn default() -> Self {
+        Self { fills: Vec::new(), paths: Vec::new(), hole_checks: MAX_HOLE_CHECKS }
+    }
+}
+
+/// Most pairs of rectangles one page's walk compares looking for holes: past them a path of
+/// several rectangles is taken to have one, so a hostile page stays bounded.
+const MAX_HOLE_CHECKS: usize = 1 << 22;
 
 impl Painted {
     fn full(&self) -> bool {
@@ -349,7 +360,9 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                 // Filling closes an open subpath. A path with curves or other shapes besides its
                 // rectangles is artwork, not a box.
                 other |= close_subpath(&mut corners, &mut rects);
+                let even_odd = matches!(op.op.as_slice(), b"f*" | b"B*" | b"b*");
                 if !other
+                    && !holed(&rects, even_odd, &mut out.hole_checks)
                     && st.alpha >= 0.999
                     && !st.masked
                     && let Some(color) = st.fill
@@ -455,6 +468,49 @@ fn form_bbox(doc: &Document, resources: &Dict, name: &[u8]) -> Option<[f64; 4]> 
     let v: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
     let [x0, y0, x1, y1] = <[f64; 4]>::try_from(v).ok()?;
     Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
+/// Whether the rectangles of one filled path leave an unpainted hole, which [`Fill`]s, each
+/// painted whole, can't show (ISO 32000-2 §8.5.3.3): two of them overlap under the even-odd rule,
+/// or two that run opposite ways round overlap under the nonzero winding rule. Rectangles side by
+/// side, or running the same way round, paint all of their area. Compares at most `budget` more
+/// pairs, and past it takes the path to have a hole.
+fn holed(rects: &[[(f64, f64); 4]], even_odd: bool, budget: &mut usize) -> bool {
+    const EPS: f64 = 0.01;
+    if rects.len() < 2 {
+        return false;
+    }
+    // Each one's box, and which way round it runs (the sign of its area).
+    let mut boxes: Vec<([f64; 4], bool)> = rects
+        .iter()
+        .map(|q| {
+            let b = q.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+                [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+            });
+            let twice_area: f64 = (0..4).map(|i| q[i].0 * q[(i + 1) % 4].1 - q[(i + 1) % 4].0 * q[i].1).sum();
+            (b, twice_area > 0.0)
+        })
+        .filter(|(b, _)| b.iter().all(|v| v.is_finite()))
+        .collect();
+    if !even_odd && (boxes.iter().all(|b| b.1) || boxes.iter().all(|b| !b.1)) {
+        return false;
+    }
+    boxes.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    for (i, (a, a_way)) in boxes.iter().enumerate() {
+        for (b, b_way) in boxes.get(i + 1..).unwrap_or_default() {
+            // Sorted by left edge: the rest start right of this one.
+            if b[0] >= a[2] - EPS {
+                break;
+            }
+            let Some(left) = budget.checked_sub(1) else { return true };
+            *budget = left;
+            let overlap = a[2].min(b[2]) - b[0] > EPS && a[3].min(b[3]) - a[1].max(b[1]) > EPS;
+            if overlap && (even_odd || a_way != b_way) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `r` when it is more than [`THIN`] thick both ways.
