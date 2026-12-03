@@ -10,6 +10,8 @@ env:
   PRODUCER_SHA: 56123c324849dc1208da64cbfd3f6a3883f2ee33
   CANDIDATE_SHA: 9697b5e23af4008d9c557896849e2eac5c40dd21
   PACKAGE_NAME: PdfCraft-0.23.2-print-rc.1-windows-x64
+  PACKAGE_ARTIFACT_ID: '15688010021'
+  PACKAGE_ARTIFACT_DIGEST: sha256:01a13ff61dd9ec059683ada85ab70b6357d6c981de84cfd8ab9b33e726e781df
 jobs:
   capture:
     runs-on: windows-2025
@@ -31,7 +33,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $package = @($artifacts.artifacts | Where-Object name -eq $env:PACKAGE_NAME)
           $lock = @($artifacts.artifacts | Where-Object id -eq 15682322880)
-          if ($package.Count -ne 1 -or $package[0].expired -or $package[0].digest -notlike 'sha256:*' -or $lock.Count -ne 1 -or $lock[0].expired) {
+          if ($package.Count -ne 1 -or $package[0].expired -or $package[0].id.ToString() -ne $env:PACKAGE_ARTIFACT_ID -or
+              $package[0].digest -ne $env:PACKAGE_ARTIFACT_DIGEST -or $lock.Count -ne 1 -or $lock[0].expired) {
             throw 'The exact producer package or resolved lock artifact is unavailable.'
           }
           [pscustomobject]@{
