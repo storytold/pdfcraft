@@ -545,8 +545,44 @@ pub struct Subform {
     pub set: bool,
     /// Tables: the width of each column.
     pub column_widths: Vec<f64>,
-    /// `<overflow leader="…">`: the named child (a header row) is repeated after a page break.
+    /// `<overflow leader="…">` / `<break overflowLeader="…">`: the subforms (by name or `#id`,
+    /// separated by spaces) that open each part after an overflow break. `Some("")` stops the
+    /// subform inheriting its container's; `None` inherits it (XFA 3.3 pp. 322-325).
     pub overflow_leader: Option<String>,
+    /// `<overflow trailer="…">` / `<break overflowTrailer="…">`: as [`Self::overflow_leader`], for
+    /// the subforms that close each part before an overflow break.
+    pub overflow_trailer: Option<String>,
+    /// `<bookend leader="…">` / `<break bookendLeader="…">`: laid out as the subform's first
+    /// content (XFA 3.3 pp. 317-318).
+    pub bookend_leader: Option<String>,
+    /// `<bookend trailer="…">` / `<break bookendTrailer="…">`: laid out as its last content.
+    pub bookend_trailer: Option<String>,
+    /// The subform has an `<occur>` element ([`Self::occur`] is otherwise its default).
+    pub occur_given: bool,
+    /// The subforms of its `<proto>` elements: never laid out where they are, but leaders and
+    /// trailers can name them.
+    pub protos: Vec<Node>,
+    /// How `breakBefore` moves on, when [`Self::break_before_page`] is set.
+    pub break_before_mode: BreakMode,
+    /// How `breakAfter` moves on, when [`Self::break_after_page`] is set.
+    pub break_after_mode: BreakMode,
+}
+
+/// How a `breakBefore` or `breakAfter` moves on (XFA 3.3, "Break to Empty pageArea or
+/// contentArea", pp. 361-362).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BreakMode {
+    /// `targetType="contentArea"`: to the next (or the named) content area, which on a page with
+    /// several is the next column, rather than to a new page.
+    pub content_area: bool,
+    /// `startNew="1"`: a new page or content area even when the current one is empty or already
+    /// the target.
+    pub start_new: bool,
+    /// `leader="…"`: a subform laid out round the break (XFA 3.3 pp. 314-317, 363-365), by name
+    /// or `#id`. The legacy `<break>` has none.
+    pub leader: Option<String>,
+    /// `trailer="…"`.
+    pub trailer: Option<String>,
 }
 
 /// A positioned group without a box of its own.
@@ -859,6 +895,9 @@ pub struct PageArea {
     pub height: f64,
     /// Where flowed content goes, in order.
     pub content: Vec<Rect>,
+    /// The `name` and `id` of each content area, in step with [`Self::content`], for breaks that
+    /// target one.
+    pub content_names: Vec<(Option<String>, Option<String>)>,
     /// Draws and fields printed on every page that uses this master.
     pub items: Vec<Node>,
     /// How many pages may use this master (`None`: unbounded).
@@ -880,6 +919,13 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The subform and subform-set `#id`s and names the template as written declares more than
+    /// once. Copies a prototype reference makes of one declaration are not counted, so a lookup
+    /// can tell them from separate declarations that happen to be equal. A subform that both
+    /// uses a prototype and repeats its name or `#id` counts as a second declaration, so a lookup
+    /// warns rather than picks one. Names count too, so two equal subforms of one name in
+    /// different places are two declarations.
+    pub declared_twice: std::collections::BTreeSet<String>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

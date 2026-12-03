@@ -492,7 +492,7 @@ impl<'a> Writer<'a> {
         } else {
             None
         };
-        // Prototypes take no part in the form; of the alternatives one is kept. A class left
+        // Prototypes are not merged as children; of the alternatives one is kept. A class left
         // out is left out whole, so it need not be counted either.
         let left_out = |c: &Node| c.tag_name().name() == "proto" || alternative(tag, c) && chosen != Some(c.tag_name().name());
         // The deeper layers' children by (class, position among that class).
@@ -513,6 +513,15 @@ impl<'a> Writer<'a> {
             for c in layer.children() {
                 if c.is_text() && i == text_layer {
                     escape(c.text().unwrap_or_default(), false, &mut self.out);
+                }
+                // The element's own prototypes holding subforms are kept, resolved, for what
+                // names one by `#id` or name rather than by reference (an overflow leader).
+                if i == 0 && c.is_element() && c.tag_name().name() == "proto" {
+                    if !c.children().any(|s| matches!(s.tag_name().name(), "subform" | "subformSet")) {
+                        continue;
+                    }
+                    self.element(&[c], &inner, depth + 1);
+                    continue;
                 }
                 if !c.is_element() || left_out(&c) {
                     continue;
