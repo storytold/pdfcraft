@@ -3574,6 +3574,31 @@ fn a_visible_group_member_can_be_selected_and_deleted_with_its_primary_hidden() 
 }
 
 #[test]
+fn a_visible_group_member_has_context_actions_with_its_primary_hidden() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    let oval = comments(&h).into_iter().find(|a| a.subtype == "Circle").expect("oval");
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    assert_eq!(h.state().views[0].session.comments.selection(), [(oval.page, oval.index)]);
+    h.get_by_role_and_label(Role::MenuItem, "Properties…").click();
+    h.run_steps(4);
+    let draft = &h.state().comment_props.as_ref().expect("the Oval's Properties dialog is open").draft;
+    assert_eq!((draft.page, draft.index), (oval.page, oval.index));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    h.get_by_role_and_label(Role::MenuItem, "Delete").click();
+    h.run_steps(3);
+    let remaining = comments(&h);
+    assert!(remaining.iter().any(|a| a.subtype == "Square"), "the hidden primary stays");
+    assert!(!remaining.iter().any(|a| a.subtype == "Circle"), "Delete acts on the selected member");
+}
+
+#[test]
 fn hiding_a_type_promotes_the_remaining_selected_comment() {
     let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
     let id = h.state().views[0].id;
