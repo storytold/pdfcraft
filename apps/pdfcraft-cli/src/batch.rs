@@ -228,11 +228,7 @@ mod tests {
 
         assert!(result.is_ok(), "write_log should write the log: {result:?}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "log content");
-        assert_eq!(
-            std::fs::read_to_string(&staging).unwrap(),
-            "unrelated file",
-            "the predictable staging name must not clobber an unrelated file",
-        );
+        assert_eq!(std::fs::read_to_string(&staging).unwrap(), "unrelated file", "the predictable staging name must not clobber an unrelated file",);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
