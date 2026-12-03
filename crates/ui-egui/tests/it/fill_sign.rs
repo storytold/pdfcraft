@@ -106,11 +106,13 @@ fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui
     h.query_all_by_role_and_label(egui::accesskit::Role::Button, command).next().unwrap_or_else(|| panic!("no toolbar slot named {command:?}"))
 }
 
-/// The row of the Fill & Sign slot's flyout that runs `command` (its label).
+/// The row of the Fill & Sign slot's flyout that runs `command` (its label). A row whose command
+/// carries a check state is a check item.
 fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
-        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
+        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio | egui::accesskit::Role::MenuItemCheckBox)
+            && n.label().as_deref() == Some(command.as_str())
     })
 }
 

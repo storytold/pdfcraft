@@ -6237,7 +6237,9 @@ fn pages_panel_command_click_picks_pages_without_moving_the_document() {
 
 #[test]
 fn pages_panel_shift_click_picks_a_range_and_a_plain_click_starts_over() {
-    let mut h = pages_panel(6);
+    // Five pages: the selection's count line above the thumbnails leaves room for five whole rows,
+    // and a row that does not fit whole is not shown.
+    let mut h = pages_panel(5);
     // A plain click goes to the page and is the anchor of the next range.
     h.get_by_label("Page 2").click_modifiers(Modifiers::NONE);
     h.run_steps(2);
@@ -6252,13 +6254,13 @@ fn pages_panel_shift_click_picks_a_range_and_a_plain_click_starts_over() {
     h.run_steps(2);
     assert_eq!(picked(&h), [0, 1]);
     // ⇧ with no earlier click ranges from the current page.
-    h.get_by_label("Page 6").click_modifiers(Modifiers::NONE);
+    h.get_by_label("Page 5").click_modifiers(Modifiers::NONE);
     h.run_steps(2);
     assert!(picked(&h).is_empty(), "a plain click drops the selection");
-    assert_eq!(h.state().views[0].current(), 5);
-    h.get_by_label("Page 5").click_modifiers(Modifiers::SHIFT);
+    assert_eq!(h.state().views[0].current(), 4);
+    h.get_by_label("Page 4").click_modifiers(Modifiers::SHIFT);
     h.run_steps(2);
-    assert_eq!(picked(&h), [4, 5]);
+    assert_eq!(picked(&h), [3, 4]);
 }
 
 #[test]
@@ -8239,6 +8241,29 @@ fn delete_with_the_pointer_on_the_pages_panel_deletes_a_page() {
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "a page goes");
 }
 
+/// The pointer move and Delete can arrive together, without a preceding hover frame.
+#[test]
+fn delete_follows_the_pointer_into_the_pages_panel_in_the_same_frame() {
+    let mut h = picture_pages(false);
+    h.set_option("panel", "pages").unwrap();
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    let pages = h.state().session.get(id).unwrap().info.pages.len();
+    let viewport = h.state().views[0].viewport_rect();
+    let in_panel = panel_thumb_rect(&h, "Page 1").center();
+    assert!(in_panel.x > viewport.right(), "the pointer is over the thumbnail, not the document");
+    h.hover_at(viewport.center());
+    h.run_steps(2);
+    assert!(h.state().views[0].session.image_selection.is_some(), "the picture is selected");
+    let delete = |pressed| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    crate::support::input::one_frame(&mut h, [egui::Event::PointerMoved(in_panel), delete(true)]);
+    crate::support::input::one_frame(&mut h, [delete(false)]);
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "the thumbnail's page goes");
+}
+
 /// An edit that runs between the Pages panel capturing the pages and the ask being processed
 /// makes those indices stale: the ask is dropped, so it never names the newer document.
 #[test]
@@ -8589,9 +8614,10 @@ fn a_click_on_a_paragraph_released_just_below_it_opens_it() {
     let mut h = edit_page(pdfcraft_ui_egui::QuickTool::EditText);
     let id = h.state().views[0].id;
     let block = h.state().session.get(id).unwrap().text_blocks(0)[0].clone();
-    // The box reaches 2 px below the text: pressed 1 px inside it, released 3 px below it.
+    // The box reaches 2 px below the text: pressed 1 px inside it, released 1 px below it. A release
+    // farther than the click slop (3 px) from the press is a drag.
     let bottom = point_on(&h, (block.rect[0] + block.rect[2]) / 2.0, block.rect[1]) + egui::vec2(0.0, 2.0);
-    slipping_click(&mut h, bottom - egui::vec2(0.0, 1.0), bottom + egui::vec2(0.0, 3.0));
+    slipping_click(&mut h, bottom - egui::vec2(0.0, 1.0), bottom + egui::vec2(0.0, 1.0));
     assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph pressed is open for typing");
 }
 
@@ -10594,9 +10620,10 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     h.query_all_by_label("Times").next().expect("the Times row").click();
     h.run_steps(4);
 
-    // Font combo box for the whole block is now Mixed because Heading is Helvetica and Paragraph is Times
+    // The whole block now has mixed fonts (Heading is Helvetica, Paragraph is Times): craft's font
+    // field shows a mixed family empty, with no accessible value, as the reference applications do.
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
-    assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
+    assert!(font_node.value().as_deref().is_none_or(str::is_empty), "whole block has mixed fonts: {:?}", font_node.value());
 
     // Apply Times to the whole block
     font_node.click();

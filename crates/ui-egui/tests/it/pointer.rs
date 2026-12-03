@@ -1784,12 +1784,13 @@ fn a_camera_click_on_another_page_moves_the_quadrilateral_there() {
 /// A camera click is located where it came up, not where the pointer went after it in the same
 /// frame: pressed on page 2 and released on page 1 (the gaps hidden), it moves nothing, though the
 /// pointer is back on page 2 by the frame's end. The pointer's last position used to move the
-/// quadrilateral to page 2.
+/// quadrilateral to page 2. The press and the release lie within the click slop (3 px) of each
+/// other: a release farther away is a drag.
 #[test]
 fn a_camera_click_released_off_its_page_moves_nothing() {
     let (mut h, seam) = touching_pages(|app| app.quick_tool = QuickTool::EnhanceCamera);
     assert_eq!(h.state().views[0].session.camera.map(|q| q.page), Some(0), "it starts on the current page");
-    let (press, release, back) = (seam + egui::vec2(0.0, 2.0), seam - egui::vec2(0.0, 2.0), seam + egui::vec2(0.0, 40.0));
+    let (press, release, back) = (seam + egui::vec2(0.0, 1.0), seam - egui::vec2(0.0, 1.0), seam + egui::vec2(0.0, 40.0));
     h.hover_at(press);
     h.run_steps(1);
     h.drag_at(press);
