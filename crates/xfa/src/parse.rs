@@ -113,6 +113,11 @@ fn parse_margin(n: Option<XmlNode>) -> Margin {
     }
 }
 
+/// Whether there is a `<margin>` and it gives none of the four insets (`<margin/>`).
+fn margin_unset(n: Option<XmlNode>) -> bool {
+    n.is_some_and(|n| ["topInset", "rightInset", "bottomInset", "leftInset"].iter().all(|a| n.attribute(*a).is_none()))
+}
+
 fn parse_color(n: Option<XmlNode>) -> Option<Color> {
     n.and_then(|c| c.attribute("value")).and_then(Color::parse)
 }
@@ -146,7 +151,13 @@ fn parse_border(n: Option<XmlNode>) -> Option<Border> {
     let n = n?;
     let edges: Vec<Edge> = children(n, "edge").take(4).map(parse_edge).collect();
     let four = std::array::from_fn(|i| drawn_side(edges.len(), i).and_then(|k| edges.get(k).copied()).unwrap_or_default());
-    Some(Border { presence: Presence::parse(n.attribute("presence")), edges: four, corners: parse_corners(n), fill: parse_fill(child(n, "fill")) })
+    Some(Border {
+        presence: Presence::parse(n.attribute("presence")),
+        edges: four,
+        corners: parse_corners(n),
+        fill: parse_fill(child(n, "fill")),
+        margin: parse_margin(child(n, "margin")),
+    })
 }
 
 /// Which of the `listed` edges (or corners) of a border is drawn on side `index`: edges go
@@ -821,6 +832,10 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         }
         _ => ChoiceList::default(),
     };
+    // A text-type widget with a border and an empty `<margin/>` takes its margin from the
+    // border (XFA 3.3 p. 54).
+    let ui_margin_auto = ui_el.is_some_and(|e| child(e, "border").is_some() && margin_unset(child(e, "margin")))
+        && matches!(kind, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList | Ui::PasswordEdit | Ui::Signature);
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
     let validate_message = validate_el
@@ -834,6 +849,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
+        ui_margin_auto,
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
