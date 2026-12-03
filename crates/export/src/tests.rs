@@ -162,6 +162,21 @@ fn a_bullets_text_is_found_by_its_first_row() {
     assert_eq!(crate::flow::bullet_items(&[bullet, text]), [(0, 1)]);
 }
 
+/// Rows numbered "1.", "2.", "3." with their text a table's column away are a table's rows: the
+/// number is a cell, not a list's label joined to the text.
+#[test]
+fn numbered_rows_across_a_wide_gap_are_a_table() {
+    let mut blocks = Vec::new();
+    for (k, (n, t)) in [("1.", "Open"), ("2.", "Closed"), ("3.", "Pending")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * k as f64;
+        blocks.push(Block { size: 10.0, ..block(n, 72.0, y, 82.0, y + 10.0) });
+        blocks.push(Block { size: 10.0, ..block(t, 220.0, y, 260.0, y + 10.0) });
+    }
+    let (found, _) = crate::stream::tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rows.len(), 3);
+}
+
 /// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
 /// that is the Word export's body face, the font its `w:docDefaults` give the text.
 #[test]

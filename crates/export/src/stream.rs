@@ -28,6 +28,9 @@ const MIN_COLS: usize = 2;
 /// The most rows of text one page is read for such tables; past it there are none, so a hostile
 /// page of many tiny runs stays quick (every step below is linear or n log n in them).
 const MAX_PIECES: usize = 20_000;
+/// The widest gap (as a multiple of the size) between a list's label and its text: a hanging
+/// indent's tab. Farther apart, a row number and the text are a table's cells.
+const LABEL_GAP: f64 = 6.0;
 
 /// One row of a block: a line of text on the page, as a table's cell would hold it.
 struct Piece {
@@ -274,7 +277,8 @@ fn lines(pieces: &[Piece]) -> Vec<Vec<LineCell>> {
                 let Some(piece) = pieces.get(p) else { continue };
                 let joins = cells.last().is_some_and(|c| {
                     let labelled = c.pieces.iter().all(|&q| pieces.get(q).is_some_and(|q| q.label));
-                    labelled || piece.rect[0] - c.x1 <= JUSTIFIED_GAP * c.size.max(piece.size)
+                    let gap = piece.rect[0] - c.x1;
+                    (labelled && gap <= LABEL_GAP * c.size.max(piece.size)) || gap <= JUSTIFIED_GAP * c.size.max(piece.size)
                 });
                 match cells.last_mut() {
                     Some(c) if joins => {
