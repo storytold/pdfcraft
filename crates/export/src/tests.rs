@@ -1717,6 +1717,18 @@ fn a_ruled_two_by_two_grid_is_a_table() {
     assert!(tables(&blocks, &underlines).0.is_empty(), "a rule between the rows alone is no grid");
 }
 
+/// A cell that takes a second block's text takes in its box too: the cell holds both.
+#[test]
+fn a_cell_joined_with_a_block_covers_it() {
+    let first = block("Total", 72.0, 700.0, 120.0, 712.0);
+    let mut cell = layout::Cell { text: first.text.clone(), size: 12.0, span: 1, rect: first.rect, ..layout::Cell::default() };
+    layout::join_cell(&mut cell, " ", &block("due", 72.0, 686.0, 100.0, 698.0));
+    assert_eq!(cell.rect, [72.0, 686.0, 120.0, 712.0]);
+    let mut padded = layout::Cell { span: 1, ..layout::Cell::default() };
+    layout::join_cell(&mut padded, " ", &block("due", 72.0, 686.0, 100.0, 698.0));
+    assert_eq!(padded.rect, [72.0, 686.0, 100.0, 698.0]);
+}
+
 /// A page with a tagged table still finds a separate untagged ruled grid of two rows: the tagged
 /// table's tags say nothing about text outside it.
 #[test]

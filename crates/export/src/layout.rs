@@ -236,6 +236,13 @@ pub(crate) fn join_cell(cell: &mut Cell, sep: &str, b: &Block) {
     cell.text.push_str(sep);
     cell.text.push_str(b.text.trim());
     cell.runs = cell_runs(runs);
+    // The cell's box takes in the block's: its text is the cell's too. A padded cell has none.
+    let r = cell.rect;
+    let fits = |r: &[f64; 4]| r.iter().all(|v| v.is_finite());
+    if fits(&b.rect) {
+        cell.rect =
+            if r == [0.0; 4] || !fits(&r) { b.rect } else { [r[0].min(b.rect[0]), r[1].min(b.rect[1]), r[2].max(b.rect[2]), r[3].max(b.rect[3])] };
+    }
 }
 
 /// A table detected from the page's text layout: rows of cells, and the left edge of each
