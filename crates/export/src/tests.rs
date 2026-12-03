@@ -106,6 +106,32 @@ fn stream_rows_check_the_blocks_they_cross_in_one_search() {
     assert!(crate::stream::tables(&blocks, &[]).0.is_empty());
 }
 
+/// A ruled grid's cells each look at the blocks of their own band, not at every block of the page.
+#[test]
+fn a_ruled_grids_cells_look_only_at_their_bands_blocks() {
+    let (rows, cols) = (400usize, 2usize);
+    let mut rules = Vec::new();
+    let mut blocks = Vec::new();
+    for r in 0..=rows {
+        let y = 10.0 + r as f64 * 10.0;
+        rules.push([20.0, y, 300.0, y]);
+    }
+    for c in 0..=cols {
+        let x = 20.0 + c as f64 * 140.0;
+        rules.push([x, 10.0, x, 10.0 + rows as f64 * 10.0]);
+    }
+    for r in 0..rows {
+        let y = 12.0 + r as f64 * 10.0;
+        blocks.push(block("A", 30.0, y, 60.0, y + 6.0));
+        blocks.push(block("B", 170.0, y, 200.0, y + 6.0));
+    }
+    let mut found = Vec::new();
+    let steps = lookup_steps(|| found = crate::lattice::tables(&blocks, &rules).0);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rows.len(), rows);
+    assert!(steps <= rows * cols * 4, "{steps} steps");
+}
+
 /// The RTF's body text names no font, so it is set in the default font (`\deff`, RTF 1.9.1):
 /// that is the Word export's body face, the font its `w:docDefaults` give the text.
 #[test]

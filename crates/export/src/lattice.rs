@@ -127,22 +127,33 @@ fn grid(blocks: &[Block], run: &[(HLine, HLine, Vec<f64>)], consumed: &mut [bool
     let (top, bottom) = (run.first()?.0.y, run.last()?.1.y);
     let (left, right) = (*cols.first()?, *cols.last()?);
     let inside = |b: &Block| b.rect[0] >= left - TOL && b.rect[2] <= right + TOL && b.rect[1] >= bottom - TOL && b.rect[3] <= top + TOL;
+    // The blocks the grid may take, by the height of their middles: a band looks only at those
+    // in it, not at every block of the page for each of its cells.
+    let mut candidates: Vec<(f64, usize)> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, bl)| !consumed.get(*i).copied().unwrap_or(true) && !bl.text.trim().is_empty() && bl.rotation.abs() <= UPRIGHT && inside(bl))
+        .map(|(i, bl)| ((bl.rect[1] + bl.rect[3]) / 2.0, i))
+        .filter(|(cy, _)| cy.is_finite())
+        .collect();
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut taken: Vec<usize> = Vec::new();
     let mut rows = Vec::with_capacity(run.len());
     let mut filled = 0usize;
     for (t, b, xs) in run {
+        let from = candidates.partition_point(|(cy, _)| *cy <= b.y);
+        let mut band: Vec<usize> = candidates.iter().skip(from).take_while(|(cy, _)| *cy < t.y).map(|(_, i)| *i).collect();
+        band.sort_unstable();
         let mut row = Vec::with_capacity(xs.len());
         for edge in xs.windows(2) {
             let [x0, x1] = [edge[0], edge[1]];
             // The grid columns this cell spans.
             let span = cols.iter().filter(|c| **c > x0 + TOL && **c < x1 - TOL).count() + 1;
             let mut members: Vec<usize> = Vec::new();
-            for (i, bl) in blocks.iter().enumerate() {
-                if consumed.get(i).copied().unwrap_or(true) || bl.text.trim().is_empty() || bl.rotation.abs() > UPRIGHT || !inside(bl) {
-                    continue;
-                }
-                let (cx, cy) = ((bl.rect[0] + bl.rect[2]) / 2.0, (bl.rect[1] + bl.rect[3]) / 2.0);
-                if !(x0 < cx && cx < x1 && b.y < cy && cy < t.y) {
+            for (i, bl) in band.iter().filter_map(|&i| Some((i, blocks.get(i)?))) {
+                super::layout::count_lookup_steps(1);
+                let cx = (bl.rect[0] + bl.rect[2]) / 2.0;
+                if !(x0 < cx && cx < x1) {
                     continue;
                 }
                 // Text over a rule belongs to no one cell.
