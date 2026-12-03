@@ -6,6 +6,12 @@ pub use craft_print::{
     lpstat_command, parse_lpoptions, parse_lpstat, parse_lpstat_e, parse_ppd, parse_windows_printers, ppd_text, printers_parsed,
 };
 
+#[cfg(windows)]
+pub use craft_print::{
+    spool::{Spool, isolated::helper_main},
+    submission::{JobId, Receipt},
+};
+
 #[cfg(any(windows, test))]
 mod windows_duplex;
 
@@ -444,6 +450,28 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
     let job = resolved.as_ref();
     let pdf = spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
     craft_print::submit(&pdf, &spooled(job)).map_err(|e| crate::PrintError::Spool(e.to_string()))
+}
+
+/// Submit an automation job through a host that dispatches the private Windows helper.
+/// The app still prepares the same font and duplex choices before the shared worker takes over.
+#[cfg(windows)]
+pub fn submit_isolated(spool: &Spool, pdf: Vec<u8>, job: &Job) -> Result<Receipt, crate::PrintError> {
+    if let Some(dll) = missing_print_dll() {
+        return Err(unavailable(dll));
+    }
+    let job = {
+        let _provider = print_ticket_provider();
+        windows_duplex::job(job).into_owned()
+    };
+    let pdf = match spooled_pdf(&pdf, crate::font_names::RENAME_FOR_SPOOLER) {
+        std::borrow::Cow::Owned(rewritten) => rewritten,
+        std::borrow::Cow::Borrowed(_) => pdf,
+    };
+    spool
+        .submit_with_receipt(pdf, job)
+        .recv()
+        .map_err(|_| crate::PrintError::Spool("The print worker stopped without a reply. Check the printer's queue before printing again.".into()))?
+        .map_err(|error| crate::PrintError::Spool(error.to_string()))
 }
 
 /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the

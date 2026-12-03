@@ -507,6 +507,15 @@ impl Automation {
                 // (v4) drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
+                #[cfg(windows)]
+                if let Some(spool) = &self.print_spool {
+                    let receipt = spool::submit_isolated(spool, bytes, &job).map_err(|e| failed(e.to_string()))?;
+                    out["job"] = json!(receipt.message);
+                    if let Some(spool::JobId::Windows(id)) = receipt.job_id {
+                        out["queue_job_id"] = json!(id);
+                    }
+                    return Ok(out);
+                }
                 out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
             }
         }
