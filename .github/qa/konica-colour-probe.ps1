@@ -31,6 +31,19 @@ function Colours($stream) {
     }
 }
 
+function DeclaredDevModeLength([byte[]]$bytes) {
+    return [int][BitConverter]::ToUInt16($bytes, 68) + [int][BitConverter]::ToUInt16($bytes, 70)
+}
+
+function RetainsDevMode([byte[]]$expected, [byte[]]$returned) {
+    $count = DeclaredDevModeLength $expected
+    if ($count -ne (DeclaredDevModeLength $returned)) { return $false }
+    for ($i = 0; $i -lt $count; $i++) {
+        if ($expected[$i] -ne $returned[$i]) { return $false }
+    }
+    return $true
+}
+
 $server = [System.Printing.LocalPrintServer]::new()
 $printer = $server.GetPrintQueue($Queue)
 $converter = [System.Printing.Interop.PrintTicketConverter]::new($Queue, 1)
@@ -52,6 +65,7 @@ try {
     $results['public_1_without_merge'] = [ordered]@{
         output_dm_color = [BitConverter]::ToInt16($fromPublicResult, 92)
         round_trip = @(Colours (($converter.ConvertDevModeToPrintTicket($fromPublicResult, 'JobScope')).GetXmlStream()))
+        preserves_all_bytes_after_public_colour_edit = RetainsDevMode $requested $fromPublicResult
     }
     foreach ($kind in 'Grayscale', 'Monochrome') {
         $change = [System.Printing.PrintTicket]::new()
