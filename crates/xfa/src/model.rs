@@ -184,6 +184,13 @@ impl Border {
     pub fn plain(&self) -> bool {
         self.corners.iter().all(|c| c.radius <= 0.0 || self.edges.iter().all(|e| c.part_of(e)))
     }
+
+    /// Whether drawing the border puts anything on the page: a fill, an edge, or (on a box that
+    /// isn't [`Self::plain`]) a corner with a line of its own.
+    pub fn draws(&self) -> bool {
+        let corner_lines = self.presence == Presence::Visible && !self.plain() && self.corners.iter().any(|c| c.radius > 0.0 && c.line.visible());
+        self.fill().is_some() || self.visible_edges() != [false; 4] || corner_lines
+    }
 }
 
 /// Font properties as written on an element; `None` inherits from the ancestors.

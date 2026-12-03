@@ -3321,6 +3321,26 @@ fn corners_are_right_angles_unless_their_join_is_round() {
     assert_eq!((red.edges, red.corners.map(|c| c.line)), ([None; 4], [Some(Pen { width: 2.0, color: [1.0, 0.0, 0.0], dashed: false }); 4]));
 }
 
+/// A flowed subform whose edges are hidden and whose corners have a line of their own still
+/// draws those corners, as a draw or a positioned subform does; one whose corners are lined as
+/// its hidden edges draws nothing.
+#[test]
+fn a_flowed_subform_draws_corner_lines_when_its_edges_are_hidden() {
+    let lay = |border: &str| {
+        let field = r#"<field name="a" w="3in" h="0.5in"><ui><textEdit/></ui></field>"#;
+        let body =
+            format!(r#"<subform name="body" layout="tb" w="7.5in"><subform name="box" layout="tb" w="7.5in">{border}{field}</subform></subform>"#);
+        layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap()
+    };
+    let red = lay(r#"<border><edge presence="hidden"/><corner radius="0.25in" thickness="2pt"><color value="255,0,0"/></corner></border>"#);
+    let shapes = cornered(&red.pages[0]);
+    assert_eq!(shapes.len(), 1, "the corners are drawn");
+    assert!(shapes[0].edges.iter().all(Option::is_none) && shapes[0].corners.iter().all(|c| c.line.is_some()));
+    let same = lay(r#"<border><edge presence="hidden"/><corner radius="0.25in"/></border>"#);
+    assert!(cornered(&same.pages[0]).is_empty());
+    assert!(!same.pages[0].items.iter().any(|i| matches!(i, Item::Line { .. } | Item::Fill { .. })), "nothing is drawn");
+}
+
 /// Corners not listed are drawn the way edges are, from the corner on the same side, as
 /// readers draw them (XFA 3.3 p. 38 gives the order top-left, top-right, bottom-right,
 /// bottom-left, and says the last corner listed is reused): one serves all four, two
