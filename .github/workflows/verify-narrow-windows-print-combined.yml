@@ -1,0 +1,80 @@
+name: Package the narrow PdfCraft Windows print corrections
+on:
+  push:
+    branches: [verify/rc-print-copies-gray-package-4859]
+permissions:
+  contents: read
+env:
+  OVERLAY_REV: 7c95c525571a8cffad16e9b54fcc36dd37449992
+jobs:
+  shared:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: ${{ env.OVERLAY_REV }}
+      - name: Run the combined shared Windows tests with the original lockfile
+        run: cargo test --locked -p craft-print --lib
+  package:
+    needs: shared
+    runs-on: windows-2025
+    timeout-minutes: 220
+    env:
+      CARGO_INCREMENTAL: '0'
+      PDFCRAFT_VERSION: 0.23.2-print-rc.2
+      CRAFT_FONTS_REQUIRED: '1'
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 63f30249262f632db5094121f898eb5c640e4925
+          path: app
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: ${{ env.OVERLAY_REV }}
+          path: shared
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+      - uses: storytold/craft-common-actions/actions/install-wix@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+      - name: Apply only the reviewed print sources to a fresh isolated Cargo checkout
+        run: |
+          $volume = (Get-PSDrive -PSProvider FileSystem | Where-Object Free | Sort-Object Free -Descending | Select-Object -First 1).Root
+          $scratch = Join-Path $volume "print-rc-combined-$env:GITHUB_RUN_ID"
+          $env:CARGO_HOME = Join-Path $scratch cargo
+          $env:CARGO_TARGET_DIR = Join-Path $scratch target
+          "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" >> $env:GITHUB_ENV
+          ./.github/qa/apply-narrow-print-overlay.ps1 (Resolve-Path app) (Resolve-Path shared) (Join-Path $PWD provenance)
+      - name: Test the actual PdfCraft print dialog before packaging
+        working-directory: app
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: cargo test --release --locked -p pdfcraft-ui-egui --test it --target x86_64-pc-windows-msvc print::
+      - name: Produce the MSI and portable builds once using the release packaging script
+        working-directory: app
+        run: ./packaging/windows/package.ps1 -Arch x64
+      - name: Record installer and portable SHA-256 digests and confirm lockfile
+        run: |
+          $proof = Get-Content provenance/build-provenance.json -Raw | ConvertFrom-Json
+          if ((Get-FileHash app/Cargo.lock -Algorithm SHA256).Hash -ne $proof.app_lock_sha256) { throw 'The RC lockfile changed' }
+          $files = @(Get-ChildItem app/dist/release -File | Where-Object { $_.Extension -eq '.msi' -or $_.Name -like '*-portable.zip' })
+          if ($files.Count -ne 2) { throw 'Expected one installer and one portable archive' }
+          $files | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName).Hash)  $($_.Name)" } | Set-Content provenance/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: PdfCraft-0.23.2-print-rc.2-windows-x64
+          path: |
+            app/dist/release/*.msi
+            app/dist/release/*-portable.zip
+            provenance/build-provenance.json
+            provenance/SHA256SUMS
+          if-no-files-found: error
