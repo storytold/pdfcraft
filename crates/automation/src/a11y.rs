@@ -224,9 +224,9 @@ impl Automation {
         let listed: Vec<Value> =
             running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
         let note = format!(
-            "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. \
+            "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs, and consecutive paragraphs starting with list markers of one kind as lists (L, LI, Lbl, LBody). \
              {} text objects repeating at the top or bottom of the pages were marked as running header or footer artifacts \
-             instead (listed in running_text{}). Review heading roles, the running text, reading order and remaining accessibility findings manually.",
+             instead (listed in running_text{}). Review heading and list roles, the running text, reading order and remaining accessibility findings manually.",
             running.len(),
             if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() },
         );
