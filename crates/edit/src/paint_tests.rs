@@ -85,3 +85,12 @@ fn ruled_lines_follow_the_graphics_state_dictionary() {
     let rules: Vec<([f64; 4], f64)> = crate::painted_rules(&doc, 0).unwrap().iter().map(|r| (r.rect, r.width)).collect();
     assert_eq!(rules, [([10.0, 10.0, 100.0, 10.0], 4.0), ([10.0, 20.0, 100.0, 20.0], 1.0)]);
 }
+
+/// A ruled line is as thick as the transform makes the line across it: under a transform nine
+/// times as wide as tall, a line 2 wide is 2 thick running across and 18 running up.
+#[test]
+fn ruled_lines_are_as_thick_as_the_line_across_them() {
+    let doc = painted("q 9 0 0 1 0 0 cm 2 w 1 10 m 11 10 l S 5 20 m 5 40 l S Q 3 w 0 50 m 50 50 l S", Dict::new());
+    let rules: Vec<([f64; 4], f64)> = crate::painted_rules(&doc, 0).unwrap().iter().map(|r| (r.rect, r.width)).collect();
+    assert_eq!(rules, [([9.0, 10.0, 99.0, 10.0], 2.0), ([45.0, 20.0, 45.0, 40.0], 18.0), ([0.0, 50.0, 50.0, 50.0], 3.0)]);
+}

@@ -180,17 +180,14 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
                     segments.push([a, b]);
                 }
                 let edges = rects.iter().flat_map(|q| [[q[0], q[1]], [q[1], q[2]], [q[2], q[3]], [q[3], q[0]]]);
-                // The width on the page: the transform's scale (its area factor's square root).
-                let (o, x, y) = (ctm.apply(0.0, 0.0), ctm.apply(1.0, 0.0), ctm.apply(0.0, 1.0));
-                let scale = ((x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0)).abs().sqrt();
-                let width = (line_width * scale).clamp(0.0, MAX_WIDTH);
-                let width = if width.is_finite() { width } else { 1.0 };
                 if stroke_alpha > 0.0 {
-                    out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned).map(|rect| PaintedRule {
-                        rect,
-                        color: stroke.1,
-                        width,
-                    }));
+                    out.extend(
+                        segments
+                            .iter()
+                            .copied()
+                            .chain(edges)
+                            .filter_map(|s| Some(PaintedRule { rect: axis_aligned(s)?, color: stroke.1, width: stroke_width(&ctm, line_width, s) })),
+                    );
                 }
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
@@ -208,6 +205,22 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
     }
     out.truncate(MAX_RULES);
     Ok(out)
+}
+
+/// How thick a line `line_width` wide in user space, stroked under `ctm`, is across the segment
+/// `[a, b]` on the page: the transform stretches the line's width by how far it moves a step
+/// across the segment's direction (the pen is a circle in user space, ISO 32000-2 §8.4.3.2).
+/// Clamped to [`MAX_WIDTH`]; 1 when not finite.
+fn stroke_width(ctm: &Matrix, line_width: f64, [a, b]: [(f64, f64); 2]) -> f64 {
+    let (o, x, y) = (ctm.apply(0.0, 0.0), ctm.apply(1.0, 0.0), ctm.apply(0.0, 1.0));
+    let ([m00, m10], [m01, m11]) = ([x.0 - o.0, x.1 - o.1], [y.0 - o.0, y.1 - o.1]);
+    let (ux, uy) = (b.0 - a.0, b.1 - a.1);
+    let len = ux.hypot(uy);
+    // For the page direction u, the user-space direction is M⁻¹u; the width across it on the
+    // page is |det M| · |M⁻¹u| / |u| = |adj(M) u| / |u|.
+    let across = (m11 * ux - m01 * uy).hypot(m00 * uy - m10 * ux) / len;
+    let width = (line_width * across).clamp(0.0, MAX_WIDTH);
+    if width.is_finite() { width } else { 1.0 }
 }
 
 /// The box of a horizontal or vertical segment, or `None` for a slanted, tiny or non-finite one.
