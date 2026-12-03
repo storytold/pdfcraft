@@ -85,7 +85,7 @@ if (!(Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
     Add-PrinterDriver -Name $driver -InfPath $inf
 }
 $installed = Get-PrinterDriver -Name $driver
-if ($installed.MajorVersion -ne 3 -or [IO.Path]::GetFileName($installed.DriverPath) -ine 'PSCRIPT5.DLL') {
+if ($installed.MajorVersion -ne 3 -or [IO.Path]::GetFileName($installed.DataFile) -ine 'MSGENBW.PPD') {
     throw 'The installed model is not the version 3 PScript driver.'
 }
 $port = Join-Path $folder.FullName 'incoming.prn'
