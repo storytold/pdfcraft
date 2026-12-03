@@ -1,0 +1,28 @@
+name: Measure a calibrated print through the native CUPS PWG raster filters
+on:
+  push:
+    branches: [verify/cups-raster-calibration-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  raster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: cups cups-filters libcups2-dev ghostscript
+      - name: Fetch the shared candidate's actual native job attributes and source calibration target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 47026348444 --name cups-calibration-and-job-attributes --dir captured
+      - name: Apply the three queued IPP settings and measure the output raster rows
+        run: bash .github/qa/cups-raster-calibration.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: cups-raster-calibration-measurements
+          path: raster-result/
+          if-no-files-found: warn
