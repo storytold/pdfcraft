@@ -17113,6 +17113,9 @@ fn weight_and_slant_read_style_abbreviations() {
     assert_eq!(w("TACTGM+NimbusRomNo9L-Medi"), (true, false));
     assert_eq!(w("FCXRUF+NimbusRomNo9L-ReguItal"), (false, true));
     assert_eq!(w("NimbusRomNo9L-MediItal"), (true, true));
+    // Medium is lighter than bold.
+    assert_eq!(w("Inter-Medium"), (false, false));
+    assert_eq!(w("Inter-MediumItalic"), (false, true));
     assert_eq!(w("Arial,BoldItalic"), (true, true));
     assert_eq!(w("MinionPro-It"), (false, true));
     assert_eq!(w("Helvetica-Oblique"), (false, true));

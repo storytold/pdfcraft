@@ -393,8 +393,10 @@ pub(crate) fn weight_and_slant(base_font: &str) -> (bool, bool) {
     // The style is what follows the family: after a hyphen or a comma (`Arial,BoldItalic`).
     let style = f.rsplit_once(['-', ',']).map_or("", |(_, s)| s);
     // URW's abbreviations: `Medi` is the bold of Nimbus Roman, `Ital` its italic; `Demi` and
-    // `Semibold` are bold weights; `It`, `BdIt` and `Obl` the slanted ones.
-    let bold = f.contains("bold") || f.contains("black") || f.contains("heavy") || ["medi", "demi", "bd"].iter().any(|w| style.starts_with(w));
+    // `Semibold` are bold weights; `It`, `BdIt` and `Obl` the slanted ones. `Medium` is a weight
+    // of its own, lighter than bold (OpenType, "OS/2" usWeightClass 500).
+    let urw_medium = style.starts_with("medi") && !style.starts_with("medium");
+    let bold = f.contains("bold") || f.contains("black") || f.contains("heavy") || urw_medium || ["demi", "bd"].iter().any(|w| style.starts_with(w));
     let italic = f.contains("italic")
         || f.contains("oblique")
         || style.contains("ital")
