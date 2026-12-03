@@ -223,10 +223,10 @@ mod tests {
         }
 
         // Exclusive creation of a uniquely named directory: never delete a shared PID-named path.
-        let dir = TempDir(std::env::temp_dir().join(format!(
-            "pdfcraft-cli-write-log-{}",
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        )));
+        let dir = TempDir(
+            std::env::temp_dir()
+                .join(format!("pdfcraft-cli-write-log-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())),
+        );
         std::fs::create_dir(&dir.0).expect("exclusive temporary directory");
 
         let target = dir.0.join("batch.log");
