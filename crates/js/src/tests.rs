@@ -1113,6 +1113,113 @@ mod xfa_model {
     }
 
     #[test]
+    fn resolve_node_requires_a_subform_for_an_instance_manager() {
+        for lookup in ["this.resolveNode('_qty')", "xfa.resolveNode('form1.page1._qty')", "this.resolveNode('$form.._qty')"] {
+            let o = go(&format!("{lookup} === null"), "form1[0].page1[0].go[0]", "click");
+            assert_eq!(o.error, None, "{lookup}: {o:?}");
+            assert_eq!(o.result.as_deref(), Some("true"), "{lookup}: {o:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_node_finds_a_subform_manager_past_a_same_named_field() {
+        let mut model = form();
+        model.children.push(XfaNode {
+            name: "qty".into(),
+            som: "form1[0].qty[0]".into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_max: Some(3),
+            ..Default::default()
+        });
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "this.resolveNode('_qty').max + '/' + this.resolveNode('$form.._qty').max",
+            &event,
+            &XfaDoc::default(),
+            &model,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("3/3"));
+    }
+
+    #[test]
+    fn resolve_node_finds_indexed_matches_past_a_field_without_a_manager() {
+        let mut model = form();
+        model
+            .children
+            .extend([field("_qty", "form1[0]._qty[0]", "first", false), XfaNode { index: 1, ..field("_qty", "form1[0]._qty[1]", "second", false) }]);
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "this.resolveNode('_qty[1]').rawValue + '/' + this.resolveNode('$form.._qty[1]').rawValue",
+            &event,
+            &XfaDoc::default(),
+            &model,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("second/second"));
+    }
+
+    #[test]
+    fn instance_managers_skip_same_named_fields_in_javascript_and_formcalc() {
+        let row = |index| XfaNode {
+            name: "row".into(),
+            som: format!("table[0].row[{index}]"),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            occur_max: Some(3),
+            index,
+            ..Default::default()
+        };
+        let model = XfaNode {
+            name: "table".into(),
+            som: "table[0]".into(),
+            kind: Some(XfaKind::Subform),
+            children: vec![field("row", "table[0].row[0]", "saved", false), row(1), row(2)],
+            ..Default::default()
+        };
+        let event = XfaEvent { activity: "click".into(), target: "table[0]".into(), ..Default::default() };
+        let doc = XfaDoc::default();
+        let expected = [
+            XfaEffect::AddInstance { som: "table[0].row[3]".into() },
+            XfaEffect::RemoveInstance { som: "table[0].row[1]".into() },
+            XfaEffect::RemoveInstance { som: "table[0].row[2]".into() },
+        ];
+        let o = run_xfa(
+            r#"const manager = this.resolveNode('_row');
+               const initial = [manager.count, manager.min, manager.max].join('/');
+               const added = manager.addInstance(1);
+               const addedIndices = [added.index, added.instanceIndex].join('/');
+               const atMax = manager.addInstance(1) === null;
+               manager.removeInstance(0);
+               const shiftedIndices = [added.index, added.instanceIndex].join('/');
+               manager.setInstances(1);
+               [initial, addedIndices, atMax, shiftedIndices, manager.count, this.resolveNode('row[0]').rawValue].join('/')"#,
+            &event,
+            &doc,
+            &model,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("2/1/3/3/2/true/2/1/1/saved"));
+        assert_eq!(o.effects.as_slice(), &expected);
+
+        let o = crate::formcalc::run_formcalc(
+            "var initial = this._row.count\nthis._row.addInstance(1)\nthis._row.removeInstance(0)\nthis._row.setInstances(1)\n10 * initial + this._row.count",
+            &event,
+            &doc,
+            &model,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("21"));
+        assert_eq!(o.effects.as_slice(), &expected);
+    }
+
+    #[test]
     fn resolve_node_finds_descendant_instance_manager() {
         let o = go("this.resolveNode('$form.._row').count", "form1[0].page1[0].go[0]", "click");
         assert_eq!(o.error, None, "{o:?}");

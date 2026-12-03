@@ -53,6 +53,50 @@ fn a_button_adding_rows_past_fifty_lays_them_all_out() {
     assert!(!out.console.iter().any(|l| l.contains("only the first")), "no row is cut: {:?}", out.console);
 }
 
+#[test]
+fn row_manager_preserves_a_same_named_field_through_relayout_and_reopen() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="page" layout="tb">
+  <field name="more" w="100pt" h="20pt"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">list.resolveNode('_item').addInstance(1);</script></event></field>
+  <field name="less" w="100pt" h="20pt"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">list.resolveNode('_item').removeInstance(0);</script></event></field>
+  <subform name="list" layout="tb">
+   <field name="item" w="200pt" h="20pt"><ui><textEdit/></ui></field>
+   <subform name="item" layout="tb"><occur min="1" max="-1"/><field name="qty" w="200pt" h="20pt"><ui><textEdit/></ui></field></subform>
+  </subform>
+ </subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><page><list>
+ <item>saved</item><item><qty>first</qty></item><item><qty>second</qty></item>
+</list></page></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("mixed.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    assert_eq!(rows(&s, id), 2);
+
+    let out = s.run_javascript(id, "", Some("more")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(rows(&s, id), 3);
+
+    let out = s.run_javascript(id, "", Some("less")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(rows(&s, id), 2);
+
+    let saved = s.save_bytes(id).unwrap();
+    let reopened = s.open("mixed-saved.pdf", None, saved, None).unwrap();
+    assert_eq!(rows(&s, reopened), 2);
+    let doc = s.get(reopened).unwrap();
+    let field = doc.form.iter().find(|f| f.name == "item").unwrap();
+    assert_eq!(field.value, ["saved"]);
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let data = pdfcraft_xfa::data_of(&cos).unwrap();
+    let remaining = pdfcraft_xfa::som_to_path("form[0].page[0].list[0].item[1].qty[0]");
+    assert_eq!(data.text_at(&remaining), Some("second"));
+}
+
 /// A table (`layout="table"`) placed at its own position in a positioned subform, its `item` row
 /// repeating with `occur max` `max`, and five rows in its data (XFA 3.3, "Tables", p. 327).
 fn positioned_table(max: &str) -> Vec<u8> {

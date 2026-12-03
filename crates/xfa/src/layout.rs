@@ -215,14 +215,19 @@ pub fn instance_count(occur: &Occur, from_data: usize) -> usize {
     n.min(occur.max.unwrap_or(usize::MAX)).clamp(1, MAX_INSTANCES)
 }
 
+/// Bound rows start at the subform's SOM index because preceding same-named siblings
+/// occupy the earlier data slots.
+pub(crate) fn bound_subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str, sib: usize) -> usize {
+    match (&sf.common.name, data) {
+        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(tpl, parent_som), name).saturating_sub(sib),
+        _ => 0,
+    }
+}
+
 /// How many instances of `sf` the layout makes under the container at `parent_som`: its `occur`
 /// and the instances `data` holds ([`instance_count`]). The traversal counts them the same way.
-pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str) -> usize {
-    let from_data = match (&sf.common.name, data) {
-        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(tpl, parent_som), name),
-        _ => 0,
-    };
-    instance_count(&sf.occur, from_data)
+pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str, sib: usize) -> usize {
+    instance_count(&sf.occur, bound_subform_instances(tpl, data, sf, parent_som, sib))
 }
 
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).

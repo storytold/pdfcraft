@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::host::{HNode, XHost, host};
 use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect};
-use super::nodes::{instances, node_object};
+use super::nodes::{instances, node_object, subform_instances};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, ObjectInitializer, arg, function, js_string, s, text};
 
 pub(super) fn list_object(ctx: &mut Context, items: &[usize]) -> JsResult<JsValue> {
@@ -31,11 +31,10 @@ pub(super) fn list_object(ctx: &mut Context, items: &[usize]) -> JsResult<JsValu
 
 /// The instance manager of the subform named `name` under `parent`.
 pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> JsResult<JsValue> {
-    let (count, min, max) = {
+    let (min, max) = {
         let h = host(ctx)?.borrow();
-        let live = instances(&h, parent, name);
-        let first = live.first().and_then(|i| h.nodes.get(*i));
-        (live.len(), first.map_or(0, |n| n.occur_min), first.and_then(|n| n.occur_max))
+        let first = subform_instances(&h, parent, name).next().and_then(|i| h.nodes.get(i));
+        (first.map_or(0, |n| n.occur_min), first.and_then(|n| n.occur_max))
     };
     let key = ObjectInitializer::new(ctx)
         .property(js_string!("parent"), JsValue::from(parent as f64), Attribute::READONLY)
@@ -78,7 +77,7 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
     }
     fn count_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         let (p, n) = target_of(key, ctx)?;
-        let c = instances(&host(ctx)?.borrow(), p, &n).len();
+        let c = subform_instances(&host(ctx)?.borrow(), p, &n).count();
         Ok(JsValue::from(c as f64))
     }
     fn count_set(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
@@ -91,7 +90,6 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
     let remove = function(ctx, NativeFunction::from_copy_closure_with_captures(remove_instance, key.clone()));
     let set = function(ctx, NativeFunction::from_copy_closure_with_captures(set_instances, key.clone()));
     let mv = function(ctx, NativeFunction::from_copy_closure_with_captures(move_instance, key));
-    let _ = count;
     let o = ObjectInitializer::new(ctx)
         .property(js_string!("min"), JsValue::from(min as f64), Attribute::READONLY)
         .property(js_string!("max"), max.map_or(JsValue::from(-1.0), |m| JsValue::from(m as f64)), Attribute::READONLY)
@@ -204,25 +202,30 @@ impl XHost {
     /// subform doesn't repeat, is at its maximum, or the run added its limit.
     pub(crate) fn add_instance(&mut self, parent: usize, name: &str) -> Option<usize> {
         let h = self;
-        let live = instances(h, parent, name);
-        let &first = live.first()?;
-        let (repeatable, max) = h.nodes.get(first).map(|n| (n.repeatable, n.occur_max)).unwrap_or((false, Some(1)));
-        if !repeatable || max.is_some_and(|m| live.len() >= m) || h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
+        let mut managed = subform_instances(h, parent, name);
+        let first = managed.next()?;
+        let template = h.nodes.get(first)?;
+        if !template.repeatable
+            || template.occur_max.is_some_and(|max| 1 + managed.count() >= max)
+            || h.added >= MAX_ADDED
+            || h.nodes.len() >= MAX_NODES
+        {
             return None;
         }
+        let siblings = instances(h, parent, name);
+        let last = *siblings.last()?;
+        // The SOM and dataset share a name-based index with fields of the same name.
+        let index = siblings.iter().filter_map(|&child| h.nodes.get(child).map(|node| node.index)).max()?.checked_add(1)?;
         // The copy's SOM, as `renumber` will give it, so its effect is reserved before the copy.
-        let name = h.nodes.get(first).map(|n| n.name.to_string()).unwrap_or_default();
-        let parent_som = h.nodes.get(parent).map(|p| p.som.to_string()).unwrap_or_default();
-        let som = child_som(parent_som, &name, live.len());
+        let som = child_som(h.nodes.get(parent)?.som.to_string(), name, index);
         if !h.reserve(&XfaEffect::AddInstance { som: String::new() }, som.len()) {
             return None;
         }
         let new = clone_subtree(h, first, Some(parent), 0)?;
-        let last = live.last().copied().unwrap_or(first);
         if let Some(n) = h.nodes.get_mut(new) {
-            n.index = live.len();
+            n.index = index;
         }
-        // Keep instances together: right after the last one.
+        // Keep same-named children together: right after the last one.
         if let Some(p) = h.nodes.get_mut(parent) {
             let mut kids = p.children.to_vec();
             let pos = kids.iter().position(|&c| c == last).map_or(kids.len(), |i| i + 1);
@@ -241,14 +244,14 @@ impl XHost {
     pub(crate) fn set_instances(&mut self, parent: usize, name: &str, want: usize) {
         let want = want.min(MAX_ADDED);
         for _ in 0..=MAX_ADDED {
-            let have = instances(self, parent, name).len();
+            let have = subform_instances(self, parent, name).count();
             if have < want {
                 if self.add_instance(parent, name).is_none() {
                     break;
                 }
             } else if have > want && have > 0 {
                 self.remove_instance(parent, name, have - 1);
-                if instances(self, parent, name).len() == have {
+                if subform_instances(self, parent, name).count() == have {
                     break;
                 }
             } else {
@@ -261,24 +264,24 @@ impl XHost {
     /// below one).
     pub(crate) fn remove_instance(&mut self, parent: usize, name: &str, i: usize) {
         let h = self;
-        let live = instances(h, parent, name);
+        let live: Vec<_> = subform_instances(h, parent, name).collect();
         let Some(&gone) = live.get(i) else { return };
-        let min = h.nodes.get(gone).map_or(0, |n| n.occur_min).max(1);
-        if live.len() <= min {
+        let Some(node) = h.nodes.get(gone) else { return };
+        if live.len() <= node.occur_min.max(1) {
             return;
         }
-        let som = h.nodes.get(gone).map(|n| n.som.to_string()).unwrap_or_default();
+        let removed_index = node.index;
+        let som = node.som.to_string();
         if !h.reserve(&XfaEffect::RemoveInstance { som: String::new() }, som.len()) {
             return;
         }
         if let Some(n) = h.nodes.get_mut(gone) {
             n.gone = true;
         }
-        // Later instances move down one.
-        for (k, &inst) in live.iter().enumerate().skip(i + 1) {
-            if let Some(n) = h.nodes.get_mut(inst) {
-                n.index = k - 1;
-            }
+        // Later SOM slots move down one, including any fields sharing the name.
+        for inst in instances(h, parent, name) {
+            let Some(node) = h.nodes.get_mut(inst).filter(|node| node.index > removed_index) else { continue };
+            node.index -= 1;
             renumber(h, inst, 0);
         }
         h.record(XfaEffect::RemoveInstance { som });

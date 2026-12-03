@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect};
+use super::model::{MAX_DEPTH, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -184,6 +184,27 @@ enum ManagerLookup<'a> {
     Unmatched,
 }
 
+fn is_named_subform(node: &HNode, name: &str) -> bool {
+    !node.gone && node.kind == XfaKind::Subform && &*node.name == name
+}
+
+/// The live instances of a managed subform, in document order.
+pub(crate) fn subform_instances<'a>(h: &'a XHost, parent: usize, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let children = h.nodes.get(parent).map_or(&[][..], |node| node.children.as_ref());
+    children.iter().copied().filter(move |&child| h.nodes.get(child).is_some_and(|node| is_named_subform(node, name)))
+}
+
+/// A subform's position in its manager, whose instances may start at a nonzero SOM index.
+pub(crate) fn instance_index(h: &XHost, idx: usize) -> usize {
+    let Some(node) = h.nodes.get(idx) else { return 0 };
+    if node.kind == XfaKind::Subform
+        && let Some(parent) = node.parent
+    {
+        return subform_instances(h, parent, &node.name).position(|child| child == idx).unwrap_or(node.index);
+    }
+    node.index
+}
+
 /// A final `_name` SOM step can name a real child or its sibling instance manager. Keep their
 /// precedence local to each parent so an earlier manager wins over a later parent's child.
 fn manager_child<'a>(h: &XHost, parent: usize, step: &str, name: &'a str, index: usize) -> Option<ManagerMatch<'a>> {
@@ -192,7 +213,7 @@ fn manager_child<'a>(h: &XHost, parent: usize, step: &str, name: &'a str, index:
     if let Some(node) = node {
         return Some(ManagerMatch::Node(node));
     }
-    (index == 0 && child_named(h, parent, name).is_some()).then_some(ManagerMatch::Manager(parent, name))
+    (index == 0 && subform_instances(h, parent, name).next().is_some()).then_some(ManagerMatch::Manager(parent, name))
 }
 
 /// Search parents in document order for a descendant `_name` step, including managers that
@@ -210,7 +231,7 @@ fn descendant_manager<'a>(h: &XHost, parent: usize, step: &str, name: &'a str, i
         let Some(node) = h.nodes.get(child).filter(|node| !node.gone) else { continue };
         // The index selects among siblings at the first matching descendant. If it is absent,
         // later branches cannot supply an instance of this same first match.
-        if &*node.name == step || (!real_child && &*node.name == name) {
+        if &*node.name == step || (!real_child && is_named_subform(node, name)) {
             return candidate.map_or(ManagerLookup::Blocked, ManagerLookup::Found);
         }
         match descendant_manager(h, child, step, name, index, depth + 1) {
@@ -245,8 +266,8 @@ fn manager_at<'a>(h: &XHost, from: usize, expr: &'a str) -> ManagerLookup<'a> {
     let Some(name) = step.strip_prefix('_').filter(|name| !name.is_empty()) else { return ManagerLookup::Unmatched };
     if prefix.is_empty() {
         // An unqualified name checks children, then siblings, then each enclosing scope.
-        // Check each scope's real child and manager together. An absent index at a named
-        // scope is a failed lookup, not a reason to continue into an outer scope.
+        // Check each scope's real child and manager together. If either matches by name,
+        // the requested index must be present in that scope.
         let mut at = Some(from);
         let mut depth = 0;
         while let Some(scope) = at
@@ -255,7 +276,7 @@ fn manager_at<'a>(h: &XHost, from: usize, expr: &'a str) -> ManagerLookup<'a> {
             if let Some(found) = manager_child(h, scope, step, name, index) {
                 return ManagerLookup::Found(found);
             }
-            if child_named(h, scope, step).is_some() || child_named(h, scope, name).is_some() {
+            if child_named(h, scope, step).is_some() || subform_instances(h, scope, name).next().is_some() {
                 return ManagerLookup::Blocked;
             }
             at = h.nodes.get(scope).and_then(|node| node.parent);
@@ -328,7 +349,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "name" => s(&name),
         "somExpression" => s(&som),
         "className" => s(kind.class_name()),
-        "index" | "instanceIndex" => JsValue::from(index as f64),
+        "index" => JsValue::from(index as f64),
+        "instanceIndex" => JsValue::from(instance_index(&host(ctx)?.borrow(), idx) as f64),
         "presence" => s(&presence),
         "access" => s(&access),
         "isNull" => JsValue::from(value.is_empty()),
