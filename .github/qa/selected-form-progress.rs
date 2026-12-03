@@ -42,8 +42,22 @@ fn equal_size_pairs(choices: &[WindowsPaperChoice]) -> Vec<[Value; 2]> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, queue] = args.as_slice() else { return Err("expected mode and queue".into()) };
+    let [mode, queue, rest @ ..] = args.as_slice() else { return Err("expected mode and queue".into()) };
     let choices: Vec<WindowsPaperChoice> = windows_paper_choices(queue);
+    if mode == "resolve" {
+        let [dev_mode_path] = rest else { return Err("expected a DEVMODE file".into()) };
+        let settings = DriverSettings::new(queue, rgb::DevMode::from_bytes(std::fs::read(dev_mode_path)?)?);
+        let form = windows_form_for_settings(&settings, &choices);
+        let remaining: Vec<_> = choices.iter().filter(|row| row.form.as_ref() != form).cloned().collect();
+        let without_match = windows_form_for_settings(&settings, &remaining);
+        let selected = form.and_then(|selected| choices.iter().find(|row| row.form.as_ref() == Some(selected)));
+        println!("{}", json!({
+            "form": selected.map(describe),
+            "id_without_matching_row": without_match.map(|row| row.id()),
+        }));
+        return Ok(());
+    }
+    assert!(rest.is_empty(), "unexpected arguments");
     if mode == "catalog" {
         assert!(!choices.is_empty(), "the native catalog is empty");
         println!("{}", json!({

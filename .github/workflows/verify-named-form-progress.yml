@@ -82,6 +82,13 @@ jobs:
             Start-Sleep 1
           } while ([datetime]::UtcNow -lt $limit)
           if (!(Test-Path -LiteralPath $capture)) { throw 'no captured print output' }
+      - name: Round-trip two real equal-size forms through Windows DEVMODE
+        run: |
+          $queue = "selected-form-$env:GITHUB_RUN_ID"
+          $probe = Resolve-Path shared/target/debug/examples/selected_form_progress.exe
+          $results = Resolve-Path form-results
+          powershell.exe -NoProfile -File .github/qa/verify-windows-equal-size-forms.ps1 $queue $probe $results
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
