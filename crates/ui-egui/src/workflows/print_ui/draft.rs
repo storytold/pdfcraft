@@ -636,7 +636,8 @@ impl PrintDraft {
         self.size = setup.size;
         self.custom_scale = setup.custom_scale;
         self.duplex = setup.duplex;
-        let paper = match setup.windows_form.as_deref() {
+        let windows_form = setup.windows_form.filter(|_| cfg!(windows));
+        let paper = match windows_form.as_deref() {
             Some(id) => self.windows_form_index(id),
             None => self.paper_index(&setup.paper),
         };
@@ -651,7 +652,7 @@ impl PrintDraft {
             self.paper_overridden = true;
         } else {
             self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
-            self.pending_setup_form = setup.windows_form;
+            self.pending_setup_form = windows_form;
         }
         self.sheet = 0;
     }

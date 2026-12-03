@@ -43,14 +43,17 @@ pub fn to_json(setups: &[(String, PrinterSetup)]) -> serde_json::Value {
     setups
         .iter()
         .map(|(printer, s)| {
-            serde_json::json!({
+            let mut entry = serde_json::json!({
                 "printer": printer,
                 "paper": s.paper,
-                "windows_form": s.windows_form,
                 "size": names::size_mode(s.size),
                 "custom_scale": s.custom_scale,
                 "duplex": names::duplex(s.duplex),
-            })
+            });
+            if let Some(form) = &s.windows_form {
+                entry["windows_form"] = serde_json::json!(form);
+            }
+            entry
         })
         .collect()
 }
