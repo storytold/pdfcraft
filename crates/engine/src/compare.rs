@@ -260,7 +260,9 @@ fn font_descriptor(cos: &pdfcraft_cos::Document, font: &pdfcraft_cos::Dict, base
 
 /// [`font_programs`], decoding within `budget`. Pages and forms share resource dictionaries and
 /// fonts by reference: each shared one is read once, so its repeats on later pages neither count
-/// against [`MAX_EXPORT_FONT_DICTS`] nor decode its program again.
+/// against [`MAX_EXPORT_FONT_DICTS`] nor decode its program again. A resource dictionary or form
+/// reached again less deep is followed again, since forms it held past [`MAX_FORM_DEPTH`] may now
+/// be within it; its fonts are still read once.
 pub(crate) fn font_programs_within(
     cos: &pdfcraft_cos::Document,
     pages: &[pdfcraft_export::Page],
@@ -273,8 +275,16 @@ pub(crate) fn font_programs_within(
     if wanted.is_empty() {
         return (out, descriptors);
     }
-    let mut seen: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
-    let mut seen_resources: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    // The least depth each form and resource dictionary was reached at.
+    let mut seen: HashMap<ObjRef, usize> = HashMap::new();
+    let mut seen_resources: HashMap<ObjRef, usize> = HashMap::new();
+    let shallower = |seen: &mut HashMap<ObjRef, usize>, r: ObjRef, depth: usize| {
+        let first = seen.get(&r).is_none_or(|&d| depth < d);
+        if first {
+            seen.insert(r, depth);
+        }
+        first
+    };
     let mut seen_fonts: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
     let mut todo: Vec<(Object, usize)> =
         pdfcraft_model::pages(cos).into_iter().filter_map(|p| p.dict.get(b"Resources").cloned()).map(|r| (r, 0)).collect();
@@ -282,7 +292,7 @@ pub(crate) fn font_programs_within(
     let mut looked = 0usize;
     while let Some((resources, depth)) = todo.pop() {
         if let Object::Ref(r) = &resources
-            && !seen_resources.insert(*r)
+            && !shallower(&mut seen_resources, *r, depth)
         {
             continue;
         }
@@ -322,7 +332,7 @@ pub(crate) fn font_programs_within(
         let forms = resources.get(b"XObject").and_then(|x| cos.dict(x)).unwrap_or_default();
         for (_, form) in forms.iter() {
             if let Object::Ref(r) = form
-                && !seen.insert(*r)
+                && !shallower(&mut seen, *r, depth + 1)
             {
                 continue;
             }

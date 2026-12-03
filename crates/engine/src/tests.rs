@@ -8274,6 +8274,36 @@ fn a_word_export_reads_shared_page_fonts_once() {
     assert!(spent <= 2 * inter.len(), "decoded {spent} bytes of a {}-byte program", inter.len());
 }
 
+/// A resource dictionary a page reaches through forms nested to the depth limit is read again
+/// when another page reaches it less deep: the font of a form inside it is found.
+#[test]
+fn a_word_export_follows_shared_resources_reached_less_deep() {
+    let depth = compare::MAX_FORM_DEPTH;
+    // Objects: 3 and 4 the pages, 5 the shared resources, 6 the form in them, 7 its font, 8 its
+    // descriptor, then the chain of forms from page 3 down to the shared resources.
+    let chain = 9;
+    let mut pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /XObject << /X {chain} 0 R >> >> >>"))
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources 5 0 R >>")
+        .obj("<< /XObject << /Inner 6 0 R >> >>")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F 7 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Deep-Regular /FontDescriptor 8 0 R >>")
+        .obj("<< /Type /FontDescriptor /FontName /Deep-Regular /Flags 34 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>");
+    // Form k's resources are at depth k + 1; the last form's are the shared ones, at `depth`.
+    for k in 0..depth {
+        let resources = if k + 1 == depth { "5 0 R".to_string() } else { format!("<< /XObject << /X {} 0 R >> >>", chain + k + 1) };
+        pdf = pdf.stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources {resources}"), "");
+    }
+    let cos = pdfcraft_cos::Document::open(Arc::new(pdf.build())).unwrap();
+    let block = pdfcraft_export::Block { text: "Text".into(), font: "Deep-Regular".into(), ..pdfcraft_export::Block::default() };
+    let pages = vec![pdfcraft_export::Page { blocks: vec![block], ..pdfcraft_export::Page::default() }];
+    let mut budget = pdfcraft_cos::DecodeBudget::new(64 << 20, 0);
+    let (_, descriptors) = compare::font_programs_within(&cos, &pages, &mut budget);
+    assert_eq!(descriptors.iter().map(|d| (d.base_font.as_str(), d.flags)).collect::<Vec<_>>(), [("Deep-Regular", Some(34))]);
+}
+
 /// A Word export reads what a composite font's descriptor, its descendant's, says of its face:
 /// its flags and the PANOSE number of its style, the last ten bytes of the 12-byte string.
 #[test]
