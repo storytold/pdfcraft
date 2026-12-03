@@ -193,20 +193,58 @@ fn unreadable_paragraph_values_are_ignored() {
 
 /// A draw without a width is as wide as its paragraphs with their own margins, so a
 /// right-aligned paragraph with a left margin stays on one line, starting past the margin.
-#[test]
-fn a_draw_without_a_width_takes_in_paragraph_margins() {
-    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+/// The spans of a draw with no width holding the rich text `body`, set 1in into a 7.5in box in
+/// Arial 10pt, laid out with `opts`, grouped into lines top to bottom as (left edge, text).
+fn widthless(body: &str, para: &str, opts: LayoutOptions) -> Vec<(f64, String)> {
+    let xdp = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb">
  <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
- <subform name="box" w="7.5in" h="3in"><draw name="a" x="1in" y="0"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p style="margin-left:20pt">Total balance</p></body></exData></value><font typeface="Arial" size="10pt"/><para hAlign="right"/></draw></subform>
+ <subform name="box" w="7.5in" h="3in"><draw name="a" x="1in" y="0"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">{body}</body></exData></value><font typeface="Arial" size="10pt"/><para {para}/></draw></subform>
 </subform>
-</template></xdp:xdp>"##;
-    let form = layout_xml(xdp).unwrap();
-    let spans: Vec<_> = form.pages[0].items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).collect();
-    let baselines: std::collections::BTreeSet<i64> = spans.iter().map(|s| (s.baseline * 100.0).round() as i64).collect();
-    assert_eq!(baselines.len(), 1, "one line: {spans:?}");
-    let left = spans.iter().map(|s| s.x).fold(f64::MAX, f64::min);
-    assert!((left - (36.0 + 72.0 + 20.0)).abs() < 0.05, "starts past the margin: {left}");
+</template></xdp:xdp>"##
+    );
+    let (tpl, _) = parse(&xdp).unwrap();
+    let form = layout_with_options(&tpl, None, opts).unwrap();
+    let mut out: Vec<(f64, f64, String)> = Vec::new();
+    for item in &form.pages[0].items {
+        let Item::Text(s) = item else { continue };
+        match out.iter_mut().find(|(_, b, _)| (b - s.baseline).abs() < 0.005) {
+            Some((x, _, t)) => {
+                *x = x.min(s.x);
+                t.push_str(&s.text);
+            }
+            None => out.push((s.x, s.baseline, s.text.clone())),
+        }
+    }
+    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    out.into_iter().map(|(x, _, t)| (x, t)).collect()
+}
+
+/// Within the 0.01pt of slack a box without a width is given, and rounding.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.05
+}
+
+#[test]
+fn a_draw_without_a_width_takes_in_paragraph_margins() {
+    let got = widthless(r#"<p style="margin-left:20pt">Total balance</p>"#, r#"hAlign="right""#, LayoutOptions::default());
+    assert!(got.len() == 1 && close(got[0].0, 36.0 + 72.0 + 20.0), "one line, past the margin: {got:?}");
+    // A margin in `%` is of the box the text sizes: a quarter of it leaves the text three
+    // quarters, so the box is 4/3 of the text and the margin a third of it.
+    let got = widthless(r#"<p style="margin-left:25%">Total balance</p>"#, r#"hAlign="right""#, LayoutOptions::default());
+    assert!(got.len() == 1 && close(got[0].0, 36.0 + 72.0 + width("Total balance") / 3.0), "one line, past a % margin: {got:?}");
+}
+
+/// A line after a `br` keeps its paragraph's margin as resolved for the first line, in a box
+/// without a width too: with a space's width as the `%` basis, a big first word sets the margin
+/// and the longer line after the `br`, in small text, fits beside that margin.
+#[test]
+fn a_draw_without_a_width_measures_a_line_after_a_break_with_its_paragraphs_margin() {
+    let body = r#"<p style="margin-left:1000%"><span style="font-size:30pt">A</span><br/><span style="font-size:8pt">a much longer line of small text</span></p>"#;
+    let got = widthless(body, "", LayoutOptions::default().with_percent_basis(PercentBasis::SpaceWidth));
+    assert_eq!(got.len(), 2, "the line after the break does not wrap: {got:?}");
+    assert!(close(got[0].0, got[1].0), "both lines start at one margin: {got:?}");
 }
 
 /// The width `text` takes in the tests' Arial 10pt.

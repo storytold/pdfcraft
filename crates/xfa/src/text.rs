@@ -496,24 +496,60 @@ fn draw(placed: Placed, left: f64, y: f64, spans: &mut Vec<Span>) {
 }
 
 /// The width `rich` takes with no line wrapped (its longest paragraph, with the paragraph's
-/// margins and first-line indent): how wide a box without an explicit width grows.
+/// margins and first-line indent): how wide a box without an explicit width grows. A margin or
+/// indent in `%` of the box's width is of the width this returns.
 pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> f64 {
     let mut embed_left = MAX_EMBEDDED;
-    rich.paragraphs
-        .iter()
-        .enumerate()
-        .map(|(pi, p)| {
-            let ws = words(&p.runs, base, embed, &mut embed_left);
-            // The box is as wide as this comes to, so a `%` of its width counts nothing here.
-            let para = para.apply(&p.para).resolved(0.0, space_width(&ws, base), base.size);
-            // Unwrapped, every line is a paragraph's first line (or a line after a `br`); the hang
-            // is as wide as asked, since the box will be as wide as this.
-            let (margin_left, first_indent) = indents(&para, -para.text_indent);
-            let indent = if pi > 0 && p.line_break { 0.0 } else { first_indent };
-            let width = ws.iter().map(|w| w.width).sum::<f64>();
-            margin_left + indent + width + para.margin_right
-        })
-        .fold(0.0, f64::max)
+    let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left)).collect();
+    fit_width(|box_w| unwrapped_width(rich, &paragraphs, para, base, box_w))
+}
+
+/// The width the longest of `rich`'s unwrapped lines (`paragraphs` are their words) takes in a
+/// box `box_w` wide. Margins are resolved as [`layout`] resolves them: a line after a `br` in
+/// the same style keeps its paragraph's. Unwrapped, every line is a paragraph's first line or a
+/// line after a `br`; the hang is as wide as asked, since the box will be as wide as this.
+fn unwrapped_width(rich: &RichText, paragraphs: &[Vec<Word>], para: &Para, base: &Face, box_w: f64) -> f64 {
+    let mut start: Option<(&crate::model::ParaSpec, Para)> = None;
+    let mut widest: f64 = 0.0;
+    for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
+        let starts = pi == 0 || !p.line_break;
+        let resolved = match &start {
+            Some((spec, at)) if !starts && **spec == p.para => at.clone(),
+            _ => para.apply(&p.para).resolved(box_w, space_width(ws, base), base.size),
+        };
+        if starts || start.is_none() {
+            start = Some((&p.para, resolved.clone()));
+        }
+        let (margin_left, first_indent) = indents(&resolved, -resolved.text_indent);
+        let indent = if starts { first_indent } else { 0.0 };
+        let width = ws.iter().map(|w| w.width).sum::<f64>();
+        widest = widest.max(margin_left + indent + width + resolved.margin_right);
+    }
+    widest
+}
+
+/// Newton steps [`fit_width`] takes at most: one per kink in `wants`, which has a few.
+const FIT_STEPS: usize = 16;
+
+/// The least box width `w` that holds what `wants(w)` asks for. With margins and indent in `%`
+/// adding up to `p` of the box, a line `T` wide with fixed margins `F` needs `(T + F) / (1 - p)`.
+/// When the `%` add up to 100 or more no width holds it, and the width without them is taken.
+fn fit_width(wants: impl Fn(f64) -> f64) -> f64 {
+    let bare = wants(0.0).max(0.0);
+    let mut w = bare;
+    for _ in 0..FIT_STEPS {
+        let need = wants(w);
+        if need <= w + 1e-9 {
+            return w;
+        }
+        let slope = wants(w + 1.0) - need;
+        let next = w + (need - w) / (1.0 - slope);
+        if slope >= 1.0 || slope.is_nan() || !next.is_finite() {
+            return bare;
+        }
+        w = next;
+    }
+    w
 }
 
 /// The width of a space in the font of a paragraph whose words are `ws` (its first word's, or
