@@ -65,6 +65,9 @@ foreach ($model in $models) {
             [pscustomobject]@{ Catalog = $_.Name; Status = $auth.Status.ToString(); Signer = $auth.SignerCertificate.Subject }
         })
         $signature | ConvertTo-Json -AsArray | Set-Content -LiteralPath (Join-Path $folder.FullName 'catalog-signatures.json')
+        if (!($signature | Where-Object { $_.Status -eq 'Valid' -and $_.Signer -like 'CN=Microsoft Windows,*' })) {
+            throw "No valid Microsoft Windows catalog signature for $($model.Inf)"
+        }
         # Only the OS inbox package above is eligible. Install it through the
         # standard spooler package path and leave signature enforcement enabled.
         if (!(Get-PrinterDriver -Name $driverName -ErrorAction SilentlyContinue)) {
@@ -103,9 +106,20 @@ foreach ($model in $models) {
         $failed += "$($model.Key): $_"
         $_ | Out-String | Set-Content -LiteralPath (Join-Path $folder.FullName 'failure.txt')
     } finally {
-        if ($queueAdded) { Remove-Printer -Name $queue }
-        if ($portAdded) { Remove-PrinterPort -Name $port }
-        if ($driverAdded) { Remove-PrinterDriver -Name $driverName }
+        try {
+            if ($queueAdded) { Remove-Printer -Name $queue }
+            if ($portAdded) {
+                # The name overload parses backslashes as a server qualifier.
+                $localPort = Get-PrinterPort | Where-Object Name -eq $port
+                if ($localPort) { Remove-PrinterPort -InputObject $localPort }
+            }
+            if ($driverAdded) { Remove-PrinterDriver -Name $driverName }
+        } catch {
+            # The disposable runner is deprovisioned. Record any teardown
+            # failure and keep the independent captures available.
+            Write-Warning "Private queue teardown failed: $_"
+            $_ | Out-String | Set-Content -LiteralPath (Join-Path $folder.FullName 'cleanup.txt')
+        }
     }
 }
 if ($failed.Count) { throw ($failed -join [Environment]::NewLine) }
