@@ -107,7 +107,7 @@ pub use parse::{measure, numbers_pages, parse};
 pub use pdf::{AREA_KEY, CLICK_KEY, DATE_KEY, LAYOUT_KEY, NODE_KEY, SOM_KEY, Stripped, XfaShape, existing_layout, strip, xfa_shape};
 pub use picture::typed_date;
 pub use script::{
-    FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ScriptEvent, apply_overrides, data_of, embedded_fields,
+    FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ScriptEvent, apply_overrides, data_of, data_of_with, embedded_fields,
     field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_focus_scripts, has_scripts,
     overrides, page_area_uses, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_of,
 };
@@ -151,7 +151,7 @@ pub fn is_dynamic(doc: &Document) -> bool {
 /// Lay a template packet (or whole XDP, whose datasets then fill the fields) out.
 pub fn layout_xml(xml: &str) -> Result<Form, XfaError> {
     let (tpl, warnings) = parse(xml)?;
-    let data = parse_datasets(xml);
+    let data = data::template_data(xml, &tpl);
     let mut form = layout(&tpl, data.as_ref())?;
     form.warnings.splice(0..0, warnings);
     Ok(form)
@@ -171,7 +171,7 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
     }
     let (mut tpl, mut parse_warnings) = parse(&packets.xdp)?;
     parse_warnings.extend(linked_images::resolve(&mut tpl, doc));
-    let data = parse_datasets(&packets.xdp);
+    let data = data::template_data(&packets.xdp, &tpl);
     let ov = overrides(doc);
     let laid = apply_overrides(&tpl, &ov);
     let mut form = layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;

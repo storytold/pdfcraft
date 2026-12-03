@@ -1,5 +1,6 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
+use super::names::Names;
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
@@ -7,6 +8,7 @@ use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 /// What a rewrite of the datasets packet does.
 #[derive(Clone, Copy)]
 pub(super) enum Op<'a> {
+    Legacy(&'a [(&'a DataPath, &'a [String])], Option<&'a Names>),
     /// Put these values in (adding nodes as needed).
     Values(&'a [Want]),
     /// Take the node at this path out.
@@ -106,7 +108,7 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
 fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
-        Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
+        _ => &[],
     };
     // Fresh data, where none exists yet (declared with the `xfa` prefix).
     let fresh_children = |warnings: &mut Vec<String>| match op {
@@ -142,7 +144,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     let mut edits = Vec::new();
     let mut data = None;
     match datasets {
-        None if matches!(op, Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
+        None if matches!(op, Op::Legacy(..) | Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
         None if within == Within::Xdp => {
             let root = parsed.root_element();
             let children = fresh_children(warnings);
@@ -160,7 +162,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
         }
         Some(ds) => match ds.children().find(|n| is(n, "data")) {
             Some(d) => data = Some(d),
-            None if matches!(op, Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
+            None if matches!(op, Op::Legacy(..) | Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
             None => {
                 let prefix = qname(src, &ds.range()).and_then(|q| q.split_once(':')).map(|(p, _)| format!("{p}:")).unwrap_or_default();
                 let children = fresh_children(warnings);
@@ -177,6 +179,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
+            Op::Legacy(paths, owners) => rename_legacy(src, data, paths, owners, &mut edits),
             Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
@@ -307,6 +310,117 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
         }
     };
     Some(Edit { start: at, end: at, text })
+}
+
+/// Recover names written by the ASCII-only writer. Both reads and updates use this pass;
+/// reads use the repaired XML in memory, while updates merge values into the repaired packet.
+pub(super) fn recover_names(text: &str, within: Within, paths: &[(&DataPath, &[String])], owners: Option<&Names>) -> Option<String> {
+    if paths.iter().all(|(p, _)| p.iter().all(|(name, _)| name.is_ascii())) {
+        return None;
+    }
+    match merge(text, within, Op::Legacy(paths, owners), &mut Vec::new()) {
+        Merged::Changed(xml) => Some(xml),
+        _ => None,
+    }
+}
+
+/// The ASCII writer's spelling. A normalized path alone cannot tell whether the
+/// underscore before a leading non-ASCII continuation character was in the SOM.
+pub(super) fn legacy_name(name: &str, raw: Option<&String>) -> Option<String> {
+    if name.is_ascii() {
+        return None;
+    }
+    if raw.is_none()
+        && let Some(tail) = name.strip_prefix('_')
+        && tail.starts_with(|c: char| !c.is_ascii())
+        && xml_name(tail) == name
+    {
+        return None;
+    }
+    let raw = raw.map_or(name, String::as_str);
+    let mut old: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' }).collect();
+    if !old.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        old.insert(0, '_');
+    }
+    Some(old)
+}
+
+fn rename_legacy(src: &str, root: crate::xml::Node, paths: &[(&DataPath, &[String])], owners: Option<&Names>, edits: &mut Vec<Edit>) {
+    type Children = HashMap<String, Vec<crate::xml::NodeId>>;
+    let mut index: HashMap<crate::xml::NodeId, Children> = HashMap::new();
+    let mut claims = HashMap::new();
+    let tree = root.document();
+    for &(path, raw_names) in paths {
+        let mut parent = root.id();
+        let mut scope = owners;
+        for (depth, (name, idx)) in path.iter().enumerate() {
+            let children = index.entry(parent).or_insert_with(|| {
+                let mut by = Children::new();
+                if let Some(node) = tree.get_node(parent) {
+                    for child in node.children().filter(|c| c.is_element()) {
+                        by.entry(child.tag_name().name().into()).or_default().push(child.id());
+                    }
+                }
+                by
+            });
+            let current = children.get(name);
+            if current.is_some() && claims.entry((parent, name.clone())).or_insert((name, 0)).0 != name {
+                return;
+            }
+            let mut child = current.and_then(|group| group.get(*idx));
+            let old = match (raw_names.get(depth), scope.and_then(|s| s.child(name))) {
+                (None, Some(binding)) => binding.legacy.clone(),
+                (raw, _) => legacy_name(name, raw),
+            };
+            if let Some(old) = old
+                && scope.is_none_or(|s| s.allows(&old, name))
+                && let Some(group) = children.get(&old)
+            {
+                let (owner, rename_count) = claims.entry((parent, old)).or_insert((name, 0));
+                if *owner != name {
+                    return;
+                }
+                let have = current.map_or(0, Vec::len);
+                if have == 0 {
+                    *rename_count = group.len();
+                    child = group.get(*idx);
+                } else if let Some(extra) = idx.checked_sub(have)
+                    && let Some(tail) = group.get(extra)
+                    && let (Some(last), Some(first)) =
+                        (current.and_then(|v| v.last()).and_then(|id| tree.get_node(*id)), group.first().and_then(|id| tree.get_node(*id)))
+                    && last.range().start < first.range().start
+                {
+                    // The old writer appended missing occurrences after the preallocated
+                    // Unicode siblings. Only claim the prefix needed for this index.
+                    *rename_count = (*rename_count).max(extra + 1);
+                    child = Some(tail);
+                }
+            }
+            let Some(child) = child else { break };
+            parent = *child;
+            scope = scope.and_then(|s| s.child(name));
+        }
+    }
+    for ((parent, old), (new, count)) in claims {
+        if count == 0 {
+            continue;
+        }
+        let Some(ids) = index.get(&parent).and_then(|children| children.get(&old)) else { continue };
+        for id in ids.iter().take(count) {
+            let Some(node) = tree.get_node(*id) else { continue };
+            let range = node.range();
+            let Some(qualified) = qname(src, &range) else { continue };
+            let prefix = qualified.len() - old.len();
+            let start = range.start + 1 + prefix;
+            edits.push(Edit { start, end: start + old.len(), text: new.clone() });
+            if !src[..range.end].ends_with("/>")
+                && let Some(pos) = src[range.clone()].rfind("</")
+            {
+                let start = range.start + pos + 2 + prefix;
+                edits.push(Edit { start, end: start + old.len(), text: new.clone() });
+            }
+        }
+    }
 }
 
 /// The edits that put `wants` into the `data` element.
@@ -445,10 +559,30 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>) -> Option<String> {
+pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], owners: Option<&Names>, warnings: &mut Vec<String>) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
-        match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
+        if let Op::Values(wants) = op
+            && wants.iter().any(|w| w.path.iter().any(|(n, _)| !n.is_ascii()))
+        {
+            // A path-only update lacks the original field binding. Without a
+            // readable template there is no way to rule out a competing owner.
+            let paths: Vec<_> =
+                wants.iter().filter(|w| owners.is_some() || !w.raw_names.is_empty()).map(|w| (&w.path, w.raw_names.as_slice())).collect();
+            if let Some(xml) = recover_names(current.as_deref().unwrap_or(text), within, &paths, owners) {
+                current = Some(xml);
+            }
+        }
+        let src = current.as_deref().unwrap_or(text);
+        // Remove from the same recovered rows the template shows. If the index is
+        // absent, leave the original packet alone, including its legacy spelling.
+        let recovered = match op {
+            Op::Remove(path) if owners.is_some_and(|root| path.iter().try_fold(root, |scope, (name, _)| scope.child(name)).is_some()) => {
+                recover_names(src, within, &[(path, &[])], owners)
+            }
+            _ => None,
+        };
+        match merge(recovered.as_deref().unwrap_or(src), within, *op, warnings) {
             Merged::Changed(t) => current = Some(t),
             Merged::Unchanged => {}
             // Later steps still apply to what merged so far; the reason is in the warnings.

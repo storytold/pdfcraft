@@ -314,7 +314,7 @@ impl Walker<'_> {
             match n {
                 Node::Subform(sf) => {
                     let from_data = match (&sf.common.name, self.data) {
-                        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(self.tpl, parent_som), name),
+                        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(self.tpl, parent_som), &crate::data::xml_name(name)),
                         _ => 0,
                     };
                     let instances = crate::layout::instance_count(&sf.occur, from_data);
@@ -718,7 +718,7 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
 /// generated fields (a script added a row or hid a subform).
 pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;
-    let data = parse_datasets(&packets.xdp);
+    let data = crate::data::template_data(&packets.xdp, tpl);
     let ov = overrides(doc);
     let laid = apply_overrides(tpl, &ov);
     let form = crate::layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
@@ -901,4 +901,10 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
 /// The data tree of a document's datasets packet.
 pub fn data_of(doc: &Document) -> Option<DataNode> {
     crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp))
+}
+
+/// The data as the form and its scripts see it, honoring the template's bindings.
+pub fn data_of_with(doc: &Document, tpl: &Template) -> Option<DataNode> {
+    let packets = crate::read_packets(doc).ok()??;
+    crate::data::template_data(&packets.xdp, tpl)
 }

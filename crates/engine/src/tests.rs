@@ -16864,3 +16864,46 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+#[test]
+fn dynamic_legacy_unicode_data_reaches_widgets_scripts_and_repeated_rows() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+    <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+    <pageSet><pageArea name="page"><contentArea w="7in" h="9in"/><medium short="8in" long="10in"/></pageArea></pageSet>
+    <field name="Straße" w="3in" h=".3in"><ui><textEdit/></ui></field>
+    <field name="1Cödé" w="3in" h=".3in"><ui><barcode type="code3Of9"/></ui></field>
+    <field name="copy" w="3in" h=".3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">xfa.resolveNode("form.Straße").rawValue</script></calculate></field>
+    <subform name="1Row" layout="tb"><occur min="1" max="-1"/><field name="item" w="3in" h=".3in"><ui><textEdit/></ui></field></subform>
+    </subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+    <Stra_e>Hauptstr. 5</Stra_e><_1C_d_>BAR123</_1C_d_><_1Row><item>first</item></_1Row><_1Row><item>second</item></_1Row>
+    </form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("dynamic.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let expected = "Hauptstr. 5";
+    assert_eq!(field_text(&session, id, "Straße"), expected);
+    assert_eq!(field_text(&session, id, "copy"), expected);
+    assert!(page_texts(&session, id).concat().contains("BAR123"));
+    let rows: Vec<_> = session.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("item")).map(|f| f.value.as_slice()).collect();
+    assert_eq!(rows, [["first"], ["second"]]);
+    let mut reopened = Session::new();
+    let saved = reopened.open("saved.pdf", None, session.save_bytes(id).unwrap(), None).unwrap();
+    assert_eq!(field_text(&reopened, saved, "Straße"), expected);
+}
+
+#[test]
+fn instance_scripts_count_template_rows_before_they_have_data() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"name="row" layout="row"><occur min="1""#, r#"name="1Row" layout="row"><occur initial="3" min="1""#)
+        .replace("table._row", "table._1Row")
+        .replace("table.row[*]", "table.1Row[*]");
+    let mut session = Session::new();
+    let id = session.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    let count = |s: &Session, id| s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("amount")).count();
+    assert_eq!(count(&session, id), 3);
+    session.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(count(&session, id), 2);
+    session.run_javascript(id, "", Some("addRow")).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let reopened = session.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(count(&session, reopened), 3);
+}
