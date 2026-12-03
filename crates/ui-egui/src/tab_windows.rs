@@ -380,7 +380,11 @@ mod native {
             fn recheck(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 // The UI can commit work after logic approved the close in this frame.
                 if app.window_close_ready
-                    && (app.work_at_risk() || !app.pending_opens.is_empty() || !app.window_open_requests.is_empty() || app.password_prompt.is_some())
+                    && (app.work_at_risk()
+                        || !app.pending_opens.is_empty()
+                        || !app.window_open_requests.is_empty()
+                        || !app.open_commands.is_empty()
+                        || app.password_prompt.is_some())
                 {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
@@ -883,6 +887,31 @@ mod native {
             host.route_opens(&ctx);
             assert!(host.windows[0].app.window_open_requests.is_empty());
             assert!(host.root.session.get(id).unwrap().info.pages.len() > pages, "the held command reaches the child document");
+        }
+
+        #[test]
+        fn closing_a_child_waits_for_a_command_queued_behind_a_dialog() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let view = &host.root.views[0];
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let pages = host.root.session.get(id).unwrap().info.pages.len();
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert!(child.execute(&ctx, "export.text"));
+                assert!(child.modal_open());
+                child.open_commands.push_back((id, "page.insert_blank"));
+            }));
+
+            let child = &mut host.windows[0].app;
+            child.window_close_ready = true;
+            child.set_option(&ctx, "dialog", "none").unwrap();
+            host.recheck_closes(&ctx);
+            assert!(!host.windows[0].app.window_close_ready, "the queued command still needs its window");
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| child.resume_open_commands(&ctx)));
+            assert!(host.windows[0].app.open_commands.is_empty());
+            assert!(host.root.session.get(id).unwrap().info.pages.len() > pages, "the queued command runs after the dialog closes");
         }
 
         #[test]
