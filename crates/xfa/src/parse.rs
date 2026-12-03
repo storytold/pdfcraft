@@ -359,7 +359,6 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
     turns.filter(|t| t.fract() == 0.0).map_or(0, |t| t as u8 % 4)
 }
 
-/// What element `n` shares with every container and leaf ([`Common`]).
 /// The `#id`s and names that more than one subform or subform set of `template` declares,
 /// before prototype references copy any (see [`Template::declared_twice`]).
 fn declared_twice(template: XmlNode) -> std::collections::BTreeSet<String> {
@@ -376,6 +375,7 @@ fn declared_twice(template: XmlNode) -> std::collections::BTreeSet<String> {
     twice
 }
 
+/// What element `n` shares with every container and leaf ([`Common`]).
 fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
     let (relevant, relevant_other) = parse_relevant(n.attribute("relevant"));
     Common {
