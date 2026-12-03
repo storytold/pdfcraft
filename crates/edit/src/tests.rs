@@ -13152,12 +13152,13 @@ fn page_paths_report_the_curves_and_slanted_lines_a_page_paints() {
         let content = doc.add(Stream::flate(
             Dict::new(),
             // A slice (a curve) filled blue under a transform; a slanted line stroked red 4 wide;
-            // a box and a rule; a curve only clipped to; a box turned 45 degrees, filled; a curve
-            // filled fully transparent, and one stroked fully transparent.
+            // a box and a rule; a curve only clipped to (inside `q … Q`, so it clips nothing after
+            // it); a box turned 45 degrees, filled; a curve filled fully transparent, and one
+            // stroked fully transparent.
             b"q 2 0 0 2 0 0 cm 0 0 1 rg 50 50 m 50 70 l 60 70 70 60 70 50 c h f Q \
               1 0 0 RG 4 w 10 10 m 40 30 l S \
               0 g 100 100 30 30 re f 100 200 m 150 200 l S \
-              10 250 m 20 260 30 260 40 250 c W n \
+              q 10 250 m 20 260 30 260 40 250 c W n Q \
               q 0.7071 0.7071 -0.7071 0.7071 150 20 cm 0 g 0 0 10 10 re f Q \
               q /Clear gs 10 150 m 20 160 30 160 40 150 c f Q \
               q /NoInk gs 10 150 m 20 160 30 160 40 150 c S Q",

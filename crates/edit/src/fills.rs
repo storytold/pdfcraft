@@ -63,9 +63,12 @@ struct State {
     /// A soft mask (`/SMask` in an ExtGState) is in force: what is painted shows only where the
     /// mask lets it, which may be nowhere, so a fill's colour on the page is unknown.
     masked: bool,
-    /// The box the forms being read clip what they paint to (their `/BBox`es on the page,
-    /// intersected); `None` outside forms.
+    /// The box the forms being read and the clipping paths in force (`W`, `W*`) clip what is
+    /// painted to (on the page, intersected); `None` when nothing clips.
     clip: Option<[f64; 4]>,
+    /// The clip is that box exactly. A clipping path that isn't one upright rectangle (a curve, a
+    /// turned box) clips to less than its box, so a fill's painted area is unknown under it.
+    clip_exact: bool,
 }
 
 /// The page's opaque filled rectangles, in content (painting) order: rectangles (`re`) of paths
@@ -74,7 +77,9 @@ struct State {
 /// form XObjects it draws paint (ISO 32000-2 §8.10: a form's content is painted where `Do` draws
 /// it, under its `/Matrix` and the graphics state in force), within the walk's limits on forms
 /// ([`crate::MAX_FORM_DEPTH`], [`crate::MAX_FORM_VISITS`]). Curved and slanted paths, patterns,
-/// shadings, translucent fills and fills under a soft mask are left out. At most [`MAX_FILLS`].
+/// shadings, translucent fills, fills under a soft mask and fills under a clipping path that isn't
+/// one upright rectangle are left out; a rectangular clip cuts the fills it covers. At most
+/// [`MAX_FILLS`].
 pub fn page_fills(doc: &Document, page: usize) -> Result<Vec<Fill>, EditError> {
     Ok(page_fills_and_paths(doc, page)?.0)
 }
@@ -123,6 +128,7 @@ pub fn page_fills_and_paths_of(doc: &Document, p: &pdfcraft_model::Page) -> Resu
         alpha: 1.0,
         masked: false,
         clip: None,
+        clip_exact: true,
     };
     walk(doc, &ops, &resources, st, &mut forms, &mut out);
     out.fills.truncate(MAX_FILLS);
@@ -271,12 +277,23 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
     let mut corners: Vec<(f64, f64)> = Vec::new();
     let mut other = false;
     let mut trace = Trace::default();
+    // A `W` or `W*` waiting for the path to end: it clips what is painted after that.
+    let mut clipping = false;
     for op in ops {
         if out.full() {
             break;
         }
+        let o = op.op.as_slice();
+        let ends_path = matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n");
+        // The clip the path ending here makes (ISO 32000-2 §8.5.4): its box, exactly when the path
+        // is one upright rectangle; it applies once the path is painted.
+        let new_clip = (clipping && ends_path).then(|| path_clip(&corners, &rects, other, trace.bounds));
+        if ends_path {
+            clipping = false;
+        }
         trace.read(op, &st, out);
-        match op.op.as_slice() {
+        match o {
+            b"W" | b"W*" => clipping = true,
             b"q" => {
                 if saved.len() < MAX_SAVES {
                     saved.push(st.clone());
@@ -365,6 +382,7 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
                     && !holed(&rects, even_odd, &mut out.hole_checks)
                     && st.alpha >= 0.999
                     && !st.masked
+                    && st.clip_exact
                     && let Some(color) = st.fill
                 {
                     let color = color.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
@@ -400,6 +418,34 @@ fn walk(doc: &Document, ops: &[Op], resources: &Dict, mut st: State, forms: &mut
             }
             _ => {}
         }
+        if let Some((bounds, exact)) = new_clip {
+            st.clip_to(bounds, exact);
+        }
+    }
+}
+
+/// The clip a path ending makes: its box, and whether that is the clip exactly (the path is one
+/// upright rectangle). `corners`, `rects` and `other` are the path as [`walk`] keeps it, and
+/// `bounds` the box of all its points.
+fn path_clip(corners: &[(f64, f64)], rects: &[[(f64, f64); 4]], other: bool, bounds: Option<[f64; 4]>) -> (Option<[f64; 4]>, bool) {
+    let (mut c, mut r) = (corners.to_vec(), rects.to_vec());
+    let more = other | close_subpath(&mut c, &mut r);
+    match r.as_slice() {
+        [q] if !more => upright_rect(q).map_or((bounds, false), |b| (Some(b), true)),
+        _ => (bounds, false),
+    }
+}
+
+impl State {
+    /// Clips what is painted from now on to `bounds` too (`None`: an empty path, which clips
+    /// everything away), exactly or not.
+    fn clip_to(&mut self, bounds: Option<[f64; 4]>, exact: bool) {
+        let b = bounds.unwrap_or([0.0, 0.0, -1.0, -1.0]);
+        self.clip = Some(match self.clip {
+            Some(c) => [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])],
+            None => b,
+        });
+        self.clip_exact &= exact;
     }
 }
 
@@ -521,6 +567,12 @@ fn thick(r: [f64; 4]) -> Option<[f64; 4]> {
 /// The box of an upright rectangle more than [`THIN`] thick both ways, or `None` for a slanted,
 /// thin or non-finite one.
 fn upright_box(q: &[(f64, f64); 4]) -> Option<[f64; 4]> {
+    upright_rect(q).filter(|r| r[2] - r[0] > THIN && r[3] - r[1] > THIN)
+}
+
+/// The box of an upright rectangle with four distinct corners, or `None` for a slanted, flat or
+/// non-finite one.
+fn upright_rect(q: &[(f64, f64); 4]) -> Option<[f64; 4]> {
     let upright = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() <= 0.01 || (a.1 - b.1).abs() <= 0.01;
     if !(upright(q[0], q[1]) && upright(q[1], q[2]) && upright(q[2], q[3]) && upright(q[3], q[0])) {
         return None;
@@ -533,7 +585,7 @@ fn upright_box(q: &[(f64, f64); 4]) -> Option<[f64; 4]> {
         xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     ];
-    if !(r.iter().all(|v| v.is_finite()) && r[2] - r[0] > THIN && r[3] - r[1] > THIN) {
+    if !(r.iter().all(|v| v.is_finite()) && r[2] - r[0] > 0.02 && r[3] - r[1] > 0.02) {
         return None;
     }
     // Each point is a different corner of the box: a path that goes back along an edge it drew

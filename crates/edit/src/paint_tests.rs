@@ -61,3 +61,15 @@ fn a_box_with_a_hole_in_it_is_no_fill() {
     assert_eq!(fills("0 0 100 100 re 30 30 40 40 re f"), [[0.0, 0.0, 100.0, 100.0], [30.0, 30.0, 70.0, 70.0]], "nonzero, the same way round");
     assert_eq!(fills("0 0 50 50 re 50 0 50 50 re f*"), [[0.0, 0.0, 50.0, 50.0], [50.0, 0.0, 100.0, 50.0]], "side by side");
 }
+
+/// A clipping path limits what is painted after it: a rectangle cuts the fills and drawings to
+/// its box, a curved clip leaves a fill's painted area unknown so the fill is left out, and `Q`
+/// lifts the clip.
+#[test]
+fn fills_and_drawings_respect_clipping_paths() {
+    let doc = painted("q 0 0 20 20 re W n 0 0 1 rg 0 0 100 100 re f 0 0 m 50 50 100 0 c f Q 200 0 100 100 re f", Dict::new());
+    assert_eq!(fill_rects(&doc), [[0.0, 0.0, 20.0, 20.0], [200.0, 0.0, 300.0, 100.0]]);
+    assert_eq!(crate::page_paths(&doc, 0).unwrap().iter().map(|p| p.rect).collect::<Vec<_>>(), [[0.0, 0.0, 20.0, 20.0]]);
+    let curved = painted("0 0 m 50 100 100 0 c h W n 0 0 1 rg 0 0 100 100 re f", Dict::new());
+    assert!(fill_rects(&curved).is_empty(), "the curve clips to less than its box");
+}
