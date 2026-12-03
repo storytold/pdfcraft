@@ -1,7 +1,7 @@
-name: Verify both Windows duplex bindings on the Konica Minolta PS driver
+name: Characterize vendor duplex and binding on the Konica Minolta A3 driver
 on:
   push:
-    branches: [verify/print-konica-queue-duplex-4859]
+    branches: [verify/konica-private-duplex-4956]
 permissions:
   contents: read
   actions: read
@@ -15,12 +15,6 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/download-artifact@v4
-        with:
-          name: native-duplex-test-binary
-          run-id: 47016108382
-          github-token: ${{ github.token }}
-          path: kit
       - name: Install the signed Konica Minolta A3 PS-PPD driver from Microsoft Update Catalog
         shell: pwsh
         run: |
@@ -40,11 +34,11 @@ jobs:
           if ($staged.Count -ne 1) { throw 'Expected exactly one installed Konica Minolta package' }
           Add-PrinterDriver -Name 'KONICA MINOLTA A3 Multi Model PS-PPD' -InfPath $staged[0].OriginalFileName
           Add-PrinterDriver -Name 'KONICA MINOLTA A4 Multi Model PS-PPD Type 2' -InfPath $staged[0].OriginalFileName
-      - name: Validate long- and short-edge tickets on the private Konica Minolta queue
+      - name: Validate vendor settings in portrait and landscape through the signed driver
         shell: pwsh
-        run: ./.github/qa/verify-native-duplex.ps1 -TestBinary ./kit/duplex-tests.exe
+        run: ./.github/qa/konica-private-duplex.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-duplex-driver-results
-          path: duplex-driver-results.txt
+          name: konica-private-duplex-options
+          path: konica-duplex-options.json
