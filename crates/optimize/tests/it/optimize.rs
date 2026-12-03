@@ -5888,7 +5888,7 @@ fn lossless_profile_preserves_images_and_document_data() {
     let before_root = doc.get(root);
     let before_page = doc.get(p);
     let original_images = [photo, raw, alternate].map(|r| stream(&doc, r));
-    let pixels = rendered(&doc, 0);
+    let pixels = render_page(&doc, 0);
     let report = optimize(&mut doc, &pdfcraft_optimize::Preset::Lossless.settings()).unwrap();
     assert_eq!((report.images_resampled, report.images_recompressed, report.unused_xobjects), (0, 0, 0));
     assert_eq!((report.thumbnails, report.alternate_images, report.print_settings, report.unreferenced_dests), (0, 0, 0, 0));
@@ -5900,7 +5900,7 @@ fn lossless_profile_preserves_images_and_document_data() {
     for (r, before) in [photo, raw, alternate].into_iter().zip(original_images) {
         assert_eq!(stream(&doc, r), before);
     }
-    assert_eq!(rendered(&doc, 0), pixels);
+    assert_eq!(render_page(&doc, 0), pixels);
 }
 
 #[test]
