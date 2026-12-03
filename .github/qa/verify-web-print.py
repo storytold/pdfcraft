@@ -107,13 +107,12 @@ def preview(name, color):
     while True:
         screenshot = ImageGrab.grab().convert("RGB")
         count = sum(max(abs(a - b) for a, b in zip(pixel, color)) < 18
-                    for pixel in screenshot.resize((320, 240)).getdata())
-        if count > 300:
-            words = recognize(screenshot.crop((screenshot.width // 2, 0, screenshot.width, screenshot.height))).lower()
-            if "destination" in words and "save as pdf" in words:
-                screenshot.save(RESULTS / f"{name}.png")
-                print(f"{name}: native Save as PDF preview, {count} matching pixels", flush=True)
-                return
+                    for pixel in screenshot.crop((274, 85, 777, 737)).resize((320, 240)).getdata())
+        r, g, b = screenshot.getpixel((1150, 701))
+        if count > 300 and b > 175 and r < 100 and g < 150:
+            screenshot.save(RESULTS / f"{name}.png")
+            print(f"{name}: native Save as PDF preview, {count} matching pixels", flush=True)
+            return
         if time.monotonic() > deadline:
             screenshot.save(RESULTS / f"{name}-timeout.png")
             raise TimeoutError(f"{name}: {count} matching pixels")
