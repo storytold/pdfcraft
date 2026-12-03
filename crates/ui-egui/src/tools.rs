@@ -17,3 +17,4 @@ pub(super) mod replace_ui;
 pub(super) mod sign_ui;
 pub(super) mod stamps_ui;
 pub(super) mod tags_ui;
+pub(crate) mod text_host;

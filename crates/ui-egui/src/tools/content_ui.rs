@@ -6,6 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::tools::text_host;
 use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxRules, BoxState, ScaleRule};
 use craft::behavior::hit::HitShape;
 use craft::behavior::kurbo::{Point, Rect as DocRect};
@@ -14,7 +15,9 @@ use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId};
 use craft::draw::ui::TransformBox;
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::platform::clipboard::{BITMAP, ClipboardImage, TEXT};
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
@@ -761,7 +764,7 @@ fn item_controls(
     let out = TransformBox::text_frame(tl!("Added text frame"), Bind::given(state), doc_rect(&body.view, frame, applied))
         .rules(rules)
         .session_arrows(false)
-        .round_handles(true)
+        .look(craft::draw::ui::transform::BoxLook::Document)
         .show_at(ui, body.rect);
     if out.discard {
         session.content.selected = None;
@@ -873,19 +876,10 @@ impl TextEditorHost for AddedTextHost<'_> {
         &self.draft.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
-        let before = self.draft.text.clone();
-        let start = byte_at(&before, range.start);
-        let end = byte_at(&before, range.end).max(start);
-        self.draft.text.replace_range(start..end, text);
-        // Each paragraph keeps its own alignment through the typing, the edit's place telling which of
-        // two equal paragraphs changed.
-        let caret = start + text.len();
-        self.draft.style.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.draft.text, &self.draft.style.aligns, Some(caret));
-        self.draft.selection = Some(TextSelection::caret_at(range.start + text.chars().count()));
-        let now = self.draft.typed();
-        self.draft.history.record(kind, now);
-        Some(text.chars().count())
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        let start = range.start;
+        let inserted = self.replace_chars(range, text, kind)?;
+        Some(text_host::replaced(start, inserted))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -894,7 +888,9 @@ impl TextEditorHost for AddedTextHost<'_> {
         (cursor.index.0, galley.layout_from_cursor(cursor).row)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let rows = self.lines();
+        let line = text_host::wrap_line(&rows, offset, affinity);
         let galley = self.galley();
         let mut cursor = egui::text::CCursor::new(offset);
         if line.is_some_and(|line| galley.layout_from_cursor(cursor).row != line) {
@@ -964,7 +960,40 @@ impl TextEditorHost for AddedTextHost<'_> {
         rows_of(&galley).into_iter().nth(line).map_or(0..0, |(range, _)| range)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let target = text_host::stepped(text_host::line_of(&rows, offset, affinity), lines, rows.len());
+        let to = self.step_offset(offset, lines);
+        (to, text_host::affinity_on(&rows, to, target))
+    }
+
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let line = text_host::line_of(&rows, offset, affinity);
+        let to = self.edge_offset(offset, end);
+        (to, text_host::affinity_on(&rows, to, line))
+    }
+}
+
+impl AddedTextHost<'_> {
+    /// Replaces the chars in `range` with `text`: how many chars of `text` went in, or `None` when refused.
+    fn replace_chars(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+        let before = self.draft.text.clone();
+        let start = byte_at(&before, range.start);
+        let end = byte_at(&before, range.end).max(start);
+        self.draft.text.replace_range(start..end, text);
+        // Each paragraph keeps its own alignment through the typing, the edit's place telling which of
+        // two equal paragraphs changed.
+        let caret = start + text.len();
+        self.draft.style.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.draft.text, &self.draft.style.aligns, Some(caret));
+        self.draft.selection = Some(TextSelection::caret_at(range.start + text.chars().count()));
+        let now = self.draft.typed();
+        self.draft.history.record(kind, now);
+        Some(text.chars().count())
+    }
+
+    /// The char offset `lines` lines up (negative) or down from `offset`.
+    fn step_offset(&mut self, offset: usize, lines: i32) -> usize {
         let galley = self.galley();
         let rows = rows_of(&galley);
         let current = Self::row_of(&rows, offset);
@@ -979,7 +1008,8 @@ impl TextEditorHost for AddedTextHost<'_> {
         galley.cursor_from_pos(egui::vec2(x, y)).index.0
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    /// The char offset at the start, or with `end` the end, of `offset`'s line.
+    fn edge_offset(&mut self, offset: usize, end: bool) -> usize {
         let galley = self.galley();
         let rows = rows_of(&galley);
         rows.get(Self::row_of(&rows, offset)).map_or(0, |(range, _)| if end { range.end } else { range.start })

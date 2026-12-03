@@ -61,7 +61,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<StripTab>, _| true))
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
-            .drag_badge(false)
+            .drag_preview(craft::ui::contract::RowPreview::None)
             .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
             .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
                 if has_combine && insert >= item_count {
@@ -313,7 +313,7 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
     for event in output.response.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 for key in keys {
                     select_strip_tab(app, key);
                 }

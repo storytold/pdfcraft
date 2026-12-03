@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::tools::text_host;
 use craft::behavior::edit_history::{EditHistory, Step};
 use craft::behavior::geometry::quad::{BoxAllow, BoxHandles, BoxRules, BoxState, ScaleRule};
 use craft::behavior::hit::HitShape;
@@ -16,7 +17,9 @@ use craft::behavior::value::{EditEvent, GestureId, Mixed};
 use craft::behavior::{CanvasView, CursorIcon, PressPhase};
 use craft::draw::ui::transform::TransformBox;
 use craft::pages::ui::{PageBody, PlacedPage};
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::fonts::FontRef;
@@ -1034,7 +1037,7 @@ fn width_frame(
     let output = TransformBox::text_frame(tl!("Width").to_string(), Bind::given(state), start)
         .id(width_frame_id(ui, page, block))
         .rules(rules)
-        .round_handles(true)
+        .look(craft::draw::ui::transform::BoxLook::Document)
         .show_at(ui, body.rect);
     if output.clicked.is_some_and(|(_, point)| b.contains(body.view.to_screen(point))) {
         *clicked = Some(block);
@@ -1156,22 +1159,10 @@ impl TextEditorHost for ParagraphHost<'_> {
         &self.ed.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
-        let before = self.ed.text.clone();
-        let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
-        self.ed.text.replace_range(bytes, text);
-        let caret = range.start + text.chars().count();
-        // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
-        // two same rows changed.
-        let caret_byte = byte_of(&self.ed.text, caret);
-        for look in [&mut self.ed.look, &mut self.ed.look0] {
-            look.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.ed.text, &look.aligns, Some(caret_byte));
-        }
-        self.ed.selection = Some(TextSelection::caret_at(caret));
-        let now = self.ed.typed();
-        self.ed.history.record(kind, now);
-        self.galley = None;
-        Some(text.chars().count())
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        let start = range.start;
+        let inserted = self.replace_chars(range, text, kind)?;
+        Some(text_host::replaced(start, inserted))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -1180,7 +1171,9 @@ impl TextEditorHost for ParagraphHost<'_> {
         (cursor.index.0, galley.layout_from_cursor(cursor).row)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let rows = self.lines();
+        let line = text_host::wrap_line(&rows, offset, affinity);
         let cursor = self.cursor(offset, line);
         let rect = self.galley().pos_from_cursor(cursor);
         Some(CaretLine::new(self.to_doc(rect.left_top().to_vec2()), self.to_doc(rect.left_bottom().to_vec2())))
@@ -1220,7 +1213,43 @@ impl TextEditorHost for ParagraphHost<'_> {
         row_ranges(&galley).get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let target = text_host::stepped(text_host::line_of(&rows, offset, affinity), lines, rows.len());
+        let to = self.step_offset(offset, lines);
+        (to, text_host::affinity_on(&rows, to, target))
+    }
+
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let line = text_host::line_of(&rows, offset, affinity);
+        let to = self.edge_offset(offset, end);
+        (to, text_host::affinity_on(&rows, to, line))
+    }
+}
+
+impl ParagraphHost<'_> {
+    /// Replaces the chars in `range` with `text`: how many chars of `text` went in, or `None` when refused.
+    fn replace_chars(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+        let before = self.ed.text.clone();
+        let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
+        self.ed.text.replace_range(bytes, text);
+        let caret = range.start + text.chars().count();
+        // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
+        // two same rows changed.
+        let caret_byte = byte_of(&self.ed.text, caret);
+        for look in [&mut self.ed.look, &mut self.ed.look0] {
+            look.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.ed.text, &look.aligns, Some(caret_byte));
+        }
+        self.ed.selection = Some(TextSelection::caret_at(caret));
+        let now = self.ed.typed();
+        self.ed.history.record(kind, now);
+        self.galley = None;
+        Some(text.chars().count())
+    }
+
+    /// The char offset `lines` lines up (negative) or down from `offset`.
+    fn step_offset(&mut self, offset: usize, lines: i32) -> usize {
         let galley = self.galley();
         let ranges = row_ranges(&galley);
         let row = galley.layout_from_cursor(cursor_at(offset)).row;
@@ -1231,7 +1260,8 @@ impl TextEditorHost for ParagraphHost<'_> {
         at.clamp(range.start, range.end)
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    /// The char offset at the start, or with `end` the end, of `offset`'s line.
+    fn edge_offset(&mut self, offset: usize, end: bool) -> usize {
         let galley = self.galley();
         let row = galley.layout_from_cursor(cursor_at(offset)).row;
         row_ranges(&galley).get(row).map_or(offset, |range| if end { range.end } else { range.start })

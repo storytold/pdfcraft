@@ -498,7 +498,7 @@ impl PdfCraftApp {
     /// colour picker, and on OK applies the edits (one undo step) and Make Properties Default.
     pub fn comment_props_pass(&mut self, ctx: &egui::Context) {
         let Some(id) = self.comment_props.as_ref().map(|d| d.id) else { return };
-        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::pick_color);
+        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(craft::ui::dialog::StackDialog::take_color_request);
         if let Some(request) = requested {
             let key = request.key.clone();
             self.open_colour_picker(PickerHost::App, request, move |app, _: &egui::Context, color: Srgba| {

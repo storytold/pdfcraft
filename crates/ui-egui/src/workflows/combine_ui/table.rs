@@ -264,7 +264,7 @@ pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowActio
     }
     for event in out.events {
         match event {
-            CollectionEvent::Selection(_) => app.combine_keep_one_kind(),
+            CollectionEvent::Selection { .. } => app.combine_keep_one_kind(),
             CollectionEvent::Column(ColumnEvent::Sort { key, .. }) => {
                 if let Some(key) = sort_key_of(&key) {
                     action = Some(RowAction::Sort(key));

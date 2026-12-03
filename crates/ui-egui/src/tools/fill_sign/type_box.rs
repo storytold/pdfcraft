@@ -2,9 +2,10 @@
 
 use std::ops::Range;
 
+use crate::tools::text_host;
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::FocusRequest;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, vec2};
@@ -115,12 +116,10 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
-        let count = self.text.chars().count();
-        let (start, end) = (range.start.min(count), range.end.clamp(range.start.min(count), count));
-        let (a, b) = (self.byte_of(start), self.byte_of(end));
-        self.text.replace_range(a..b, text);
-        Some(text.chars().count())
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        let start = range.start;
+        let inserted = self.replace_chars(range, text, kind)?;
+        Some(text_host::replaced(start, inserted))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -130,7 +129,9 @@ impl TextEditorHost for TypeBoxHost<'_> {
         (self.nearest(line, at.x as f32 - self.origin.x), line)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let rows = self.lines();
+        let line = text_host::wrap_line(&rows, offset, affinity);
         let line = line.unwrap_or_else(|| self.line_of(offset));
         let x = self.x_of(offset, line);
         let top = self.point(x, line);
@@ -182,7 +183,33 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.line_ranges().get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let target = text_host::stepped(text_host::line_of(&rows, offset, affinity), lines, rows.len());
+        let to = self.step_offset(offset, lines);
+        (to, text_host::affinity_on(&rows, to, target))
+    }
+
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let line = text_host::line_of(&rows, offset, affinity);
+        let to = self.edge_offset(offset, end);
+        (to, text_host::affinity_on(&rows, to, line))
+    }
+}
+
+impl TypeBoxHost<'_> {
+    /// Replaces the chars in `range` with `text`: how many chars of `text` went in, or `None` when refused.
+    fn replace_chars(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+        let count = self.text.chars().count();
+        let (start, end) = (range.start.min(count), range.end.clamp(range.start.min(count), count));
+        let (a, b) = (self.byte_of(start), self.byte_of(end));
+        self.text.replace_range(a..b, text);
+        Some(text.chars().count())
+    }
+
+    /// The char offset `lines` lines up (negative) or down from `offset`.
+    fn step_offset(&mut self, offset: usize, lines: i32) -> usize {
         let from = self.line_of(offset);
         let last = self.line_ranges().len().saturating_sub(1) as i64;
         let to = (from as i64 + i64::from(lines)).clamp(0, last) as usize;
@@ -190,7 +217,8 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.nearest(to, x)
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    /// The char offset at the start, or with `end` the end, of `offset`'s line.
+    fn edge_offset(&mut self, offset: usize, end: bool) -> usize {
         let range = self.line_range(self.line_of(offset));
         if end { range.end } else { range.start }
     }
