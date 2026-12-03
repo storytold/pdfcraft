@@ -1,0 +1,99 @@
+name: PdfCraft portable print RC against Windows v3 PostScript
+on:
+  push:
+    branches: [verify/pdfcraft-0232-v3-package-smoke-4859]
+permissions:
+  actions: read
+  contents: read
+env:
+  PRODUCER_RUN: '47029086246'
+  PRODUCER_SHA: 56123c324849dc1208da64cbfd3f6a3883f2ee33
+  CANDIDATE_SHA: 9697b5e23af4008d9c557896849e2eac5c40dd21
+  PACKAGE_NAME: PdfCraft-0.23.2-print-rc.1-windows-x64
+jobs:
+  capture:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Record the exact producer run and portable artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PRODUCER_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -ne $env:PRODUCER_SHA -or $run.path -ne '.github/workflows/verify-narrow-windows-print-rc.yml') {
+            throw 'Unexpected release candidate producer.'
+          }
+          $artifacts = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PRODUCER_RUN/artifacts" | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $package = @($artifacts.artifacts | Where-Object name -eq $env:PACKAGE_NAME)
+          $lock = @($artifacts.artifacts | Where-Object id -eq 15682322880)
+          if ($package.Count -ne 1 -or $package[0].expired -or $package[0].digest -notlike 'sha256:*' -or $lock.Count -ne 1 -or $lock[0].expired) {
+            throw 'The exact producer package or resolved lock artifact is unavailable.'
+          }
+          [pscustomobject]@{
+            Run = $run.id; Workflow = $run.path; ProducerSha = $run.head_sha
+            CandidateSha = $env:CANDIDATE_SHA; ResolvedLockCommit = '63f302492'
+            PackageArtifact = $package[0] | Select-Object id, name, size_in_bytes, digest
+            LockArtifact = $lock[0] | Select-Object id, name, size_in_bytes, digest
+          } | ConvertTo-Json -Depth 4 | Tee-Object -FilePath package-provenance.json
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PRODUCER_RUN }}
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: print-rc-resolved-lockfile
+          path: resolved-lock
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PRODUCER_RUN }}
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: windows-copier-acceptance
+          path: copier-kit
+          github-token: ${{ github.token }}
+          run-id: 46981594723
+      - name: Print through the packaged x64 CLI on a signed v3 private file queue
+        shell: pwsh
+        run: .github/qa/pdfcraft-rc-v3-capture.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-rc-v3-spool-captures
+          path: captured-pdfcraft-rc-v3/
+          if-no-files-found: warn
+  inspect:
+    if: always() && needs.capture.result != 'cancelled'
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: b9c229e91bc1fd11139e93a8c738c809a09cf9af
+          path: shared
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pdfcraft-rc-v3-spool-captures
+          path: captured-pdfcraft-rc-v3
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: ghostscript poppler-utils
+      - name: Inspect all sheet IDs, physical dimensions, and color swatches
+        run: python3 .github/qa/verify-pdfcraft-rc-v3.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: pdfcraft-rc-v3-verified-evidence
+          path: captured-pdfcraft-rc-v3/
+          if-no-files-found: warn
