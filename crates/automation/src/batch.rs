@@ -100,9 +100,14 @@ impl<'a> Recipe<'a> {
                     if result.read_nothing() {
                         return Err(failed(format!("nothing could be read: {}", result.unreadable_reasons().join("; "))));
                     }
-                    log.push(
-                        json!({"step":"ocr","words":result.words(),"skipped_pages":result.pages.iter().filter(|p| p.skipped.is_some()).count()}),
-                    );
+                    let unreadable = result.unreadable_pages();
+                    log.push(json!({
+                        "step":"ocr",
+                        "words":result.words(),
+                        "skipped_pages":result.pages.iter().filter(|p| p.skipped.is_some()).count(),
+                        "unreadable_pages":unreadable.iter().map(|p| p.page + 1).collect::<Vec<_>>(),
+                        "unreadable_reasons":result.unreadable_reasons(),
+                    }));
                     bytes = result.bytes;
                     continue;
                 }

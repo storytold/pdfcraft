@@ -1039,16 +1039,23 @@ impl PdfCraftApp {
                 return;
             }
         };
+        let read = found.iter().filter(|p| p.skipped.is_none()).count();
+        let unreadable_count = found.iter().filter(|p| p.skipped.is_some() && !p.skipped_because_text()).count();
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
-        // editable document (a NEW file) the choice promises.
+        // editable document (a NEW file) the choice promises. A run that read nothing is a
+        // failure with the real reason, not a review of an empty reading.
         if editable && !automatic {
+            if read == 0 && unreadable_count > 0 {
+                let unreadable: Vec<&OcrPage> = found.iter().filter(|p| p.skipped.is_some() && !p.skipped_because_text()).collect();
+                self.notify_error(failed(&unreadable_message(&unreadable)));
+                return;
+            }
             self.ocr_verify.load(doc, guard, found);
             self.ocr_verify.open = true;
             self.notify_tr("Review the recognition, then Accept to write the editable document");
             return;
         }
-        let read = found.iter().filter(|p| p.skipped.is_none()).count();
         let skipped_text = found.iter().filter(|p| p.skipped_because_text()).count();
         let unreadable: Vec<&OcrPage> = found.iter().filter(|p| p.skipped.is_some() && !p.skipped_because_text()).collect();
         // The guard refuses a result that no longer fits its document (the user edited, or
@@ -1171,9 +1178,12 @@ pub(crate) fn low_confidence_note(name: &str, res: &pdfcraft_engine::ocr::FileRe
     Some(crate::i18n::fmt(tl!("{name}: {n} low-confidence word(s) on pages {pages}"), &[("name", name), ("n", &count.to_string()), ("pages", &list)]))
 }
 
-/// "{n} pages could not be read: {reasons}", the distinct reasons in first-seen order.
-fn unreadable_message(pages: &[&OcrPage]) -> String {
-    let mut reasons = Vec::new();
+/// The unreadable pages, 1-based, with their reasons. When every page shares one reason the
+/// pages are listed once with it; when the reasons differ, each page is paired with its own.
+pub(crate) fn unreadable_message(pages: &[&OcrPage]) -> String {
+    let page_list = pages.iter().map(|p| (p.page + 1).to_string()).collect::<Vec<_>>().join(", ");
+    // The distinct reasons, in first-seen order.
+    let mut reasons: Vec<String> = Vec::new();
     for p in pages {
         if let Some(why) = &p.skipped
             && !reasons.contains(why)
@@ -1181,11 +1191,20 @@ fn unreadable_message(pages: &[&OcrPage]) -> String {
             reasons.push(why.clone());
         }
     }
-    let reasons = reasons.join("; ");
-    if pages.len() == 1 {
-        crate::i18n::fmt(tl!("1 page could not be read: {reason}"), &[("reason", &reasons)])
+    if reasons.len() == 1 {
+        let reason = &reasons[0];
+        if pages.len() == 1 {
+            crate::i18n::fmt(tl!("Page {page} could not be read: {reason}"), &[("page", &page_list), ("reason", reason)])
+        } else {
+            crate::i18n::fmt(
+                tl!("{n} pages could not be read ({pages}): {reason}"),
+                &[("n", &pages.len().to_string()), ("pages", &page_list), ("reason", reason)],
+            )
+        }
     } else {
-        crate::i18n::fmt(tl!("{n} pages could not be read: {reasons}"), &[("n", &pages.len().to_string()), ("reasons", &reasons)])
+        // The reasons differ: pair each page with its own.
+        let list = pages.iter().map(|p| format!("page {}: {}", p.page + 1, p.skipped.as_deref().unwrap_or("unknown"))).collect::<Vec<_>>().join("; ");
+        crate::i18n::fmt(tl!("{n} pages could not be read: {list}"), &[("n", &pages.len().to_string()), ("list", &list)])
     }
 }
 
@@ -1591,6 +1610,29 @@ mod tests {
         assert!(msg.contains("could not be read"), "{msg}");
         assert!(msg.contains("the engine failed"), "{msg}");
         assert!(!msg.contains("in 1 file"), "a file nothing could be read is not a recognized bucket: {msg}");
+    }
+
+    /// The unreadable message names the 1-based page(s) so the user can locate the page that
+    /// needs a retry; when the reasons differ, each page is paired with its own reason.
+    #[test]
+    fn the_unreadable_message_names_the_pages() {
+        let unreadable = |page: usize, why: &str| OcrPage { page, words: vec![], already_on_page: 0, skipped: Some(why.into()), notes: vec![] };
+        let one = unreadable(1, "the engine failed");
+        let msg = unreadable_message(&[&one]);
+        assert!(msg.contains("Page 2"), "the 1-based page number is named: {msg}");
+        assert!(msg.contains("the engine failed"), "{msg}");
+
+        let a = unreadable(1, "the engine failed");
+        let b = unreadable(2, "the engine failed");
+        let msg = unreadable_message(&[&a, &b]);
+        assert!(msg.contains("2, 3"), "the 1-based page numbers are listed: {msg}");
+        assert!(msg.contains("the engine failed"), "{msg}");
+
+        let a = unreadable(1, "the engine failed");
+        let b = unreadable(2, "the image is too small");
+        let msg = unreadable_message(&[&a, &b]);
+        assert!(msg.contains("page 2: the engine failed"), "each page is paired with its own reason: {msg}");
+        assert!(msg.contains("page 3: the image is too small"), "{msg}");
     }
 
     /// The batch note follows the settings' low-confidence threshold (60 by default), not a

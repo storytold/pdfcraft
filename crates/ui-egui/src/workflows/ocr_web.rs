@@ -506,6 +506,11 @@ impl Batch {
         let name = std::mem::take(name);
         let Some((_, file, _)) = self.current.take() else { return false };
         let saved = file.finish(found).and_then(|r| {
+            // A file in which nothing could be read is a failure with the real reason, never
+            // a copy to publish.
+            if r.read_nothing() {
+                return Err(crate::ocr_ui::unreadable_message(&r.unreadable_pages()));
+            }
             files.write(std::path::Path::new(&name), &r.bytes, craft::host::WriteIntent::SaveAs).map_err(|e| e.to_string())?;
             Ok(r)
         });
@@ -515,6 +520,12 @@ impl Batch {
                 self.words += r.words();
                 if let Some(note) = crate::ocr_ui::low_confidence_note(&name, &r, self.settings.low_confidence_threshold) {
                     self.notes.push(note);
+                }
+                // A partial reading is not a full success: the pages left unread are named
+                // with the real reason.
+                let unreadable = r.unreadable_pages();
+                if !unreadable.is_empty() {
+                    self.notes.push(format!("{name}: {}", crate::ocr_ui::unreadable_message(&unreadable)));
                 }
             }
             Err(e) => self.failed.push(format!("{name}: {e}")),
