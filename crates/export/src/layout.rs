@@ -2074,7 +2074,10 @@ fn framed(
             *slot = x;
         }
     }
-    let right = xs.iter().copied().filter(|x| *x >= right - COL_TOL - SNAP && *x <= right + SNAP).reduce(f64::min).unwrap_or(right);
+    // Not the rule that starts the last column: the table would end where that column starts.
+    let last_start = edges.last().copied().unwrap_or(f64::MIN);
+    let right =
+        xs.iter().copied().filter(|x| *x > last_start + 1.0 && *x >= right - COL_TOL - SNAP && *x <= right + SNAP).reduce(f64::min).unwrap_or(right);
     let mut find = |set: &[&[f64; 4]], hit: &dyn Fn(&[f64; 4]) -> bool| -> bool {
         set.iter().any(|r| {
             *budget = budget.saturating_sub(1);

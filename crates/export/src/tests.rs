@@ -4097,6 +4097,29 @@ fn tagged_spans_that_overlap_keep_the_cells_above() {
     }
 }
 
+/// A spanned table whose last column is narrow ends past that column's start, not on the rule
+/// that starts it.
+#[test]
+fn a_spanned_tables_narrow_last_column_keeps_its_width() {
+    let tag = |row: u32, cell: u32, col_span: u32| Some(CellTag { table: 1, row, cell, row_span: 1, col_span, ..CellTag::default() });
+    let at = |t: &str, x0: f64, x1: f64, y0: f64, cell| Block { cell, size: 10.0, ..block(t, x0, y0, x1, y0 + 10.0) };
+    let blocks = vec![
+        at("Heading", 25.0, 80.0, 252.0, tag(10, 101, 2)),
+        at("#", 165.0, 171.0, 252.0, tag(10, 102, 1)),
+        at("Alpha", 25.0, 55.0, 227.0, tag(11, 111, 1)),
+        at("Beta", 100.0, 130.0, 227.0, tag(11, 112, 1)),
+        at("1", 165.0, 171.0, 227.0, tag(11, 113, 1)),
+    ];
+    let v = |x: f64| [x - 0.25, 220.0, x + 0.25, 270.0];
+    let h = |y: f64| [20.0, y - 0.25, 200.0, y + 0.25];
+    let rules = vec![v(20.0), v(95.0), v(160.0), v(200.0), h(270.0), h(245.0), h(220.0)];
+    let (found, _) = tables(&blocks, &rules);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let t = &found[0];
+    let last = t.cols.last().copied().unwrap_or(f64::MAX);
+    assert!(t.rect[2] > last + 1.0, "{:?} {:?}", t.cols, t.rect);
+}
+
 /// A tagged table with spans is laid out as its tags place the cells: a header spanning two rows
 /// (by `RowSpan`, or drawn down beside the next row though its tags leave `RowSpan` out), one
 /// spanning two columns over its sub-headers, and a header whose words the tags put in a
