@@ -603,22 +603,35 @@ const SNAP_COLUMN: f64 = 0.8;
 /// size) joined to the column after it, where no row has text in both; such a column would
 /// otherwise widen to a column of its own in Word, and the table past its page.
 fn snap_columns(t: &Table) -> Table {
+    snapped(t).0
+}
+
+/// [`snap_columns`], and the grid slots it joined to the slot before them, in the order it did.
+fn snapped(t: &Table) -> (Table, Vec<usize>) {
     let mut sizes: Vec<f64> =
         t.rows.iter().flatten().filter(|c| !c.text.trim().is_empty() && c.size.is_finite() && c.size > 0.0).map(|c| c.size).collect();
     sizes.sort_by(f64::total_cmp);
-    let Some(&em) = sizes.get(sizes.len() / 2) else { return t.clone() };
+    let Some(&em) = sizes.get(sizes.len() / 2) else { return (t.clone(), Vec::new()) };
     let mut out = t.clone();
+    let mut joined = Vec::new();
     let mut k = 1;
     while let (Some(&a), Some(&b)) = (out.cols.get(k - 1), out.cols.get(k)) {
         match (b - a < SNAP_COLUMN * em).then(|| merge_slots(&out.rows, k)).flatten() {
             Some(rows) => {
                 out.rows = rows;
                 out.cols.remove(k);
+                joined.push(k);
             }
             None => k += 1,
         }
     }
-    out
+    (out, joined)
+}
+
+/// Grid slot `slot` of a table in the table [`snap_columns`] makes of it, which joined the slots
+/// `joined` ([`snapped`]).
+fn snapped_slot(joined: &[usize], slot: usize) -> usize {
+    joined.iter().fold(slot, |s, &k| if s >= k { s - 1 } else { s })
 }
 
 /// `rows` with grid slots `k - 1` and `k` made one, or `None` when a row has text in both. In
@@ -1600,7 +1613,12 @@ impl<'a> Builder<'a> {
                 } else {
                     table(&src)
                 };
-                for icon in std::mem::take(&mut self.cell_icons) {
+                // An icon's cell is a slot of the table as found; Word's table may have joined
+                // narrow slots ([`snap_columns`]).
+                let icons = std::mem::take(&mut self.cell_icons);
+                let joined = if icons.is_empty() || self.rtf.is_some() { Vec::new() } else { snapped(&src).1 };
+                for mut icon in icons {
+                    icon.column = snapped_slot(&joined, icon.column);
                     self.set_in_cell(&mut t, &icon);
                 }
                 // A table under a row of pictures, a column under each, is their captions: the
@@ -3863,6 +3881,40 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An icon goes in the cell it was found beside even when Word's table joins a narrow empty
+    /// slot before that cell to it ([`snap_columns`]).
+    #[test]
+    fn an_icon_keeps_its_cell_when_a_narrow_slot_joins_it() {
+        let cell =
+            |t: &str, x0: f64, top: f64| Cell { text: t.into(), size: 12.0, span: 1, rect: [x0, top - 12.0, x0 + 60.0, top], ..Cell::default() };
+        let pad = Cell { span: 1, ..Cell::default() };
+        let rows = vec![
+            vec![pad.clone(), cell("Apple", 76.0, 700.0), cell("Pear", 200.0, 700.0)],
+            vec![pad, cell("Plum", 76.0, 680.0), cell("Fig", 200.0, 680.0)],
+        ];
+        let src = Table { rect: [72.0, 668.0, 260.0, 700.0], cols: vec![72.0, 76.0, 200.0], rows, ruled: None };
+        assert_eq!(snapped(&src).1, [1], "the empty slot joins the next");
+        let image =
+            Image { ext: "png", bytes: b"\x89PNG\r\n\x1a\n".as_slice().into(), rect: [140.0, 690.0, 148.0, 698.0], size: [8.0; 2], rotation: 0.0 };
+        let page = Page { width: 612.0, height: 792.0, ..Page::default() };
+        let meta = Meta { title: "Icons", language: None, font: "Arial", embedded: &[] };
+        let mut b = Builder::new(std::slice::from_ref(&page), &meta, None);
+        b.cell_icons = vec![icons::CellIcon { table: 0, row: 0, column: 1, before: false, image: &image }];
+        b.flow(Item::Table(src), &section(&page));
+        let Some(Block::Table(t)) = b.body.last() else { panic!("a table") };
+        let paras: Vec<&Paragraph> = t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .filter_map(|c| match c.blocks.first().map(|b| &**b) {
+                Some(Block::Para(p)) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let with = |text: &str| paras.iter().find(|p| p.plain_text().contains(text)).map_or(0, |p| p.objects.len());
+        assert_eq!((with("Apple"), with("Pear")), (1, 0));
+    }
 
     /// A table's borders take the colour most of its rules are painted in; rules far from it and
     /// rules of no known colour don't count.
