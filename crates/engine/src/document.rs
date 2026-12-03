@@ -74,15 +74,16 @@ impl AttachmentIdentity {
     }
 }
 
+pub(crate) type DirectAttachmentReferences = HashMap<AttachmentSource, (u32, u16)>;
+
 /// Reserve one object per direct attachment annotation before an edit can move/delete it.
 /// Identity lookups run the same allocation on a clone; only successful edits retain it.
 /// Existing indirect annotations and their object identities are left alone.
 pub(crate) fn promote_direct_attachments(
     cos: &mut pdfcraft_cos::Document,
-    attachments: &[pdfcraft_render::Attachment],
-) -> Result<Vec<(pdfcraft_render::AttachmentSource, (u32, u16))>, EditError> {
+    attachments: &[Attachment],
+) -> Result<DirectAttachmentReferences, EditError> {
     use pdfcraft_cos::Object;
-    use pdfcraft_render::AttachmentSource;
 
     let mut by_page = std::collections::BTreeMap::<usize, Vec<usize>>::new();
     for attachment in attachments {
@@ -92,11 +93,11 @@ pub(crate) fn promote_direct_attachments(
             by_page.entry(page).or_default().push(index);
         }
     }
+    let mut promoted = DirectAttachmentReferences::new();
     if by_page.is_empty() {
-        return Ok(Vec::new());
+        return Ok(promoted);
     }
     let pages = pdfcraft_annot::page_refs(cos).map_err(|e| EditError::Invalid(e.to_string()))?;
-    let mut promoted = Vec::new();
     for (page, indices) in by_page {
         let reference = *pages.get(page).ok_or_else(|| EditError::Invalid("attachment page is missing".into()))?;
         let object = cos.get(reference);
@@ -117,7 +118,7 @@ pub(crate) fn promote_direct_attachments(
                 Object::Ref(reference) => *reference,
                 _ => return Err(EditError::Invalid("attachment annotation is not a dictionary".into())),
             };
-            promoted.push((AttachmentSource::Annotation { page, index }, (reference.num, reference.generation)));
+            promoted.insert(AttachmentSource::Annotation { page, index }, (reference.num, reference.generation));
         }
         pdfcraft_annot::set_annots(cos, reference, annots).map_err(|e| EditError::Write(e.to_string()))?;
     }
@@ -641,13 +642,13 @@ impl Document {
 
     /// Predict the references reserved before the next edit, without changing the open
     /// document. Only reuse the map within a batch on this exact graph.
-    fn direct_attachment_references(&self) -> HashMap<AttachmentSource, (u32, u16)> {
+    fn direct_attachment_references(&self) -> DirectAttachmentReferences {
         let Some(editor) = &self.editor else { return HashMap::new() };
         if !self.info.attachments.iter().any(|a| a.object.is_none() && matches!(a.source, AttachmentSource::Annotation { .. })) {
             return HashMap::new();
         }
         let mut next = editor.cos.clone();
-        promote_direct_attachments(&mut next, &self.info.attachments).unwrap_or_default().into_iter().collect()
+        promote_direct_attachments(&mut next, &self.info.attachments).unwrap_or_default()
     }
 
     /// Keep only namespaces that current, saved or undo/redo states can still restore.
@@ -683,7 +684,7 @@ impl Document {
         }
     }
 
-    fn attachment_key(&self, attachment: &Attachment, direct: &HashMap<AttachmentSource, (u32, u16)>) -> AttachmentKey {
+    fn attachment_key(&self, attachment: &Attachment, direct: &DirectAttachmentReferences) -> AttachmentKey {
         match (&attachment.source, attachment.object) {
             // The name-tree key also identifies a direct file specification across edits.
             (AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
