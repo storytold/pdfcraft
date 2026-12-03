@@ -1078,9 +1078,7 @@ impl PdfCraftApp {
         let doc = match request.target {
             crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
             crate::tab_windows::WindowOpenTarget::Attachment { doc, identity } => {
-                if let Some(index) = self.session.get(doc).and_then(|parent| {
-                    parent.info.attachments.iter().position(|attachment| parent.attachment_identity(attachment).matches(&identity))
-                }) {
+                if let Some(index) = self.session.get(doc).and_then(|parent| parent.attachment_index(&identity)) {
                     self.attachment_action_here(ctx, doc, index, true);
                 } else {
                     self.notify_tr("The attachment changed before it could be opened; select it again");

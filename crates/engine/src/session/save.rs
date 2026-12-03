@@ -66,7 +66,7 @@ impl Session {
     pub fn mark_saved(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
         let doc = self.doc_mut(id)?;
         let attachment_identities =
-            doc.info.attachments.iter().map(|attachment| (attachment.source.clone(), doc.attachment_identity(attachment))).collect::<Vec<_>>();
+            doc.attachment_identities().map(|(attachment, identity)| ((attachment.source.clone(), attachment.name_tree_index), identity)).collect();
         let mut renumbered = false;
         if let Some(editor) = doc.editor.as_mut() {
             // An encrypted file needs the password it is protected with now (the owner

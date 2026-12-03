@@ -45,6 +45,36 @@ fn deletes_pages(edit: &Edit) -> bool {
     }
 }
 
+/// Comment edits that can remove or shift attachment slots, or change the fallback
+/// name read from an attachment annotation's contents.
+fn affects_annotation_attachments(edit: &Edit, cos: &pdfcraft_cos::Document, attachments: &[pdfcraft_render::Attachment]) -> bool {
+    use pdfcraft_render::AttachmentSource::Annotation;
+    let has_annotation_attachments = || attachments.iter().any(|a| matches!(a.source, Annotation { .. }));
+    match edit {
+        // Removing a comment can remove replies/popups as well and shift a shared /Annots array.
+        Edit::DeleteAnnotation { .. } | Edit::EraseInk { .. } => has_annotation_attachments(),
+        Edit::SetAnnotationContents { page, index, .. } => {
+            if attachments.iter().any(|a| a.source == Annotation { page: *page, index: *index }) {
+                return true;
+            }
+            // Inspection lists only the first slot of a shared annotation. Editing a later
+            // alias still writes to that same dictionary.
+            has_annotation_attachments()
+                && (|| {
+                    let page = *pdfcraft_annot::page_refs(cos).ok()?.get(*page)?;
+                    let page = cos.get(page);
+                    let annots = cos.resolve(page.as_dict()?.get(b"Annots")?);
+                    let annotation = cos.resolve(annots.as_array()?.get(*index)?);
+                    let subtype = cos.resolve(annotation.as_dict()?.get(b"Subtype")?);
+                    Some(subtype.as_name() == Some(b"FileAttachment"))
+                })()
+                .unwrap_or_default()
+        }
+        Edit::Batch { edits, .. } => edits.iter().any(|edit| affects_annotation_attachments(edit, cos, attachments)),
+        _ => false,
+    }
+}
+
 /// Keep edits to the working copy until both the operation and its script callbacks succeed.
 pub(crate) fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     let result = guard(|| run_edit(next, edit, cx))
@@ -182,12 +212,6 @@ impl Session {
         doc.edit_notices.clear();
         let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
-        // Comment insertion/deletion also shifts attachment sources. Keep Full in the
-        // history snapshot so undo restores the list even after its last item was deleted.
-        let mut scope = scope_of(&edit);
-        if scope == Scope::Comments && doc.info.attachments.iter().any(|a| matches!(a.source, pdfcraft_render::AttachmentSource::Annotation { .. })) {
-            scope = Scope::Full;
-        }
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
@@ -203,6 +227,12 @@ impl Session {
         if let Some(p) = editor.cos.permissions() {
             check_permission(&edit, &p)?;
         }
+        // Save the chosen scope in history: undo after deleting the last attachment must
+        // still refresh the attachment list.
+        let mut scope = scope_of(&edit);
+        if scope == Scope::Comments && affects_annotation_attachments(&edit, &editor.cos, &doc.info.attachments) {
+            scope = Scope::CommentsAndAttachments;
+        }
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };
@@ -212,7 +242,10 @@ impl Session {
         }
         let mut next = editor.cos.clone();
         if !crate::document::promote_direct_attachments(&mut next, &doc.info.attachments)?.is_empty() {
-            scope = Scope::Full;
+            scope = match scope {
+                Scope::Comments | Scope::CommentsAndAttachments => Scope::CommentsAndAttachments,
+                _ => Scope::Full,
+            };
         }
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
@@ -306,7 +339,7 @@ impl Session {
         // to date first. The fields whose exit scripts ran are noted once the edit is kept.
         let mut exited: Vec<String> = Vec::new();
         if let Some(tpl) = cx.xfa.clone() {
-            if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+            if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::CommentsAndAttachments | Scope::Content) {
                 let datasets = &mut cx.xfa_datasets;
                 let notes = guard(|| xfa_sync_datasets(&mut next, Some(&tpl), datasets))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
@@ -366,7 +399,7 @@ impl Session {
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
-        if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+        if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::CommentsAndAttachments | Scope::Content) {
             let (tpl, datasets) = (cx.xfa.as_deref(), &mut cx.xfa_datasets);
             xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
@@ -582,7 +615,7 @@ impl Session {
         let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
         // Comment edits, and form edits (a script may change annotation properties), may change
         // annotation dictionaries, invalidating cached appearances.
-        if matches!(scope, Scope::Comments | Scope::Form) {
+        if matches!(scope, Scope::Comments | Scope::CommentsAndAttachments | Scope::Form) {
             editor.appearances.clear();
         }
         let bytes = if editor.cos.is_modified() {
@@ -617,7 +650,14 @@ impl Session {
         let form = Arc::new(form);
         match scope {
             Scope::Metadata => return Ok(()),
-            Scope::Comments => {
+            Scope::Comments | Scope::CommentsAndAttachments => {
+                if scope == Scope::CommentsAndAttachments {
+                    let (mut attachments, portfolio) =
+                        pdfcraft_render::inspect_attachments(&bytes, doc.password.as_deref(), &doc.info.pages).map_err(EditError::Reopen)?;
+                    crate::document::sync_attachment_objects(&editor.cos, &mut attachments);
+                    doc.info.attachments = attachments;
+                    doc.info.portfolio = portfolio;
+                }
                 doc.info.annotations = comment_list(&editor.cos);
                 // Link indexes are positions in /Annots, so comment insertion/deletion can move them.
                 doc.links = OnceLock::new();
@@ -911,7 +951,7 @@ fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
 /// What `edit`, taking `prev` to `next`, wants said: never silent (app-agents.md rule 13).
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
-    let mut notices: Vec<EditNotice> = if matches!(scope_of(edit), Scope::Form | Scope::Comments | Scope::Full) {
+    let mut notices: Vec<EditNotice> = if matches!(scope_of(edit), Scope::Form | Scope::Comments | Scope::CommentsAndAttachments | Scope::Full) {
         guard(|| undrawn_notices(prev, next)).unwrap_or_default().into_iter().map(EditNotice::Undrawn).collect()
     } else {
         Vec::new()
