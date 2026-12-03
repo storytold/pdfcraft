@@ -1,0 +1,88 @@
+name: Verify the shared manual two-sided print workflow
+on:
+  push:
+    branches: [verify/pdfcraft-manual-duplex-4859]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  PDFCRAFT_SYSTEM_FONTS: '0'
+  SHARED_REV: 6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8
+jobs:
+  pdfcraft:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        if: runner.os == 'Linux'
+        with:
+          packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers poppler-utils
+      - name: Choose an isolated build directory on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "pdfcraft-manual-duplex-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Apply the staged plan and retry code to the locked shared revision
+        id: overlay
+        shell: python
+        run: |
+          import base64, json, os, pathlib, subprocess
+          host = next(line[6:] for line in subprocess.check_output(['rustc', '-vV'], text=True).splitlines() if line.startswith('host: '))
+          os.environ['CARGO_HOME'] = str(pathlib.Path(os.environ['RUNNER_TEMP']) / 'manual-duplex-cargo')
+          graph = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', host]))
+          package, = (p for p in graph['packages'] if p['name'] == 'craft-print')
+          crate = pathlib.Path(package['manifest_path']).parent
+          framework = pathlib.Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], cwd=crate, text=True).strip())
+          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=framework, text=True).strip()
+          assert head == os.environ['SHARED_REV'], head
+          patch = base64.b64decode(pathlib.Path('.github/print-probe/manual-duplex.patch.b64').read_bytes())
+          subprocess.run(['git', 'apply', '--check'], cwd=framework, input=patch, check=True)
+          subprocess.run(['git', 'apply'], cwd=framework, input=patch, check=True)
+          subprocess.run(['git', 'diff', '--exit-code', '--', 'Cargo.toml', 'Cargo.lock'], check=True)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              print('CARGO_HOME=' + os.environ['CARGO_HOME'], file=env)
+      - name: Test the actual shared planner and retry module on the locked revision
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          workspace = pathlib.Path(os.environ['CARGO_HOME'])
+          module, = workspace.glob(f'git/checkouts/craft-libs-*/{os.environ["SHARED_REV"][:7]}/crates/print/src/manual_duplex.rs')
+          executable = pathlib.Path(os.environ['RUNNER_TEMP']) / ('shared-tests.exe' if os.name == 'nt' else 'shared-tests')
+          subprocess.run(['rustc', '--edition', '2024', '--test', '-Dwarnings', str(module), '-o', str(executable)], check=True)
+          subprocess.run([str(executable)], check=True)
+      - name: Inspect the command schema and render marked and imposed output from the CLI
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p pdfcraft-cli --no-default-features
+          python3 .github/print-probe/inspect-manual-duplex.py target/debug/pdfcraft-cli manual-duplex-output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && runner.os == 'Linux'
+        with:
+          name: pdfcraft-manual-two-sided-passes
+          path: manual-duplex-output/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Test PDF assembly, headless printing, capabilities and operator retry behavior
+        if: "!cancelled() && steps.overlay.outcome == 'success'"
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pdfcraft-print --lib manual_duplex
+          cargo test --locked -p pdfcraft-automation --test it manual_duplex
+          cargo test --locked -p pdfcraft-ui-egui --lib workflows::print_ui::tests
+          cargo test --locked -p pdfcraft-ui-egui --test it manual_two_sided
