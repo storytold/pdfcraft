@@ -25,56 +25,15 @@ use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_full};
 
 use crate::{PrintError, Sheet};
 
-/// The edge the sheets turn on, as automatic two-sided printing names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Flip {
-    #[default]
-    LongEdge,
-    ShortEdge,
-}
+pub use craft_print::manual_duplex::{Flip, Passes, Side};
 
-/// One side printed in a pass.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Side {
-    /// The page of the print-ready PDF (0-based); `None` for the blank back of the last sheet
-    /// when there is an odd number of sides.
-    pub page: Option<usize>,
-    /// Turned 180° on the sheet (the backs of a short-edge flip).
-    pub turned: bool,
-}
-
-/// The two passes of a manual two-sided print, in the order each is sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Passes {
-    /// The fronts, first sheet first.
-    pub fronts: Vec<Side>,
-    /// The backs, in the order the turned stack feeds the sheets; empty when no sheet has
-    /// anything on its back (one side only).
-    pub backs: Vec<Side>,
-}
-
-/// Plan the passes for `sides` sides of the print-ready PDF.
-///
-/// The backs follow the fronts' sheet order: turning the stack over puts the first sheet printed
-/// on top again. `reverse` sends them last sheet first, for a printer whose stack comes back the
-/// other way round (one that stacks its pages face up); the blank back of an odd count is then
-/// sent first, so the last sheet still gets it. Nothing to print is an error.
+/// Plan the already-imposed sides, retaining PdfCraft's print error wording.
 pub fn plan(sides: usize, flip: Flip, reverse: bool) -> Result<Passes, PrintError> {
-    if sides == 0 {
-        return Err(PrintError::NoPages);
-    }
-    let sheets = sides.div_ceil(2);
-    let fronts = (0..sheets).map(|k| Side { page: Some(k * 2), turned: false }).collect();
-    let mut backs: Vec<Side> = if sides == 1 {
-        Vec::new()
-    } else {
-        // k < sides / 2 rounded up, so k * 2 + 1 cannot overflow.
-        (0..sheets).map(|k| Side { page: Some(k * 2 + 1).filter(|p| *p < sides), turned: flip == Flip::ShortEdge }).collect()
-    };
-    if reverse {
-        backs.reverse();
-    }
-    Ok(Passes { fronts, backs })
+    use craft_print::manual_duplex::PlanError;
+    craft_print::manual_duplex::plan(sides, flip, reverse).map_err(|error| match error {
+        PlanError::NoSides => PrintError::NoPages,
+        PlanError::Allocation => PrintError::Invalid(error.to_string()),
+    })
 }
 
 /// The sheets one pass prints, for what the spooler is told about them (CUPS's orientation,

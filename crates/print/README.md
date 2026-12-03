@@ -29,7 +29,7 @@ spool::submit(&pdf, &spool::Job { printer: None, copies: 2, ..Default::default()
   only; left or right binding; creep compensation, which moves each sheet's pages toward the
   fold by its place from the outside times the creep (points per sheet, up to `MAX_CREEP`),
   clipped at the fold. Headless: `doc_print` with `layout: "booklet"` and `creep`.
-- **Manual two-sided** (#2860), for printers that print one side: `manual_duplex::plan`
+- **Manual two-sided** (#2860), for printers that print one side: shared `craft-print` planning
   splits the laid-out sheets into the fronts and the backs, with a blank back for an odd
   count. Short edge turns each back 180°, and `reverse` sends the backs last sheet first.
   Each pass prints one-sided. The backs need `reverse` when the second pass feeds the last

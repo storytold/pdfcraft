@@ -8,6 +8,9 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::host::{Jobs, Wake};
+use craft::print::manual_duplex::Phase as Waiting;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::print::manual_duplex::{Decision, Delivery};
 use craft::print::ui::HostedPrint;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, HeldOk, Prompt, StackDialog, dialog_id};
@@ -86,8 +89,6 @@ pub(crate) struct RunningPrint {
     pub(crate) printer: String,
     /// `(sent, sheets)`, set by the job as the spooler takes each sheet.
     pub(crate) count: Arc<super::job_count::JobCount>,
-    /// The pass the saved [`SecondSide`] waits on: its answer decides what happens to the backs.
-    pub(crate) second_side: bool,
 }
 
 /// The backs of a manual two-sided print (#2860): the printer, the pass's print-ready PDF and its
@@ -97,16 +98,7 @@ pub(crate) struct SecondSide {
     bytes: Vec<u8>,
     job: spool::Job,
     waiting: Waiting,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Waiting {
-    /// The fronts: their answer enables the window's Continue, and their failing drops the backs.
-    Fronts,
-    /// Nothing: the window's Continue sends the backs.
-    Ready,
-    /// The backs: kept until they reach the spooler, so a failure can send them again.
-    Backs,
+    ticket: Option<u64>,
 }
 
 /// The window asking for the printed stack to be put back, with Continue (print the backs).
@@ -523,7 +515,7 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            if finished.second_side {
+            if self.print_tasks.second_side.as_ref().is_some_and(|side| side.ticket == Some(finished.ticket)) {
                 self.second_side_answered(&finished.printer, done.result, finished.count.read().0 > 0);
             } else {
                 self.report_print_job(&finished.printer, done.result);
@@ -694,7 +686,7 @@ impl PdfCraftApp {
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
-        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count, second_side: false });
+        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
         self.show_print_progress(&printer, None);
         Ok(PrintStart::Sent)
     }
@@ -729,8 +721,9 @@ impl PdfCraftApp {
         let (fronts, front_job, backs) = passes.map_err(|e| e.to_string())?;
         let sent = self.send_to_printer(printer.clone(), fronts, front_job)?;
         if let Some((bytes, job)) = backs {
-            let waiting = if self.wait_on_last_job() { Waiting::Fronts } else { Waiting::Ready };
-            self.print_tasks.second_side = Some(SecondSide { printer, bytes, job, waiting });
+            let ticket = self.last_print_ticket();
+            let waiting = if ticket.is_some() { Waiting::Fronts } else { Waiting::Ready };
+            self.print_tasks.second_side = Some(SecondSide { printer, bytes, job, waiting, ticket });
         }
         Ok(sent)
     }
@@ -752,7 +745,7 @@ impl PdfCraftApp {
         }
         let ready = side.waiting == Waiting::Ready;
         match answer {
-            Some(DialogResult::Ok(())) if ready => {}
+            Some(DialogResult::Ok(())) if side.waiting.begin_backs() => {}
             Some(_) => {
                 self.print_tasks.second_side = None;
                 return;
@@ -773,13 +766,15 @@ impl PdfCraftApp {
         }
         let (printer, bytes, job) = (side.printer.clone(), side.bytes.clone(), side.job.clone());
         match self.send_to_printer(printer, bytes, job) {
-            Ok(_) if self.wait_on_last_job() => {
-                if let Some(side) = &mut self.print_tasks.second_side {
-                    side.waiting = Waiting::Backs;
+            Ok(_) => match self.last_print_ticket() {
+                Some(ticket) => {
+                    if let Some(side) = &mut self.print_tasks.second_side {
+                        side.ticket = Some(ticket);
+                    }
                 }
-            }
-            // Answered already: there is no spooler to wait for.
-            Ok(_) => self.print_tasks.second_side = None,
+                // Answered already: there is no spooler to wait for.
+                None => self.print_tasks.second_side = None,
+            },
             Err(e) => {
                 self.print_tasks.second_side = None;
                 self.notify_error(e);
@@ -797,17 +792,14 @@ impl PdfCraftApp {
         ready && over_print && !answering
     }
 
-    /// Mark the job just sent as the pass the saved backs wait on, and no other. `false` when
-    /// there is no job to wait on.
-    fn wait_on_last_job(&mut self) -> bool {
+    /// Identify the job just sent so a stale receipt cannot advance a newer manual print.
+    fn last_print_ticket(&self) -> Option<u64> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let running = &mut self.print_tasks.running;
-            running.iter_mut().for_each(|r| r.second_side = false);
-            running.last_mut().map(|r| r.second_side = true).is_some()
+            self.print_tasks.running.last().map(|r| r.ticket)
         }
         #[cfg(target_arch = "wasm32")]
-        false
+        None
     }
 
     /// The spooler's answer to the pass the saved backs wait on. Fronts that reached it make the
@@ -817,18 +809,25 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn second_side_answered(&mut self, printer: &str, result: Result<String, String>, partly: bool) {
         let Some(side) = &mut self.print_tasks.second_side else { return self.report_print_job(printer, result) };
-        match (side.waiting, &result) {
-            (Waiting::Backs, Err(e)) if partly => {
+        let delivery = match result {
+            Ok(_) => Delivery::Accepted,
+            Err(_) if partly => Delivery::PossibleOutput,
+            Err(_) => Delivery::Rejected,
+        };
+        match side.waiting.answered(delivery) {
+            Decision::CheckStack => {
+                let error = result.as_ref().err().map_or("", String::as_str);
                 let message = crate::i18n::fmt(
                     tl!("The second side stopped partway: {error}. Part of it may have printed, so check the stack and print the rest again."),
-                    &[("error", e)],
+                    &[("error", error)],
                 );
                 self.print_tasks.second_side = None;
                 self.notify(message);
                 return;
             }
-            (Waiting::Fronts, Ok(_)) | (Waiting::Backs, Err(_)) => side.waiting = Waiting::Ready,
-            _ => self.print_tasks.second_side = None,
+            Decision::OfferBacks => side.ticket = None,
+            Decision::Finish => self.print_tasks.second_side = None,
+            Decision::Ignore => {}
         }
         self.report_print_job(printer, result);
     }
@@ -1176,7 +1175,7 @@ mod tests {
         };
 
         let count = Arc::new(crate::JobCount::default());
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), second_side: false });
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone() });
         app.show_print_progress("Office", None);
         let (started, cancellable) = card(&mut app).expect("a card shows while the job runs");
         assert!(!cancellable);
@@ -1202,12 +1201,7 @@ mod tests {
         assert!(posted.last().is_some_and(|m| m.contains("Office")), "it names the printer: {posted:?}");
 
         // A job the spooler refuses ends its card too, and says why.
-        app.print_tasks.running.push(RunningPrint {
-            ticket: 1,
-            printer: "Office".into(),
-            count: Arc::new(crate::JobCount::default()),
-            second_side: false,
-        });
+        app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
         app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
         jobs.run_all();
         app.poll_print();
@@ -1229,10 +1223,11 @@ mod tests {
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
             let job = PrintDraft::default().job("a.pdf");
-            app.print_tasks.second_side = Some(SecondSide { printer: "Office".into(), bytes: Vec::new(), job, waiting: Waiting::Backs });
+            app.print_tasks.second_side =
+                Some(SecondSide { printer: "Office".into(), bytes: Vec::new(), job, waiting: Waiting::Backs, ticket: Some(0) });
             let count = Arc::new(crate::JobCount::default());
             count.set(sent, 2);
-            app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count, second_side: true });
+            app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count });
             app.print_tasks.jobs.submit(0, Priority::VISIBLE, |_| Err("the printer is offline".into()));
             jobs.run_all();
             app.poll_print();
@@ -1249,6 +1244,43 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_unrelated_receipt_does_not_enable_the_second_pass() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        let active = SecondSide {
+            printer: "Office".into(),
+            bytes: Vec::new(),
+            job: PrintDraft::default().job("a.pdf"),
+            waiting: Waiting::Fronts,
+            ticket: Some(1),
+        };
+        app.print_tasks.second_side = Some(active);
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
+        app.print_tasks.jobs.submit(0, Priority::VISIBLE, |_| Ok("queued".into()));
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(app.print_tasks.second_side.as_ref().map(|side| side.waiting), Some(Waiting::Fronts));
+    }
+
+    #[test]
+    fn manual_two_sided_uses_simplex_on_a_queue_without_automatic_duplex() {
+        let mut draft =
+            PrintDraft { printer: Some("Office".into()), duplex: Some(spool::Duplex::LongEdge), manual_duplex: true, ..Default::default() };
+        draft.two_sided.insert("Office".into(), Some(false));
+        assert!(draft.manual().is_some());
+        assert_eq!(draft.job("a.pdf").duplex, Some(spool::Duplex::Off));
+        draft.handling = Handling::Booklet;
+        assert!(draft.manual().is_none());
+        draft.handling = Handling::Size;
+        draft.printer = Some(crate::web_print::BROWSER_PRINTER.into());
+        assert!(draft.manual().is_none());
+        draft.printer = None;
+        assert!(draft.manual().is_none());
+    }
+
     /// #2860: a second manual two-sided print is refused while the last one's backs are saved, however
     /// far they are: it would take the place of backs whose fronts are printed. They stay saved.
     #[test]
@@ -1256,7 +1288,7 @@ mod tests {
         for waiting in [Waiting::Fronts, Waiting::Ready, Waiting::Backs] {
             let mut app = PdfCraftApp::for_unit_tests();
             let job = PrintDraft::default().job("a.pdf");
-            app.print_tasks.second_side = Some(SecondSide { printer: "Office".into(), bytes: Vec::new(), job: job.clone(), waiting });
+            app.print_tasks.second_side = Some(SecondSide { printer: "Office".into(), bytes: Vec::new(), job: job.clone(), waiting, ticket: None });
             let refused = app.print_first_side("Office".into(), &[], job, &[], Default::default());
             assert!(refused.is_err_and(|e| e.contains("Wait until the second side")));
             assert!(app.print_tasks.second_side.as_ref().is_some_and(|s| s.waiting == waiting));
