@@ -71,6 +71,25 @@ pub(super) fn draw_laid_shaped(
             ShapedScript::Thai => thai_error(e, &c.text),
             ShapedScript::Latin => EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &c.text)),
         })?;
+    // A run the shaped layout leaves as a `Piece::Latin` but that WinAnsi cannot encode (Greek or
+    // Cyrillic) is drawn with the bundled Inter face, embedded, so it is not silently lost to
+    // WinAnsi `?`. The face is added only when a run needs it, so pure Hebrew stays as before.
+    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let needs = laid.iter().any(|(_, _, _, pieces, _)| pieces.iter().any(|p| matches!(p, Piece::Latin(s) if piece_needs_inter_face(s))));
+    let inter: Option<(String, pdfcraft_fonts::pdf::Metrics)> = if needs {
+        match pdfcraft_fonts::document_latin_fonts(t.bold).into_iter().next() {
+            Some(face) => {
+                let name = pdfcraft_fonts::embedding::embed(doc, fonts, face.bytes, face.family).map_err(EditError::Invalid)?;
+                let font = fonts.reference(name.as_bytes()).ok_or_else(|| EditError::Invalid("the bundled face could not be added".into()))?;
+                let dict = doc.dict(&Object::Ref(font)).ok_or_else(|| EditError::Invalid("the bundled face could not be read".into()))?;
+                let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &dict);
+                Some((name, metrics))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     out.extend(format!("BT {}\n", t.fill_op()).bytes());
     if t.char_spacing != 0.0 {
         out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
@@ -89,11 +108,27 @@ pub(super) fn draw_laid_shaped(
         for piece in pieces {
             match piece {
                 Piece::Latin(s) => {
-                    out.extend(format!("/{latin} {} Tf {} Tw 1 0 0 1 {} {} Tm ", n(t.size), n(tw), n(pen), n(y)).bytes());
-                    out.extend(literal(&win_ansi(s)));
-                    out.extend_from_slice(b" Tj\n");
-                    current = None;
-                    pen += latin_width(t, s) + tw * s.matches(' ').count() as f64;
+                    // A run WinAnsi cannot encode (Greek or Cyrillic) is drawn with the bundled Inter
+                    // face; every other run stays on the standard font as before.
+                    let inter_pick = inter.as_ref().filter(|_| piece_needs_inter_face(s));
+                    let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(s));
+                    if let (Some((name, metrics)), Some(encoded)) = (inter_pick, encoded) {
+                        out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
+                        for &b in &encoded {
+                            out.push(HEX_DIGITS[(b >> 4) as usize]);
+                            out.push(HEX_DIGITS[(b & 0x0F) as usize]);
+                        }
+                        out.extend_from_slice(b"> Tj\n");
+                        let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
+                        pen += glyph_w + t.char_spacing * s.chars().count() as f64 + tw * s.matches(' ').count() as f64;
+                        current = None;
+                    } else {
+                        out.extend(format!("/{latin} {} Tf {} Tw 1 0 0 1 {} {} Tm ", n(t.size), n(tw), n(pen), n(y)).bytes());
+                        out.extend(literal(&win_ansi(s)));
+                        out.extend_from_slice(b" Tj\n");
+                        current = None;
+                        pen += latin_width(t, s) + tw * s.matches(' ').count() as f64;
+                    }
                 }
                 Piece::Shaped(clusters) => pen = shaped.show(out, clusters, pen, y, t.size, t.char_spacing, tw, &mut current),
             }
@@ -194,6 +229,13 @@ pub(super) struct DrawnItem {
 /// Thai go to their own shaped face (or are drawn as `?` when it's missing), not the Inter face.
 fn needs_inter_face(t: &AddedText) -> bool {
     t.text.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+}
+
+/// Whether a run the shaped layout leaves as a `Piece::Latin` must be drawn with the bundled Inter
+/// face instead of WinAnsi: it holds a character WinAnsi cannot encode that the shaped face does
+/// not shape (Greek or Cyrillic). WinAnsi-encodable and shaped-script runs stay on WinAnsi.
+fn piece_needs_inter_face(s: &str) -> bool {
+    s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
 }
 
 /// Draw `t` with the bundled Inter face, embedded: its real outlines, for the Latin, Greek and
