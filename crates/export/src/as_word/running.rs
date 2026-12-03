@@ -151,6 +151,24 @@ fn fold_digits(text: &str) -> String {
     out
 }
 
+/// `text` with the page number `page` folded into one `#` where Word's part writes it as a
+/// `PAGE` field (its first run of digits that is the number), its other digits kept: pages whose
+/// parts differ only in their page numbers share one part, and pages whose other numbers differ
+/// (an invoice's own number) don't, as a part shows one page's digits on every page.
+fn fold_page(text: &str, page: usize) -> String {
+    let text = text.trim();
+    let n = page.to_string();
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let at = text
+        .match_indices(n.as_str())
+        .map(|(i, _)| i)
+        .find(|&i| !digit(text.get(..i).and_then(|t| t.chars().next_back())) && !digit(text.get(i + n.len()..).and_then(|t| t.chars().next())));
+    match at {
+        Some(i) => format!("{}#{}", text.get(..i).unwrap_or_default(), text.get(i + n.len()..).unwrap_or_default()),
+        None => text.to_string(),
+    }
+}
+
 /// A font's `/BaseFont` without its subset tag ([`crate::clip::without_subset_tag`]).
 fn face(base_font: &str) -> &str {
     crate::clip::without_subset_tag(base_font)
@@ -381,8 +399,8 @@ pub(crate) fn detect(pages: &[Page]) -> Running {
     running
 }
 
-/// The parts of `band`: the pages whose running items in it are the same (digits folded) share
-/// one. A page past [`MAX_PARTS`] parts keeps its band's items in the body.
+/// The parts of `band`: the pages whose running items in it are the same (page numbers folded,
+/// [`fold_page`]) share one. A page past [`MAX_PARTS`] parts keeps its band's items in the body.
 fn group(pages: &[Page], running: &mut Running, places: &[Vec<Option<u64>>], image_keys: &[Vec<Option<Key>>], band: Band) -> Parts {
     let mut parts = Parts { of_page: vec![None; pages.len()], ..Parts::default() };
     let mut by_content: HashMap<u64, usize> = HashMap::new();
@@ -395,7 +413,7 @@ fn group(pages: &[Page], running: &mut Running, places: &[Vec<Option<u64>>], ima
         let mut layout: Vec<u64> = Vec::new();
         for (j, b) in p.blocks.iter().enumerate().take(MAX_ITEMS) {
             if marked(&running.blocks, j) {
-                content.push((snap(b.rect[1]), snap(b.rect[0]), hash_of(fold_digits(&b.text))));
+                content.push((snap(b.rect[1]), snap(b.rect[0]), hash_of(fold_page(&b.text, i.saturating_add(1)))));
                 layout.extend(places.get(i).and_then(|v| v.get(j)).copied().flatten());
             }
         }
@@ -608,6 +626,23 @@ mod tests {
         assert_eq!(body.blocks.len(), 1);
         assert!(body.images.is_empty());
         assert_eq!(split(&pages[1], &r, 1, Some(Band::Footer)).blocks[0].text, "ACME | Page 2");
+    }
+
+    /// Headers that differ in a number other than the page's (an invoice's own number) are
+    /// running, but each page keeps its own: they don't share a part. Page numbers still do.
+    #[test]
+    fn a_header_with_each_pages_own_number_is_a_part_of_its_own() {
+        let pages: Vec<Page> = [("712", 1), ("883", 2), ("904", 3)]
+            .iter()
+            .map(|(n, p)| page(vec![block(&format!("Invoice {n} | Page {p}"), 770.0), block("Body text of the invoice.", 400.0)], Vec::new()))
+            .collect();
+        let r = detect(&pages);
+        assert!(r.has(Band::Header));
+        assert_eq!(r.parts(Band::Header).sources, [0, 1, 2]);
+        let same: Vec<Page> =
+            (1..=3).map(|p| page(vec![block(&format!("Invoice 712 | Page {p}"), 770.0), block("Body text.", 400.0)], Vec::new())).collect();
+        assert_eq!(detect(&same).parts(Band::Header).sources, [0]);
+        assert_eq!(fold_page("Page 12 of 120", 12), "Page # of 120");
     }
 
     #[test]
