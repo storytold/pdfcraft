@@ -2893,10 +2893,10 @@ fn a_buttons_box_is_the_whole_field_whatever_its_margins() {
 /// body page (and listed a copy of its fields per page).
 #[test]
 fn page_area_without_occur_serves_every_body_page() {
+    // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {
-        format!(
-            r#"<subform name="s{n}" layout="tb"><breakBefore targetType="pageArea" startNew="1"/><field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#
-        )
+        let brk = if n == 1 { "" } else { r#"<breakBefore targetType="pageArea" startNew="1"/>"# };
+        format!(r#"<subform name="s{n}" layout="tb">{brk}<field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#)
     };
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -2933,10 +2933,10 @@ fn page_master_content_repeated_on_each_page_has_its_own_som_index() {
     // One page area (no occur limit) serves three body pages and carries a field in its own
     // master content. Each page's copy of that field gets the page area's instance index, so the
     // three do not share one SOM path (and one data node).
+    // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {
-        format!(
-            r#"<subform name="s{n}" layout="tb"><breakBefore targetType="pageArea" startNew="1"/><field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#
-        )
+        let brk = if n == 1 { "" } else { r#"<breakBefore targetType="pageArea" startNew="1"/>"# };
+        format!(r#"<subform name="s{n}" layout="tb">{brk}<field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#)
     };
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -5432,7 +5432,7 @@ fn embedded_field_values_expand_to_a_bounded_amount_of_text() {
     let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
     let value = "word ".repeat(3_300);
     let run = Run { embed: Some("f".into()), ..Run::default() };
-    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], h_align: None }] };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], ..Default::default() }] };
     let b = text::layout(&rich, Rect::new(0.0, 0.0, 500.0, 0.0), &Para::default(), &face, &|_, _| value.clone());
     let kept: usize = b.spans.iter().map(|s| s.text.len()).sum();
     assert!(kept > 0);
@@ -5829,7 +5829,7 @@ fn named_page_area_breaks_switch_between_portrait_and_landscape_masters() {
         .unwrap_or(0.0);
     assert!(pos_right > 600.0, "f_pos at x=200mm on landscape page is not clipped: {pos_right}");
 
-    // When the very first subform targets Page3, page 1 itself uses Page3 without an extra blank page,
+    // When the very first subform targets Page3 without startNew, page 1 itself uses Page3,
     // `<overflow target="…"/>` directs overflow pages to a named master, and `<breakAfter target="…"/>`
     // switches the following page master.
     let first_landscape = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -5839,7 +5839,7 @@ fn named_page_area_breaks_switch_between_portrait_and_landscape_masters() {
    <pageArea name="Page3" id="PA3"><contentArea x="25mm" y="25mm" w="247mm" h="160mm"/><medium stock="a4" short="210mm" long="297mm" orientation="landscape"/></pageArea>
   </pageSet>
   <subform name="first" layout="tb">
-   <breakBefore target="#pageSet.Page3[0]" targetType="pageArea" startNew="1"/>
+   <breakBefore target="#pageSet.Page3[0]" targetType="pageArea"/>
    <overflow target="pageSet.#PA1"/>
    <breakAfter target="Page3" targetType="pageArea"/>
    <field name="f1" w="220mm" h="100mm"><ui><textEdit/></ui></field>
@@ -6181,10 +6181,10 @@ fn a_row_outside_a_table_keeps_its_minimum_height() {
 /// pages keep the field.
 #[test]
 fn a_script_hiding_master_content_on_one_page_hides_it_there_only() {
+    // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {
-        format!(
-            r#"<subform name="s{n}" layout="tb"><breakBefore targetType="pageArea" startNew="1"/><field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#
-        )
+        let brk = if n == 1 { "" } else { r#"<breakBefore targetType="pageArea" startNew="1"/>"# };
+        format!(r#"<subform name="s{n}" layout="tb">{brk}<field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#)
     };
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>

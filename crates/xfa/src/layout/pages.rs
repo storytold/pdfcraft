@@ -1,12 +1,62 @@
 #[cfg(test)]
 use super::EMBED_COPIED;
 use super::items::{Item, Page, UNDERLINE_DROP};
+use super::leaders::BreakExtras;
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
-    PageArea, PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
+    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
 
+/// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
+#[derive(Clone, Copy)]
+pub(super) struct TargetKeys<'a> {
+    raw: &'a str,
+    leaf: &'a str,
+    /// The last part is an `#id` (`#PA1`, `pageSet.#PA1`): only an `id` matches. In
+    /// `#pageSet.Page3[0]` the `#` starts a SOM path and the last part is a name.
+    by_id: bool,
+}
+
+impl<'a> TargetKeys<'a> {
+    pub(super) fn of(target: &'a str) -> Option<Self> {
+        let raw = target.trim().trim_start_matches('#');
+        let last = target.trim().rsplit('.').next().unwrap_or(raw).trim();
+        let by_id = last.starts_with('#');
+        let leaf = last.split('[').next().unwrap_or(last).trim().trim_start_matches('#');
+        (!leaf.is_empty()).then_some(TargetKeys { raw, leaf, by_id })
+    }
+
+    /// Whether an object with this `name` and `id` is the one named. A plain name also matches
+    /// an `id`, as a name-only lookup would miss an object that has only an id.
+    pub(super) fn names(&self, name: Option<&str>, id: Option<&str>) -> bool {
+        [self.leaf, self.raw].iter().any(|k| id == Some(k) || (!self.by_id && name == Some(k)))
+    }
+}
+
+/// Where a break moves the flow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Dest {
+    /// The next content area, or a new page after the last.
+    Next,
+    /// A new page, of the page area untargeted pages use.
+    Page,
+    /// A new page of page area `0`.
+    PageOf(usize),
+    /// Content area `1` of page area `0`: later on this page when it is one, else a new page.
+    Content(usize, usize),
+}
+
 impl Layouter<'_> {
+    /// The paragraph defaults the template's outermost containers inherit.
+    pub(super) fn root_para(&self) -> Para {
+        Para {
+            percent_basis: self.options.percent_basis,
+            adjacent_margins: self.options.adjacent_margins,
+            unitless_line_height: self.options.unitless_line_height,
+            ..Para::default()
+        }
+    }
+
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
         let m = msg.into();
         if self.warned.insert(m.clone()) && self.warnings.len() < 100 {
@@ -117,18 +167,16 @@ impl Layouter<'_> {
     /// Find the `pageArea` index matching a `target` attribute (by `name` or `#id`, or the final
     /// SOM segment), preferring an area whose `occur_max` is not yet exhausted.
     pub(super) fn find_page_area(&self, target: &str) -> Option<usize> {
-        let raw = target.trim().trim_start_matches('#');
-        let leaf = raw.rsplit('.').next().unwrap_or(raw).split('[').next().unwrap_or(raw).trim().trim_start_matches('#');
-        if leaf.is_empty() {
-            return None;
-        }
-        let matches = |a: &PageArea| {
-            a.name.as_deref() == Some(leaf) || a.id.as_deref() == Some(leaf) || a.name.as_deref() == Some(raw) || a.id.as_deref() == Some(raw)
-        };
+        let keys = TargetKeys::of(target)?;
         (0..self.areas.len()).find(|&i| {
             let Some(area) = self.areas.get(i) else { return false };
-            matches(area) && area.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))
+            keys.names(area.name.as_deref(), area.id.as_deref()) && self.area_left(i)
         })
+    }
+
+    /// Whether page area `idx` may start another page (its `occur max` is not used up).
+    pub(super) fn area_left(&self, idx: usize) -> bool {
+        self.areas.get(idx).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(idx).is_some_and(|u| *u < m)))
     }
 
     /// Remember an explicit break target for later untargeted pages. A later explicit break
@@ -152,8 +200,10 @@ impl Layouter<'_> {
     }
 
     /// Replace the current page when nothing from the flow has been placed on it yet and a
-    /// subform's `breakBefore` targets a different `pageArea` `idx`.
-    pub(super) fn switch_empty_page(&mut self, idx: usize) -> Result<(), XfaError> {
+    /// subform's `breakBefore` targets a different `pageArea` `idx`, entering its content area
+    /// `content` before the open subforms take their top margins there, then laying the break's
+    /// incoming leader or trailer.
+    pub(super) fn switch_empty_page(&mut self, idx: usize, content: usize) -> Result<(), XfaError> {
         if let Some(c) = &self.cur
             && let Some(u) = self.uses.get_mut(c.area)
         {
@@ -174,6 +224,9 @@ impl Layouter<'_> {
             }
         }
         self.new_page_of(idx)?;
+        if content > 0 {
+            self.enter_content(content);
+        }
         let (rect, y, _) = self.cursor();
         let mut room = (rect.bottom() - y).max(0.0);
         for i in 0..self.frames.len() {
@@ -184,7 +237,12 @@ impl Layouter<'_> {
             room = (room - top).max(0.0);
             self.advance(top);
         }
-        Ok(())
+        // The page left held nothing and is gone, so only the half of a break's leader and
+        // trailer that goes on the new page is laid ([`Self::lay_break_extras`]).
+        match self.break_extras.take() {
+            Some(e) => self.lay_break_extras(&e, false),
+            None => Ok(()),
+        }
     }
 
     /// Once the body has been laid out, give every page area that has been used fewer times than
@@ -201,7 +259,7 @@ impl Layouter<'_> {
 
     /// Start a page from page area `idx`.
     fn new_page_of(&mut self, idx: usize) -> Result<(), XfaError> {
-        let old_area = self.cursor().0;
+        let old_area = self.cur.as_ref().map_or_else(|| self.cursor().0, |c| c.rect);
         if self.pages.len() >= MAX_PAGES {
             return Err(XfaError::TooLarge(format!("the form lays out to more than {MAX_PAGES} pages")));
         }
@@ -224,7 +282,7 @@ impl Layouter<'_> {
         // box) has a path of its own per page rather than every page sharing `[0]`.
         let instance = self.uses.get(idx).map_or(0, |u| u.saturating_sub(1));
         let ctx =
-            Ctx { font: Font::default(), para: Para::default(), som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default() };
+            Ctx { font: Font::default(), para: self.root_para(), som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default() };
         let page_rect = Rect::new(0.0, 0.0, area.width, area.height);
         // What scripts set on this page's master content (a button hidden on this page only) goes
         // on a copy of it for this page; other pages keep the template's.
@@ -249,17 +307,22 @@ impl Layouter<'_> {
 
     /// Move to the next content area, or the next page.
     pub(super) fn next_area(&mut self) -> Result<(), XfaError> {
-        if let Some(c) = &self.cur
-            && let Some(area) = self.areas.get(c.area)
-            && let Some(next) = area.content.get(c.content + 1).copied()
-        {
-            let i = c.content + 1;
-            let old_area = c.rect;
-            self.cur = Some(Cursor { area: c.area, content: i, rect: next, y: next.y, placed: false });
-            self.refresh_frame_widths(old_area);
+        let next = self.cur.as_ref().map(|c| c.content.saturating_add(1));
+        if next.is_some_and(|i| self.enter_content(i)) {
             return Ok(());
         }
         self.new_page()
+    }
+
+    /// Move to content area `i` of the current page, from its top; `false` when the page has no
+    /// such area.
+    pub(super) fn enter_content(&mut self, i: usize) -> bool {
+        let Some(c) = &self.cur else { return false };
+        let Some(next) = self.areas.get(c.area).and_then(|a| a.content.get(i)).copied() else { return false };
+        let old_area = c.rect;
+        self.cur = Some(Cursor { area: c.area, content: i, rect: next, y: next.y, placed: false });
+        self.refresh_frame_widths(old_area);
+        true
     }
 
     /// Refresh outer frames before their children, preserving each parent's available width
@@ -281,8 +344,16 @@ impl Layouter<'_> {
     /// placed in it; before the first page, an empty letter-size page from its top.
     pub(super) fn cursor(&self) -> (Rect, f64, bool) {
         match &self.cur {
-            Some(c) => (c.rect, c.y, c.placed),
-            None => (Rect::new(0.0, 0.0, 612.0, 792.0), 0.0, false),
+            Some(c) => {
+                // Room kept for the next overflow's trailers, unless they would take it all.
+                let mut rect = c.rect;
+                let reserve = self.trailer_reserve();
+                if reserve > 0.0 && reserve < rect.h {
+                    rect.h -= reserve;
+                }
+                (rect, c.y, c.placed)
+            }
+            None => (super::no_page_rect(), 0.0, false),
         }
     }
 
@@ -298,7 +369,7 @@ impl Layouter<'_> {
     }
 
     /// Whether page `page` (an index) got anything from item `at` on.
-    fn has_items_from(&self, page: usize, at: usize) -> bool {
+    pub(super) fn has_items_from(&self, page: usize, at: usize) -> bool {
         self.pages.get(page).is_some_and(|p| p.items.len() > at)
     }
 
@@ -310,11 +381,46 @@ impl Layouter<'_> {
     /// leave of the new area: a child that fits a fresh area but not after the margins would
     /// otherwise run past its bottom, out of its border. `to_page` moves to a new page instead (a
     /// child's own page break), which breaks the subforms around it the same way.
+    /// A break this way that is not a page break is an overflow: it lays out the overflow
+    /// trailers and leaders ([`Self::lay_overflow`]).
     pub(super) fn break_frames(&mut self, need: f64, to_page: bool) -> Result<(), XfaError> {
-        self.break_frames_to(need, to_page, None)
+        if to_page {
+            return self.break_frames_to(need, true, None);
+        }
+        self.break_frames_as(need, Dest::Next, true)
     }
 
     pub(super) fn break_frames_to(&mut self, need: f64, to_page: bool, target_area: Option<usize>) -> Result<(), XfaError> {
+        let dest = match target_area {
+            Some(idx) => Dest::PageOf(idx),
+            None if to_page => Dest::Page,
+            None => Dest::Next,
+        };
+        self.break_frames_into(need, dest)
+    }
+
+    /// [`Self::break_frames`] to `dest`, an explicit break, with the leader and trailer it has
+    /// ([`Self::ready_break_extras`]).
+    pub(super) fn break_frames_into(&mut self, need: f64, dest: Dest) -> Result<(), XfaError> {
+        self.break_frames_as(need, dest, false)
+    }
+
+    /// [`Self::break_frames_into`]; `overflow`: the content did not fit.
+    fn break_frames_as(&mut self, need: f64, dest: Dest, overflow: bool) -> Result<(), XfaError> {
+        let reserving = std::mem::replace(&mut self.reserving, false);
+        let extras = self.break_extras.take();
+        let broke = self.break_frames_round(need, dest, overflow, extras.as_ref());
+        self.reserving = reserving;
+        broke
+    }
+
+    /// [`Self::break_frames_as`] with the trailers laid out before the move and the leaders after.
+    fn break_frames_round(&mut self, need: f64, dest: Dest, overflow: bool, extras: Option<&BreakExtras<'_>>) -> Result<(), XfaError> {
+        let cut = if overflow { self.overflow_cut() } else { None };
+        match extras {
+            Some(e) => self.lay_break_extras(e, true)?,
+            None => self.lay_overflow(false, cut)?,
+        }
         let (rect, mut y, _) = self.cursor();
         let page = self.pages.len().saturating_sub(1);
         let here: Vec<bool> = self.frames.iter().map(|f| self.on_area(&f.part)).collect();
@@ -327,13 +433,7 @@ impl Layouter<'_> {
                 f.parts.push((page, f.part.items, Rect::new(f.x, f.part.y, f.w, y - f.part.y)));
             }
         }
-        if let Some(idx) = target_area {
-            self.new_page_of(idx)?;
-        } else if to_page {
-            self.new_page()?;
-        } else {
-            self.next_area()?;
-        }
+        self.move_to(dest)?;
         let (rect, y, _) = self.cursor();
         let mut room = (rect.bottom() - y - need).max(0.0);
         for i in 0..self.frames.len() {
@@ -346,7 +446,30 @@ impl Layouter<'_> {
             room = (room - top).max(0.0);
             self.advance(top);
         }
-        Ok(())
+        match extras {
+            Some(e) => self.lay_break_extras(e, false),
+            None => self.lay_overflow(true, cut),
+        }
+    }
+
+    /// Move the flow to `dest`, leaving frames as they are.
+    pub(super) fn move_to(&mut self, dest: Dest) -> Result<(), XfaError> {
+        match dest {
+            Dest::Next => self.next_area(),
+            Dest::Page => self.new_page(),
+            Dest::PageOf(idx) => self.new_page_of(idx),
+            Dest::Content(idx, i) => {
+                let later_here = self.cur.as_ref().is_some_and(|c| c.area == idx && i > c.content);
+                if !(later_here && self.enter_content(i)) {
+                    self.new_page_of(idx)?;
+                    // A page area's first content area is where a new page starts already.
+                    if i > 0 {
+                        self.enter_content(i);
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     /// The bottom margins of the flowed subforms being laid out, which a break leaves below their
