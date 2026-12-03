@@ -21,7 +21,8 @@ pub(crate) const THIN: f64 = 2.0;
 
 /// The page's ruled lines, each as its box `[x0, y0, x1, y1]` in default user space (`x0 <= x1`,
 /// `y0 <= y1`; a stroke has zero thickness): horizontal and vertical straight segments of stroked
-/// paths (rectangle edges included) and filled rectangles at most two points thick. Curves,
+/// paths (rectangle edges included) and filled rectangles at most two points thick (also when
+/// `B` or `b` strokes them, which gives both records). Curves,
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
@@ -179,6 +180,10 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
                 if closes && let (Some(a), Some(b)) = (at, start) {
                     segments.push([a, b]);
                 }
+                // `B` and `b` fill the path before they stroke it: a thin bar's fill is a rule too.
+                if matches!(op.op.as_slice(), b"B" | b"B*" | b"b" | b"b*") {
+                    out.extend(rects.iter().filter_map(thin_bar).map(|rect| bar(rect, fill.1)));
+                }
                 let edges = rects.iter().flat_map(|q| [[q[0], q[1]], [q[1], q[2]], [q[2], q[3]], [q[3], q[0]]]);
                 if stroke_alpha > 0.0 {
                     out.extend(
@@ -192,11 +197,7 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"f" | b"F" | b"f*" => {
-                out.extend(rects.iter().filter_map(thin_bar).map(|rect| PaintedRule {
-                    rect,
-                    color: fill.1,
-                    width: (rect[2] - rect[0]).min(rect[3] - rect[1]),
-                }));
+                out.extend(rects.iter().filter_map(thin_bar).map(|rect| bar(rect, fill.1)));
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"n" => (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None),
@@ -205,6 +206,11 @@ pub fn painted_rules_of(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<
     }
     out.truncate(MAX_RULES);
     Ok(out)
+}
+
+/// The rule a thin filled bar with box `rect` makes, in `color`: as thick as the bar.
+fn bar(rect: [f64; 4], color: Option<Rgb>) -> PaintedRule {
+    PaintedRule { rect, color, width: (rect[2] - rect[0]).min(rect[3] - rect[1]) }
 }
 
 /// How thick a line `line_width` wide in user space, stroked under `ctm`, is across the segment

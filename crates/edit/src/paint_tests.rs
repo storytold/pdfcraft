@@ -94,3 +94,19 @@ fn ruled_lines_are_as_thick_as_the_line_across_them() {
     let rules: Vec<([f64; 4], f64)> = crate::painted_rules(&doc, 0).unwrap().iter().map(|r| (r.rect, r.width)).collect();
     assert_eq!(rules, [([9.0, 10.0, 99.0, 10.0], 2.0), ([45.0, 20.0, 45.0, 40.0], 18.0), ([0.0, 50.0, 50.0, 50.0], 3.0)]);
 }
+
+/// A thin bar filled and stroked (`B`) keeps its fill as a rule of its own, in the fill colour,
+/// beside the rules its stroke draws.
+#[test]
+fn a_thin_bar_filled_and_stroked_keeps_its_fill() {
+    let doc = painted("1 0 0 rg 0 0 1 RG 0 w 10 10 40 1 re B", Dict::new());
+    let rules: Vec<([f64; 4], Option<[f64; 3]>)> = crate::painted_rules(&doc, 0).unwrap().iter().map(|r| (r.rect, r.color)).collect();
+    assert_eq!(
+        rules,
+        [
+            ([10.0, 10.0, 50.0, 11.0], Some([1.0, 0.0, 0.0])),
+            ([10.0, 10.0, 50.0, 10.0], Some([0.0, 0.0, 1.0])),
+            ([10.0, 11.0, 50.0, 11.0], Some([0.0, 0.0, 1.0])),
+        ]
+    );
+}
