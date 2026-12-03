@@ -192,7 +192,7 @@ fn rtf_body_text_is_set_in_the_word_exports_body_face() {
     let named = table.split(&format!(r"{{\f{deff}\")).nth(1).and_then(|e| e.split_once(' ')).and_then(|(_, n)| n.split(';').next());
     assert_eq!(named, Some(word), r"\deff{deff}: {out}");
     // The body text names no font of its own.
-    let at = out.find("Body text after the picture").unwrap_or_default();
+    let at = out.find("Body text after the picture").expect("the body text is in the RTF");
     let para = out.get(..at).and_then(|p| p.rsplit(r"\pard").next()).unwrap_or_default();
     assert!(!para.split(r"\f").skip(1).any(|c| c.starts_with(|c: char| c.is_ascii_digit())), "{para}");
 }
@@ -4881,7 +4881,7 @@ fn a_three_column_page_is_three_word_columns() {
     let widths: Vec<f64> = xml.split("<w:col w:w=\"").skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect();
     assert_eq!(widths.len(), 3, "{xml}");
     assert!(widths.iter().zip(THREE).all(|(w, [x0, x1])| (w / 20.0 - (x1 - x0)).abs() <= 1.0), "{widths:?}");
-    let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
+    let at = |s: &str| xml.find(s).unwrap_or_else(|| panic!("{s} is in the export"));
     assert!(at("Column 0 line 35") < at("Column 1 line 0"), "the first column, then the second");
     assert!(at("Column 1 line 35") < at("Column 2 line 0"), "the second column, then the third");
     let doc = craft_docx::read(&zip).unwrap();
