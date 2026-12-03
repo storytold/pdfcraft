@@ -1,0 +1,24 @@
+name: Inspect allowlisted Konica colour feature names for craft-libs 4867
+on:
+  push:
+    branches: [verify/pdfcraft-konica-colour-ticket-4867]
+permissions:
+  contents: read
+jobs:
+  qnames:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect dry PrintTicket transformations
+        run: ./.github/qa/konica-colour-probe-setup.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rc-konica-colour-qnames
+          path: |
+            gui-captures/colour-qnames.json
+            gui-captures/driver.json
+            gui-captures/signature.json
