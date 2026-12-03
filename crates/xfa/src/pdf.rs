@@ -1121,13 +1121,21 @@ fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
 }
 
 /// The pages under `pages`, in reading order: a `/Pages` node's kids, nested ones descended,
-/// up to the bound the other page searches here use.
-fn page_list(doc: &Document, pages: ObjRef) -> Vec<ObjRef> {
+/// up to the bound the other page searches here use. A tree that lists a node twice (a cycle)
+/// or holds more than [`MAX_PAGES_SEARCHED`] pages is an error: the list would be short, and a
+/// destination naming a page it omits would keep a stale reference.
+fn page_list(doc: &Document, pages: ObjRef) -> Result<Vec<ObjRef>, XfaError> {
     let mut out = Vec::new();
+    let mut seen: HashSet<ObjRef> = HashSet::new();
     let mut stack = vec![pages];
     while let Some(r) = stack.pop() {
         if out.len() >= MAX_PAGES_SEARCHED {
-            break;
+            return Err(XfaError::TooLarge(format!(
+                "the document's page tree holds more than {MAX_PAGES_SEARCHED} pages; its bookmarks and named destinations would not be remapped"
+            )));
+        }
+        if !seen.insert(r) {
+            return Err(XfaError::Malformed("the document's page tree lists a node twice".into()));
         }
         let obj = doc.get(r);
         let Some(d) = obj.as_dict() else {
@@ -1142,7 +1150,7 @@ fn page_list(doc: &Document, pages: ObjRef) -> Vec<ObjRef> {
             out.push(r);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Write laid-out `form` into `doc`: its pages replace the document's, its widgets join the
@@ -1167,7 +1175,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     let images = earlier_images(doc, pages_ref);
     // The pages this pass replaces, in order: bookmarks and named destinations that name them
     // are pointed at the replacements, by page position, after the new pages are written.
-    let old_pages = page_list(doc, pages_ref);
+    let old_pages = page_list(doc, pages_ref)?;
     let (signed, taken) = existing_fields(doc, &catalog);
     let groups = earlier_groups(doc, &catalog);
     let mut em = Emitter {
@@ -1225,7 +1233,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         d.set(b"Count".to_vec(), Object::Int(count as i64));
         d.remove(b"Parent");
     })?;
-    catalog_changed |= remap_destinations(doc, &mut catalog, &old_pages, &new_pages);
+    catalog_changed |= remap_destinations(doc, &mut catalog, &old_pages, &new_pages)?;
     // AcroForm: keep what is there (the XFA packets above all), add our fields and fonts.
     let acro_ref = catalog.get(b"AcroForm").and_then(Object::as_ref);
     let mut acro = match catalog.get(b"AcroForm") {
@@ -1285,20 +1293,28 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
 /// document had) maps to `new` by page position, and a destination that named a page the
 /// layout dropped is pointed at the last page written (the form shrank). A destination that
 /// named a page the layout left alone, or a target that is not a page, is left alone.
-/// Returns whether `catalog` itself changed (a direct `/Dests` or `/Names`).
-fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], new: &[ObjRef]) -> bool {
+/// A bookmark list or name tree past [`MAX_PAGES_SEARCHED`], or a destination or name tree
+/// that refers to itself, is an error before anything is replaced. Returns whether `catalog`
+/// itself changed (a direct `/Dests` or `/Names`).
+fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], new: &[ObjRef]) -> Result<bool, XfaError> {
     if old.is_empty() {
-        return false;
+        return Ok(false);
     }
     let Some(&last) = new.last() else {
-        return false;
+        return Ok(false);
     };
     let map: HashMap<ObjRef, ObjRef> = old.iter().enumerate().map(|(i, o)| (*o, if i < new.len() { new[i] } else { last })).collect();
     let mut catalog_changed = false;
     // /Dests: the named destinations, direct or indirect.
     let dests_at = catalog.get(b"Dests").and_then(Object::as_ref);
     if let Some(mut dests) = catalog.get(b"Dests").map(|d| doc.resolve(d)).and_then(|d| d.as_dict().cloned()) {
-        let updates: Vec<(Vec<u8>, Object)> = dests.iter().filter_map(|(name, v)| remap_dest(doc, v, &map).map(|new| (name.clone(), new))).collect();
+        let mut updates: Vec<(Vec<u8>, Object)> = Vec::new();
+        for (name, v) in dests.iter() {
+            let mut seen = HashSet::new();
+            if let Some(new) = remap_dest(doc, v, &map, &mut seen)? {
+                updates.push((name.clone(), new));
+            }
+        }
         if !updates.is_empty() {
             for (name, new) in updates {
                 dests.set(name, new);
@@ -1312,18 +1328,29 @@ fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], ne
             }
         }
     }
-    // /Outlines: the bookmark items, from /First (each item's /Kids too).
+    // /Outlines: the bookmark items, from /First (each item's /Next, /First and /Kids too).
     let first = catalog.get(b"Outlines").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"First")).and_then(Object::as_ref));
     if let Some(first) = first {
         let mut items = Vec::new();
+        let mut seen: HashSet<ObjRef> = HashSet::new();
         let mut stack = vec![first];
         while let Some(r) = stack.pop() {
             if items.len() >= MAX_PAGES_SEARCHED {
-                break;
+                return Err(XfaError::TooLarge(format!(
+                    "the document's bookmarks hold more than {MAX_PAGES_SEARCHED} items; they would not all be remapped"
+                )));
+            }
+            // Listed twice (its /Kids and /First both name it): remapped once.
+            if !seen.insert(r) {
+                continue;
             }
             items.push(r);
             if let Some(next) = doc.get(r).as_dict().and_then(|d| d.get(b"Next")).and_then(Object::as_ref) {
                 stack.push(next);
+            }
+            // A child, the spec's way: the item's /First.
+            if let Some(child) = doc.get(r).as_dict().and_then(|d| d.get(b"First")).and_then(Object::as_ref) {
+                stack.push(child);
             }
             let kids =
                 doc.get(r).as_dict().and_then(|d| d.get(b"Kids")).map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
@@ -1336,32 +1363,37 @@ fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], ne
                 continue;
             };
             let mut changed = false;
-            if let Some(dest) = d.get(b"Dest")
-                && let Some(new) = remap_dest(doc, dest, &map)
-            {
-                d.set(b"Dest".to_vec(), new);
-                changed = true;
+            if let Some(dest) = d.get(b"Dest") {
+                let mut seen = HashSet::new();
+                if let Some(new) = remap_dest(doc, dest, &map, &mut seen)? {
+                    d.set(b"Dest".to_vec(), new);
+                    changed = true;
+                }
             }
-            if let Some(a) = d.get(b"A")
-                && let Some(new) = remap_action(doc, a, &map)
-            {
-                d.set(b"A".to_vec(), new);
-                changed = true;
+            if let Some(a) = d.get(b"A") {
+                let mut seen = HashSet::new();
+                if let Some(new) = remap_action(doc, a, &map, &mut seen)? {
+                    d.set(b"A".to_vec(), new);
+                    changed = true;
+                }
             }
             if changed {
                 doc.set(r, Object::Dict(d));
             }
         }
     }
-    // /Names: the Dests and Pages categories, a tree each.
+    // /Names: the Dests and Pages categories, a tree each: the Dests one's values are
+    // destinations, the Pages one's are page references.
     let names_at = catalog.get(b"Names").and_then(Object::as_ref);
     if let Some(mut names) = catalog.get(b"Names").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) {
         let mut updates: Vec<(Vec<u8>, Object)> = Vec::new();
         for (cat, node) in names.iter() {
-            if (cat.as_slice() == b"Dests" || cat.as_slice() == b"Pages")
-                && let Some(new) = remap_name_tree(doc, node, &map)
-            {
-                updates.push((cat.clone(), new));
+            let pages = cat.as_slice() == b"Pages";
+            if cat.as_slice() == b"Dests" || pages {
+                let mut seen = HashSet::new();
+                if let Some(new) = remap_name_tree(doc, node, &map, &mut seen, pages)? {
+                    updates.push((cat.clone(), new));
+                }
             }
         }
         if !updates.is_empty() {
@@ -1377,14 +1409,15 @@ fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], ne
             }
         }
     }
-    catalog_changed
+    Ok(catalog_changed)
 }
 
 /// Remap the page a destination value names through `map`: an array whose first element
 /// names a page, a dictionary with `/D`, or an indirect reference to either. An indirect one
 /// is updated where it is, so nothing comes back for the caller to put back. A string is a
-/// name in the document's `/Dests` (remapped there first), so it is left alone.
-fn remap_dest(doc: &mut Document, v: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+/// name in the document's `/Dests` (remapped there first), so it is left alone. `seen`
+/// holds the references this value's `/D` chain has followed: a repeat is a cycle, an error.
+fn remap_dest(doc: &mut Document, v: &Object, map: &HashMap<ObjRef, ObjRef>, seen: &mut HashSet<ObjRef>) -> Result<Option<Object>, XfaError> {
     match v {
         Object::Array(a) => {
             let mut a = a.clone();
@@ -1392,64 +1425,108 @@ fn remap_dest(doc: &mut Document, v: &Object, map: &HashMap<ObjRef, ObjRef>) -> 
                 a[0] = Object::Ref(*t);
                 true
             });
-            changed.then_some(Object::Array(a))
+            Ok(changed.then_some(Object::Array(a)))
         }
-        Object::Dict(d) => d.get(b"D").and_then(|dest| remap_dest(doc, dest, map)).map(|new| {
+        Object::Dict(d) => {
+            let Some(dest) = d.get(b"D") else {
+                return Ok(None);
+            };
+            let Some(new) = remap_dest(doc, dest, map, seen)? else {
+                return Ok(None);
+            };
             let mut d = d.clone();
             d.set(b"D".to_vec(), new);
-            Object::Dict(d)
-        }),
+            Ok(Some(Object::Dict(d)))
+        }
         Object::Ref(r) => {
+            if !seen.insert(*r) {
+                return Err(XfaError::Malformed("a destination's /D chain is cyclic".into()));
+            }
             let resolved = doc.resolve(v);
             match &*resolved {
                 Object::Array(_) | Object::Dict(_) => {
-                    if let Some(new) = remap_dest(doc, &resolved, map) {
+                    if let Some(new) = remap_dest(doc, &resolved, map, seen)? {
                         doc.set(*r, new);
                     }
                 }
                 _ => {}
             }
-            None
+            Ok(None)
         }
-        _ => None,
+        _ => Ok(None),
     }
+}
+
+/// Remap the page a `/Pages` name tree value names through `map`: it is a page reference,
+/// remapped where it is.
+fn remap_page_ref(v: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+    v.as_ref().and_then(|r| map.get(&r)).map(|t| Object::Ref(*t))
 }
 
 /// Remap the `/D` of a `GoTo` action through `map`; an indirect action is updated where it
 /// is, so nothing comes back for the caller to put back.
-fn remap_action(doc: &mut Document, a: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+fn remap_action(doc: &mut Document, a: &Object, map: &HashMap<ObjRef, ObjRef>, seen: &mut HashSet<ObjRef>) -> Result<Option<Object>, XfaError> {
     let resolved = doc.resolve(a);
-    let mut d = resolved.as_dict()?.clone();
+    let Some(d) = resolved.as_dict() else {
+        return Ok(None);
+    };
+    let mut d = d.clone();
     if d.name(b"S") != Some(b"GoTo") {
-        return None;
+        return Ok(None);
     }
-    let dest = d.get(b"D")?;
-    let new = remap_dest(doc, dest, map)?;
+    let Some(dest) = d.get(b"D") else {
+        return Ok(None);
+    };
+    let Some(new) = remap_dest(doc, dest, map, seen)? else {
+        return Ok(None);
+    };
     d.set(b"D".to_vec(), new);
     match a.as_ref() {
         Some(r) => {
             doc.set(r, Object::Dict(d));
-            None
+            Ok(None)
         }
-        None => Some(Object::Dict(d)),
+        None => Ok(Some(Object::Dict(d))),
     }
 }
 
-/// Remap the destinations in a name tree node through `map`; an indirect node is updated
-/// where it is, so nothing comes back for the caller to put back. A direct one comes back
-/// for the caller (the `/Names` dictionary) to put back.
-fn remap_name_tree(doc: &mut Document, node: &Object, map: &HashMap<ObjRef, ObjRef>) -> Option<Object> {
+/// Remap the values in a name tree node through `map` (destinations, or page references
+/// where `pages`); an indirect node is updated where it is, so nothing comes back for the
+/// caller to put back. A direct one comes back for the caller (the `/Names` dictionary) to
+/// put back. `seen` holds the nodes this walk has reached: a repeat is a `/Kids` cycle, an
+/// error.
+fn remap_name_tree(
+    doc: &mut Document,
+    node: &Object,
+    map: &HashMap<ObjRef, ObjRef>,
+    seen: &mut HashSet<ObjRef>,
+    pages: bool,
+) -> Result<Option<Object>, XfaError> {
+    if let Some(r) = node.as_ref()
+        && !seen.insert(r)
+    {
+        return Err(XfaError::Malformed("a name tree's /Kids chain is cyclic".into()));
+    }
     let resolved = doc.resolve(node);
-    let mut d = resolved.as_dict()?.clone();
+    let Some(d) = resolved.as_dict() else {
+        return Ok(None);
+    };
+    let mut d = d.clone();
     let mut changed = false;
     if let Some(names) = d.get(b"Names").map(|n| doc.resolve(n)).and_then(|n| n.as_array().cloned()) {
         let mut names = names;
         for i in (0..names.len() / 2 * 2).step_by(2) {
-            if let Some(v) = names.get(i + 1)
-                && let Some(new) = remap_dest(doc, v, map)
-            {
-                names[i + 1] = new;
-                changed = true;
+            if let Some(v) = names.get(i + 1) {
+                let new = if pages {
+                    remap_page_ref(v, map)
+                } else {
+                    let mut value_seen = HashSet::new();
+                    remap_dest(doc, v, map, &mut value_seen)?
+                };
+                if let Some(new) = new {
+                    names[i + 1] = new;
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -1463,7 +1540,7 @@ fn remap_name_tree(doc: &mut Document, node: &Object, map: &HashMap<ObjRef, ObjR
         let mut kids = kids;
         let mut kids_changed = false;
         for k in kids.iter_mut() {
-            if let Some(new) = remap_name_tree(doc, k, map) {
+            if let Some(new) = remap_name_tree(doc, k, map, seen, pages)? {
                 *k = new;
                 kids_changed = true;
             }
@@ -1477,14 +1554,14 @@ fn remap_name_tree(doc: &mut Document, node: &Object, map: &HashMap<ObjRef, ObjR
         }
     }
     if !changed {
-        return None;
+        return Ok(None);
     }
     match node.as_ref() {
         Some(r) => {
             doc.set(r, Object::Dict(d));
-            None
+            Ok(None)
         }
-        None => Some(Object::Dict(d)),
+        None => Ok(Some(Object::Dict(d))),
     }
 }
 
@@ -1782,5 +1859,176 @@ mod tests {
         let again = em.image_xobject(&picture(last), "image/png").expect("decodes");
         assert_eq!(em.doc.object_numbers().len(), before, "no new object for a repeated picture");
         assert_eq!(em.image_xobject(&picture(last), "image/png"), Some(again));
+    }
+
+    /// A document with `pages` page objects (empty dictionaries) under one `/Pages` node,
+    /// which also lists itself when `cyclic`.
+    fn page_tree(doc: &mut Document, pages: usize, cyclic: bool) -> ObjRef {
+        let mut kids = (0..pages).map(|_| Object::Ref(doc.add(Object::Dict(Dict::new())))).collect::<Vec<_>>();
+        let node = doc.add(Object::Null);
+        if cyclic {
+            kids.push(Object::Ref(node));
+        }
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Pages"));
+        d.set(b"Kids".to_vec(), Object::Array(kids));
+        doc.set(node, Object::Dict(d));
+        node
+    }
+
+    #[test]
+    fn a_cyclic_page_tree_terminates_with_an_error() {
+        // #9027: a `/Pages` node that lists itself walked forever; the search now stops with
+        // an error, before any destination is remapped.
+        let mut doc = Document::new_empty();
+        let pages = page_tree(&mut doc, 1, true);
+        let err = page_list(&doc, pages).unwrap_err();
+        assert!(matches!(err, XfaError::Malformed(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_page_tree_past_the_search_limit_errors_before_replacement() {
+        // A destination naming a page the search omits would keep a stale reference; the
+        // search errors instead, and exactly the bound is still walked.
+        let mut doc = Document::new_empty();
+        let pages = page_tree(&mut doc, MAX_PAGES_SEARCHED + 1, false);
+        let err = page_list(&doc, pages).unwrap_err();
+        assert!(matches!(err, XfaError::TooLarge(_)), "{err:?}");
+        let mut doc = Document::new_empty();
+        let pages = page_tree(&mut doc, MAX_PAGES_SEARCHED, false);
+        assert_eq!(page_list(&doc, pages).unwrap().len(), MAX_PAGES_SEARCHED);
+    }
+
+    /// A document whose catalog's `/Dests` entry `cyc` is a dictionary whose `/D` is itself.
+    fn cyclic_dests(doc: &mut Document) -> Dict {
+        let dest = doc.add(Object::Null);
+        let mut d = Dict::new();
+        d.set(b"D".to_vec(), Object::Ref(dest));
+        doc.set(dest, Object::Dict(d));
+        let mut dests = Dict::new();
+        dests.set(b"cyc".to_vec(), Object::Ref(dest));
+        let mut catalog = Dict::new();
+        catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+        catalog
+    }
+
+    #[test]
+    fn a_cyclic_destination_terminates_with_an_error() {
+        // #9027: a destination whose `/D` chain is a cycle walked forever; the remap now
+        // stops with an error, before any destination is replaced.
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let mut catalog = cyclic_dests(&mut doc);
+        let err = remap_destinations(&mut doc, &mut catalog, &[old], &[new]).unwrap_err();
+        assert!(matches!(err, XfaError::Malformed(_)), "{err:?}");
+    }
+
+    /// A document whose catalog's `/Names` `Dests` tree is a node whose `/Kids` is itself.
+    fn cyclic_name_tree(doc: &mut Document, value: Object) -> Dict {
+        let node = doc.add(Object::Null);
+        let mut d = Dict::new();
+        d.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::literal("end")), value]));
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(node)]));
+        doc.set(node, Object::Dict(d));
+        let mut names = Dict::new();
+        names.set(b"Dests".to_vec(), Object::Ref(node));
+        let mut catalog = Dict::new();
+        catalog.set(b"Names".to_vec(), Object::Dict(names));
+        catalog
+    }
+
+    #[test]
+    fn a_cyclic_name_tree_terminates_with_an_error() {
+        // #9027: a name tree whose `/Kids` is a cycle walked forever; the remap now stops
+        // with an error, before any destination is replaced.
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let mut catalog = cyclic_name_tree(&mut doc, Object::Ref(old));
+        let err = remap_destinations(&mut doc, &mut catalog, &[old], &[new]).unwrap_err();
+        assert!(matches!(err, XfaError::Malformed(_)), "{err:?}");
+    }
+
+    /// A document whose catalog's `/Outlines` is a `/Next` chain of `count` items.
+    fn bookmark_chain(doc: &mut Document, count: usize) -> Dict {
+        let items: Vec<ObjRef> = (0..count).map(|_| doc.add(Object::Dict(Dict::new()))).collect();
+        for (a, b) in items.iter().zip(items.iter().skip(1)) {
+            let mut d = doc.get(*a).as_dict().cloned().unwrap();
+            d.set(b"Next".to_vec(), Object::Ref(*b));
+            doc.set(*a, Object::Dict(d));
+        }
+        let mut outlines = Dict::new();
+        outlines.set(b"First".to_vec(), Object::Ref(items[0]));
+        let mut catalog = Dict::new();
+        catalog.set(b"Outlines".to_vec(), Object::Dict(outlines));
+        catalog
+    }
+
+    #[test]
+    fn a_bookmark_list_past_the_search_limit_errors_before_replacement() {
+        // A bookmark the search omits would not be remapped; the search errors instead, and
+        // exactly the bound is still walked.
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let mut catalog = bookmark_chain(&mut doc, MAX_PAGES_SEARCHED + 1);
+        let err = remap_destinations(&mut doc, &mut catalog, &[old], &[new]).unwrap_err();
+        assert!(matches!(err, XfaError::TooLarge(_)), "{err:?}");
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let mut catalog = bookmark_chain(&mut doc, MAX_PAGES_SEARCHED);
+        assert!(!remap_destinations(&mut doc, &mut catalog, &[old], &[new]).unwrap());
+    }
+
+    #[test]
+    fn an_outline_item_reaches_its_first_child() {
+        // #9027: a child is the parent's /First (the spec's way); the walk follows it, so
+        // the child's destination is remapped too.
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let child = doc.add({
+            let mut d = Dict::new();
+            d.set(b"Dest".to_vec(), Object::Array(vec![Object::Ref(old), Object::name("Fit")]));
+            d
+        });
+        let parent = doc.add({
+            let mut d = Dict::new();
+            d.set(b"First".to_vec(), Object::Ref(child));
+            d
+        });
+        let mut catalog = Dict::new();
+        let mut outlines = Dict::new();
+        outlines.set(b"First".to_vec(), Object::Ref(parent));
+        catalog.set(b"Outlines".to_vec(), Object::Dict(outlines));
+        remap_destinations(&mut doc, &mut catalog, &[old], &[new]).unwrap();
+        let obj = doc.get(child);
+        let dest = obj.as_dict().unwrap().get(b"Dest").unwrap();
+        assert_eq!(dest.as_array().unwrap().first().and_then(Object::as_ref), Some(new), "the child's destination follows the page");
+    }
+
+    #[test]
+    fn a_pages_name_tree_entry_points_at_the_replacement() {
+        // #9027: a `/Pages` name tree value is a page reference, not a destination; it is
+        // remapped through the map directly.
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let names = doc.add(Object::Array(vec![Object::String(PdfString::literal("end")), Object::Ref(old)]));
+        let node = doc.add({
+            let mut d = Dict::new();
+            d.set(b"Names".to_vec(), Object::Ref(names));
+            d
+        });
+        let mut catalog = Dict::new();
+        let mut names_cat = Dict::new();
+        names_cat.set(b"Pages".to_vec(), Object::Ref(node));
+        catalog.set(b"Names".to_vec(), Object::Dict(names_cat));
+        remap_destinations(&mut doc, &mut catalog, &[old], &[new]).unwrap();
+        let obj = doc.get(names);
+        let arr = obj.as_array().unwrap();
+        assert_eq!(arr.get(1).and_then(Object::as_ref), Some(new), "the /Pages entry follows the page");
     }
 }

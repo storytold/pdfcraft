@@ -1004,7 +1004,7 @@ pub fn dests_shell(xdp: &str) -> Vec<u8> {
         b"<< /Title (Top) /Parent 6 0 R /Next 10 0 R /Dest [3 0 R /Fit] >>".to_vec(),
         b"<< /Title (Go) /Parent 6 0 R /Prev 9 0 R /A 13 0 R >>".to_vec(),
         b"[3 0 R /Fit]".to_vec(),
-        b"<< /Names [/end 14 0 R] >>".to_vec(),
+        b"<< /Names [(end) 14 0 R] >>".to_vec(),
         b"<< /S /GoTo /D [3 0 R /Fit] >>".to_vec(),
         b"[3 0 R /Fit]".to_vec(),
     ];
