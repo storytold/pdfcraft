@@ -2,8 +2,7 @@
 //! certificates of the qualified trust services in the EU Trusted Lists (eIDAS, ETSI TS 119 612).
 //!
 //! The file is a trust list for the user to load: the `eu_trusted_list` argument of the `sign_trust`
-//! tool, which the trust-list change (#622) adds. It is not part of the repository or of any
-//! binary. The lists are published under
+//! tool. It is not part of the repository or of any binary. The lists are published under
 //! CC BY 4.0 by the European Commission and the Member States' supervisory bodies: keep that
 //! attribution when passing the file on.
 //!
@@ -276,7 +275,7 @@ pub fn run(args: &[String]) -> Result<()> {
     std::fs::write(&out, &bundle)?;
     let digest: String = Sha256::digest(&bundle).iter().map(|b| format!("{b:02x}")).collect();
     println!(
-        "{} certificates, {} bytes, SHA-256 {digest} -> {}\nOnce #622 (trust lists) is in, load it with the sign_trust tool: {{\"tool\": \"sign_trust\", \"args\": {{\"eu_trusted_list\": \"<path>\"}}}} (the path must be inside the --root of the session). Source: the EU Trusted Lists (CC BY 4.0, European Commission and Member States' supervisory bodies).",
+        "{} certificates, {} bytes, SHA-256 {digest} -> {}\nLoad it with the sign_trust tool: {{\"tool\": \"sign_trust\", \"args\": {{\"eu_trusted_list\": \"<path>\"}}}} (the path must be inside the --root of the session). Source: the EU Trusted Lists (CC BY 4.0, European Commission and Member States' supervisory bodies).",
         certs.len(),
         bundle.len(),
         out.display()
