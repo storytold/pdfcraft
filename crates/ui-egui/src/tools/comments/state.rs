@@ -46,6 +46,8 @@ pub enum ComposerKind {
     Replace,
     /// Edit the text of the comment at this index on the composer's page.
     Edit(usize),
+    /// Reply to the comment at this index on the composer's page.
+    Reply(usize),
 }
 
 /// The floating "Add a comment" card.
@@ -243,7 +245,7 @@ impl CommentView {
             self.panel.editing = None;
         }
         if self.composer.as_ref().is_some_and(|c| match c.kind {
-            ComposerKind::Edit(i) => !same_slot(c.page, i),
+            ComposerKind::Edit(i) | ComposerKind::Reply(i) => !same_slot(c.page, i),
             _ => c.page >= page_count,
         }) {
             self.composer = None;
@@ -437,12 +439,14 @@ impl CommentView {
     }
 
     /// Undo or Redo just ran. Either may have put annotations back or taken them away, on any
-    /// page, so a (page, index) held here may now name another one. The selection and the inline
-    /// editor close, its unsaved text with it, rather than Save writing that text over whatever
-    /// took its place; so do the pop-ups' unsaved text and drags.
+    /// page, so a (page, index) held here may now name another one. Close editors and discard
+    /// pop-up drafts tied to those indices before they can write to a different comment.
     pub(crate) fn history_stepped(&mut self) {
         self.clear_selection();
         self.panel.editing = None;
+        if self.composer.as_ref().is_some_and(|draft| matches!(draft.kind, ComposerKind::Edit(_) | ComposerKind::Reply(_))) {
+            self.composer = None;
+        }
         self.popup_drafts.clear();
         self.popup_ids.clear();
     }

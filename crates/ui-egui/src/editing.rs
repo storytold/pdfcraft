@@ -22,13 +22,13 @@ fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
 }
 
-/// Clear an unfinished page-anchored drawing or composer when a page edit shifts or removes `page`.
-fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usize) {
+/// Clear an unfinished page-anchored drawing or composer if its page moved or was removed.
+fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted: impl Fn(usize) -> bool) {
     // The shape being clicked out is on the tool's page.
-    if !view.session.comments.tool.drawing().is_empty() && view.session.comments.tool.page >= shifted_from {
+    if !view.session.comments.tool.drawing().is_empty() && shifted(view.session.comments.tool.page) {
         view.session.comments.tool.cancel_drawing();
     }
-    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from) {
+    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && shifted(c.page)) {
         view.session.comments.composer = None;
     }
 }
@@ -46,24 +46,25 @@ fn select_after_edit(
 ) {
     match edit {
         Edit::MovePages { pages, to } => {
-            clear_shifted_page_comment_state(view, 0);
+            clear_shifted_page_comment_state(view, |_| true);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let to = (*to).min(info.pages.len() - n);
             view.select_pages(&(to..to + n).collect::<Vec<_>>());
         }
+        Edit::ReversePages { pages } => clear_shifted_page_comment_state(view, |page| pages.contains(&page)),
         Edit::DuplicatePages { pages, at: Some(at) } => {
-            clear_shifted_page_comment_state(view, *at);
+            clear_shifted_page_comment_state(view, |page| page >= *at);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
         Edit::InsertBlankPage { at, .. } => {
-            clear_shifted_page_comment_state(view, *at);
+            clear_shifted_page_comment_state(view, |page| page >= *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
         Edit::DeletePages { pages } => {
             if let Some(&first) = pages.iter().min() {
-                clear_shifted_page_comment_state(view, first);
+                clear_shifted_page_comment_state(view, |page| page >= first);
             }
             view.clear_page_selection(None);
         }

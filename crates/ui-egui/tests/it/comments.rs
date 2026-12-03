@@ -3599,6 +3599,28 @@ fn a_visible_group_member_has_context_actions_with_its_primary_hidden() {
 }
 
 #[test]
+fn a_visible_group_member_can_reply_with_its_primary_hidden() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    h.get_by_role_and_label(Role::MenuItem, "Reply").click();
+    h.run_steps(3);
+    field(&h, "Add a reply").type_text("Reply to the visible oval");
+    h.run_steps(2);
+    h.get_by_label("Post").click();
+    h.run_steps(4);
+
+    let annotations = comments(&h);
+    let primary = annotations.iter().find(|a| a.subtype == "Square").expect("rectangle");
+    let reply = annotations.iter().find(|a| a.contents.as_deref() == Some("Reply to the visible oval")).expect("posted reply");
+    assert_eq!(pdfcraft_render::thread_tops(&annotations).get(&(reply.page, reply.index)), Some(&(primary.page, primary.index)));
+    assert_eq!(h.state().session.get(id).unwrap().hidden_comment_types(), ["Rectangle"]);
+}
+
+#[test]
 fn hiding_a_type_promotes_the_remaining_selected_comment() {
     let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
     let id = h.state().views[0].id;

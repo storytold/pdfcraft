@@ -5,6 +5,19 @@ use craft::pages::ui::PlacedPage;
 use craft::review::annotate::{AnnotationEdit, pick_at};
 use craft::review::{AnnotationId, ThreadId};
 
+#[test]
+fn history_steps_close_drafts_for_existing_comments_and_keep_new_notes() {
+    let mut view = CommentView::default();
+    for (kind, keep_draft) in [(ComposerKind::Edit(1), false), (ComposerKind::Reply(1), false), (ComposerKind::Note, true)] {
+        let draft = Composer { page: 0, at: [10.0, 10.0], kind, text: "Unfinished comment".into(), focus: false };
+        view.composer = Some(draft.clone());
+
+        view.history_stepped();
+
+        assert_eq!(view.composer, keep_draft.then_some(draft));
+    }
+}
+
 /// The screen size, in points, of a comment marker's icon.
 const ICON_POINTS: f32 = 12.0;
 

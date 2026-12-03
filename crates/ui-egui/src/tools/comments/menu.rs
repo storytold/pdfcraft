@@ -142,8 +142,19 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
                 });
             }
             if row(ui, tl!("Reply"), allowed) {
-                view.session.comments.reveal = true;
-                action = Some(CanvasAction::OpenComments);
+                if a.is_group_member() {
+                    // This member is selected on its own because the group's card is filtered out.
+                    view.session.comments.composer = Some(Composer {
+                        page,
+                        at: super::bridge::edit_anchor(info, a),
+                        kind: ComposerKind::Reply(index),
+                        text: String::new(),
+                        focus: true,
+                    });
+                } else {
+                    view.session.comments.reveal = true;
+                    action = Some(CanvasAction::OpenComments);
+                }
             }
             Menu::submenu_row_enabled(ui, tl!("Set status"), allowed, |ui, _| {
                 for s in [ReviewState::None, ReviewState::Accepted, ReviewState::Cancelled, ReviewState::Completed, ReviewState::Rejected] {
