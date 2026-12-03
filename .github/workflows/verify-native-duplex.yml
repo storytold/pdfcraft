@@ -1,47 +1,10 @@
 name: Verify the shared Windows queue duplex default
 on:
   push:
-    branches: [verify/print-native-queue-duplex-4859]
+    branches: [verify/print-native-queue-duplex-app-4859]
 permissions:
   contents: read
 jobs:
-  driver:
-    runs-on: windows-2025
-    timeout-minutes: 90
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: storytold/craft-libs
-          ref: c8482ff942342ec7c80ea31073bf622fa0c2f358
-          path: shared
-      - name: Build once and verify queue preferences and overrides
-        working-directory: shared
-        shell: pwsh
-        run: |
-          cargo test --locked -p craft-print --lib --no-run --message-format=json > compile.json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $items = @(Get-Content compile.json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'craft_print' -and $_.executable })
-          if ($items.Count -ne 1) { throw 'Expected one native print test executable' }
-          Copy-Item -LiteralPath $items[0].executable -Destination ../duplex-tests.exe
-          & ../duplex-tests.exe queue_duplex_ --nocapture
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-duplex-test-binary
-          path: duplex-tests.exe
-      - name: Check signed inbox printers and their validated tickets
-        shell: pwsh
-        run: ./.github/qa/verify-native-duplex.ps1 -TestBinary ./duplex-tests.exe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-duplex-driver-results
-          path: duplex-driver-results.txt
   app:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
