@@ -38,7 +38,8 @@ int main(int argc,char **argv) {
         const char *key=keyword(row,"media-key");
         if (!key) key=keyword(row,"media-size-name");
         ipp_attribute_t *size=ippFindAttribute(row,"media-size",IPP_TAG_BEGIN_COLLECTION);
-        if (!key || !size || strpbrk(key,"\r\n\t")) continue;
+        if (!key) key="-";
+        if (!size || strpbrk(key,"\r\n\t")) continue;
         ipp_t *dim=ippGetCollection(size,0);
         int w,h,l,b,r,t;
         if (number(dim,"x-dimension",&w) && number(dim,"y-dimension",&h) &&

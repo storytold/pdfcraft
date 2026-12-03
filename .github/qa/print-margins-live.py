@@ -21,7 +21,13 @@ for line in driver.splitlines():
     if w not in range(20900,21100) or h not in range(29600,29800):
         continue
     got = run(queue, key, w*pts, h*pts)
-    assert got and all(abs(a-n*pts)<0.001 for a,n in zip(got,margins)), (key,got,margins)
+    if key=="-":
+        # cupsd can publish both printable regions without identifying either form.
+        assert got is None
+        for form in ("A4","A4.Fullbleed","iso_a4_210x297mm"):
+            assert run(queue,form,w*pts,h*pts) is None, form
+    else:
+        assert got and len(got)==4 and all(abs(a-n*pts)<0.001 for a,n in zip(got,margins)), (key,got,margins)
     assert run(queue+"/photo",key,w*pts,h*pts)==got
     assert run(queue,key,612,792) is None
     records.append({"key":key,"hundredths_mm":margins,"points":got})
