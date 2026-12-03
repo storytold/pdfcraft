@@ -42,12 +42,14 @@ $releaseZip = Join-Path $env:RUNNER_TEMP 'released-0232-x64.zip'
 Invoke-WebRequest -Uri 'https://github.com/storytold/pdfcraft/releases/download/v0.23.2/pdfcraft-0.23.2-windows-x64-portable.zip' -OutFile $releaseZip
 $releaseHash = (Get-FileHash $releaseZip).Hash
 $rcHash = (Get-FileHash $zip[0].FullName).Hash
-if ($releaseHash -ne '8FF837BE2C27953DA6E22EEA943915E491352EB0C7E70440850D88712AB17F4D' -or $rcHash -ne '1B82F54FA8789626FC25B9EAD8AD0910312B29A6BEFB8B446E0B50266AB1004A') { throw 'Unexpected app package' }
+if ($releaseHash -ne '8FF837BE2C27953DA6E22EEA943915E491352EB0C7E70440850D88712AB17F4D') { throw 'Unexpected released package' }
+$verified = Get-Content pkg/build.json -Raw | ConvertFrom-Json
+if ($rcHash -ne $verified.archiveHash -or $verified.appHead -ne '9697b5e23af4008d9c557896849e2eac5c40dd21' -or $verified.frameworkHead -ne '6cd53a2f0a936d76b544b13e7293392ccee19b55') { throw 'Unexpected verification package or source' }
 Expand-Archive -LiteralPath $releaseZip -DestinationPath released
 $releaseApp = @(Get-ChildItem released -Recurse -Filter pdfcraft.exe)
 $releaseCli = @(Get-ChildItem released -Recurse -Filter pdfcraft-cli.exe)
 if ($releaseApp.Count -ne 1 -or $releaseCli.Count -ne 1 -or $desktop.Count -ne 1) { throw 'Expected both desktop and CLI executables' }
-@{released = $releaseHash; candidate = $rcHash; releasedDesktop = (Get-FileHash $releaseApp[0].FullName).Hash; candidateDesktop = (Get-FileHash $desktop[0].FullName).Hash} | ConvertTo-Json | Set-Content "$out/packages.json"
+@{released = $releaseHash; candidate = $rcHash; releasedDesktop = (Get-FileHash $releaseApp[0].FullName).Hash; candidateDesktop = (Get-FileHash $desktop[0].FullName).Hash; build = $verified} | ConvertTo-Json | Set-Content "$out/packages.json"
 try {
     & python .github/qa/konica-gui-colour.py $source[0].FullName $queue $port $out.FullName $releaseApp[0].FullName $releaseCli[0].FullName $desktop[0].FullName $cli[0].FullName
     $testStatus = $LASTEXITCODE

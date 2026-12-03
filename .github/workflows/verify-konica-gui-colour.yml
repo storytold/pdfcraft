@@ -1,12 +1,76 @@
-name: Compare both Windows 0.23.2 desktop Print dialogs on Universal PCL
+name: Verify the grayscale Properties fix on PdfCraft 0.23.2 with Universal PCL
 on:
   push:
-    branches: [verify/pdfcraft-0232-konica-gui-colour-4859]
+    branches: [verify/pdfcraft-konica-grayscale-fixed-4867]
 permissions:
   contents: read
   actions: read
 jobs:
+  negative:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: 1edb12219d3449ed0e253ab963944b4e137aafbb
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - run: cargo test --locked -p craft-print --lib 'ticket::'
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 85
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CRAFT_FONTS_REQUIRED: '1'
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+      PDFCRAFT_VERSION: 0.23.2-print-gray-qa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9697b5e23af4008d9c557896849e2eac5c40dd21
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+          persist-credentials: false
+      - name: Compile the precise RC source with the isolated shared patch
+        shell: pwsh
+        run: |
+          $baseline = '0c2e994b5176c8fe05fcc1e0c3834a34df7c4a1e'
+          $variant = '6cd53a2f0a936d76b544b13e7293392ccee19b55'
+          foreach ($file in 'Cargo.toml', 'Cargo.lock') {
+            $path = (Resolve-Path $file).Path
+            $body = [IO.File]::ReadAllText($path)
+            if (!$body.Contains($baseline)) { throw "Expected original RC framework pin in $file" }
+            [IO.File]::WriteAllText($path, $body.Replace($baseline, $variant))
+          }
+          cargo metadata --format-version 1 --locked > resolved-graph.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $print = @((Get-Content resolved-graph.json -Raw | ConvertFrom-Json).packages | Where-Object name -eq 'craft-print')
+          if ($print.Count -ne 1 -or $print[0].source -notmatch $variant) { throw 'Wrong shared print revision' }
+          cargo build --locked -p pdfcraft -p pdfcraft-cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = New-Item -ItemType Directory qa-package
+          $zip = Join-Path $dir.FullName 'PdfCraft-4867-qa-portable.zip'
+          Compress-Archive -Path target/debug/pdfcraft.exe,target/debug/pdfcraft-cli.exe -DestinationPath $zip
+          @{appHead=(git rev-parse HEAD); frameworkHead=$variant; archiveHash=(Get-FileHash $zip).Hash; lockHash=(Get-FileHash Cargo.lock).Hash; profile='dev, debug symbols off'} |
+            ConvertTo-Json | Set-Content (Join-Path $dir.FullName 'build.json')
+          Copy-Item Cargo.lock $dir.FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qa-4867-portable
+          path: qa-package/
   output:
+    needs: build
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -15,10 +79,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          artifact-ids: '15688010021'
-          merge-multiple: true
-          run-id: 47029086246
-          github-token: ${{ github.token }}
+          name: qa-4867-portable
           path: pkg
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
