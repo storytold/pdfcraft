@@ -3621,6 +3621,30 @@ fn a_visible_group_member_can_reply_with_its_primary_hidden() {
 }
 
 #[test]
+fn hiding_the_reply_target_closes_its_composer() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    h.get_by_role_and_label(Role::MenuItem, "Reply").click();
+    h.run_steps(3);
+    field(&h, "Add a reply").type_text("Unfinished reply");
+    h.run_steps(2);
+
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into(), "Note".into()]));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().map(|draft| draft.text.as_str()), Some("Unfinished reply"));
+
+    h.state_mut().views[0].session.comments.clear_selection();
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into(), "Note".into(), "Oval".into()]));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_none());
+    assert!(!comments(&h).iter().any(|a| a.contents.as_deref() == Some("Unfinished reply")));
+}
+
+#[test]
 fn hiding_a_type_promotes_the_remaining_selected_comment() {
     let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
     let id = h.state().views[0].id;

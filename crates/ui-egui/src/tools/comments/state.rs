@@ -342,7 +342,13 @@ impl CommentView {
     }
 
     pub(crate) fn drop_hidden_selection(&mut self, annotations: &[Annotation], generation: u64) -> bool {
-        if self.hidden_types.is_empty() || (self.tool.selected.is_empty() && self.member.is_none() && self.panel.editing.is_none()) {
+        let reply_target = match &self.composer {
+            Some(Composer { page, kind: ComposerKind::Reply(index), .. }) => Some((*page, *index)),
+            _ => None,
+        };
+        if self.hidden_types.is_empty()
+            || (self.tool.selected.is_empty() && self.member.is_none() && self.panel.editing.is_none() && reply_target.is_none())
+        {
             return false;
         }
         let previous = self.primary();
@@ -363,6 +369,9 @@ impl CommentView {
         }
         if self.panel.editing.as_ref().is_some_and(|(thread, _, _)| hidden.contains(&bridge::thread_key(*thread))) {
             self.panel.editing = None;
+        }
+        if reply_target.is_some_and(|target| hidden.contains(&target)) {
+            self.composer = None;
         }
         previous != primary
     }
