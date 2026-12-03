@@ -1,10 +1,9 @@
-name: PdfCraft printer switching and CUPS instance output
+name: PdfCraft saved forms and equal-size dialog regressions
 on:
   push:
-    branches: [verify/pdfcraft-cups-instance-output-4859]
+    branches: [verify/pdfcraft-selected-media-dialog-4859]
 permissions:
   contents: read
-  actions: read
 jobs:
   media:
     runs-on: ubuntu-24.04
@@ -15,37 +14,30 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       - name: Install print filters and app dependencies
         run: |
           sudo apt-get -qq update
           sudo apt-get -yq install cups cups-filters cups-ipp-utils poppler-utils qpdf python3-reportlab python3-pil libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev xvfb libxkbcommon-x11-0
-      - name: Configure CUPS and the two queues
+      - name: Resolve matched source and build the batch
         run: |
-          set -o pipefail
+          cargo metadata --format-version 1 > "$RUNNER_TEMP/graph.json"
+          python3 -c 'import json,os; p=[v for v in json.load(open(os.environ["RUNNER_TEMP"]+"/graph.json"))["packages"] if v["name"]=="craft-print"]; assert len(p)==1 and "b4910cd38de675208fb3f9951a8fb1c961af6450" in p[0]["source"],p; print(p[0]["source"])'
           mkdir -p "$RUNNER_TEMP/cups-check"
-          bash .github/qa/verify-cups-instances.sh setup 2>&1 | tee "$RUNNER_TEMP/cups-check/setup.log"
-      - name: Restore the previously compiled queue probe
-        uses: actions/download-artifact@v4
-        with:
-          name: cups-selected-printer-forms
-          run-id: 47008366419
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/matched-queue-example
-      - name: Install the queue probe
+          cargo xtask parity
+      - name: Verify the two catalog dialog regressions
         run: |
-          file=$(find "$RUNNER_TEMP/matched-queue-example" -type f -name queue_instance)
-          test -f "$file"
-          install -D -m 0755 "$file" target/debug/examples/queue_instance
-      - name: Print with two saved instances and switch queues
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/cups-check"
-          bash .github/qa/verify-cups-instances.sh capture 2>&1 | tee "$RUNNER_TEMP/cups-check/queue.log"
-      - name: Save actual sheets and dimensions
+          set -eo pipefail
+          xvfb-run -a cargo test --locked -p pdfcraft-ui-egui --test it printer_catalog_ -- --nocapture | tee "$RUNNER_TEMP/cups-check/catalog-ui.log"
+          grep -E 'printer_catalog_keeps_equal_sized_forms_and_sends_the_selected_keyword.*ok' "$RUNNER_TEMP/cups-check/catalog-ui.log"
+          grep -E 'printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer.*ok' "$RUNNER_TEMP/cups-check/catalog-ui.log"
+          cargo test --locked -p pdfcraft-print --lib same_label_forms_remain_distinguishable_to_saved_print_setups
+      - name: Save catalog UI results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: cups-selected-printer-forms
+          name: selected-printer-dialog-results
           path: |
-            results/*
             ${{ runner.temp }}/cups-check/
