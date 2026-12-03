@@ -7758,6 +7758,18 @@ fn tagged_ocr_lines_stay_apart() {
     assert_eq!(blocks, ["First scanned line of a paragraph", "second scanned line of it"]);
 }
 
+/// Untagged text between two structure elements' runs on one baseline joins the run before it,
+/// but does not bridge the two elements into one row.
+#[test]
+fn untagged_text_does_not_bridge_two_tagged_runs() {
+    let content = "/Standard <</MCID 0>> BDC BT /F1 12 Tf 40 700 Td (Alpha) Tj ET EMC\n\
+                   BT /F1 12 Tf 76 700 Td (and) Tj ET\n\
+                   /Standard <</MCID 1>> BDC BT /F1 12 Tf 100 700 Td (Beta) Tj ET EMC";
+    let blocks: Vec<String> = text::text_blocks(&tagged_text_page(content, "8 0 R 9 0 R"), 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks.last().map(String::as_str), Some("Beta"));
+}
+
 #[test]
 fn editing_text_keeps_an_overlapping_watermark_and_covered_paragraphs() {
     let listed = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>();

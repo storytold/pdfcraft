@@ -271,13 +271,18 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
 
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
+    // The structure element of the row so far: untagged text between two elements' runs must not
+    // join them into one row, so a run is checked against the row's element, not only its last run.
+    let mut row_element: Option<u32> = None;
     for (i, line) in lines.iter().enumerate() {
-        let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
-            let gap = line.frame_rect()[0] - prev.frame_rect()[2];
-            // OCR words (invisible text over a scan) join only across a word space: a wider gap
-            // is a table cell or a tab stop, which a rewrite would close up.
-            let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
-            scanned
+        let element_fits = line.element.is_none() || row_element.is_none() || line.element == row_element;
+        let joins = element_fits
+            && rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
+                let gap = line.frame_rect()[0] - prev.frame_rect()[2];
+                // OCR words (invisible text over a scan) join only across a word space: a wider gap
+                // is a table cell or a tab stop, which a rewrite would close up.
+                let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
+                scanned
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
                 // A superscript or subscript run (a footnote marker, say) sits on the same visual
@@ -309,11 +314,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     || !same_style(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
                     || line.text.starts_with(char::is_whitespace))
-        });
+            });
         if joins && let Some(row) = rows.last_mut() {
             row.push(i);
+            row_element = row_element.or(line.element);
         } else {
             rows.push(vec![i]);
+            row_element = line.element;
         }
     }
     let mut blocks: Vec<TextBlock> = Vec::new();
