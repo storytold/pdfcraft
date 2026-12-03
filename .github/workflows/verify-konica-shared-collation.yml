@@ -1,0 +1,58 @@
+name: Compare packaged and shared collation on Konica Universal PCL
+on:
+  push:
+    branches: [verify/konica-shared-collation-4859]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  output:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15688010021'
+          merge-multiple: true
+          run-id: 47029086246
+          github-token: ${{ github.token }}
+          path: pkg
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          artifact-ids: '15658648629'
+          merge-multiple: true
+          run-id: 46981594723
+          github-token: ${{ github.token }}
+          path: kit
+      - name: Capture the same numbered fixture and both copy orders from each binary
+        run: ./.github/qa/konica-shared-collation.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: konica-shared-collation-raw
+          path: captures/
+      - name: Decode PCL XL and compare vector page IDs and PJL commands
+        run: |
+          python -m pip install --disable-pip-version-check Pillow==11.3.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Invoke-WebRequest -Uri 'https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostpcl-10.08.0-win64.zip' -OutFile ghostpcl.zip
+          if ((Get-FileHash ghostpcl.zip).Hash -ne 'E3950C0B21ED687F0609AC5A6EC0DA57ECB5160FB2F68832E3E9309A0B3491C7') { throw 'Unexpected decoder package' }
+          Expand-Archive ghostpcl.zip -DestinationPath ghostpcl
+          $exe = @(Get-ChildItem ghostpcl -Filter 'gpcl*win64.exe' -Recurse)
+          if ($exe.Count -ne 1) { throw 'Missing GhostPCL' }
+          python .github/qa/konica-shared-collation.py --prepare-qty-probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($variant in 'captures','qty-one') {
+            $out = New-Item -ItemType Directory "decoded/$variant" -Force
+            foreach ($capture in Get-ChildItem $variant -Filter '*.prn') {
+              & $exe[0].FullName -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pnggray -r144 "-sOutputFile=$($out.FullName)/$($capture.BaseName)-%d.png" $capture.FullName
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+          }
+          python .github/qa/konica-shared-collation.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: konica-shared-collation-decoded
+          path: decoded/
