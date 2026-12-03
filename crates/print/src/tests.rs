@@ -803,6 +803,7 @@ fn a_job_that_names_its_orientation_keeps_it() {
 
 /// A label printer's PPD: `*PageSize` labels, `*PaperDimension` sizes, and the lines that
 /// must not become papers (custom placeholders, repeats, translations, nonsense, malformed).
+#[cfg(not(target_arch = "wasm32"))]
 const LABEL_PPD: &str = "*PPD-Adobe: \"4.3\"\n\
 *OpenUI *PageSize/Media Size: PickOne\n\
 *DefaultPageSize: w288h432\n\
@@ -831,9 +832,15 @@ const LABEL_PPD: &str = "*PPD-Adobe: \"4.3\"\n\
 *PaperDimension Quo\"te: \"300 300\"\n\
 *PaperDimension a,b: \"300 300\"\n";
 
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_ppd_papers(ppd: &str) -> Vec<spool::PpdPaper> {
+    spool::catalog_papers(craft_print::cups::parse_ppd_media(ppd))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn ppd_papers_come_from_the_ppd() {
-    let papers = spool::parse_ppd_papers(LABEL_PPD);
+    let papers = parse_ppd_papers(LABEL_PPD);
     let listed: Vec<(&str, &str, (f64, f64))> = papers.iter().map(|p| (p.key.as_str(), p.label.as_str(), p.size)).collect();
     assert_eq!(
         listed,
@@ -853,21 +860,22 @@ fn ppd_papers_come_from_the_ppd() {
     assert_eq!(key((613.0, 792.0)), None);
     assert_eq!(key((f64::NAN, 792.0)), None);
     // A label fed either way is different stock: the exact way round wins when both exist.
-    let labels = spool::parse_ppd_papers("*PaperDimension w90h162/1.25x2.25: \"90 162\"\n*PaperDimension w162h90/2.25x1.25: \"162 90\"\n");
+    let labels = parse_ppd_papers("*PaperDimension w90h162/1.25x2.25: \"90 162\"\n*PaperDimension w162h90/2.25x1.25: \"162 90\"\n");
     let key = |size| spool::ppd_paper_of_size(&labels, size).map(|p| p.key.as_str());
     assert_eq!((key((162.0, 90.0)), key((90.0, 162.0))), (Some("w162h90"), Some("w90h162")));
-    assert!(spool::parse_ppd_papers("").is_empty());
-    assert!(spool::parse_ppd_papers("*PaperDimension").is_empty());
+    assert!(parse_ppd_papers("").is_empty());
+    assert!(parse_ppd_papers("*PaperDimension").is_empty());
     let many: String = (0..500).map(|i| format!("*PaperDimension P{i}: \"100 200\"\n")).collect();
-    assert_eq!(spool::parse_ppd_papers(&many).len(), 400, "capped");
+    assert_eq!(parse_ppd_papers(&many).len(), 400, "capped");
 }
 
 /// A CUPS job on one of the PPD's papers, as the Print dialog and `doc_print` name it (by its
 /// label, or as custom points of its size), is fed it under the PPD's keyword; anything else
 /// goes as it is.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_job_on_a_ppd_paper_names_the_ppd_keyword() {
-    let papers = |printer: &str| if printer == "Label" { spool::parse_ppd_papers(LABEL_PPD) } else { Vec::new() };
+    let papers = |printer: &str| if printer == "Label" { parse_ppd_papers(LABEL_PPD) } else { Vec::new() };
     let media = |printer: Option<&str>, options: &[(&str, &str)]| {
         let job = Job {
             printer: printer.map(Into::into),
@@ -891,6 +899,7 @@ fn a_job_on_a_ppd_paper_names_the_ppd_keyword() {
 }
 
 /// A driver that measures its label stock in millimetres, under keywords of its own.
+#[cfg(not(target_arch = "wasm32"))]
 const METRIC_LABEL_PPD: &str = "*PPD-Adobe: \"4.3\"\n\
 *PageSize 102x152/4\" x 6\": \"\"\n\
 *PageSize 57x32/57 x 32 mm: \"\"\n\
@@ -899,11 +908,12 @@ const METRIC_LABEL_PPD: &str = "*PPD-Adobe: \"4.3\"\n\
 *PaperDimension 57x32: \"161.57 90.71\"\n\
 *PaperDimension 58x32: \"164.41 90.71\"\n";
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_job_on_a_standard_size_names_the_ppd_keyword_of_that_size() {
     let media = |value: &str| {
         let job = Job { printer: Some("Label".into()), options: vec![("media".into(), value.into())], ..Job::default() };
-        let job = spool::with_ppd_media(&job, |_| spool::parse_ppd_papers(METRIC_LABEL_PPD));
+        let job = spool::with_ppd_media(&job, |_| parse_ppd_papers(METRIC_LABEL_PPD));
         job.options.into_iter().map(|(_, v)| v).collect::<Vec<_>>()
     };
     let label = cups_media(LABEL_PAPER).unwrap_or_default();
@@ -1048,23 +1058,19 @@ mod cups_options {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// `printer_papers` and `printer_default_paper` on CUPS: the queue's PPD papers by label and
-    /// its `*DefaultPageSize`, instances sharing their queue's PPD; nothing for a queue without
-    /// one or a destination that isn't a plain name.
     #[test]
-    fn printer_papers_are_read_from_the_queue_ppd() {
-        let dir = folder();
-        std::fs::write(dir.join("Label.ppd"), super::LABEL_PPD).unwrap();
-        for destination in ["Label", "Label/draft"] {
-            let (papers, default) = spool::cups_paper_info_in(destination, &dir);
-            let names: Vec<&str> = papers.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(names, ["US Letter", "4 x 6 in", "Envelope #10", "Wide", "Key"], "{destination}");
-            assert_eq!(default, Some(("4 x 6 in".to_string(), (288.0, 432.0))), "{destination}");
+    fn printer_papers_use_the_effective_queue_default_and_driver_labels() {
+        let mut catalog = craft_print::cups::parse_ppd_media(super::LABEL_PPD);
+        for (key, expected) in [("w288h432", ("4 x 6 in", (288.0, 432.0))), ("Letter", ("US Letter", (612.0, 792.0)))] {
+            catalog.default = Some(key.into());
+            let (papers, default) = spool::paper_info(spool::catalog_papers(catalog.clone()));
+            let names: Vec<_> = papers.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["US Letter", "4 x 6 in", "Envelope #10", "Wide", "Key"]);
+            assert_eq!(default, Some((expected.0.into(), expected.1)));
         }
-        for destination in ["Missing", "../Label", "Label/a/b", "Label\\draft", "", ".", "-Label"] {
-            assert_eq!(spool::cups_paper_info_in(destination, &dir), (Vec::new(), None), "{destination:?}");
+        for destination in ["../Label", "Label/a/b", "Label\\draft", "", ".", "-Label"] {
+            assert_eq!(spool::printer_paper_info(destination), (Vec::new(), None), "{destination:?}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
