@@ -466,5 +466,25 @@ fn upright_box(q: &[(f64, f64); 4]) -> Option<[f64; 4]> {
         xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     ];
-    (r.iter().all(|v| v.is_finite()) && r[2] - r[0] > THIN && r[3] - r[1] > THIN).then_some(r)
+    if !(r.iter().all(|v| v.is_finite()) && r[2] - r[0] > THIN && r[3] - r[1] > THIN) {
+        return None;
+    }
+    // Each point is a different corner of the box: a path that goes back along an edge it drew
+    // (`0 0 m 20 0 l 20 20 l 20 0 l`) passes the tests above but encloses nothing.
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.01;
+    let corner = |p: (f64, f64)| match ((near(p.0, r[0]), near(p.0, r[2])), (near(p.1, r[1]), near(p.1, r[3]))) {
+        ((true, _), (true, _)) => Some(0u8),
+        ((_, true), (true, _)) => Some(1),
+        ((_, true), (_, true)) => Some(2),
+        ((true, _), (_, true)) => Some(3),
+        _ => None,
+    };
+    let mut seen = [false; 4];
+    for p in q {
+        let c = usize::from(corner(*p)?);
+        if std::mem::replace(seen.get_mut(c)?, true) {
+            return None;
+        }
+    }
+    Some(r)
 }
