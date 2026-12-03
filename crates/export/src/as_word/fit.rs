@@ -199,7 +199,9 @@ fn word_widths(face: Option<Std14>, own: bool, props: &CharProps, text: &str, na
             }
             let natural = natural?;
             let spaces = text.chars().filter(|c| c.is_whitespace()).count();
-            Widths { whole: natural.glyphs + spaces as f64 * natural.space?, glyphs: natural.glyphs }
+            // Text without spaces needs no space width, which a font without a space lacks.
+            let space = if spaces == 0 { 0.0 } else { spaces as f64 * natural.space? };
+            Widths { whole: natural.glyphs + space, glyphs: natural.glyphs }
         }
     };
     (widths.whole.is_finite() && widths.glyphs.is_finite() && widths.whole > 0.0).then_some(widths)
@@ -353,6 +355,15 @@ pub(super) fn condensed_in<'s>(props: &CharProps, rows: impl IntoIterator<Item =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word in a font with no space glyph is still measured; text with spaces in it isn't.
+    #[test]
+    fn a_word_in_a_font_without_a_space_is_measured() {
+        let props = CharProps { size: Some(10.0), font: Some("Arial".into()), ..CharProps::default() };
+        let natural = Some(Natural { glyphs: 30.0, space: None });
+        assert_eq!(word_widths(None, true, &props, "TOTAL", natural).map(|w| w.whole), Some(30.0));
+        assert!(word_widths(None, true, &props, "TO TAL", natural).is_none());
+    }
 
     fn arial(size: f32) -> CharProps {
         CharProps { font: Some("Arial".into()), size: Some(size), ..CharProps::default() }
