@@ -526,6 +526,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(p) = text("paper").and_then(|t| d.paper_index(t))
         && p != d.paper
     {
+        d.pending_setup_paper = None;
         let before = d.paper;
         d.paper = p;
         d.paper_overridden = true;

@@ -337,7 +337,8 @@ impl PdfCraftApp {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
                 d.apply_printer_papers(papers);
-                if !d.paper_overridden {
+                d.resolve_setup_paper();
+                if !d.paper_overridden && d.pending_setup_paper.is_none() {
                     d.apply_default_paper(default_paper);
                 }
             }
@@ -383,6 +384,8 @@ impl PdfCraftApp {
             if !papers.is_empty() {
                 d.apply_printer_papers(papers);
             }
+            d.resolve_setup_paper();
+            d.pending_setup_paper = None;
             if !d.paper_overridden && default_paper.is_some() {
                 d.apply_default_paper(default_paper);
             }
@@ -406,9 +409,10 @@ impl PdfCraftApp {
             return;
         }
         d.printer = printer;
+        d.driver_error = None;
+        d.show_driver_options = false;
+        d.change_printer_papers();
         d.apply_setup();
-        d.reset_unoverridden_custom_paper();
-        d.apply_printer_papers(Vec::new());
         if let Some(p) = d.printer.clone() {
             self.read_papers_in_background(p);
         }
