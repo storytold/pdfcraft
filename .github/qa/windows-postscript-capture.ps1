@@ -1,14 +1,24 @@
+param([string]$CmykProbe)
+
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'This capture requires a disposable GitHub-hosted Windows runner.'
 }
 $output = New-Item -ItemType Directory captured-postscript
-$kit = Get-Item -LiteralPath 'copier-kit/print_acceptance.exe'
-$digest = (Get-FileHash -LiteralPath $kit.FullName -Algorithm SHA256).Hash
-if ($digest -ne '3156EDDD8562650737BB9280DCAB3E3285692663620A215E318B948DA95D063A') {
-    throw 'The downloaded kit does not match the previously captured executable.'
+if ($CmykProbe) {
+    $kit = Get-Item -LiteralPath $CmykProbe
+    $converter = Get-Item -LiteralPath $env:CRAFT_PRINT_GHOSTSCRIPT
+    $logName = 'Microsoft-Windows-PrintService/Operational'
+    wevtutil sl $logName /e:true
+    if ($LASTEXITCODE) { throw 'Could not enable the disposable printer trace.' }
+} else {
+    $kit = Get-Item -LiteralPath 'copier-kit/print_acceptance.exe'
+    $digest = (Get-FileHash -LiteralPath $kit.FullName -Algorithm SHA256).Hash
+    if ($digest -ne '3156EDDD8562650737BB9280DCAB3E3285692663620A215E318B948DA95D063A') {
+        throw 'The downloaded kit does not match the previously captured executable.'
+    }
+    Copy-Item -LiteralPath 'copier-kit/revision.txt' -Destination $output
 }
-Copy-Item -LiteralPath 'copier-kit/revision.txt' -Destination $output
 
 Start-Service Spooler
 $store = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository'
@@ -41,7 +51,73 @@ function Capture-File($Port, $Queue, $Destination) {
     throw "No complete file arrived on the private port for $Queue"
 }
 
+
+function Completed-Jobs($Queue, $Title, $Since) {
+    @(Get-WinEvent -FilterHashtable @{ LogName = $logName; Id = 307; StartTime = $Since } -ErrorAction SilentlyContinue |
+        Where-Object {
+            $values = $_.Properties.Value
+            $values -contains $Queue -and $values -contains $Title
+        } |
+        ForEach-Object { $_.Properties[0].Value })
+}
+
+function Capture-Cmyk($Port, $Queue, $Folder) {
+    # The third case deliberately expects a nonzero exit from the capture probe.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $fixture = Join-Path $Folder 'chart.pdf'
+    & $kit.FullName fixture $fixture
+    if ($LASTEXITCODE) { throw 'Generating the synthetic chart failed.' }
+    $results = @()
+    foreach ($case in 'passthrough', 'fallback', 'aborted') {
+        if ((Test-Path -LiteralPath $Port) -or (Get-PrintJob -PrinterName $Queue)) { throw 'The private queue is not empty.' }
+        $title = "Craft CMYK $env:GITHUB_RUN_ID $case"
+        $since = (Get-Date).AddSeconds(-1)
+        $env:CRAFT_PRINT_GHOSTSCRIPT = if ($case -eq 'fallback') { $kit.FullName } else { $converter.FullName }
+        $env:CRAFT_QA_ABORT_POSTSCRIPT = if ($case -eq 'aborted') { '1' } else { $null }
+        $receipt = Join-Path $Folder "$case-receipt.log"
+        & $kit.FullName submit $Queue $title 2>&1 | ForEach-Object ToString | Tee-Object -FilePath $receipt
+        $code = $LASTEXITCODE
+        $trace = Get-Content -LiteralPath $receipt -Raw
+        $nativeIds = @([regex]::Matches($trace, 'QA native PostScript StartDoc job (\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+        if ($case -eq 'aborted') {
+            if (!$code -or $nativeIds.Count -ne 1 -or $trace -notmatch "AbortDoc job $($nativeIds[0]) result [1-9]\d*" -or
+                $trace -notmatch 'QA native PostScript refused after StartDoc' -or $trace -match 'using XPS|spooled \d') {
+                throw 'Expected a native job ID and abort with no XPS retry.'
+            }
+            Start-Sleep -Seconds 3
+            if (Get-PrintJob -PrinterName $Queue) { throw 'A job remained after the native abort.' }
+            if ((Test-Path -LiteralPath $Port) -and (Get-Item -LiteralPath $Port).Length) { throw 'The aborted case unexpectedly wrote output.' }
+            $completed = @(Completed-Jobs $Queue $title $since)
+            if ($completed.Count) { throw 'The aborted title unexpectedly completed in the spooler.' }
+        } else {
+            if ($code -or $trace -notmatch 'spooled 1 sheet') { throw "Submission failed: $case" }
+            if ($case -eq 'passthrough' -and ($nativeIds.Count -ne 1 -or $trace -notmatch 'submitting via PostScript passthrough')) {
+                throw 'The candidate did not reach native PostScript.'
+            }
+            if ($case -eq 'fallback' -and ($nativeIds.Count -or $trace -notmatch 'preparation failed before submission; using XPS')) {
+                throw 'The converter refusal did not use the single XPS fallback.'
+            }
+            Capture-File $Port $Queue (Join-Path $Folder "$case.prn")
+            $deadline = (Get-Date).AddSeconds(10)
+            do {
+                $completed = @(Completed-Jobs $Queue $title $since)
+                if ($completed.Count) { break }
+                Start-Sleep -Milliseconds 250
+            } while ((Get-Date) -lt $deadline)
+            if ($completed.Count -ne 1) { throw "Expected one completed spool job for $case, found $($completed.Count)." }
+            if ($case -eq 'passthrough' -and $completed[0] -ne $nativeIds[0]) {
+                throw 'The printed job ID differs from the native StartDoc job ID.'
+            }
+        }
+        $results += [pscustomobject]@{ Case = $case; Title = $title; Exit = $code; NativeJobs = $nativeIds; CompletedJobs = $completed }
+        $results | ConvertTo-Json -AsArray -Depth 4 | Set-Content -LiteralPath (Join-Path $Folder 'submission.json')
+    }
+    $env:CRAFT_QA_ABORT_POSTSCRIPT = $null
+    $env:CRAFT_PRINT_GHOSTSCRIPT = $converter.FullName
+}
+
 $failed = @()
+if ($CmykProbe) { $models = @($models | Where-Object Key -eq 'imagesetter') }
 foreach ($model in $models) {
     $folder = New-Item -ItemType Directory (Join-Path $output.FullName $model.Key)
     $port = Join-Path $folder.FullName 'incoming.prn'
@@ -96,6 +172,11 @@ foreach ($model in $models) {
         Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
         Get-PrintConfiguration -PrinterName $queue | Select-Object Color, PaperSize |
             ConvertTo-Json | Tee-Object -FilePath (Join-Path $folder.FullName 'configuration.json')
+        if ($CmykProbe) {
+            if ($driver.MajorVersion -ne 3) { throw 'Expected the signed v3 Imagesetter driver.' }
+            Capture-Cmyk $port $queue $folder.FullName
+            continue
+        }
         foreach ($case in 'baseline', 'range') {
             if ((Test-Path -LiteralPath $port) -or (Get-PrintJob -PrinterName $queue)) { throw 'The private queue is not empty.' }
             & $kit.FullName submit $case $queue | Tee-Object -FilePath (Join-Path $folder.FullName "$case-receipt.log")

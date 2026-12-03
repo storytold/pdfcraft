@@ -1,0 +1,103 @@
+name: Verify Windows PostScript CMYK plates
+
+on:
+  push:
+    branches: [verify/windows-postscript-cmyk-4859]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-windows-postscript-cmyk-4859
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: bbd9d18b8e974ec13a63cceb5a628f4b35eb44e4
+          path: shared
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/winprint.rs
+          ref: 3cb4ddfa1f88c2ad9014c1c8951042020b3df513
+          path: winprint
+          persist-credentials: false
+      - name: Install the pinned Artifex console converter on the disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'gs10080w64.exe'
+          Invoke-WebRequest https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/gs10080w64.exe -OutFile $installer
+          if ((Get-FileHash -LiteralPath $installer).Hash -ne '52A91B8BF09298788D7A57B9206127026C23EACD75405F0A131E26DC381DCE50') {
+              throw 'The downloaded installer differs from the Artifex release.'
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode) { throw "Ghostscript setup exited with $($process.ExitCode)." }
+          $gs = Join-Path $env:ProgramFiles 'gs/gs10.08.0/bin/gswin64c.exe'
+          if (!(Test-Path -LiteralPath $gs -PathType Leaf)) { throw 'The pinned console program is unavailable.' }
+          "CRAFT_PRINT_GHOSTSCRIPT=$gs" >> $env:GITHUB_ENV
+          & $gs --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the exact shared sources and exercise the restricted file port
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo --version
+          python .github/qa/observe-postscript-start.py winprint
+          $manifest = Join-Path $PWD 'shared/crates/print/Cargo.toml'
+          $source = [IO.File]::ReadAllText($manifest)
+          $pin = 'craft-winprint-gdi = { git = "https://github.com/storytold/winprint.rs", rev = "64e7afd4d1483512385012c340ecaaaf0f3beb7f" }'
+          if (!$source.Contains($pin)) { throw 'The expected baseline GDI dependency is missing.' }
+          $gdi = (Resolve-Path winprint/crates/gdi).Path.Replace('\', '/')
+          [IO.File]::WriteAllText($manifest, $source.Replace($pin, ('craft-winprint-gdi = { path = "' + $gdi + '" }')))
+          Copy-Item -LiteralPath '.github/qa/postscript_cmyk_qa.rs' -Destination 'shared/crates/print/examples/postscript_cmyk_qa.rs'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'postscript-target'
+          cargo build --manifest-path shared/Cargo.toml -p craft-print --example postscript_cmyk_qa
+          ./.github/qa/windows-postscript-capture.ps1 -CmykProbe (Join-Path $env:CARGO_TARGET_DIR 'debug/examples/postscript_cmyk_qa.exe')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-postscript-cmyk-spool
+          path: captured-postscript/
+          if-no-files-found: warn
+          retention-days: 7
+
+  inspect:
+    if: always() && needs.capture.result != 'cancelled'
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: windows-postscript-cmyk-spool
+          path: captured-postscript
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: ghostscript python3-pil
+      - name: Render the actual PostScript separations and measure the four swatches
+        run: /usr/bin/python3 .github/qa/verify-windows-postscript-cmyk.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-postscript-cmyk-plates
+          path: captured-postscript/
+          if-no-files-found: warn
+          retention-days: 7
