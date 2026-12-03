@@ -10594,9 +10594,10 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     h.query_all_by_label("Times").next().expect("the Times row").click();
     h.run_steps(4);
 
-    // Font combo box for the whole block is now Mixed because Heading is Helvetica and Paragraph is Times
+    // The whole block now has mixed fonts (Heading is Helvetica, Paragraph is Times): craft's font
+    // field shows a mixed family empty, with no accessible value, as the reference applications do.
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
-    assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
+    assert!(font_node.value().as_deref().is_none_or(str::is_empty), "whole block has mixed fonts: {:?}", font_node.value());
 
     // Apply Times to the whole block
     font_node.click();
