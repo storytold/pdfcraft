@@ -1,0 +1,89 @@
+name: Verify PdfCraft exact-size preview and driver margins
+on:
+  push:
+    branches: [verify/pdfcraft-imageable-preview-4859]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  PDFCRAFT_SYSTEM_FONTS: '0'
+  SHARED_REV: 6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8
+jobs:
+  pdfcraft:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        if: runner.os == 'Linux'
+        with:
+          packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers poppler-utils
+      - name: Choose an isolated build directory on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          "CARGO_TARGET_DIR=$(Join-Path $disk.Root "pdfcraft-imageable-preview-$env:GITHUB_RUN_ID")" >> $env:GITHUB_ENV
+      - name: Apply the staged print backends to the locked shared revision
+        id: overlay
+        shell: python
+        run: |
+          import base64, json, os, pathlib, subprocess
+          host = next(line[6:] for line in subprocess.check_output(['rustc', '-vV'], text=True).splitlines() if line.startswith('host: '))
+          os.environ['CARGO_HOME'] = str(pathlib.Path(os.environ['RUNNER_TEMP']) / 'imageable-preview-cargo')
+          graph = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--format-version', '1', '--filter-platform', host]))
+          package, = (p for p in graph['packages'] if p['name'] == 'craft-print')
+          crate = pathlib.Path(package['manifest_path']).parent
+          framework = pathlib.Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], cwd=crate, text=True).strip())
+          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=framework, text=True).strip()
+          assert head == os.environ['SHARED_REV'], head
+          patch = base64.b64decode(pathlib.Path('.github/print-probe/imageable-preview.patch.b64').read_bytes())
+          subprocess.run(['git', 'apply', '--check'], cwd=framework, input=patch, check=True)
+          subprocess.run(['git', 'apply'], cwd=framework, input=patch, check=True)
+          subprocess.run(['git', 'diff', '--exit-code', '--', 'Cargo.toml', 'Cargo.lock', 'deny.toml'], check=True)
+          # The staged Unix catalog adds craft-plist to the dependency graph. Only this disposable
+          # runner regenerates its lockfile; all git packages still resolve to the original SHA.
+          result = subprocess.run(['cargo', 'metadata', '--offline', '--format-version', '1', '--filter-platform', host], stdout=subprocess.PIPE)
+          if result.returncode:
+              result = subprocess.run(['cargo', 'metadata', '--format-version', '1', '--filter-platform', host], stdout=subprocess.PIPE, check=True)
+          matched = [p for p in json.loads(result.stdout)['packages'] if 'storytold/craft-libs' in (p.get('source') or '')]
+          assert matched and all(p['source'].endswith('#' + head) for p in matched), matched
+          with open(pathlib.Path(os.environ['CARGO_HOME']) / 'config.toml', 'a', encoding='utf-8') as config:
+              print('\n[profile.dev.package."*"]\nopt-level = 0', file=config)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              print('CARGO_HOME=' + os.environ['CARGO_HOME'], file=env)
+      - name: Check preview, exact CUPS arguments and stale results
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pdfcraft-ui-egui --lib workflows::print_ui 2>&1 | tee tested-preview.log
+          grep -E 'imageable.*exact_layout_marks_the_measured_outline_and_warns_about_other_sheets.*ok' tested-preview.log
+          grep -E 'imageable.*measured_landscape_rotates_asymmetric_edges_and_full_bleed_preserves_the_page.*ok' tested-preview.log
+          grep -E 'imageable.*a_reply_for_another_same_size_stock_cannot_change_the_preview.*ok' tested-preview.log
+          grep -E 'every_size_asks_cups_for_no_scaling.*ok' tested-preview.log
+      - name: Check matching of measured Windows forms
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pdfcraft-print --lib imageable_windows_forms 2>&1 | tee tested-forms.log
+          grep -E 'imageable_windows_forms_need_a_measured_unambiguous_match.*ok' tested-forms.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: imageable-preview-${{ runner.os }}
+          path: tested-*.log
+          if-no-files-found: warn
