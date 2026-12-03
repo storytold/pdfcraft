@@ -1,0 +1,22 @@
+name: Inventory Windows PostScript drivers
+on:
+  push:
+    branches: [verify/windows-postscript-4859]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: ./.github/qa/windows-postscript-inventory.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-postscript-inventory
+          path: postscript-inventory/
+          if-no-files-found: warn
