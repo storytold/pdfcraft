@@ -47,14 +47,15 @@ impl Attachments {
             return Err("Attachment exceeds 64 MiB.".into());
         }
         let bytes = Arc::new(bytes);
-        let pages = if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
-            Some(pdfcraft_engine::source_page_count(&bytes, None).filter(|n| *n > 0).ok_or("Cannot open this PDF; unlock it first if encrypted.")?)
-        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(&[255, 216, 255]) {
-            None
-        } else {
-            return Err("Choose a PDF, PNG or JPEG file.".into());
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let pages = match pdfcraft_engine::source_kind(&name, &bytes) {
+            Some(pdfcraft_engine::SourceKind::Pdf) => Some(
+                pdfcraft_engine::source_page_count(&bytes, None).filter(|n| *n > 0).ok_or("Cannot open this PDF; unlock it first if encrypted.")?,
+            ),
+            Some(pdfcraft_engine::SourceKind::Image) => None,
+            _ => return Err("Choose a PDF or a supported image file.".into()),
         };
-        Ok(Attached { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), bytes, pages })
+        Ok(Attached { id, name, bytes, pages })
     }
 }
 impl PdfCraftApp {
@@ -83,7 +84,9 @@ impl PdfCraftApp {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.wingman_files.reading.is_none(), egui::Button::new(tl!("Attach PDF or image…"))).clicked() {
-                let request = craft::host::PickRequest::open("wingman.attachment").filter(tl!("PDF or image"), &["pdf", "png", "jpg", "jpeg"]);
+                let mut extensions = vec!["pdf"];
+                extensions.extend(pdfcraft_engine::IMAGE_EXTENSIONS);
+                let request = craft::host::PickRequest::open("wingman.attachment").filter(tl!("PDF or image"), &extensions);
                 self.pick_first(request, self.pick_target(Some(id)), move |app, ctx, path| {
                     let (tx, rx) = mpsc::channel();
                     let ctx = ctx.clone();

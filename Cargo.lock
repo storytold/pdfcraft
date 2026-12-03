@@ -2548,7 +2548,7 @@ dependencies = [
 [[package]]
 name = "craft-wingman"
 version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=10b49ec56ac178c2ded383b4ba91bc66f08af37d#10b49ec56ac178c2ded383b4ba91bc66f08af37d"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=86795bb7b1a8309637a7ecb78dd62249b4cf7c3c#86795bb7b1a8309637a7ecb78dd62249b4cf7c3c"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -6851,6 +6851,7 @@ dependencies = [
  "pdfcraft-ocr",
  "pdfcraft-platform",
  "pdfcraft-render",
+ "pdfcraft-testkit",
  "pdfcraft-xfa",
  "plist",
  "proptest",
