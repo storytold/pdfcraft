@@ -339,7 +339,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             match (prev.element, first.element) {
                 (Some(a), Some(b)) if a != b => return false,
                 (Some(_), Some(_)) => {
-                    return (mixed || same_style(prev, first))
+                    // OCR lines stay apart here too (see below).
+                    return (!mixed || !(invisible(prev) || invisible(first)))
+                        && (mixed || same_style(prev, first))
                         && same_plane(prev, first)
                         && same_scale(prev.origin.state.scale, first.origin.state.scale)
                         && super::super::row_style::compatible(prev_row, row, lines)

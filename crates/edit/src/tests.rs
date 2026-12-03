@@ -7748,6 +7748,16 @@ fn tagged_paragraphs_decide_what_edit_text_groups() {
     assert_ne!(untagged, blocks, "{untagged:?}");
 }
 
+/// OCR lines (invisible text over a scan) stay apart even when the structure tree puts them in
+/// one paragraph: the scan fixes where each one is, so they never rewrap together.
+#[test]
+fn tagged_ocr_lines_stay_apart() {
+    let content = "/Standard <</MCID 0>> BDC BT 3 Tr /F1 12 Tf 40 700 Td (First scanned line of a paragraph) Tj ET EMC\n\
+                   /Standard <</MCID 1>> BDC BT 3 Tr /F1 12 Tf 40 686 Td (second scanned line of it) Tj ET EMC";
+    let blocks: Vec<String> = text::text_blocks(&tagged_text_page(content, "8 0 R 8 0 R"), 0).unwrap().into_iter().map(|b| b.text).collect();
+    assert_eq!(blocks, ["First scanned line of a paragraph", "second scanned line of it"]);
+}
+
 #[test]
 fn editing_text_keeps_an_overlapping_watermark_and_covered_paragraphs() {
     let listed = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>();
