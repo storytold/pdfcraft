@@ -55,11 +55,12 @@ def native_select(control, index):
         win32gui.SendMessage(parent, win32con.WM_COMMAND, command, control.handle)
 
 
-def capture(port, destination):
+def capture(port, destination, check_notice):
     size_before = None
+    verify_after = time.monotonic()
 
     def finished():
-        nonlocal size_before
+        nonlocal size_before, verify_after
         try:
             size = port.stat().st_size
             if size > 0 and size == size_before:
@@ -69,6 +70,9 @@ def capture(port, destination):
             size_before = size
         except OSError:
             pass
+        if time.monotonic() >= verify_after:
+            check_notice()
+            verify_after = time.monotonic() + 0.6
         return None
 
     blob = wait(finished, "native queue did not emit a complete PCL job", 55)
@@ -166,9 +170,20 @@ class Application:
 
     def print(self, port, destination, facts):
         control = wait(lambda: self.target({"print"}), "desktop did not expose the enabled Print action")
+        previous = (self.request("state") or {}).get("notice")
+
+        def watch_notice():
+            notice = (self.request("state") or {}).get("notice")
+            if notice and notice != previous:
+                facts["print_notice"] = notice
+                if "nothing was sent" in notice.lower():
+                    raise RuntimeError(notice)
+
         with self.tap(control) as request:
             try:
-                facts["pjl"] = capture(port, destination)
+                facts["pjl"] = capture(port, destination, watch_notice)
+                if "print_notice" not in facts:
+                    watch_notice()
             finally:
                 facts["print_control_exit_before_cleanup"] = request.poll()
                 if request.poll() is None:
@@ -227,10 +242,6 @@ try:
                     app.print(port, output / f"{key}-{case}.prn", outcome)
                 except Exception as error:
                     outcome["error"] = str(error)
-                    try:
-                        app.failure_evidence(output / f"{key}-{case}-state")
-                    except Exception as diagnostic_error:
-                        outcome["diagnostic_error"] = str(diagnostic_error)
                 finally:
                     persist()
             # Observe whether a Properties-only gray selection updates the app checkbox.
