@@ -1229,6 +1229,30 @@ fn a_deleted_field_a_surviving_field_names_as_parent_does_not_stay() {
     }
 }
 
+/// A group of many named fields, one of them under the mark (#7885): the redacted one goes, and the
+/// rest stay in the form under their shared parent, which keeps its value.
+#[test]
+fn a_broad_group_loses_only_its_redacted_field() {
+    let siblings = 40u32;
+    let kids: Vec<String> = (0..siblings).map(|i| format!("{} 0 R", 8 + i)).collect();
+    let mut extra = vec![format!("<< /FT /Tx /T (group) /V (GROUPVALUE) /Kids [{}] >>", kids.join(" ")).into_bytes()];
+    for i in 0..siblings {
+        // The first sibling lies under the mark; the rest are spread across the top of the page.
+        let rect = if i == 0 { "10 50 100 70".to_string() } else { format!("{} 200 {} 210", 5 * i, 5 * i + 4) };
+        let value = if i == 0 { "GROUPSECRETV" } else { "kept" };
+        extra.push(format!("<< /Type /Annot /Subtype /Widget /T (f{i}) /V ({value}) /Parent 7 0 R /Rect [{rect}] /P 3 0 R >>").into_bytes());
+    }
+    let annots: Vec<String> = (0..siblings).map(|i| format!("{} 0 R", 8 + i)).collect();
+    let mut doc = page_with(b"", "/AcroForm << /Fields [7 0 R] >>", "", &format!("/Annots [{}]", annots.join(" ")), extra);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    let names: Vec<String> = pdfcraft_forms::fields(&doc).iter().map(|f| f.name.clone()).collect();
+    assert!(!names.iter().any(|n| n == "group.f0"), "the redacted field is gone");
+    assert!((1..siblings).all(|i| names.contains(&format!("group.f{i}"))), "every other sibling stays under the group: {names:?}");
+    assert!(!full_save_holds(&doc, b"GROUPSECRETV"), "the redacted field's value stayed in the saved file");
+    assert!(full_save_holds(&doc, b"GROUPVALUE"), "the shared parent stays in the saved file");
+}
+
 /// A reset button the mark misses resets only the redacted field (#7885). With that field gone its
 /// action must not list no fields, which readers (ours too) take for every field, the surviving
 /// ones included: it goes, and the action after it still runs.

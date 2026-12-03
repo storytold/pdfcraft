@@ -931,16 +931,22 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 /// The fields the form keeps: each one it still lists, and the ancestors above it whose `/Kids`
 /// list the one below. A `/Parent` alone keeps nothing: a field the form still lists can name a
 /// deleted field as its parent, which would otherwise keep that field and its value out of the
-/// cleanup and in the saved file (#7885).
+/// cleanup and in the saved file (#7885). Each parent's `/Kids` is read once, however many of its
+/// kids the form lists.
 fn kept_by_form(doc: &Document) -> HashSet<ObjRef> {
     let mut kept = HashSet::new();
+    // The object numbers each parent's `/Kids` lists.
+    let mut kids_of: HashMap<ObjRef, HashSet<u32>> = HashMap::new();
     for f in pdfcraft_forms::fields(doc) {
         let mut child = f.obj;
         kept.insert(child);
         for _ in 0..64 {
             let Some(parent) = doc.get(child).as_dict().and_then(|d| d.reference(b"Parent")) else { break };
-            let kids = doc.get(parent).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k)));
-            if !kids.is_some_and(|k| k.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref().is_some_and(|r| r.num == child.num)))) {
+            let kids = kids_of.entry(parent).or_insert_with(|| {
+                let listed = doc.get(parent).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k)));
+                listed.and_then(|k| k.as_array().map(|a| a.iter().filter_map(Object::as_ref).map(|r| r.num).collect())).unwrap_or_default()
+            });
+            if !kids.contains(&child.num) {
                 break;
             }
             kept.insert(parent);
