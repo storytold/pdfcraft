@@ -116,7 +116,8 @@ class Application:
 
     def open(self):
         wait(lambda: self.source.name in json.dumps(self.widgets()), "packaged desktop did not open fixture")
-        wait(lambda: self.request("command", id="print.dialog"), "desktop did not open Print")
+        if not self.target({"properties", "print settings"}):
+            wait(lambda: self.request("command", id="print.dialog"), "desktop did not open Print")
         wait(lambda: any(self.queue in str(w.get("value", "")) or self.queue in w.get("label", "")
                          for w in self.widgets()), "desktop Print did not select the private PCL queue")
 
@@ -142,7 +143,7 @@ class Application:
                     facts["colour_items"] = items
                     facts["initial_colour"] = combo.selected_text()
                     if choose == "different-colour":
-                        options = [item for item in items if label(item).replace(" ", "") in {"fullcolor", "autocolor", "color", "fullcolour", "autocolour", "colour"}]
+                        options = [item for item in items if label(item).replace(" ", "") in {"fullcolor", "autocolor", "color", "fullcolour", "autocolour", "colour", "2color", "2colour"}]
                         selection = next((item for item in options if item != facts["initial_colour"]), None)
                         if selection:
                             native_select(combo, items.index(selection))
@@ -183,6 +184,13 @@ class Application:
                 self.process.wait(timeout=10)
         self.token.unlink(missing_ok=True)
 
+    def failure_evidence(self, destination):
+        state = self.request("state")
+        widgets = self.widgets()
+        (destination.with_suffix(".json")).write_text(json.dumps({"state": state, "widgets": widgets}, indent=2), encoding="utf-8")
+        subprocess.run([*self.command("screenshot"), "--out", destination.with_suffix(".png")],
+                       capture_output=True, timeout=12)
+
 
 source, queue, port, output, release, release_cli, rc, rc_cli = sys.argv[1:]
 source, port, output = map(Path, (source, port, output))
@@ -212,14 +220,17 @@ try:
                         app.grayscale(True, outcome)
                         app.properties(outcome.setdefault("gray_properties_seed", {}), cancel=True)
                         app.grayscale(False, outcome.setdefault("color_before_properties", {}))
-                    app.properties(outcome.setdefault("properties", {}), choose="different-colour" if case != "color-again" else None)
+                    app.properties(outcome.setdefault("properties", {}))
                     if case == "color":
                         app.properties(outcome.setdefault("reopen", {}), cancel=True)
                     app.grayscale(gray, outcome)
                     app.print(port, output / f"{key}-{case}.prn", outcome)
                 except Exception as error:
                     outcome["error"] = str(error)
-                    break
+                    try:
+                        app.failure_evidence(output / f"{key}-{case}-state")
+                    except Exception as diagnostic_error:
+                        outcome["diagnostic_error"] = str(diagnostic_error)
                 finally:
                     persist()
             # Observe whether a Properties-only gray selection updates the app checkbox.

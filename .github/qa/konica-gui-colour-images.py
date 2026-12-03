@@ -15,7 +15,8 @@ for variant in ("released", "candidate"):
     for case in ("color", "gray", "color-again"):
         observations = facts[variant][case] = []
         job = ui.get(variant, {}).get(case, {})
-        paths = sorted(root.glob(f"{variant}-{case}-*.png"))
+        paths = sorted(path for path in root.glob(f"{variant}-{case}-*.png")
+                       if re.fullmatch(rf"{variant}-{case}-[0-9]+\.png", path.name))
         if len(paths) != 4 or job.get("error"):
             errors.append(f"{variant} {case}: {job.get('error', 'missing sheets')}")
         if not job.get("properties", {}).get("accepted") or job.get("grayscale_before_print") != str(case == "gray").lower():
