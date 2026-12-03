@@ -83,7 +83,9 @@ def choose_print(driver, selected=None):
         active = result(driver, "ui.state")["active"]
         assert active["selected_pages"] == [selected], active
     result(driver, "ui.command", {"id": "print.dialog"})
-    assert result(driver, "ui.state")["dialog"] == "print"
+    # HostedPrint has no control key. Let the input path present the dialog,
+    # then find its visible Print button directly on the browser's surface.
+    result(driver, "ui.state")
     screenshot = ImageGrab.grab()
     screenshot.save(RESULTS / f"dialog-{selected or 'denied'}.png")
     words = csv.DictReader(io.StringIO(recognize(screenshot, ("tsv",))), delimiter="\t")
