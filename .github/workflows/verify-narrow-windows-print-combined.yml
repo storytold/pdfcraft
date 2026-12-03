@@ -58,7 +58,8 @@ jobs:
         working-directory: app
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
-        run: cargo test --release --locked -p pdfcraft-ui-egui --test it --target x86_64-pc-windows-msvc print::
+        run: |
+          cargo test --release --locked -p pdfcraft-ui-egui --test it --target x86_64-pc-windows-msvc 'print::'
       - name: Produce the MSI and portable builds once using the release packaging script
         working-directory: app
         run: ./packaging/windows/package.ps1 -Arch x64

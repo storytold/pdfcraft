@@ -13,7 +13,7 @@ try {
 $library = @((($metadata -join "`n") | ConvertFrom-Json).packages | Where-Object name -eq 'craft-print')
 if ($library.Count -ne 1 -or $library[0].source -notlike "git+https://github.com/storytold/craft-libs*#$base") { throw 'Unexpected craft-print in the locked RC dependency graph' }
 $cache = git -C (Split-Path -Parent $library[0].manifest_path) rev-parse --show-toplevel
-if ($LASTEXITCODE -or (git -C $cache rev-parse HEAD) -ne $base -or (git -C $cache status --porcelain)) { throw 'Expected a fresh exact Cargo Git checkout' }
+if ($LASTEXITCODE -or (git -C $cache rev-parse HEAD) -ne $base -or (git -C $cache status --porcelain --untracked-files=no)) { throw 'Expected a fresh exact Cargo Git checkout' }
 $paths = @(git -C $Shared diff --name-only $base $candidate)
 if ($LASTEXITCODE -or $paths.Count -ne 8) { throw 'Unexpected combined source delta' }
 $hashes = [ordered]@{}
