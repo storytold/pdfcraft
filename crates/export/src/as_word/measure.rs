@@ -61,10 +61,16 @@ fn rows(b: &Block) -> Option<Vec<[f64; 4]>> {
     let finite = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[3] >= r[1];
     // The rows the page drew, when the reader gives them.
     if !b.row_boxes.is_empty() {
-        let rows: Vec<[f64; 4]> = b.row_boxes.iter().take(MAX_LINES).copied().collect();
-        return rows.iter().all(finite).then_some(rows);
+        // More rows than are measured: the paragraph's bottom would be a row's above it.
+        if b.row_boxes.len() > MAX_LINES {
+            return None;
+        }
+        return b.row_boxes.iter().all(finite).then(|| b.row_boxes.clone());
     }
-    let wraps: Vec<_> = b.rows.iter().filter_map(|r| r.wrap).take(MAX_LINES).collect();
+    let wraps: Vec<_> = b.rows.iter().filter_map(|r| r.wrap).take(MAX_LINES.saturating_add(1)).collect();
+    if wraps.len() >= MAX_LINES {
+        return None;
+    }
     let Some(last) = wraps.last() else {
         // One row: no taller than one line of its size.
         return (finite(&b.rect) && one_line(b.rect[3] - b.rect[1], b.size.max(1.0))).then(|| vec![b.rect]);
@@ -83,13 +89,18 @@ fn line_boxes(runs: &[Run]) -> Option<(Vec<[f64; 4]>, bool)> {
     let mut guessed_end = false;
     for r in runs {
         let ptr: *const Block = r.block;
-        if seen.contains(&ptr) || seen.len() >= MAX_LINES {
+        if seen.contains(&ptr) {
             continue;
         }
         seen.push(ptr);
         // Without the rows the page drew, a block's last row ends where the block does.
         guessed_end |= r.block.row_boxes.is_empty() && r.block.rows.iter().any(|row| row.wrap.is_some());
         boxes.extend(rows(r.block)?);
+        // The paragraph's rows, all of its blocks', are measured up to [`MAX_LINES`]; past it
+        // none are, and Word spaces the paragraph as one it can't measure.
+        if boxes.len() > MAX_LINES {
+            return None;
+        }
     }
     boxes.sort_by(|a, b| b[3].total_cmp(&a[3]));
     let mut merged: Vec<[f64; 4]> = Vec::with_capacity(boxes.len());
@@ -199,6 +210,24 @@ pub(super) fn wraps(runs: &[Run]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A paragraph of more rows than are measured, in one block or over several, is not
+    /// measured: its bottom would be a row's above its own.
+    #[test]
+    fn a_paragraph_past_the_line_budget_is_not_measured() {
+        let rows = |n: usize, top: f64| (0..n).map(|k| [72.0, top - 12.0 * k as f64 - 10.0, 300.0, top - 12.0 * k as f64]).collect::<Vec<_>>();
+        let one = Block { size: 10.0, row_boxes: rows(MAX_LINES + 1, 0.0), ..Block::default() };
+        assert!(lines(&[crate::layout::Run { block: &one, text: String::new() }]).is_none());
+        let half = MAX_LINES / 2 + 1;
+        let (a, b) = (
+            Block { size: 10.0, row_boxes: rows(half, 0.0), ..Block::default() },
+            Block { size: 10.0, row_boxes: rows(half, -1e6), ..Block::default() },
+        );
+        let runs = [crate::layout::Run { block: &a, text: String::new() }, crate::layout::Run { block: &b, text: String::new() }];
+        assert!(lines(&runs).is_none());
+        let fits = Block { size: 10.0, row_boxes: rows(3, 0.0), ..Block::default() };
+        assert_eq!(lines(&[crate::layout::Run { block: &fits, text: String::new() }]).map(|l| l.count), Some(3));
+    }
 
     /// Paragraphs at `size` whose first lines end at `ends` and wrap onto a short last line.
     fn paragraphs(size: f64, ends: &[f64]) -> Vec<Block> {
