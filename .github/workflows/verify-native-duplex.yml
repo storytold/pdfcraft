@@ -1,7 +1,7 @@
-name: Characterize vendor duplex and binding on the Konica Minolta A3 driver
+name: Run all Windows print regressions and A4/inbox controls on the A3 candidate binary
 on:
   push:
-    branches: [verify/konica-private-duplex-4956]
+    branches: [verify/konica-driver-controls-4956]
 permissions:
   contents: read
   actions: read
@@ -15,6 +15,15 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Fetch the signed-driver batch executable built from draft 4958
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 47022603182 -R storytold/pdfcraft --name native-duplex-test-binary --dir test-bin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./test-bin/duplex-tests.exe --test-threads 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the signed Konica Minolta A3 PS-PPD driver from Microsoft Update Catalog
         shell: pwsh
         run: |
@@ -34,11 +43,9 @@ jobs:
           if ($staged.Count -ne 1) { throw 'Expected exactly one installed Konica Minolta package' }
           Add-PrinterDriver -Name 'KONICA MINOLTA A3 Multi Model PS-PPD' -InfPath $staged[0].OriginalFileName
           Add-PrinterDriver -Name 'KONICA MINOLTA A4 Multi Model PS-PPD Type 2' -InfPath $staged[0].OriginalFileName
-      - name: Validate vendor settings in portrait and landscape through the signed driver
+      - name: Validate standard long and short defaults on the signed A4 and read the private A3 queue
         shell: pwsh
-        run: ./.github/qa/konica-private-duplex.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: konica-private-duplex-options
-          path: konica-duplex-options.json
+        run: ./.github/qa/verify-native-duplex.ps1 -TestBinary ./test-bin/duplex-tests.exe
+      - name: Verify the two inbox printer drivers on the same executable
+        shell: pwsh
+        run: ./.github/qa/verify-inbox-duplex.ps1 -TestBinary ./test-bin/duplex-tests.exe
