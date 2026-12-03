@@ -98,6 +98,18 @@ fn a_right_to_left_row_starts_in_the_rightmost_column() {
     let (l1, r1, r2) = (find(&all, "l1"), find(&all, "r1"), find(&all, "r2"));
     assert!(near(r2.x, l1.x) && near(r1.x, r2.x + r2.w), "the first cell is rightmost, the second left of it: {r1:?} {r2:?}");
     assert!(r1.y > l1.y, "the right-to-left row is a row of the table, under the first: {l1:?} {r1:?}");
+    // Both rows share the table's column edges and widths: 72 pt, then 144 pt.
+    for (cols, what) in [("72pt 144pt", "listed"), ("-1 -1", "fitted")] {
+        let fit = |layout: &str, p: &str, a: &str, b: &str| {
+            format!(r#"<subform layout="{layout}">{}{}</subform>"#, cell(&format!("{p}1"), a, "1"), cell(&format!("{p}2"), b, "2"))
+        };
+        let rows = format!("{}{}", fit("row", "l", "72pt", "144pt"), fit("rl-row", "r", "144pt", "72pt"));
+        let all = boxes(&form(&format!(r#"<subform name="t" layout="table" columnWidths="{cols}">{rows}</subform>"#)));
+        let (l1, l2, r1, r2) = (find(&all, "l1"), find(&all, "l2"), find(&all, "r1"), find(&all, "r2"));
+        assert!(near(l1.w, 72.0) && near(l2.w, 144.0), "{what}: {l1:?} {l2:?}");
+        assert!(near(r2.x, l1.x) && near(r2.w, l1.w), "{what}: the last cell is in the first column: {l1:?} {r2:?}");
+        assert!(near(r1.x, l2.x) && near(r1.w, l2.w), "{what}: the first cell is in the last column: {l2:?} {r1:?}");
+    }
 }
 
 #[test]

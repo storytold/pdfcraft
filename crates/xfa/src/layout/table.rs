@@ -101,6 +101,19 @@ pub(super) fn spans(row: &Subform, ncols: usize) -> Vec<(usize, usize, usize)> {
     out
 }
 
+/// [`spans`] with each first column counted from the table's left edge: a right-to-left row's
+/// first cell covers the table's last columns (XFA 3.3, "Tables", p. 328). A cell reaching
+/// past the table's `ncols` keeps its row-order column.
+pub(super) fn physical_spans(row: &Subform, ncols: usize, right_to_left: bool) -> Vec<(usize, usize, usize)> {
+    spans(row, ncols)
+        .into_iter()
+        .map(|(i, col, n)| match col.checked_add(n) {
+            Some(end) if right_to_left && end <= ncols => (i, ncols - end, n),
+            _ => (i, col, n),
+        })
+        .collect()
+}
+
 /// How many columns `row`'s cells take, a cell spanning the rest of the row counting as one.
 fn row_columns(row: &Subform) -> usize {
     spans(row, 0).iter().map(|&(_, _, n)| n).fold(0usize, usize::saturating_add)
@@ -148,7 +161,7 @@ impl Layouter<'_> {
         for (row, rctx) in self.row_instances(sf, ctx) {
             let cell_sibs = SomIndices::of(&row.children);
             let avail = (inner_w - row.common.margin.horizontal()).max(1.0);
-            for (i, col, n) in spans(row, ncols) {
+            for (i, col, n) in physical_spans(row, ncols, self.table.row_direction.right_to_left(row.layout)) {
                 let open = widths.get(col).is_some_and(Option::is_none);
                 if n != 1 || !open {
                     continue;
@@ -174,7 +187,7 @@ impl Layouter<'_> {
         for (row, rctx) in self.row_instances(sf, ctx) {
             let cell_sibs = SomIndices::of(&row.children);
             let avail = (inner_w - row.common.margin.horizontal()).max(1.0);
-            for (i, col, n) in spans(row, widths.len()) {
+            for (i, col, n) in physical_spans(row, widths.len(), self.table.row_direction.right_to_left(row.layout)) {
                 let cover = col..col.saturating_add(n).min(widths.len());
                 let open = cover.clone().filter(|&c| is_open(c)).count();
                 let Some(k) = row.children.get(i).filter(|_| n > 1 && open > 0) else { continue };

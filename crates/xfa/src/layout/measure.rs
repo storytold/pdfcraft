@@ -491,11 +491,18 @@ impl Layouter<'_> {
     pub(super) fn cells(&self, row: &Subform, cols: &[f64], inner_w: f64, ctx: &Ctx, depth: usize) -> (Vec<(usize, Rect)>, f64) {
         let ctx = ctx.child(&row.common);
         let mut out = Vec::new();
+        // Cells past the table's columns, laid after them in row order.
+        let mut past = Vec::new();
         let mut x = 0.0;
         let mut h: f64 = 0.0;
         let sibs = SomIndices::of(&row.children);
-        for (i, col, span) in super::table::spans(row, cols.len()) {
+        let rtl = self.table.row_direction.right_to_left(row.layout);
+        for (i, col, span) in super::table::physical_spans(row, cols.len(), rtl) {
             let Some(k) = row.children.get(i) else { continue };
+            let inside = col.checked_add(span).is_some_and(|end| end <= cols.len());
+            if inside {
+                x = cols.iter().take(col).sum::<f64>();
+            }
             let w = if col < cols.len() { cols.iter().skip(col).take(span).sum::<f64>() } else { k.common().w.unwrap_or((inner_w - x).max(1.0)) };
             let (_, ch) = self.size_at(k, w, &ctx, depth + 1, sibs.at(i));
             // A flowed subform in a cell is as tall as its content even when it gives a height:
@@ -511,16 +518,20 @@ impl Layouter<'_> {
                 }
                 _ => ch,
             };
+            if !inside {
+                past.push(out.len());
+            }
             out.push((i, Rect::new(x, 0.0, w, ch)));
             h = h.max(ch);
             x += w;
         }
-        // Right to left: the first cell takes the rightmost column of the table, even when the
-        // row has fewer cells than the table has columns (XFA 3.3, "Tables", p. 328).
-        if self.table.row_direction.right_to_left(row.layout) {
+        // Right to left, a cell past the table's columns goes left of them, mirrored as a row.
+        if rtl {
             let total = cols.iter().sum::<f64>().max(x);
-            for (_, r) in &mut out {
-                r.x = total - r.x - r.w;
+            for &p in &past {
+                if let Some((_, r)) = out.get_mut(p) {
+                    r.x = total - r.x - r.w;
+                }
             }
         }
         let h = match row.common.h {
