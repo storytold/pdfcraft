@@ -6234,7 +6234,9 @@ fn pages_panel_command_click_picks_pages_without_moving_the_document() {
 
 #[test]
 fn pages_panel_shift_click_picks_a_range_and_a_plain_click_starts_over() {
-    let mut h = pages_panel(6);
+    // Five pages: the selection's count line above the thumbnails leaves room for five whole rows,
+    // and a row that does not fit whole is not shown.
+    let mut h = pages_panel(5);
     // A plain click goes to the page and is the anchor of the next range.
     h.get_by_label("Page 2").click_modifiers(Modifiers::NONE);
     h.run_steps(2);
@@ -6249,13 +6251,13 @@ fn pages_panel_shift_click_picks_a_range_and_a_plain_click_starts_over() {
     h.run_steps(2);
     assert_eq!(picked(&h), [0, 1]);
     // ⇧ with no earlier click ranges from the current page.
-    h.get_by_label("Page 6").click_modifiers(Modifiers::NONE);
+    h.get_by_label("Page 5").click_modifiers(Modifiers::NONE);
     h.run_steps(2);
     assert!(picked(&h).is_empty(), "a plain click drops the selection");
-    assert_eq!(h.state().views[0].current(), 5);
-    h.get_by_label("Page 5").click_modifiers(Modifiers::SHIFT);
+    assert_eq!(h.state().views[0].current(), 4);
+    h.get_by_label("Page 4").click_modifiers(Modifiers::SHIFT);
     h.run_steps(2);
-    assert_eq!(picked(&h), [4, 5]);
+    assert_eq!(picked(&h), [3, 4]);
 }
 
 #[test]
