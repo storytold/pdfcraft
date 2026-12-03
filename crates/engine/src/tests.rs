@@ -17135,6 +17135,34 @@ fn drawn_pictures_are_charged_to_the_export_image_budget() {
     assert_eq!(compare::image_room(&pages), compare::MAX_EXPORT_IMAGE_BYTES - picture.bytes.len());
 }
 
+/// The picture an Office export draws of a page holds what the page prints: an annotation shown
+/// on screen but without the Print flag stays out of it, one with it is in it.
+#[test]
+fn a_drawn_page_picture_leaves_out_annotations_that_do_not_print() {
+    let pdf = |flags: u8| {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R] >>")
+            .stream("", "0 0 0 rg 50 50 m 50 150 l 100 200 150 200 150 150 c 150 50 l h f")
+            .obj(format!("<< /Type /Annot /Subtype /Square /Rect [200 200 280 280] /F {flags} /AP << /N 6 0 R >> >>"))
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 80 80]", "1 0 0 rg 0 0 80 80 re f")
+            .build()
+    };
+    let red = |flags: u8| {
+        let mut s = Session::new();
+        let id = s.open("drawn.pdf", None, Arc::new(pdf(flags)), None).unwrap();
+        let d = s.get(id).unwrap();
+        let mut pages = d.export_pages();
+        assert!(d.picture_drawn_pages(&mut pages, &mut { usize::MAX }).is_empty());
+        let [picture] = pages[0].images.as_slice() else { panic!("one picture: {:?}", pages[0].images.len()) };
+        let rgba = craft_image_codecs::decode(&picture.bytes).unwrap().to_rgba8();
+        rgba.chunks(4).filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60).count()
+    };
+    assert_eq!(red(0), 0, "an annotation that doesn't print is not pictured");
+    assert!(red(4) > 0, "one that prints is");
+}
+
 /// A font's weight and slant come from its style name, URW's abbreviations included.
 #[test]
 fn weight_and_slant_read_style_abbreviations() {

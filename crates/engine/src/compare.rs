@@ -658,7 +658,7 @@ impl crate::Document {
                 missed.push(i);
                 continue;
             }
-            let ex = exporter.get_or_insert_with(|| crate::export::Exporter::new(self));
+            let ex = exporter.get_or_insert_with(|| crate::export::Exporter::from_source(self.picture_source()));
             match ex.png_unless_blank(i, DRAWN_PAGE_DPI) {
                 Ok(Some(png)) => {
                     let Some(left) = room.checked_sub(png.len()) else {
@@ -730,7 +730,7 @@ impl crate::Document {
             return;
         }
         // The pages as exports draw them, without their text.
-        let src = self.export_source();
+        let src = self.picture_source();
         let Ok(mut copy) = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), src.config.password.as_deref()) else { return };
         found.retain(|(i, _)| pdfcraft_edit::hide_text(&mut copy, *i).is_ok());
         let Ok(bytes) = pdfcraft_cos::write_incremental(&copy, &pdfcraft_cos::SaveOptions::default()) else { return };
@@ -792,7 +792,7 @@ impl crate::Document {
             return;
         }
         // The pages as exports draw them, with their text: an icon's words are part of it.
-        let mut ex = crate::export::Exporter::from_source(self.export_source());
+        let mut ex = crate::export::Exporter::from_source(self.picture_source());
         for (i, regions) in found {
             let Some(page) = pages.get_mut(i) else { continue };
             for region in regions {
@@ -815,6 +815,31 @@ impl crate::Document {
                 page.blocks.retain(|b| !(area(b.rect) > 0.0 && shared(b.rect) >= 0.5 * area(b.rect)));
                 drop_drawing_in(page, rect);
             }
+        }
+    }
+
+    /// What the pictures an Office export draws of its pages are drawn from: the pages as shown,
+    /// without the annotations that don't print ([`pdfcraft_print::keep_printed`]), so a picture
+    /// holds no more than the text, which is read from the printed pages ([`Self::export_cos`]).
+    /// The copy is made only when a page has annotations; as shown when it can't be.
+    fn picture_source(&self) -> crate::export::ExportSource {
+        let src = self.export_source();
+        let annotated = self.editor.as_ref().is_some_and(|e| {
+            pdfcraft_model::pages(&e.cos)
+                .iter()
+                .any(|p| p.dict.get(b"Annots").is_some_and(|a| e.cos.resolve(a).as_array().is_some_and(|a| !a.is_empty())))
+        });
+        if !annotated {
+            return src;
+        }
+        let printed = crate::doc_state::guard(|| {
+            let mut copy = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), src.config.password.as_deref()).ok()?;
+            pdfcraft_print::keep_printed(&mut copy, pdfcraft_print::Content::DocumentAndMarkups);
+            pdfcraft_cos::write_incremental(&copy, &pdfcraft_cos::SaveOptions::default()).ok()
+        });
+        match printed {
+            Ok(Some(bytes)) => crate::export::ExportSource { bytes: Arc::new(bytes), ..src },
+            _ => src,
         }
     }
 
