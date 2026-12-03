@@ -8241,6 +8241,29 @@ fn delete_with_the_pointer_on_the_pages_panel_deletes_a_page() {
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "a page goes");
 }
 
+/// The pointer move and Delete can arrive together, without a preceding hover frame.
+#[test]
+fn delete_follows_the_pointer_into_the_pages_panel_in_the_same_frame() {
+    let mut h = picture_pages(false);
+    h.set_option("panel", "pages").unwrap();
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    let pages = h.state().session.get(id).unwrap().info.pages.len();
+    let viewport = h.state().views[0].viewport_rect();
+    let in_panel = panel_thumb_rect(&h, "Page 1").center();
+    assert!(in_panel.x > viewport.right(), "the pointer is over the thumbnail, not the document");
+    h.hover_at(viewport.center());
+    h.run_steps(2);
+    assert!(h.state().views[0].session.image_selection.is_some(), "the picture is selected");
+    let delete = |pressed| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    crate::support::input::one_frame(&mut h, [egui::Event::PointerMoved(in_panel), delete(true)]);
+    crate::support::input::one_frame(&mut h, [delete(false)]);
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "the thumbnail's page goes");
+}
+
 /// An edit that runs between the Pages panel capturing the pages and the ask being processed
 /// makes those indices stale: the ask is dropped, so it never names the newer document.
 #[test]

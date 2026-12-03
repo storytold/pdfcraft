@@ -219,11 +219,10 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     }
     let id = organize_grid_id(view);
     // PLAN: assumed `PageThumbnails::invert_middle(bool)` beside `middle_button` (pdf-canvas-w6).
-    // With nothing picked, the current page shows as the picked one, as in production; that is a display, so the view's
-    // own selection stays empty until a click changes it.
-    let seeded = view.selected.items.is_empty() && current < n;
-    let mut shown = if seeded { Selection::new(vec![current], Some(current), Some(current)) } else { view.selected.clone() };
-    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut shown, current, DataColor::new(egui::Color32::WHITE))
+    // The current page is already marked by the grid. Do not put it into the explicit selection:
+    // a press moves the current page before the release selects it, and a synthetic pick would
+    // make that release a no-op. Commands still fall back to the current page via target_pages.
+    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
         .id(id)
         .arrangement(ThumbnailArrangement::Organize)
         .editable(editable)
@@ -235,12 +234,6 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         .invert_middle(cx.invert_middle)
         .reveal(reveal)
         .show(cx.ui);
-    // A pick the grid reported is the view's own, even one equal to the shown current page: a plain click on a tile
-    // moves the current page at its press and picks the tile when the press ends as a click, a pass later.
-    let picked = out.events.iter().any(|event| matches!(event, ThumbnailEvent::Selection(_)));
-    if !seeded || picked || shown.items != [current] {
-        view.selected = shown;
-    }
     view.middle_scrolling = out.auto_scrolling;
 
     // The menu is open from the request until a row runs or it is dismissed.
