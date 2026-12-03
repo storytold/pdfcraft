@@ -1850,6 +1850,51 @@ fn delete_field_cleans_the_owner_the_visit_cap_used_to_skip() {
     assert_eq!(all.len(), 4097, "the owner, emptied by the deletion, and the 4096 fields after it stay");
 }
 
+/// A catalog without `/AcroForm` still has page widgets the reader adopts, and one can name an
+/// owner whose `/Kids` lists the deleted field. Delete Field used to stop at the missing form
+/// dictionary, so the kid stayed listed and the next read brought it back (#8027).
+#[test]
+fn delete_field_cleans_a_page_widgets_owner_when_the_catalog_has_no_acroform() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),                                               // 1, no /AcroForm
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),               // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                                 // 3
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the widget
+        "<< /FT /Tx /T (pw) /Kids [6 0 R] >>".into(),                                             // 5 the owner, not in /Fields
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 60 180 90] /P 3 0 R >>".into(),      // 6 the parentless kid
+    ]);
+    assert!(fields(&doc).iter().any(|f| f.name == "kid"), "the reader adopts the page widget and lists the kid");
+    delete_field(&mut doc, "kid").unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert!(!all.iter().any(|f| f.name == "kid"), "the kid is gone from the form");
+    assert!(all.iter().any(|f| f.name == "pw"), "the owner the widget names stays");
+}
+
+/// A parentless kid takes its `/FT` (and the other inheritable entries) from the owner whose
+/// `/Kids` lists it, the way the reader gives them. Moving it used to detach it from that listing
+/// without copying them, and its new `/Parent` supplied no `/FT`, so the moved field lost its
+/// type and disappeared from the form (#8027).
+#[test]
+fn moving_a_parentless_kid_keeps_what_the_owner_that_lists_it_gives_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                           // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),           // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                             // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(),  // 4 the parentless kid
+        "<< /Fields [6 0 R] >>".into(),                                                       // 5
+        "<< /FT /Tx /T (owner) /MaxLen 12 /Q 1 /DA (/Helv 9 Tf 0 g) /Kids [4 0 R] >>".into(), // 6 the owner that lists it
+    ]);
+    let before = fields(&doc).into_iter().find(|f| f.name == "kid").expect("the reader lists the parentless kid");
+    assert_eq!((before.kind, before.max_len, before.quadding), (FieldKind::Text, Some(12), 1));
+    set_props(&mut doc, "kid", &FieldProps { name: Some("group.kid".into()), ..FieldProps::default() }).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let moved = fields(doc).into_iter().find(|f| f.name == "group.kid").expect("the moved field stays in the form");
+        assert_eq!(moved.kind, FieldKind::Text, "the moved field keeps the /FT its listing owner gave it");
+        assert_eq!((moved.max_len, moved.quadding), (Some(12), 1), "and the other attributes it inherited");
+    }
+}
+
 /// A parent `MASTER` with kids `a` and `b` (each a field merged with its widget) and `e` (a field
 /// with two widget kids), and the top-level fields `c` and `d`.
 fn dotted_form() -> Document {
