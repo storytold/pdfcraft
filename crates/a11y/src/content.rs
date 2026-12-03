@@ -22,6 +22,8 @@ pub(crate) struct Scan {
     pub fonts: BTreeMap<usize, BTreeSet<ObjRef>>,
     /// Pages read only in part: content or forms past the page's decode budget are missing.
     pub incomplete: BTreeSet<usize>,
+    /// (`/StructParent` key, XObject) → whether the two are linked, see `Walk::linked`.
+    linked: BTreeMap<(i64, ObjRef), bool>,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
@@ -37,7 +39,7 @@ impl Scan {
             if budget.remaining() == 0 {
                 s.incomplete.insert(p);
             }
-            let mut w = Walk { doc, scan: &mut s, page: p, forms: HashSet::new(), budget, parents: BTreeMap::new() };
+            let mut w = Walk { doc, scan: &mut s, page: p, forms: HashSet::new(), budget };
             w.content(&data, &res, false, 0);
         }
         s
@@ -51,8 +53,6 @@ struct Walk<'a> {
     forms: HashSet<ObjRef>,
     /// Decoded bytes and form entries left for this page.
     budget: DecodeBudget,
-    /// `/StructParent` key → whether the parent tree maps it to a structure element.
-    parents: BTreeMap<i64, bool>,
 }
 
 fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
@@ -65,15 +65,24 @@ fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
 }
 
 impl Walk<'_> {
-    /// Whether `x`'s `/StructParent` resolves through the parent tree to a structure element,
-    /// which makes the XObject a content item itself (ISO 32000-1 §14.7.4.3, §14.7.4.4).
-    fn linked(&mut self, x: &Dict) -> bool {
+    /// Whether XObject `r` (dictionary `x`) is a content item itself (ISO 32000-1 §14.7.4.3,
+    /// §14.7.4.4): its `/StructParent` key resolves through the parent tree to a structure
+    /// element whose `/K` holds an object reference back to `r`.
+    fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
         let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
         let doc = self.doc;
-        *self
-            .parents
-            .entry(key)
-            .or_insert_with(|| crate::alt::parent_tree_value(doc, key).is_some_and(|v| doc.resolve(&v).as_dict().is_some_and(|e| e.contains(b"S"))))
+        *self.scan.linked.entry((key, r)).or_insert_with(|| {
+            let Some(e) = crate::alt::parent_tree_value(doc, key).and_then(|v| doc.resolve(&v).as_dict().cloned()) else { return false };
+            if !e.contains(b"S") {
+                return false;
+            }
+            let kids = match e.get(b"K").map(|k| (*doc.resolve(k)).clone()) {
+                Some(Object::Array(a)) => a,
+                Some(k) => vec![k],
+                None => Vec::new(),
+            };
+            kids.iter().any(|k| doc.resolve(k).as_dict().and_then(|d| d.get(b"Obj")).and_then(Object::as_ref) == Some(r))
+        })
     }
 
     fn sub(&self, res: &Dict, key: &[u8]) -> Dict {
@@ -113,7 +122,7 @@ impl Walk<'_> {
                     let Some(r) = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref) else { continue };
                     let obj = self.doc.get(r);
                     let Object::Stream(x) = &*obj else { continue };
-                    let item = inside || self.linked(&x.dict);
+                    let item = inside || self.linked(r, &x.dict);
                     match x.dict.name(b"Subtype") {
                         Some(b"Image") => {
                             self.scan.has_images = true;

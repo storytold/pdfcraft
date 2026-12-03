@@ -1924,6 +1924,10 @@ fn checker_reports_each_untagged_annotation_without_copying_shared_dictionaries(
 
 /// A tagged page drawing `content` loose, with image `/Im` and form `/Fm` (which draws `/Im` and
 /// `form_content`); `image` and `form` are extra entries for each XObject's dictionary.
+///
+/// `/StructParent` keys: 2 is a `/Figure` linking both XObjects by OBJR; 0 is absent, 1 and 3
+/// null, 4 a `/Figure` with no OBJR, 5 an array (the shape a page's key maps to), 6 links both but has no
+/// `/S`, so is no structure element, and 7 sits in a node whose `/Limits` exclude it.
 fn loose_xobject_page(content: &str, image: &str, form: &str, form_content: &str) -> Document {
     pdf(
         &[
@@ -1941,14 +1945,21 @@ fn loose_xobject_page(content: &str, image: &str, form: &str, form_content: &str
                 "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {form} /Resources << /XObject << /Im 6 0 R >> >> /Length {} >>\nstream\n{form_content}\nendstream",
                 form_content.len()
             ),
-            "<< /Type /StructElem /S /Figure /P 5 0 R >>".into(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >>".into(),
             "<< /Kids [10 0 R 11 0 R] >>".into(),
-            "<< /Limits [0 1] /Nums [1 null] >>".into(),
-            "<< /Limits [2 3] /Nums [2 8 0 R 3 null] >>".into(),
+            // Key 7 lies outside this node's /Limits, so its entry is never read.
+            "<< /Limits [0 1] /Nums [1 null 7 8 0 R] >>".into(),
+            "<< /Limits [2 6] /Nums [2 8 0 R 3 null 4 12 0 R 5 [8 0 R] 6 13 0 R] >>".into(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R >>".into(),
+            "<< /P 5 0 R /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >>".into(),
         ],
         "",
     )
 }
+
+/// `/StructParent` entries that link nothing in [`loose_xobject_page`].
+const UNLINKED: [&str; 8] =
+    ["", "/StructParent 0", "/StructParent 1", "/StructParent 3", "/StructParent 4", "/StructParent 5", "/StructParent 6", "/StructParent 7"];
 
 fn untagged_findings(doc: &Document) -> Vec<String> {
     let r = checked(doc, &[Rule::TaggedContent]);
@@ -1959,7 +1970,7 @@ fn untagged_findings(doc: &Document) -> Vec<String> {
 fn an_image_with_struct_parent_is_tagged_content() {
     let tagged = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 2", "", "");
     assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
-    for image in ["", "/StructParent 0", "/StructParent 1", "/StructParent 3"] {
+    for image in UNLINKED {
         let loose = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", image, "", "");
         assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"], "{image}");
     }
@@ -1969,7 +1980,7 @@ fn an_image_with_struct_parent_is_tagged_content() {
 fn a_form_drawing_an_image_with_struct_parent_is_tagged_content() {
     let tagged = loose_xobject_page("/Fm Do", "/StructParent 2", "", "/Im Do");
     assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
-    for image in ["", "/StructParent 1", "/StructParent 3"] {
+    for image in UNLINKED {
         let loose = loose_xobject_page("/Fm Do", image, "", "/Im Do");
         assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"], "{image}");
     }
@@ -1979,7 +1990,7 @@ fn a_form_drawing_an_image_with_struct_parent_is_tagged_content() {
 fn a_form_with_struct_parent_is_tagged_content() {
     let tagged = loose_xobject_page("/Fm Do", "", "/StructParent 2", "/Im Do 0 0 5 5 re f");
     assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
-    for form in ["", "/StructParent 1", "/StructParent 3"] {
+    for form in UNLINKED {
         let loose = loose_xobject_page("/Fm Do", "", form, "/Im Do 0 0 5 5 re f");
         assert_eq!(untagged_findings(&loose), ["Page 1: 2 untagged content items"], "{form}");
     }
