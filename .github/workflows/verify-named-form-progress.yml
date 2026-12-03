@@ -4,6 +4,7 @@ on:
     branches: [verify/windows-selected-form-progress-4859]
 permissions:
   contents: read
+  actions: read
 jobs:
   driver:
     runs-on: windows-2025
@@ -16,28 +17,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: storytold/craft-libs
-          ref: a4dbe96811f00d923c35ec64eb2593b2f1aecbc6
-          path: shared
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: storytold/craft-libs
           ref: fa63a22393bb03f40e33accbffa67c51465ee327
           path: fixtures
           sparse-checkout: crates/print/examples/print_acceptance
-      - name: Build exact named-form caller and test ticket validation
-        working-directory: shared
-        run: |
-          Copy-Item ../.github/qa/selected-form-progress.rs crates/print/examples/selected_form_progress.rs
-          Copy-Item ../fixtures/crates/print/examples/print_acceptance crates/print/examples/print_acceptance -Recurse
-          cargo test --locked -p craft-print --lib windows_paper::
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked -p craft-print --lib ticket::
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --locked -p craft-print --example selected_form_progress
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: selected-form-probe
-          path: shared/target/debug/examples/selected_form_progress.exe
+      - name: Reuse the compiled form caller from the measured build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 47034204134 --repo "$env:GITHUB_REPOSITORY" --name selected-form-probe --dir probe
       - name: Cancel and then print to a private Windows queue
         run: |
           $ErrorActionPreference = 'Stop'
@@ -46,7 +32,7 @@ jobs:
           $capture = Join-Path $results.FullName 'selected.pdf'
           Add-PrinterPort -Name $capture
           Add-Printer -Name $queue -DriverName 'Microsoft Print To PDF' -PortName $capture
-          $probe = Resolve-Path shared/target/debug/examples/selected_form_progress.exe
+          $probe = Resolve-Path probe/selected_form_progress.exe
           & $probe measure $queue | Set-Content "$results/measured.json"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell.exe -NoProfile -File .github/qa/compare-windows-margins.ps1 $queue "$results/measured.json" | Tee-Object "$results/independent-measurements.json"

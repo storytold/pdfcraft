@@ -10,7 +10,7 @@ if ($null -eq $page.PaperSize) { throw "Windows did not advertise Letter paper" 
 $rect = $page.PrintableArea
 $stock = $page.PaperSize
 $expected = @($rect.X, ($stock.Height - $rect.Bottom), ($stock.Width - $rect.Right), $rect.Y) | ForEach-Object { 0.254 * $_ }
-$measured = @(Get-Content $Measurements -Raw | ConvertFrom-Json)
+$measured = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $Measurements -Raw)
 if ($measured.Count -ne 4 -or $expected.Count -ne 4) { throw "expected four imageable margins" }
 for ($i=0; $i -lt 4; $i++) {
     if ([Math]::Abs($expected[$i] - $measured[$i]) -gt 0.3) { throw "margin $i differs: measured $($measured[$i]) vs Windows $($expected[$i]) mm" }
