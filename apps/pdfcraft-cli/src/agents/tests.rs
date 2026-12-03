@@ -198,8 +198,11 @@ fn the_commands_own_folders_are_not_filled_in_from_preferences() {
 
     // The same folders as the window's: the window enforces them itself.
     let mut same = sessions_with_roots(&dir, &folder, Some(&folder), Some(&folder));
-    tool(&mut same, "ui_state", json!({})).unwrap();
+    let reply = tool(&mut same, "ui_state", json!({})).unwrap();
     assert_eq!(answered.load(Ordering::SeqCst), 1);
+    // Bound to the folders checked, which the window compares with its own when it runs it.
+    assert_eq!((reply["method"].as_str(), reply["params"]["method"].as_str()), (Some("agents.call"), Some("ui.state")));
+    assert!(reply["params"]["folders"]["write"].as_str().is_some_and(|f| Path::new(f) == folder), "{reply}");
     let _ = std::fs::remove_dir_all(base);
 }
 

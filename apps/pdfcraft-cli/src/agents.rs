@@ -475,6 +475,15 @@ impl Sessions for LiveSessions {
         let (_, method) = WINDOW_TOOLS.iter().find(|(tool, _)| *tool == name)?;
         Some(window_request(name, method, args).and_then(|(method, params)| {
             self.check_window_folders()?;
+            // With folders of its own, the request carries them: the window runs it only while
+            // they are still its agent folders.
+            let (method, params) = if self.has_command_folders() {
+                let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned());
+                let folders = json!({"read": path(&self.command_folders.read), "write": path(&self.command_folders.write)});
+                ("agents.call".to_owned(), json!({"method": method, "params": params, "folders": folders}))
+            } else {
+                (method, params)
+            };
             match self.live.resolve()? {
                 Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
                 Route::Headless(_) => Err(format!(

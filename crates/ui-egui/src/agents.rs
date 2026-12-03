@@ -176,14 +176,53 @@ pub(crate) fn sync(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if !update.changed {
         return;
     }
+    app.agent_folders = None;
     app.agent_guard = Some(if link.status().port.is_none() {
         agent_scope::deny_all()
     } else {
         // Looked up only when something changed: the default folder is created on the way.
         let folders = agents.settings.folders_with(agents.default_folder.as_deref());
-        (agents.guard_for)(&folders).unwrap_or_else(|e| {
-            link.note(LinkProblem::App(format!("Agents can't open or save files: {e}")));
-            agent_scope::deny_all()
-        })
+        match (agents.guard_for)(&folders) {
+            Ok(guard) => {
+                app.agent_folders = Some(folders);
+                guard
+            }
+            Err(e) => {
+                link.note(LinkProblem::App(format!("Agents can't open or save files: {e}")));
+                agent_scope::deny_all()
+            }
+        }
     });
+}
+
+/// `agents.call {method, params, folders: {read, write}}`: runs `method` only while the agent
+/// folders the window holds requests to are `folders`. `pdfcraft-cli mcp` started with folders of
+/// its own checked that they are the window's; this binds the request to that check, so a change
+/// in Preferences while the request is on its way can't let it run under other folders.
+pub const BOUND_CALL: &str = "agents.call";
+
+/// The method and params of an `agents.call` whose folders still hold; `Err` says why not.
+pub(crate) fn bound_request(app: &PdfCraftApp, params: &Value) -> Result<(String, Value), String> {
+    let method = params.get("method").and_then(Value::as_str).ok_or("agents.call needs a method")?;
+    if method == BOUND_CALL {
+        return Err("agents.call can't call itself".into());
+    }
+    let folder = |key: &str| match params.get("folders").and_then(|f| f.get(key)) {
+        Some(Value::String(path)) => Ok(Some(PathBuf::from(path))),
+        Some(Value::Null) => Ok(None),
+        _ => Err(format!("agents.call needs folders.{key}: a path or null")),
+    };
+    let (read, write) = (folder("read")?, folder("write")?);
+    let same = |a: &Option<PathBuf>, b: &Option<PathBuf>| match (a, b) {
+        (Some(a), Some(b)) => std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok().is_some_and(|b| a == b)),
+        (None, None) => true,
+        _ => false,
+    };
+    let held = app.agent_folders.as_ref().is_some_and(|now| same(&read, &now.read) && same(&write, &now.write));
+    if !held {
+        return Err(
+            "the agent folders in PdfCraft's Preferences › AI Integrations changed; nothing was done: check agent_folders and try again".into()
+        );
+    }
+    Ok((method.to_owned(), params.get("params").cloned().unwrap_or_else(|| json!({}))))
 }

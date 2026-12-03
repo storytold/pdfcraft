@@ -142,3 +142,26 @@ fn agent_requests_stay_in_the_agent_folders() {
     assert!(refused.contains("outside the agent folders"), "{refused}");
     let _ = std::fs::remove_dir_all(base);
 }
+
+// A request bound to the agent folders it was checked against runs only while they are still the
+// window's folders, so a Preferences change while it is on its way can't widen it.
+#[test]
+fn a_bound_request_runs_only_under_the_folders_it_was_checked_against() {
+    let base = temp("bound");
+    let (dir, folder, other) = (base.join("settings"), base.join("agents"), base.join("other"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let mut h = window(&dir, &folder, Arc::new(AtomicBool::new(true)));
+    assert!(frames_until(&mut h, || read_connection(&dir).ok().flatten().is_some()));
+    let client = connect(&dir);
+    let bound = |folders: &Path| {
+        let path = folders.to_string_lossy().into_owned();
+        json!({"method": "ui.state", "params": {}, "folders": {"read": path, "write": path}})
+    };
+
+    let state = agent_call(&mut h, &client, "agents.call", bound(&folder)).unwrap();
+    assert_eq!(state["agents"]["allowed"], true, "the checked folders hold: it ran");
+    let refused = agent_call(&mut h, &client, "agents.call", bound(&other)).unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    let _ = std::fs::remove_dir_all(base);
+}

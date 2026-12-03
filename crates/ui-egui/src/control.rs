@@ -130,6 +130,14 @@ impl PdfCraftApp {
     /// The reply to one request: the framework's methods, then the app's.
     fn answer(&mut self, ctx: &egui::Context, req: &ControlRequest) -> Reply {
         let (method, params) = (req.method.as_str(), &req.params);
+        // An agent's request bound to the agent folders it was checked against (`crate::agents`).
+        #[cfg(not(target_arch = "wasm32"))]
+        if method == crate::agents::BOUND_CALL {
+            return match crate::agents::bound_request(self, params) {
+                Ok((method, params)) => self.answer(ctx, &ControlRequest::new(method, params).0),
+                Err(e) => Reply::from_result(Err(e)),
+            };
+        }
         let host = WindowHost::of(ctx);
         if let Some(queued) = input_method(method, params, &host, ViewportId::ROOT, &|_, _| None) {
             return match queued {

@@ -716,6 +716,9 @@ pub struct PdfCraftApp {
     /// The agent folders the agents link's requests run with (`None`: the control channel is the
     /// launch options' and runs unconfined, as before).
     agent_guard: Option<agent_scope::Guard>,
+    /// The agent folders `agent_guard` holds requests to (`agents.call` checks them).
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_folders: Option<craft::control::agents::AgentFolders>,
     /// The agent folders an agent's request leaves in force while the input it queued is handled.
     agent_input: Option<app::AgentInput>,
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into

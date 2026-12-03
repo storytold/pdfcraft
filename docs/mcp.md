@@ -166,7 +166,9 @@ writes no client configuration of its own. The switch counts while the suite's `
     folders as a pair, as given: a root left out grants none of its access, rather than falling
     back to Preferences. The window holds every agent request to its own agent folders (a Save
     writes the document's own path), so with folders of its own that differ from those, the
-    command's window tools are off and say so; the document tools still work.
+    command's window tools are off and say so; the document tools still work. With the same
+    folders, each window request carries them (`agents.call`), and the window runs it only if
+    they are still its agent folders when it gets there.
   - While the switch doesn't name PdfCraft, `mcp` works as before: no window, and only the folders
     the command was given. `--headless` always works that way.
 
