@@ -1,8 +1,7 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
-    subform_instances,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, Splitting, Subform, XfaError, data_path, subform_instances,
 };
 
 impl Layouter<'_> {
@@ -395,7 +394,6 @@ impl Layouter<'_> {
             match sf.layout {
                 Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
                 _ => {
-                    let sibs = SomIndices::of(&sf.children);
                     for (ci, child) in sf.children.iter().enumerate() {
                         if !child.common().presence.occupies() {
                             continue;
@@ -407,7 +405,7 @@ impl Layouter<'_> {
                                 (inner_x, inner_w) = f.inner_width();
                             }
                         }
-                        let csib = sibs.at(ci);
+                        let csib = self.som_base(&sf.children, &ctx.som, ci);
                         if flows_as_subform(child) {
                             self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, csib)?;
                             continue;
@@ -451,13 +449,12 @@ impl Layouter<'_> {
             Some(Node::Subform(l)) => Some((li, l.as_ref())),
             _ => None,
         });
-        let sibs = SomIndices::of(&sf.children);
-        let lead_h = lead.map_or(0.0, |(li, l)| self.row_height(l, &cols, inner_w, ctx, depth + 1, sibs.at(li)));
+        let lead_h = lead.map_or(0.0, |(li, l)| self.row_height(l, &cols, inner_w, ctx, depth + 1, self.som_base(&sf.children, &ctx.som, li)));
         for (ci, child) in sf.children.iter().enumerate() {
             if !child.common().presence.occupies() {
                 continue;
             }
-            let csib = sibs.at(ci);
+            let csib = self.som_base(&sf.children, &ctx.som, ci);
             if let Node::Subform(row) = child
                 && row.layout == Layout::Row
             {
@@ -470,7 +467,7 @@ impl Layouter<'_> {
                         && let Some((li, l)) = led
                     {
                         let (_, y, _) = self.cursor();
-                        self.draw_row(l, &cols, Rect::new(x, y, inner_w, lead_h), ctx, depth + 1, sibs.at(li))?;
+                        self.draw_row(l, &cols, Rect::new(x, y, inner_w, lead_h), ctx, depth + 1, self.som_base(&sf.children, &ctx.som, li))?;
                         self.place(lead_h);
                     }
                     let (_, y, _) = self.cursor();
@@ -514,6 +511,35 @@ impl Layouter<'_> {
     pub(super) fn instances(&self, node: &Node, parent_som: &str) -> usize {
         let Node::Subform(sf) = node else { return 1 };
         subform_instances(self.tpl, self.data, sf, parent_som)
+    }
+
+    /// The SOM index child `i` takes among its same-named siblings: the count of the instances
+    /// the same-named children before it lay out under the container at `som`, so same-named
+    /// repeating subforms share one counter — the second's instances continue after the first's
+    /// and no two instances take the same number.
+    pub(super) fn som_base(&self, children: &[Node], som: &str, i: usize) -> usize {
+        let Some(name) = children.get(i).and_then(|c| c.common().name.as_deref()) else { return 0 };
+        children.iter().take(i).filter(|c| c.common().name.as_deref() == Some(name)).map(|c| self.instances(c, som)).sum()
+    }
+
+    /// [`Self::som_base`] for every child of the container at `som`.
+    pub(super) fn som_bases(&self, children: &[Node], som: &str) -> Vec<usize> {
+        let mut counts = std::collections::HashMap::new();
+        children
+            .iter()
+            .map(|c| {
+                let name = c.common().name.as_deref();
+                match name {
+                    Some(name) => {
+                        let n = counts.entry(name).or_insert(0);
+                        let base = *n;
+                        *n += self.instances(c, som);
+                        base
+                    }
+                    None => 0,
+                }
+            })
+            .collect()
     }
 
     /// [`Self::instances`] for laying `node` out: the count every layout that repeats a subform

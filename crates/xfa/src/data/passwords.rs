@@ -3,7 +3,7 @@ use super::merge::Op;
 use super::path::{data_path, parse_datasets_packet};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
-use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
+use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, Template, Ui, XfaError};
 
 /// How deep the AcroForm field tree is walked for password fields: as deep as the form's own
 /// field walk (`pdfcraft_forms::fields`), which is what editing and dataset synchronization see.
@@ -135,20 +135,33 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                     if depth > MAX_DEPTH || self.nodes >= crate::script::MAX_FORM_NODES {
                         return;
                     }
-                    let sibs = SomIndices::of(children);
-                    for (i, n) in children.iter().enumerate() {
-                        if self.nodes >= crate::script::MAX_FORM_NODES {
-                            break;
-                        }
-                        self.nodes += 1;
-                        let sib = sibs.at(i);
-                        match n {
+                    // How many instances each child lays out: the same-named children before a
+                    // child lay theirs out first, so the child's first instance takes their
+                    // count, not its place among the template's children.
+                    let counts: Vec<usize> = children
+                        .iter()
+                        .map(|n| match n {
                             Node::Subform(sf) => {
                                 let from_data = match &sf.common.name {
                                     Some(name) if sf.occur.max != Some(1) => self.data.count(&data_path(self.tpl, parent_som), name),
                                     _ => 0,
                                 };
-                                let instances = crate::layout::instance_count(&sf.occur, from_data).max(from_data);
+                                crate::layout::instance_count(&sf.occur, from_data).max(from_data)
+                            }
+                            _ => 1,
+                        })
+                        .collect();
+                    for (i, n) in children.iter().enumerate() {
+                        if self.nodes >= crate::script::MAX_FORM_NODES {
+                            break;
+                        }
+                        self.nodes += 1;
+                        let name = n.common().name.as_deref();
+                        let sib =
+                            name.map_or(0, |name| (0..i).filter(|&j| children[j].common().name.as_deref() == Some(name)).map(|j| counts[j]).sum());
+                        match n {
+                            Node::Subform(sf) => {
+                                let instances = counts[i];
                                 for k in 0..instances {
                                     if k > 0 {
                                         if self.nodes >= crate::script::MAX_FORM_NODES {

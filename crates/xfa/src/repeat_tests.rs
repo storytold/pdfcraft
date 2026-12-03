@@ -101,6 +101,28 @@ fn an_initial_count_lays_out_whole_up_to_the_limit() {
     assert_eq!(crate::layout::instance_count(&unbounded, usize::MAX), MAX_INSTANCES);
 }
 
+/// Two same-named sibling subforms that both repeat share one continuous instance counter, so no
+/// two instances take the same SOM path (#8770): the second's instances continue the count after
+/// the first's, rather than restarting from their place among the template's children.
+#[test]
+fn same_named_repeating_siblings_continue_the_instance_count() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><occur max="-1"/><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="row" layout="tb"><occur min="2" max="-1"/><field name="qty" w="200pt" h="20pt"><ui><textEdit/></ui></field></subform>
+ <subform name="row" layout="tb"><occur min="2" max="-1"/><field name="note" w="200pt" h="20pt"><ui><textEdit/></ui></field></subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"></xfa:datasets>
+</xdp:xdp>"#;
+    let form = layout_xml(xml).unwrap();
+    let soms: Vec<String> = qty_widgets(&form.pages).iter().map(|w| w.som.clone()).collect();
+    assert_eq!(
+        soms,
+        ["form[0].row[0].qty[0]", "form[0].row[1].qty[0]", "form[0].row[2].note[0]", "form[0].row[3].note[0]",],
+        "the second subform's instances continue the count, so no two share a SOM path"
+    );
+}
+
 #[test]
 fn rows_cut_in_a_positioned_container_are_reported_too() {
     // The list sits in a positioned subform, so it is drawn rather than flowed: its `tb`,
