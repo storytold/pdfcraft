@@ -729,7 +729,7 @@ const REPORT_END: &str = "=== end of translation gaps ===";
 
 /// The existing date-language list remains independent of the interface-language list.
 #[test]
-fn date_languages_match_date_capable_interface_languages() {
+fn date_languages_are_the_interface_languages() {
     let interface: Vec<&str> = LANGUAGES.iter().filter(|l| l.code != "he").map(|l| l.code).collect();
     let dates: Vec<&str> = pdfcraft_engine::dates::DATE_LANGUAGES.iter().map(|l| l.code).collect();
     assert_eq!(dates, interface);
