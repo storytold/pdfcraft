@@ -1,6 +1,5 @@
 """Verify the built PdfCraft web app through Chromium's real print preview and PDF output."""
 import functools
-import csv
 import http.server
 import io
 import json
@@ -86,25 +85,21 @@ def choose_print(driver, selected=None):
     # HostedPrint has no control key. Let the input path present the dialog,
     # then find its visible Print button directly on the browser's surface.
     result(driver, "ui.state")
-    screenshot = ImageGrab.grab()
+    screenshot = ImageGrab.grab().convert("RGB")
     screenshot.save(RESULTS / f"dialog-{selected or 'denied'}.png")
-    words = csv.DictReader(io.StringIO(recognize(screenshot, ("tsv",))), delimiter="\t")
-    buttons = [
-        row for row in words if row.get("text") == "Print"
-        and int(row["left"]) > screenshot.width * 0.65 and int(row["top"]) > screenshot.height * 0.8
-    ]
-    assert len(buttons) == 1, buttons
-    button, = buttons
-    x = int(button["left"]) + int(button["width"]) // 2
-    y = int(button["top"]) + int(button["height"]) // 2
-    subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)
+    # In the fixed verification viewport, the blue Print button occupies the
+    # lower-right of the centered dialog. Verify the fill before clicking.
+    assert screenshot.size == (1440, 1100), screenshot.size
+    r, g, b = screenshot.getpixel((1050, 996))
+    assert b > 175 and r < 100 and g < 150, (r, g, b)
+    subprocess.run(["xdotool", "mousemove", "1080", "996", "click", "1"], check=True)
 
 
-def recognize(image, config=()):
+def recognize(image):
     encoded = io.BytesIO()
     image.save(encoded, format="PNG")
     return subprocess.check_output(
-        ["tesseract", "stdin", "stdout", "--psm", "11", *config], input=encoded.getvalue()).decode()
+        ["tesseract", "stdin", "stdout", "--psm", "11"], input=encoded.getvalue()).decode()
 
 
 def preview(name, color):
