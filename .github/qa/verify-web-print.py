@@ -39,11 +39,27 @@ def fixture():
 
 
 def command(driver, method, params=None):
-    return driver.execute_async_script("""
-        const [method, params, receive] = arguments;
-        window.pdfcraft.request(method, params).then(
-            result => receive({ok:true, result}), error => receive({ok:false, error:String(error)}));
-        """, method, params or {})
+    # The opt-in control channel consumes requests on an app frame, which an idle
+    # web canvas does not schedule. Pointer motion wakes the existing input path.
+    stop = threading.Event()
+
+    def wake_canvas():
+        x = 1190
+        while not stop.wait(0.15):
+            subprocess.run(["xdotool", "mousemove", str(x), "350"], check=True)
+            x = 1191 if x == 1190 else 1190
+
+    input_thread = threading.Thread(target=wake_canvas)
+    input_thread.start()
+    try:
+        return driver.execute_async_script("""
+            const [method, params, receive] = arguments;
+            window.pdfcraft.request(method, params).then(
+                result => receive({ok:true, result}), error => receive({ok:false, error:String(error)}));
+            """, method, params or {})
+    finally:
+        stop.set()
+        input_thread.join()
 
 
 def result(driver, method, params=None):
