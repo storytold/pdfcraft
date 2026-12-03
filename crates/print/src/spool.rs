@@ -484,6 +484,33 @@ pub fn open_printer_preferences(printer: &str) -> Result<(), crate::PrintError> 
 /// A named paper with dimensions in points `(width, height)`.
 pub type Paper = (String, (f64, f64));
 
+/// A single printer query, including the native media keyword used to feed each named CUPS form.
+#[derive(Clone, Debug, Default)]
+pub struct PrinterPaperCatalog {
+    /// Names and dimensions in feed order, in points.
+    pub papers: Vec<Paper>,
+    /// Effective default paper for this queue or instance.
+    pub default: Option<Paper>,
+    /// Exact choice keyword for each CUPS display name.
+    pub media_keys: std::collections::BTreeMap<String, String>,
+}
+
+/// Query both the display list and the driver keys on the same worker.
+pub fn printer_paper_catalog(printer: &str) -> PrinterPaperCatalog {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        let entries = queue_papers(printer);
+        let media_keys = entries.iter().map(|p| (p.label.clone(), p.key.clone())).collect();
+        let (papers, default) = paper_info(entries);
+        PrinterPaperCatalog { papers, default, media_keys }
+    }
+    #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+    {
+        let (papers, default) = printer_paper_info(printer);
+        PrinterPaperCatalog { papers, default, ..Default::default() }
+    }
+}
+
 /// The paper sizes supported by `printer` as reported by the system / printer driver.
 /// Empty when the printer reports none or on platforms where driver capabilities are not queried.
 #[cfg(windows)]
@@ -577,7 +604,7 @@ fn queue_papers(printer: &str) -> Vec<PpdPaper> {
 pub(crate) fn catalog_papers(catalog: craft_print::cups::MediaCatalog) -> Vec<PpdPaper> {
     // PdfCraft can address pages between one point and 200 inches per side.
     let sides = 1.0..=14_400.0;
-    catalog
+    let mut papers: Vec<_> = catalog
         .sizes
         .into_iter()
         .filter_map(|paper| {
@@ -587,7 +614,22 @@ pub(crate) fn catalog_papers(catalog: craft_print::cups::MediaCatalog) -> Vec<Pp
             let default = catalog.default.as_deref() == Some(paper.key.as_str());
             Some(PpdPaper { key: paper.key, label: paper.label, size: (paper.width, paper.height), default })
         })
-        .collect()
+        .collect();
+    // Vendors can use the same label for different choices. Give each such choice a stable name
+    // for the print dialog and saved setups, including when both forms have the same dimensions.
+    let mut counts = std::collections::BTreeMap::new();
+    for paper in &papers {
+        *counts.entry(paper.label.clone()).or_insert(0) += 1;
+    }
+    for paper in &mut papers {
+        let conflicts_with_preset = crate::PAPERS
+            .iter()
+            .any(|(label, size)| *label == paper.label && ((size.0 - paper.size.0).abs() > 0.5 || (size.1 - paper.size.1).abs() > 0.5));
+        if conflicts_with_preset || counts.get(&paper.label).is_some_and(|count| *count > 1) {
+            paper.label = format!("{} ({})", paper.label, paper.key);
+        }
+    }
+    papers
 }
 
 /// The paper of `papers` of this size, within half a point a side: the one fed that way round

@@ -71,7 +71,7 @@ pub fn system_two_sided() -> TwoSidedSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type PaperInfo = (Vec<spool::Paper>, Option<spool::Paper>);
+type PaperInfo = spool::PrinterPaperCatalog;
 
 /// A print job being spooled: the ticket its queue entry has, where it goes, and the sheets the
 /// spooler has so far.
@@ -331,10 +331,11 @@ impl PdfCraftApp {
     /// A read already under way for the same printer is left to finish.
     #[cfg(not(target_arch = "wasm32"))]
     fn read_papers_in_background(&mut self, printer: String) {
-        if let Some((papers, default_paper)) = self.print_tasks.papers_cache.get(&printer).cloned() {
+        if let Some(catalog) = self.print_tasks.papers_cache.get(&printer).cloned() {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
-                d.apply_printer_papers(papers);
+                let default_paper = catalog.default.clone();
+                d.apply_paper_catalog(&printer, catalog);
                 d.resolve_setup_paper();
                 if !d.paper_overridden && d.pending_setup_paper.is_none() {
                     d.apply_default_paper(default_paper);
@@ -350,7 +351,7 @@ impl PdfCraftApp {
         let name = printer.clone();
         self.print_tasks.papers.submit(printer, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| match (&papers_source, &default_source) {
-                (None, None) => spool::printer_paper_info(&name),
+                (None, None) => spool::printer_paper_catalog(&name),
                 (papers_s, def_s) => {
                     let papers = match papers_s {
                         Some(s) => s(&name),
@@ -360,7 +361,7 @@ impl PdfCraftApp {
                         Some(s) => s(&name),
                         None => spool::printer_default_paper(&name),
                     };
-                    (papers, def)
+                    PaperInfo { papers, default: def, ..Default::default() }
                 }
             })
             // A read that died leaves the paper list as it is.
@@ -370,17 +371,18 @@ impl PdfCraftApp {
 
     /// The papers and default paper read for `printer` arrived.
     #[cfg(not(target_arch = "wasm32"))]
-    fn receive_papers(&mut self, printer: String, papers: Vec<spool::Paper>, default_paper: Option<spool::Paper>) {
-        if !papers.is_empty() || default_paper.is_some() {
-            self.print_tasks.papers_cache.insert(printer.clone(), (papers.clone(), default_paper.clone()));
+    fn receive_papers(&mut self, printer: String, catalog: PaperInfo) {
+        let default_paper = catalog.default.clone();
+        if !catalog.papers.is_empty() || default_paper.is_some() {
+            self.print_tasks.papers_cache.insert(printer.clone(), catalog.clone());
         }
         let d = &mut self.print_draft;
         if d.papers_loading.as_deref() == Some(printer.as_str()) {
             d.papers_loading = None;
         }
         if d.printer.as_deref() == Some(printer.as_str()) {
-            if !papers.is_empty() {
-                d.apply_printer_papers(papers);
+            if !catalog.papers.is_empty() {
+                d.apply_paper_catalog(&printer, catalog);
             }
             d.resolve_setup_paper();
             d.pending_setup_paper = None;
@@ -424,8 +426,7 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             while let Some(done) = self.print_tasks.papers.try_recv() {
-                let (papers, default_paper) = done.result;
-                self.receive_papers(done.key, papers, default_paper);
+                self.receive_papers(done.key, done.result);
             }
             while let Some(done) = self.print_tasks.options.try_recv() {
                 self.receive_options(done.key, done.result);
