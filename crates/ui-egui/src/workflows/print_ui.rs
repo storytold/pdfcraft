@@ -88,6 +88,8 @@ type PaperInfo = spool::PrinterPaperCatalog;
 pub(crate) struct RunningPrint {
     /// The key of the job in [`PrintTasks::jobs`].
     pub(crate) ticket: u64,
+    /// A native job can be cancelled until the shared spooler starts sending it.
+    cancel: Option<spool::Cancel>,
     /// The printer the job goes to.
     pub(crate) printer: String,
     /// `(sent, sheets)`, set by the job as the spooler takes each sheet.
@@ -519,53 +521,68 @@ impl PdfCraftApp {
     /// spooled: it moves when the job's count does, and goes when no job is left.
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_jobs(&mut self) {
-        let mut ended = false;
+        let oldest = self.print_tasks.running.first().map(|r| r.ticket);
         while let Some(done) = self.print_tasks.jobs.try_recv() {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
-            ended = true;
+            crate::notices::end_progress(self, crate::notices::ProgressKey::Print(finished.ticket));
             if self.print_tasks.second_side.as_ref().is_some_and(|side| side.ticket == Some(finished.ticket)) {
                 self.second_side_answered(&finished.printer, done.result, finished.count.read().0 > 0);
             } else {
                 self.report_print_job(&finished.printer, done.result);
             }
         }
-        match self.print_tasks.running.first() {
-            Some(oldest) => {
-                let pending = oldest.count.take_change();
-                // A job that just became the oldest shows what it has reported so far, not zero.
-                // PLAN: assumed `JobCount::read(&self) -> (usize, usize)` (pdf-print-ocr-w6).
-                let change = if ended { Some(oldest.count.read()) } else { pending };
-                let printer = oldest.printer.clone();
-                if change.is_some() {
-                    self.show_print_progress(&printer, change);
-                }
-            }
-            None if ended => crate::notices::end_progress(self, crate::notices::ProgressKey::Print),
-            None => {}
-        }
+        let changed = self.print_tasks.running.first().map(|r| r.ticket) != oldest;
+        self.refresh_print_progress(changed);
     }
 
-    /// The progress card for a job to `printer`, counting its sheets as they reach the spooler.
+    /// Cancel only the job identified by the clicked card. Once sending starts, keep tracking its real result.
     #[cfg(not(target_arch = "wasm32"))]
-    fn show_print_progress(&mut self, printer: &str, sheets: Option<(usize, usize)>) {
-        let (label, fraction) = match sheets {
-            Some((sent, sheets)) if sheets > 0 => {
-                // The sheet on its way: one past those sent, until the last is.
-                let sheet = sent.saturating_add(1).min(sheets).to_string();
-                let label = crate::i18n::fmt(
-                    tl!("Sending sheet {s} of {n} to {printer}…"),
-                    &[("s", &sheet), ("n", &sheets.to_string()), ("printer", printer)],
-                );
-                (label, sent as f32 / sheets as f32)
+    pub(crate) fn cancel_print(&mut self, ticket: u64) {
+        // A refusal before submission leaves its token cancellable. Deliver any result already waiting
+        // before looking at that token, so a click on the old card cannot hide a driver error.
+        self.poll_jobs();
+        let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == ticket) else { return };
+        let Some(cancel) = self.print_tasks.running[at].cancel.take() else { return };
+        let printer = self.print_tasks.running[at].printer.clone();
+        crate::notices::end_progress(self, crate::notices::ProgressKey::Print(ticket));
+        if cancel.cancel() {
+            let dropped = self.print_tasks.jobs.reprioritize(|key, priority| (*key != ticket).then_some(priority));
+            if dropped.is_empty() {
+                // A worker can finish between polling and taking the queue lock.
+                self.poll_jobs();
+                return;
             }
-            _ => (crate::i18n::fmt(tl!("Sending to {printer}…"), &[("printer", printer)]), 0.0),
+            self.print_tasks.running.remove(at);
+            self.notify(crate::i18n::fmt(tl!("Print job cancelled before sending to {printer}."), &[("printer", &printer)]));
+        } else {
+            self.notify(crate::i18n::fmt(tl!("Sending has already started. Use the {printer} queue to manage this job."), &[("printer", &printer)]));
+        }
+        self.refresh_print_progress(true);
+    }
+
+    /// Show progress for the oldest active job. Each card's Cancel action belongs to that job for its entire life.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refresh_print_progress(&mut self, force: bool) {
+        let Some(job) = self.print_tasks.running.first() else { return };
+        let change = job.count.take_change();
+        if !force && change.is_none() {
+            return;
+        }
+        let (sent, sheets) = change.unwrap_or_else(|| job.count.read());
+        let printer = job.printer.as_str();
+        let (label, fraction) = if sheets > 0 {
+            // The sheet on its way: one past those sent, until the last is.
+            let sheet = sent.saturating_add(1).min(sheets).to_string();
+            let label =
+                crate::i18n::fmt(tl!("Sending sheet {s} of {n} to {printer}…"), &[("s", &sheet), ("n", &sheets.to_string()), ("printer", printer)]);
+            (label, sent as f32 / sheets as f32)
+        } else {
+            (crate::i18n::fmt(tl!("Sending to {printer}…"), &[("printer", printer)]), 0.0)
         };
-        crate::notices::set_progress(
-            self,
-            crate::notices::ProgressKey::Print,
-            crate::notices::ProgressNotice { label, fraction, cancellable: false },
-        );
+        let key = crate::notices::ProgressKey::Print(job.ticket);
+        let cancellable = job.cancel.is_some();
+        crate::notices::set_progress(self, key, crate::notices::ProgressNotice { label, fraction, cancellable });
     }
 
     /// Pick up two-sided answers that arrived, and ask for the picked printer's when the list
@@ -686,6 +703,8 @@ impl PdfCraftApp {
         let progress = count.clone();
         let wake = self.print_tasks.wake.clone();
         let spooler = self.spooler.clone();
+        let cancel = spool::Cancel::new();
+        let card_cancel = spooler.is_none().then(|| cancel.clone());
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
                 // On Windows grayscale makes the pages grey (#5806) and large pictures become tiles
@@ -696,17 +715,25 @@ impl PdfCraftApp {
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
                 match &spooler {
                     Some(submit) => submit(&bytes, &job, form.as_ref()),
-                    None => spool::submit_form_with_progress(&bytes, &job, form.as_ref(), &mut |sent, sheets| {
-                        progress.set(sent, sheets);
-                        wake.wake();
-                    })
+                    None => spool::submit_form_cancellable(
+                        &bytes,
+                        &job,
+                        form.as_ref(),
+                        &mut |sent, sheets| {
+                            progress.set(sent, sheets);
+                            wake.wake();
+                        },
+                        &cancel,
+                    )
                     .map_err(|e| e.to_string()),
                 }
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
-        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
-        self.show_print_progress(&printer, None);
+        self.print_tasks.running.push(RunningPrint { ticket, printer, count, cancel: card_cancel });
+        if self.print_tasks.running.len() == 1 {
+            self.refresh_print_progress(true);
+        }
         Ok(PrintStart::Sent)
     }
 
@@ -1206,8 +1233,8 @@ mod tests {
         let ctx = egui::Context::default();
         let card = |app: &mut PdfCraftApp| {
             crate::notices::post_queued(app, &ctx);
-            let fraction = crate::notices::progress(app, &ctx, crate::notices::ProgressKey::Print)?;
-            let id = app.progress_cards.get(&crate::notices::ProgressKey::Print)?;
+            let fraction = crate::notices::progress(app, &ctx, crate::notices::ProgressKey::Print(0))?;
+            let id = app.progress_cards.get(&crate::notices::ProgressKey::Print(0))?;
             let cancellable = crate::notices::posted(&ctx).iter().any(|c| c.id == *id && !c.toast.actions.is_empty());
             Some((fraction, cancellable))
         };
@@ -1222,10 +1249,10 @@ mod tests {
         };
 
         let count = Arc::new(crate::JobCount::default());
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone() });
-        app.show_print_progress("Office", None);
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), cancel: Some(spool::Cancel::new()) });
+        app.refresh_print_progress(true);
         let (started, cancellable) = card(&mut app).expect("a card shows while the job runs");
-        assert!(!cancellable);
+        assert!(cancellable);
 
         count.set(1, 3);
         app.poll_print();
@@ -1248,7 +1275,7 @@ mod tests {
         assert!(posted.last().is_some_and(|m| m.contains("Office")), "it names the printer: {posted:?}");
 
         // A job the spooler refuses ends its card too, and says why.
-        app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
+        app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), cancel: None, count: Arc::new(crate::JobCount::default()) });
         app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
         jobs.run_all();
         app.poll_print();
@@ -1274,7 +1301,7 @@ mod tests {
                 Some(SecondSide { printer: "Office".into(), bytes: Vec::new(), job, waiting: Waiting::Backs, ticket: Some(0) });
             let count = Arc::new(crate::JobCount::default());
             count.set(sent, 2);
-            app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count });
+            app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count, cancel: None });
             app.print_tasks.jobs.submit(0, Priority::VISIBLE, |_| Err("the printer is offline".into()));
             jobs.run_all();
             app.poll_print();
@@ -1305,7 +1332,7 @@ mod tests {
             ticket: Some(1),
         };
         app.print_tasks.second_side = Some(active);
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: Arc::new(crate::JobCount::default()), cancel: None });
         app.print_tasks.jobs.submit(0, Priority::VISIBLE, |_| Ok("queued".into()));
         jobs.run_all();
         app.poll_print();
@@ -1340,6 +1367,116 @@ mod tests {
             assert!(refused.is_err_and(|e| e.contains("Wait until the second side")));
             assert!(app.print_tasks.second_side.as_ref().is_some_and(|s| s.waiting == waiting));
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cancelling_the_displayed_print_job_leaves_the_next_job_queued() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        let ctx = egui::Context::default();
+        for printer in ["Office", "Studio"] {
+            let job = spool::Job { printer: Some(format!("PdfCraft nonexistent queue {printer}")), ..Default::default() };
+            app.send_to_printer(printer.into(), Vec::new(), job, None).unwrap();
+        }
+        let first = app.print_tasks.running[0].ticket;
+        let next = app.print_tasks.running[1].ticket;
+        crate::notices::post_queued(&mut app, &ctx);
+        assert!(app.progress_cards.contains_key(&crate::notices::ProgressKey::Print(first)));
+        assert!(!app.progress_cards.contains_key(&crate::notices::ProgressKey::Print(next)));
+
+        app.cancel_print(first);
+        crate::notices::post_queued(&mut app, &ctx);
+        assert!(!app.progress_cards.contains_key(&crate::notices::ProgressKey::Print(first)));
+        assert!(app.progress_cards.contains_key(&crate::notices::ProgressKey::Print(next)));
+        app.cancel_print(first);
+        assert!(app.print_tasks.jobs.contains(&next));
+        assert_eq!(app.print_tasks.running.len(), 1);
+        assert_eq!(app.print_tasks.running[0].ticket, next);
+
+        app.cancel_print(next);
+        jobs.run_all();
+        app.poll_print();
+        crate::notices::post_queued(&mut app, &ctx);
+        assert!(app.progress_cards.is_empty());
+        assert!(app.print_tasks.running.is_empty());
+    }
+
+    /// Exercise the race where the driver has returned, but the UI has not yet collected its receipt.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "requires a disposable printer configured to capture output"]
+    fn late_print_cancel_keeps_the_spooler_receipt() {
+        let printer = std::env::var("PDFCRAFT_TEST_PRINT_CANCEL_QUEUE").expect("disposable test queue");
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        let job = spool::Job { printer: Some(printer.clone()), ..Default::default() };
+        let pdf = app.session.create_from_text("Print cancellation", "PdfCraft cancellation test sheet").unwrap();
+        app.send_to_printer(printer.clone(), pdf.to_vec(), job.clone(), None).unwrap();
+        let cancelled = app.print_tasks.running[0].ticket;
+        app.cancel_print(cancelled);
+        app.send_to_printer(printer.clone(), pdf.to_vec(), job, None).unwrap();
+        let sent = app.print_tasks.running[0].ticket;
+        jobs.run_all();
+        app.cancel_print(sent);
+        let messages = crate::notices::texts(&mut app, &ctx);
+        assert!(messages.iter().any(|m| m.contains("Sent to") && m.contains(&printer)), "{messages:?}");
+        assert_eq!(messages.iter().filter(|m| m.contains("cancelled before sending")).count(), 1, "{messages:?}");
+        assert!(app.print_tasks.running.is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn late_print_cancel_preserves_a_completed_preflight_refusal() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        app.print_tasks.running.push(RunningPrint { ticket: 8, printer: "Office".into(), count: Arc::default(), cancel: Some(spool::Cancel::new()) });
+        app.print_tasks.jobs.submit(8, Priority::VISIBLE, |_| Err("Driver refused the requested paper size".into()));
+        jobs.run_all();
+        app.cancel_print(8);
+        let messages = crate::notices::texts(&mut app, &ctx);
+        assert!(messages.iter().any(|m| m.contains("Driver refused the requested paper size")), "{messages:?}");
+        assert!(!messages.iter().any(|m| m.contains("cancelled")), "{messages:?}");
+    }
+
+    /// The test lp process holds the job after it starts reading the document until this test releases it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a test lp command that signals acceptance and waits for release"]
+    fn cancel_during_submission_preserves_the_pending_job_and_its_receipt() {
+        let hold = std::path::PathBuf::from(std::env::var_os("PDFCRAFT_TEST_PRINT_HOLD_DIR").expect("test lp signals"));
+        let printer = std::env::var("PDFCRAFT_TEST_PRINT_CANCEL_QUEUE").expect("test queue");
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(Arc::new(craft::host::ThreadJobs), Wake::none());
+        let pdf = app.session.create_from_text("Print cancellation", "PdfCraft in-flight print").unwrap();
+        let job = spool::Job { printer: Some(printer.clone()), ..Default::default() };
+        app.send_to_printer(printer.clone(), pdf.to_vec(), job, None).unwrap();
+        let ticket = app.print_tasks.running[0].ticket;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !hold.join("accepted").exists() {
+            assert!(std::time::Instant::now() < deadline, "test lp did not signal");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.cancel_print(ticket);
+        std::fs::write(hold.join("release"), b"").unwrap();
+        let messages = crate::notices::texts(&mut app, &ctx);
+        assert!(messages.iter().any(|m| m.contains("Sending has already started") && m.contains(&printer)), "{messages:?}");
+        assert_eq!(app.print_tasks.running.len(), 1);
+        while !app.print_tasks.running.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "test lp did not finish");
+            app.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let messages = crate::notices::texts(&mut app, &ctx);
+        assert!(messages.iter().any(|m| m.contains("Sent to") && m.contains("PdfCraft-Test-7")), "{messages:?}");
     }
 
     /// Issue #1308: Current page is the page on screen, even when a later page is labelled with

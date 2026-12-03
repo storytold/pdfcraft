@@ -30,7 +30,8 @@ pub enum ProgressKey {
     /// A long action.
     Action,
     /// A print job being spooled.
-    Print,
+    #[cfg(not(target_arch = "wasm32"))]
+    Print(u64),
     /// Scan clean-up.
     ScanClean,
     /// Text recognition, one run or a batch.
@@ -63,7 +64,8 @@ pub fn title(key: ProgressKey) -> String {
         ProgressKey::Optimize => tl!("Optimizing").to_owned(),
         ProgressKey::Export => tl!("Exporting").to_owned(),
         ProgressKey::Action => tl!("Working").to_owned(),
-        ProgressKey::Print => tl!("Printing").to_owned(),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProgressKey::Print(_) => tl!("Printing").to_owned(),
         ProgressKey::ScanClean => tl!("Cleaning up scans").to_owned(),
         ProgressKey::Ocr => tl!("Recognizing text").to_owned(),
     }
@@ -214,8 +216,10 @@ fn route(app: &mut PdfCraftApp, end: &NoticeEnd) {
         ProgressKey::ScanClean => app.cancel_scan_clean(),
         ProgressKey::Ocr if app.ocr_batch.is_some() => app.cancel_ocr_batch(),
         ProgressKey::Ocr => app.cancel_ocr(),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProgressKey::Print(ticket) => app.cancel_print(ticket),
         // These jobs offer no Cancel.
-        ProgressKey::Export | ProgressKey::Action | ProgressKey::Print => {}
+        ProgressKey::Export | ProgressKey::Action => {}
     }
 }
 
