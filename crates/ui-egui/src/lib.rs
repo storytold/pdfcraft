@@ -216,6 +216,13 @@ struct PendingDestination {
     name: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct OpeningNotice {
+    token: u64,
+    lang: i18n::Lang,
+    label: String,
+}
+
 pub struct PdfCraftApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
@@ -270,6 +277,9 @@ pub struct PdfCraftApp {
     /// The active document during the previous frame, so a deferred keyboard Save from that frame
     /// never saves a different document that became active before the next frame's `before_input`.
     pub(crate) last_frame_active: Option<DocId>,
+    /// A field refused the typing committed this frame: the shortcuts pressed in the same frame
+    /// (⌘S right after Enter), which fire at the start of the next, don't run behind the refusal.
+    pub(crate) typing_refused: bool,
     pub mode: Mode,
     /// Workspace used for newly opened PDFs; independent of PDF Initial View metadata.
     pub default_mode: Mode,
@@ -277,6 +287,8 @@ pub struct PdfCraftApp {
     /// Documents and view). Continuous scrolling at fit width by default, which never snaps
     /// between pages.
     pub view_defaults: canvas::ViewDefaults,
+    /// Whether to show ordinary AcroForm reminders across documents and restarts.
+    pub show_form_field_reminder: bool,
     /// Preferences ▸ Highlight fields for newly opened forms (saved as `highlight_fields`).
     pub(crate) highlight_fields: bool,
     /// The unit page sizes and margins are shown in (Preferences ▸ Documents and view).
@@ -355,6 +367,10 @@ pub struct PdfCraftApp {
     pub ui_scale: Option<f32>,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
+    /// The title-bar choice last handed to the window host, so the frame policy runs only when the
+    /// choice changes. The policy reads the platform (on Linux a fresh Wayland connection, config
+    /// files and, on GNOME, a `gsettings` process), which is far too slow to repeat every frame.
+    pub(crate) applied_title_bar: Option<craft::window::policy::TitleBarPref>,
     /// Preferences: bake Fill & Sign marks into the page when saving. Off, so a normal save stays editable.
     pub flatten_fill_sign_on_save: bool,
     /// Ask on the first save after Fill & Sign places a signature or initials whether to lock
@@ -440,6 +456,8 @@ pub struct PdfCraftApp {
     pub update_check_at_start: bool,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
+    /// Native launch time, consumed after the first UI pass for startup diagnostics.
+    pub startup_time: Option<std::time::Instant>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
@@ -472,6 +490,8 @@ pub struct PdfCraftApp {
     /// The documents a lookup in `named_destinations` is for, and the name asked.
     #[cfg(not(target_arch = "wasm32"))]
     pending_destinations: Vec<PendingDestination>,
+    #[cfg(not(target_arch = "wasm32"))]
+    opening_notice: Option<OpeningNotice>,
     #[cfg(not(target_arch = "wasm32"))]
     next_open_token: u64,
     /// Explicit CLI layout waits for flagged launch opens, never targeting restored tabs.
@@ -728,6 +748,8 @@ pub struct PdfCraftApp {
     pub print_draft: PrintDraft,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
+    /// PDF font resource names are local to a document and page.
+    pub(crate) text_font_page: Option<(DocId, usize)>,
     /// Edit a PDF shows its More tools.
     pub(crate) edit_more: bool,
     /// The file Replace pages takes its pages from, once picked.
