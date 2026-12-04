@@ -171,6 +171,13 @@ fn filters(s: &Stream) -> Option<(bool, bool, bool)> {
     }
 }
 
+/// A dictionary's integer entry through any references: a scanner may stream the JPEG first and
+/// store `/Width`, `/Height` or `/BitsPerComponent` by reference. `None` when the reference cannot
+/// be resolved, or ends at something that is no number (the caller then removes the image whole).
+fn int_entry(doc: &Document, dict: &Dict, key: &[u8]) -> Option<i64> {
+    crate::globals::followed(doc, dict.get(key)?).as_int()
+}
+
 fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
     // Separate masks can retain the original image data.
     if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") {
@@ -184,13 +191,13 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     if is_fax && doc.fax_params(s).is_none_or(|p| p.k >= 0 && p.encoded_byte_align) {
         return None;
     }
-    let (w, h) = (s.dict.int(b"Width")?, s.dict.int(b"Height")?);
+    let (w, h) = (int_entry(doc, &s.dict, b"Width")?, int_entry(doc, &s.dict, b"Height")?);
     if w <= 0 || h <= 0 || (w as u64) * (h as u64) > MAX_PIXELS {
         return None;
     }
     let (w, h) = (w as usize, h as usize);
     let mask = matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true)));
-    let (ncomp, bpc) = if mask { (1, 1) } else { (components(doc, s)?, s.dict.int(b"BitsPerComponent")? as usize) };
+    let (ncomp, bpc) = if mask { (1, 1) } else { (components(doc, s)?, int_entry(doc, &s.dict, b"BitsPerComponent")? as usize) };
     // A JPEG is decoded only where the colour space names the device space the decoder produces;
     // an Indexed or ICCBased JPEG keeps its bytes in another layout, so it is removed whole.
     let ncomp = if is_dct { dct_components(doc, s)? } else { ncomp };

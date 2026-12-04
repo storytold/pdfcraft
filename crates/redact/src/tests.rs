@@ -6233,6 +6233,70 @@ fn an_rgb_jpeg_scan_is_cleared_not_removed() {
     assert!(pixel(4, 4).iter().all(|&sample| sample > 100), "unmarked RGB pixels keep the scan: {:?}", pixel(4, 4));
 }
 
+/// A 16×16 grey JPEG scan on a 300×300 page, its dictionary's `/Width` and `/Height` as given
+/// (so a reference can stand for either), with `extra` objects after the page's own.
+fn jpeg_page(width: &str, height: &str, extra: Vec<Vec<u8>>) -> Document {
+    let mut gray = vec![200u8; 16 * 16];
+    for k in 0..16 {
+        gray[k] = 20;
+        gray[15 * 16 + k] = 20;
+        gray[k * 16] = 20;
+        gray[k * 16 + 15] = 20;
+    }
+    let mut jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&gray, 16, 16, ::image::ExtendedColorType::L8).unwrap();
+    let img = stream(
+        &format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode"),
+        &jpeg,
+    );
+    one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", std::iter::once(img).chain(extra).collect())
+}
+
+/// Issue #2246: a scanner may stream the JPEG first and fill in the size afterwards, storing
+/// `/Width` or `/Height` by reference. The size is read through the reference, so the scan is
+/// cleared rather than removed whole.
+#[test]
+fn a_jpeg_scan_whose_size_is_an_indirect_reference_is_cleared() {
+    for (width, height) in [("16", "8 0 R"), ("8 0 R", "16")] {
+        let mut doc = jpeg_page(width, height, vec![b"16".to_vec()]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), (0, 1), "/Width {width} /Height {height}: {report:?}");
+
+        let p = pdfcraft_model::pages(&doc).swap_remove(0);
+        let res = doc.resolve(p.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+        let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+        let new = xo.iter().find(|(k, _)| k.starts_with(b"PCRedacted")).map(|(_, v)| v.clone()).expect("a cleared copy");
+        let Object::Stream(s) = &*doc.resolve(&new) else { panic!() };
+        let samples = s.decoded().unwrap();
+        assert_eq!(samples.len(), 16 * 16);
+        let at = |x: usize, y: usize| samples[y * 16 + x];
+        assert_eq!((at(7, 7), at(8, 8)), (0, 0), "marked pixels are cleared");
+        assert!(at(4, 4) > 100, "unmarked pixels keep the scan: {}", at(4, 4));
+    }
+}
+
+/// A size entry naming an object that does not exist is null, and the image is removed whole.
+#[test]
+fn a_jpeg_scan_whose_size_reference_dangles_is_removed_whole() {
+    let mut doc = jpeg_page("16", "99 0 R", Vec::new());
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+    assert!(!content(&doc, 0).contains("/Im0 Do"));
+}
+
+/// A size entry in a ring of references is no number, so the image is removed whole, and the run
+/// terminates.
+#[test]
+fn a_jpeg_scan_whose_size_reference_is_a_ring_is_removed_whole() {
+    let mut doc = jpeg_page("16", "8 0 R", vec![b"8 0 R".to_vec()]);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+    assert!(!content(&doc, 0).contains("/Im0 Do"));
+}
+
 #[test]
 fn mismatched_jpeg_dimensions_and_dct_filter_chains_fail_closed() {
     let gray = vec![200u8; 16 * 16];
