@@ -950,6 +950,8 @@ struct BodyOut {
     shown: Option<CanvasView>,
     /// The Crop tool's double-click: open Set Page Boxes on that page.
     open_boxes: bool,
+    /// The Crop tool's drawn rectangle: its page and user-space rectangle, for Set Page Boxes to open seeded from.
+    drawn_crop: Option<(usize, [f64; 4])>,
     /// Fill & Sign asked for a signature (`false`) or initials (`true`) before it can place one.
     open_signature: Option<bool>,
     /// Where the canvas menu opens: a secondary press the tool did not take, or the Menu key.
@@ -1394,6 +1396,8 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             session.pending_page = Some((page, None));
             out.open_boxes = true;
         }
+        // A drawn rectangle opens it for the page it was drawn on, which need not be current (#5695).
+        out.drawn_crop = finish.drawn_crop;
         out.turn = finish.turn;
         out.open_signature = finish.open_signature;
         let mut outcome = session.prepare.take_outcome();
@@ -2081,6 +2085,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         link_open,
         open_table: prepare.table,
         open_boxes: body_out.open_boxes,
+        drawn_crop: body_out.drawn_crop,
         open_signature: body_out.open_signature,
         form,
         generation: app.session.get(doc_id).map_or(0, |d| d.edit_generation()),
@@ -2105,6 +2110,8 @@ struct FrameRequests {
     open_table: Option<(usize, [f64; 4])>,
     /// The Crop tool's double-click: open Set Page Boxes on the current page.
     open_boxes: bool,
+    /// The Crop tool's drawn rectangle: open Set Page Boxes seeded from it, for its page.
+    drawn_crop: Option<(usize, [f64; 4])>,
     /// Fill & Sign needs a signature (`false`) or initials (`true`) first.
     open_signature: Option<bool>,
     form: Arc<Vec<pdfcraft_engine::FormField>>,
@@ -2126,6 +2133,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         link_open,
         open_table,
         open_boxes,
+        drawn_crop,
         open_signature,
         form,
         generation,
@@ -2309,7 +2317,12 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         // `signature::open(self, initials, editing)`, forms AP-4).
         crate::dialogs::signature::open(app, initials, false);
     }
-    if open_boxes {
+    if let Some((page, rect)) = drawn_crop {
+        // A drawn rectangle: Set Page Boxes with its margins for that page of this document as it is now, to adjust
+        // before OK crops it (#5695).
+        let doc = app.views[index].id;
+        app.open_page_boxes_for_rect(ctx, doc, page, rect);
+    } else if open_boxes {
         // Set Page Boxes on the current page, with no draft written here.
         app.open_page_boxes(ctx, true);
     }
