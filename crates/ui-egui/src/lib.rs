@@ -51,6 +51,7 @@ pub use content_ui::TextDraft;
 pub use create_ui::Clip;
 pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
+mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
 mod editing;
 mod home;
@@ -122,7 +123,7 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::HostDirtyFn;
+pub use hooks::{HostDirtyFn, HostSaveFn};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
@@ -294,6 +295,8 @@ pub struct PdfCraftApp {
     pub(crate) highlight_fields: bool,
     /// The unit page sizes and margins are shown in (Preferences ▸ Documents and view).
     pub units: units::Unit,
+    /// Whether page-defined art, trim and bleed boxes are shown.
+    pub show_page_boxes: bool,
     /// The paper Create ▸ Blank page makes (#5644): the system region's.
     pub blank_paper: paper::Paper,
     /// Explicit CLI/control mode lasts for this session and is never persisted.
@@ -330,6 +333,8 @@ pub struct PdfCraftApp {
     /// closed), given back when its tab is left.
     portfolio_panel: Option<Option<RightPanel>>,
     pub quick_tool: QuickTool,
+    /// Add text or Edit text as last seen up, for [`Self::apply_text_of_put_down_tool`].
+    text_tool_up: Option<QuickTool>,
     /// The tool before full screen, given back on leaving it (see [`Self::apply_full_screen`]).
     full_screen_tool: Option<QuickTool>,
     /// Comment author, per-tool colours and widths, pin.
@@ -349,6 +354,8 @@ pub struct PdfCraftApp {
     pub reading_colors: pdfcraft_render::ReadingColors,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
+    /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.
+    pub show_rulers: bool,
     /// How far a mouse-wheel notch scrolls.
     pub scroll_speed: scroll_speed::ScrollSpeed,
     /// Preferences ▸ Invert middle-button drag: the middle button's pan or auto-scroll moves the
@@ -460,6 +467,10 @@ pub struct PdfCraftApp {
     /// Preserve the normal Win32 placement if eframe saved a minimized window.
     #[cfg(target_os = "windows")]
     pub save_window_placement: Option<Box<WindowPlacementSaver>>,
+    /// Keeps the undecorated window's OS frame from offsetting its content and pointer (Windows,
+    /// integrated title bar). Called once per frame, before the frame's input is read.
+    #[cfg(target_os = "windows")]
+    pub window_frame: Option<Box<dyn FnMut()>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
@@ -547,6 +558,8 @@ pub struct PdfCraftApp {
     /// The mode full screen mode (⌘L) was entered from, given back on leaving it, so a window
     /// already full screen with its menu bar (F11) stays so.
     screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
+    /// Saves documents through a connected embedding page instead of the browser picker.
+    pub host_save: Option<HostSaveFn>,
     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).
     pub host_dirty: Option<HostDirtyFn>,
     /// Requests from the operating system, polled at the start of every frame's logic (macOS Apple
@@ -630,6 +643,8 @@ pub struct PdfCraftApp {
     pub space_audit: std::sync::Arc<std::sync::RwLock<Vec<pdfcraft_engine::optimize::SpaceUse>>>,
     /// The document and edit generation `space_audit` was measured from.
     pub(crate) space_audit_of: Option<(DocId, u64)>,
+    /// A measure is running and `space_audit` holds nothing of the active document's yet: the dialog says it is measuring.
+    pub(crate) space_audit_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) space_audit_jobs: optimize_ui::SpaceAuditJobs,
     /// Combine files: the files staged so far.
     pub combine_draft: Vec<combine_ui::CombineFile>,
