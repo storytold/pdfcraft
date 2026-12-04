@@ -363,6 +363,21 @@ pub enum Edit {
         name: String,
         pages: Vec<usize>,
     },
+    /// Copy and paste a field: a new, independent field made of copies of its widgets
+    /// `widgets` (all when empty), on `page`, moved by `offset` (user space).
+    CopyField {
+        name: String,
+        widgets: Vec<usize>,
+        page: usize,
+        offset: [f64; 2],
+    },
+    /// Paste fields copied in another document ([`Document::copy_fields`](crate::Document::copy_fields)):
+    /// each a new field of this one with what it refers to, on `page`, moved by `offset` (user space).
+    PasteFields {
+        page: usize,
+        clip: Arc<crate::FieldClip>,
+        offset: [f64; 2],
+    },
     DeleteField {
         name: String,
     },

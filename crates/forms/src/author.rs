@@ -10,14 +10,17 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 use crate::{Field, FieldKind, FormError, Widget, appearance, fields, flags, page_refs};
 
+mod copy;
 mod edit;
 mod join;
 mod lifecycle;
 mod look;
+mod paste;
 mod tree;
 
 pub(crate) use tree::ancestor_sets;
 
+pub use copy::copy_field;
 pub use edit::set_props;
 pub(crate) use edit::set_props_object;
 pub use lifecycle::{add_field, delete_field, delete_field_object, delete_widget, duplicate_field};
@@ -26,6 +29,7 @@ pub(crate) use look::redraw_field_object;
 pub use look::{
     BorderStyle, CheckStyle, FieldFont, Look, LookPatch, check_style, look, redraw_field, redraw_fields, set_button_icon, set_button_icon_target,
 };
+pub use paste::{Carry, LeftOut, left_out, paste_field};
 pub(crate) use tree::{ensure_form, form_fonts_as_objects};
 
 /// The smallest width and height of a field's widget, in points: a smaller one is refused.
