@@ -117,7 +117,7 @@ impl DocView {
     /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
     /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
     /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
-    pub(crate) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize]) {
+    pub(super) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize], run_inline: bool) {
         while let Some(done) = self.session.text_queue.as_ref().and_then(|queue| queue.try_recv()) {
             let page = done.key;
             let outcome = done.result;
@@ -158,6 +158,10 @@ impl DocView {
                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
                 TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
+        }
+        // Web queues have no worker lanes. Run one page per pass; its result wakes the next pass.
+        if run_inline {
+            queue.run_inline(1);
         }
     }
 

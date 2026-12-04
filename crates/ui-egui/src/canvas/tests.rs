@@ -694,6 +694,39 @@ fn fox_pages_pdf() -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn inline_text_layers_wake_find_one_page_at_a_time() {
+    use craft::host::{InlineJobs, Wake, queue::QueueOptions};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let view = &mut app.views[0];
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake = wakes.clone();
+    view.session.text_queue = Some(JobQueue::new(
+        Arc::new(InlineJobs),
+        Wake::new(move || {
+            wake.fetch_add(1, Ordering::Relaxed);
+        }),
+        QueueOptions { lanes: 0, ..Default::default() },
+    ));
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let (visible, rest) = text_demand(view, 0..1, false);
+    let pages = view.page_count;
+    for drained in 0..=pages {
+        view.want_text(&app.session, &visible, &rest, true);
+        assert_eq!(view.session.texts.len() + view.session.text_failed.len(), drained, "one result arrives per follow-up pass");
+        assert_eq!(wakes.load(Ordering::Relaxed), (drained + 1).min(pages), "one wake for each finished job, none after the last result");
+        if drained == 1 {
+            assert!(view.has_page_text(0), "visible text beats background search demand");
+        }
+    }
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "Find completes across all pages, including the blank one");
+}
+
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was
 /// read but holds no match (the third) neither takes part in the step nor stops it.
 #[test]
