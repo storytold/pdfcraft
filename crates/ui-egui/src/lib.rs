@@ -228,6 +228,7 @@ pub struct PdfCraftApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
+    ui_font_language: Option<&'static str>,
     /// Asks for a frame from any thread; every queue calls it when a job finishes.
     pub(crate) wake: craft::host::Wake,
     /// Files the operating system, another launch, a drop or the embedding page asked to open.
@@ -555,6 +556,9 @@ pub struct PdfCraftApp {
     pub unlock_prompt: Option<UnlockPrompt>,
     /// Standard, full screen with the menu bar, or full screen.
     pub screen_mode: craft::ui::shell::ScreenMode,
+    /// The mode full screen mode (⌘L) was entered from, given back on leaving it, so a window
+    /// already full screen with its menu bar (F11) stays so.
+    screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
     /// Saves documents through a connected embedding page instead of the browser picker.
     pub host_save: Option<HostSaveFn>,
     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).
