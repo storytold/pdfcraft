@@ -1,0 +1,242 @@
+# Internal macOS companion to the Windows and Linux print RC builds. No publishing or notarization.
+name: Verify split macOS print RC (#4859)
+
+on:
+  push:
+    branches: [verify/pdfcraft-print-rc-4859-macos-split]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-print-rc-4859-macos-split
+  cancel-in-progress: false
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  RC_VERSION: 0.24.0-print-rc.2
+  CRAFT_PRINT_REV: befd854465a8a25dfeba0a914c752bb624d69f45
+
+jobs:
+  graph:
+    name: Shared print revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: craft-print comes from craft-libs befd8544
+        run: |
+          set -euo pipefail
+          cargo metadata --format-version 1 --locked > graph.json
+          python3 - <<'PY'
+          import json, os
+          rev = os.environ["CRAFT_PRINT_REV"]
+          pkgs = [p for p in json.load(open("graph.json"))["packages"] if p["name"] == "craft-print"]
+          assert len(pkgs) == 1, f"expected one craft-print, got {[p['source'] for p in pkgs]}"
+          src = pkgs[0]["source"] or ""
+          assert src.startswith("git+https://github.com/storytold/craft-libs?") and src.endswith("#" + rev), f"craft-print source {src!r} is not {rev}"
+          print("craft-print:", src)
+          PY
+          sha256sum Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-print-rc-cargo-lock
+          path: Cargo.lock
+
+
+  native:
+    name: Native build (${{ matrix.slice }})
+    needs: graph
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            slice: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            slice: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: 0
+      MACOS_SIGN_IDENTITY: "-"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Export the app's build variables
+        uses: storytold/craft-common-actions/actions/export-app-build-env@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          app-name: pdfcraft
+          version: ${{ env.RC_VERSION }}
+          date: "2026-12-03"
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@94c8262155ee5424556db4e4983fe80ef9e779ba
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          targets: ${{ matrix.target }}
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-print-rc-${{ matrix.target }}
+          save-if: false
+      - name: Apply the RC version
+        run: cargo xtask version set "$RC_VERSION"
+      - name: Compile only this architecture
+        env:
+          TARGET: ${{ matrix.target }}
+          SLICE: ${{ matrix.slice }}
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == "$SLICE" ]]
+          cargo build --release --locked -p pdfcraft -p pdfcraft-cli --target "$TARGET" --timings
+          release="$CARGO_TARGET_DIR/$TARGET/release"
+          for bin in pdfcraft pdfcraft-cli; do
+            [[ "$(lipo -archs "$release/$bin")" == "$SLICE" ]]
+            [[ "$("$release/$bin" --version)" == "$bin $RC_VERSION" ]]
+          done
+          mkdir -p handoff
+          tar -cf handoff/binaries.tar -C "$release" pdfcraft pdfcraft-cli
+          cp "$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html" handoff/cargo-timing.html
+          printf '%s\n' "$GITHUB_SHA" > handoff/source-revision
+          (cd handoff && shasum -a 256 binaries.tar > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-print-rc-binaries-${{ matrix.slice }}
+          path: handoff/
+          if-no-files-found: error
+          compression-level: 0
+      - if: matrix.slice == 'arm64'
+        name: Build the Apple silicon internal package from the compiled outputs
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: bash packaging/macos/package.sh --arch aarch64 --skip-build
+      - if: matrix.slice == 'arm64'
+        name: Verify the packaged binaries and hash the artifacts
+        run: |
+          set -euo pipefail
+          dmg="dist/release/pdfcraft-$RC_VERSION-macos-aarch64.dmg"
+          zip="dist/release/pdfcraft-cli-$RC_VERSION-macos-aarch64.zip"
+          mountpoint="$(mktemp -d)"
+          extracted="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint" >/dev/null' EXIT
+          app="$mountpoint/PdfCraft.app/Contents/MacOS/PdfCraft"
+          lipo -verify_arch arm64 "$app"
+          version="$("$app" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft $RC_VERSION" ]]
+          ditto -x -k "$zip" "$extracted"
+          cli="$extracted/pdfcraft-cli-$RC_VERSION-macos-aarch64/pdfcraft-cli"
+          lipo -verify_arch arm64 "$cli"
+          version="$("$cli" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft-cli $RC_VERSION" ]]
+          (cd dist/release && shasum -a 256 ./*.dmg ./*.zip) > dist/release/SHA256SUMS
+      - if: matrix.slice == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-0.24.0-print-rc.2-macos-aarch64
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  universal:
+    name: Assemble and verify universal package
+    needs: native
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOS_SIGN_IDENTITY: "-"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Export the app's build variables
+        uses: storytold/craft-common-actions/actions/export-app-build-env@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          app-name: pdfcraft
+          version: ${{ env.RC_VERSION }}
+          date: "2026-12-03"
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          targets: aarch64-apple-darwin
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: pdfcraft-print-rc-binaries-*
+          path: handoff
+      - name: Verify both native outputs before assembling
+        run: |
+          set -euo pipefail
+          for slice in arm64 x86_64; do
+            target="$slice-apple-darwin"
+            if [[ "$slice" == arm64 ]]; then target=aarch64-apple-darwin; fi
+            incoming="$PWD/handoff/pdfcraft-print-rc-binaries-$slice"
+            [[ "$(cat "$incoming/source-revision")" == "$GITHUB_SHA" ]]
+            (cd "$incoming" && shasum -a 256 -c SHA256SUMS)
+            [[ "$(tar -tf "$incoming/binaries.tar")" == $'pdfcraft\npdfcraft-cli' ]]
+            release="$CARGO_TARGET_DIR/$target/release"
+            mkdir -p "$release"
+            tar -xf "$incoming/binaries.tar" -C "$release"
+            for bin in pdfcraft pdfcraft-cli; do
+              [[ -x "$release/$bin" ]]
+              [[ "$(lipo -archs "$release/$bin")" == "$slice" ]]
+            done
+          done
+      - name: Package without recompiling the applications
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: bash packaging/macos/package.sh --arch universal --skip-build
+      - name: Verify the packaged binaries and hash the artifacts
+        run: |
+          set -euo pipefail
+          dmg="dist/release/pdfcraft-$RC_VERSION-macos-universal.dmg"
+          zip="dist/release/pdfcraft-cli-$RC_VERSION-macos-universal.zip"
+          mountpoint="$(mktemp -d)"
+          extracted="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint" >/dev/null' EXIT
+          app="$mountpoint/PdfCraft.app/Contents/MacOS/PdfCraft"
+          lipo -verify_arch arm64 x86_64 "$app"
+          version="$("$app" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft $RC_VERSION" ]]
+          ditto -x -k "$zip" "$extracted"
+          cli="$extracted/pdfcraft-cli-$RC_VERSION-macos-universal/pdfcraft-cli"
+          lipo -verify_arch arm64 x86_64 "$cli"
+          version="$("$cli" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft-cli $RC_VERSION" ]]
+          (cd dist/release && shasum -a 256 ./*.dmg ./*.zip) > dist/release/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-0.24.0-print-rc.2-macos-universal
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
