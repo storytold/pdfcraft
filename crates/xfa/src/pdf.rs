@@ -1302,6 +1302,10 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     mark.set(b"Pages".to_vec(), Object::Int(count as i64));
     mark.set(b"Fields".to_vec(), Object::Int(field_count as i64));
     mark.set(b"Warnings".to_vec(), Object::Array(warnings.iter().map(|w| Object::String(PdfString::text(w))).collect()));
+    // The paths written are numbered through unnamed subforms and areas ([`crate::numbering`]).
+    if !form.numbered_by_container {
+        mark.set(b"Numbering".to_vec(), Object::Int(crate::numbering::NUMBERING));
+    }
     acro.set(LAYOUT_KEY.to_vec(), Object::Dict(mark));
     match acro_ref {
         Some(r) => doc.set(r, Object::Dict(acro)),

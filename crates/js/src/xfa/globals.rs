@@ -313,7 +313,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
     // Unqualified names: the current node's children, its siblings, then each ancestor's
-    // children, the nearest first. Instance managers as `_name`.
+    // children, the nearest first, each with the content of its unnamed subforms and areas
+    // (which SOM names see through, XFA 3.3 pp. 94-95). Instance managers as `_name`.
     let scopes: Vec<usize> = {
         let h = host(ctx)?.borrow();
         let mut out = vec![current];
@@ -385,29 +386,42 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     ];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
-        let kids: Vec<(usize, String, bool)> = {
+        // Each with the container it is a child of, whose instance manager counts it.
+        let kids: Vec<(usize, String, Option<usize>)> = {
             let h = host(ctx)?.borrow();
-            h.nodes
-                .get(scope)
-                .map(|n| n.children.iter().filter_map(|&c| h.nodes.get(c).map(|k| (c, k.name.to_string(), k.repeatable && !k.gone))).collect())
-                .unwrap_or_default()
+            super::nodes::scope_members(&h, scope)
+                .into_iter()
+                .filter_map(|c| h.nodes.get(c).map(|k| (c, k.name.to_string(), k.parent.filter(|_| k.repeatable && !k.gone))))
+                .collect()
         };
-        for (c, name, repeatable) in kids {
-            if !is_identifier(&name) || defined.contains(&name) {
+        // An object this scope names `_name` itself is that name, before the manager the name
+        // would give (XFA 3.3 p. 99: an explicit name wins over an automatic one).
+        let own: HashSet<String> = kids.iter().filter(|(_, name, _)| name.starts_with('_')).map(|(_, name, _)| name.clone()).collect();
+        let mut hidden: Vec<String> = Vec::new();
+        for (c, name, repeating_in) in kids {
+            if !is_identifier(&name) {
+                continue;
+            }
+            // `_name` is the manager of the first repeating subform of the name in this scope,
+            // which an object of the name that occurs once may come before (a header row).
+            if let Some(owner) = repeating_in {
+                let manager = format!("_{name}");
+                if !own.contains(&manager) && !defined.contains(&manager) {
+                    let im = instance_manager(ctx, owner, &name)?;
+                    ctx.register_global_property(JsString::from(manager.as_str()), im, rw)?;
+                    defined.insert(manager);
+                }
+            }
+            if defined.contains(&name) {
                 continue;
             }
             let obj = node_object(ctx, c)?;
             ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
-            // The instance manager's name is resolved nearest first too: a nearer `_name`
-            // keeps it, and a farther one doesn't replace it.
-            let alias = format!("_{name}");
-            if repeatable && !defined.contains(&alias) {
-                let im = instance_manager(ctx, scope, &name)?;
-                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
-                defined.insert(alias);
-            }
+            hidden.push(format!("_{name}"));
             defined.insert(name);
         }
+        // A name found in this scope hides the same name further out, and its manager with it.
+        defined.extend(hidden);
     }
     Ok(())
 }

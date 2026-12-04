@@ -176,4 +176,7 @@ pub struct Form {
     pub pages: Vec<Page>,
     pub fields: usize,
     pub warnings: Vec<String>,
+    /// Laid out from a template numbered by container
+    /// ([`crate::model::Template::numbered_by_container`]): its mark says so ([`crate::numbering`]).
+    pub numbered_by_container: bool,
 }
