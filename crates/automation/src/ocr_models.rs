@@ -2,6 +2,8 @@
 
 use pdfcraft_engine::ocr::addons::{DiscoveryNote, OcrModel, VerifyBudget, default_roots, discover_ocr_models_within};
 
+use std::path::PathBuf;
+
 use super::{Args, Automation, Result, Value, file_access, json};
 
 impl Automation {
@@ -9,10 +11,15 @@ impl Automation {
     /// unless `verify` is false, and report shadowed duplicates and skipped folders. Only roots,
     /// folders and files inside the automation roots are read; the rest are counted, not named.
     pub(crate) fn ocr_models(&self, a: &Args) -> Result<Value> {
+        self.ocr_models_with(a, default_roots())
+    }
+
+    /// [`ocr_models`](Self::ocr_models) with `defaults` standing in for the default roots.
+    fn ocr_models_with(&self, a: &Args, defaults: Vec<PathBuf>) -> Result<Value> {
         let verify = a.opt_bool("verify")?.unwrap_or(true);
-        let roots = match a.opt_str("folder")? {
-            Some(folder) => vec![self.resolve_for(folder, file_access::Access::Read, true)?],
-            None => default_roots(),
+        let (roots, refused) = match a.opt_str("folder")? {
+            Some(folder) => (vec![self.resolve_for(folder, file_access::Access::Read, true)?], 0),
+            None => self.resolve_roots(defaults),
         };
         let found = discover_ocr_models_within(&roots, |p| self.readable(p));
         let mut budget = VerifyBudget::default();
@@ -33,8 +40,24 @@ impl Automation {
             "models": models,
             "shadowed": shadowed,
             "notes": notes,
-            "outside": found.outside,
+            "outside": found.outside.saturating_add(refused),
         }))
+    }
+
+    /// Each root resolved as a `folder` argument is, so a relative one (from `PDFCRAFT_MODELS`)
+    /// is read inside the automation root rather than the working folder; refused ones are
+    /// counted, not named.
+    pub(crate) fn resolve_roots(&self, roots: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+        let mut refused = 0usize;
+        let resolved = roots
+            .into_iter()
+            .filter_map(|r| {
+                let ok = self.resolve_for(&r.to_string_lossy(), file_access::Access::Read, true).ok();
+                refused = refused.saturating_add(usize::from(ok.is_none()));
+                ok
+            })
+            .collect();
+        (resolved, refused)
     }
 
     fn model_json(&self, model: &OcrModel, budget: Option<&mut VerifyBudget>) -> Value {
@@ -60,5 +83,31 @@ impl Automation {
             },
         }
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A relative default root is read inside the automation root, not the working folder, and a
+    /// default root outside it is counted, not named.
+    #[test]
+    fn relative_default_roots_are_read_inside_the_automation_root() {
+        let base = std::env::temp_dir().join(format!("pdfcraft-ocr-models-roots-{}", std::process::id()));
+        let (dir, outside) = (base.join("in"), base.join("out"));
+        let addon = dir.join("rel-addons-root").join("one");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(addon.join("pdfcraft-ocr-model.txt"), "name = one\nengine = ocrs\n").unwrap();
+        let a = Automation::new().with_root(&dir).unwrap();
+        let defaults = vec![PathBuf::from("rel-addons-root"), outside.clone()];
+        let out = a.ocr_models_with(&Args(&json!({})), defaults).unwrap();
+        assert_eq!(out["models"][0]["name"], "one", "{out}");
+        assert_eq!(out["outside"], 1, "{out}");
+        let roots = out["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 1, "{out}");
+        assert!(roots[0].as_str().unwrap().starts_with(&*a.root.as_ref().unwrap().to_string_lossy()), "{out}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
