@@ -1312,6 +1312,28 @@ fn edit_undo_redo_and_save_round_trip() {
     assert_eq!(after.windows(5).filter(|w| w == b"%%EOF").count(), 2);
 }
 
+/// Opening a file that is open with unsaved changes, by path or through a GoToR link, reads a new
+/// copy without them and names the document that has them, so the caller can't save over them
+/// unknowingly (#9102). Once they are saved, nothing is named.
+#[test]
+fn opening_a_file_with_unsaved_changes_names_the_open_document() {
+    let dir = workdir("reopen-unsaved");
+    std::fs::write(dir.join("link.pdf"), remote_link_pdf("a.pdf", None)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_delete", json!({ "doc": doc, "pages": [2] }));
+
+    let again = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }));
+    assert_ne!(again["doc"].as_u64(), Some(doc));
+    assert_eq!((again["dirty"].as_bool(), again["unsaved_copy"].as_u64()), (Some(false), Some(doc)));
+    let source = ok(&mut a, "doc_open", json!({ "path": "link.pdf" }))["doc"].as_u64().unwrap();
+    let linked = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+    assert_eq!(linked["unsaved_copy"].as_u64(), Some(doc));
+
+    ok(&mut a, "doc_save", json!({ "doc": doc }));
+    assert!(ok(&mut a, "doc_open", json!({ "path": "a.pdf" })).get("unsaved_copy").is_none());
+}
+
 /// A shallow-object destination tree: `depth` single-child nodes above `count` names.
 fn destination_graph_fixture(depth: usize, count: usize) -> Vec<u8> {
     use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions};
