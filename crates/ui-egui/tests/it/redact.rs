@@ -315,8 +315,12 @@ fn delivered_redactions_save_in_place() {
             app
         }
     });
+    crate::support::wait_until(&mut h, "the file to open before redaction", |app| app.active.is_some());
     crate::support::settle(&mut h);
-    h.execute("redact.pages");
+    let opened = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(!opened.form.is_empty(), "the source page contains form fields");
+    let page_count = opened.info.pages.len();
+    assert!(h.execute("redact.pages"));
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
@@ -328,6 +332,13 @@ fn delivered_redactions_save_in_place() {
     h.state_mut().views[0].redactions_downloaded = 1;
     let ctx_h = h.ctx.clone();
     assert!(h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save writes in place after the step is delivered");
+    let saved = std::fs::read(&original).unwrap();
+    assert_ne!(saved.as_slice(), include_bytes!("../data/form.pdf").as_slice(), "the original path now holds the redacted PDF");
+    let mut session = pdfcraft_engine::Session::new();
+    let id = session.open("contract.pdf", None, Arc::new(saved), None).unwrap();
+    let reopened = session.get(id).unwrap();
+    assert_eq!(reopened.info.pages.len(), page_count);
+    assert!(reopened.form.is_empty(), "the saved page reopens with its redacted form fields removed");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
