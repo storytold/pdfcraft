@@ -10,7 +10,7 @@ use craft::theme::TypeRole;
 use craft::theme::variant::{Tone, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::Gap;
-use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft::ui::display::{PictureSize, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbSize;
@@ -141,7 +141,8 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let pinned_tools: Vec<&'static ToolGroup> = app.pinned_tools.iter().filter_map(|id| catalog::group(id)).collect();
     let recommended: Vec<&'static ToolGroup> = RECOMMENDED.iter().filter(|id| !app.is_tool_pinned(id)).filter_map(|id| catalog::group(id)).collect();
-    let community_card = !app.community_card_closed;
+    // Embedded mode (#2490) leaves the community card out, as closing it does.
+    let community_card = !app.community_card_closed && !app.embedded;
     let asked = RefCell::new(Vec::new());
 
     // PLAN: assumed fields `recent_view: RecentView` and `recent_sort: RecentSort` on PdfCraftApp (pdf-hub-w1).
@@ -164,9 +165,11 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 Stack::new().label(tl!("Join the ArtCraft community")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).show(
                     ui,
                     |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
-                            let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
+                        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| {
+                                brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
+                                let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
+                            });
                             if clicked(&IconButton::new(IconId::new("close")).id_salt("community-close").label(tl!("Close")).show(ui)) {
                                 asked.borrow_mut().push(Asked::CloseCommunityCard);
                             }
