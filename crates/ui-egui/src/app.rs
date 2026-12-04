@@ -181,6 +181,12 @@ impl PdfCraftApp {
         app
     }
 
+    /// Use the root window's application ID for native tool windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_desktop_app_id(&mut self, app_id: &'static str) {
+        self.desktop_app_id = app_id;
+    }
+
     /// The app unit tests start from: the default host (threads run its jobs, pickers answer Cancelled), no
     /// wake-ups, no autosave folder, the GitHub update source, a fresh intake and an inline watch.
     #[cfg(test)]
@@ -443,6 +449,8 @@ impl PdfCraftApp {
             compare: None,
             js_console: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
+            deferred_console: None,
+            #[cfg(not(target_arch = "wasm32"))]
             script_pending: None,
             js_dialog: None,
             a11y: a11y_ui::A11yState::default(),
@@ -484,12 +492,14 @@ impl PdfCraftApp {
             recovered_paths: Default::default(),
             native_menu: None,
             window_menu_bar: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            desktop_app_id: crate::STABLE_DESKTOP_APP_ID,
             window_title: String::new(),
             page_title: String::new(),
             control: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_server: None,
-            control_epoch: 0,
+            control_epoch: (0, false),
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),
@@ -632,6 +642,15 @@ impl PdfCraftApp {
     /// on the document underneath it. The full-screen prompt covers the pages (`covers_pages`)
     /// while leaving the menus on, as production's `pending_full_screen` did.
     pub(crate) fn modal_open(&self) -> bool {
+        self.modal_open_including_console(true)
+    }
+
+    /// The web console's own modal layer can run scripts while other dialogs keep their input.
+    pub(crate) fn modal_open_except_console(&self) -> bool {
+        self.modal_open_including_console(false)
+    }
+
+    fn modal_open_including_console(&self, include_console: bool) -> bool {
         // Dialogs other than the full-screen prompt (which leaves the menus on) and the startup recovery offer.
         let fs_open = self.prompts.full_screen.is_some_and(|(id, _)| self.dialogs.open_dialogs().iter().any(|d| d.id == id));
         self.dialogs.open_dialogs().len() > usize::from(fs_open) + usize::from(self.dialogs.is_open::<craft::ui::dialog::RecoveryDialog>())
@@ -646,7 +665,7 @@ impl PdfCraftApp {
             || self.hidden_draft.is_some()
             || self.sign_draft.is_some()
             || self.cert_viewer.is_some()
-            || self.js_dialog.is_some()
+            || self.js_dialog.as_ref().is_some_and(|dialog| include_console || !matches!(dialog, crate::JsDialog::Console))
             || self.comment_props.is_some()
             || self.stamp_dialog.is_some()
     }
@@ -766,6 +785,8 @@ impl eframe::App for PdfCraftApp {
         self.update_logic(ctx);
         self.guarded_frame(ctx, |app| app.logic_unguarded(ctx));
         self.run_close_path(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.guarded_frame(ctx, |app| crate::js_dialogs::poll_deferred_console(app, ctx));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

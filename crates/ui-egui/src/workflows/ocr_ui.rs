@@ -1227,8 +1227,7 @@ mod tests {
         for id in ids {
             app.dialogs.cancel_by_id(&ctx, id);
         }
-        // The JavaScript console is a window beside the host; closing it drops it.
-        app.js_dialog = None;
+        app.preferences = None;
     }
 
     /// The text of the notices posted so far.
@@ -1299,7 +1298,7 @@ mod tests {
         app.mode = Mode::Read;
         assert_eq!(found(&mut app), None, "Read mode");
         app.mode = Mode::Edit;
-        crate::js_dialogs::open_console(&mut app);
+        app.open_preferences();
         assert_eq!(found(&mut app), None, "beneath a dialog");
         close_dialogs(&mut app);
         assert_eq!(found(&mut app), Some(0), "tried again once they are gone");
@@ -1351,7 +1350,7 @@ mod tests {
         assert!(app.ocr_run.is_some() && label(&app).is_none(), "waits in Read mode");
         assert_eq!(app.ocr_runs.counts().finished, 1, "the result stays in the queue");
         app.mode = Mode::Edit;
-        crate::js_dialogs::open_console(&mut app);
+        app.open_preferences();
         app.poll_ocr(&egui::Context::default());
         assert!(app.ocr_run.is_some() && label(&app).is_none(), "waits beneath a dialog");
         close_dialogs(&mut app);

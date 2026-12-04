@@ -306,6 +306,31 @@ fn run_jobs(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
 }
 
 #[test]
+fn console_is_controlled_independently_of_the_active_dialog() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.set", json!({ "key": "js-console", "value": "open" }));
+    ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "preferences" }));
+    let state = ok(&mut h, &c, "ui.state", json!({}));
+    assert_eq!(state["dialog"], "preferences");
+    assert_eq!(state["js_console_open"], true);
+
+    ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "none" }));
+    let state = ok(&mut h, &c, "ui.state", json!({}));
+    assert!(state["dialog"].is_null());
+    assert_eq!(state["js_console_open"], true);
+
+    ok(&mut h, &c, "ui.set", json!({ "key": "js-console", "value": "closed" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["js_console_open"], false);
+    ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "preferences" }));
+    ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "js-console" }));
+    let state = ok(&mut h, &c, "ui.state", json!({}));
+    assert_eq!(state["dialog"], "preferences", "the legacy opener also preserves document dialogs");
+    assert_eq!(state["js_console_open"], true);
+    assert!(call(&mut h, &c, "ui.set", json!({ "key": "js-console", "value": "none" })).is_err());
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["js_console_open"], true, "invalid input leaves the console open");
+}
+
+#[test]
 fn comment_pin_is_reported_and_persistent() {
     let (mut h, c) = harness();
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["comment_tool_pinned"], false);

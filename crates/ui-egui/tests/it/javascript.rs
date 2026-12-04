@@ -64,7 +64,15 @@ fn console_runs_scripts_against_the_document() {
     let mut h = harness();
     assert!(h.execute("tools.js_console"));
     h.run_steps(2);
+    assert!(h.state().console_open());
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "JavaScript Console");
+    assert_eq!(h.state().js_dialog, None, "desktop console is not a modal JavaScript dialog");
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(2);
+    assert!(h.state().console_open(), "opening another dialog leaves the console open");
+    h.set_option("dialog", "none").unwrap();
+    h.run_steps(2);
+    assert!(h.state().console_open(), "closing the dialog leaves the console open");
     h.state_mut().js_console.input = "getField('greeting').value = 'typed'; console.println(numFields); 6 * 7".into();
     h.get_by_label("Run").click();
     h.run_steps(2);
@@ -80,6 +88,89 @@ fn console_runs_scripts_against_the_document() {
     h.get_by_label("Clear").click();
     h.run_steps(2);
     assert!(h.state().js_console.log.is_empty(), "{:?}", h.state().js_console.log);
+    h.query_all_by_label("Close")
+        .max_by(|a, b| a.rect().center().y.total_cmp(&b.rect().center().y))
+        .expect("the console has a footer Close button")
+        .click();
+    h.run_steps(2);
+    assert!(!h.state().console_open());
+}
+
+#[test]
+fn console_run_waits_for_a_document_and_for_document_dialogs() {
+    let mut h = harness();
+    h.set_option("js-console", "open").unwrap();
+    h.run_steps(2);
+    h.get_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled());
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    assert!(h.query_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled()).is_none());
+    h.set_option("dialog", "none").unwrap();
+    h.run_steps(3);
+    h.get_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled());
+    assert!(h.execute("file.close"));
+    h.run_steps(3);
+    assert!(h.state().active_ids().is_none());
+    h.get_by_label("Open a document first");
+    h.get_by(|node| node.label().as_deref() == Some("Run") && node.is_disabled());
+    assert!(h.state().console_open());
+}
+
+#[test]
+fn console_alert_restores_and_focuses_the_document_window() {
+    let mut h = harness();
+    h.set_option("js-console", "open").unwrap();
+    h.state_mut().js_console.input = "app.alert('Look at the document window')".into();
+    h.run_steps(2);
+    h.get_by_label("Run").click();
+    h.step();
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    let restored = commands.iter().position(|command| matches!(command, egui::ViewportCommand::Minimized(false)));
+    let focused = commands.iter().position(|command| matches!(command, egui::ViewportCommand::Focus));
+    assert!(restored.zip(focused).is_some_and(|(restore, focus)| restore < focus), "{commands:?}");
+}
+
+#[test]
+fn modal_console_run_waits_for_other_prompts() {
+    let mut h = harness();
+    h.state_mut().js_dialog = Some(JsDialog::Console);
+    h.state_mut().js_console.input = "6 * 7".into();
+    h.run_steps(2);
+    h.get_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled());
+    h.state_mut().request_document_url("https://example.com/confirm", pdfcraft_ui_egui::LinkOrigin::Script);
+    h.run_steps(3);
+    assert!(h.query_by(|node| node.label().as_deref() == Some("Run") && !node.is_disabled()).is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    h.get_by_label("Run").click();
+    h.run_steps(2);
+    assert!(h.state().js_console.log.iter().any(|line| line == "42"), "the modal console runs after the prompt closes");
+}
+
+#[test]
+fn native_script_prompt_stays_usable_with_the_console_open() {
+    for open_first in [true, false] {
+        let mut h = harness();
+        if open_first {
+            h.set_option("js-console", "open").unwrap();
+            h.run_steps(3);
+        }
+        let id = h.state().active_ids().unwrap().1;
+        h.run_button_script(id, "hello", "getField('greeting').value=app.response({cQuestion:'Answer here',cDefault:'visible'});");
+        wait_for(&mut h, "Answer here");
+        if !open_first {
+            h.set_option("js-console", "open").unwrap();
+        }
+        h.run_steps(4);
+        h.get_by_label("OK").click();
+        wait_value(&mut h, "greeting", "visible");
+        assert!(h.state().console_open());
+        h.run_button_script(id, "hello", "getField('greeting').value=String(app.response({cQuestion:'Cancel here'}));");
+        wait_for(&mut h, "Cancel here");
+        h.key_press(egui::Key::Escape);
+        wait_value(&mut h, "greeting", "null");
+        assert!(h.state().console_open());
+    }
 }
 
 /// A button's script fills a field and its message takes the toast.

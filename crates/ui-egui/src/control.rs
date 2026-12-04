@@ -102,14 +102,14 @@ impl PdfCraftApp {
         channel.finish_captures(finished, &mut |_path, _png| Err("ui.screenshot writes no files; omit path".to_string()));
     }
 
-    /// Withdraws the queued synthetic input when its document or dialog changed since the last pass. Runs from
-    /// the raw input hook, where the framework takes the withdrawal; a focus move is the framework's own to
-    /// withdraw on, and a step that moved the focus keeps the rest of its request.
+    /// Withdraws queued synthetic input when the document, dialog or console visibility changed.
+    /// The raw input hook applies the withdrawal. The framework handles focus moves and keeps the
+    /// rest of a request when one of its own steps moves focus.
     pub(crate) fn control_before_input(&mut self, ctx: &egui::Context) {
         if self.control.is_none() {
             return;
         }
-        let epoch = self.capture_epoch();
+        let epoch = self.input_epoch();
         if epoch != self.control_epoch {
             self.control_epoch = epoch;
             WindowHost::of(ctx).withdraw_injected(ViewportId::ROOT);
@@ -123,7 +123,7 @@ impl PdfCraftApp {
         if let Some(queued) = input_method(method, params, &host, ViewportId::ROOT, &|_, _| None) {
             return match queued {
                 Ok(()) => {
-                    self.control_epoch = self.capture_epoch();
+                    self.control_epoch = self.input_epoch();
                     Reply::AfterInput
                 }
                 Err(e) => Reply::from_result(Err(e)),

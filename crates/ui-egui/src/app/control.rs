@@ -116,6 +116,14 @@ impl PdfCraftApp {
                 // other tab comes forward to put it away.
                 self.all_tools_full = false;
             }
+            ("js-console", _) => match value {
+                "open" => crate::js_dialogs::open_console(self, ctx),
+                "closed" => {
+                    self.close_console(ctx);
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+                _ => return Err("js-console must be open or closed".into()),
+            },
             // Discarded first: `sign` and `certify` start a draft that the discard would wipe.
             ("dialog", _) => {
                 dialogs::discard_inactive_password_drafts(self);
@@ -504,7 +512,7 @@ impl PdfCraftApp {
             "accessibility-options" => crate::a11y_ui::open_a11y_options(self, ctx),
             "recognize-text" => self.open_recognize_text(ctx),
             "enhance-scan" => self.open_enhance_scan(ctx),
-            "js-console" => crate::js_dialogs::open_console(self),
+            "js-console" => crate::js_dialogs::open_console(self, ctx),
             "document-js" => crate::js_dialogs::open_document_scripts(self),
             "preferences" => self.open_preferences(),
             "compare-files" => crate::compare_ui::open_compare_dialog(self, ctx),
@@ -553,6 +561,7 @@ impl PdfCraftApp {
             }
             "none" => {
                 self.cancel_dialogs(ctx);
+                self.js_dialog = None;
                 // Preferences is a separate live window, not part of the dialog host.
                 self.preferences = None;
                 self.redact_props = None;

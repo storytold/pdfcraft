@@ -6,7 +6,7 @@ use craft::ui::runtime::{env::WindowKey, toast};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 // PLAN: assumed `pdfcraft_ui_egui::JsDialog` with `Console` (pdf-forms-w17)
-use pdfcraft_ui_egui::{JsDialog, PdfCraftApp};
+use pdfcraft_ui_egui::PdfCraftApp;
 
 /// A one-page PDF with a proper xref; `acroform` is the catalog's /AcroForm (or empty), `extra`
 /// more catalog entries, `objects` extra objects numbered from 5.
@@ -397,7 +397,7 @@ fn a_form_whose_scripts_were_turned_off_at_open_says_so() {
     // The bar leads to the console, where the script's error is.
     h.get_by_label("JavaScript Console").click();
     h.run_steps(2);
-    assert_eq!(h.state().js_dialog, Some(JsDialog::Console));
+    assert!(h.state().console_open());
     assert!(h.state().js_console.log.iter().any(|l| l.contains("abandoned")), "{:?}", h.state().js_console.log);
 }
 
