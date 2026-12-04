@@ -356,7 +356,9 @@ update the numbers.
   fields, rich-text values; XFA flattening and complete dynamic-form fidelity.
 - **Evidence:** `form.js-host` partial, `form.document-actions`, `form.submit-form`,
   `edit.action-javascript`, `form.js-debugger`, `form.xfa-flatten` planned; XFA layout, FormCalc
-  and data partial.
+  and data partial; XFA page sets follow ordered occurrence and subform sets their relation, but
+  a page set's pagePosition and occur min, pages added for occur min as layout enters a page
+  area, and a break back to a used-up page area are not followed.
 - **Estimate:** 40–75 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
 
 ### 16. UI precision gaps
