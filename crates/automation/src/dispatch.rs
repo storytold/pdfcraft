@@ -1017,6 +1017,13 @@ impl Automation {
                 .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
             json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
         } else {
+            // Hidden text (an OCR layer over a scan) stays as it is: a rewrite draws a paragraph,
+            // so raising it would put its words on the page over the scanned ones.
+            if block.invisible {
+                return Err(ToolError::InvalidArgs(format!(
+                    "the paragraph is hidden text (rendering mode 3, as an OCR layer over a scan is written): {name} would draw it on the page, so it was left unchanged"
+                )));
+            }
             let runs = Runs::of(&block, &lines).with_ratios(ratios);
             let styles = runs.rise_ranges(range.as_ref(), script);
             let clearing = runs.script(range.as_ref()) == Some(script);
