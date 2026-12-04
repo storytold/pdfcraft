@@ -1603,6 +1603,23 @@ fn audit_space_usage_opens_the_space_audit_on_its_own() {
 }
 
 #[test]
+fn the_space_audit_measures_again_when_an_edit_lands_before_the_first_measure_finishes() {
+    // #9004 review: the first measure's result is stale after an edit and is dropped; the dialog must not stay on "Measuring…".
+    let mut h = harness();
+    assert!(h.execute("optimize.audit"));
+    {
+        let s = h.state_mut();
+        let id = s.views[s.active.unwrap()].id;
+        s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    }
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the audit of the edited document arrives"
+    );
+    assert!(h.query_by_label("Measuring…").is_none());
+}
+
+#[test]
 fn the_space_audit_never_shows_another_documents_figures() {
     let rows = |h: &Harness<'static, PdfCraftApp>| h.state().space_audit.read().map(|r| r.clone()).unwrap_or_default();
     let mut h = harness();

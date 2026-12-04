@@ -581,6 +581,16 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         app.space_audit_of = Some(done.key);
         app.space_audit_pending.store(false, Ordering::Release);
     }
+    // An edit that landed before the first measure finished made that result stale and it was dropped above: nothing else starts
+    // the audit again for these dialogs (Properties does it for its own tab), so they would stay on "Measuring…". Start it for the
+    // current edit, once.
+    if let Some(key) = current.as_ref()
+        && app.space_audit_pending.load(Ordering::Acquire)
+        && app.space_audit_of.as_ref() != Some(key)
+        && !app.space_audit_jobs.contains(key)
+    {
+        app.measure_space_audit();
+    }
 }
 
 /// Which command started an optimization: they save under different names, and only the
