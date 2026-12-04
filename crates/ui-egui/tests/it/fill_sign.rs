@@ -1642,7 +1642,7 @@ fn saving_flattens_fill_and_sign_only_when_the_preference_is_on() {
 fn drawn_and_typed_signatures_stay_upright_on_rotated_pages() {
     // An "L": a long stroke along the bottom and a tick up at its left end, so a turned or
     // mirrored signature shows.
-    let drawn = SavedSig::Drawn(vec![vec![[0.0, 0.0], [1.0, 0.0]], vec![[0.0, 0.0], [0.0, 0.2]]]);
+    let drawn = SavedSig::Drawn(vec![vec![[0.0, 0.8], [1.0, 0.8]], vec![[0.0, 0.8], [0.0, 0.2]]]);
     let typed = SavedSig::Typed("Ada Lovelace".into());
     // (signature, initials, displayed left-centre point)
     let cases = [(&drawn, false, [40.0_f32, 60.0]), (&typed, false, [40.0, 140.0]), (&typed, true, [40.0, 230.0])];
@@ -1697,7 +1697,11 @@ fn drawn_and_typed_signatures_stay_upright_on_rotated_pages() {
     // The drawn "L" has its tick at the top left, not mirrored or upside down.
     let at = |x: u32, y: u32| upright[(y * 300 + x) as usize];
     let b = upright_boxes[0];
-    assert!(at(b[0] + 1, b[1] + 2) && !at(b[2] - 2, b[1] + 2) && at(b[2] - 2, b[3] - 1), "the drawn L is upright: {b:?}");
+    assert!((28..=32).contains(&(b[3] - b[1])), "60% of the pad height at 150pt width: {b:?}");
+    // Sample short runs well away from the joins. The antialiased edge can fall on
+    // either of two neighboring pixels when the centered height is fractional.
+    let ink_near = |x: u32, y: u32| (y.saturating_sub(2)..=y + 2).any(|py| (x.saturating_sub(2)..=x + 2).any(|px| at(px, py)));
+    assert!(ink_near(b[0], b[1] + 5) && !ink_near(b[2] - 5, b[1] + 5) && ink_near(b[2] - 5, b[3]), "the drawn L is upright: {b:?}");
     for rotation in [90, 180, 270] {
         let (dark, width, boxes) = ink_mask(rotation);
         for (got, want) in boxes.iter().zip(&upright_boxes) {
@@ -1713,6 +1717,18 @@ fn drawn_and_typed_signatures_stay_upright_on_rotated_pages() {
             }
         }
         assert!(differ * 10 < ink, "rotation {rotation}: {differ} of {ink} ink pixels differ from the unturned page");
+    }
+}
+
+#[test]
+fn legacy_drawn_signature_and_initials_keep_their_original_pdf_coordinates() {
+    let old = serde_json::json!([[[0.1, 0.0], [0.3, 0.2]]]);
+    let slots = pdfcraft_ui_egui::fill_sign::legacy_signatures(&serde_json::json!({"signature": old, "initials": {"Drawn": old}}));
+    for slot in [slots.signature, slots.initials] {
+        let saved = slot.unwrap();
+        let Some(pdfcraft_engine::sign::Graphic::Strokes(lines)) = pdfcraft_ui_egui::fill_sign::graphic(&saved) else { panic!("expected ink") };
+        let expected = [[0.1, 0.0], [0.3, 0.2]];
+        assert!(lines[0].iter().flatten().zip(expected.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 }
 
@@ -2779,10 +2795,10 @@ fn typing_a_fill_text_size_that_rounds_to_the_stored_one_adds_no_undo_step() {
         h.key_press(egui::Key::Enter);
         h.run_steps(4);
     };
-    type_size(&mut h, "36.1234");
+    type_size(&mut h, &crate::support::typed_decimal(36.1234, 4));
     let resized = placed_height(&h, "Round me");
     assert!(resized > height, "the first size applies: {height} -> {resized}");
-    type_size(&mut h, "36.1231");
+    type_size(&mut h, &crate::support::typed_decimal(36.1231, 4));
     assert_eq!(h.state().fill_text_size, 36.1231);
     h.execute("edit.undo");
     h.run_steps(3);
@@ -2825,18 +2841,8 @@ fn commit_typed_text(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(3);
 }
 
-fn fill_input(h: &mut Harness<'static, PdfCraftApp>, events: impl IntoIterator<Item = egui::Event>) {
-    h.input_mut().events.extend(events);
-    let ctx = h.ctx.clone();
-    let mut raw = std::mem::take(h.input_mut());
-    eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
-    *h.input_mut() = raw;
-    h.step();
-    h.run_steps(2);
-}
-
 fn fill_key(h: &mut Harness<'static, PdfCraftApp>, key: egui::Key) {
-    fill_input(
+    crate::support::input::native_input(
         h,
         [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }),
     );
@@ -2856,10 +2862,10 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
         Some("\n"),
         "Enter inserts a newline and keeps the editor open"
     );
-    fill_input(&mut h, [egui::Event::Text("Ada".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Ada".into())]);
     fill_key(&mut h, egui::Key::Enter);
     fill_key(&mut h, egui::Key::Enter);
-    fill_input(&mut h, [egui::Event::Text("Lovelace".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Lovelace".into())]);
     fill_key(&mut h, egui::Key::Enter);
     let text = "\nAda\n\nLovelace\n";
     assert_eq!(h.state().views[0].session.fill_text.as_ref().unwrap().text, text);
@@ -2904,7 +2910,7 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     };
     let before = unchanged(&h);
     click(&mut h, 50.0, 180.0);
-    fill_input(&mut h, [egui::Event::Text("Cancel me".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Cancel me".into())]);
     fill_key(&mut h, egui::Key::Enter);
     fill_key(&mut h, egui::Key::Escape);
     assert!(h.state().views[0].session.fill_text.is_none());
