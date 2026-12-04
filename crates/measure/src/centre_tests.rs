@@ -200,7 +200,7 @@ fn without_the_line_font_the_same_extension_lines_are_drawn_whole() {
 #[test]
 fn a_line_font_extension_too_fine_to_cut_in_512_pieces_is_drawn_whole() {
     let mut d = doc();
-    // A 1.0125 pt cycle: just above the minimum, so about 450 pt of extension line needs more
+    // A 1.0125 pt cycle: just above the minimum, so about 490 pt of extension line needs more
     // than 512 pieces.
     let mark = Mark { extension_lines: true, extension: Some(MarkSize::Fixed(400.0)), line_font: true, ..Mark::new([300.0, 400.0], 100.0) };
     let new = NewCentre { line_type_scale: 0.0125, ..NewCentre::new(0, Geometry::Mark(mark)) };
