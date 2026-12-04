@@ -17,6 +17,7 @@ use crate::{PdfCraftApp, side_panels};
 pub(crate) mod doc_tabs;
 mod mode_bar;
 pub(crate) mod view_rail;
+mod windows_captions;
 
 pub(crate) const HOME_ICON: &str = "home";
 
@@ -97,7 +98,14 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     // The button names the choice it shows; a click steps to the next one.
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
-    let out = TitleBar::new()
+    let mut bar = TitleBar::new();
+    let frame = windows_captions::custom_frame(&ctx);
+    let custom_captions = frame.is_some();
+    if let Some(frame) = frame {
+        bar = bar.frame(frame);
+    }
+    let mut close_requested = false;
+    let out = bar
         .trailing(|ui, _| {
             Button::command("help.discord").label("Discord").icon(IconId::new("messages-square")).tooltip(tl!("Join the ArtCraft Discord")).show(ui);
             IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
@@ -108,6 +116,9 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 MenuItem::command(appearance).label(tl!("Appearance settings…")).show(ui);
             });
             IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
+            if custom_captions && !ctx.input(|input| input.viewport().fullscreen.unwrap_or(false)) {
+                close_requested = windows_captions::show(ui);
+            }
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
@@ -118,7 +129,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
-    if out.close_requested {
+    if out.close_requested || close_requested {
         app.request_quit(&ctx);
     }
 }

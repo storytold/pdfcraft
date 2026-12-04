@@ -697,6 +697,18 @@ evidence = ["crates/ui-egui/tests/it/ui.rs::persistence_round_trips_and_tolerate
 notes = "never reads other apps' lists; File ▸ Open Recent lists them (#290), an already-open file focuses its tab instead of reopening it, from any open path (#1620); Clear Recent Files at the foot of Open Recent, on Home and in the palette, and a remove button on each Home row (#430); native Home rows offer Reveal in Finder / File Explorer through their context menu (#5452), reusing tab reveal without opening or removing the file (browser has no local file manager); missing: the row's remove button shows on pointer hover only (keyboard users clear the whole list)"
 
 [[feature]]
+id = "core.windows-titlebar"
+title = "Integrated Windows title bar"
+area = "A"
+tier = "P2"
+milestone = "M3"
+status = "partial"
+commands = []
+tools = []
+evidence = ["crates/ui-egui/tests/it/ui.rs::windows_round_caption_buttons_keep_the_native_hit_regions_and_maximize"]
+notes = "Windows only: the integrated frame draws round hover-coloured caption buttons and registers the shared shell's native hit regions. The system title bar preference and PDFCRAFT_TITLEBAR remain available. Native pointer and resize retest is pending after the shared shell port."
+
+[[feature]]
 id = "core.reopen-last-session"
 title = "Reopen the files from the last session at startup"
 area = "A"

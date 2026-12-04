@@ -44,6 +44,70 @@ fn home_shows_welcome_and_tools() {
     assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
 }
 
+/// Keeps a Windows frame policy on every pass, including when the native test runner is Linux.
+struct WindowsHarnessApp {
+    app: PdfCraftApp,
+    frame: craft::window::policy::Decision,
+}
+
+impl eframe::App for WindowsHarnessApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.app.raw_input_hook(ctx, raw);
+        craft::ui::runtime::windows::WindowHost::of(ctx).set_root_frame(self.frame.clone());
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.app.logic(ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+    }
+}
+
+fn integrated_windows_harness() -> Harness<'static, WindowsHarnessApp> {
+    use craft::ui::testing::windows::set_os;
+    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame.clone());
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        set_os(&cc.egui_ctx, Os::Windows);
+        WindowsHarnessApp { app: crate::control::new_app(), frame }
+    });
+    h.run_steps(6);
+    h
+}
+
+#[test]
+fn windows_round_caption_buttons_keep_the_native_hit_regions_and_maximize() {
+    use craft::ui::runtime::windows::WindowHost;
+    use craft::ui::shell::{Caption, WindowHit};
+    use egui::accesskit::Role;
+
+    let mut h = integrated_windows_harness();
+    let hit = WindowHost::of(&h.ctx).caption_regions(egui::ViewportId::ROOT).unwrap();
+    for (caption, label) in [(Caption::Minimize, "Minimize"), (Caption::Maximize, "Maximize"), (Caption::Close, "Close")] {
+        assert!(
+            h.query_all_by_role_and_label(Role::Button, label).any(|node| hit.hit(node.rect().center()) == Some(WindowHit::Caption(caption))),
+            "{label} is missing from the native caption hit regions"
+        );
+    }
+
+    h.get_by_role_and_label(Role::Button, "Minimize").hover();
+    h.run_steps(2);
+    let yellow = egui::Color32::from_rgb(0xFE, 0xBC, 0x2E);
+    assert!(
+        h.output().shapes.iter().any(|paint| matches!(&paint.shape, egui::Shape::Circle(circle) if circle.fill == yellow)),
+        "the Minimize caption draws its round yellow hover"
+    );
+
+    h.get_by_role_and_label(Role::Button, "Maximize").click();
+    h.step();
+    assert!(h.output().viewport_output.values().any(|out| out.commands.contains(&egui::ViewportCommand::Maximized(true))));
+}
+
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
 #[test]
 fn app_start_registers_its_icons() {
@@ -2205,17 +2269,7 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
 
 #[test]
 fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
-    use craft::ui::testing::windows::set_os;
-    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
-        let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
-        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
-        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
-        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
-        set_os(&cc.egui_ctx, Os::Windows);
-        crate::control::new_app()
-    });
-    h.run_steps(6);
+    let mut h = integrated_windows_harness();
     let strip = h.get_by_label("Documents").rect();
     let open = h.get_by_label("Open…").rect();
     let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
