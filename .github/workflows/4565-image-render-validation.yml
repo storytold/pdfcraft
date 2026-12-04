@@ -1,0 +1,15 @@
+name: Image render validation
+
+on:
+  push:
+    branches: [fredapps/4565-image-render-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  image-render:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      command: cargo test --locked -p pdfcraft-render --lib odd_16bit_image
