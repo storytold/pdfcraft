@@ -266,6 +266,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-11-13 (M7, English/Simplified Chinese local candidate):** Add Text writes bounded Type 3 CJK outlines and reuses their advances for measurement, preserving its persistence format. Existing text can fall back to the pinned native Hans face while retaining available source runs. Synthetic edit, automation and UI regressions cover retyping, rejection, resource ownership and save/reopen. Marked soft wraps stay in one paragraph across mixed-font scale changes; subset encoding refuses known missing outlines even when widths and Unicode mappings remain. General CJK/RTL and real IME qualification remain partial. Estimates unchanged.
+
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
 - **2026-10-16 (M4, Insert from File):** Catalog attachments come along with inserted pages in the same undo step. Existing attachments and destination name trees stay; duplicate UTF-16 keys keep their encoding. Generated engine regressions cover save/undo/redo and failed-batch rollback. Estimates unchanged.
