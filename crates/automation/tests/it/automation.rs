@@ -11401,6 +11401,10 @@ fn measurement_groups_are_saved_with_their_members() {
     let list = ok(&mut a, "measure_list", json!({"doc":doc}));
     let second = json!({"page": list["measurements"][1]["page"], "index": list["measurements"][1]["index"]});
     let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    let typo = json!({"page": second["page"], "index": second["index"], "indx": 1});
+    let refused = a.call("measure_group_assign", &json!({"doc":doc,"group":group,"members":[typo]}));
+    assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "a member with an unknown key is refused: {refused:?}");
+    assert_eq!(ok(&mut a, "measure_groups", json!({"doc":doc}))["groups"][0]["count"], 2, "the refused move moved nothing");
     ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[second]}));
     assert!(a.call("measure_group_delete", &json!({"doc":doc,"group":group})).is_err(), "a group with members needs move_to");
     ok(&mut a, "measure_group_rename", json!({"doc":doc,"group":0,"name":"Details"}));
