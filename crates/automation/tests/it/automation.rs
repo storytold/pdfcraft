@@ -9480,6 +9480,26 @@ fn optimizing_through_tools() {
     assert_eq!(reduced["written"], true);
     assert_eq!(reduced["images_refused"], 0);
     assert_eq!(std::fs::metadata(dir.join("reduced.pdf")).unwrap().len(), reduced["bytes_after"].as_u64().unwrap());
+    let screen = ok(&mut a, "doc_reduce", json!({ "doc": doc, "path": "screen.pdf", "quality": "screen" }));
+    assert_eq!(screen["bytes_after"], reduced["bytes_after"]);
+    let print = ok(&mut a, "doc_reduce", json!({ "doc": doc, "path": "print.pdf", "quality": "print" }));
+    assert_eq!(print["written"], true);
+    assert_eq!(print["images_refused"], 0);
+    let printed = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("print.pdf")).unwrap())).unwrap();
+    let dimensions: Vec<_> = printed
+        .object_numbers()
+        .into_iter()
+        .filter_map(|number| {
+            let obj = printed.try_get(number).ok()?;
+            let pdfcraft_cos::Object::Stream(s) = &*obj else { return None };
+            (s.dict.name(b"Subtype") == Some(b"Image")).then(|| (s.dict.int(b"Width"), s.dict.int(b"Height")))
+        })
+        .collect();
+    assert_eq!(dimensions, [(Some(1200), Some(800))], "the 600 ppi photo becomes 300 ppi through the tool");
+    for quality in [json!("lossless"), json!(123)] {
+        assert!(matches!(a.call("doc_reduce", &json!({ "doc": doc, "path": "invalid.pdf", "quality": quality })), Err(ToolError::InvalidArgs(_))));
+        assert!(!dir.join("invalid.pdf").exists());
+    }
 
     // Target PDF 1.4 (disables object streams) and PDF 2.0 (with object_streams toggled off).
     let v14 = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "v14.pdf", "compatibility": "1.4" }));

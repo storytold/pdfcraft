@@ -186,6 +186,7 @@ impl PdfCraftApp {
             comments_panel_closed: Some(self.comments_panel_closed),
             right_panel_closed: Some(self.right_panel_closed),
             ocr: json_text(&self.ocr_draft.to_pref()),
+            reduce_quality: Some(self.reduce_quality.name().to_string()),
             default_zoom: Some(self.view_defaults.zoom_name().to_string()),
             language: Some(self.language.clone()),
             flatten_fill_sign: Some(self.flatten_fill_sign_on_save),
@@ -467,6 +468,9 @@ impl PdfCraftApp {
 
     /// Switches for reopening, window chrome and file watching.
     fn apply_behavior(&mut self, b: &settings::Behavior) {
+        if let Some(quality) = &b.reduce_quality {
+            self.reduce_quality = pdfcraft_engine::optimize::ReduceQuality::from_name(quality).unwrap_or_default();
+        }
         if let Some(show) = b.default_page_gaps {
             self.view_defaults.page_gaps = show;
         }

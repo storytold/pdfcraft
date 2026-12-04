@@ -1,7 +1,7 @@
 //! Optimize PDF ▸ Advanced optimization (Acrobat's PDF Optimizer): Images, Discard Objects,
 //! Discard User Data and Clean Up panels. The result is saved as a copy, like Reduce File Size.
 //!
-//! The optimization (this dialog's, or Reduce File Size's fixed choices) runs on the host's job
+//! The optimization (this dialog's, or Reduce File Size's selected quality) runs on the host's job
 //! queue and shows its progress in a notice with a bar and a Cancel button; the copy is saved once
 //! it is done.
 
@@ -180,7 +180,7 @@ pub struct OptimizeDraft {
 
 fn quality_id(compression: Compression) -> String {
     let q = match compression {
-        Compression::Jpeg(q) => q,
+        Compression::Jpeg(q) | Compression::JpegOnly(q) => q,
         _ => 60,
     };
     QUALITIES.iter().min_by_key(|(_, v)| (*v as i32 - q as i32).abs()).map_or(60, |(_, v)| *v).to_string()
@@ -194,7 +194,7 @@ fn set_image(fields: &mut DialogFields, block: &str, s: &ImageSettings) {
         key(block, COMPRESSION),
         FieldValue::Text(
             match s.compression {
-                Compression::Jpeg(_) => "jpeg",
+                Compression::Jpeg(_) | Compression::JpegOnly(_) => "jpeg",
                 Compression::Flate => "flate",
                 Compression::Retain => "retain",
             }

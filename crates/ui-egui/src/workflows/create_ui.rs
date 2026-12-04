@@ -9,11 +9,14 @@ use craft::platform::clipboard::TEXT;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
+use pdfcraft_engine::optimize::ReduceQuality;
 
 use crate::PdfCraftApp;
 
 /// The dialog key of the image import: the id its result is taken by.
 const IMAGES_DIALOG: &str = "create.images";
+const REDUCE_DIALOG: &str = "optimize.reduce";
+const QUALITY: &str = "quality";
 
 /// The images staged for the resolution dialog; no document exists until the dialog confirms.
 pub struct ImageImport {
@@ -74,9 +77,45 @@ fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
     })
 }
 
-/// Takes the image dialog's answer once it has finished: OK creates the document at the chosen resolution, Cancel
-/// creates nothing. Either way the staged images are released.
-pub(crate) fn pass(app: &mut PdfCraftApp) {
+fn reduce_dialog(ctx: &egui::Context, quality: ReduceQuality) -> HostedParamDialog {
+    let mut fields = DialogFields::new();
+    fields.set(QUALITY, FieldValue::Text(quality.name().into()));
+    HostedParamDialog::new(ctx, REDUCE_DIALOG, fields, |fields| {
+        let quality = fields.text(QUALITY).and_then(ReduceQuality::from_name).unwrap_or_default();
+        let options =
+            vec![(ReduceQuality::Screen.name().into(), tl!("Screen / email").into()), (ReduceQuality::Print.name().into(), tl!("Print").into())];
+        let description = match quality {
+            ReduceQuality::Screen => tl!(
+                "Smaller files for screens and email. Colour and greyscale images above 225 ppi are reduced to 150 ppi at JPEG quality 60. Line art may lose detail."
+            ),
+            ReduceQuality::Print => tl!(
+                "Higher quality, usually larger files. JPEG photos above 450 ppi are reduced to 300 ppi, quality 85. Lossless graphics and masked images keep their pixels."
+            ),
+        };
+        let params = vec![
+            Param::new(QUALITY, tl!("Image quality"), ParamKind::radio(options, Some(quality.name().into()))),
+            Param::read_only_text("description", tl!("Image handling"), description),
+        ];
+        ParamDialog::new(REDUCE_DIALOG, tl!("Reduce file size…"), params)
+            .values(Bind::bound(fields))
+            .ok_label(tl!("Reduce").into())
+            .footer_note(tl!("Higher image quality trades off against smaller file size. A copy is saved only if it is smaller."))
+    })
+}
+
+/// Takes each finished dialog's answer once and releases its staged input on confirmation or cancellation.
+pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    if let Some(result) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(REDUCE_DIALOG)) {
+        let target = app.reduce_target.take();
+        if let (DialogResult::Ok(answer), Some(target)) = (result, target) {
+            if app.active_ids().is_some_and(|(_, id)| id == target) {
+                let quality = answer.fields.text(QUALITY).and_then(ReduceQuality::from_name).unwrap_or_default();
+                app.reduce_with_quality(ctx, quality);
+            } else {
+                app.notify_tr("The active document changed. Choose Reduce file size again.");
+            }
+        }
+    }
     let Some(result) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(IMAGES_DIALOG)) else { return };
     let Some(draft) = app.image_import.take() else { return };
     let DialogResult::Ok(answer) = result else { return };
@@ -245,21 +284,44 @@ impl PdfCraftApp {
         }
     }
 
-    /// Reduce File Size: write a compacted copy with images downsampled (the open document is
-    /// unchanged). It asks where to save first, so a heavy file can finish by itself, then runs in
-    /// the background with a progress bar, like the PDF Optimizer.
+    /// Choose a quality for the reduced copy of the active document.
     pub(crate) fn reduce_file_size(&mut self, ctx: &egui::Context) {
-        use crate::optimize_ui::OptimizeKind::Reduce;
-        let settings = pdfcraft_engine::optimize::Settings::default();
-        // What can't run says so now, not after asking where to save.
-        if !self.commit_form_typing(ctx) {
-            return;
-        }
         let Some((_, id)) = self.active_ids() else { return };
         if self.optimize_run.is_some() {
             self.notify_tr("Optimization is already running");
             return;
         }
+        if self.scan_clean_run.is_some() {
+            self.notify_tr("Scanned pages are already being enhanced");
+            return;
+        }
+        if self.reduce_target.is_some() {
+            return;
+        }
+        self.reduce_target = Some(id);
+        let dialog = reduce_dialog(ctx, self.reduce_quality);
+        crate::dialogs::host::open(self, dialog);
+    }
+
+    /// Remember the confirmed choice and ask where to save before starting the background job.
+    fn reduce_with_quality(&mut self, ctx: &egui::Context, quality: ReduceQuality) {
+        use crate::optimize_ui::OptimizeKind::Reduce;
+        if self.optimize_run.is_some() {
+            self.notify_tr("Optimization is already running");
+            return;
+        }
+        if self.scan_clean_run.is_some() {
+            self.notify_tr("Scanned pages are already being enhanced");
+            return;
+        }
+        if !self.commit_form_typing(ctx) {
+            return;
+        }
+        let Some((_, id)) = self.active_ids() else { return };
+        self.reduce_quality = quality;
+        self.save_settings();
+        let settings = quality.settings();
+        // What can't run says so now, before asking where to save.
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
             return self.save_optimized(id, Reduce, Err(e), None);
         }
@@ -381,9 +443,10 @@ mod tests {
 
     use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     use crate::PdfCraftApp;
+    use pdfcraft_engine::optimize::ReduceQuality;
 
     /// A one-page document showing `text`, with an unencoded content stream long enough that
     /// Reduce File Size makes a smaller copy (it saves none otherwise).
@@ -479,6 +542,66 @@ mod tests {
         }
     }
 
+    fn confirm_reduction(h: &mut Harness<'_, PdfCraftApp>) {
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn reduce_quality_is_remembered_only_after_confirmation() {
+        use craft::settings::{Location, OpenOptions};
+        use egui::{
+            Key,
+            accesskit::{Role, Toggled},
+        };
+
+        let files = Arc::new(ScriptedFiles::held());
+        let jobs = Arc::new(ManualJobs::new());
+        let mut h = reducing(files.clone(), jobs, text_pdf("Minutes"));
+        let config = tempfile::tempdir().unwrap();
+        let store = || crate::settings::Store::open_with(OpenOptions::new(Location::Dir(config.path().into()))).0;
+        h.state_mut().attach_settings(store());
+        let ctx = h.ctx.clone();
+        h.state_mut().reduce_file_size(&ctx);
+        h.run_steps(2);
+        assert_eq!(files.open(), 0, "the quality chooser precedes the destination picker");
+        assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Screen / email").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_role_and_label(Role::RadioButton, "Print").focus();
+        h.run_steps(1);
+        h.key_press(Key::Space);
+        h.run_steps(2);
+        assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Print").accesskit_node().toggled(), Some(Toggled::True));
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().optimize_run.is_none());
+        assert_eq!(files.open(), 0);
+        assert_eq!(h.state().reduce_quality, ReduceQuality::Screen);
+
+        h.state_mut().reduce_file_size(&ctx);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::RadioButton, "Print").click();
+        confirm_reduction(&mut h);
+        assert_eq!(files.open(), 1);
+        assert!(h.state().optimize_run.is_none());
+        let mut reopened = PdfCraftApp::for_unit_tests();
+        reopened.apply_settings(store().get());
+        assert_eq!(reopened.reduce_quality, ReduceQuality::Print);
+    }
+
+    #[test]
+    fn a_quality_choice_is_discarded_when_the_document_changes() {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut h = reducing(files.clone(), Arc::new(ManualJobs::new()), text_pdf("Minutes"));
+        let ctx = h.ctx.clone();
+        h.state_mut().reduce_file_size(&ctx);
+        h.run_steps(2);
+        h.state_mut().open_bytes(&ctx, "other.pdf", None, text_pdf("Another document")).unwrap();
+        confirm_reduction(&mut h);
+        assert_eq!(files.open(), 0);
+        assert!(h.state().optimize_run.is_none());
+    }
+
     #[test]
     fn reduce_file_size_asks_where_to_save_before_it_compresses() {
         let out = PathBuf::from("/reduced/notes (reduced).pdf");
@@ -491,7 +614,7 @@ mod tests {
         }
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        h.run_steps(2);
+        confirm_reduction(&mut h);
         assert!(h.state().optimize_run.is_none() && jobs.waiting() == 0, "nothing runs until the answer is in");
         assert_eq!(files.open(), 1, "the question is out");
         assert!(files.file(&out).is_none(), "no copy is written before the answer");
@@ -514,7 +637,7 @@ mod tests {
         let mut h = reducing(files.clone(), jobs.clone(), text_pdf("Minutes of the harbour board"));
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        h.run_steps(2);
+        confirm_reduction(&mut h);
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, "other.pdf", None, text_pdf("Another document")).unwrap();
         files.answer(Picked::Paths(vec![out.clone()]));
@@ -538,7 +661,7 @@ mod tests {
         let mut h = reducing(files, jobs.clone(), text_pdf("Minutes of the harbour board"));
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        h.run_steps(2);
+        confirm_reduction(&mut h);
         jobs.run_all();
         h.run_steps(8);
         assert_eq!(inner.requests().len(), 3, "each unwritable place raises a new question");
@@ -558,7 +681,7 @@ mod tests {
         h.run_steps(2);
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        h.run_steps(2);
+        confirm_reduction(&mut h);
         jobs.run_all();
         h.run_steps(3);
         assert_eq!(files.file(&out).unwrap(), b"keep this file");
@@ -573,12 +696,15 @@ mod tests {
         let mut h = reducing(files.clone(), jobs.clone(), text_pdf("Minutes of the harbour board"));
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        h.run_steps(2);
+        confirm_reduction(&mut h);
         assert!(h.state().optimize_run.is_some(), "the first run is waiting for its job");
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        h.run_steps(2);
-        assert_eq!(files.requests().len(), 1, "no second question");
+        // The live region announces the notice only in the frame that first shows it.
+        h.step();
         h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
+        h.step();
+        assert!(h.state().reduce_target.is_none(), "no second quality chooser");
+        assert_eq!(files.requests().len(), 1, "no second question");
     }
 }
