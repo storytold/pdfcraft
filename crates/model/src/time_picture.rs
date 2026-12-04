@@ -25,6 +25,20 @@ pub fn time_tokens(pattern: &str) -> Vec<String> {
 /// with more than one hour, minute, second or AM/PM isn't read: a time has one of each, and the
 /// pattern can come from a file (`AFTime_KeystrokeEx`), where repeats would make reading it slow.
 pub fn pattern_to_canonical(text: &str, pattern: &str) -> Option<String> {
+    let tokens = checked_tokens(pattern)?;
+    let (h, m, s) = read_tokens(&tokens, text.trim(), Read::default(), None)?;
+    Some(format!("{h:02}:{m:02}:{s:02}"))
+}
+
+/// Whether the same edit-picture value admits two distinct times. Uses the same bounded
+/// parser and leaves the normal first-match typing behavior unchanged.
+pub fn time_pattern_is_ambiguous(text: &str, pattern: &str) -> bool {
+    let Some(tokens) = checked_tokens(pattern) else { return false };
+    let Some(first) = read_tokens(&tokens, text.trim(), Read::default(), None) else { return false };
+    read_tokens(&tokens, text.trim(), Read::default(), Some(first)).is_some()
+}
+
+fn checked_tokens(pattern: &str) -> Option<Vec<String>> {
     let tokens = time_tokens(pattern);
     let kind = |t: &String| match t.chars().next() {
         Some('H' | 'h') => Some('H'),
@@ -36,8 +50,7 @@ pub fn pattern_to_canonical(text: &str, pattern: &str) -> Option<String> {
             return None;
         }
     }
-    let (h, m, s) = read_tokens(&tokens, text.trim(), Read::default())?;
-    Some(format!("{h:02}:{m:02}:{s:02}"))
+    Some(tokens)
 }
 
 /// What [`read_tokens`] has read so far.
@@ -54,7 +67,7 @@ struct Read {
 /// takes two digits or one, whichever lets the rest match, so `905` reads in `HMM` as 9:05. Only
 /// a number tries more than one way, so with one of each the search is at most eight ways deep
 /// and three calls down, however long the literal text between them.
-fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read) -> Option<(u32, u32, u32)> {
+fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read, excluded: Option<(u32, u32, u32)>) -> Option<(u32, u32, u32)> {
     loop {
         let Some((t, more)) = tokens.split_first() else {
             if !rest.is_empty() {
@@ -67,7 +80,8 @@ fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read) -> Option<(u3
                 }
                 h = h % 12 + if r.pm { 12 } else { 0 };
             }
-            return (h < 24 && r.minute < 60 && r.second < 60).then_some((h, r.minute, r.second));
+            let time = (h, r.minute, r.second);
+            return (h < 24 && r.minute < 60 && r.second < 60 && excluded != Some(time)).then_some(time);
         };
         tokens = more;
         match t.as_str() {
@@ -83,7 +97,7 @@ fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read) -> Option<(u3
                         b'M' => r.minute = v,
                         _ => r.second = v,
                     }
-                    read_tokens(tokens, &rest[w..], r)
+                    read_tokens(tokens, &rest[w..], r, excluded)
                 });
             }
             "tt" | "t" => {
@@ -106,5 +120,20 @@ fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read) -> Option<(u3
             " " => rest = rest.trim_start(),
             lit => rest = rest.strip_prefix(lit)?,
         }
+    }
+}
+
+#[cfg(test)]
+mod ambiguity_tests {
+    use super::*;
+
+    #[test]
+    fn reports_only_distinct_valid_readings_without_changing_normal_parse() {
+        assert_eq!(pattern_to_canonical("111", "HM").as_deref(), Some("11:01:00"));
+        assert!(time_pattern_is_ambiguous("111", "HM"));
+        assert!(!time_pattern_is_ambiguous("000", "HM"));
+        assert!(!time_pattern_is_ambiguous("0111", "HM"));
+        assert!(!time_pattern_is_ambiguous("999", "HM"));
+        assert!(!time_pattern_is_ambiguous("111", "HHMHH"));
     }
 }

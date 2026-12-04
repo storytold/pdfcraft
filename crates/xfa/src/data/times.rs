@@ -4,8 +4,8 @@
 
 use super::Field;
 use crate::model::Ui;
-pub(crate) use pdfcraft_model::time_picture::pattern_to_canonical;
 use pdfcraft_model::time_picture::time_tokens;
+pub(crate) use pdfcraft_model::time_picture::{pattern_to_canonical, time_pattern_is_ambiguous};
 
 /// The pattern a time field without a time picture shows and is typed in: the canonical form.
 pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
@@ -78,7 +78,7 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
         }
         None => t,
     };
-    let t = t.split_once('.').map_or(t, |(time, ms)| if !ms.is_empty() && ms.chars().all(|c| c.is_ascii_digit()) { time } else { "" });
+    let t = t.split_once('.').map_or(t, |(time, ms)| if ms.len() == 3 && ms.chars().all(|c| c.is_ascii_digit()) { time } else { "" });
     let parts: Vec<&str> = if t.contains(':') {
         t.split(':').collect()
     } else if matches!(t.len(), 2 | 4 | 6) && t.is_ascii() {
@@ -102,15 +102,24 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
     let Some((h, m, s)) = read_canonical(canonical) else { return canonical.to_string() };
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
     let mut out = String::new();
-    for t in time_tokens(pattern) {
+    let tokens = time_tokens(pattern);
+    let numeric = |t: &str| matches!(t, "H" | "HH" | "h" | "hh" | "M" | "MM" | "s" | "ss");
+    for (i, t) in tokens.iter().enumerate() {
+        // Adjacent variable-width components otherwise have ambiguous boundaries: for
+        // example 1:11 as HM would become 111, which the reader takes as 11:01.
+        let adjacent = i.checked_sub(1).and_then(|j| tokens.get(j)).is_some_and(|t| numeric(t)) || tokens.get(i + 1).is_some_and(|t| numeric(t));
         match t.as_str() {
             "HH" => out.push_str(&format!("{h:02}")),
+            "H" if adjacent => out.push_str(&format!("{h:02}")),
             "H" => out.push_str(&h.to_string()),
             "hh" => out.push_str(&format!("{h12:02}")),
+            "h" if adjacent => out.push_str(&format!("{h12:02}")),
             "h" => out.push_str(&h12.to_string()),
             "MM" => out.push_str(&format!("{m:02}")),
+            "M" if adjacent => out.push_str(&format!("{m:02}")),
             "M" => out.push_str(&m.to_string()),
             "ss" => out.push_str(&format!("{s:02}")),
+            "s" if adjacent => out.push_str(&format!("{s:02}")),
             "s" => out.push_str(&s.to_string()),
             "tt" => out.push_str(if h < 12 { "AM" } else { "PM" }),
             "t" => out.push_str(if h < 12 { "A" } else { "P" }),
@@ -164,6 +173,14 @@ mod tests {
         // Other canonical spellings read too: basic form, milliseconds, zones.
         for canonical in ["143000", "14:30", "14:30:00.250", "14:30:00Z", "14:30:00+01:00", "14:30:00-0500", "1430"] {
             assert_eq!(canonical_to_pattern(canonical, "h:MM tt"), "2:30 PM", "{canonical}");
+        }
+        for text in ["14:30:00.2", "14:30:00.25", "14:30:00.2500", "14:30:00.é00"] {
+            assert_eq!(canonical_to_pattern(text, "h:MM tt"), text, "invalid fraction stays as text");
+        }
+        // Adjacent short tokens must not change the meaning on a later read.
+        for (canonical, pattern, shown) in [("01:11:00", "HM", "0111"), ("11:01:00", "HM", "1101"), ("09:05:07", "HMs", "090507")] {
+            assert_eq!(canonical_to_pattern(canonical, pattern), shown);
+            assert_eq!(pattern_to_canonical(shown, pattern).as_deref(), Some(canonical));
         }
         // Typing is forgiving about case and the space before AM/PM.
         assert_eq!(pattern_to_canonical("2:30pm", "h:MM tt").as_deref(), Some("14:30:00"));

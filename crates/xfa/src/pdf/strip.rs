@@ -146,8 +146,17 @@ fn static_date(doc: &Document, d: &Dict) -> Option<(Dict, NewValues, bool)> {
         let rest = js.trim().strip_prefix(call)?.trim_start().strip_prefix("(\"")?;
         rest.split_once("\")").map(|(p, _)| p.to_string())
     };
+    // A legacy edit-picture value can have two distinct readings (e.g. "111" in HM).
+    // Preserve both values and actions rather than guessing which time the user intended.
     // A time field (#8411): the same, its value read in the typed pattern or canonically.
     if let (Some(shown), Some(typed)) = (pattern(b"F", "AFTime_FormatEx"), pattern(b"K", "AFTime_KeystrokeEx")) {
+        if [b"V".as_slice(), b"DV"]
+            .iter()
+            .filter_map(|key| d.get(*key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())))
+            .any(|text| crate::data::time_pattern_is_ambiguous(&text, &typed))
+        {
+            return None;
+        }
         let mut aa = aa;
         if typed != shown {
             aa.set(b"K".to_vec(), js_action(&format!("AFTime_KeystrokeEx(\"{shown}\");")));
@@ -434,6 +443,36 @@ mod tests {
         let out = strip(&mut doc).unwrap();
         assert_eq!(out.script_buttons, 1);
         assert!(!doc.get(kid).as_dict().unwrap().contains(CLICK_KEY));
+    }
+
+    #[test]
+    fn static_time_conversion_preserves_ambiguous_value_and_actions() {
+        let doc = Document::new_empty();
+        for (value, default) in [("111", "0111"), ("0111", "111")] {
+            let mut aa = Dict::new();
+            aa.set(b"F".to_vec(), js_action("AFTime_FormatEx(\"h:MM tt\");"));
+            aa.set(b"K".to_vec(), js_action("AFTime_KeystrokeEx(\"HM\");"));
+            let mut d = Dict::new();
+            d.set(b"AA".to_vec(), Object::Dict(aa));
+            d.set(b"V".to_vec(), Object::String(PdfString::text(value)));
+            d.set(b"DV".to_vec(), Object::String(PdfString::text(default)));
+            assert!(static_date(&doc, &d).is_none(), "ambiguous value or default must preserve the entire field");
+        }
+    }
+
+    #[test]
+    fn static_time_conversion_keeps_adjacent_edit_components_unambiguous() {
+        let doc = Document::new_empty();
+        let mut aa = Dict::new();
+        aa.set(b"F".to_vec(), js_action("AFTime_FormatEx(\"h:MM tt\");"));
+        aa.set(b"K".to_vec(), js_action("AFTime_KeystrokeEx(\"HM\");"));
+        let mut d = Dict::new();
+        d.set(b"AA".to_vec(), Object::Dict(aa));
+        let edit_value = crate::data::canonical_to_pattern("01:11:00", "HM");
+        assert_eq!(edit_value, "0111");
+        d.set(b"V".to_vec(), Object::String(PdfString::text(&edit_value)));
+        let (_, values, _) = static_date(&doc, &d).expect("changes");
+        assert_eq!(values, vec![(b"V".as_slice(), "1:11 AM".to_string())]);
     }
 
     /// #8411: a time field typed in one pattern and shown in another is made one a static form
