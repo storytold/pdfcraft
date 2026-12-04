@@ -34,8 +34,11 @@ For an installed desktop app, put those files in a directory and launch with
 `PDFCRAFT_MODELS` pointing to its absolute path. Alternatively, place `models/` beside
 the executable, or in `PdfCraft.app/Contents/Resources/` on macOS. The source tree's
 `assets/models/` is the final fallback for development builds. Model availability is
-checked separately for each language; installing English alone does not enable Chinese
-or Latin. Desktop release packages include the models. The Linux CLI-only archive does not.
+checked separately for each language, by the same rule recognition uses to find them:
+installing English alone does not enable Chinese or Latin, and Chinese or Latin needs only the
+detector beside its own model and dictionary, not English's recognition model. Desktop release
+packages include the models. The Linux CLI-only archive does not. The web build downloads only
+the English models and offers English alone.
 
 Recognition runs entirely on the CPU in Rust, using RTen. English uses ocrs;
 Chinese uses the Apache-2.0 PP-OCRv4 mobile recognition model and Latin the PP-OCRv5
@@ -47,7 +50,11 @@ never uploads a PDF or calls a cloud service.
 
 `ocr_recognize` and `ocr_recognize_files` accept `"language": "zh"`, `"language": "la"`, or a
 named language such as `"fr"` or `"es"`.
-`ocr_status` lists each language and its `available` flag. The legacy top-level `available`
+`ocr_status` lists each language and its `available` flag. The dialogs disable a language the
+chosen engine cannot read and say why. Tesseract has a language of its own only for English,
+German, French, Spanish, Italian, Portuguese, Russian, Chinese, Japanese, Korean, Arabic and
+Dutch: for the other document languages it is refused, and Automatic reads with the built-in
+engine alone. The legacy top-level `available`
 flag continues to report English availability. For example, after `doc_open` returns
 document 1:
 
@@ -61,8 +68,10 @@ This is an initial searchable-image workflow, not an editable-text reconstructio
 It targets horizontal printed text. Handwriting, vertical text, automatic deskew, reliable
 table reconstruction and rotated-line recognition remain unsupported. Reading order uses
 the existing detector's line analysis; complex layouts can need review. Chinese and Latin
-selection boxes cover a recognised line, or each piece of a line wider than about forty times
-its height, with approximate character positions within a piece. A line that long used to be
+text comes back word by word: each piece of a line is split at the spaces the recogniser
+reads, and each word is placed by the output columns its letters were read in, so its box is
+approximate along the line. A line wider than about forty times its height is read in pieces
+split at the gaps between words. A line that long used to be
 refused, and the whole page with it; it is now read in pieces split at the gaps between words.
 A single word that is still wider than the recogniser's input is squeezed into that input
 instead of being dropped.

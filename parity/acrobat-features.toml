@@ -6749,7 +6749,7 @@ milestone = "M10"
 status = "partial"
 commands = ["ocr.recognize"]
 tools = ["ocr_recognize"]
-evidence = ["crates/ui-egui/tests/it/ocr.rs::recognize_text_dialog_adds_searchable_text", "crates/ui-egui/tests/it/ocr.rs::latin_ocr_language_runs_from_the_dialog", "crates/ocr/src/tesseract.rs::language_table_maps_and_falls_back", "crates/engine/src/tests.rs::latin_ocr_keeps_french_cedilla_and_grave", "crates/ocr/src/ocrs.rs::french_prefers_its_accents_and_english_prefers_none"]
+evidence = ["crates/ui-egui/tests/it/ocr.rs::recognize_text_dialog_adds_searchable_text", "crates/ui-egui/tests/it/ocr.rs::latin_ocr_language_runs_from_the_dialog", "crates/ocr/src/tesseract.rs::language_table_maps_and_falls_back", "crates/engine/src/tests.rs::latin_ocr_keeps_french_cedilla_and_grave", "crates/ocr/src/ocrs.rs::a_language_is_available_exactly_when_it_can_be_read"]
 notes = "English uses the ocrs model. Chinese and accented Latin use a PP-OCR recognition model on the same detector when those files are installed; detection, tiling included, is the same as for English. Tesseract maps 12 allow-listed codes as far as the installed language packs cover."
 
 [[feature]]

@@ -351,9 +351,19 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
-    let reason = engine_unavailable_text(engine);
+    let language = fields.text("language").unwrap_or_default().to_string();
+    // A language the chosen engine cannot read is offered disabled, with the reason; choosing it
+    // anyway (a remembered choice) holds OK back for the same reason.
+    let language_reason = |code: &str| pdfcraft_engine::ocr::language_unavailable_reason(engine, code).map(|why| crate::i18n::t(&why).to_string());
+    let reason = engine_unavailable_text(engine).or_else(|| language_reason(&language));
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let languages = pdfcraft_engine::ocr::offered_languages().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let mut language_row = Param::new("language", tl!("Document language"), ParamKind::choice(languages, None));
+    for (code, _) in pdfcraft_engine::ocr::offered_languages() {
+        if let Some(why) = language_reason(code) {
+            language_row = language_row.disabled_option(*code, why);
+        }
+    }
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -398,7 +408,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let params = vec![
         PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
         Param::section(tl!("Settings")),
-        Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
+        language_row,
         engine_row,
         Param::new(
             "strategy",

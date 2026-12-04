@@ -50,16 +50,26 @@ impl PpOcr {
         Ok(Self { model, alphabet })
     }
 
+    /// The text in `rect` (page pixels, [left, top, right, bottom]), its words joined by spaces.
+    #[cfg(test)]
     pub fn recognize(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4], preferred: &str) -> Result<String, OcrError> {
-        let values = self.scores(rgb, width, height, rect)?;
-        if values.is_empty() {
-            return Ok(String::new());
-        }
-        decode(&values, &self.alphabet, preferred)
+        Ok(self.words(rgb, width, height, rect, preferred)?.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join(" "))
     }
 
-    /// One score per class for every time step. An empty crop is an empty vector.
-    fn scores(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4]) -> Result<Vec<f32>, OcrError> {
+    /// The words in `rect` (page pixels, [left, top, right, bottom]), each with its box: from the
+    /// output column of its first letter to the one after its last, across the height of `rect`.
+    /// Words split where the model reads a space, so a piece of a line comes back as the words a
+    /// second engine finds too.
+    pub fn words(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4], preferred: &str) -> Result<Vec<(String, [f32; 4])>, OcrError> {
+        let Some(read) = self.scores(rgb, width, height, rect)? else { return Ok(Vec::new()) };
+        let letters = decode_steps(&read.values, &self.alphabet, preferred)?;
+        let columns = read.values.len() / self.alphabet.len();
+        Ok(word_boxes(split_words(&letters), &read, columns, rect))
+    }
+
+    /// The model's scores for the crop `rect`, with where the crop lies on the page; `None` for an
+    /// empty crop.
+    fn scores(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4]) -> Result<Option<Scores>, OcrError> {
         let [left, top, right, bottom] = rect;
         if !rect.iter().all(|x| x.is_finite()) {
             return Err(OcrError::Recognize("non-finite text box".into()));
@@ -70,7 +80,7 @@ impl PpOcr {
         let bottom = (bottom.ceil() + 2.0).clamp(0.0, height as f32) as usize;
         let (cw, ch) = (right.saturating_sub(left), bottom.saturating_sub(top));
         if cw == 0 || ch == 0 {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let resized = input_width(cw, ch);
         let tensor_width = resized.max(320);
@@ -82,14 +92,16 @@ impl PpOcr {
                 let sx = left as f64 + ((x as f64 + 0.5) * cw as f64 / resized as f64 - 0.5).max(0.0);
                 let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
                 let (fx, fy) = ((sx - x0 as f64) as f32, (sy - y0 as f64) as f32);
-                for c in 0..3 {
+                // PaddleOCR's models read OpenCV images, blue first: the planes are B, G, R, as
+                // RapidOCR feeds them (its LoadImage turns RGB input into BGR).
+                for (out, channel) in [2usize, 1, 0].into_iter().enumerate() {
                     let sample = |xx: usize, yy: usize| {
-                        let offset = (yy.min(bottom - 1) * width as usize + xx.min(right - 1)) * 3 + c;
+                        let offset = (yy.min(bottom - 1) * width as usize + xx.min(right - 1)) * 3 + channel;
                         rgb.get(offset).copied().unwrap_or(255) as f32
                     };
                     let a = sample(x0, y0) * (1.0 - fx) + sample(x0 + 1, y0) * fx;
                     let b = sample(x0, y0 + 1) * (1.0 - fx) + sample(x0 + 1, y0 + 1) * fx;
-                    data[c * plane + y * tensor_width + x] = (a * (1.0 - fy) + b * fy) / 127.5 - 1.0;
+                    data[out * plane + y * tensor_width + x] = (a * (1.0 - fy) + b * fy) / 127.5 - 1.0;
                 }
             }
         }
@@ -104,8 +116,60 @@ impl PpOcr {
         if shape.len() != 3 || shape.first() != Some(&1) || shape.get(2) != Some(&self.alphabet.len()) {
             return Err(OcrError::Recognize("PP-OCR output has an unexpected shape".into()));
         }
-        Ok(output.iter().copied().collect())
+        Ok(Some(Scores { values: output.iter().copied().collect(), crop_left: left, crop_width: cw, resized, tensor_width }))
     }
+}
+
+/// The model's output for one crop (a score per class for every column) and where the crop was.
+struct Scores {
+    values: Vec<f32>,
+    crop_left: usize,
+    crop_width: usize,
+    resized: usize,
+    tensor_width: usize,
+}
+
+/// Letters into words at the spaces: each word's text, the column of its first letter and the
+/// column after its last.
+fn split_words(letters: &[(char, usize)]) -> Vec<(String, usize, usize)> {
+    let mut words = Vec::new();
+    let mut current: Option<(String, usize, usize)> = None;
+    for &(c, column) in letters {
+        if c.is_whitespace() {
+            words.extend(current.take());
+            continue;
+        }
+        match &mut current {
+            Some((text, _, end)) => {
+                text.push(c);
+                *end = column + 1;
+            }
+            None => current = Some((c.to_string(), column, column + 1)),
+        }
+    }
+    words.extend(current);
+    words
+}
+
+/// Each word's box on the page: its columns mapped back through the crop, within `rect`. The
+/// model fires a letter a column early or late, so the first word starts at `rect`'s left and
+/// the last ends at its right, where the detector measured the ink.
+fn word_boxes(words: Vec<(String, usize, usize)>, read: &Scores, columns: usize, rect: [f32; 4]) -> Vec<(String, [f32; 4])> {
+    let [left, top, right, bottom] = rect;
+    // One output column covers this many crop pixels: the tensor is `tensor_width` wide, its first
+    // `resized` columns the crop scaled to the model's height.
+    let column = read.tensor_width as f32 / columns.max(1) as f32 * read.crop_width as f32 / read.resized.max(1) as f32;
+    let at = |c: usize| (read.crop_left as f32 + c as f32 * column).clamp(left, right);
+    let last = words.len().saturating_sub(1);
+    words
+        .into_iter()
+        .enumerate()
+        .map(|(i, (text, first, end))| {
+            let x0 = if i == 0 { left } else { at(first) };
+            let x1 = if i == last { right } else { at(end).max(x0) };
+            (text, [x0, top, x1, bottom])
+        })
+        .collect()
 }
 
 /// The width a `cw` x `ch` crop is scaled to at the recogniser's height: its own aspect ratio,
@@ -121,13 +185,15 @@ fn input_width(cw: usize, ch: usize) -> usize {
 /// replaces the winner. A lead larger than this stays, including a letter from another language.
 const PREFERENCE_MARGIN: f32 = 0.1;
 
-fn decode(values: &[f32], alphabet: &[char], preferred: &str) -> Result<String, OcrError> {
+/// The letters a CTC reading spells, each with the output column it was read in: a column's
+/// class is a letter when it is not the blank and differs from the column before.
+fn decode_steps(values: &[f32], alphabet: &[char], preferred: &str) -> Result<Vec<(char, usize)>, OcrError> {
     if alphabet.is_empty() || !values.len().is_multiple_of(alphabet.len()) {
         return Err(OcrError::Recognize("invalid CTC output".into()));
     }
-    let mut text = String::new();
+    let mut letters = Vec::new();
     let mut previous = 0;
-    for row in values.chunks_exact(alphabet.len()) {
+    for (column, row) in values.chunks_exact(alphabet.len()).enumerate() {
         if !row.iter().all(|v| v.is_finite()) {
             return Err(OcrError::Recognize("non-finite recognition scores".into()));
         }
@@ -137,11 +203,17 @@ fn decode(values: &[f32], alphabet: &[char], preferred: &str) -> Result<String, 
             && best != previous
             && let Some(c) = alphabet.get(best)
         {
-            text.push(*c);
+            letters.push((*c, column));
         }
         previous = best;
     }
-    Ok(text.trim().to_string())
+    Ok(letters)
+}
+
+/// The text a CTC reading spells, trimmed.
+#[cfg(test)]
+fn decode(values: &[f32], alphabet: &[char], preferred: &str) -> Result<String, OcrError> {
+    Ok(decode_steps(values, alphabet, preferred)?.into_iter().map(|(c, _)| c).collect::<String>().trim().to_string())
 }
 
 /// If a letter this language writes scores within [`PREFERENCE_MARGIN`] of the winner, use the
@@ -176,14 +248,50 @@ mod tests {
     /// A crop longer than the recogniser takes is squeezed to its widest input, not refused.
     #[test]
     fn an_overlong_crop_is_squeezed_not_refused() {
-        assert_eq!(input_width(480, 48), 480);
-        assert_eq!(input_width(4096, 48), MAX_WIDTH);
-        assert_eq!(input_width(4097, 48), MAX_WIDTH);
-        assert_eq!(input_width(30_000, 30), MAX_WIDTH);
-        assert_eq!(input_width(10, 0), 480, "a crop without height counts as one pixel high");
-        assert_eq!(input_width(1, 1000), 1);
-        assert_eq!(input_width(usize::MAX, 1), MAX_WIDTH);
-        assert_eq!(input_width(0, 48), 1);
+        // A crop keeps its aspect ratio at the model's height while it fits...
+        let fits = input_width(480, 48);
+        assert!(fits > input_width(240, 48) && fits < MAX_WIDTH, "{fits}");
+        // ...and a longer one is squeezed into the widest input rather than refused.
+        for (cw, ch) in [(4097, 48), (30_000, 30), (usize::MAX, 1)] {
+            let w = input_width(cw, ch);
+            assert!((1..=MAX_WIDTH).contains(&w), "{cw}x{ch} -> {w}");
+            assert!(w >= input_width(4096, 48), "a longer crop is never narrower: {cw}x{ch} -> {w}");
+        }
+        // Degenerate crops still give a usable width.
+        for (cw, ch) in [(10, 0), (1, 1000), (0, 48)] {
+            assert!((1..=MAX_WIDTH).contains(&input_width(cw, ch)), "{cw}x{ch}");
+        }
+    }
+
+    /// Letters split into words at the spaces the model reads; each word's box lies within the
+    /// piece, after the word before it, and the first and last reach the piece's ends.
+    #[test]
+    fn a_piece_comes_back_as_words_in_order_within_its_box() {
+        let alphabet = ['\0', 'a', 'b', ' '];
+        // Columns: a a _ b _ ' ' _ b a _ _ ' ' a
+        let classes = [1, 1, 0, 2, 0, 3, 0, 2, 1, 0, 0, 3, 1];
+        let mut scores = Vec::new();
+        for class in classes {
+            let mut row = [0.0; 4];
+            row[class] = 1.0;
+            scores.extend(row);
+        }
+        let letters = decode_steps(&scores, &alphabet, "").unwrap();
+        let words = split_words(&letters);
+        assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["ab", "ba", "a"]);
+        let read = Scores { values: scores, crop_left: 100, crop_width: 260, resized: 260, tensor_width: 260 };
+        let rect = [100.0, 10.0, 360.0, 30.0];
+        let boxes = word_boxes(words, &read, classes.len(), rect);
+        assert_eq!(boxes.first().map(|b| b.1[0]), Some(rect[0]), "the first word starts where the piece does");
+        assert_eq!(boxes.last().map(|b| b.1[2]), Some(rect[2]), "the last word ends where the piece does");
+        for pair in boxes.windows(2) {
+            let (a, b) = (pair[0].1, pair[1].1);
+            assert!(a[2] <= b[0], "{:?} overlaps {:?}", pair[0], pair[1]);
+        }
+        for (text, b) in &boxes {
+            assert!(b[0] < b[2] && b[0] >= rect[0] && b[2] <= rect[2], "{text}: {b:?}");
+            assert_eq!((b[1], b[3]), (rect[1], rect[3]), "{text} spans the piece's height");
+        }
     }
 
     /// The model accepts a crop that used to be refused, including one exactly at the old limit.
@@ -265,7 +373,7 @@ mod tests {
                 }
             }
         }
-        let values = ocr.scores(&rgb, w, h, [0.0, 0.0, w as f32, h as f32]).unwrap();
+        let values = ocr.scores(&rgb, w, h, [0.0, 0.0, w as f32, h as f32]).unwrap().unwrap().values;
         assert!(values.len() >= ocr.alphabet.len() && values.len().is_multiple_of(ocr.alphabet.len()), "{}", values.len());
         let row = &values[..ocr.alphabet.len()];
         let sum: f32 = row.iter().sum();

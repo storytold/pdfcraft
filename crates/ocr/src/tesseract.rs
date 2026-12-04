@@ -60,6 +60,12 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("nl", "Dutch"),
 ];
 
+/// Whether [`LANGUAGE_CODES`] has `code`: [`language_code`] maps any other code to English.
+pub fn has_language(code: &str) -> bool {
+    let c = code.trim().to_ascii_lowercase();
+    LANGUAGE_CODES.iter().any(|(k, _)| *k == c)
+}
+
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
 /// anything unknown falls back to `"eng"`.
 pub fn language_code(code: &str) -> &'static str {

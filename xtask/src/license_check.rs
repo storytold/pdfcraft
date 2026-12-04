@@ -62,7 +62,7 @@ fn validate(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Filename constants in `crates/ocr/src/lib.rs` that the app fetches. English detection and
+/// Filename constants in `crates/ocr/src/ocrs.rs` that the app fetches. English detection and
 /// recognition, plus the Chinese and Latin recognition models and their dictionaries.
 const REQUIRED_OCR_CONSTANTS: &[&str] =
     &["DETECTION_MODEL", "RECOGNITION_MODEL", "CHINESE_MODEL", "CHINESE_DICTIONARY", "LATIN_MODEL", "LATIN_DICTIONARY"];

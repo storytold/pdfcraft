@@ -7278,9 +7278,14 @@ fn latin_ocr_keeps_german_accents_searchable() {
     let found = s.recognize_text(id, &[], ocr::OcrSettings { language: "la".into(), ..Default::default() }).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].skipped, None);
+    // Each word is its own box (a second engine's words can then be matched to them), in
+    // reading order along each line.
     let boxes: Vec<_> = found[0].words.iter().map(|w| w.text.as_str()).collect();
-    assert!(boxes.iter().any(|t| t.contains("übersenden") && t.contains(' ')), "a Latin line stays one box: {boxes:?}");
-    assert!(boxes.iter().any(|t| t.contains("Förderband") && t.contains(' ')), "a Latin line stays one box: {boxes:?}");
+    assert!(boxes.iter().all(|t| !t.contains(' ')), "one word per box: {boxes:?}");
+    for pair in boxes.windows(2) {
+        assert_ne!(pair[0], pair[1], "a word read twice: {boxes:?}");
+    }
+    assert!(boxes.iter().position(|t| t.contains("übersenden")) < boxes.iter().position(|t| t.contains("Förderband")), "{boxes:?}");
     // The accents the English models drop as "?" (#524): umlauts, ß and the ö of Förderband.
     let text = found[0].text();
     for word in ["übersenden", "für", "Großformat", "Förderband", "Grüßen"] {

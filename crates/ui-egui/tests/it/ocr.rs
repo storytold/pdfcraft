@@ -78,8 +78,9 @@ fn recognize_text_dialog_adds_searchable_text() {
 }
 
 /// The Recognize Text dialog open on `pdf`, its document language picked from the menu as a user
-/// picks it: the menu opened on English and `language` clicked.
-fn dialog_with_language(pdf: Vec<u8>, language: &str) -> Harness<'static, PdfCraftApp> {
+/// picks it: the menu opened on English and `label` clicked. `None` when `code`'s models are not
+/// installed: its entry is then disabled, and clicking it leaves the language as it was.
+fn dialog_with_language(pdf: Vec<u8>, label: &str, code: &str) -> Option<Harness<'static, PdfCraftApp>> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -94,11 +95,17 @@ fn dialog_with_language(pdf: Vec<u8>, language: &str) -> Harness<'static, PdfCra
     h.run_steps(2);
     h.get_by_value("English").click();
     h.run_steps(2);
-    h.get_by_label(language).click();
+    h.get_by_label(label).click();
     // The menu closes on the following frame. A click before that hits the menu.
     h.run_steps(2);
+    if !pdfcraft_engine::ocr::available_for(code) {
+        assert_ne!(dialog_language(&h), code, "{label} cannot be chosen while its models are missing");
+        eprintln!("skipped: the {label} OCR models are not installed");
+        return None;
+    }
     assert!(h.query_by_label("Polish").is_none(), "the language menu stayed open");
-    h
+    assert_eq!(dialog_language(&h), code);
+    Some(h)
 }
 
 /// The document language the open Recognize Text dialog holds.
@@ -120,43 +127,27 @@ fn recognize_and_expect_one_step(h: &mut Harness<'_, PdfCraftApp>) {
 
 #[test]
 fn chinese_ocr_language_runs_from_the_dialog() {
-    let mut h = dialog_with_language(scan(), "Chinese (Simplified) and English");
-    assert_eq!(dialog_language(&h), "zh");
-    if !pdfcraft_engine::ocr::available_for("zh") {
-        eprintln!("skipped: Chinese OCR models not installed");
-        return;
-    }
+    let Some(mut h) = dialog_with_language(scan(), "Chinese (Simplified) and English", "zh") else { return };
     recognize_and_expect_one_step(&mut h);
 }
 
 /// #3264: German is a document language in the Recognize Text dialog.
 #[test]
 fn german_is_a_document_language() {
-    let h = dialog_with_language(scan(), "German");
-    assert_eq!(dialog_language(&h), "de");
+    dialog_with_language(scan(), "German", "de");
 }
 
 #[test]
 fn latin_ocr_language_runs_from_the_dialog() {
-    let mut h = dialog_with_language(scan(), "Latin (accented)");
-    assert_eq!(dialog_language(&h), "la");
-    if !pdfcraft_engine::ocr::available_for("la") {
-        eprintln!("skipped: Latin OCR models not installed");
-        return;
-    }
+    let Some(mut h) = dialog_with_language(scan(), "Latin (accented)", "la") else { return };
     recognize_and_expect_one_step(&mut h);
 }
 
 /// The same dialog reads a line wider than the recogniser. That line used to skip the page.
 #[test]
 fn recognize_text_dialog_reads_a_line_wider_than_the_recogniser() {
-    let mut h = dialog_with_language(wide_scan(), "Latin (accented)");
-    assert_eq!(dialog_language(&h), "la");
+    let Some(mut h) = dialog_with_language(wide_scan(), "Latin (accented)", "la") else { return };
     set_field(&mut h, "dpi", serde_json::json!("600"));
-    if !pdfcraft_engine::ocr::available_for("la") {
-        eprintln!("skipped: Latin OCR models not installed");
-        return;
-    }
     recognize_and_expect_one_step(&mut h);
     let app = h.state();
     let id = app.active_ids().unwrap().1;
