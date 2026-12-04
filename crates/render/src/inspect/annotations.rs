@@ -804,6 +804,7 @@ impl<'a> Inspector<'a> {
         depth: u32,
     ) {
         if depth > 32 {
+            walk.incomplete = true;
             return;
         }
         if let Object::Reference(id) = o
@@ -821,12 +822,15 @@ impl<'a> Inspector<'a> {
         // A missing full name suppresses this subtree's rows, not its logical field count.
         let full = parent_name.and_then(|parent| {
             let partial = self.field_text_within(d, b"T").ok()?;
-            let name = match partial {
+            let separator = usize::from(!parent.is_empty() && partial.is_some());
+            if !self.field_charge(parent.len() + separator + partial.as_ref().map_or(0, String::len)) {
+                return None;
+            }
+            Some(match partial {
                 Some(t) if parent.is_empty() => t,
                 Some(t) => format!("{parent}.{t}"),
                 None => parent.to_owned(),
-            };
-            self.field_charge(name.len()).then_some(name)
+            })
         });
         if parent_name.is_some() && full.is_none() && !self.field_actions.get() && self.has_action(o, 0) {
             self.field_actions.set(true);
@@ -849,11 +853,14 @@ impl<'a> Inspector<'a> {
                     Some(Ok(Object::Reference(p))) => Some(*p),
                     _ => None,
                 };
-                if parent == here || full.is_none() {
+                if parent == here {
                     self.field(k, (full.as_deref(), ft.clone(), ff), out, walk, depth + 1);
                 } else {
-                    let own = parent.map(|p| self.qualified_name(p)).unwrap_or_default();
-                    self.field(k, (Some(&own), ft.clone(), ff), out, walk, depth + 1);
+                    let own = match parent {
+                        Some(p) => self.qualified_name(p),
+                        None => Some(String::new()),
+                    };
+                    self.field(k, (own.as_deref(), ft.clone(), ff), out, walk, depth + 1);
                 }
             }
             if here.is_some() {
@@ -1012,7 +1019,8 @@ impl<'a> Inspector<'a> {
     /// The fully qualified name of the field `id`: the partial names (`/T`) up its `/Parent`
     /// chain, joined with periods; empty when none has one or the chain reaches an object that
     /// isn't a dictionary, as the form reader has it. A `/Parent` loop ends the walk.
-    fn qualified_name(&self, id: ObjectId) -> String {
+    fn qualified_name(&self, id: ObjectId) -> Option<String> {
+        let mut left = self.field_text.get();
         let mut parts = Vec::new();
         let mut visited = HashSet::new();
         let mut cur = Some(id);
@@ -1021,15 +1029,20 @@ impl<'a> Inspector<'a> {
                 break;
             }
             let o = Object::Reference(c);
-            let Some(d) = self.dict(&o) else { return String::new() };
-            parts.extend(self.text(d, b"T"));
+            let Some(d) = self.dict(&o) else { return Some(String::new()) };
+            if let Some(part) = self.budgeted_text_within(d, b"T", &mut left).ok()? {
+                if !parts.is_empty() {
+                    left = left.checked_sub(1)?;
+                }
+                parts.push(part);
+            }
             cur = match d.get(b"Parent") {
                 Ok(Object::Reference(p)) => Some(*p),
                 _ => None,
             };
         }
         parts.reverse();
-        parts.join(".")
+        Some(parts.join("."))
     }
 
     /// The topmost field above widget `id` (itself without a `/Parent` that is a field), or `None` when it or an
@@ -1065,6 +1078,7 @@ impl<'a> Inspector<'a> {
 #[derive(Default)]
 pub(super) struct FieldWalk {
     pub(super) count: usize,
+    pub(super) incomplete: bool,
     pub(super) seen: HashSet<ObjectId>,
     pub(super) roots: HashSet<ObjectId>,
     path: Vec<ObjectId>,

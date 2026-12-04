@@ -1045,6 +1045,25 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 #[test]
+fn shared_child_uses_its_own_parent_when_first_parent_name_does_not_fit() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+        "<< /T (A name longer than the allowance) /Kids [6 0 R] >>".into(),
+        "<< /T (B) /Kids [6 0 R] >>".into(),
+        "<< /T (C) /FT /Tx /Parent 5 0 R >>".into(),
+    ]);
+    let doc = Document::load_mem(&pdf).unwrap();
+    let inspector = Inspector::new(&doc);
+    inspector.field_text.set(16);
+    let mut info = DocInfo::default();
+    inspector.fill(&mut info);
+    assert_eq!(info.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["B.C"]);
+    assert_eq!(info.field_count, Some(1));
+}
+
+#[test]
 fn field_count_includes_children_when_the_parent_name_does_not_fit() {
     for (name, admitted) in [("group", 2), ("a long group name that exceeds the allowance", 0)] {
         let pdf = pdf_of(&[
@@ -1063,7 +1082,7 @@ fn field_count_includes_children_when_the_parent_name_does_not_fit() {
         let mut info = DocInfo::default();
         inspector.fill(&mut info);
         assert_eq!(info.fields.len(), admitted);
-        assert_eq!(info.field_count, 2, "two logical fields, irrespective of retained names or widgets");
+        assert_eq!(info.field_count, Some(2), "two logical fields, irrespective of retained names or widgets");
     }
 }
 

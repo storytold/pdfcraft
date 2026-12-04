@@ -268,7 +268,7 @@ impl<'a> Inspector<'a> {
                 }
             }
         }
-        info.field_count = walk.count;
+        info.field_count = (!walk.incomplete).then_some(walk.count);
         info.has_javascript |= info.fields.iter().any(|f| f.has_actions) || self.field_actions.get();
         let needs_rendering = catalog.get(b"NeedsRendering").ok().and_then(|o| self.resolve(o).as_bool().ok()).unwrap_or(false);
         if let Some(xfa) = catalog.get(b"AcroForm").ok().and_then(|o| self.dict(o)).and_then(|form| form.get(b"XFA").ok()) {
