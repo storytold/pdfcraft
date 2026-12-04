@@ -19,11 +19,20 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit
-`a517b3846ee8457d84ee4975110bfda6797c44dc` and the egui crates to storytold/egui
-`725a39fca940f77149ffbb9c58eef405a16997bc`. Neither `vendor/winit` nor
+`0dfcec0eb62fda5904137a63a6dd0c3d83295f45` and the egui crates to storytold/egui
+`f5025284445ea19c35f746d96fc0b75468b3f560`. Neither `vendor/winit` nor
 `vendor/egui-wgpu` is a root `[patch.crates-io]` path entry. The retained copies
 record the app's earlier patches; their source-reading tests establish provenance,
 while the resolved forks and their behavioral tests establish runtime behavior.
+
+The maintained winit revision includes [the native Wayland pinch backport](https://github.com/storytold/winit/pull/20),
+with rotation from [the companion contribution](https://github.com/storytold/winit/pull/21).
+This lets PdfCraft's existing pointer-anchored zoom receive two-finger touchpad pinches on
+Wayland compositors that offer the pointer-gestures protocol. It does not change canvas rotation
+or touch the retained copies below. The fork's production gesture tests cover scale, phase
+and rotation; the existing PdfCraft UI test covers pointer-anchored zoom. Physical GNOME
+pinch evidence in [the original contribution](https://github.com/storytold/pdfcraft/pull/1580)
+used the earlier pinch-only revision, not this exact resolved stack.
 
 The retained winit copy has upstream base `e9809ef54b18499bb4f2cac945719ecc2a61061b`,
 as recorded in `vendor/winit/.cargo_vcs_info.json`. Its thirteen patch rows below
@@ -43,6 +52,27 @@ licence files unchanged. Every patch is marked `PdfCraft patch:` in the source, 
 PdfCraft test, and should be proposed upstream. Remove the vendored copy once upstream releases
 the fix. Vendoring copyleft code is never allowed (plan/adr/0001).
 
+Reader diagnostics (#2670, item 11): `lopdf::Reader::load_objects_raw` shares one
+budget across eager object errors, encrypted skips, object-stream dictionary/member
+warnings and deferred missing/broken `/Length` lookups. It logs at most eight details,
+then one summary with category totals and the suppressed-message count. The summary
+uses ERROR if an object/Length error occurred, otherwise WARN; each detail retains
+its original level. It is emitted after deferred lookups, or before a strict error
+returns. Counters saturate, recovery and small-file diagnostics are unchanged, and
+concurrent reads have independent budgets. Direct `ObjectStream` parsing gets a fresh
+budget per call. Indirect `/Length` lookups retain the eager load's budget while
+reading compressed containers; lightweight metadata lookups use a silent context
+instead of starting independent batches. Other parser diagnostics (including
+stream-boundary recovery and reference-cycle warnings) are outside this scope. The encrypted
+loader also shares one warning budget across every decrypted object-stream container.
+Encrypted-container parse failures contribute to the shared failure/stream totals.
+Lookup-depth and reference-cycle warnings use that same budget and stay silent
+when only lightweight metadata is requested.
+
+Covered by the tests in `crates/render/tests/object_load_logging.rs`, including all
+`lopdf::*` targets, the summary before a strict container error, and the shared
+diagnostics for exhausted node budgets, plus the reader's `encrypted_load_logging`
+unit test for the normally unused eager encrypted-skip branch.
 The TrueType name lookup patch probes Unicode `(0, *)` and Windows `(3, 10)` cmap records,
 recognizes post-name aliases, and retains known descriptor flags when unknown bits are present.
 `crates/render/tests/truetype_cmap.rs` covers these synthetic cases and verifies that Symbolic
