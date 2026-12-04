@@ -161,6 +161,19 @@ mod tests {
         assert!(read_zone(&folder).is_none());
     }
 
+    /// A Save As whose copy never reached the disk is not created by copying the zone onto it.
+    #[test]
+    fn a_copy_to_a_missing_target_is_not_created() {
+        let dir = Dir::new("copy-missing");
+        let source = dir.0.join("from mail.pdf");
+        std::fs::write(&source, b"%PDF").unwrap();
+        std::fs::write(zone_stream(&source), INTERNET_ZONE).unwrap();
+        let target = dir.0.join("never saved.pdf");
+        assert_eq!(copy_zone(&target, &source).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!target.exists(), "copying a zone onto a file that was never written must not create it");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "only the source is in the folder");
+    }
+
     #[test]
     fn a_file_from_a_document_gets_that_documents_zone() {
         let dir = Dir::new("copy");

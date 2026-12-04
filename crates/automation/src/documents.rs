@@ -270,11 +270,13 @@ impl Automation {
         // A copy of a document from the internet keeps its Mark-of-the-Web (#7887): the zone is
         // read from the document's own file, held to the read root like any other read.
         let copied_from = doc.path.clone().filter(|_| !same_file).and_then(|p| self.resolve(&p, false).ok());
+        // Best effort, as for a saved attachment: some volumes (FAT32, exFAT, some shares) keep no
+        // zone. The save still stands, and the result says the copy lost the zone.
+        let mut zone_lost = None;
         let write = |path: &Path, bytes: &[u8]| -> Result<()> {
             write(path, bytes)?;
             if let Some(source) = &copied_from {
-                // Best effort, as for a saved attachment: some volumes keep no zone.
-                let _ = pdfcraft_platform::zone::copy_zone(path, source);
+                zone_lost = pdfcraft_platform::zone::copy_zone(path, source).err();
             }
             Ok(())
         };
@@ -298,6 +300,11 @@ impl Automation {
             other => other,
         };
         let mut out = self.publish_save(id, &target, bytes, incremental, write)?;
+        if let Some(e) = zone_lost {
+            out["warnings"] = json!([format!(
+                "the copy was saved without the document's internet zone (its Zone.Identifier stream could not be written: {e}), so Windows treats the copy as a local file"
+            )]);
+        }
         if !scripts.is_empty()
             && let Some(o) = out.as_object_mut()
         {

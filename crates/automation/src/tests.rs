@@ -445,8 +445,14 @@ fn doc_save_keeps_the_documents_zone() {
     std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
     let id = a.session.open("from mail.pdf", Some(mail.to_string_lossy().into_owned()), Arc::new(numbered_pages(2)), None).unwrap();
     json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
-    json(&mut a, "doc_save", json!({"doc": id.0, "path": "copy.pdf"}));
+    let saved = json(&mut a, "doc_save", json!({"doc": id.0, "path": "copy.pdf"}));
     assert_eq!(read_zone(&root.join("copy.pdf")).as_deref(), Some(zone.as_bytes()), "a copy carries the zone");
+    assert!(saved.get("warnings").is_none(), "{saved}");
+    // A copy whose zone can't be written (here the writer left no file to hold the stream, as a
+    // volume without streams refuses it) is still saved, and the result says the zone is lost.
+    let args = json!({"doc": id.0, "path": "no zone.pdf"});
+    let saved = a.doc_save_with(&Args(&args), |_, _| Ok(())).unwrap();
+    assert!(saved["warnings"].to_string().contains("zone"), "{saved}");
     let local = root.join("local.pdf");
     std::fs::write(&local, numbered_pages(1)).unwrap();
     let id = a.session.open("local.pdf", Some(local.to_string_lossy().into_owned()), Arc::new(numbered_pages(1)), None).unwrap();
