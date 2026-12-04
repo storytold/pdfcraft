@@ -187,9 +187,9 @@ impl OcrModel {
         if len > limit {
             return Err(VerifyError::TooLarge { path, len, limit });
         }
-        let file = std::fs::File::open(&path).map_err(|e| unreadable(&path, &e))?;
+        let file = open_unfollowed(&path).map_err(|e| unreadable(&path, &e))?;
         let opened = file.metadata().map_err(|e| unreadable(&path, &e))?;
-        if !opened.is_file() || opened.len() != len {
+        if !same_plain_file(&seen, &opened) || opened.len() != len {
             return Err(VerifyError::Changed { path });
         }
         let mut bytes = Vec::new();

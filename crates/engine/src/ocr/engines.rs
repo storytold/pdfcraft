@@ -71,24 +71,32 @@ pub struct EngineList {
 
 /// [`engine_list_within`] reading every folder.
 pub fn engine_list(settings: &OcrSettings) -> EngineList {
-    engine_list_within(settings, &|_| true)
+    engine_list_within(settings, None, &|_| true)
 }
 
-/// The engines `settings` could name, reading only add-on folders `allowed` accepts. Waits for
-/// the (cached) Tesseract probe, like [`engines_status_for`](super::engines_status_for): tools
-/// call it, never the UI thread.
-pub fn engine_list_within(settings: &OcrSettings, allowed: &dyn Fn(&Path) -> bool) -> EngineList {
+/// The engines `settings` could name, reading add-ons under `roots` (the default roots when
+/// `None`) and only in folders `allowed` accepts. Waits for the (cached) Tesseract probe, like
+/// [`engines_status_for`](super::engines_status_for): tools call it, never the UI thread.
+pub fn engine_list_within(settings: &OcrSettings, roots: Option<&[PathBuf]>, allowed: &dyn Fn(&Path) -> bool) -> EngineList {
     let mut list =
         EngineList { entries: super::engines_status_for(settings).into_iter().map(|s| built_in(s, settings)).collect(), ..Default::default() };
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let found = addons::discover_ocr_models_within(&addons::default_roots(), allowed);
+        let defaults;
+        let roots = match roots {
+            Some(r) => r,
+            None => {
+                defaults = addons::default_roots();
+                &defaults
+            }
+        };
+        let found = addons::discover_ocr_models_within(roots, allowed);
         list.entries.extend(found.models.iter().map(addon_entry));
         list.notes = found.notes.iter().map(ToString::to_string).collect();
         list.outside = found.outside;
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = allowed;
+    let _ = (roots, allowed);
     list
 }
 
@@ -254,14 +262,22 @@ static LOADED: Mutex<Vec<Loaded>> = Mutex::new(Vec::new());
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_LOADED: usize = 4;
 
-/// The recogniser for the add-on `name`, found under the default roots in folders `allowed`
-/// accepts: refused when it is not installed, is of another engine than `settings.engine`
+/// The recogniser for the add-on `name`, found under `roots` (the default roots when `None`) in
+/// folders `allowed` accepts: refused when it is not installed, is of another engine than `settings.engine`
 /// names, cannot run here, or reads a language set it does not state. Every file its manifest
 /// lists is checked before the models are loaded, and the model bytes loaded are the bytes
 /// checked. Loading happens outside every lock.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn addon_recognizer(settings: &OcrSettings, name: &str, allowed: &dyn Fn(&Path) -> bool) -> Result<Arc<dyn Recognizer>, String> {
-    addon_recognizer_in(&addons::default_roots(), settings, name, allowed)
+pub(crate) fn addon_recognizer(
+    settings: &OcrSettings,
+    roots: Option<&[PathBuf]>,
+    name: &str,
+    allowed: &dyn Fn(&Path) -> bool,
+) -> Result<Arc<dyn Recognizer>, String> {
+    match roots {
+        Some(roots) => addon_recognizer_in(roots, settings, name, allowed),
+        None => addon_recognizer_in(&addons::default_roots(), settings, name, allowed),
+    }
 }
 
 /// [`addon_recognizer`] under `roots`.
@@ -314,6 +330,7 @@ fn load_addon(m: &addons::OcrModel) -> Result<Arc<dyn Recognizer>, String> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn addon_recognizer(
     _settings: &OcrSettings,
+    _roots: Option<&[PathBuf]>,
     name: &str,
     _allowed: &dyn Fn(&Path) -> bool,
 ) -> Result<std::sync::Arc<dyn super::Recognizer>, String> {

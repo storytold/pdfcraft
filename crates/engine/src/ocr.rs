@@ -546,16 +546,21 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 /// are available; a named engine or add-on that cannot start fails with its cause named, and a
 /// language set (`en+fr`) the engine does not read in full is refused.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
-    recognizers_within(settings, &|_| true)
+    recognizers_within(settings, None, &|_| true)
 }
 
-/// [`recognizers`], reading only add-on folders `allowed` accepts.
-pub fn recognizers_within(settings: &OcrSettings, allowed: &dyn Fn(&std::path::Path) -> bool) -> Result<Recognizers, String> {
+/// [`recognizers`], reading add-ons under `roots` (the default roots when `None`) and only in
+/// folders `allowed` accepts.
+pub fn recognizers_within(
+    settings: &OcrSettings,
+    roots: Option<&[std::path::PathBuf]>,
+    allowed: &dyn Fn(&std::path::Path) -> bool,
+) -> Result<Recognizers, String> {
     let Some(name) = settings.model.as_deref() else {
         engines::check_language_set(settings, None)?;
         return built_in_recognizers(settings);
     };
-    let primary = engines::addon_recognizer(settings, name, allowed)?;
+    let primary = engines::addon_recognizer(settings, roots, name, allowed)?;
     let secondary = if settings.engine == EngineChoice::Auto { tesseract_engine(configured_tesseract(settings).as_deref()) } else { None };
     Ok(Recognizers { primary, secondary })
 }

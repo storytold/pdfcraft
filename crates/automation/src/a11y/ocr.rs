@@ -147,7 +147,7 @@ impl Automation {
             )));
         }
         // The engines are built (and named if they cannot be) before the first file is read.
-        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, &|p| self.readable(p)).map_err(failed)?;
+        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, Some(&self.addon_roots().0), &|p| self.readable(p)).map_err(failed)?;
         // Each file opens in its own session; it keeps this one's JavaScript preference.
         let javascript = self.session.javascript();
         let mut out = Vec::new();
@@ -249,7 +249,7 @@ impl Automation {
         };
         // Honest up front: the engines are built (and named if they cannot be) before anything
         // is read or written.
-        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, &|p| self.readable(p)).map_err(failed)?;
+        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, Some(&self.addon_roots().0), &|p| self.readable(p)).map_err(failed)?;
         match out {
             None => {
                 let (found, out) =
@@ -295,7 +295,7 @@ impl Automation {
         if retain && !self.ocr_reviews.contains_key(&id) && self.ocr_reviews.len() >= 8 {
             return Err(failed("at most 8 OCR reviews may be retained; discard one first"));
         }
-        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, &|p| self.readable(p)).map_err(failed)?;
+        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, Some(&self.addon_roots().0), &|p| self.readable(p)).map_err(failed)?;
         let job = self.session.ocr_job(id, &pages, settings.clone()).ok_or_else(|| failed("the document could not be read"))?;
         let infos: std::collections::HashMap<usize, pdfcraft_render::PageInfo> =
             self.session.get(id).map(|d| d.info.pages.clone()).unwrap_or_default().into_iter().enumerate().collect();

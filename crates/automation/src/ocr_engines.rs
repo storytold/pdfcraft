@@ -1,5 +1,8 @@
 //! `ocr_engines`, and the `engine`, `model` and `language` arguments the recognize tools share.
 
+use std::path::PathBuf;
+
+use pdfcraft_engine::ocr::addons::default_roots;
 use pdfcraft_engine::ocr::{EngineChoice, OcrSettings, addon_manifest, engines, languages};
 
 use super::{Args, Automation, Path, Result, ToolError, Value, file_access, json};
@@ -9,7 +12,13 @@ impl Automation {
     /// the default roots, with the languages it reads and, when it cannot run, why. Add-on folders
     /// outside the automation read root are counted, not read.
     pub(crate) fn ocr_engines(&self) -> Result<Value> {
-        let list = engines::engine_list_within(&OcrSettings::default(), &|p| self.readable(p));
+        self.ocr_engines_with(default_roots())
+    }
+
+    /// [`ocr_engines`](Self::ocr_engines) with `defaults` standing in for the default roots.
+    fn ocr_engines_with(&self, defaults: Vec<PathBuf>) -> Result<Value> {
+        let (roots, refused) = self.resolve_roots(defaults);
+        let list = engines::engine_list_within(&OcrSettings::default(), Some(&roots), &|p| self.readable(p));
         let entries: Vec<Value> = list
             .entries
             .iter()
@@ -31,7 +40,13 @@ impl Automation {
                 v
             })
             .collect();
-        Ok(json!({ "engines": entries, "notes": list.notes, "outside": list.outside }))
+        Ok(json!({ "engines": entries, "notes": list.notes, "outside": list.outside.saturating_add(refused) }))
+    }
+
+    /// The default add-on roots resolved inside the automation read root, and how many were
+    /// refused.
+    pub(crate) fn addon_roots(&self) -> (Vec<PathBuf>, usize) {
+        self.resolve_roots(default_roots())
     }
 
     /// Whether `path` lies inside the automation read root (always, without roots).
@@ -90,4 +105,28 @@ fn checked_language(language: &str, settings: &OcrSettings) -> Result<String> {
         }
     }
     Ok(codes.join("+"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A relative default root is read inside the automation root, not the working folder, and a
+    /// default root outside it is counted, not read.
+    #[test]
+    fn relative_default_roots_are_listed_inside_the_automation_root() {
+        let base = std::env::temp_dir().join(format!("pdfcraft-ocr-engines-roots-{}", std::process::id()));
+        let (dir, outside) = (base.join("in"), base.join("out"));
+        let addon = dir.join("rel-engines-root").join("one");
+        std::fs::create_dir_all(&addon).unwrap();
+        std::fs::create_dir_all(outside.join("two")).unwrap();
+        std::fs::write(addon.join("pdfcraft-ocr-model.txt"), "name = one\nengine = ocrs\n").unwrap();
+        std::fs::write(outside.join("two").join("pdfcraft-ocr-model.txt"), "name = two\nengine = ocrs\n").unwrap();
+        let a = Automation::new().with_root(&dir).unwrap();
+        let out = a.ocr_engines_with(vec![PathBuf::from("rel-engines-root"), outside.clone()]).unwrap();
+        let names: Vec<&str> = out["engines"].as_array().unwrap().iter().filter_map(|e| e["name"].as_str()).collect();
+        assert!(names.contains(&"one") && !names.contains(&"two"), "{out}");
+        assert_eq!(out["outside"], 1, "{out}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
