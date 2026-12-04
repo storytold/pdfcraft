@@ -10,8 +10,9 @@ workspace = true
 
 [dependencies]
 pdfcraft-engine = { workspace = true }
-# The framework, through its facade: `craft::atomic` for crash-safe writes.
-craft = { workspace = true, features = ["atomic"] }
+# The framework, through its facade: `craft::atomic` for crash-safe writes, `craft::platform::open`
+# to tell whether a path names a file already open.
+craft = { workspace = true, features = ["atomic", "platform"] }
 pdfcraft-cos = { workspace = true }
 pdfcraft-render = { workspace = true }
 pdfcraft-organize = { workspace = true }
