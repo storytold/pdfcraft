@@ -58,6 +58,22 @@ fn side(h: &mut Harness<'static, PdfCraftApp>, key: &str) -> String {
     pdfcraft_ui_egui::side_panels::state(h.state())[key].as_str().unwrap_or_default().to_owned()
 }
 
+#[test]
+fn page_controls_full_screen_button_enters_full_screen() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.run_steps(3);
+    let zoom_out = h.get_by_label("Zoom out").rect();
+    let full_screen = h.get_by_label("Full screen mode");
+    assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
+    // The pinned icon toggle omits the AccessKit property in its unpressed state.
+    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    full_screen.click();
+    h.run_steps(2);
+    assert!(h.state().full_screen());
+    // Full-screen reading shows the document body alone, so the rail is hidden while on.
+    assert!(h.query_by_label("Full screen mode").is_none());
+}
+
 /// The side panel the workspace has open, as `ui.state` reports it (`side_panel`).
 pub(crate) fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     let state = pdfcraft_ui_egui::side_panels::state(app);

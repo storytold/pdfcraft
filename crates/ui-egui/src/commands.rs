@@ -68,6 +68,27 @@ pub(crate) fn chord_label(ctx: &egui::Context, id: &str) -> Option<String> {
     Some(shortcut_text(shortcut, mac))
 }
 
+/// The English label of a command id: the registry's, the menu extras' or the catalog-only
+/// commands'. The source of truth for a control bound to the command.
+pub(crate) fn english_label(id: &str) -> Option<&'static str> {
+    if let Some(spec) = commands::command(id) {
+        return Some(spec.label);
+    }
+    crate::menus::EXTRA
+        .iter()
+        .find(|(i, ..)| *i == id)
+        .map(|(_, label, _)| *label)
+        .or_else(|| catalog::CATALOG_ONLY.iter().find(|(i, ..)| *i == id).map(|(_, label, _)| *label))
+}
+
+/// The label of a control bound to `id`, in the current interface language: the command's `@id`
+/// entry if it keeps the English label's shape, otherwise the English label (the way the menus
+/// name the same command).
+pub(crate) fn control_label(id: &str) -> String {
+    let english = english_label(id).unwrap_or(id);
+    crate::i18n::menu_label(id, english)
+}
+
 impl PdfCraftApp {
     /// Runs a command the runtime fired from a key, a menu row, the palette, a component or
     /// automation. The catalog's app-side handlers come first; every other id is a registered
@@ -461,6 +482,7 @@ impl PdfCraftApp {
             "protect.remove_hidden" => self.open_remove_hidden(),
             "print.dialog" => self.open_print(),
             "optimize.advanced" => crate::optimize_ui::open_optimizer(self, ctx),
+            "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
             "standards.pdfa" => self.open_pdfa(),
             "actions.wizard" => crate::actions_ui::open_wizard(self, ctx, None),
@@ -769,6 +791,7 @@ impl PdfCraftApp {
                 self.marks_draft.focused_box = 5;
                 self.open_marks(ctx, pdfcraft_engine::MarkKind::HeaderFooter, false);
             }
+            "edit.bates_files" => self.open_bates_files(ctx),
             "prepress.marks" => self.open_printer_marks(ctx),
             "edit.header_footer.remove" | "edit.watermark.remove" | "edit.background.remove" | "prepress.marks.remove" => {
                 use pdfcraft_engine::MarkKind as K;
@@ -1089,5 +1112,17 @@ mod tests {
         assert_eq!(tab_after(Some(7), 3, true), Some(0), "a stale index starts over");
         assert_eq!(tab_after(None, 0, true), None);
         assert_eq!(tab_after(Some(0), 0, false), None);
+    }
+
+    /// A control bound to a command names it by the command's `@id` row, the way the menus do:
+    /// the row shows if it keeps the English label's shape, and the English label shows otherwise.
+    #[test]
+    fn control_label_uses_the_command_id_as_the_key() {
+        let fx = crate::i18n::fixture_lang("x-ctrl", "@id\ttools.expand\tExpand-FX\n");
+        crate::i18n::set_current(fx);
+        assert_eq!(control_label("tools.expand"), "Expand-FX", "the @id row of the command's own id is used");
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(control_label("tools.expand"), "Expand all tools", "without a row the English label shows");
+        assert_eq!(control_label("file.open"), "Open…", "a registry command's English label");
     }
 }
