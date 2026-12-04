@@ -45,6 +45,8 @@ impl Device {
 struct Service {
     instance: String,
     kind: String,
+    withdrawing: [bool; 3],
+    custom_path: bool,
     ptr_until: Option<Instant>,
     srv_until: Option<Instant>,
     txt_until: Option<Instant>,
@@ -101,14 +103,17 @@ impl Catalog {
         self.services.retain(|_, service| {
             if service.ptr_until.is_some_and(|end| end <= now) {
                 service.ptr_until = None;
+                service.withdrawing[0] = false;
                 service.instance.clear();
             }
             if service.srv_until.is_some_and(|end| end <= now) {
                 service.srv_until = None;
+                service.withdrawing[1] = false;
                 service.target = None;
             }
             if service.txt_until.is_some_and(|end| end <= now) {
                 service.txt_until = None;
+                service.withdrawing[2] = false;
                 service.txt = None;
             }
             service.ptr_until.is_some() || service.target.is_some() || service.txt.is_some()
@@ -122,21 +127,24 @@ impl Catalog {
     fn update(&mut self, link: u32, record: Record, now: Instant) {
         let owner = record.name.to_ascii_lowercase();
         let expired = record.ttl == 0;
-        let until = now + Duration::from_secs(u64::from(record.ttl));
+        let until = now + Duration::from_secs(u64::from(record.ttl.max(1)));
         match record.data {
             Data::Pointer(full) => {
                 let Some(ty) = kind(&owner) else { return };
                 let Some(display) = instance(&full, ty) else { return };
                 let key = (link, full.to_ascii_lowercase());
                 if expired {
-                    if let Some(service) = self.services.get_mut(&key) {
-                        service.ptr_until = None;
-                        service.instance.clear();
+                    if let Some(service) = self.services.get_mut(&key)
+                        && let Some(end) = service.ptr_until
+                    {
+                        service.ptr_until = Some(end.min(until));
+                        service.withdrawing[0] = true;
                     }
                     return;
                 }
                 if self.services.len() < 256 || self.services.contains_key(&key) {
                     let service = self.services.entry(key).or_default();
+                    service.withdrawing[0] = false;
                     service.ptr_until = Some(until);
                     service.instance = display;
                     service.kind = ty.into();
@@ -165,7 +173,13 @@ impl Catalog {
                         entry.expires = entry.expires.min(grace);
                         entry.withdrawing = true;
                     }
-                } else if ips.contains_key(&ip) || (ips.len() < 32 && ips.values().filter(|a| !a.withdrawing).count() < 16) {
+                } else if ips.contains_key(&ip) || ips.values().filter(|a| !a.withdrawing).count() < 16 {
+                    if ips.len() >= 32
+                        && !ips.contains_key(&ip)
+                        && let Some(old) = ips.iter().filter(|(_, a)| a.withdrawing).min_by_key(|(_, a)| a.expires).map(|(ip, _)| *ip)
+                    {
+                        ips.remove(&old);
+                    }
                     ips.insert(ip, Address { received: now, expires: until, withdrawing: false });
                 }
             }
@@ -184,15 +198,26 @@ impl Catalog {
                         if expired && !service.target.as_ref().is_some_and(|(h, p)| *h == host && *p == port) {
                             return;
                         }
-                        service.srv_until = (!expired).then_some(until);
-                        service.target = (!expired && port > 0 && host.ends_with(".local")).then_some((host, port));
+                        service.withdrawing[1] = expired;
+                        if expired {
+                            service.srv_until = service.srv_until.map(|end| end.min(until));
+                        } else {
+                            service.srv_until = Some(until);
+                            service.target = (port > 0 && host.ends_with(".local")).then_some((host, port));
+                        }
                     }
                     Data::Text(txt) => {
                         if expired && service.txt.as_ref() != Some(&txt) {
                             return;
                         }
-                        service.txt_until = (!expired).then_some(until);
-                        service.txt = (!expired).then_some(txt);
+                        service.withdrawing[2] = expired;
+                        if expired {
+                            service.txt_until = service.txt_until.map(|end| end.min(until));
+                        } else {
+                            service.txt_until = Some(until);
+                            service.custom_path = txt.get("rs").is_some_and(|rs| !matches!(rs.trim_matches('/'), "" | "eSCL"));
+                            service.txt = Some(txt);
+                        }
                     }
                     _ => {}
                 }
@@ -201,7 +226,7 @@ impl Catalog {
     }
 
     fn withdrawals_pending(&self) -> bool {
-        self.hosts.values().flat_map(|ips| ips.values()).any(|a| a.withdrawing)
+        self.services.values().any(|s| s.withdrawing.contains(&true)) || self.hosts.values().flat_map(|ips| ips.values()).any(|a| a.withdrawing)
     }
 
     fn missing(&self) -> Vec<(String, u16)> {
@@ -253,7 +278,9 @@ impl Catalog {
             let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{id}"));
             let printer = matches!(service.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local");
             let mut addresses = Vec::new();
-            if (!printer && (service.txt.is_some() || self.settled)) || (printer && self.settled && txt("scan").eq_ignore_ascii_case("T")) {
+            if (!printer && (service.txt.is_some() || (self.settled && !service.custom_path)))
+                || (printer && self.settled && txt("scan").eq_ignore_ascii_case("T"))
+            {
                 let secure = service.kind == "_uscans._tcp.local";
                 let scheme = if secure { "https" } else { "http" };
                 let resource = if printer || txt("rs").trim_matches('/').is_empty() { "eSCL" } else { txt("rs").trim_matches('/') };
@@ -305,13 +332,14 @@ impl Catalog {
                 endpoints.print_hint.extend(addresses);
             } else {
                 endpoints.has_scanner = true;
-                endpoints.scan.splice(0..0, addresses);
+                endpoints.scan.extend(addresses);
             }
         }
         groups
             .into_values()
             .map(|(mut device, endpoints)| {
                 device.addresses = if endpoints.has_scanner { endpoints.scan } else { endpoints.print_hint };
+                device.addresses.sort_by_key(|url| url.starts_with("https:"));
                 let mut seen = BTreeSet::new();
                 device.addresses.retain(|address| seen.insert(address.clone()));
                 device
@@ -448,6 +476,15 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
         for ips in catalog.hosts.values_mut() {
             ips.retain(|_, address| !address.withdrawing);
         }
+        let now = Instant::now();
+        for svc in catalog.services.values_mut() {
+            for (pending, expiry) in svc.withdrawing.into_iter().zip([&mut svc.ptr_until, &mut svc.srv_until, &mut svc.txt_until]) {
+                if pending {
+                    *expiry = Some(now);
+                }
+            }
+        }
+        catalog.expire(now);
         catalog.settled = true;
         let current = catalog.devices();
         if current != last {

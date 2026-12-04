@@ -96,8 +96,9 @@ fn scanner_address_survives_import_apply_and_reload() {
         assert_eq!(app.settings_snapshot().layout.scanner_address, saved_address);
     }
     let (mut settings, _) = import_json("{}");
-    let invalid = serde_json::to_string("invalid destination with spaces").unwrap();
-    settings.layout.scanner_address = Some(invalid.clone());
-    app.apply_settings(&settings);
-    assert_eq!(app.settings_snapshot().layout.scanner_address, Some(invalid));
+    for invalid in ["invalid destination with spaces", "sane:", "wia:"] {
+        settings.layout.scanner_address = Some(serde_json::to_string(invalid).unwrap());
+        app.apply_settings(&settings);
+        assert_eq!(app.settings_snapshot().layout.scanner_address, saved_address);
+    }
 }

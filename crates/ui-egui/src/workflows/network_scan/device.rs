@@ -134,7 +134,7 @@ impl Connection {
                     report(ScanEvent::PreparingPdf);
                     #[cfg(windows)]
                     if result.pdf {
-                        return Ok(Outcome::Scanned(combine(result.files.into_iter().map(|(_, bytes)| bytes).collect())?, None));
+                        return Ok(Outcome::Scanned(combine(result.files.into_iter().map(|(_, bytes)| bytes).collect())?, result.warning));
                     }
                     let resolution = if (1.0..=1200.0).contains(&result.dpi) {
                         pdfcraft_engine::ImageResolution::Dpi(result.dpi)
@@ -144,11 +144,7 @@ impl Connection {
                     let pdf = pdfcraft_engine::Session::default()
                         .create_from_images_with_resolution(&result.files, resolution)
                         .map_err(|e| e.to_string())?;
-                    #[cfg(windows)]
-                    let warning = None;
-                    #[cfg(target_os = "linux")]
-                    let warning = result.warning;
-                    Ok(Outcome::Scanned(pdf, warning))
+                    Ok(Outcome::Scanned(pdf, result.warning))
                 },
                 network,
             );

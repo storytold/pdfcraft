@@ -208,11 +208,22 @@ impl Capabilities {
             })
             .ok_or("The scanner did not report a protocol version.")?
             .to_owned();
+        let named: std::collections::BTreeMap<_, _> = root
+            .descendants()
+            .filter(|n| scan_node(*n, "SettingProfile"))
+            .filter_map(|n| n.attribute("name").or_else(|| n.attribute("id")).map(|id| (id, n)))
+            .collect();
         let mut profiles = Vec::new();
         for (name, mode) in [("PlatenInputCaps", Source::Glass), ("AdfSimplexInputCaps", Source::Feeder), ("AdfDuplexInputCaps", Source::Duplex)] {
             for source in root.descendants().filter(|n| scan_node(*n, name)) {
                 let (Some(width), Some(height)) = (number(source, "MaxWidth"), number(source, "MaxHeight")) else { continue };
                 for profile in source.descendants().filter(|n| scan_node(*n, "SettingProfile")) {
+                    let profile = if let Some(id) = profile.attribute("ref") {
+                        let Some(target) = named.get(id) else { continue };
+                        *target
+                    } else {
+                        profile
+                    };
                     let pdf = profile.descendants().any(|n| {
                         (n.has_tag_name((PWG, "DocumentFormat")) || scan_node(n, "DocumentFormatExt"))
                             && n.text().map(str::trim) == Some("application/pdf")

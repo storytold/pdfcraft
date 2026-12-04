@@ -90,11 +90,15 @@ impl Scanner {
         let path = base.path().trim_end_matches('/');
         let service = if path.is_empty() { "/eSCL/".into() } else { format!("{path}/") };
         base.set_path(&service);
-        Ok(Self { base, agent: Self::agent() })
-    }
-
-    fn agent() -> Agent {
-        let config = Agent::config_builder()
+        let mut config = Agent::config_builder();
+        if base.scheme() == "https"
+            && let Some(path) = std::env::var_os("PDFCRAFT_SCANNER_CA_PEM")
+        {
+            let pem = std::fs::read(path).map_err(|e| format!("Cannot read PDFCRAFT_SCANNER_CA_PEM: {e}"))?;
+            let cert = ureq::tls::Certificate::from_pem(&pem).map_err(|e| format!("Invalid scanner CA certificate: {e}"))?;
+            config = config.tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::Specific(vec![cert].into())).build());
+        }
+        let config = config
             .proxy(None)
             .max_redirects(0)
             .http_status_as_error(false)
@@ -102,7 +106,7 @@ impl Scanner {
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
-        Agent::with_parts(config, DefaultConnector::default(), LanResolver)
+        Ok(Self { base, agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver) })
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, String> {
@@ -144,7 +148,7 @@ impl Scanner {
         }
         .map_err(|e| e.to_string())?;
         let suffix = url.path().strip_prefix(jobs.path()).unwrap_or_default();
-        if url.origin() != jobs.origin()
+        if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
             || url.password().is_some()
             || url.fragment().is_some()
@@ -154,7 +158,8 @@ impl Scanner {
         {
             return Err("The scanner returned a job location outside its scan service.".into());
         }
-        Ok(url)
+        // Only the validated identifier is used, even if the device reported a different hostname.
+        jobs.join(suffix).map_err(|e| e.to_string())
     }
 
     /// Never retry creation: a timed out POST might already be feeding the first sheet.
@@ -217,7 +222,11 @@ impl Scanner {
         let mut output = Acquisition::default();
         // A feeder may wait for a full stack before sending one PDF. Release it even while the worker
         // is blocked inside NextDocument. The monitor exits as soon as this job's receiver finishes.
-        let transfer = Self { base: self.base.clone(), agent: Self::agent() };
+        let transfer =
+            Self { base: self.base.clone(), agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver) };
+        let released = std::sync::OnceLock::new();
+        let release = || *released.get_or_init(|| self.release(&job));
+        let faulty = std::sync::atomic::AtomicBool::new(false);
         let (result, cleanup) = std::thread::scope(|scope| {
             let (finished, stop) = mpsc::channel::<()>();
             let (current, stopped) = (&job, &cancelled);
@@ -226,7 +235,7 @@ impl Scanner {
                 while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
                     if stopped() {
                         interrupt.shutdown();
-                        return Some(self.release(current));
+                        return Some(release());
                     }
                 }
                 None
@@ -234,32 +243,48 @@ impl Scanner {
             // Query only our job while a scanner buffers pages. A slow status endpoint must
             // never occupy the cancellation monitor or prevent it from releasing the feeder.
             let (status_done, status_stop) = mpsc::channel::<()>();
-            if let Some(report) = image_count {
+            let status_interrupt = transfer.agent.clone();
+            let fault = &faulty;
+            let status_worker = image_count.map(|report| {
                 scope.spawn(move || {
                     let mut last = 0;
                     while matches!(status_stop.recv_timeout(Duration::from_millis(850)), Err(RecvTimeoutError::Timeout)) && !stopped() {
-                        if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200))
-                            && let Some(n) = read_status(&xml, Some(current), feeder).images
-                            && n > last
-                        {
-                            last = n;
-                            report(n);
+                        if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
+                            let state = read_status(&xml, Some(current), feeder);
+                            if let Some(message) = state.problem {
+                                fault.store(true, std::sync::atomic::Ordering::Release);
+                                status_interrupt.shutdown();
+                                return Some((message, release()));
+                            }
+                            if let Some(n) = state.images
+                                && n > last
+                            {
+                                last = n;
+                                report(n);
+                            }
                         }
                     }
-                });
-            }
+                    None
+                })
+            });
             let mut limits = TransferLimits::default();
             if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
                 limits.inter_document = Duration::from_secs(1);
             }
-            let result = transfer.receive_with_limits(&job, feeder, &mut output, cancelled, progress, limits);
+            let stopped = || cancelled() || faulty.load(std::sync::atomic::Ordering::Acquire);
+            let result = transfer.receive_with_limits(&job, feeder, &mut output, &stopped, progress, limits);
             drop(status_done);
             drop(finished);
-            (result, monitor.join().expect("cancellation monitor panicked"))
+            let fault = status_worker.and_then(|w| w.join().ok()).flatten();
+            let cleanup = monitor.join().expect("cancellation monitor panicked");
+            match fault {
+                Some((message, released)) => (Err(message), Some(released)),
+                None => (result, cleanup),
+            }
         });
         let result = if cancelled() { Err("Scan cancelled.".into()) } else { result };
         if let Err(message) = result {
-            let detail = if cleanup.unwrap_or_else(|| self.release(&job)) {
+            let detail = if cleanup.unwrap_or_else(release) {
                 message
             } else {
                 format!("{message} Could not confirm the job was released. Check the scanner before starting another job.")
@@ -316,16 +341,36 @@ impl Scanner {
             if timeout.is_zero() {
                 return Err("The scanner did not finish the active transfer in time.".into());
             }
-            let response = self
+            let request = self
                 .agent
                 .get(&next)
                 .header("Accept-Encoding", "identity")
                 .config()
                 .timeout_global(None)
+                .timeout_connect(Some(timeout.min(Duration::from_secs(5))))
+                .timeout_resolve(Some(timeout.min(Duration::from_secs(5))))
+                .timeout_send_request(Some(timeout))
                 .timeout_recv_response(Some(timeout))
                 .timeout_recv_body(Some(limits.body))
-                .build()
-                .call();
+                .build();
+            let response = if let Some(end) = retry_until {
+                std::thread::scope(|scope| {
+                    let (done, finished) = mpsc::channel::<()>();
+                    scope.spawn(move || {
+                        if finished.recv_timeout(end.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) {
+                            self.agent.clone().shutdown();
+                        }
+                    });
+                    let response = request.call();
+                    drop(done);
+                    response
+                })
+            } else {
+                request.call()
+            };
+            if retry_until.is_some_and(|end| Instant::now() >= end) {
+                return Err("The scanner did not finish the active transfer in time.".into());
+            }
             let mut res = match response {
                 Ok(response) => response,
                 Err(ureq::Error::Timeout(_)) if !cancelled() => {
@@ -401,19 +446,13 @@ impl Scanner {
                         return Err(error);
                     }
                     let have_pages = !output.documents.is_empty();
-                    if have_pages
-                        && ((status == 410 && !state.processing)
-                            || state.completed
-                            || (status == 404 && !state.processing && (!feeder || confirm_end)))
-                    {
+                    if have_pages && (state.completed || (status == 404 && !state.processing && (!feeder || confirm_end))) {
                         return Ok(());
                     }
                     if state.empty && output.documents.is_empty() && !state.processing {
                         return Err("The document feeder is empty.".into());
                     }
-                    if !state.completed
-                        && (status == 503 || (status == 410 && state.processing) || (feeder && status == 404 && (state.processing || have_pages)))
-                    {
+                    if !state.completed && (status == 503 || status == 410 || (feeder && status == 404 && (state.processing || have_pages))) {
                         confirm_end = status == 404 && !state.processing;
                         retry_until.get_or_insert_with(|| Instant::now() + limits.retry);
                         for _ in 0..7 {
@@ -490,7 +529,21 @@ fn read_status(xml: &str, job: Option<&Url>, feeder: bool) -> State {
     let nodes = doc.root_element().descendants();
     let adf = nodes.clone().find(|n| n.tag_name().name() == "AdfState").and_then(|n| n.text()).unwrap_or("");
     let mut state = State { empty: feeder && adf == "ScannerAdfEmpty", ..State::default() };
-    if feeder && (adf.contains("Jam") || adf.contains("DoorOpen") || adf.contains("CoverOpen") || adf == "ScannerAdfHatchOpen") {
+    if feeder
+        && (adf.contains("Jam")
+            || adf.contains("DoorOpen")
+            || adf.contains("CoverOpen")
+            || matches!(
+                adf,
+                "ScannerAdfHatchOpen"
+                    | "ScannerAdfMispick"
+                    | "ScannerAdfMultipickDetected"
+                    | "ScannerAdfDuplexPageTooShort"
+                    | "ScannerAdfDuplexPageTooLong"
+                    | "ScannerAdfInputTrayFailed"
+                    | "ScannerAdfInputTrayOverloaded"
+            ))
+    {
         state.problem = Some(format!("The feeder needs attention ({adf})."));
     }
     if let Some(job) = job {
@@ -525,6 +578,8 @@ mod transfer_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
         let job = scanner.job_location("one").unwrap();
+        assert_eq!(scanner.job_location("https://alias.local/eSCL/ScanJobs/one").unwrap(), job);
+        assert!(scanner.job_location("https://alias.local/elsewhere/one").is_err());
         let server = std::thread::spawn(move || {
             let mut held = None;
             for (path, response) in [
@@ -532,7 +587,7 @@ mod transfer_tests {
                 ("ScannerStatus", "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>"),
                 ("NextDocument", "slow"),
                 ("NextDocument", "gone"),
-                ("ScannerStatus", "<ScannerStatus/>"),
+                ("ScannerStatus", "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>"),
             ] {
                 listener.set_nonblocking(true).unwrap();
                 let end = Instant::now() + Duration::from_secs(5);
@@ -594,5 +649,10 @@ mod transfer_tests {
         let status = read_status(xml, Some(&job), true);
         assert_eq!(status.images, Some(2));
         assert!(status.problem.unwrap().contains("HatchOpen"));
+        for fault in ["Mispick", "MultipickDetected", "DuplexPageTooShort", "DuplexPageTooLong", "InputTrayFailed", "InputTrayOverloaded"] {
+            let xml = xml.replace("HatchOpen", fault);
+            assert!(read_status(&xml, None, true).problem.unwrap().contains(fault));
+            assert!(read_status(&xml, None, false).problem.is_none());
+        }
     }
 }

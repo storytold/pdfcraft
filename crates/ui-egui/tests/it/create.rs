@@ -36,7 +36,12 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
             ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &front),
             ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &back),
             ("GET /eSCL/ScanJobs/42/NextDocument ", 410, "", b""),
-            ("GET /eSCL/ScannerStatus ", 200, "", b"<ScannerStatus/>"),
+            (
+                "GET /eSCL/ScannerStatus ",
+                200,
+                "",
+                b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/42</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>",
+            ),
         ];
         let mut steps = steps.into_iter().peekable();
         let mut held: Option<(std::net::TcpStream, Vec<u8>)> = None;
@@ -168,6 +173,11 @@ fn scripted(
         {
             let mut app = crate::support::test_app(host);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                app.scanner_devices = Some(Vec::new());
+                app.printer_source = Some(Arc::new(Vec::new));
+            }
             setup(&mut app);
             app
         }

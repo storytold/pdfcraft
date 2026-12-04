@@ -357,11 +357,13 @@ impl PdfCraftApp {
             self.text_links = on;
         }
         self.pinned.restore(&parsed(&s.pinned_folders).unwrap_or(serde_json::Value::Null));
+        #[cfg(target_arch = "wasm32")]
         if let Some(address) = &s.scanner_address {
             self.scanner_address = Some(address.clone());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(value) = s.scanner_address.as_deref().and_then(|raw| serde_json::from_str::<String>(raw).ok()) {
+        if let Some(raw) = s.scanner_address.as_deref() {
+            let value = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned());
             let driver_id = value.strip_prefix("wia:").or_else(|| value.strip_prefix("sane:"));
             if driver_id.is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_control))
                 || (driver_id.is_none() && value.trim() == value && !value.contains('"') && pdfcraft_network_scan::Scanner::new(&value).is_ok())

@@ -149,6 +149,18 @@ fn status(adf: &str) -> Reply {
 }
 
 #[test]
+fn named_profile_keeps_the_referring_duplex_area() {
+    let xml = caps();
+    let start = xml.rfind("<s:SettingProfile>").unwrap();
+    let end = start + xml[start..].find("</s:SettingProfile>").unwrap() + "</s:SettingProfile>".len();
+    let definition = xml[start..end].replacen("<s:SettingProfile>", "<s:SettingProfile name=\"shared\">", 1);
+    let xml = xml
+        .replace(&xml[start..end], "<s:SettingProfile ref=\"shared\"/>")
+        .replace("</s:ScannerCapabilities>", &format!("{definition}</s:ScannerCapabilities>"));
+    assert!(Capabilities::parse(&xml).unwrap().supports(duplex()));
+}
+
+#[test]
 fn capabilities_do_not_feed_paper_or_mix_source_settings() {
     let (scanner, server) = serve(vec![Reply("GET", "/eSCL/ScannerCapabilities", 200, "", caps().into_bytes())]);
     let caps = scanner.capabilities().unwrap();
@@ -185,9 +197,17 @@ fn active_gone_response_keeps_both_feeder_documents() {
         Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
         Reply("GET", NEXT, 410, "", vec![]),
         Reply("GET", "/eSCL/ScannerStatus", 200, "", active.to_vec()),
+        Reply("GET", NEXT, 410, "", vec![]),
+        Reply("GET", "/eSCL/ScannerStatus", 200, "", b"<ScannerStatus/>".to_vec()),
         Reply("GET", NEXT, 200, "", b"%PDF-B".to_vec()),
         Reply("GET", NEXT, 410, "", vec![]),
-        status("ScannerAdfEmpty"),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
     ]);
     let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-A", b"%PDF-B"]);
@@ -323,7 +343,13 @@ fn reports_partial_bytes_for_fixed_and_chunked_transfers_without_guessing_a_job_
         Reply("GET", NEXT, 200, "hold for status", first.clone()),
         Reply("GET", NEXT, 200, "Transfer-Encoding: chunked\r\n", chunk),
         Reply("GET", NEXT, 410, "", vec![]),
-        status("ScannerAdfEmpty"),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
     ]);
     let seen = Mutex::new(Vec::new());
     let job = scanner.acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |ev| seen.lock().unwrap().push(ev)).unwrap();
@@ -399,6 +425,21 @@ fn cancellation_stops_the_feeder_while_next_document_is_blocked() {
 }
 
 #[test]
+fn polled_feeder_fault_interrupts_the_incomplete_document_and_keeps_the_first() {
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-page".to_vec()),
+        Reply("GET", NEXT, 200, "hold for cancel during body", vec![]),
+        status("ScannerAdfMispick"),
+        Reply("DELETE", "/eSCL/ScanJobs/one", 200, "", vec![]),
+    ]);
+    let result = scanner.acquire_with_progress(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
+    assert_eq!(result.documents, [b"%PDF-page"]);
+    assert!(result.warning.unwrap().contains("ScannerAdfMispick"));
+    server.join().unwrap();
+}
+
+#[test]
 fn last_sheet_can_be_processing_after_the_tray_empties() {
     let active=b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
     let (scanner, server) = serve(vec![
@@ -407,7 +448,13 @@ fn last_sheet_can_be_processing_after_the_tray_empties() {
         Reply("GET", "/eSCL/ScannerStatus", 200, "", active.to_vec()),
         Reply("GET", NEXT, 200, "", b"%PDF-last".to_vec()),
         Reply("GET", NEXT, 410, "", vec![]),
-        status("ScannerAdfEmpty"),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
     ]);
     let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-last"]);
@@ -422,7 +469,13 @@ fn affected_brother_feeder_waits_before_asking_for_the_back() {
         Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
         Reply("GET", NEXT, 200, "after feeder pause", b"%PDF-B".to_vec()),
         Reply("GET", NEXT, 410, "", vec![]),
-        status("ScannerAdfEmpty"),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
     ]);
     let caps = Capabilities::parse(&caps().replace("Office scanner", "Brother MFC-L2710DW series")).unwrap();
     let scan = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap();

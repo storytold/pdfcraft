@@ -39,12 +39,14 @@ fn add_service(c: &mut Catalog, kind: &str, name: &str, host: &str, port: u16, f
 fn one_selectable_multifunction_device_and_a_disabled_print_queue() {
     let mut c = Catalog::default();
     add_service(&mut c, SERVICES[2], "Office MFP", "office.local", 631, &["UUID=example-one", "ty=Office MFP series"]);
+    add_service(&mut c, SERVICES[1], "Office MFP", "office.local", 443, &["UUID=example-one"]);
     add_service(&mut c, SERVICES[0], "Office MFP", "office.local", 8088, &["UUID=example-one", "rs=scan/service"]);
     feed(&mut c, answer("office.local", A, &Ipv4Addr::new(192, 168, 12, 8).octets()));
     let list = with_printers(c.devices(), &["Office MFP series".into(), "PDF writer".into()]);
     assert_eq!(list.len(), 2);
     assert!(list[0].printer && list[0].can_scan());
     assert_eq!(list[0].addresses[0], "http://192.168.12.8:8088/scan/service");
+    assert!(list[0].addresses.iter().any(|address| address.starts_with("https://office.local/")));
     assert_eq!(list[1].name, "PDF writer");
     assert!(!list[1].can_scan());
 }
@@ -238,6 +240,16 @@ fn a_full_cache_accepts_an_entire_replacement_set_during_grace() {
     c.expire(flush + Duration::from_secs(1));
     assert!(!c.withdrawals_pending());
     assert!((17..=32).all(|i| c.hosts[&key].contains_key(&IpAddr::from([192, 168, 0, i]))));
+    let next = flush + Duration::from_secs(2);
+    for i in 33..=48 {
+        c.update(1, record(i), next);
+    }
+    for i in 33..=48 {
+        c.update(1, Record { ttl: 0, ..record(i) }, next);
+    }
+    c.update(1, record(49), next);
+    c.expire(next + Duration::from_secs(1));
+    assert_eq!(c.hosts[&key].keys().copied().collect::<Vec<_>>(), [IpAddr::from([192, 168, 0, 49])]);
 }
 
 #[test]
@@ -260,14 +272,16 @@ fn service_records_expire_and_refresh_independently() {
     assert!(c.devices().is_empty());
     put(&mut c, &full, srv, 6, 2);
     c.settled = true;
-    assert_eq!(c.devices()[0].addresses, ["http://x.local/eSCL"]);
+    assert!(c.devices()[0].addresses.is_empty());
     c.expire(start + Duration::from_secs(4));
     assert!(c.devices().is_empty());
     put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 5, 4);
     assert_eq!(c.devices().len(), 1);
     put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 0, 5);
-    assert!(c.devices().is_empty());
+    assert!(c.withdrawals_pending());
+    assert_eq!(c.devices().len(), 1);
     put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 5, 5);
     put(&mut c, &full, Data::Service { host: "old.local".into(), port: 9000 }, 0, 5);
-    assert_eq!(c.devices()[0].addresses, ["http://x.local/eSCL"]);
+    assert!(!c.withdrawals_pending());
+    assert!(c.devices()[0].addresses.is_empty());
 }

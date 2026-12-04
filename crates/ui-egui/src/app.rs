@@ -356,6 +356,8 @@ impl PdfCraftApp {
             updater,
             startup_check: false,
             printer_source: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            scanner_devices: None,
             options_source: None,
             default_paper_source: None,
             printer_papers_source: None,

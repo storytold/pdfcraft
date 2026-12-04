@@ -3,6 +3,10 @@
 $ErrorActionPreference = 'Stop'
 $udp = $null
 try {
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+        Write-Output 'ERROR Windows PowerShell policy restricts network discovery. Select an installed scanner or enter its IP address.'
+        exit 1
+    }
     $group = [Net.IPAddress]::Parse('224.0.0.251')
     $destination = [Net.IPEndPoint]::new($group, 5353)
     $udp = [Net.Sockets.UdpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)

@@ -38,7 +38,7 @@ struct Search {
 }
 
 impl Search {
-    fn start(ctx: &egui::Context, printers: Option<crate::print_ui::PrinterSource>) -> Self {
+    fn start(ctx: &egui::Context, printers: Option<crate::print_ui::PrinterSource>, devices: Option<Vec<Device>>) -> Self {
         let (tx, events) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stopped = cancel.clone();
@@ -52,6 +52,11 @@ impl Search {
             let queues = printers.map_or_else(pdfcraft_engine::print::spool::printer_queues, |list| list());
             publish(Update::Printers(queues.into_iter().map(|p| if p.description.is_empty() { p.name } else { p.description }).collect()));
             if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(devices) = devices {
+                publish(Update::Network(devices));
+                publish(Update::Finished(Ok(())));
                 return;
             }
             let result = std::thread::scope(|scope| {
@@ -102,6 +107,7 @@ pub(super) struct Choice {
 pub(super) struct Picker {
     search: Search,
     printer_source: Option<crate::print_ui::PrinterSource>,
+    scanner_devices: Option<Vec<Device>>,
     searching: bool,
     printers: Vec<String>,
     installed: Vec<(String, String)>,
@@ -117,12 +123,19 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub(super) fn new(ctx: &egui::Context, saved: String, printers: Option<crate::print_ui::PrinterSource>, retry: Option<(bool, String)>) -> Self {
-        let search = Search::start(ctx, printers.clone());
+    pub(super) fn new(
+        ctx: &egui::Context,
+        saved: String,
+        printers: Option<crate::print_ui::PrinterSource>,
+        devices: Option<Vec<Device>>,
+        retry: Option<(bool, String)>,
+    ) -> Self {
+        let search = Search::start(ctx, printers.clone(), devices.clone());
         let (manual, message) = retry.map_or((false, None), |(manual, error)| (manual, Some(error)));
         Self {
             search,
             printer_source: printers,
+            scanner_devices: devices,
             searching: true,
             printers: Vec::new(),
             installed: Vec::new(),
@@ -279,7 +292,7 @@ impl StackDialog for Picker {
                             .show(ui)
                             .clicked()
                         {
-                            self.search = Search::start(ui.ctx(), self.printer_source.clone());
+                            self.search = Search::start(ui.ctx(), self.printer_source.clone(), self.scanner_devices.clone());
                             self.searching = true;
                             self.message = None;
                             self.network.clear();
@@ -356,6 +369,7 @@ mod tests {
         Picker {
             search: Search { cancel: Arc::default(), events },
             printer_source: None,
+            scanner_devices: None,
             searching: false,
             printers: vec![],
             installed: vec![],

@@ -81,6 +81,7 @@ pub struct WindowsScanner {
 
 pub struct WindowsScan {
     pub files: Vec<(String, Vec<u8>)>,
+    pub warning: Option<String>,
     pub pdf: bool,
     pub dpi: f64,
 }
@@ -204,6 +205,44 @@ fn spool_measurement(folder: &Path, files: &AtomicU32, previous_bytes: u64) -> (
     (files.load(Ordering::Acquire), bytes.max(previous_bytes))
 }
 
+// WinRT exposes only a completed-file count before GetResults. Keep the unambiguous
+// prefix of the spool in creation order; an unfinished file can already have bytes.
+fn completed_paths(folder: &Path, count: u32) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        if meta.is_file() {
+            entries.push((meta.created().map_err(|e| e.to_string())?, entry.path()));
+        }
+    }
+    entries.sort_unstable();
+    let mut keep = (count.min(512) as usize).min(entries.len());
+    if let Some(i) = entries.windows(2).take(keep).position(|w| w[0].0 == w[1].0) {
+        keep = i;
+    }
+    Ok(entries.into_iter().take(keep).map(|(_, p)| p).collect())
+}
+
+fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>>, root: &Path, scan: &mut WindowsScan) -> Result<(), String> {
+    let mut remaining = 512u64 * 1024 * 1024;
+    for path in paths {
+        let path = path?.canonicalize().map_err(|e| e.to_string())?;
+        if path.parent() != Some(root) {
+            return Err("Windows returned a scan outside its job folder.".into());
+        }
+        let limit = remaining.min(128 * 1024 * 1024);
+        let mut data = Vec::new();
+        fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() as u64 > limit {
+            return Err("The scan reached the data limit.".into());
+        }
+        remaining -= data.len() as u64;
+        scan.files.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), data));
+    }
+    Ok(())
+}
+
 impl WindowsJob {
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, String> {
         let folder = tempfile::Builder::new().prefix("pdfcraft-scan-").tempdir().map_err(|e| e.to_string())?;
@@ -212,6 +251,8 @@ impl WindowsJob {
         if cancelled() {
             return Err("Scan cancelled.".into());
         }
+        let root = folder.path().canonicalize().map_err(|e| e.to_string())?;
+        let mut scan = WindowsScan { files: Vec::new(), pdf: self.format == ImageScannerFormat::Pdf, dpi: self.dpi, warning: None };
         let job = self.device.ScanFilesToFolderAsync(self.source, &storage).map_err(|e| e.to_string())?;
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
@@ -228,6 +269,11 @@ impl WindowsJob {
             }
             if (cancelled() || over_limit) && !stopping {
                 // Completion can race Cancel. Keep the folder alive until Windows has finished with it.
+                let saved =
+                    completed_paths(&root, files.load(Ordering::Acquire)).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
+                scan.warning = Some(saved.err().unwrap_or_else(|| {
+                    if over_limit { "The scan reached the file or data limit." } else { "Windows cancelled the scan." }.to_owned()
+                }));
                 let _ = job.Cancel();
                 stopping = true;
             }
@@ -243,38 +289,33 @@ impl WindowsJob {
             }
             std::thread::sleep(Duration::from_millis(60));
         }
-        if over_limit {
-            return Err("The scan reached the file or data limit.".into());
+        if stopping && !scan.files.is_empty() {
+            return Ok(scan);
         }
-        let result = job.GetResults().map_err(|e| if stopping { "Windows cancelled the scan.".to_owned() } else { e.to_string() })?;
-        let ordered = result.ScannedFiles().map_err(|e| e.to_string())?;
-        let count = ordered.Size().map_err(|e| e.to_string())?;
-        if count == 0 {
-            return Err("Windows returned no scanned files. Check the selected source and the feeder.".into());
-        }
-        if count > 512 {
-            return Err("The scan reached the file limit.".into());
-        }
-        report(ScanEvent::WindowsTransfer { files: count, bytes: last.1 });
-        let root = folder.path().canonicalize().map_err(|e| e.to_string())?;
-        let mut files = Vec::new();
-        let mut remaining = 512u64 * 1024 * 1024;
-        for i in 0..count {
-            let path = ordered.GetAt(i).and_then(|f| f.Path()).map_err(|e| e.to_string())?.to_os_string();
-            let path = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
-            if path.parent() != Some(root.as_path()) {
-                return Err("Windows returned a scan outside its job folder.".into());
+        match job.GetResults() {
+            Ok(result) => {
+                let ordered = result.ScannedFiles().map_err(|e| e.to_string())?;
+                let count = ordered.Size().map_err(|e| e.to_string())?;
+                report(ScanEvent::WindowsTransfer { files: count, bytes: last.1 });
+                if count > 0 {
+                    // A completed operation supplies the driver's authoritative file order.
+                    if count > 512 {
+                        scan.warning = Some("The scan reached the file limit.".into());
+                    }
+                    let paths = (0..count.min(512))
+                        .map(|i| ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| e.to_string()));
+                    if let Err(error) = read_files(paths, &root, &mut scan) {
+                        scan.warning = Some(error);
+                    }
+                }
             }
-            let limit = remaining.min(128 * 1024 * 1024);
-            let mut data = Vec::new();
-            fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-            if data.len() as u64 > limit {
-                return Err("The scan reached the data limit.".into());
-            }
-            remaining -= data.len() as u64;
-            files.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), data));
+            Err(error) if !stopping => return Err(error.to_string()),
+            Err(_) => {}
         }
-        Ok(WindowsScan { files, pdf: self.format == ImageScannerFormat::Pdf, dpi: self.dpi })
+        if scan.files.is_empty() {
+            return Err(scan.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into()));
+        }
+        Ok(scan)
     }
 }
 
@@ -290,8 +331,11 @@ mod tests {
         fs::write(&path, vec![0; 2048]).unwrap();
         assert_eq!(spool_measurement(dir.path(), &count, 0), (0, 2048));
         callback.Invoke(None, 1).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
         fs::write(dir.path().join("second.tmp"), vec![0; 512]).unwrap();
         assert_eq!(spool_measurement(dir.path(), &count, 2048), (1, 2560));
+        let completed = completed_paths(dir.path(), count.load(Ordering::Acquire)).unwrap();
+        assert_eq!(completed.as_slice(), std::slice::from_ref(&path));
         callback.Invoke(None, 0).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(spool_measurement(dir.path(), &count, 2560), (1, 2560));

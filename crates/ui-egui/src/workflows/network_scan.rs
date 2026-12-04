@@ -107,7 +107,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context) {
         app.notify_tr("A scanner request is already running.");
         return;
     }
-    let dialog = Picker::new(ctx, app.scanner_address.clone().unwrap_or_default(), app.printer_source.clone(), None);
+    let dialog = Picker::new(ctx, app.scanner_address.clone().unwrap_or_default(), app.printer_source.clone(), app.scanner_devices.clone(), None);
     crate::dialogs::host::open(app, dialog);
 }
 
@@ -183,7 +183,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
             }
             Ok(Outcome::ConnectionFailed { address, manual, reason }) => {
                 let address = if manual { address } else { app.scanner_address.clone().unwrap_or_default() };
-                let dialog = Picker::new(ctx, address, app.printer_source.clone(), Some((manual, reason)));
+                let dialog = Picker::new(ctx, address, app.printer_source.clone(), app.scanner_devices.clone(), Some((manual, reason)));
                 crate::dialogs::host::open(app, dialog);
             }
             Ok(Outcome::Scanned(bytes, warning)) => {

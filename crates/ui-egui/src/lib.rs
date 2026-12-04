@@ -408,6 +408,9 @@ pub struct PdfCraftApp {
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,
+    /// Supply known devices instead of querying network and platform scanners.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub scanner_devices: Option<Vec<pdfcraft_network_scan::discovery::Device>>,
     /// Where Properties… reads a printer's driver options: the spooler's unless a test stands in.
     pub options_source: Option<OptionsSource>,
     /// Where a printer's configured default paper comes from: DEVMODE / driver settings unless a test stands in.
