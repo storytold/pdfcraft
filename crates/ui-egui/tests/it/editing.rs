@@ -5187,8 +5187,9 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
 /// Format text ▸ Numbered list, and Bulleted list, on the paragraph being edited, then only the
 /// keyboard: the button sets the list as one undo step and keeps the caret at the end of the text;
 /// Enter there starts the next item and typing goes after its marker; deleting item 2's row
-/// whole gives the item below it that number; Enter in an empty item ends the list and typing goes
-/// where its marker was; Backspace right after a marker takes the marker off.
+/// whole numbers the item below it 2 (the list numbers one after another); Enter in an empty item
+/// ends the list and typing goes where its marker was; Backspace right after a marker takes the
+/// marker off.
 #[test]
 fn a_list_set_in_format_text_goes_on_with_enter_and_stops_with_backspace() {
     use craft::text::ui::editor::TextSelection;

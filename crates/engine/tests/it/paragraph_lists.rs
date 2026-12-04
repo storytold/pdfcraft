@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_engine::text_list::{ListKind, PageLines, draft_wraps, list_items, list_marker, set};
+use pdfcraft_engine::text_list::{ListKind, PageLines, draft_wraps, list_items, list_marker, renumber, set};
 use pdfcraft_engine::{BlockStyle, DocId, Edit, Session};
 
 /// A one-page PDF drawing `content` with Helvetica as `/F1`.
@@ -178,5 +178,97 @@ fn lines_typed_under_a_list_keep_their_text_when_the_press_does_not_touch_them()
         assert!(flags.iter().all(|(text, item)| *item != typed(text)), "{path}: {flags:?}");
         let rows: Vec<String> = boxes(&session, id).iter().flat_map(|b| b.split('\n').map(str::to_owned).collect::<Vec<_>>()).collect();
         assert_eq!(rows[2..].join(" "), "Plain line 7. Juli: Fest", "{path}: {rows:?}");
+    }
+}
+
+/// A paragraph that only opens like an item, pressed on, on both rewrite paths: its own text is
+/// kept whole, the new marker goes in front of it, and it reads back as an item. A one-row list
+/// written elsewhere that already reads as the press writes it ("1. A") becomes an item as it is.
+#[test]
+fn a_press_keeps_marker_text_that_was_no_item() {
+    let mut session = Session::new();
+    for (path, base) in [("styled", BlockStyle::default()), ("single-style", BlockStyle { bold: Some(false), ..Default::default() })] {
+        for (source, pressed) in [("3. Oktober: Tagung", "1. 3. Oktober: Tagung"), ("1. A", "1. A")] {
+            let id = session.open("date.pdf", None, pdf(&format!("BT /F1 10 Tf 72 700 Td ({source}) Tj ET")), None).unwrap();
+            press(&mut session, id, source, Some(ListKind::Numbered), &base);
+            let id = reopen(&mut session, id);
+            assert_eq!(boxes(&session, id), [pressed], "{path}");
+            assert!(rows(&session, id).iter().all(|(_, item)| *item), "{path}: {:?}", rows(&session, id));
+        }
+    }
+}
+
+/// A list whose row holds a line break of its own ("2. Pears" and "5. Mai: Fest" in one text run):
+/// its lines can't be anchored to its rows, so no line counts as typed into the list. Bullets on
+/// the first item leave the others, the date among them, as they are, on both rewrite paths.
+#[test]
+fn lines_that_cannot_be_anchored_to_rows_are_no_items() {
+    let mut session = Session::new();
+    let source = "BT /F1 10 Tf 72 700 Td /PCItem BMC (1. Apples) Tj EMC 0 -12 Td /PCItem BMC /Span << /ActualText (2. Pears\\n5. Mai: Fest) >> BDC (2. Pears 5. Mai: Fest) Tj EMC EMC ET";
+    for (path, base) in [("styled", BlockStyle::default()), ("single-style", BlockStyle { bold: Some(false), ..Default::default() })] {
+        let id = session.open("anchor.pdf", None, pdf(source), None).unwrap();
+        let doc = session.get(id).unwrap();
+        let (blocks, lines) = (doc.text_blocks(0), doc.text_lines(0));
+        let text = blocks[0].editor_text.clone();
+        assert_eq!(text, "1. Apples\n2. Pears\n5. Mai: Fest", "{path}");
+        let (wraps, items) = (draft_wraps(&blocks[0], &lines, &text), list_items(&blocks[0], &lines, &text));
+        assert_eq!(items[1..], [false, false], "{path}: only the first line is anchored to its row");
+        let (listed, pressed) = set(&text, PageLines { wraps: &wraps, items: &items }, Some(&(0..0)), Some(ListKind::Bulleted)).unwrap();
+        assert_eq!(listed, "• Apples\n2. Pears\n5. Mai: Fest", "{path}");
+        session.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: listed, style: BlockStyle { list: pressed, ..base.clone() } }).unwrap();
+        let id = reopen(&mut session, id);
+        let all: Vec<String> = boxes(&session, id).iter().flat_map(|b| b.split('\n').map(str::to_owned).collect::<Vec<_>>()).collect();
+        assert_eq!(all, ["• Apples", "2. Pears", "5. Mai: Fest"], "{path}");
+    }
+}
+
+/// The list box's text edited as `edit` makes it, its numbers then numbered as every edit of a
+/// list numbers them ([`renumber`]), applied, saved and opened again; the page's rows after it.
+fn edited(session: &mut Session, id: DocId, base: &BlockStyle, edit: impl Fn(&str) -> String) -> (DocId, String) {
+    let doc = session.get(id).unwrap();
+    let (blocks, lines) = (doc.text_blocks(0), doc.text_lines(0));
+    let index = blocks.iter().position(|block| block.editor_text.contains("Pears")).unwrap();
+    let draft = edit(&blocks[index].editor_text);
+    let (wraps, items) = (draft_wraps(&blocks[index], &lines, &draft), list_items(&blocks[index], &lines, &draft));
+    let draft = renumber(&draft, PageLines { wraps: &wraps, items: &items }).unwrap_or(draft);
+    session.apply(id, Edit::EditTextBlock { page: 0, block: index, text: draft.clone(), style: base.clone() }).unwrap();
+    (reopen(session, id), draft)
+}
+
+/// A numbered list edited the ways a word processor's would be, on both rewrite paths: the item
+/// that was first deleted, the items after it number on from the new first item; the wrapped
+/// "3. Oktober" row joined to the row above it is no item, so no number changes. The lines that
+/// are no items (the intro, the plain box, the date) never change.
+#[test]
+fn editing_a_numbered_list_numbers_it_one_after_another_and_nothing_else() {
+    let mut session = Session::new();
+    for (path, base) in [("styled", BlockStyle::default()), ("single-style", BlockStyle { bold: Some(false), ..Default::default() })] {
+        let id = page(&mut session);
+        press(&mut session, id, "Apples", Some(ListKind::Numbered), &base);
+        let id = reopen(&mut session, id);
+        let others = |session: &Session, id| boxes(session, id).into_iter().filter(|b| !b.contains("Pears")).collect::<Vec<_>>();
+        let untouched = others(&session, id);
+        let flat = |text: &str| text.split('\n').collect::<Vec<_>>().join(" ");
+        let item_numbers = |session: &Session, id| {
+            rows(session, id)
+                .iter()
+                .filter(|(_, item)| *item)
+                .filter_map(|(text, _)| list_marker(text).map(|(marker, _)| marker.text()))
+                .collect::<Vec<_>>()
+        };
+        let numbers = |text: &str| text.split('\n').filter_map(|row| list_marker(row).map(|(marker, _)| marker.text())).collect::<Vec<_>>();
+        // The first item cut: the rest numbers on from the new first item, which keeps its number.
+        let (id, draft) = edited(&mut session, id, &base, |text| text.split_once('\n').unwrap().1.to_owned());
+        assert_eq!(numbers(&draft), ["2. ", "3. ", "3. "], "{path}: {draft:?}");
+        assert!(draft.split('\n').any(|row| row == "3. Oktober in Berlin"), "{path}: {draft:?}");
+        assert!(boxes(&session, id).iter().any(|b| flat(b) == flat(&draft)), "{path}: {:?}", boxes(&session, id));
+        assert_eq!(item_numbers(&session, id), ["2. ", "3. "], "{path}");
+        assert_eq!(others(&session, id), untouched, "{path}");
+        // The wrapped row joined to the row above: no number changes.
+        let (id, joined) = edited(&mut session, id, &base, |text| text.replace("\n3. Oktober", " 3. Oktober"));
+        assert_eq!(numbers(&joined), ["2. ", "3. "], "{path}: {joined:?}");
+        assert!(boxes(&session, id).iter().any(|b| flat(b) == flat(&joined)), "{path}: {:?}", boxes(&session, id));
+        assert_eq!(item_numbers(&session, id), ["2. ", "3. "], "{path}");
+        assert_eq!(others(&session, id), untouched, "{path}");
     }
 }

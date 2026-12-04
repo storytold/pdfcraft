@@ -84,13 +84,44 @@ fn draft_lines(text: &str) -> Vec<(Range<usize>, &str)> {
 /// that the edit left alone. `None` for a line after a break the draft added, and for every line
 /// but the first when the block's rows can't be told apart by its line breaks.
 fn line_sources(block: &TextBlock, draft: &str, lines: &[(Range<usize>, &str)]) -> Vec<Option<usize>> {
-    let breaks = block.editor_text.chars().filter(|c| *c == '\n').count();
-    if breaks.saturating_add(1) != block.rows.len() {
+    if !rows_are_lines(block) {
         return (0..lines.len()).map(|i| (i == 0).then_some(0)).collect();
     }
     let ranges: Vec<Range<usize>> = lines.iter().map(|(range, _)| range.clone()).collect();
     let explicit: Vec<bool> = (0..ranges.len()).map(|i| i > 0).collect();
     row_sources(block, draft, &ranges, &explicit)
+}
+
+/// Whether the lines of `block`'s editor text are its rows, one each, so a line of a draft can be
+/// anchored to the row it was. A row whose text holds a line break of its own breaks this.
+fn rows_are_lines(block: &TextBlock) -> bool {
+    block.editor_text.chars().filter(|c| *c == '\n').count().saturating_add(1) == block.rows.len()
+}
+
+/// For each line of `lines` (a draft of `block`'s editor text), whether the draft added it: it is
+/// none of the lines the draft has in common with the editor text from the top and from the
+/// bottom, and the draft can be anchored to the rows at all ([`rows_are_lines`]). A line the
+/// page has, a list's text that only opens like an item ("5. Mai: Fest") among them, is never one.
+fn typed_lines(block: &TextBlock, lines: &[(Range<usize>, &str)], sources: &[Option<usize>]) -> Vec<bool> {
+    if !rows_are_lines(block) {
+        return vec![false; lines.len()];
+    }
+    let old: Vec<&str> = block.editor_text.split('\n').collect();
+    let new: Vec<&str> = lines.iter().map(|(_, text)| *text).collect();
+    let top = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()).saturating_sub(top);
+    let bottom = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+    (0..new.len()).map(|i| i >= top && i < new.len().saturating_sub(bottom) && sources.get(i).copied().flatten().is_none()).collect()
+}
+
+/// `text` with every row break (`\r\n`, `\r`, U+2028 and the others the rewrite breaks rows at)
+/// written as `\n`, the one break the list's rules count lines by. Every way a draft comes into
+/// them goes through this first, so their lines are the rewrite's lines.
+pub fn list_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().all(|c| c == '\n' || !row_break(c)) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.replace("\r\n", "\n").chars().map(|c| if row_break(c) { '\n' } else { c }).collect())
 }
 
 /// For each line of `draft` (the text between line breaks), whether it continues the line above
@@ -100,8 +131,9 @@ fn line_sources(block: &TextBlock, draft: &str, lines: &[(Range<usize>, &str)]) 
 /// and a break the page keeps as a line break. `draft` is a draft of `block`'s
 /// [`TextBlock::editor_text`], and `lines` the page's [`super::super::text_lines`].
 pub fn draft_wraps(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<Option<usize>> {
-    let rows = draft_lines(draft);
-    line_sources(block, draft, &rows)
+    let draft = list_text(draft);
+    let rows = draft_lines(&draft);
+    line_sources(block, &draft, &rows)
         .into_iter()
         .enumerate()
         .map(|(i, source)| source.filter(|_| i > 0).and_then(|row| break_gap(block, lines, row)))
@@ -114,7 +146,7 @@ pub fn draft_wraps(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<Op
 ///
 /// [`BlockStyle::list`]: super::super::BlockStyle::list
 pub fn draft_line_count(text: &str) -> usize {
-    text.replace("\r\n", "\n").chars().filter(|c| row_break(*c)).count().saturating_add(1)
+    draft_lines(&list_text(text)).len()
 }
 
 /// For each line of `draft` (a draft of `block`'s editor text), whether the rewrite writes it as
@@ -122,8 +154,9 @@ pub fn draft_line_count(text: &str) -> usize {
 /// such a list. The one rule [`list_indents`] lays lines out by, so what the list's numbering
 /// counts is what the page then has as items.
 pub fn list_items(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<bool> {
-    let items = list_indents(block, lines, draft, &[], |_| Ok(0.0)).ok().flatten().map(|layout| layout.lines.iter().map(|line| line.item).collect());
-    items.unwrap_or_else(|| vec![false; draft_lines(draft).len()])
+    let draft = list_text(draft);
+    let items = list_indents(block, lines, &draft, &[], |_| Ok(0.0)).ok().flatten().map(|layout| layout.lines.iter().map(|line| line.item).collect());
+    items.unwrap_or_else(|| vec![false; draft_lines(&draft).len()])
 }
 
 /// Whether `block` has a list item this app set (`/PCItem`): its list goes on with Enter, and
@@ -202,6 +235,7 @@ pub(crate) fn list_indents(
 ) -> Result<Option<ListLayout>, EditError> {
     let rows = draft_lines(draft);
     let sources = line_sources(block, draft, &rows);
+    let typed_here = typed_lines(block, &rows, &sources);
     let first_run = |row: usize| block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i));
     let left = |row: usize| block.rows.get(row).and_then(|r| row_rect(r, lines)).map(|r| r[0] - block.rect[0]);
     let source_left = |line: usize| sources.get(line).copied().flatten().and_then(left);
@@ -269,7 +303,9 @@ pub(crate) fn list_indents(
             _ => None,
         };
         let first = source_left(i).or(under.map(|(first, ..)| first)).unwrap_or(0.0);
-        let item = if set_here || on_page || (typed && had_items) {
+        // A line the draft added under a list is an item of it (as Enter makes one).
+        let typed_item = had_items && typed_here.get(i).copied().unwrap_or(false);
+        let item = if set_here || on_page || typed_item {
             let hang = marker_width(range.start..range.start.saturating_add(glued))?;
             if !hang.is_finite() {
                 return Err(EditError::Invalid("the list marker's width can't be measured".into()));

@@ -15,7 +15,7 @@
 
 use std::ops::Range;
 
-pub use pdfcraft_edit::text::{ListMarker, MAX_LIST_NUMBER, draft_line_count, draft_wraps, has_list_items, list_items, list_marker};
+pub use pdfcraft_edit::text::{ListMarker, MAX_LIST_NUMBER, draft_line_count, draft_wraps, has_list_items, list_items, list_marker, list_text};
 
 /// A kind of list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,11 +86,6 @@ impl<'a> Rows<'a> {
         }
         line
     }
-
-    /// Which lines continue the one above as a wrap.
-    fn all_wrapped(&self) -> Vec<bool> {
-        (0..self.lines.len()).map(|line| self.wrapped(line)).collect()
-    }
 }
 
 /// `range` (UTF-8 bytes of `text`) clamped to it and to whole characters, its ends in order.
@@ -160,8 +155,29 @@ impl PageLines<'_> {
     }
 }
 
+/// Of the page's paragraph boxes `blocks` after a press was applied, the one that holds the lines
+/// it set: `pressed` names them among the lines of `text`, the text the press sent, and `rect`
+/// is where the paragraph was. A list set on rows under a paragraph's first row is read back as a
+/// box of its own (an item joins only a box with items of its list, #2564). The box that has every
+/// pressed line among its rows, inside `rect`, else one inside it that has list items.
+pub fn pressed_box(
+    blocks: &[pdfcraft_edit::TextBlock],
+    lines: &[pdfcraft_edit::TextLine],
+    rect: [f64; 4],
+    text: &str,
+    pressed: &[bool],
+) -> Option<usize> {
+    let inside = |r: [f64; 4]| r[0] < rect[2] && rect[0] < r[2] && r[1] < rect[3] && rect[1] < r[3];
+    let wanted: Vec<&str> = text.split('\n').zip(pressed).filter(|(_, on)| **on).map(|(line, _)| line).collect();
+    let with_items = |block: &&pdfcraft_edit::TextBlock| has_list_items(block, lines) && inside(block.rect);
+    let holds =
+        |block: &pdfcraft_edit::TextBlock| !wanted.is_empty() && wanted.iter().all(|line| block.editor_text.split('\n').any(|row| row == *line));
+    blocks.iter().position(|block| with_items(&block) && holds(block)).or_else(|| blocks.iter().position(|block| with_items(&block)))
+}
+
 /// The kind of list the paragraphs of `text` that `range` touches are (see [`set`] for `range`):
-/// `None` when one of them is no item, or they are of both kinds. Blank paragraphs don't count.
+/// `None` when one of them is no item ([`PageLines::items`]: text that only opens like one is
+/// none), or they are of both kinds. Blank paragraphs don't count.
 pub fn kind_in(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>) -> Option<ListKind> {
     let rows = Rows::new(text, page.wraps);
     let paragraphs = rows.paragraphs();
@@ -169,9 +185,9 @@ pub fn kind_in(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>) ->
         .iter()
         .zip(touched(&rows, &paragraphs, text, range))
         .filter(|(_, touched)| *touched)
-        .filter_map(|(paragraph, _)| rows.lines.get(paragraph.start).copied())
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| match list_marker(line) {
+        .filter_map(|(paragraph, _)| rows.lines.get(paragraph.start).map(|line| (paragraph.start, *line)))
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(start, line)| match list_marker(line).filter(|_| page.item(start)) {
             Some((ListMarker::Bullet, _)) => Some(ListKind::Bulleted),
             Some((ListMarker::Number(_), _)) => Some(ListKind::Numbered),
             None => None,
@@ -187,19 +203,23 @@ pub fn kind_in(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>) ->
 /// indent or back. Numbers go on from a numbered item right above, and the numbered items right
 /// below go on from the touched ones, also when those leave the numbering; a line that is no
 /// item ([`PageLines::items`]) ends the numbering and keeps its text. Blank paragraphs stay blank.
-/// Returns the new text and, for each of its lines, whether the press set it (what the rewrite
-/// writes as a list item besides the page's own, [`crate::BlockStyle::list`]); `None` when
-/// nothing changes.
+///
+/// Marker text on a line that is no item is the line's own: a press keeps it. A line that already
+/// reads as the press would write it ("1. A" pressed as the first number) becomes an item as it
+/// is; any other gets the new marker in front ("1. 3. Oktober: Tagung"); `None` takes markers off
+/// items only. Returns the new text and, for each of its lines, whether the press set it (what
+/// the rewrite writes as a list item besides the page's own, [`crate::BlockStyle::list`]); `None`
+/// when nothing changes, neither the text nor which lines are items.
 pub fn set(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>, kind: Option<ListKind>) -> Option<(String, Vec<bool>)> {
     let rows = Rows::new(text, page.wraps);
     let paragraphs = rows.paragraphs();
     let touched = touched(&rows, &paragraphs, text, range);
     let mut out: Vec<String> = Vec::with_capacity(rows.lines.len());
     let mut pressed = vec![false; rows.lines.len()];
-    // The number of the numbered item right above, and whether the items above changed their
-    // place in the numbering, so the numbered items that follow them count on from there.
+    // The number of the numbered item right above: a numbered press counts on from it.
     let mut above: Option<u32> = None;
-    let mut renumber = false;
+    // A line the press makes an item that was none: a change even where the text stays.
+    let mut gains = false;
     for (paragraph, touched) in paragraphs.iter().zip(touched) {
         let first = rows.lines.get(paragraph.start).copied().unwrap_or_default();
         let number = match list_marker(first) {
@@ -211,43 +231,75 @@ pub fn set(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>, kind: 
             out.push(first.to_owned());
             continue;
         }
+        let item = page.item(paragraph.start);
         if touched {
-            let marker = kind.map(|kind| match kind {
+            let Some(kind) = kind else {
+                // Off: an item loses its marker; text that is no item's keeps it.
+                above = None;
+                out.push(if item { remarked(first, None) } else { first.to_owned() });
+                out.extend(rest);
+                continue;
+            };
+            let marker = match kind {
                 ListKind::Bulleted => ListMarker::Bullet,
                 ListKind::Numbered => ListMarker::Number(above.map_or(1, next)),
-            });
-            renumber |= number.is_some() || kind == Some(ListKind::Numbered);
-            if let Some(ListMarker::Number(n)) = marker {
-                above = Some(n);
-            }
+            };
+            above = match marker {
+                ListMarker::Number(n) => Some(n),
+                ListMarker::Bullet => None,
+            };
             if let Some(line) = pressed.get_mut(out.len()) {
                 *line = true;
             }
-            out.push(remarked(first, marker));
+            gains |= !item;
+            out.push(if item {
+                remarked(first, Some(marker))
+            } else if list_marker(first).is_some_and(|(own, _)| own == marker) {
+                first.to_owned()
+            } else {
+                format!("{}{first}", marker.text())
+            });
         } else {
-            match number.filter(|_| page.item(paragraph.start)) {
-                Some(_) if renumber => {
-                    let n = above.map_or(1, next);
-                    above = Some(n);
-                    out.push(remarked(first, Some(ListMarker::Number(n))));
-                }
-                Some(n) => {
-                    above = Some(n);
-                    out.push(first.to_owned());
-                }
-                // A paragraph that is no numbered item ends the numbering above it, and keeps its
-                // text: a blank one, a bulleted item, plain text, and text that only opens like
-                // an item.
-                None => {
-                    (above, renumber) = (None, false);
-                    out.push(first.to_owned());
-                }
-            }
+            // A numbered item goes on with the numbering; any other paragraph ends it.
+            above = number.filter(|_| item);
+            out.push(first.to_owned());
         }
         out.extend(rest);
     }
     let new = out.join("\n");
-    (new != text).then_some((new, pressed))
+    // The numbering runs over the page's items and the ones the press set.
+    let items: Vec<bool> = (0..pressed.len()).map(|line| page.item(line) || pressed.get(line).copied().unwrap_or(false)).collect();
+    let new = renumber(&new, PageLines { wraps: page.wraps, items: &items }).unwrap_or(new);
+    (new != text || gains).then_some((new, pressed))
+}
+
+/// The numbered items of `text` numbered one after another, as a word processor numbers its
+/// lists: in each run of numbered items (paragraphs that are items, [`PageLines::items`], one
+/// right under the other), the first keeps its number and every one after it takes the number
+/// after the one above. A paragraph that is no numbered item ends the run: a bulleted item, a
+/// blank or plain one, and text that only opens like an item ("7. Juli: Fest"), which is never
+/// changed. The rows a paragraph wraps onto are no paragraphs, so joining one changes no number.
+/// After every edit of a list (a press, Enter, Backspace, Delete, cut, paste, joining rows) the
+/// numbers are this again. `None` when they already are.
+pub fn renumber(text: &str, page: PageLines<'_>) -> Option<String> {
+    let rows = Rows::new(text, page.wraps);
+    let mut lines: Vec<String> = rows.lines.iter().map(|line| (*line).to_owned()).collect();
+    let mut above: Option<u32> = None;
+    for paragraph in rows.paragraphs() {
+        let Some(line) = lines.get_mut(paragraph.start) else { continue };
+        above = match list_marker(line).filter(|_| page.item(paragraph.start)) {
+            Some((ListMarker::Number(own), _)) => {
+                let n = above.map_or(own, next);
+                if n != own {
+                    *line = remarked(line, Some(ListMarker::Number(n)));
+                }
+                Some(n)
+            }
+            _ => None,
+        };
+    }
+    let new = lines.join("\n");
+    (new != text).then_some(new)
 }
 
 /// The list buttons: the touched paragraphs become items of `kind`, or plain paragraphs again
@@ -257,27 +309,10 @@ pub fn toggle(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>, kin
     set(text, page, range, on.then_some(kind))
 }
 
-/// The numbered items after line `after` of `lines`, numbered on from `n`: up to the first
-/// paragraph that is no numbered item. `wrapped` says which lines continue the one above, `items`
-/// which are items ([`PageLines::items`]).
-fn renumber_after(lines: &mut [String], wrapped: &[bool], items: &[bool], after: usize, mut n: u32) {
-    for line in after.saturating_add(1)..lines.len() {
-        if wrapped.get(line).copied().unwrap_or(false) {
-            continue;
-        }
-        let Some(text) = lines.get_mut(line) else { break };
-        if !items.get(line).copied().unwrap_or(false) || !matches!(list_marker(text), Some((ListMarker::Number(_), _))) {
-            break;
-        }
-        *text = remarked(text, Some(ListMarker::Number(n)));
-        n = next(n);
-    }
-}
-
 /// Enter at byte `caret` of `text`, in a list item: the text with the next item started there, and
-/// where the caret goes. The text after the caret moves into the new item, and the numbered items
-/// below count on. In an item that is nothing but its marker, the marker goes instead: the list
-/// ends there, and the items below take its number. `None` where Enter is an ordinary line break:
+/// where the caret goes. The text after the caret moves into the new item, and the numbers count
+/// on ([`renumber`]). In an item that is nothing but its marker, the marker goes instead: the list
+/// ends there. `None` where Enter is an ordinary line break:
 /// outside an item ([`PageLines::items`]), or inside an item's marker.
 pub fn enter(text: &str, page: PageLines<'_>, caret: usize) -> Option<(String, usize)> {
     let caret = span(text, &(caret..caret)).start;
@@ -291,15 +326,17 @@ pub fn enter(text: &str, page: PageLines<'_>, caret: usize) -> Option<(String, u
         return None;
     }
     let mut lines: Vec<String> = rows.lines.iter().map(|line| (*line).to_owned()).collect();
-    let mut wrapped = rows.all_wrapped();
+    let mut wraps: Vec<Option<usize>> = (0..rows.lines.len()).map(|line| rows.wrapped(line).then_some(1)).collect();
     let mut items = page.all_items(&rows);
-    let alone = !wrapped.get(item.saturating_add(1)).copied().unwrap_or(false);
+    let alone = !rows.wrapped(item.saturating_add(1));
     if alone && first.get(len..).is_some_and(|body| body.trim().is_empty()) {
         *lines.get_mut(item)? = String::new();
-        if let ListMarker::Number(n) = marker {
-            renumber_after(&mut lines, &wrapped, &items, item, n);
+        if let Some(slot) = items.get_mut(item) {
+            *slot = false;
         }
-        return Some((lines.join("\n"), start));
+        let text = lines.join("\n");
+        let text = renumber(&text, PageLines { wraps: &wraps, items: &items }).unwrap_or(text);
+        return Some((text, start));
     }
     let marker = match marker {
         ListMarker::Bullet => ListMarker::Bullet,
@@ -310,18 +347,16 @@ pub fn enter(text: &str, page: PageLines<'_>, caret: usize) -> Option<(String, u
     let opened = marker.text();
     let caret = caret.saturating_add(1).saturating_add(opened.len());
     lines.insert(line.saturating_add(1), format!("{opened}{tail}"));
-    wrapped.insert(line.saturating_add(1), false);
+    wraps.insert(line.saturating_add(1), None);
     items.insert(line.saturating_add(1), true);
-    if let ListMarker::Number(n) = marker {
-        renumber_after(&mut lines, &wrapped, &items, line.saturating_add(1), next(n));
-    }
-    Some((lines.join("\n"), caret))
+    let text = lines.join("\n");
+    Some((renumber(&text, PageLines { wraps: &wraps, items: &items }).unwrap_or(text), caret))
 }
 
 /// Backspace at byte `caret` of `text`, right after a list item's marker: the text with the
-/// marker taken off, the numbered items below taking its number, and where the caret goes (the
-/// line's start). `None` anywhere else, and in a line that is no item ([`PageLines::items`]),
-/// where Backspace deletes a character.
+/// marker taken off, and where the caret goes (the line's start). The paragraph is no numbered
+/// item then, so the items below start a run of their own ([`renumber`]). `None` anywhere else,
+/// and in a line that is no item ([`PageLines::items`]), where Backspace deletes a character.
 pub fn backspace(text: &str, page: PageLines<'_>, caret: usize) -> Option<(String, usize)> {
     let caret = span(text, &(caret..caret)).start;
     let rows = Rows::new(text, page.wraps);
@@ -330,74 +365,14 @@ pub fn backspace(text: &str, page: PageLines<'_>, caret: usize) -> Option<(Strin
         return None;
     }
     let start = rows.starts.get(line).copied()?;
-    let (marker, len) = list_marker(rows.lines.get(line).copied()?)?;
+    let (_, len) = list_marker(rows.lines.get(line).copied()?)?;
     if caret != start.saturating_add(len) {
         return None;
     }
     let mut lines: Vec<String> = rows.lines.iter().map(|line| (*line).to_owned()).collect();
-    let wrapped = rows.all_wrapped();
-    let items = page.all_items(&rows);
     let item = lines.get_mut(line)?;
     *item = remarked(item, None);
-    if let ListMarker::Number(n) = marker {
-        renumber_after(&mut lines, &wrapped, &items, line, n);
-    }
     Some((lines.join("\n"), start))
-}
-
-/// The number of the numbered paragraph byte `at` of `text` is in, if it is in one.
-fn number_at(text: &str, wraps: &[Option<usize>], at: usize) -> Option<u32> {
-    let at = span(text, &(at..at)).start;
-    let rows = Rows::new(text, wraps);
-    match list_marker(rows.lines.get(rows.paragraph_start(rows.line_at(at))).copied()?)? {
-        (ListMarker::Number(n), _) => Some(n),
-        (ListMarker::Bullet, _) => None,
-    }
-}
-
-/// A deletion (Backspace, Delete, Cut) at byte `caret` turned `before` (with its line wraps) into
-/// `text`: the numbered items count on again, the one the caret is in from a numbered item right
-/// above it, or from the number the paragraph the deletion started in had, and the ones below
-/// from it. Only a deletion that took a line break with it (a row or an item deleted, two joined)
-/// renumbers, and only items ([`PageLines::items`]): a digit deleted inside a marker is a
-/// correction of it. Returns the text and where the caret is in it, or `None` when nothing
-/// changes.
-pub fn renumber_after_delete(before: (&str, &[Option<usize>]), text: &str, page: PageLines<'_>, caret: usize) -> Option<(String, usize)> {
-    let (old, old_wraps) = before;
-    if old.matches('\n').count() <= text.matches('\n').count() {
-        return None;
-    }
-    let caret = span(text, &(caret..caret)).start;
-    let rows = Rows::new(text, page.wraps);
-    let item = rows.paragraph_start(rows.line_at(caret));
-    let first_line = rows.lines.get(item).copied()?;
-    let start = rows.starts.get(item).copied()?;
-    let (ListMarker::Number(own), len) = list_marker(first_line)? else { return None };
-    if !page.item(item) {
-        return None;
-    }
-    let above = item
-        .checked_sub(1)
-        .map(|line| rows.paragraph_start(line))
-        .filter(|line| page.item(*line))
-        .and_then(|line| rows.lines.get(line))
-        .and_then(|line| list_marker(line));
-    let n = match above {
-        Some((ListMarker::Number(above), _)) => next(above),
-        _ => number_at(old, old_wraps, caret).unwrap_or(own),
-    };
-    let mut lines: Vec<String> = rows.lines.iter().map(|line| (*line).to_owned()).collect();
-    let renumbered = remarked(first_line, Some(ListMarker::Number(n)));
-    // A caret past the marker moves with the text after it; one in the marker stays in the line.
-    let caret = if caret >= start.saturating_add(len) {
-        caret.saturating_add(renumbered.len()).saturating_sub(first_line.len())
-    } else {
-        caret.min(start.saturating_add(renumbered.len()))
-    };
-    *lines.get_mut(item)? = renumbered;
-    renumber_after(&mut lines, &rows.all_wrapped(), &page.all_items(&rows), item, next(n));
-    let new = lines.join("\n");
-    (new != text).then_some((new, caret))
 }
 
 #[cfg(test)]
@@ -442,7 +417,9 @@ mod tests {
         let plain = "Apples\nPears\n\nPlums";
         let bullets = set(plain, &[], None, Some(ListKind::Bulleted)).unwrap();
         assert_eq!(bullets, "• Apples\n• Pears\n\n• Plums");
-        assert_eq!(kind_in(&bullets, PageLines::default(), None), Some(ListKind::Bulleted));
+        assert_eq!(kind_in(&bullets, PageLines { wraps: &[], items: &marked(&bullets, &[]) }, None), Some(ListKind::Bulleted));
+        // Markers the page has as no items' are no list.
+        assert_eq!(kind_in(&bullets, PageLines::default(), None), None);
         // The other kind replaces the markers, and counts on past the blank paragraph.
         let numbers = set(&bullets, &[], None, Some(ListKind::Numbered)).unwrap();
         assert_eq!(numbers, "1. Apples\n2. Pears\n\n3. Plums");
@@ -473,7 +450,7 @@ mod tests {
         let both = set(text, &wraps, Some(&(caret..ends + 1)), Some(ListKind::Numbered)).unwrap();
         assert_eq!(both, "1. A paragraph that\nwraps onto a\nthird row\n2. Another one");
         // Its wrapped rows don't count as paragraphs of their own, with or without the kind.
-        assert_eq!(kind_in(&both, PageLines { wraps: &wraps, items: &[] }, None), Some(ListKind::Numbered));
+        assert_eq!(kind_in(&both, PageLines { wraps: &wraps, items: &marked(&both, &wraps) }, None), Some(ListKind::Numbered));
         assert_eq!(set(&both, &wraps, None, None).as_deref(), Some(text));
     }
 
@@ -484,28 +461,43 @@ mod tests {
         let numbered = set(text, &[], Some(&(caret..caret)), Some(ListKind::Numbered)).unwrap();
         // The list after the blank paragraph is another list: it keeps its numbers.
         assert_eq!(numbered, "1. One\n2. Two\n3. Three\n\n7. Unrelated");
-        // An item taken out of the numbering: the ones below close the gap.
+        // An item taken out of the numbering ends its run: the item below starts one of its own,
+        // with the number it has.
         let caret = numbered.find("Two").unwrap();
-        assert_eq!(set(&numbered, &[], Some(&(caret..caret)), None).as_deref(), Some("1. One\nTwo\n2. Three\n\n7. Unrelated"));
-        assert_eq!(set(&numbered, &[], Some(&(caret..caret)), Some(ListKind::Bulleted)).as_deref(), Some("1. One\n• Two\n2. Three\n\n7. Unrelated"));
+        assert_eq!(set(&numbered, &[], Some(&(caret..caret)), None).as_deref(), Some("1. One\nTwo\n3. Three\n\n7. Unrelated"));
+        assert_eq!(set(&numbered, &[], Some(&(caret..caret)), Some(ListKind::Bulleted)).as_deref(), Some("1. One\n• Two\n3. Three\n\n7. Unrelated"));
         // Bullets on a plain paragraph above a numbered list leave that list's numbers alone.
         let above = "Heading\n4. Four\n5. Five";
         assert_eq!(set(above, &[], Some(&(0..0)), Some(ListKind::Bulleted)).as_deref(), Some("• Heading\n4. Four\n5. Five"));
     }
 
-    /// Lines that are no items keep their text byte for byte, whatever they open with: a press,
-    /// Enter, Backspace and a deletion renumber only items.
+    /// Lines that are no items keep their text byte for byte, whatever they open with: a press
+    /// and Enter renumber only items, Enter and Backspace are ordinary keys outside them, and a
+    /// press never strips or replaces marker text that is no item's.
     #[test]
     fn a_line_that_is_no_item_keeps_its_text() {
         let page = |items: &'static [bool]| PageLines { wraps: &[], items };
-        // A number under a plain paragraph: the press numbers the paragraph, not the date.
-        let set = |text: &str, items, line: &str, kind| {
+        let press = |text: &str, items, line: &str, kind| {
             let caret = text.find(line).unwrap();
-            super::set(text, page(items), Some(&(caret..caret)), Some(kind))
+            super::set(text, page(items), Some(&(caret..caret)), kind)
         };
-        assert_eq!(set("Apples\n1. Pears", &[false, false], "Apples", ListKind::Numbered), Some(("1. Apples\n1. Pears".into(), vec![true, false])));
-        let numbered = set("1. Einleitung\nText\n2. Oktober: Tagung", &[true, false, false], "Text", ListKind::Numbered);
+        // A number under a plain paragraph, and one under a list's own items: the press numbers
+        // the paragraph pressed on, not the date.
+        assert_eq!(
+            press("Apples\n1. Pears", &[false, false], "Apples", Some(ListKind::Numbered)),
+            Some(("1. Apples\n1. Pears".into(), vec![true, false]))
+        );
+        let numbered = press("1. Einleitung\nText\n2. Oktober: Tagung", &[true, false, false], "Text", Some(ListKind::Numbered));
         assert_eq!(numbered.map(|(text, _)| text).as_deref(), Some("1. Einleitung\n2. Text\n2. Oktober: Tagung"));
+        // Pressed on: a date gets the marker in front, never in place of its number.
+        let date = "3. Oktober: Tagung";
+        assert_eq!(press(date, &[false], date, Some(ListKind::Numbered)), Some(("1. 3. Oktober: Tagung".into(), vec![true])));
+        assert_eq!(press(date, &[false], date, Some(ListKind::Bulleted)).map(|(text, _)| text).as_deref(), Some("• 3. Oktober: Tagung"));
+        assert_eq!(press(date, &[false], date, None), None);
+        // A list written elsewhere that already reads as the press writes it becomes items as it is.
+        let foreign = "1. A\n2. B";
+        assert_eq!(super::set(foreign, page(&[false, false]), None, Some(ListKind::Numbered)), Some((foreign.into(), vec![true, true])));
+        assert_eq!(super::toggle(foreign, page(&[false, false]), None, ListKind::Numbered).map(|(text, _)| text).as_deref(), Some(foreign));
         // Enter goes on with the items, up to the date.
         let (text, caret) = at("1. A|\n2. B\n5. Mai: Fest");
         assert_eq!(enter(&text, page(&[true, true, false]), caret).map(shown).as_deref(), Some("1. A\n2. |\n3. B\n5. Mai: Fest"));
@@ -514,9 +506,6 @@ mod tests {
         assert_eq!(enter(&text, page(&[false]), caret), None);
         let (text, caret) = at("3. |Oktober");
         assert_eq!(backspace(&text, page(&[false]), caret), None);
-        // A plain line deleted between the list and a date: the date keeps its number.
-        let (text, caret) = at("1. A\n2. B|\n7. Juli: Fest");
-        assert_eq!(renumber_after_delete(("1. A\n2. B\nPlain\n7. Juli: Fest", &[]), &text, page(&[true, true, false]), caret), None);
     }
 
     #[test]
@@ -526,8 +515,9 @@ mod tests {
         assert_eq!(keyed(enter, "1. On|e\n2. Two\nplain\n2. Other", &[]).as_deref(), Some("1. On\n2. |e\n3. Two\nplain\n2. Other"));
         // In a row the item wrapped onto, the new item starts there, in the same list.
         assert_eq!(keyed(enter, "1. One that\nwraps| on\n2. Two", &[None, Some(1), None]).as_deref(), Some("1. One that\nwraps\n2. | on\n3. Two"));
-        // An item that is nothing but its marker ends the list; the items below take its number.
-        assert_eq!(keyed(enter, "1. One\n2. |\n3. Three", &[]).as_deref(), Some("1. One\n|\n2. Three"));
+        // An item that is nothing but its marker ends the list; the items below start a run of
+        // their own.
+        assert_eq!(keyed(enter, "1. One\n2. |\n3. Three", &[]).as_deref(), Some("1. One\n|\n3. Three"));
         assert_eq!(keyed(enter, "• |", &[]).as_deref(), Some("|"));
         // An ordinary line break: outside an item, inside its marker, and in a row that is no
         // wrap of the item above it.
@@ -537,8 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn backspace_after_the_marker_takes_it_off_and_the_items_below_take_its_number() {
-        assert_eq!(keyed(backspace, "1. One\n2. |Two\n3. Three", &[]).as_deref(), Some("1. One\n|Two\n2. Three"));
+    fn backspace_after_the_marker_takes_it_off_and_renumbers_nothing() {
+        assert_eq!(keyed(backspace, "1. One\n2. |Two\n3. Three", &[]).as_deref(), Some("1. One\n|Two\n3. Three"));
         assert_eq!(keyed(backspace, "• |One", &[]).as_deref(), Some("|One"));
         // Anywhere else Backspace deletes a character: in the text, in the marker, at the line's
         // start, and in a wrapped row that happens to open like an item.
@@ -548,22 +538,20 @@ mod tests {
         assert_eq!(keyed(backspace, "• One that\n2. |wraps", &[None, Some(1)]), None);
     }
 
+    /// After any edit, a run of numbered items numbers one after another from its first item,
+    /// and nothing else changes: a deleted item closes its gap, a digit deleted inside a marker
+    /// is counted back, a line that is no item ("7. Juli: Fest") is never renumbered, and a row an
+    /// item wraps onto is no item, also when it opens like one or is joined to it.
     #[test]
-    fn deleting_or_joining_items_closes_the_gap_in_the_numbers() {
-        let delete = |before: &str, after: &str| {
-            let (text, caret) = at(after);
-            renumber_after_delete((before, &[]), &text, PageLines { wraps: &[], items: &marked(&text, &[]) }, caret).map(shown)
-        };
-        // Item 2 deleted with its line break: the caret is at the start of what was item 3.
-        assert_eq!(delete("1. One\n2. Two\n3. Three\n4. Four", "1. One\n|3. Three\n4. Four").as_deref(), Some("1. One\n|2. Three\n3. Four"));
-        // Item 2's line break deleted: it joined item 1, and item 3 follows.
-        assert_eq!(delete("1. One\n2. Two\n3. Three", "1. One|2. Two\n3. Three").as_deref(), Some("1. One|2. Two\n2. Three"));
-        // A caret after a marker that gets shorter stays with its text.
-        assert_eq!(delete("9. Nine\n10. Ten\n11. Eleven", "9. Nine\n11. El|even").as_deref(), Some("9. Nine\n10. El|even"));
-        // Item 1 deleted with its line break: the list still starts at 1.
-        assert_eq!(delete("1. One\n2. Two\n3. Three", "|2. Two\n3. Three").as_deref(), Some("|1. Two\n2. Three"));
-        // Backspace inside "10." is a correction of the number: it stays as typed.
-        assert_eq!(delete("9. Nine\n10. Ten", "9. Nine\n1|. Ten"), None);
+    fn a_run_of_items_numbers_one_after_another_and_nothing_else() {
+        let run = |text: &str, wraps: &[Option<usize>], items: &[bool]| renumber(text, PageLines { wraps, items });
+        let gap = "1. One\n3. Three\n4. Four";
+        assert_eq!(run(gap, &[], &marked(gap, &[])).as_deref(), Some("1. One\n2. Three\n3. Four"));
+        assert_eq!(run("9. Nine\n1. Ten", &[], &[true, true]).as_deref(), Some("9. Nine\n10. Ten"));
+        assert_eq!(run("5. Five\n9. Nine", &[], &[true, true]).as_deref(), Some("5. Five\n6. Nine"));
+        assert_eq!(run("1. A\n2. B\n7. Juli: Fest", &[], &[true, true, false]), None);
+        assert_eq!(run("1. One that\n3. Oktober\n2. Two", &[None, Some(1), None], &[true, false, true]), None);
+        assert_eq!(run("1. One that 3. Oktober\n2. Two", &[], &[true, true]), None);
     }
 
     #[test]

@@ -1005,7 +1005,7 @@ impl Automation {
     /// editor text touches, written as `text_edit` writes the paragraph, with the list's items laid
     /// out at a hanging indent.
     fn text_list(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_list::{ListKind, PageLines, draft_wraps, has_list_items, list_items, set};
+        use pdfcraft_engine::text_list::{ListKind, PageLines, draft_wraps, list_items, list_text, pressed_box, set};
         let name = a.str("list")?;
         let kind = match name {
             "bulleted" => Some(ListKind::Bulleted),
@@ -1023,6 +1023,12 @@ impl Automation {
             // The editor text has a line for every row: the rows a paragraph wraps onto get no
             // marker, and only the page's items (and the lines set here) are renumbered.
             let lines = doc.text_lines(page);
+            // The list counts lines at `\n`; a row that holds another line break can't be told apart.
+            if list_text(&block.editor_text) != block.editor_text {
+                return Err(ToolError::InvalidArgs(format!(
+                    "paragraph {k} has a row with a line break inside it, so its lines can't be told apart; edit it with text_edit first"
+                )));
+            }
             (block.editor_text.clone(), draft_wraps(block, &lines, &block.editor_text), list_items(block, &lines, &block.editor_text), block.rect)
         };
         let range = editor_range(a, &text)?;
@@ -1034,21 +1040,22 @@ impl Automation {
         })?;
         // Only the lines the paragraphs touched open with are set as list items: another line
         // that only opens like one ("3. Oktober: Tagung") stays as it is.
-        let lines: Vec<usize> = lines.iter().enumerate().filter(|(_, on)| **on).map(|(line, _)| line).collect();
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": listed, "list": lines });
+        let set_lines: Vec<usize> = lines.iter().enumerate().filter(|(_, on)| **on).map(|(line, _)| line).collect();
+        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": listed, "list": set_lines });
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),
         };
         // A list set on rows under the paragraph's first row is read back as a box of its own (an
-        // item joins only a box with items of its list, #2564): the result, and the paragraph's
-        // number, follow the box that holds the list.
+        // item joins only a box with items of its list, #2564): the result follows the box that
+        // holds the list, and its number reaches that box: the listed number, which now names it,
+        // or with no listing of the page, the box's place on it.
         if out.get("paragraph").is_none() && kind.is_some() {
             let doc = self.doc(a)?;
-            let (id, copy, after, lines) = (doc.id, doc.allows_copying(), doc.text_blocks(page), doc.text_lines(page));
-            let overlaps = |r: [f64; 4]| r[0] < rect[2] && rect[0] < r[2] && r[1] < rect[3] && rect[1] < r[3];
-            if let Some(block) = after.iter().find(|block| has_list_items(block, &lines) && overlaps(block.rect)) {
-                out["paragraph"] = json!({ "lines": block.lines.len(), "font": block.base_font });
+            let (id, copy, after, page_lines) = (doc.id, doc.allows_copying(), doc.text_blocks(page), doc.text_lines(page));
+            if let Some((index, block)) = pressed_box(&after, &page_lines, rect, &listed, &lines).and_then(|index| Some((index, after.get(index)?))) {
+                let number = if self.listed.contains_key(&(id, page)) { k } else { i64::try_from(index).unwrap_or(i64::MAX).saturating_add(1) };
+                out["paragraph"] = json!({ "lines": block.lines.len(), "font": block.base_font, "number": number });
                 if copy {
                     out["paragraph"]["text"] = json!(block.text);
                 }

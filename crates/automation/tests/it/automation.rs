@@ -5052,23 +5052,52 @@ fn a_list_through_tools_numbers_paragraphs_not_their_wrapped_rows() {
 }
 
 /// text_list on the paragraphs under a box's first row: the list reads back as a box of its own
-/// (an item joins only a box with items, #2564), and the result follows that box: it names it,
-/// and no listed paragraph goes stale.
+/// (an item joins only a box with items, #2564), and the result follows that box. Its number
+/// reaches the list in a next call: the listed number with a listing of the page, the box's place
+/// without one.
 #[test]
 fn a_list_set_under_a_first_row_is_followed_by_the_result() {
     let dir = workdir("text-list-intro");
     let mut a = auto(&dir);
-    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     let text = "Intro\nApples\nPears";
-    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": text, "paragraph_spacing": 0 }));
-    let listed = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
-    assert_eq!(listed["paragraphs"][0]["editor_text"], text, "{listed}");
     let start = text.find("Apples").unwrap();
-    let r = ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "bulleted", "range": [start, text.len()] }));
-    assert_eq!((r["paragraph"]["text"].as_str(), r.get("stale_paragraphs")), (Some("• Apples • Pears"), None), "{r}");
-    let after = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
-    let boxes: Vec<&str> = after["paragraphs"].as_array().unwrap().iter().filter_map(|p| p["editor_text"].as_str()).collect();
-    assert_eq!(boxes, ["Intro", "• Apples\n• Pears"]);
+    for listing in [true, false] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": text, "paragraph_spacing": 0 }));
+        if listing {
+            let listed = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+            assert_eq!(listed["paragraphs"][0]["editor_text"], text, "{listed}");
+        }
+        let r = ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "bulleted", "range": [start, text.len()] }));
+        assert_eq!((r["paragraph"]["text"].as_str(), r.get("stale_paragraphs")), (Some("• Apples • Pears"), None), "{r}");
+        // The number the result gives reaches the list.
+        let number = r["paragraph"]["number"].clone();
+        assert_eq!(number, if listing { 1 } else { 2 }, "{r}");
+        ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": number, "list": "numbered" }));
+        let after = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+        let boxes: Vec<&str> = after["paragraphs"].as_array().unwrap().iter().filter_map(|p| p["editor_text"].as_str()).collect();
+        assert_eq!(boxes, ["Intro", "1. Apples\n2. Pears"], "listing: {listing}");
+    }
+}
+
+/// text_edit's list: false, or naming no line, is no list: the page comes out as without it,
+/// byte for byte.
+#[test]
+fn text_edit_with_no_list_line_is_an_edit_without_a_list() {
+    let dir = workdir("text-edit-no-list");
+    let mut a = auto(&dir);
+    let mut bytes = Vec::new();
+    for list in [None, Some(json!(false)), Some(json!([]))] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Apples\nPears", "paragraph_spacing": 0 }));
+        let mut args = json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Apples\nPears!" });
+        if let Some(list) = list {
+            args["list"] = list;
+        }
+        ok(&mut a, "text_edit", args);
+        bytes.push(a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone());
+    }
+    assert!(bytes.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
 /// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space

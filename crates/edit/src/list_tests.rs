@@ -381,3 +381,19 @@ fn a_wrap_marker_does_not_reach_into_the_next_text_object() {
     let blocks = text::text_blocks(&doc, 0).unwrap();
     assert_eq!(blocks.iter().map(|block| block.text.as_str()).collect::<Vec<_>>(), ["Intro text", "• Item"]);
 }
+
+/// The list's line count is the rewrite's: a line break other than `\n` (U+2028 here) starts a
+/// line for both, so a mask counted by [`text::draft_line_count`] names the line it means.
+#[test]
+fn a_list_mask_counts_lines_at_every_row_break() {
+    let mut doc = page("BT /F1 10 Tf 72 700 Td (Apples) Tj ET");
+    let draft = "Apples\u{2028}• Pears";
+    let mut list = vec![false; text::draft_line_count(draft)];
+    if let Some(last) = list.last_mut() {
+        *last = true;
+    }
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &BlockStyle { list, ..Default::default() }).unwrap();
+    let (_, lines) = read(&doc);
+    let item = |text: &str| lines.iter().find(|line| line.text.contains(text)).map(TextLine::is_list_item);
+    assert_eq!((item("Apples"), item("Pears")), (Some(false), Some(true)));
+}

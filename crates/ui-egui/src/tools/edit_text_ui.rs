@@ -98,6 +98,13 @@ pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelect
 /// The rows a paragraph wraps onto stay its rows, without a marker. The selection keeps its place
 /// in the text after the markers. Whether the text changed.
 pub(crate) fn toggle_list(ed: &mut LineEditor, kind: pdfcraft_engine::text_list::ListKind) -> bool {
+    // The list counts lines at `\n`: any other row break in the draft is written as one first.
+    let normalised = pdfcraft_engine::text_list::list_text(&ed.text).into_owned();
+    if normalised != ed.text {
+        let len = normalised.chars().count();
+        ed.selection = ed.selection.map(|s| TextSelection::new(s.anchor.min(len), s.caret.min(len)));
+        ed.text = normalised;
+    }
     let (wraps, items) = ed.list_lines_of(&ed.text);
     let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
     let range = ed.selection.as_ref().map(|s| selected_bytes(&ed.text, s));
@@ -529,16 +536,12 @@ impl LineEditor {
 
     /// After a list press was applied: the paragraph that holds the list. A list set on rows under
     /// a paragraph's first row is read back as a box of its own (an item joins only a box with
-    /// items of its list, #2564), so the editor goes on with that box, the one of `blocks` that has
-    /// list items where the paragraph was. `None` when the paragraph it had still has them, or no
-    /// box does.
+    /// items of its list, #2564), so the editor goes on with that box
+    /// ([`pdfcraft_engine::text_list::pressed_box`]). `None` when the paragraph it had still holds
+    /// the list, or no box does.
     pub(crate) fn list_box(&self, blocks: &[pdfcraft_engine::TextBlock], lines: &[pdfcraft_engine::TextLine]) -> Option<usize> {
-        let has_items = |block: &pdfcraft_engine::TextBlock| pdfcraft_engine::text_list::has_list_items(block, lines);
-        if blocks.get(self.block).is_none_or(has_items) {
-            return None;
-        }
-        let [x0, y0, x1, y1] = self.source_rect.map(f64::from);
-        blocks.iter().position(|block| has_items(block) && block.rect[0] < x1 && x0 < block.rect[2] && block.rect[1] < y1 && y0 < block.rect[3])
+        let rect = self.source_rect.map(f64::from);
+        pdfcraft_engine::text_list::pressed_box(blocks, lines, rect, &self.text, &self.list).filter(|index| *index != self.block)
     }
 
     /// Whether the page has the paragraph as a list the list buttons set, so Enter goes on with it and
@@ -1150,7 +1153,7 @@ struct ParagraphHost<'a> {
     /// Where the laid-out text's top left is on screen.
     origin: Pos2,
     galley: Option<Arc<egui::Galley>>,
-    /// A list key (Enter in an empty item, Backspace after a marker) or a renumbering put the caret
+    /// A list key (Enter in an empty item, Backspace after a marker) put the caret
     /// somewhere other than after what the editor replaced: where the editor has it, and where it is.
     /// The editor's later edits of the same pass are moved by the difference, and its selection is
     /// set to the caret after the pass.
@@ -1238,7 +1241,8 @@ impl ParagraphHost<'_> {
     /// `before` with the chars `range` replaced by `text` as the list does it, and the char the caret
     /// goes to. `None` for an ordinary edit.
     fn list_key(&self, before: &str, range: &Range<usize>, text: &str, kind: EditKind) -> Option<(String, usize)> {
-        if !self.ed.in_list() {
+        // A draft whose rows break at anything but `\n` is no list's: its keys stay ordinary.
+        if !self.ed.in_list() || pdfcraft_engine::text_list::list_text(before) != before {
             return None;
         }
         let (wraps, items) = self.ed.list_lines_of(before);
@@ -1255,21 +1259,21 @@ impl ParagraphHost<'_> {
         let caret = char_of(&listed, caret);
         Some((listed, caret))
     }
+}
 
-    /// After a deletion turned `before` into the paragraph's text, with the caret at char `caret`:
-    /// the numbers of a list that counted on count on again
-    /// ([`pdfcraft_engine::text_list::renumber_after_delete`]), and the char the caret is at then.
-    fn renumbered(&mut self, before: &str, caret: usize) -> Option<usize> {
-        if !self.ed.in_list() {
+impl ParagraphHost<'_> {
+    /// In a paragraph the page has as a list, its runs of numbered items numbered one after another
+    /// again ([`pdfcraft_engine::text_list::renumber`]); the char the caret at char `caret` is at
+    /// then, or `None` when no number changed. Lines that are no items never change.
+    fn renumbered(&mut self, caret: usize) -> Option<usize> {
+        let text = &self.ed.text;
+        if !self.ed.in_list() || pdfcraft_engine::text_list::list_text(text) != *text {
             return None;
         }
-        let now = &self.ed.text;
-        let (old_wraps, _) = self.ed.list_lines_of(before);
-        let (wraps, items) = self.ed.list_lines_of(now);
-        let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
-        let (text, at) = pdfcraft_engine::text_list::renumber_after_delete((before, &old_wraps), now, page, byte_of(now, caret))?;
-        let caret = char_of(&text, at);
-        self.ed.text = text;
+        let (wraps, items) = self.ed.list_lines_of(text);
+        let renumbered = pdfcraft_engine::text_list::renumber(text, pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items })?;
+        let caret = follow_line_starts(text, &renumbered, caret);
+        self.ed.text = renumbered;
         Some(caret)
     }
 }
@@ -1299,10 +1303,12 @@ impl TextEditorHost for ParagraphHost<'_> {
             None => {
                 let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
                 self.ed.text.replace_range(bytes, text);
-                let caret = range.start + kept;
-                if kind == EditKind::Deleted { self.renumbered(&before, caret).unwrap_or(caret) } else { caret }
+                range.start + kept
             }
         };
+        // Every edit of a list leaves its numbers one after another (a deleted item, a cut, a paste,
+        // a joined row), as a word processor does.
+        let caret = self.renumbered(caret).unwrap_or(caret);
         // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
         // two same rows changed.
         let caret_byte = byte_of(&self.ed.text, caret);
