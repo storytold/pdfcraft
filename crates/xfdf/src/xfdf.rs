@@ -656,6 +656,21 @@ pub fn comment_count(text: &str) -> usize {
     comment_nodes(text).iter().filter(|(_, irt, _)| irt.is_none()).count()
 }
 
+/// The pages (0-based) the comments of an XFDF text are on, each once, replies left out: the
+/// pages a paste at their own positions would put a copy on top of its original.
+pub fn comment_pages(text: &str) -> Vec<usize> {
+    let mut pages = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_none()
+            && let Some(page) = node.attr("page").and_then(|p| p.parse::<usize>().ok())
+            && !pages.contains(&page)
+        {
+            pages.push(page);
+        }
+    });
+    pages
+}
+
 /// The box around every comment in an XFDF text, in the pages' user space: [x0, y0, x1, y1],
 /// or `None` without a comment with a rect. What a paste shows hanging on the pointer and centres
 /// on the point: replies, which have no place of their own (some tools still give them a rect, at
