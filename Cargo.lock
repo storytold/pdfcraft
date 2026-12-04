@@ -6205,6 +6205,7 @@ dependencies = [
  "pdfcraft-geom",
  "pdfcraft-model",
  "proptest",
+ "roxmltree 0.21.2",
  "thiserror 2.0.21",
 ]
 
