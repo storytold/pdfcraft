@@ -12,4 +12,5 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-24.04"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       command: cargo test --locked -p pdfcraft-render --lib odd_16bit_image
