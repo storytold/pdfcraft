@@ -196,6 +196,9 @@ pub struct DocView {
     /// Select the replacement page label once if its editor remains focused.
     pub(crate) page_input_reselect: bool,
     pub notice_dismissed: bool,
+    /// The signature state whose notice bar the reader dismissed (#8637): the bar stays
+    /// hidden until that state changes. Holds the key from `sign_ui::banner`.
+    pub signature_dismissed: Option<String>,
     /// The user has been told that the form's scripts were turned off (it is said once).
     pub scripts_off_noted: bool,
     /// The file changed on disk while this document had unsaved changes: the notice bar asks
@@ -618,6 +621,7 @@ impl DocView {
             page_input_draft: false,
             page_input_reselect: false,
             notice_dismissed: false,
+            signature_dismissed: None,
             scripts_off_noted: false,
             disk_changed: false,
             close_requested: false,
@@ -700,6 +704,7 @@ impl DocView {
         fresh.thumbnail_zoom = self.thumbnail_zoom;
         fresh.notice_dismissed = self.notice_dismissed;
         fresh.cut_notice_dismissed = std::mem::take(&mut self.cut_notice_dismissed);
+        fresh.signature_dismissed = self.signature_dismissed.clone();
         fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
         fresh.snapshot = self.snapshot.clone();
         fresh.close_requested = self.close_requested;
@@ -1474,8 +1479,12 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     }
     // The focused field's editor, and the Fill & Sign text being typed, over their pages.
     if let Some(editor) = crate::forms_ui::editor::show(ui, body, session, cx.doc, cx.form, cx.info, cx.today, cx.geometry(body))
-        && *field_arrived
+        && session.forms.focus.is_some()
+        && (*field_arrived || focus::is_focused(ui.ctx(), parts_out.response.id) || ui.memory(|memory| memory.focused().is_none()))
     {
+        // show also reports an editor it just closed; do not request that closed editor's focus.
+        // A field selected while the previous editor commits can miss its arrival report. Complete
+        // that handoff while the page (or no control) owns focus, without taking it from another control.
         // The keys of a field that takes typing are its editor's: it takes the focus over from the field's part.
         focus::request(ui.ctx(), FocusTarget::Id(editor));
     }
