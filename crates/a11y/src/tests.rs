@@ -1927,8 +1927,14 @@ fn checker_reports_each_untagged_annotation_without_copying_shared_dictionaries(
 ///
 /// `/StructParent` keys: 2 is a `/Figure` linking both XObjects by OBJR; 0 is absent, 1 and 3
 /// null, 4 a `/Figure` with no OBJR, 5 an array (the shape a page's key maps to), 6 links both but has no
-/// `/S`, so is no structure element, and 7 sits in a node whose `/Limits` exclude it.
+/// `/S`, so is no structure element, and 7 sits in a node whose `/Limits` exclude it. 8 links both
+/// by dictionaries with no `/Type`, 9 by ones typed `/MCR`, and 10 links both by indirect OBJRs.
 fn loose_xobject_page(content: &str, image: &str, form: &str, form_content: &str) -> Document {
+    loose_xobject_page_in(content, image, form, form_content, "<< /Kids [10 0 R 11 0 R] >>")
+}
+
+/// [`loose_xobject_page`] with object 9, the `/ParentTree` root, replaced by `tree`.
+fn loose_xobject_page_in(content: &str, image: &str, form: &str, form_content: &str, tree: &str) -> Document {
     pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".into(),
@@ -1946,20 +1952,48 @@ fn loose_xobject_page(content: &str, image: &str, form: &str, form_content: &str
                 form_content.len()
             ),
             "<< /Type /StructElem /S /Figure /P 5 0 R /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >>".into(),
-            "<< /Kids [10 0 R 11 0 R] >>".into(),
+            tree.into(),
             // Key 7 lies outside this node's /Limits, so its entry is never read.
             "<< /Limits [0 1] /Nums [1 null 7 8 0 R] >>".into(),
-            "<< /Limits [2 6] /Nums [2 8 0 R 3 null 4 12 0 R 5 [8 0 R] 6 13 0 R] >>".into(),
+            "<< /Limits [2 10] /Nums [2 8 0 R 3 null 4 12 0 R 5 [8 0 R] 6 13 0 R 8 14 0 R 9 15 0 R 10 16 0 R] >>".into(),
             "<< /Type /StructElem /S /Figure /P 5 0 R >>".into(),
             "<< /P 5 0 R /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >>".into(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /K [<< /Obj 6 0 R >> << /Obj 7 0 R >>] >>".into(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /K [<< /Type /MCR /Obj 6 0 R >> << /Type /MCR /Obj 7 0 R >>] >>".into(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /K [17 0 R 18 0 R] >>".into(),
+            "<< /Type /OBJR /Obj 6 0 R >>".into(),
+            "<< /Type /OBJR /Obj 7 0 R >>".into(),
         ],
         "",
     )
 }
 
 /// `/StructParent` entries that link nothing in [`loose_xobject_page`].
-const UNLINKED: [&str; 8] =
-    ["", "/StructParent 0", "/StructParent 1", "/StructParent 3", "/StructParent 4", "/StructParent 5", "/StructParent 6", "/StructParent 7"];
+const UNLINKED: [&str; 10] = [
+    "",
+    "/StructParent 0",
+    "/StructParent 1",
+    "/StructParent 3",
+    "/StructParent 4",
+    "/StructParent 5",
+    "/StructParent 6",
+    "/StructParent 7",
+    "/StructParent 8",
+    "/StructParent 9",
+];
+
+/// `/StructParent` entries that link both XObjects in [`loose_xobject_page`].
+const LINKED: [&str; 2] = ["/StructParent 2", "/StructParent 10"];
+
+#[test]
+fn siblings_whose_limits_exclude_the_key_do_not_use_up_the_lookup() {
+    // 5000 leaves whose /Limits exclude key 2, then the one that holds it.
+    let mut kids: Vec<String> = (0..5000).map(|i| format!("<< /Limits [{0} {0}] /Nums [{0} null] >>", i + 100)).collect();
+    kids.push("<< /Limits [2 2] /Nums [2 8 0 R] >>".into());
+    let tree = format!("<< /Kids [{}] >>", kids.join(" "));
+    let doc = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 2", "", "", &tree);
+    assert_eq!(untagged_findings(&doc), Vec::<String>::new());
+}
 
 fn untagged_findings(doc: &Document) -> Vec<String> {
     let r = checked(doc, &[Rule::TaggedContent]);
@@ -1968,8 +2002,10 @@ fn untagged_findings(doc: &Document) -> Vec<String> {
 
 #[test]
 fn an_image_with_struct_parent_is_tagged_content() {
-    let tagged = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 2", "", "");
-    assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
+    for image in LINKED {
+        let tagged = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", image, "", "");
+        assert_eq!(untagged_findings(&tagged), Vec::<String>::new(), "{image}");
+    }
     for image in UNLINKED {
         let loose = loose_xobject_page("q 10 0 0 10 0 0 cm /Im Do Q", image, "", "");
         assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"], "{image}");
@@ -1978,8 +2014,10 @@ fn an_image_with_struct_parent_is_tagged_content() {
 
 #[test]
 fn a_form_drawing_an_image_with_struct_parent_is_tagged_content() {
-    let tagged = loose_xobject_page("/Fm Do", "/StructParent 2", "", "/Im Do");
-    assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
+    for image in LINKED {
+        let tagged = loose_xobject_page("/Fm Do", image, "", "/Im Do");
+        assert_eq!(untagged_findings(&tagged), Vec::<String>::new(), "{image}");
+    }
     for image in UNLINKED {
         let loose = loose_xobject_page("/Fm Do", image, "", "/Im Do");
         assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"], "{image}");
@@ -1988,8 +2026,10 @@ fn a_form_drawing_an_image_with_struct_parent_is_tagged_content() {
 
 #[test]
 fn a_form_with_struct_parent_is_tagged_content() {
-    let tagged = loose_xobject_page("/Fm Do", "", "/StructParent 2", "/Im Do 0 0 5 5 re f");
-    assert_eq!(untagged_findings(&tagged), Vec::<String>::new());
+    for form in LINKED {
+        let tagged = loose_xobject_page("/Fm Do", "", form, "/Im Do 0 0 5 5 re f");
+        assert_eq!(untagged_findings(&tagged), Vec::<String>::new(), "{form}");
+    }
     for form in UNLINKED {
         let loose = loose_xobject_page("/Fm Do", "", form, "/Im Do 0 0 5 5 re f");
         assert_eq!(untagged_findings(&loose), ["Page 1: 2 untagged content items"], "{form}");

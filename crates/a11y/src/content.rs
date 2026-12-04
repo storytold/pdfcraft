@@ -67,7 +67,7 @@ fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
 impl Walk<'_> {
     /// Whether XObject `r` (dictionary `x`) is a content item itself (ISO 32000-1 §14.7.4.3,
     /// §14.7.4.4): its `/StructParent` key resolves through the parent tree to a structure
-    /// element whose `/K` holds an object reference back to `r`.
+    /// element whose `/K` holds an object reference (`/Type /OBJR`, §14.7.4.3) back to `r`.
     fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
         let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
         let doc = self.doc;
@@ -81,7 +81,12 @@ impl Walk<'_> {
                 Some(k) => vec![k],
                 None => Vec::new(),
             };
-            kids.iter().any(|k| doc.resolve(k).as_dict().and_then(|d| d.get(b"Obj")).and_then(Object::as_ref) == Some(r))
+            kids.iter().any(|k| {
+                doc.resolve(k).as_dict().is_some_and(|d| {
+                    d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false)
+                        && d.get(b"Obj").and_then(Object::as_ref) == Some(r)
+                })
+            })
         })
     }
 
