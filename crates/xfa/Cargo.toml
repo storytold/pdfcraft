@@ -11,8 +11,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-craft-xfa = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8fc3da018eacd8c7043f1e04225194b1b517d122" }
+craft-xfa = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "e28077995573cd972b15f40acd23ec1ff25cbab3" }
 pdfcraft-cos = { workspace = true }
+pdfcraft-model = { workspace = true }
 pdfcraft-fonts = { workspace = true }
 craft-xml = { workspace = true }
 base64 = "0.23"
