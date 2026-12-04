@@ -52,11 +52,12 @@ use blocks::{kept_words, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
 use editor::{builtin_thai_choice, layout_draft};
 use fallback::{
-    MAX_TYPE3_GLYPHS, Type3Glyph, fallback_face, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font, source_encodes,
-    source_family, source_program, source_show, source_space, source_width, type3_faces, type3_glyph, write_type3_glyphs,
+    MAX_TYPE3_GLYPHS, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font, source_encodes, source_family, source_program,
+    source_show, source_space, source_width,
 };
 #[cfg(test)]
 pub(crate) use fallback::{SOURCE_SPACE_CALLS, take_source_character_measurements};
+pub(crate) use fallback::{Type3Fallback, Type3Glyph, fallback_face, type3_faces, type3_glyph, write_type3_glyphs};
 #[cfg(test)]
 use fallback::{add_type3_font, is_type3_fallback};
 pub(crate) use fallback::{glyph_path, type3_font_dict, unique_font_name};
@@ -364,6 +365,59 @@ mod tests {
     }
 
     #[test]
+    fn decomposed_hangul_is_composed_into_syllables() {
+        use fallback::{compose_hangul, composed_offset};
+        // 한글 as conjoining jamo (L V T, L V T), with Latin around it.
+        let nfd = "A \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} B";
+        let (nfc, map) = compose_hangul(nfd).unwrap();
+        assert_eq!(nfc, "A 한글 B");
+        // Boundaries outside the jamo keep their place; a folded jamo maps to its syllable's end.
+        assert_eq!(composed_offset(&map, 0), 0);
+        assert_eq!(composed_offset(&map, 2), 2);
+        assert_eq!(composed_offset(&map, 5), 5);
+        assert_eq!(composed_offset(&map, 11), 5);
+        assert_eq!(composed_offset(&map, nfd.len()), nfc.len());
+        // Not a char boundary: the boundary before it.
+        assert_eq!(composed_offset(&map, 3), 2);
+        // L V without a trailing consonant, and an LV syllable taking a T.
+        assert_eq!(compose_hangul("\u{1100}\u{1161}").map(|(s, _)| s).as_deref(), Some("가"));
+        assert_eq!(compose_hangul("가\u{11A8}").map(|(s, _)| s).as_deref(), Some("각"));
+        // Nothing to compose: precomposed text, lone jamo, a T after an LVT syllable, compatibility jamo.
+        for text in ["한글 PDF", "\u{1100}", "\u{1161}\u{11A8}", "각\u{11A8}", "ㄱㅏ", ""] {
+            assert!(compose_hangul(text).is_none(), "{text:?}");
+        }
+        // The edges of the jamo ranges: the last L, V and T compose; one past them does not.
+        assert_eq!(compose_hangul("\u{1112}\u{1175}\u{11C2}").map(|(s, _)| s).as_deref(), Some("\u{D7A3}"));
+        assert!(compose_hangul("\u{1113}\u{1161}").is_none());
+        assert!(compose_hangul("\u{1112}\u{1176}").is_none());
+    }
+
+    /// A style range over part of a decomposed syllable styles the whole syllable instead of
+    /// becoming empty; two ranges sharing a syllable leave it to the first; source runs still cover
+    /// the composed text in order, a syllable taking its first jamo's run.
+    #[test]
+    fn ranges_and_runs_over_decomposed_hangul_follow_whole_syllables() {
+        use fallback::{compose_hangul, composed_ranges, composed_sources};
+        // "A 한글 B": A, space (0..2), 한 as 2..5 5..8 8..11, 글 as 11..14 14..17 17..20, " B" 20..22.
+        let nfd = "A \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} B";
+        let (nfc, map) = compose_hangul(nfd).unwrap();
+        assert_eq!(nfc, "A 한글 B");
+        let one = |r: std::ops::Range<usize>| composed_ranges(&map, &[r]).swap_remove(0);
+        assert_eq!(one(5..8), 2..5, "the vowel alone styles 한");
+        assert_eq!(one(8..11), 2..5, "the final consonant alone styles 한");
+        assert_eq!(one(2..5), 2..5, "the initial alone styles 한");
+        assert_eq!(one(5..14), 2..8, "part of 한 and part of 글 style both");
+        assert_eq!(one(21..22), 9..10, "B keeps its place");
+        assert_eq!(one(5..5), 5..5, "an empty range stays empty");
+        // Two ranges in one syllable: the first keeps it, the second is left with nothing.
+        assert_eq!(composed_ranges(&map, &[2..5, 5..8]), [2..5, 5..5]);
+        assert_eq!(composed_ranges(&map, &[5..8, 2..5]), [5..5, 2..5], "the one that starts first, wherever it is listed");
+        assert_eq!(composed_ranges(&map, &[8..11, 0..2]), [2..5, 0..2], "the order given is kept");
+        assert_eq!(composed_sources(&map, &[(0..5, 0), (5..22, 1)]), [(0..5, 0), (5..10, 1)]);
+        assert_eq!(composed_sources(&map, &[(0..2, 0), (2..5, 1), (5..11, 2), (11..22, 3)]), [(0..2, 0), (2..5, 1), (5..10, 3)]);
+    }
+
+    #[test]
     fn fallback_face_moves_on_when_the_best_face_lacks_a_character() {
         static JPAN: &[&str] = &["Jpan"];
         let mincho = EmbeddedFace { family: "Mincho", style: "Regular", scripts: JPAN, index: 0, bytes: b"", role: None };
@@ -380,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn hebrew_and_japanese_fallback_shards_are_recognized_as_ours() {
+    fn hebrew_japanese_and_korean_fallback_shards_are_recognized_as_ours() {
         static HEBR: &[&str] = &["Hebr"];
         let face = EmbeddedFace { family: "FakeHebrew", style: "Regular", scripts: HEBR, index: 0, bytes: b"", role: None };
         let glyph = |code, ch| Type3Glyph { code, ch, path: b"0 0 0 0 0 0 d1\nf\n".to_vec(), width: 0.5 };
@@ -391,7 +445,12 @@ mod tests {
         let he1 = add_type3_font(&mut doc, &mut fonts, &face, true, vec![glyph(1, 'ב')]);
         let jp = add_type3_font(&mut doc, &mut fonts, &face, false, vec![glyph(1, 'あ')]);
         assert_eq!([he.as_str(), he1.as_str(), jp.as_str()], ["PCHe", "PCHe1", "PCJp"]);
-        for name in [&he, &he1, &jp] {
+        // The Korean font is told by its face, whatever the caller passes.
+        static HANG_KORE: &[&str] = &["Hang", "Kore"];
+        let korean = EmbeddedFace { family: "FakeKorean", style: "Regular", scripts: HANG_KORE, index: 0, bytes: b"", role: None };
+        let ko = add_type3_font(&mut doc, &mut fonts, &korean, false, vec![glyph(1, '한')]);
+        assert_eq!(ko, "PCKo");
+        for name in [&he, &he1, &jp, &ko] {
             let font = fonts.get(name.as_bytes()).and_then(Object::as_dict).cloned().unwrap_or_default();
             assert!(is_type3_fallback(&font), "{name} isn't recognized as a generated fallback font");
         }
