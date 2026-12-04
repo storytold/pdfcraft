@@ -130,8 +130,8 @@ fn preferences_turn_the_boxes_on_and_the_choice_is_remembered() {
     let ctx = h.ctx.clone();
     h.state_mut().set_option(&ctx, "dialog", "preferences").unwrap();
     h.run_steps(2);
-    h.get_by_label("Documents and view").click();
-    h.run_steps(2);
+    // This category is already selected when Preferences opens; its panel and sidebar
+    // label share the same accessible name.
     let checkbox = egui::accesskit::Role::CheckBox;
     h.get_by_role_and_label(checkbox, "Show art, trim and bleed boxes").scroll_to_me();
     h.run_steps(4);
