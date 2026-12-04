@@ -274,3 +274,146 @@ fn a_new_record_has_what_the_shared_layout_requires() {
         }
     }
 }
+
+fn line_dimension(l: Option<[f64; 4]>) -> Dict {
+    let mut a = Dict::new();
+    a.set(b"Type".to_vec(), Object::name("Annot"));
+    a.set(b"Subtype".to_vec(), Object::name("Line"));
+    a.set(b"IT".to_vec(), Object::name("LineDimension"));
+    a.set(b"Rect".to_vec(), Object::Array([0.0, 0.0, 100.0, 20.0].into_iter().map(Object::Real).collect()));
+    if let Some(l) = l {
+        a.set(b"L".to_vec(), Object::Array(l.into_iter().map(Object::Real).collect()));
+    }
+    a
+}
+fn set_annots(d: &mut Document, annots: Vec<Object>) {
+    d.update_dict(ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), Object::Array(annots))).unwrap();
+}
+fn set_private(d: &mut Document, private: Dict) {
+    let mut piece = Dict::new();
+    piece.set(b"LastModified".to_vec(), Object::String(PdfString::text("D:2026")));
+    piece.set(b"Private".to_vec(), Object::Dict(private));
+    let mut pieces = Dict::new();
+    pieces.set(PIECE.to_vec(), Object::Dict(piece));
+    let root = d.root().unwrap();
+    d.update_dict(root, |c| c.set(b"PieceInfo".to_vec(), Object::Dict(pieces))).unwrap();
+}
+
+#[test]
+fn a_measurement_inside_the_annotation_list_is_listed_and_refused_by_name() {
+    let mut d = doc("", &[]);
+    let indirect = d.add(Object::Dict(line_dimension(Some([0.0, 0.0, 50.0, 0.0]))));
+    set_annots(&mut d, vec![Object::Dict(line_dimension(Some([0.0, 10.0, 50.0, 10.0]))), Object::Ref(indirect)]);
+    let (inside, own) = (At { page: 0, index: 0 }, At { page: 0, index: 1 });
+    assert_eq!(members(&d, DEFAULT_GROUP), vec![inside, own], "every measurement is listed, in page order");
+    let g = add_group(&mut d, "Plan");
+    let e = apply(&mut d, &GroupEdit::Assign { group: g, members: vec![inside] }, &meta()).unwrap_err();
+    assert!(e.to_string().contains("measurement 1 on page 1"), "{e}");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![own] }, &meta()).unwrap();
+    assert_eq!(members(&reopen(&d), g), vec![own]);
+}
+
+#[test]
+fn the_id_of_the_highest_deleted_group_is_not_given_again() {
+    let mut d = doc("", &[]);
+    let plan = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Delete { group: plan, move_to: None }, &meta()).unwrap();
+    let mut d = reopen(&d);
+    let site = add_group(&mut d, "Site");
+    assert!(site > plan, "a caller still holding {plan} must not reach {site}");
+    // A record written without /NextGroup learns the mark from the delete itself.
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Groups [<< /Id 0 /Name (Default) >> << /Id 1 /Name (Plan) >>] >> >> >>";
+    let mut d = doc(catalog, &[]);
+    apply(&mut d, &GroupEdit::Delete { group: 1, move_to: None }, &meta()).unwrap();
+    assert!(add_group(&mut reopen(&d), "Site") > 1);
+}
+
+#[test]
+fn a_new_record_without_a_date_takes_the_documents_or_is_refused() {
+    let no_date = Meta { date: None, id: "m".into() };
+    let mut d = doc("", &[]);
+    let e = apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &no_date);
+    assert!(e.is_err(), "the page-piece date is required and there is none to take");
+    assert!(private_dict(&d).is_none());
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /CreationDate (D:20200101) /ModDate (D:20250505) >>")
+        .trailer_entry("/Info 4 0 R");
+    let mut d = Document::open(Arc::new(pdf.build())).unwrap();
+    apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &no_date).unwrap();
+    let catalog = d.get(d.root().unwrap());
+    let pieces = d.resolve(catalog.as_dict().unwrap().get(b"PieceInfo").unwrap());
+    let piece = d.resolve(pieces.as_dict().unwrap().get(PIECE).unwrap());
+    let date = piece.as_dict().unwrap().get(b"LastModified").and_then(Object::as_string).map(PdfString::to_text);
+    assert_eq!(date.as_deref(), Some("D:20250505"), "the document's last change");
+}
+
+#[test]
+fn keys_this_build_does_not_use_in_the_private_record_are_kept() {
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 11 /VendorSetting 42 >> >> >>";
+    let mut d = doc(catalog, &[]);
+    apply(&mut d, &GroupEdit::Rename { group: DEFAULT_GROUP, name: "Details".into() }, &meta()).unwrap();
+    assert_eq!(int(&private_dict(&reopen(&d)).unwrap(), b"VendorSetting"), Some(42));
+}
+
+#[test]
+fn an_edit_that_would_overfill_the_record_is_refused_at_the_limit_not_before() {
+    for (stored, fits) in [(crate::MAX_ANNOTATIONS - 1, true), (crate::MAX_ANNOTATIONS, false)] {
+        let mut d = doc("", &[]);
+        measure(&mut d, 10.0);
+        let entries = (0..stored).map(|i| {
+            let mut e = Dict::new();
+            e.set(b"Id".to_vec(), Object::Int(i as i64));
+            e.set(b"Group".to_vec(), Object::Int(0));
+            Object::Dict(e)
+        });
+        let mut private = Dict::new();
+        private.set(b"Version".to_vec(), Object::Int(3));
+        private.set(b"Dimensions".to_vec(), Object::Array(entries.collect()));
+        set_private(&mut d, private);
+        let done = apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &meta());
+        assert_eq!(done.is_ok(), fits, "{stored} stored entries and one new measurement");
+    }
+}
+
+#[test]
+fn an_edit_that_would_add_too_much_geometry_is_refused() {
+    let mut d = doc("", &[]);
+    let vertices: Vec<Object> = (0..crate::MAX_POINTS * 2).map(|i| Object::Real(i as f64)).collect();
+    let paths = MAX_NEW_COORDINATES / vertices.len() + 1;
+    let annots = (0..paths)
+        .map(|_| {
+            let mut a = line_dimension(None);
+            a.set(b"Subtype".to_vec(), Object::name("PolyLine"));
+            a.set(b"IT".to_vec(), Object::name("PolyLineDimension"));
+            a.set(b"Vertices".to_vec(), Object::Array(vertices.clone()));
+            Object::Ref(d.add(Object::Dict(a)))
+        })
+        .collect();
+    set_annots(&mut d, annots);
+    assert!(apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &meta()).is_err());
+    assert!(private_dict(&d).is_none(), "nothing is written");
+}
+
+#[test]
+fn no_measurement_id_is_given_twice() {
+    let catalog =
+        "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Dimensions [<< /Id 9223372036854775807 /Group 0 >>] >> >> >>";
+    let mut d = doc(catalog, &[]);
+    assert!(apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &meta()).is_ok(), "no new entry, no new id needed");
+    measure(&mut d, 10.0);
+    assert!(apply(&mut d, &GroupEdit::Add { name: "Site".into() }, &meta()).is_err());
+}
+
+#[test]
+fn a_measurement_without_readable_geometry_gets_no_entry_and_cant_be_moved() {
+    let mut d = doc("", &[]);
+    let broken = d.add(Object::Dict(line_dimension(None)));
+    set_annots(&mut d, vec![Object::Ref(broken)]);
+    let g = add_group(&mut d, "Plan");
+    assert!(stored(&d, b"Dimensions").is_empty(), "an entry without its geometry breaks the shared layout");
+    let e = apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap_err();
+    assert!(e.to_string().contains("measurement 1 on page 1"), "{e}");
+}

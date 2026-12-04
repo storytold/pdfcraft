@@ -4508,7 +4508,7 @@ milestone = "M12"
 status = "partial"
 tools = ["measure_groups", "measure_group_add", "measure_group_rename", "measure_group_delete", "measure_group_assign"]
 evidence = ["crates/measure/src/groups_tests.rs::groups_and_membership_survive_a_save", "crates/measure/src/groups_tests.rs::deleting_a_group_with_measurements_needs_somewhere_to_put_them", "crates/measure/src/groups_tests.rs::a_newer_record_is_read_but_not_rewritten", "crates/automation/tests/it/automation.rs::measurement_groups_are_saved_with_their_members"]
-notes = "Named groups of measurements saved in the document (catalog /PieceInfo, private data), measurements moved between them, a default group for the rest. Each measurement keeps its own standard /Measure for other readers. Partial: a group has no scale of its own yet, so changing a group does not re-measure its members, and there is no panel; other applications drop the grouping (not the measurements) when they don't keep private data."
+notes = "Named groups of measurements saved in the document (catalog /PieceInfo, private data), measurements moved between them, a default group for the rest. Each measurement keeps its own standard /Measure for other readers. Partial: a group has no scale of its own yet, so changing a group does not re-measure its members, and there is no panel; other applications drop the grouping (not the measurements) when they don't keep private data; a measurement written inside its page's annotation list, or whose shape can't be read, stays in the default group."
 
 [[feature]]
 id = "comment.measure-snap"
