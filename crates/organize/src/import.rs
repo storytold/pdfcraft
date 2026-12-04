@@ -10,7 +10,9 @@
 //! - link and GoTo destinations that target a copied page point at the copy. Links to pages that
 //!   were not copied are dropped, so they don't dangle;
 //! - form-field widgets keep their field hierarchy, and the top-level fields are registered in the
-//!   destination `/AcroForm`;
+//!   destination `/AcroForm`. When only some of a document's pages are copied, a field brings only
+//!   the kids that lead to a widget on those pages: the rest of the form stays behind with its
+//!   values;
 //! - structure-tree links (`/StructParent(s)`) and article beads (`/B`) are removed, because the
 //!   source structure tree is not copied;
 //! - named destinations are resolved against the source's name tree and become explicit ones;
@@ -18,6 +20,7 @@
 //!   `/OCProperties`, keeping their default on/off state.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
@@ -28,16 +31,17 @@ mod combine;
 mod copy;
 mod fields;
 
-pub(crate) use carry::set_attachments;
 use carry::{Mark, source_outline, write_outline_level};
+pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
     CombineOutcome, Combiner, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with, combine_with,
     extract_pages, split, split_ranges,
 };
-use copy::SKIP_ON_PAGE;
 pub(crate) use copy::{Copier, copy_object};
+use copy::{MAX_COPY_DEPTH, SKIP_ON_PAGE};
 use fields::{add_kid, field_and_widget, register_fields, resolve_field_conflicts, split_own_field};
 pub use fields::{combine_field_conflicts, field_name_conflicts};
+pub(crate) use fields::{listed_fields, share_fields_with_originals};
 
 /// How colliding fully-qualified field names are resolved when pages are imported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,8 +104,10 @@ fn added_objects(dst: &Document, before: &HashSet<u32>) -> Vec<ObjRef> {
 /// Insert Pages from File: [`import_pages_with`], and the inserted file's bookmarks come along
 /// under one new bookmark titled `title` (the file's name) at its first inserted page, as Combine
 /// Files does for each file. That bookmark goes among the top-level bookmarks where the pages went:
-/// before the first one that points after them. Bookmarks to pages left out lose their destination;
-/// a file without bookmarks adds none.
+/// before the first one that points after them. Bookmarks to pages left out stay behind, unless a
+/// bookmark below them leads to an inserted page; a file without bookmarks adds none. Catalog
+/// attachments are merged with the destination's attachments, with duplicate name-tree keys
+/// renamed, as in Combine Files.
 pub fn insert_file_pages(
     dst: &mut Document,
     src: &Document,
@@ -120,6 +126,15 @@ pub fn insert_file_pages(
     {
         let after = at.min(crate::page_count(dst)?.saturating_sub(imported.pages.len())).saturating_add(imported.pages.len());
         insert_file_bookmark(dst, &Mark { title: title.to_string(), page: *first, outline }, after)?;
+    }
+    if !imported.pages.is_empty() {
+        let mut incoming = Vec::new();
+        carry::collect_attachments(dst, src, &mut incoming)?;
+        if !incoming.is_empty() {
+            let mut attachments = crate::attachments::entries(dst);
+            attachments.append(&mut incoming);
+            set_attachments(dst, attachments)?;
+        }
     }
     Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
 }
@@ -171,6 +186,27 @@ struct Imported {
     renamed_fields: Vec<(String, String)>,
 }
 
+/// The annotations on `pages` and, above each widget among them, its fields up to the top one.
+/// A field copied with those pages keeps only these kids: its other kids sit on pages left behind,
+/// and carry their own values and appearances.
+fn fields_on(src: &Document, pages: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
+    let mut kept = HashSet::new();
+    for page in pages {
+        let page = src.get(page);
+        let Some(annots) = page.as_dict().and_then(|d| d.get(b"Annots")).map(|a| src.resolve(a)) else { continue };
+        for a in annots.as_array().into_iter().flatten() {
+            let mut at = a.as_ref().or_else(|| src.resolve(a).as_dict().and_then(|d| d.reference(b"Parent")));
+            // Up the field tree, as deep as a copy may go, and once: a node seen already has its
+            // fields above it in the set.
+            for _ in 0..MAX_COPY_DEPTH {
+                let Some(r) = at.filter(|r| kept.insert(*r)) else { break };
+                at = src.get(r).as_dict().and_then(|d| d.reference(b"Parent"));
+            }
+        }
+    }
+    kept
+}
+
 /// `import_pages`, also returning what was copied from where.
 fn import_pages_mapped(
     dst: &mut Document,
@@ -199,6 +235,9 @@ fn import_pages_mapped(
             (*page, new, inherited.clone())
         })
         .collect();
+    if src_pages.iter().collect::<HashSet<_>>().len() < source.len() {
+        copier.kept = Some(Rc::new(fields_on(src, copier.pages.keys().copied())));
+    }
     let mut annot_pages = HashMap::new();
     let mut new_pages = Vec::new();
     let mut done: HashMap<ObjRef, ObjRef> = HashMap::new();
@@ -208,7 +247,11 @@ fn import_pages_mapped(
         // popup, a widget's place). Destinations still map to the pages copied.
         let repeat = done.contains_key(&page);
         let new = if repeat { dst.add(Object::Null) } else { new };
-        let mut own = repeat.then(|| Copier::new(src, HashMap::new(), copier.pages.clone()));
+        let mut own = repeat.then(|| {
+            let mut c = Copier::new(src, HashMap::new(), copier.pages.clone());
+            c.kept = copier.kept.clone();
+            c
+        });
         let src_dict = src.get(page).as_dict().cloned().unwrap_or_default();
         let resources = resources_with_ancestors(src, &src_dict);
         let mut d = Dict::new();
@@ -539,9 +582,9 @@ pub fn import_value(dst: &mut Document, src: &Document, value: &Object) -> Resul
 }
 
 /// Page `page` of `src` as a form XObject in `dst` (its content and resources, no annotations),
-/// for backgrounds and watermarks taken from a PDF. The form's `/BBox` is the page's crop box
-/// and its `/Matrix` undoes the page rotation, so it draws upright as displayed. Returns the
-/// form and its displayed size in points.
+/// for backgrounds and watermarks taken from a PDF. The form's `/BBox` is the visible crop box
+/// (clipped to the media box), and its `/Matrix` undoes the page rotation, so it draws upright
+/// as displayed. Returns the form and its displayed size in points.
 pub fn page_as_form(dst: &mut Document, src: &Document, page: usize) -> Result<(ObjRef, (f64, f64)), OrganizeError> {
     use pdfcraft_cos::Stream;
     let all = walk(src)?;
@@ -549,12 +592,20 @@ pub fn page_as_form(dst: &mut Document, src: &Document, page: usize) -> Result<(
     // the page's own.
     let (pr, d) = all.get(page).cloned().ok_or(OrganizeError::NoSuchPage(page))?;
     let own = src.get(pr).as_dict().cloned().unwrap_or_default();
-    let rect = |k: &[u8]| -> Option<[f64; 4]> {
-        let a = src.resolve(d.get(k)?);
-        let v: Vec<f64> = a.as_array()?.iter().filter_map(|x| src.resolve(x).as_f64()).collect();
-        (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+    // Use the viewer's effective bounds: an oversized CropBox must not reveal artwork
+    // outside MediaBox or change the watermark's aspect ratio and fit (#7687).
+    let source_page = pdfcraft_model::Page { obj: pr, dict: d };
+    let d = &source_page.dict;
+    // Keep an explicitly empty source empty: callers such as 3D posters reject it.
+    // The viewer's Letter fallback must not turn that invalid input into a usable picture.
+    let raw_rect = |key: &[u8]| -> Option<[f64; 4]> {
+        let obj = src.resolve(d.get(key)?);
+        let [a, b, c, e] = obj.as_array()?.as_slice() else { return None };
+        let [Some(x0), Some(y0), Some(x1), Some(y1)] = [a, b, c, e].map(|v| src.resolve(v).as_f64()) else { return None };
+        [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then(|| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
     };
-    let bbox = rect(b"CropBox").or_else(|| rect(b"MediaBox")).unwrap_or([0.0, 0.0, 612.0, 792.0]);
+    let bbox =
+        raw_rect(b"CropBox").or_else(|| raw_rect(b"MediaBox")).filter(|b| b[0] == b[2] || b[1] == b[3]).unwrap_or_else(|| source_page.crop(src));
     let (w, h) = (bbox[2] - bbox[0], bbox[3] - bbox[1]);
     let rotate = d.get(b"Rotate").and_then(|r| src.resolve(r).as_int()).unwrap_or(0).rem_euclid(360);
     // Content: the page's streams, decoded and joined. Of a stream damaged partway, the copy draws

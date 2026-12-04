@@ -5,8 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rten::Dimension;
-use rten_imageproc::{BoundingRect, Point, RotatedRect, Vec2};
+use rten_imageproc::{BoundingRect, RectF, RotatedRect};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -148,12 +147,53 @@ impl Models {
     }
 }
 
+/// How far each found line is widened before its image is cut out for recognition, as fractions
+/// of the line's median word height: above and below every word, and before its first and after
+/// its last word. ocrs grows each word box by a fixed 3 pixels, a sliver of a letter on a page
+/// scanned at 300 dpi or more: the line images clipped the first and last letters ("The" read as
+/// "he", "and" as "an", closing full stops lost), and the more so the higher the resolution.
+/// Chosen on synthetic pages at 150 to 400 dpi, clean and noisy, and on MDPBench's pages. More
+/// padding above and below costs small, noisy text (the recogniser scales each line image to a
+/// fixed height, so the margin leaves less height for the letters): at 0.15 the 8 pt "Telefon"
+/// label of a noisy form scanned at 150 dpi read "Teleton".
+const LINE_PAD_ACROSS: f32 = 0.12;
+const LINE_PAD_ALONG: f32 = 0.1;
+
+/// Widen `line` (its word boxes, in reading order) as [`LINE_PAD_ACROSS`] and
+/// [`LINE_PAD_ALONG`] say, after the lines were found, so finding them is unchanged. Returns the
+/// box the words covered before, which the recognised words are clipped to: the text layer sizes
+/// its text from them.
+fn pad_line(line: &mut [RotatedRect]) -> Option<RectF> {
+    let before = rten_imageproc::bounding_rect(line.iter())?;
+    // A box's height runs along its up axis and its width along the line, whichever way the
+    // line lies on the page.
+    let mut heights: Vec<f32> = line.iter().map(RotatedRect::height).filter(|h| h.is_finite() && *h > 0.0).collect();
+    heights.sort_by(f32::total_cmp);
+    let height = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
+    let last = line.len().saturating_sub(1);
+    for (i, r) in line.iter_mut().enumerate() {
+        let along = if i == 0 || i == last { 2.0 * LINE_PAD_ALONG * height } else { 0.0 };
+        let across = 2.0 * LINE_PAD_ACROSS * height;
+        r.resize(r.width() + along, r.height() + across);
+    }
+    Some(before)
+}
+
+/// `rect` ([left, top, right, bottom]) clipped to `to`; unchanged if that leaves nothing: a word
+/// wholly in the padding is a letter the line found had cut off, and keeps its own box.
+fn clip(rect: [f32; 4], to: Option<RectF>) -> [f32; 4] {
+    let Some(to) = to else { return rect };
+    let [l, t, r, b] = rect;
+    let clipped = [l.max(to.left()), t.max(to.top()), r.min(to.right()), b.min(to.bottom())];
+    if clipped[0] < clipped[2] && clipped[1] < clipped[3] { clipped } else { rect }
+}
+
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
     engine: ocrs::OcrEngine,
-    /// Detection-model input, width then height. `None` when the model does not
-    /// publish a fixed size; those pages are detected in one pass.
-    window: Option<(u32, u32)>,
+    /// The detection model's fixed input size, (width, height) pixels, when it declares one: a
+    /// page much larger than that is detected in tiles.
+    pub(crate) detector_input: Option<(u32, u32)>,
 }
 
 impl Ocr {
@@ -175,7 +215,7 @@ impl Ocr {
     }
 
     fn with_models(detection: rten::Model, recognition: rten::Model) -> Result<Ocr, OcrError> {
-        let window = detector_window(&detection);
+        let detector_input = detector_input(&detection);
         let params = ocrs::OcrEngineParams {
             detection_model: Some(detection),
             recognition_model: Some(recognition),
@@ -183,7 +223,7 @@ impl Ocr {
             ..Default::default()
         };
         let engine = ocrs::OcrEngine::new(params).map_err(|e| OcrError::Load("ocr engine".into(), e.to_string()))?;
-        Ok(Ocr { engine, window })
+        Ok(Ocr { engine, detector_input })
     }
 
     /// Load the models found by [`Models::find`].
@@ -216,26 +256,15 @@ impl Ocr {
         } else {
             pixels.into()
         };
-        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let count = (width as usize).saturating_mul(height as usize).max(1);
         if ppocr.is_some() && rgb.len() / count == 1 {
             rgb = rgb.iter().flat_map(|p| [*p, *p, *p]).collect::<Vec<_>>().into();
         }
-        let channels = match rgb.len() / count {
-            3 => 3,
-            1 => 1,
-            _ => 3,
-        };
-        let found = if self.needs_tiles(width, height) {
-            self.detect_tiled(&rgb, width, height, channels)?
-        } else {
-            let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
-            let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-            self.engine.detect_words(&input).map_err(|e| err(&e))?
-        };
+        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-        let lines = self.engine.find_text_lines(&input, &found);
+        let found = self.detect_words(&rgb, width, height, &input)?;
+        let mut lines = self.engine.find_text_lines(&input, &found);
         if let Some(ppocr) = ppocr {
             if lines.len() > 4096 {
                 return Err(OcrError::Recognize("page has more than 4096 text lines".into()));
@@ -256,17 +285,19 @@ impl Ocr {
             }
             return Ok(result);
         }
+        let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
         Ok(read
             .into_iter()
-            .flatten()
-            .map(|line| Line {
+            .zip(before)
+            .filter_map(|(line, before)| line.map(|l| (l, before)))
+            .map(|(line, before)| Line {
                 words: line
                     .words()
                     .map(|w| {
                         let r = w.bounding_rect();
-                        Word::new(w.to_string(), [r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], "ocrs")
+                        Word::new(w.to_string(), clip([r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], before), "ocrs")
                     })
                     .filter(|w| !w.text.trim().is_empty())
                     .collect(),
@@ -275,43 +306,49 @@ impl Ocr {
             .collect())
     }
 
-    fn needs_tiles(&self, width: u32, height: u32) -> bool {
-        self.window.is_some_and(|(dw, dh)| width > dw || height > dh)
-    }
-
-    fn detect_tiled(&self, rgb: &[u8], width: u32, height: u32, channels: u32) -> Result<Vec<RotatedRect>, OcrError> {
-        let Some((window_w, window_h)) = self.window else {
-            let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
-            let source = ocrs::ImageSource::from_bytes(rgb, (width, height)).map_err(|e| err(&e))?;
-            let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-            return self.engine.detect_words(&input).map_err(|e| err(&e));
+    /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
+    /// twice the detector's input along an axis whose text is small once shrunk to that input
+    /// ([`crate::pitch`]) is detected in overlapping tiles ([`crate::tiles`]), each word kept by the
+    /// tile whose core holds its centre and moved back to page pixels.
+    fn detect_words(&self, rgb: &[u8], width: u32, height: u32, page: &ocrs::OcrInput) -> Result<Vec<RotatedRect>, OcrError> {
+        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
+        let tiles = self.detector_input.map(|input| crate::tiles::tiles(width, height, input)).unwrap_or_default();
+        let area = (width as usize).checked_mul(height as usize).filter(|&a| a > 0);
+        let channels = area.and_then(|a| rgb.len().is_multiple_of(a).then(|| rgb.len() / a)).filter(|c| matches!(c, 1 | 3));
+        let (Some(channels), Some(input), true) = (channels, self.detector_input, tiles.len() > 1) else {
+            return self.engine.detect_words(page).map_err(|e| err(&e));
         };
-        let (tile_w, tile_h, overlap) = tile_geometry(width, height, window_w, window_h);
-        let mut hits = Vec::new();
-        for origin_y in tile_origins(height, tile_h, tile_h.saturating_sub(overlap).max(1)) {
-            let tile_height = tile_h.min(height.saturating_sub(origin_y));
-            for origin_x in tile_origins(width, tile_w, tile_w.saturating_sub(overlap).max(1)) {
-                let tile_width = tile_w.min(width.saturating_sub(origin_x));
-                // A remainder sliver at the edge of a large page is too small to detect.
-                // A page that is itself under 64 px on one side is still a real scan.
-                if (tile_width < 64 && tile_width < width) || (tile_height < 64 && tile_height < height) {
-                    continue;
+        // Large print reads as well whole, at a quarter of the detection time.
+        if !crate::pitch::lines(rgb, width, height, channels, input).wants_tiles() {
+            return self.engine.detect_words(page).map_err(|e| err(&e));
+        }
+        let mut words = Vec::new();
+        for tile in &tiles {
+            let pixels = crate::tiles::crop(rgb, width, channels, tile.crop)
+                .ok_or_else(|| OcrError::Recognize("a detection tile lies outside the page".into()))?;
+            let source = ocrs::ImageSource::from_bytes(&pixels, (tile.width(), tile.height())).map_err(|e| err(&e))?;
+            let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
+            let (dx, dy) = (tile.crop[0] as f32, tile.crop[1] as f32);
+            for word in self.engine.detect_words(&input).map_err(|e| err(&e))? {
+                let centre = word.center();
+                let (x, y) = (centre.x + dx, centre.y + dy);
+                if tile.owns(x, y) {
+                    words.push(RotatedRect::new(rten_imageproc::PointF::from_yx(y, x), word.up_axis(), word.width(), word.height()));
                 }
-                let tile = Tile { x: origin_x, y: origin_y, w: tile_width, h: tile_height };
-                if !tile_has_ink(rgb, width, tile, channels) {
-                    continue;
-                }
-                let Some(crop) = crop_plane(rgb, width, origin_x, origin_y, tile_width, tile_height, channels) else {
-                    return Err(OcrError::Recognize("the page image is shorter than its dimensions".into()));
-                };
-                let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
-                let source = ocrs::ImageSource::from_bytes(&crop, (tile_width, tile_height)).map_err(|e| err(&e))?;
-                let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-                let found = self.engine.detect_words(&input).map_err(|e| err(&e))?;
-                hits.extend(found.into_iter().map(|rect| placed_hit(rect, origin_x, origin_y, tile_width, tile_height)));
             }
         }
-        Ok(dedup_hits(hits))
+        Ok(words)
+    }
+}
+
+/// The detection model's input size, (width, height) pixels, if its input is an NCHW image of a
+/// fixed size.
+fn detector_input(model: &rten::Model) -> Option<(u32, u32)> {
+    let id = *model.input_ids().first()?;
+    let shape = model.node_info(id)?.shape()?;
+    match shape.as_slice() {
+        [_, _, rten::Dimension::Fixed(h), rten::Dimension::Fixed(w)] => Some((u32::try_from(*w).ok()?, u32::try_from(*h).ok()?)),
+        _ => None,
     }
 }
 
@@ -463,170 +500,10 @@ fn line_pieces(words: &[[f32; 4]]) -> Vec<[f32; 4]> {
     pieces
 }
 
-struct Hit {
-    rect: RotatedRect,
-    margin: f32,
-}
-
-#[derive(Clone, Copy)]
-struct Tile {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-}
-
-fn detector_window(model: &rten::Model) -> Option<(u32, u32)> {
-    let shape = model.input_shape(0)?;
-    let height = fixed_dim(shape.get(2)?)?;
-    let width = fixed_dim(shape.get(3)?)?;
-    Some((width, height))
-}
-
-fn fixed_dim(dim: &Dimension) -> Option<u32> {
-    match dim {
-        Dimension::Fixed(v) => u32::try_from(*v).ok().filter(|n| *n > 0),
-        Dimension::Symbolic(_) => None,
-    }
-}
-
-fn tile_geometry(width: u32, height: u32, window_w: u32, window_h: u32) -> (u32, u32, u32) {
-    let mut tile_w = (window_w.saturating_mul(3) / 2).max(1).min(width.max(1));
-    let mut tile_h = (window_h.saturating_mul(3) / 2).max(1).min(height.max(1));
-    for _ in 0..16 {
-        let overlap = (tile_w.min(tile_h) / 5).min(tile_w.min(tile_h) / 2);
-        let nx = tile_origins(width, tile_w, tile_w.saturating_sub(overlap).max(1)).len();
-        let ny = tile_origins(height, tile_h, tile_h.saturating_sub(overlap).max(1)).len();
-        if nx <= 8 && ny <= 8 {
-            return (tile_w, tile_h, overlap);
-        }
-        let next_w = if nx > 8 && tile_w < width { tile_w.saturating_mul(2).min(width) } else { tile_w };
-        let next_h = if ny > 8 && tile_h < height { tile_h.saturating_mul(2).min(height) } else { tile_h };
-        if next_w == tile_w && next_h == tile_h {
-            return (tile_w, tile_h, overlap);
-        }
-        tile_w = next_w;
-        tile_h = next_h;
-    }
-    let overlap = (tile_w.min(tile_h) / 5).min(tile_w.min(tile_h) / 2);
-    (tile_w, tile_h, overlap)
-}
-
-fn tile_origins(len: u32, tile: u32, step: u32) -> Vec<u32> {
-    let step = step.max(1);
-    let mut origins = Vec::new();
-    let mut cursor = 0u32;
-    loop {
-        origins.push(cursor);
-        let size = tile.min(len.saturating_sub(cursor));
-        if cursor.saturating_add(size) >= len || origins.len() >= 64 {
-            break;
-        }
-        let next = cursor.saturating_add(step);
-        if next <= cursor {
-            break;
-        }
-        cursor = next;
-    }
-    origins
-}
-
-fn crop_plane(src: &[u8], stride: u32, x: u32, y: u32, width: u32, height: u32, channels: u32) -> Option<Vec<u8>> {
-    let channels = channels as usize;
-    let row_bytes = (width as usize).checked_mul(channels)?;
-    let mut out = Vec::new();
-    let rows = y..y.checked_add(height)?;
-    for row in rows {
-        let start = (row as usize).checked_mul(stride as usize)?.checked_add(x as usize)?.checked_mul(channels)?;
-        let end = start.checked_add(row_bytes)?;
-        out.extend_from_slice(src.get(start..end)?);
-    }
-    Some(out)
-}
-
-fn placed_hit(rect: RotatedRect, origin_x: u32, origin_y: u32, tile_w: u32, tile_h: u32) -> Hit {
-    let shifted = RotatedRect::new(
-        Point::from_yx(rect.center().y + origin_y as f32, rect.center().x + origin_x as f32),
-        rect.up_axis(),
-        rect.width(),
-        rect.height(),
-    );
-    let centre = shifted.center();
-    let margin = (centre.x - origin_x as f32)
-        .min(origin_x as f32 + tile_w as f32 - centre.x)
-        .min(centre.y - origin_y as f32)
-        .min(origin_y as f32 + tile_h as f32 - centre.y);
-    Hit { rect: shifted, margin }
-}
-
-fn dedup_hits(mut hits: Vec<Hit>) -> Vec<RotatedRect> {
-    hits.sort_by(|a, b| b.margin.total_cmp(&a.margin));
-    let mut kept: Vec<Hit> = Vec::new();
-    for hit in hits {
-        if let Some(earlier) = kept.iter_mut().find(|earlier| box_iou(earlier.rect, hit.rect) > 0.3) {
-            // Two tiles often each see part of the same word. Dropping either part
-            // loses the letters that sat on the tile boundary, so keep the union.
-            earlier.rect = union_axis_aligned(earlier.rect, hit.rect);
-            earlier.margin = earlier.margin.max(hit.margin);
-            continue;
-        }
-        kept.push(hit);
-    }
-    kept.into_iter().map(|hit| hit.rect).collect()
-}
-
-fn union_axis_aligned(a: RotatedRect, b: RotatedRect) -> RotatedRect {
-    let u = a.bounding_rect().union(b.bounding_rect());
-    let width = u.width().max(1.0);
-    let height = u.height().max(1.0);
-    RotatedRect::new(Point::from_yx(u.top() + height / 2.0, u.left() + width / 2.0), Vec2::from_yx(-1.0, 0.0), width, height)
-}
-
-fn box_iou(a: RotatedRect, b: RotatedRect) -> f32 {
-    let a = a.bounding_rect();
-    let b = b.bounding_rect();
-    let overlap = a.intersection(b);
-    if overlap.width() <= 0.0 || overlap.height() <= 0.0 {
-        return 0.0;
-    }
-    let union = a.union(b).area();
-    if union <= f32::EPSILON { 0.0 } else { overlap.area() / union }
-}
-
-const INK_STEP: u32 = 4;
-const INK_DARK: u8 = 200;
-
-fn tile_has_ink(src: &[u8], stride: u32, tile: Tile, channels: u32) -> bool {
-    if channels == 0 || tile.w == 0 || tile.h == 0 {
-        return true;
-    }
-    let mut row = 0u32;
-    while row < tile.h {
-        let mut col = 0u32;
-        while col < tile.w {
-            match sample_darkness(src, stride, tile.x.saturating_add(col), tile.y.saturating_add(row), channels) {
-                Some(value) if value < INK_DARK => return true,
-                None => return true,
-                Some(_) => {}
-            }
-            col = col.saturating_add(INK_STEP);
-        }
-        row = row.saturating_add(INK_STEP);
-    }
-    false
-}
-
-fn sample_darkness(src: &[u8], stride: u32, x: u32, y: u32, channels: u32) -> Option<u8> {
-    let index = (y as usize).checked_mul(stride as usize)?.checked_add(x as usize)?.checked_mul(channels as usize)?;
-    if channels == 1 {
-        return src.get(index).copied();
-    }
-    let pixel = src.get(index..index.saturating_add(3))?;
-    Some(pixel[0].min(pixel[1]).min(pixel[2]))
-}
-
 #[cfg(test)]
 mod tests {
+    use rten_imageproc::{PointF, Vec2};
+
     use super::*;
 
     #[test]
@@ -638,22 +515,33 @@ mod tests {
         assert!(pp_ocr_spec("fr").is_some() && pp_ocr_spec("en").is_none());
     }
 
+    /// A found line is widened by fractions of its word height: every word above and below, the
+    /// first and the last word along the line; the box returned is the line's before.
     #[test]
-    fn overlapping_tile_hits_join_into_one_box() {
-        let left = RotatedRect::new(Point::from_yx(20.0, 50.0), Vec2::from_yx(-1.0, 0.0), 100.0, 20.0);
-        let right = RotatedRect::new(Point::from_yx(20.0, 90.0), Vec2::from_yx(-1.0, 0.0), 60.0, 20.0);
-        let merged = dedup_hits(vec![Hit { rect: left, margin: 40.0 }, Hit { rect: right, margin: 8.0 }]);
-        assert_eq!(merged.len(), 1, "the two views of one word must not both survive as separate boxes");
-        let bounds = merged[0].bounding_rect();
-        assert!(bounds.left() <= 0.5 && bounds.right() >= 119.5, "the joined box must cover both hits: {bounds:?}");
+    fn a_line_is_padded_by_its_word_height() {
+        let word = |l: f32, r: f32| RotatedRect::from_rect(RectF::from_tlbr(100.0, l, 140.0, r));
+        let mut line = vec![word(10.0, 90.0), word(100.0, 200.0), word(210.0, 260.0)];
+        let before = pad_line(&mut line).unwrap();
+        assert_eq!([before.left(), before.top(), before.right(), before.bottom()], [10.0, 100.0, 260.0, 140.0]);
+        let (across, along) = (2.0 * 0.12 * 40.0, 2.0 * 0.1 * 40.0);
+        assert!(line.iter().all(|r| (r.height() - (40.0 + across)).abs() < 1e-3));
+        assert!((line[0].width() - (80.0 + along)).abs() < 1e-3 && (line[2].width() - (50.0 + along)).abs() < 1e-3);
+        assert!((line[1].width() - 100.0).abs() < 1e-3, "a word inside the line keeps its width");
+        // A box on its side (up axis horizontal) keeps its height across the line and its width
+        // along it.
+        let mut side = vec![RotatedRect::new(PointF::from_yx(0.0, 0.0), Vec2::from_yx(0.0, 1.0), 40.0, 80.0)];
+        pad_line(&mut side).unwrap();
+        assert!((side[0].height() - (80.0 + 2.0 * 0.12 * 80.0)).abs() < 1e-3 && (side[0].width() - (40.0 + 2.0 * 0.1 * 80.0)).abs() < 1e-3);
+        assert!(pad_line(&mut []).is_none());
     }
 
     #[test]
-    fn tiles_on_a_magazine_page_stay_a_three_by_three_grid() {
-        let (tile_w, tile_h, overlap) = tile_geometry(2263, 3200, 600, 800);
-        assert_eq!((tile_w, tile_h, overlap), (900, 1200, 180));
-        assert_eq!(tile_origins(2263, tile_w, tile_w - overlap).len(), 3);
-        assert_eq!(tile_origins(3200, tile_h, tile_h - overlap).len(), 3);
+    fn recognised_words_are_clipped_to_the_line_found() {
+        let line = Some(RectF::from_tlbr(100.0, 10.0, 140.0, 260.0));
+        assert_eq!(clip([4.0, 94.0, 60.0, 146.0], line), [10.0, 100.0, 60.0, 140.0]);
+        // A word wholly in the padding keeps its own box rather than none.
+        assert_eq!(clip([262.0, 94.0, 270.0, 146.0], line), [262.0, 94.0, 270.0, 146.0]);
+        assert_eq!(clip([1.0, 2.0, 3.0, 4.0], None), [1.0, 2.0, 3.0, 4.0]);
     }
 
     /// Raw dimensions are untrusted (they come from callers, ultimately from documents): zero
