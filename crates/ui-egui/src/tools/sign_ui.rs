@@ -1023,6 +1023,23 @@ mod tests {
         assert_eq!(bar(&[SignatureInfo { signed: false, ..signature(None, Invalid) }]), None);
     }
 
+    /// Two different "has problems" states share the same message, but must have different
+    /// dismissal keys; a second broken signature brings a dismissed bar back (#8637).
+    #[test]
+    fn the_message_bar_key_changes_with_the_signature_state() {
+        use SignatureStatus::{Unknown, Valid};
+        let key = |sigs: &[SignatureInfo]| banner(sigs).map(|b| b.4);
+        let one_problem = vec![signature(None, Unknown)];
+        let two_problems = vec![signature(None, Unknown), signature(None, Unknown)];
+        // Same message, different underlying state (a second problem signature).
+        assert_eq!(banner(&one_problem).map(|b| b.2), banner(&two_problems).map(|b| b.2));
+        assert_ne!(key(&one_problem), key(&two_problems));
+        // A verdict change gives a different key too.
+        assert_ne!(key(&[signature(None, Unknown)]), key(&[signature(None, Valid)]));
+        // The same state gives the same key, so a dismissal survives a reload.
+        assert_eq!(key(&one_problem), key(&one_problem));
+    }
+
     #[test]
     fn dismissing_or_stepping_back_in_the_sign_dialog_clears_passwords() {
         use egui_kittest::{Harness, kittest::Queryable};
