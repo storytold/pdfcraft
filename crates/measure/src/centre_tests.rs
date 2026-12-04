@@ -309,6 +309,15 @@ fn a_dash_fitted_under_the_minimum_cycle_is_drawn_solid() {
 }
 
 #[test]
+fn on_a_user_unit_page_the_text_height_limit_is_in_points() {
+    let mark = |text_height: f64| NewCentre { user_unit: 2.0, text_height, ..NewCentre::new(0, Geometry::Mark(Mark::new([100.0, 100.0], 20.0))) };
+    let mut d = doc();
+    // 600 units are 1200 points on a /UserUnit 2 page, past the 1000-point limit.
+    assert!(add(&mut d, &mark(600.0), &Meta::default()).is_err());
+    assert!(add(&mut d, &mark(400.0), &Meta::default()).is_ok());
+}
+
+#[test]
 fn on_a_user_unit_page_the_ansi_dash_and_its_minimum_stay_in_points() {
     let on = |user_unit: f64, line_type_scale: f64| NewCentre {
         user_unit,
