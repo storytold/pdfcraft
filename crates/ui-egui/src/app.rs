@@ -20,7 +20,7 @@ use craft::platform::autosave::Autosave;
 use craft::platform::autosave::RecoveryStore;
 use craft::platform::clipboard::Clipboard;
 use craft::platform::open::FileIntake;
-use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::runtime::env::{RootEnv, Scale, WheelSpeed};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::shell::embed;
 
@@ -306,6 +306,7 @@ impl PdfCraftApp {
             show_form_field_reminder: true,
             highlight_fields: true,
             units: Default::default(),
+            show_page_boxes: false,
             blank_paper: crate::paper::Paper::system(),
             mode_override: None,
             left: LeftPanel::AllTools,
@@ -320,6 +321,7 @@ impl PdfCraftApp {
             portfolio_seen: None,
             portfolio_panel: None,
             quick_tool: QuickTool::Select,
+            text_tool_up: None,
             full_screen_tool: None,
             comment_prefs: Default::default(),
             recent_colours: Default::default(),
@@ -330,6 +332,7 @@ impl PdfCraftApp {
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
+            show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,
@@ -379,6 +382,8 @@ impl PdfCraftApp {
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
+            #[cfg(target_os = "windows")]
+            window_frame: None,
             startup_time: None,
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
@@ -418,6 +423,7 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            host_save: None,
             host_dirty: None,
             os_events: None,
             close_guard: None,
@@ -460,6 +466,7 @@ impl PdfCraftApp {
             cert_viewer: None,
             space_audit: Default::default(),
             space_audit_of: None,
+            space_audit_pending: Default::default(),
             combine_draft: Vec::new(),
             combine_conflicts: Default::default(),
             combine_tab: Default::default(),
@@ -596,7 +603,9 @@ impl PdfCraftApp {
             .mode(self.theme_preference)
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
-            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
+            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
+            // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
+            .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
         if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
             root.set_theme(theme);
         }
@@ -878,6 +887,7 @@ impl PdfCraftApp {
                 view.cancel_pointer_gestures(ctx);
             }
         }
+        self.apply_text_of_put_down_tool(ctx);
         self.process_pending_edits(ctx);
         self.poll_export();
         self.auto_ocr_scanned_page(ctx);
