@@ -447,14 +447,20 @@ impl PdfCraftApp {
     }
 
     /// Give the selected comments that `only` picks `fill` (`None`: no fill), as one undo step:
-    /// those that have a fill, whose look can change and that aren't locked.
+    /// those that have a fill, whose look can change and that aren't locked. One that has `fill`
+    /// already takes no step: a click on a swatch can report its pick twice (#8207).
     pub(crate) fn fill_selection(
         &mut self,
         ctx: &egui::Context,
         fill: Option<pdfcraft_engine::Rgb>,
         only: impl Fn(&pdfcraft_render::Annotation) -> bool,
     ) {
-        self.restyle_selection(ctx, only, |c| c.fillable, |page, index| Edit::FillAnnotation { page, index, fill });
+        let has = |c: &CommentProps| match (c.fill, fill) {
+            (Some(a), Some(b)) => crate::comments::colours::same_colour(&a, &b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.restyle_selection(ctx, only, |c| c.fillable && !has(c), |page, index| Edit::FillAnnotation { page, index, fill });
     }
 
     /// `edit` for each selected comment that `only` picks and whose properties `takes` allows, as
