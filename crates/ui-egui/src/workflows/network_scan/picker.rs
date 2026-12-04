@@ -9,7 +9,7 @@ use std::time::Duration;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
 use craft::theme::Variant;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::list::{HueTarget, List, ListRow};
 use craft::ui::primitives::IconSpec;
@@ -108,6 +108,7 @@ pub(super) struct Picker {
     network: Vec<Device>,
     rows: Vec<Device>,
     selected: Option<String>,
+    explicit: Option<Device>,
     saved: String,
     manual: bool,
     address: String,
@@ -128,6 +129,7 @@ impl Picker {
             network: Vec::new(),
             rows: Vec::new(),
             selected: None,
+            explicit: None,
             address: if saved.starts_with("wia:") || saved.starts_with("sane:") { String::new() } else { saved.clone() },
             saved,
             manual,
@@ -176,16 +178,36 @@ impl Picker {
     }
 
     fn prefer_available(&mut self) {
-        if !self.manual && self.selected_device().is_none() {
-            let mut scanners = self.rows.iter().filter(|d| d.can_scan());
-            self.selected = scanners
-                .clone()
-                .find(|d| d.id == self.saved || d.addresses.contains(&self.saved))
-                .or_else(|| {
-                    let first = scanners.next()?;
-                    scanners.next().is_none().then_some(first)
-                })
-                .map(|d| d.id.clone());
+        if self.manual {
+            return;
+        }
+        let scanners = self.rows.iter().filter(|d| d.can_scan());
+        fn unique<'a>(mut matches: impl Iterator<Item = &'a Device>) -> Option<String> {
+            let first = matches.next()?;
+            matches.next().is_none().then(|| first.id.clone())
+        }
+        if let Some(chosen) = &self.explicit {
+            self.selected = scanners.clone().find(|d| d.id == chosen.id).map(|d| d.id.clone()).or_else(|| {
+                unique(scanners.clone().filter(|d| {
+                    let different_uuid = d.id.starts_with("uuid:") && chosen.id.starts_with("uuid:");
+                    let different_driver = d.installed_id().zip(chosen.installed_id()).is_some_and(|(a, b)| a != b);
+                    !different_uuid && !different_driver && d.addresses.iter().any(|address| chosen.addresses.contains(address))
+                }))
+            });
+            if let Some(device) = self.selected_device().cloned() {
+                self.explicit = Some(device);
+            }
+            return;
+        }
+        let saved = unique(scanners.clone().filter(|d| d.id == self.saved || d.addresses.contains(&self.saved)));
+        self.selected = saved.or_else(|| self.selected_device().map(|d| d.id.clone())).or_else(|| unique(scanners));
+    }
+
+    fn choose(&mut self, id: &str) {
+        if let Some(device) = self.rows.iter().find(|d| d.can_scan() && d.id == id) {
+            self.manual = false;
+            self.selected = Some(device.id.clone());
+            self.explicit = Some(device.clone());
         }
     }
 
@@ -197,8 +219,9 @@ impl Picker {
     fn device_list(&mut self, ui: &mut egui::Ui) {
         let mut selection = Selection::new(self.selected.clone().into_iter().collect(), self.selected.clone(), self.selected.clone());
         let accent = DataColor::new(ui.visuals().hyperlink_color);
-        List::<String>::new(tl!("Available devices"))
+        let shown = List::<String>::new(tl!("Available devices"))
             .select(SelectMode::Single)
+            .activate(ActivateOn::Click)
             .sizing(Sizing::FillWidth)
             .max_rows(6)
             .selection(Bind::bound(&mut selection))
@@ -220,10 +243,12 @@ impl Picker {
                     .enabled(d.can_scan());
                 if d.can_scan() { row.hue(accent, HueTarget::Icon) } else { row }
             });
-        let picked = selection.items.first().filter(|key| self.rows.iter().any(|d| d.can_scan() && &d.id == *key)).cloned();
-        if picked != self.selected && picked.is_some() {
-            self.manual = false;
-            self.selected = picked;
+        let activated = shown.events.iter().find_map(|event| match event {
+            CollectionEvent::Activate(key) => Some(key),
+            _ => None,
+        });
+        if let Some(key) = activated.or_else(|| selection.items.first().filter(|key| self.selected.as_ref() != Some(key))) {
+            self.choose(key);
         }
     }
 }
@@ -308,5 +333,97 @@ impl StackDialog for Picker {
                 self.selected_device().map(|d| d.addresses.clone()).unwrap_or_default()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn device(id: &str, address: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: id.into(),
+            model: String::new(),
+            printer: true,
+            addresses: vec![address.into()],
+            windows_id: None,
+            #[cfg(target_os = "linux")]
+            sane_id: None,
+        }
+    }
+    fn picker() -> Picker {
+        let (_, events) = mpsc::channel();
+        Picker {
+            search: Search { cancel: Arc::default(), events },
+            printer_source: None,
+            searching: false,
+            printers: vec![],
+            installed: vec![],
+            network: vec![],
+            rows: vec![],
+            selected: None,
+            explicit: None,
+            saved: "addr-b".into(),
+            manual: false,
+            address: String::new(),
+            message: None,
+            focus_address: false,
+        }
+    }
+    #[test]
+    fn a_single_click_on_the_highlighted_row_keeps_the_users_choice() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut p = picker();
+        p.rows.push(device("a", "addr-a"));
+        p.prefer_available();
+        let mut installed = false;
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 330.0)).build_ui_state(
+            move |ui, picker: &mut Picker| {
+                if !installed {
+                    crate::PdfCraftApp::install_runtime(ui.ctx());
+                    installed = true;
+                }
+                picker.device_list(ui);
+            },
+            p,
+        );
+        h.run_steps(3);
+        h.get_by_role(Role::ListItem).click();
+        h.run_steps(3);
+        let p = h.state_mut();
+        p.rows.push(device("b", "addr-b"));
+        p.prefer_available();
+        assert_eq!(p.selected_device().unwrap().addresses, ["addr-a"]);
+    }
+
+    #[test]
+    fn late_saved_device_replaces_only_an_automatic_choice() {
+        for explicit in [false, true] {
+            let mut p = picker();
+            p.rows.push(device("a", "addr-a"));
+            p.prefer_available();
+            if explicit {
+                p.choose("a");
+            }
+            p.rows.push(device("b", "addr-b"));
+            p.prefer_available();
+            assert_eq!(p.selected_device().unwrap().addresses[0], if explicit { "addr-a" } else { "addr-b" });
+            p.rows[0].id = "uuid:enriched".into();
+            p.prefer_available();
+            assert_eq!(p.selected_device().unwrap().addresses[0], if explicit { "addr-a" } else { "addr-b" });
+            p.manual = true;
+            p.address = "typed.local".into();
+            p.prefer_available();
+            assert!(p.manual && p.address == "typed.local");
+        }
+        let mut p = picker();
+        p.rows = vec![device("b", "addr-b"), device("a", "addr-a")];
+        p.prefer_available();
+        assert_eq!(p.selected_device().unwrap().id, "b");
+        p.choose("a");
+        p.rows = vec![device("uuid:1", "addr-a"), device("uuid:2", "addr-a")];
+        p.prefer_available();
+        assert!(p.selected_device().is_none());
     }
 }

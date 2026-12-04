@@ -114,10 +114,11 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context) {
 fn options(app: &mut PdfCraftApp, ctx: &egui::Context, caps: Capabilities, driver: Option<Capabilities>) {
     let dialog = HostedParamDialog::new(ctx, OPTIONS, DialogFields::new(), move |f| {
         let (settings, mut params) = settings_form(f, &caps);
-        let connection = if driver.as_ref().is_some_and(|c| c.supports(settings)) {
-            if cfg!(target_os = "linux") { tl!("Linux scanner driver (SANE)") } else { tl!("Windows scanner driver") }
-        } else {
-            tl!("Direct network")
+        let connection = match device::preferred(driver.as_ref().is_some_and(|c| c.supports(settings)), caps.supports(settings)) {
+            Some(device::Route::Driver) if cfg!(target_os = "linux") => tl!("Linux scanner driver (SANE)"),
+            Some(device::Route::Driver) => tl!("Windows scanner driver"),
+            Some(device::Route::Network) => tl!("Direct network"),
+            None => tl!("No scan service available"),
         };
         params.insert(1, Param::read_only_text("connection", tl!("Connection"), connection.to_string()));
         ParamDialog::new(OPTIONS, tl!("Create PDF from scanner"), params).values(Bind::bound(f)).ok_label(tl!("Scan").into())

@@ -1,5 +1,5 @@
 #[cfg(windows)]
-pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut receive: impl FnMut(&[u8])) -> Result<(), String> {
+pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut receive: impl FnMut(u32, &[u8])) -> Result<(), String> {
     use std::fmt::Write as _;
     use std::io::{BufRead, BufReader, Write};
     use std::os::windows::process::CommandExt;
@@ -34,6 +34,12 @@ pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut
             if let Some(e) = line.strip_prefix("ERROR ") {
                 return Err(e.to_owned());
             }
+            if line.is_empty() {
+                receive(0, &[]);
+                continue;
+            }
+            let Some((index, line)) = line.split_once(':') else { continue };
+            let Ok(index) = index.parse::<u32>() else { continue };
             let (bytes, odd) = line.as_bytes().as_chunks::<2>();
             if bytes.is_empty() || !odd.is_empty() || line.len() > 18000 || !line.is_ascii() {
                 continue;
@@ -46,7 +52,7 @@ pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut
                 })
                 .collect::<Result<Vec<_>, _>>()
             {
-                receive(&packet);
+                receive(index, &packet);
             }
         }
         Ok(())
@@ -59,8 +65,17 @@ pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut
     if exit.success() || cancelled() { Ok(()) } else { Err("Windows could not browse network devices.".into()) }
 }
 
-#[cfg(not(windows))]
-pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut receive: impl FnMut(&[u8])) -> Result<(), String> {
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "netbsd",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
+pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut receive: impl FnMut(u32, &[u8])) -> Result<(), String> {
     use std::net::{Ipv4Addr, UdpSocket};
     use std::time::{Duration, Instant};
     let multicast = Ipv4Addr::new(224, 0, 0, 251);
@@ -85,11 +100,33 @@ pub(super) fn exchange(questions: &[Vec<u8>], cancelled: &impl Fn() -> bool, mut
             repeated = true;
         }
         match socket.recv_from(&mut buffer) {
-            Ok((n, peer)) if peer.port() == 5353 => receive(&buffer[..n]),
+            Ok((n, peer)) if peer.port() == 5353 => receive(0, &buffer[..n]),
             Ok(_) => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => receive(0, &[]),
             Err(e) => return Err(e.to_string()),
         }
     }
     Ok(())
 }
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "netbsd",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+mod interfaces;
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "netbsd",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+pub(super) use interfaces::exchange;

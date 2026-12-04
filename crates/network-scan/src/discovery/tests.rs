@@ -17,7 +17,7 @@ fn answer(owner: &str, ty: u16, value: &[u8]) -> Vec<u8> {
 }
 fn feed(c: &mut Catalog, packet: Vec<u8>) {
     for r in dns::records(&packet).unwrap() {
-        c.update(r);
+        c.update(1, r, Instant::now());
     }
 }
 fn add_service(c: &mut Catalog, kind: &str, name: &str, host: &str, port: u16, fields: &[&str]) {
@@ -105,4 +105,98 @@ fn compression_is_accepted_and_damaged_packets_leave_the_catalog_alone() {
     assert!(dns::records(&good[..good.len() - 1]).is_none());
     let cycle = answer(svc, PTR, &[0xc0, 0xff]);
     assert!(dns::records(&cycle).is_none());
+}
+
+#[test]
+fn a_pending_scanner_txt_cannot_be_selected_through_a_guessed_print_path() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[2], "Office", "desk.local", 631, &["scan=T"]);
+    let full = format!("Office.{}", SERVICES[0]);
+    feed(&mut c, answer(SERVICES[0], PTR, &wire_name(&full)));
+    let mut srv = vec![0, 0, 0, 0, 0x1f, 0x90];
+    srv.extend(wire_name("desk.local"));
+    feed(&mut c, answer(&full, SRV, &srv));
+    assert!(!c.devices()[0].can_scan());
+    feed(&mut c, answer(&full, TXT, b"\x09rs=custom"));
+    assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/custom"]);
+    c.settled = true;
+    assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/custom"]);
+    let mut c = Catalog::default();
+    feed(&mut c, answer(SERVICES[0], PTR, &wire_name(&full)));
+    feed(&mut c, answer(&full, SRV, &srv));
+    assert!(!c.devices()[0].can_scan());
+    c.settled = true;
+    assert_eq!(c.devices()[0].addresses, ["http://desk.local:8080/eSCL"]);
+}
+
+#[test]
+fn uuids_disambiguate_identical_advertised_names_and_hosts_in_any_order() {
+    for reverse in [false, true] {
+        let mut c = Catalog::default();
+        let mut services = vec![(SERVICES[0], 80, "UUID=First"), (SERVICES[1], 443, "UUID=second")];
+        if reverse {
+            services.reverse();
+        }
+        for (kind, port, uuid) in services {
+            add_service(&mut c, kind, "Office", "desk.local", port, &[uuid]);
+        }
+        add_service(&mut c, SERVICES[2], "Other name", "printer.local", 631, &["UUID=URN:UUID:FIRST"]);
+        let d = c.devices();
+        assert_eq!(d.len(), 2);
+        assert!(d[0].printer && d[0].id == "uuid:first" && d[0].addresses == ["http://desk.local/eSCL"]);
+        assert!(!d[1].printer && d[1].id == "uuid:second" && d[1].addresses == ["https://desk.local/eSCL"]);
+    }
+}
+
+#[test]
+fn distinct_driver_ids_matching_different_aliases_stay_selectable() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &["ty=Model series"]);
+    let mut ids = [("first".into(), "Desk".into()), ("second".into(), "Model".into())];
+    for _ in 0..2 {
+        let check = |d: Vec<Device>| {
+            assert_eq!(d.len(), 4);
+            assert!(d.iter().any(|d| d.installed_id().is_none() && !d.addresses.is_empty()));
+            for id in ["first", "second"] {
+                assert!(d.iter().any(|d| d.installed_id() == Some(id) && d.addresses.is_empty() && d.can_scan()));
+            }
+            assert!(d.iter().any(|d| d.name == "PDF" && !d.can_scan()));
+        };
+        check(with_installed(c.devices(), &["PDF".into()], &ids));
+        #[cfg(target_os = "linux")]
+        check(with_sane(c.devices(), &["PDF".into()], &ids));
+        ids.reverse();
+    }
+}
+
+#[test]
+fn a_flush_expires_only_old_siblings_on_the_same_link_and_family() {
+    let start = Instant::now();
+    let owner = "desk.local";
+    let mut c = Catalog::default();
+    let put = |c: &mut Catalog, link, dt, kind, data: &[u8], flush| {
+        let mut bytes = answer(owner, kind, data);
+        if flush {
+            bytes[12 + wire_name(owner).len() + 2] |= 0x80;
+        }
+        let record = dns::records(&bytes).unwrap().pop().unwrap();
+        assert_eq!(record.cache_flush, flush);
+        c.update(link, record, start + Duration::from_millis(dt));
+    };
+    for link in [1, 2] {
+        put(&mut c, link, 0, A, &[192, 168, 1, 1], true);
+        put(&mut c, link, 0, A, &[192, 168, 1, 2], true);
+        put(&mut c, link, 0, AAAA, &[1; 16], true);
+    }
+    put(&mut c, 1, 1300, A, &[192, 168, 1, 3], true);
+    put(&mut c, 1, 1300, A, &[192, 168, 1, 4], true);
+    put(&mut c, 1, 1800, A, &[192, 168, 1, 2], true);
+    c.expire(start + Duration::from_millis(2299));
+    let ips = |c: &Catalog, link| c.hosts[&(link, owner.to_owned())].keys().copied().collect::<BTreeSet<_>>();
+    assert_eq!(ips(&c, 1).len(), 5);
+    c.expire(start + Duration::from_millis(2300));
+    assert_eq!(ips(&c, 1).len(), 4);
+    assert!(!ips(&c, 1).contains(&IpAddr::from([192, 168, 1, 1])));
+    assert!(ips(&c, 1).contains(&IpAddr::from([192, 168, 1, 2])));
+    assert_eq!(ips(&c, 2).len(), 3);
 }

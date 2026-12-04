@@ -23,6 +23,7 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
     use std::time::Duration;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let session = pdfcraft_engine::Session::default();
     let front = session.create_blank(300.0, 450.0, 1).unwrap();
@@ -34,16 +35,28 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
             ("POST /eSCL/ScanJobs ", 201, "Location: /eSCL/ScanJobs/42\r\n", b""),
             ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &front),
             ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &back),
-            ("GET /eSCL/ScanJobs/42/NextDocument ", 404, "", b""),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 410, "", b""),
             ("GET /eSCL/ScannerStatus ", 200, "", b"<ScannerStatus/>"),
         ];
-        for (prefix, status, fields, data) in steps {
-            let (stream, _) = listener.accept().unwrap();
+        let mut steps = steps.into_iter().peekable();
+        let mut held: Option<(std::net::TcpStream, Vec<u8>)> = None;
+        while let Some((prefix, ..)) = steps.peek() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("waiting for {prefix}: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
             let mut reader = BufReader::new(stream);
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
-            assert!(first.starts_with(prefix), "{first}");
+
             let mut length = 0;
             for line in (&mut reader).lines() {
                 let line = line.unwrap();
@@ -58,12 +71,26 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
+            if first.starts_with("GET /eSCL/ScannerStatus ") && (!prefix.contains("ScannerStatus") || held.is_some()) {
+                reader.into_inner().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>").unwrap();
+                if let Some((mut stream, response)) = held.take() {
+                    stream.write_all(&response).unwrap();
+                }
+                continue;
+            }
+            assert!(first.starts_with(prefix), "{first}");
+            let (prefix, status, fields, data) = steps.next().unwrap();
             if prefix.starts_with("POST") {
                 assert!(String::from_utf8(body).unwrap().contains("<scan:Duplex>true</scan:Duplex>"));
             }
             let mut stream = reader.into_inner();
-            write!(stream, "HTTP/1.1 {status} Reply\r\n{fields}Content-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
-            stream.write_all(data).unwrap();
+            let mut response = format!("HTTP/1.1 {status} Reply\r\n{fields}Content-Length: {}\r\nConnection: close\r\n\r\n", data.len()).into_bytes();
+            response.extend_from_slice(data);
+            if data == front.as_slice() {
+                held = Some((stream, response));
+            } else {
+                stream.write_all(&response).unwrap();
+            }
         }
     });
     let jobs = Arc::new(ManualJobs::new());

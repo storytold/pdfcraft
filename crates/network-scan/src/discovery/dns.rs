@@ -20,7 +20,8 @@ pub(super) enum Data {
 pub(super) struct Record {
     pub name: String,
     pub data: Data,
-    pub expired: bool,
+    pub ttl: u32,
+    pub cache_flush: bool,
 }
 
 pub(super) fn question(name: &str, kind: u16) -> Option<Vec<u8>> {
@@ -134,12 +135,12 @@ pub(super) fn records(bytes: &[u8]) -> Option<Vec<Record>> {
     for _ in 0..count {
         let (owner, fields) = name(bytes, at)?;
         let kind = word(bytes, fields)?;
-        let class = word(bytes, fields + 2)? & 0x7fff;
+        let class = word(bytes, fields + 2)?;
         let ttl = u32::from_be_bytes(bytes.get(fields + 4..fields + 8)?.try_into().ok()?);
         let start = fields + 10;
         at = start + usize::from(word(bytes, fields + 8)?);
         let raw = bytes.get(start..at)?;
-        if class != 1 {
+        if class & 0x7fff != 1 {
             continue;
         }
         let data = match kind {
@@ -162,7 +163,7 @@ pub(super) fn records(bytes: &[u8]) -> Option<Vec<Record>> {
             AAAA if raw.len() == 16 => Data::Address(Ipv6Addr::from(<[u8; 16]>::try_from(raw).ok()?).into()),
             _ => continue,
         };
-        out.push(Record { name: owner, data, expired: ttl == 0 });
+        out.push(Record { name: owner, data, ttl, cache_flush: class & 0x8000 != 0 });
     }
     Some(out)
 }

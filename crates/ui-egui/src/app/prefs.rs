@@ -358,6 +358,15 @@ impl PdfCraftApp {
         }
         self.pinned.restore(&parsed(&s.pinned_folders).unwrap_or(serde_json::Value::Null));
         self.scanner_address = s.scanner_address.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(value) = s.scanner_address.as_deref().and_then(|raw| serde_json::from_str::<String>(raw).ok()) {
+            let driver_id = value.strip_prefix("wia:").or_else(|| value.strip_prefix("sane:"));
+            if driver_id.is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_control))
+                || (driver_id.is_none() && value.trim() == value && !value.contains('"') && pdfcraft_network_scan::Scanner::new(&value).is_ok())
+            {
+                self.scanner_address = Some(value);
+            }
+        }
         self.pinned.restore_collapsed(&parsed(&s.pinned_folders_collapsed).unwrap_or(serde_json::Value::Null));
         if let Some(items) = &s.pinned_tools {
             let mut tools: Vec<String> = Vec::new();

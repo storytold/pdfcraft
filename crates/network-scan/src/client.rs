@@ -90,6 +90,10 @@ impl Scanner {
         let path = base.path().trim_end_matches('/');
         let service = if path.is_empty() { "/eSCL/".into() } else { format!("{path}/") };
         base.set_path(&service);
+        Ok(Self { base, agent: Self::agent() })
+    }
+
+    fn agent() -> Agent {
         let config = Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -98,7 +102,7 @@ impl Scanner {
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
-        Ok(Self { base, agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver) })
+        Agent::with_parts(config, DefaultConnector::default(), LanResolver)
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, String> {
@@ -213,17 +217,19 @@ impl Scanner {
         let mut output = Acquisition::default();
         // A feeder may wait for a full stack before sending one PDF. Release it even while the worker
         // is blocked inside NextDocument. The monitor exits as soon as this job's receiver finishes.
-        let (result, released) = std::thread::scope(|scope| {
+        let transfer = Self { base: self.base.clone(), agent: Self::agent() };
+        let (result, cleanup) = std::thread::scope(|scope| {
             let (finished, stop) = mpsc::channel::<()>();
             let (current, stopped) = (&job, &cancelled);
+            let interrupt = transfer.agent.clone();
             let monitor = scope.spawn(move || {
-                loop {
-                    match stop.recv_timeout(Duration::from_millis(150)) {
-                        Err(RecvTimeoutError::Timeout) if stopped() => return self.release(current),
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        _ => return false,
+                while matches!(stop.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)) {
+                    if stopped() {
+                        interrupt.shutdown();
+                        return Some(self.release(current));
                     }
                 }
+                None
             });
             // Query only our job while a scanner buffers pages. A slow status endpoint must
             // never occupy the cancellation monitor or prevent it from releasing the feeder.
@@ -242,14 +248,18 @@ impl Scanner {
                     }
                 });
             }
-            let result = self.receive(&job, feeder, &mut output, cancelled, progress);
+            let result = transfer.receive(&job, feeder, &mut output, cancelled, progress);
             drop(status_done);
             drop(finished);
-            (result, monitor.join().unwrap_or(false))
+            (result, monitor.join().expect("cancellation monitor panicked"))
         });
         let result = if cancelled() { Err("Scan cancelled.".into()) } else { result };
         if let Err(message) = result {
-            let detail = if released || self.release(&job) { message } else { format!("{message} Check the scanner before starting another job.") };
+            let detail = if cleanup.unwrap_or_else(|| self.release(&job)) {
+                message
+            } else {
+                format!("{message} Could not confirm the job was released. Check the scanner before starting another job.")
+            };
             if output.documents.is_empty() {
                 return Err(detail);
             }
@@ -259,13 +269,26 @@ impl Scanner {
     }
 
     fn release(&self, job: &Url) -> bool {
-        self.agent
-            .delete(job.as_str())
-            .config()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build()
-            .call()
-            .is_ok_and(|r| r.status().is_success() || matches!(r.status().as_u16(), 404 | 410))
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for attempt in 0..2 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            let timeout = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(2));
+            if !timeout.is_zero()
+                && self
+                    .agent
+                    .delete(job.as_str())
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .call()
+                    .is_ok_and(|r| r.status().is_success() || matches!(r.status().as_u16(), 404 | 410))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn receive(
@@ -278,17 +301,22 @@ impl Scanner {
     ) -> Result<(), String> {
         let next = format!("{}/NextDocument", job.as_str());
         let mut bytes: u64 = 0;
-        let mut waiting = Instant::now();
+        let mut retry_until = None::<Instant>;
+        let mut confirm_end = false;
         loop {
             if cancelled() {
                 return Err("Scan cancelled.".into());
+            }
+            let timeout = retry_until.map_or(Duration::from_secs(300), |end| end.saturating_duration_since(Instant::now()));
+            if timeout.is_zero() {
+                return Err("The scanner did not finish the active transfer in time.".into());
             }
             let mut res = self
                 .agent
                 .get(&next)
                 .header("Accept-Encoding", "identity")
                 .config()
-                .timeout_global(Some(Duration::from_secs(300)))
+                .timeout_global(Some(timeout))
                 .build()
                 .call()
                 .map_err(|e| format!("The scanner transfer stopped: {e}"))?;
@@ -330,21 +358,34 @@ impl Scanner {
                     bytes += pdf.len() as u64;
                     output.documents.push(pdf);
                     progress(ScanEvent::Received(output.documents.len()));
-                    waiting = Instant::now();
+                    retry_until = None;
+                    confirm_end = false;
                 }
                 status @ (404 | 410 | 503) => {
-                    let state = self.xml("ScannerStatus").ok().map(|xml| read_status(&xml, Some(job), feeder)).unwrap_or_default();
+                    let state = self
+                        .xml_with_timeout("ScannerStatus", Duration::from_secs(2))
+                        .ok()
+                        .map(|xml| read_status(&xml, Some(job), feeder))
+                        .unwrap_or_default();
                     if let Some(error) = state.problem {
                         return Err(error);
                     }
-                    if !output.documents.is_empty() && (status != 503 || state.completed) {
+                    let have_pages = !output.documents.is_empty();
+                    if have_pages && (status == 410 || state.completed || (status == 404 && !state.processing && (!feeder || confirm_end))) {
                         return Ok(());
                     }
                     if state.empty && output.documents.is_empty() && !state.processing {
                         return Err("The document feeder is empty.".into());
                     }
-                    if status == 503 && !state.completed && waiting.elapsed() < Duration::from_secs(40) {
-                        std::thread::sleep(Duration::from_millis(350));
+                    if !state.completed && (status == 503 || (feeder && status == 404 && (state.processing || have_pages))) {
+                        confirm_end = status == 404 && !state.processing;
+                        retry_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(40));
+                        for _ in 0..7 {
+                            if cancelled() {
+                                return Err("Scan cancelled.".into());
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
                         continue;
                     }
                     return Err(if output.documents.is_empty() && (status == 404 || status == 410 || state.completed) {

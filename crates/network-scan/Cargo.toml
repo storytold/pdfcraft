@@ -20,5 +20,9 @@ windows-future = "0.3.2"
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tempfile = "3.27"
 
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "netbsd", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+nix = { version = "0.31.3", features = ["net", "uio"] }
+rustix = { version = "1.1.6", features = ["net"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1.6", features = ["process"] }

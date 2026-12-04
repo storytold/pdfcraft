@@ -8,6 +8,7 @@ mod transport;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::time::{Duration, Instant};
 use url::Url;
 
 use dns::{A, AAAA, Data, PTR, Record, SRV, TXT};
@@ -48,10 +49,24 @@ struct Service {
     txt: Option<BTreeMap<String, String>>,
 }
 
+impl Service {
+    fn uuid(&self) -> Option<String> {
+        let id = self.txt.as_ref()?.get("uuid")?.trim().to_ascii_lowercase();
+        let id = id.strip_prefix("urn:uuid:").unwrap_or(&id);
+        (!id.is_empty()).then(|| id.to_owned())
+    }
+}
+
+struct Address {
+    received: Instant,
+    expires: Instant,
+}
+
 #[derive(Default)]
 struct Catalog {
-    services: BTreeMap<String, Service>,
-    hosts: BTreeMap<String, BTreeSet<IpAddr>>,
+    services: BTreeMap<(u32, String), Service>,
+    hosts: BTreeMap<(u32, String), BTreeMap<IpAddr, Address>>,
+    settled: bool,
 }
 
 fn kind(name: &str) -> Option<&'static str> {
@@ -78,14 +93,22 @@ fn instance(fullname: &str, service: &str) -> Option<String> {
 }
 
 impl Catalog {
-    fn update(&mut self, record: Record) {
+    fn expire(&mut self, now: Instant) {
+        self.hosts.retain(|_, addresses| {
+            addresses.retain(|_, entry| entry.expires > now);
+            !addresses.is_empty()
+        });
+    }
+
+    fn update(&mut self, link: u32, record: Record, now: Instant) {
         let owner = record.name.to_ascii_lowercase();
+        let expired = record.ttl == 0;
         match record.data {
             Data::Pointer(full) => {
                 let Some(ty) = kind(&owner) else { return };
                 let Some(display) = instance(&full, ty) else { return };
-                let key = full.to_ascii_lowercase();
-                if record.expired {
+                let key = (link, full.to_ascii_lowercase());
+                if expired {
                     self.services.remove(&key);
                     return;
                 }
@@ -96,27 +119,45 @@ impl Catalog {
                 }
             }
             Data::Address(ip) => {
-                if !owner.ends_with(".local") || !(self.hosts.len() < 512 || self.hosts.contains_key(&owner)) {
+                if !owner.ends_with(".local") {
                     return;
                 }
-                let ips = self.hosts.entry(owner).or_default();
-                if record.expired {
-                    ips.remove(&ip);
-                } else if ips.len() < 16 {
-                    ips.insert(ip);
+                let key = (link, owner);
+                if self.hosts.len() >= 512 && !self.hosts.contains_key(&key) {
+                    return;
+                }
+                let ips = self.hosts.entry(key).or_default();
+                let grace = now + Duration::from_secs(1);
+                if !expired && record.cache_flush {
+                    for (other, entry) in ips.iter_mut() {
+                        if other.is_ipv4() == ip.is_ipv4() && now.duration_since(entry.received) >= Duration::from_secs(1) {
+                            entry.expires = entry.expires.min(grace);
+                        }
+                    }
+                }
+                if expired {
+                    if let Some(entry) = ips.get_mut(&ip) {
+                        entry.expires = entry.expires.min(grace);
+                    }
+                } else if ips.len() < 16 || ips.contains_key(&ip) {
+                    ips.insert(ip, Address { received: now, expires: now + Duration::from_secs(u64::from(record.ttl)) });
                 }
             }
             other => {
-                if !SERVICES.iter().any(|ty| instance(&owner, ty).is_some()) || (self.services.len() >= 256 && !self.services.contains_key(&owner)) {
+                if !SERVICES.iter().any(|ty| instance(&owner, ty).is_some()) {
                     return;
                 }
-                let service = self.services.entry(owner).or_default();
+                let key = (link, owner);
+                if self.services.len() >= 256 && !self.services.contains_key(&key) {
+                    return;
+                }
+                let service = self.services.entry(key).or_default();
                 match other {
                     Data::Service { host, port } => {
                         service.target =
-                            (!record.expired && port > 0 && host.to_ascii_lowercase().ends_with(".local")).then(|| (host.to_ascii_lowercase(), port))
+                            (!expired && port > 0 && host.to_ascii_lowercase().ends_with(".local")).then(|| (host.to_ascii_lowercase(), port))
                     }
-                    Data::Text(txt) => service.txt = (!record.expired).then_some(txt),
+                    Data::Text(txt) => service.txt = (!expired).then_some(txt),
                     _ => {}
                 }
             }
@@ -125,12 +166,12 @@ impl Catalog {
 
     fn missing(&self) -> Vec<(String, u16)> {
         let mut needed = BTreeSet::new();
-        for (name, svc) in &self.services {
+        for ((link, name), svc) in &self.services {
             if svc.instance.is_empty() {
                 continue;
             }
             if let Some((host, _)) = &svc.target {
-                if self.hosts.get(host).is_none_or(BTreeSet::is_empty) {
+                if self.hosts.get(&(*link, host.clone())).is_none_or(BTreeMap::is_empty) {
                     needed.insert((host.clone(), A));
                     needed.insert((host.clone(), AAAA));
                 }
@@ -145,23 +186,34 @@ impl Catalog {
     }
 
     fn devices(&self) -> Vec<Device> {
-        struct Group {
-            host: String,
-            instance: String,
-            uuid: String,
-            device: Device,
+        #[derive(Default)]
+        struct Endpoints {
+            scan: Vec<String>,
+            print_hint: Vec<String>,
+            has_scanner: bool,
         }
-        let mut groups: Vec<Group> = Vec::new();
-        for service in self.services.values() {
+        let mut groups = BTreeMap::<String, (Device, Endpoints)>::new();
+        let mut identities = BTreeMap::<(u32, String, &str), BTreeSet<String>>::new();
+        for ((link, _), service) in &self.services {
+            if let Some((host, _)) = &service.target
+                && let Some(uuid) = service.uuid()
+            {
+                identities.entry((*link, service.instance.to_lowercase(), host)).or_default().insert(uuid);
+            }
+        }
+        for ((link, _), service) in &self.services {
             let Some((host, port)) = &service.target else { continue };
             if service.instance.is_empty() {
                 continue;
             }
             let txt = |key: &str| service.txt.as_ref().and_then(|t| t.get(key)).map(String::as_str).unwrap_or("");
-            let uuid = txt("uuid").trim().to_ascii_lowercase();
+            let name = service.instance.to_lowercase();
+            let ids = identities.get(&(*link, name.clone(), host));
+            let uuid = service.uuid().or_else(|| ids.filter(|s| s.len() == 1)?.first().cloned());
+            let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{id}"));
             let printer = matches!(service.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local");
             let mut addresses = Vec::new();
-            if !printer || txt("scan").eq_ignore_ascii_case("T") {
+            if (!printer && (service.txt.is_some() || self.settled)) || (printer && self.settled && txt("scan").eq_ignore_ascii_case("T")) {
                 let secure = service.kind == "_uscans._tcp.local";
                 let scheme = if secure { "https" } else { "http" };
                 let resource = if printer || txt("rs").trim_matches('/').is_empty() { "eSCL" } else { txt("rs").trim_matches('/') };
@@ -170,8 +222,8 @@ impl Catalog {
                 if secure {
                     names.push(host.clone());
                 }
-                if let Some(ips) = self.hosts.get(host) {
-                    for ip in ips {
+                if let Some(ips) = self.hosts.get(&(*link, host.clone())) {
+                    for ip in ips.keys() {
                         match ip {
                             IpAddr::V4(v) if v.is_private() || v.is_link_local() || v.is_loopback() => names.push(v.to_string()),
                             IpAddr::V6(v) if v.is_unique_local() || v.is_loopback() => names.push(format!("[{v}]")),
@@ -190,51 +242,41 @@ impl Catalog {
                 }
             }
             let model = txt("ty").trim().to_owned();
-            let group = groups.iter().position(|g| {
-                if !g.uuid.is_empty() && !uuid.is_empty() {
-                    g.uuid == uuid
-                } else {
-                    g.host == *host && g.instance.eq_ignore_ascii_case(&service.instance)
-                }
-            });
-            if let Some(index) = group {
-                let g = &mut groups[index];
-                if g.uuid.is_empty() {
-                    g.uuid = uuid;
-                }
-                if g.device.model.is_empty() {
-                    g.device.model = model;
-                }
-                g.device.printer |= printer;
-                // The advertised scanner path and port take priority over a print service's hint.
-                if printer {
-                    g.device.addresses.extend(addresses);
-                } else {
-                    addresses.append(&mut g.device.addresses);
-                    g.device.addresses = addresses;
-                }
-                let mut seen = BTreeSet::new();
-                g.device.addresses.retain(|v| seen.insert(v.clone()));
-            } else {
-                let id = format!("{}@{}", service.instance.to_lowercase(), host);
-                groups.push(Group {
-                    host: host.clone(),
-                    instance: service.instance.clone(),
-                    uuid,
-                    device: Device {
+            let (device, endpoints) = groups.entry(id.clone()).or_insert_with(|| {
+                (
+                    Device {
                         id,
                         name: service.instance.clone(),
-                        model,
-                        printer,
-                        addresses,
+                        model: String::new(),
+                        printer: false,
+                        addresses: Vec::new(),
                         windows_id: None,
                         #[cfg(target_os = "linux")]
                         sane_id: None,
                     },
-                });
+                    Endpoints::default(),
+                )
+            });
+            if device.model.is_empty() {
+                device.model = model;
+            }
+            device.printer |= printer;
+            if printer {
+                endpoints.print_hint.extend(addresses);
+            } else {
+                endpoints.has_scanner = true;
+                endpoints.scan.splice(0..0, addresses);
             }
         }
-        groups.into_iter().map(|g| g.device).collect()
+        groups
+            .into_values()
+            .map(|(mut device, endpoints)| {
+                device.addresses = if endpoints.has_scanner { endpoints.scan } else { endpoints.print_hint };
+                let mut seen = BTreeSet::new();
+                device.addresses.retain(|address| seen.insert(address.clone()));
+                device
+            })
+            .collect()
     }
 }
 
@@ -266,14 +308,24 @@ pub fn with_sane(devices: Vec<Device>, printers: &[String], scanners: &[(String,
 
 fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(String, String)], assign: impl Fn(&mut Device, &str)) -> Vec<Device> {
     let matches = |d: &Device, key: &str| comparable(&d.name) == key || (!d.model.is_empty() && comparable(&d.model) == key);
-    for (id, name) in scanners {
-        let key = comparable(name);
-        let mut candidates = devices.iter_mut().filter(|d| matches(d, &key));
-        if let Some(d) = candidates.next()
-            && candidates.next().is_none()
-            && scanners.iter().filter(|(_, n)| comparable(n) == key).count() == 1
+    let aliases: Vec<_> = scanners.iter().map(|(_, name)| comparable(name)).collect();
+    let candidates: Vec<Vec<_>> =
+        aliases.iter().map(|key| devices.iter().enumerate().filter(|(_, d)| !key.is_empty() && matches(d, key)).map(|(i, _)| i).collect()).collect();
+    let mut owners = vec![BTreeSet::new(); devices.len()];
+    for ((id, _), matches) in scanners.iter().zip(&candidates) {
+        for &index in matches {
+            owners[index].insert(id);
+        }
+    }
+    let mut assigned = BTreeSet::new();
+    for ((id, name), matches) in scanners.iter().zip(&candidates) {
+        if !assigned.insert(id) {
+            continue;
+        }
+        if let [index] = matches.as_slice()
+            && owners[*index].len() == 1
         {
-            assign(d, id);
+            assign(&mut devices[*index], id);
         } else {
             let mut d = Device {
                 id: String::new(),
@@ -326,19 +378,29 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
             break;
         }
         let packets = questions.into_iter().filter_map(|(s, k)| dns::question(&s, k)).collect::<Vec<_>>();
-        transport::exchange(&packets, &cancelled, |packet| {
+        transport::exchange(&packets, &cancelled, |link, packet| {
+            let now = Instant::now();
+            catalog.expire(now);
             if let Some(records) = dns::records(packet) {
                 for record in records {
-                    catalog.update(record);
+                    catalog.update(link, record, now);
                 }
-                let current = catalog.devices();
-                if current != last {
-                    last = current.clone();
-                    changed(current);
-                }
+            }
+            let current = catalog.devices();
+            if current != last {
+                last = current.clone();
+                changed(current);
             }
         })?;
         questions = catalog.missing();
+    }
+    if !cancelled() {
+        catalog.expire(Instant::now());
+        catalog.settled = true;
+        let current = catalog.devices();
+        if current != last {
+            changed(current);
+        }
     }
     Ok(())
 }

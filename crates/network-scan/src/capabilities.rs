@@ -98,7 +98,71 @@ fn number(node: Node<'_, '_>, name: &str) -> Option<u32> {
     text(node, name)?.parse().ok()
 }
 
-fn discrete_dpi(profile: Node<'_, '_>) -> Vec<u32> {
+#[derive(Clone, Copy)]
+struct Axis {
+    min: i128,
+    max: i128,
+    step: i128,
+}
+
+impl Axis {
+    fn read(range: Node<'_, '_>, name: &str) -> Option<Self> {
+        let axis = range.children().find(|n| scan_node(*n, name))?;
+        let min = number(axis, "Min")?;
+        let max = number(axis, "Max")?;
+        let step = match axis.children().find(|n| scan_node(*n, "Step") || n.has_tag_name((PWG, "Step"))) {
+            Some(step) => step.text()?.trim().parse::<u32>().ok()?,
+            None => 1,
+        };
+        (min <= max && max > 0 && step > 0).then_some(Self { min: min.into(), max: max.into(), step: step.into() })
+    }
+}
+
+// Return the common divisor and the coefficient of a in Bezout's identity.
+fn gcd_coefficient(a: i128, b: i128) -> (i128, i128) {
+    let (mut r, mut next, mut x, mut next_x) = (a, b, 1, 0);
+    while next != 0 {
+        let quotient = r / next;
+        (r, next) = (next, r % next);
+        (x, next_x) = (next_x, x - quotient * next_x);
+    }
+    (r, x)
+}
+
+fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>) {
+    let (Some(x), Some(y)) = (Axis::read(range, "XResolutionRange"), Axis::read(range, "YResolutionRange")) else { return };
+    let (gcd, inverse) = gcd_coefficient(x.step, y.step);
+    let offset = y.min - x.min;
+    if offset % gcd != 0 {
+        return;
+    }
+    // The advertised fields are u32. i128 also fits the products of their step sizes.
+    let stride = x.step * (y.step / gcd);
+    let base = x.min + x.step * ((offset / gcd * inverse).rem_euclid(y.step / gcd));
+    let lo = x.min.max(y.min).max(1);
+    let hi = x.max.min(y.max);
+    let first = lo + (base - lo).rem_euclid(stride);
+    if first > hi {
+        return;
+    }
+    let last = hi - (hi - first) % stride;
+    if (last - first) / stride < 32 {
+        let mut dpi = first;
+        while dpi <= last {
+            values.push(dpi as u32);
+            dpi += stride;
+        }
+    } else {
+        values.extend([first as u32, last as u32]);
+        for dpi in [75, 100, 150, 200, 240, 300, 400, 600, 1200, 2400, 4800] {
+            if (first..=last).contains(&dpi) && (dpi - first) % stride == 0 {
+                values.push(dpi as u32);
+            }
+        }
+    }
+}
+
+fn profile_dpi(profile: Node<'_, '_>) -> Vec<u32> {
     let mut values: Vec<_> = profile
         .descendants()
         .filter(|n| scan_node(*n, "DiscreteResolution"))
@@ -107,6 +171,9 @@ fn discrete_dpi(profile: Node<'_, '_>) -> Vec<u32> {
             (x > 0 && number(n, "YResolution") == Some(x)).then_some(x)
         })
         .collect();
+    for range in profile.descendants().filter(|n| scan_node(*n, "ResolutionRange")) {
+        square_resolutions(range, &mut values);
+    }
     values.sort_unstable();
     values.dedup();
     values
@@ -152,7 +219,7 @@ impl Capabilities {
                         .into_iter()
                         .filter(|c| profile.descendants().any(|n| scan_node(n, "ColorMode") && n.text().map(str::trim) == Some(c.wire())))
                         .collect();
-                    let resolutions = discrete_dpi(profile);
+                    let resolutions = profile_dpi(profile);
                     let min = (number(source, "MinWidth").unwrap_or(1), number(source, "MinHeight").unwrap_or(1));
                     if !colours.is_empty() && !resolutions.is_empty() && width >= min.0.max(1) && height >= min.1.max(1) {
                         profiles.push(Profile { mode, min, max: (width, height), colours, resolutions });

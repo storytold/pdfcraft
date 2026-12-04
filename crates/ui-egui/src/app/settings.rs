@@ -614,7 +614,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             update_check_at_start: r.bool("update_check_at_start"),
             show_secured_notice: r.bool("show_secured_notice"),
             text_links: r.bool("text_links"),
-            scanner_address: r.text("scanner_address"),
+            scanner_address: r.string("scanner_address"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),

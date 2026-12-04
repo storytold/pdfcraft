@@ -28,7 +28,9 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
         let mut held_transfer = None;
-        for Reply(method, path, status, headers, body) in replies {
+        let mut replies = replies.into_iter().peekable();
+        let mut waiting_for_poll: Option<(std::net::TcpStream, Vec<u8>)> = None;
+        while let Some(Reply(method, path, ..)) = replies.peek() {
             let deadline = Instant::now() + Duration::from_secs(8);
             let stream = loop {
                 match listener.accept() {
@@ -42,7 +44,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             let mut request = BufReader::new(stream);
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
-            assert_eq!(line.split_whitespace().take(2).collect::<Vec<_>>(), [method, path]);
+            let request_line = line.clone();
             let mut length = 0;
             loop {
                 line.clear();
@@ -58,6 +60,17 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             }
             let mut ticket = vec![0; length];
             request.read_exact(&mut ticket).unwrap();
+            let actual = request_line.split_whitespace().take(2).collect::<Vec<_>>();
+            if actual == ["GET", "/eSCL/ScannerStatus"] && (*path != "/eSCL/ScannerStatus" || waiting_for_poll.is_some()) {
+                let mut stream = request.into_inner();
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>").unwrap();
+                if let Some((mut pending, response)) = waiting_for_poll.take() {
+                    pending.write_all(&response).unwrap();
+                }
+                continue;
+            }
+            assert_eq!(actual, [*method, *path]);
+            let Reply(method, path, status, headers, body) = replies.next().unwrap();
             if method == "POST" {
                 let xml = String::from_utf8(ticket).unwrap();
                 let doc = roxmltree::Document::parse(&xml).unwrap();
@@ -76,19 +89,37 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             let mut stream = request.into_inner();
             if method == "GET"
                 && path == NEXT
+                && headers == "hold for cancel"
                 && let Some(stop) = &cancel_on_transfer
             {
                 held_transfer = Some(stream);
                 stop.store(true, Ordering::Release);
                 continue;
             }
+            if headers == "hold for cancel during body" {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n%PDF-incomplete").unwrap();
+                held_transfer = Some(stream);
+                continue;
+            }
+            let hold_for_poll = headers == "hold for status";
+            let headers = if hold_for_poll { "" } else { headers };
             let length = if headers.contains("Transfer-Encoding: chunked") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
-            write!(stream, "HTTP/1.1 {status} Reply\r\n{headers}{length}Connection: close\r\n\r\n").unwrap();
-            stream.write_all(&body).unwrap();
-            if method == "DELETE"
-                && let Some(mut waiting) = held_transfer.take()
-            {
-                waiting.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            let mut response = format!("HTTP/1.1 {status} Reply\r\n{headers}{length}Connection: close\r\n\r\n").into_bytes();
+            response.extend(body);
+            if hold_for_poll {
+                waiting_for_poll = Some((stream, response));
+            } else {
+                stream.write_all(&response).unwrap();
+            }
+        }
+        assert!(waiting_for_poll.is_none());
+        if let Some(mut held) = held_transfer {
+            held.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut byte = [0];
+            match held.read(&mut byte) {
+                Ok(0) => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
+                other => panic!("client must close the pending read: {other:?}"),
             }
         }
     });
@@ -119,11 +150,109 @@ fn capabilities_do_not_feed_paper_or_mix_source_settings() {
 }
 
 #[test]
+fn range_and_discrete_resolutions_remain_bound_to_the_pdf_profile() {
+    let range = |xmin, xmax, xstep, ymin, ymax, ystep| {
+        format!(
+            "<s:ResolutionRange><s:XResolutionRange><s:Min>{xmin}</s:Min><s:Max>{xmax}</s:Max><s:Step>{xstep}</s:Step></s:XResolutionRange><s:YResolutionRange><s:Min>{ymin}</s:Min><s:Max>{ymax}</s:Max><s:Step>{ystep}</s:Step></s:YResolutionRange></s:ResolutionRange>"
+        )
+    };
+    let old = "<s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution>";
+    let read = |fragment: String| Capabilities::parse(&caps().replace(old, &fragment)).unwrap();
+    for (fragment, expected) in [
+        (range(150u32, 600u32, 150u32, 150u32, 600u32, 150u32), vec![150, 300, 450, 600]),
+        (range(150, 700, 150, 100, 700, 100), vec![300, 600]),
+        (range(283, 289, 7, 281, 288, 2) + old, vec![283, 300]),
+        (range(1, 9, 2, 2, 8, 2), vec![]),
+        (range(150, 600, 0, 150, 600, 1), vec![]),
+        (range(u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX - 1), vec![u32::MAX]),
+    ] {
+        let caps = read(fragment);
+        assert_eq!(caps.resolutions(Source::Duplex, Colour::Gray), expected);
+        for dpi in expected {
+            let ticket = caps.ticket(Settings { dpi, ..duplex() }).unwrap();
+            for axis in ["X", "Y"] {
+                assert!(ticket.contains(&format!("<scan:{axis}Resolution>{dpi}</scan:{axis}Resolution>")));
+            }
+        }
+        assert!(caps.resolutions(Source::Duplex, Colour::Colour).is_empty());
+    }
+    let huge = read(range(0, u32::MAX, 1, 0, u32::MAX, 1));
+    let values = huge.resolutions(Source::Duplex, Colour::Gray);
+    assert!(values.contains(&1) && values.contains(&300) && values.contains(&u32::MAX) && values.len() <= 32);
+}
+
+#[test]
+fn temporary_missing_document_during_active_feeder_does_not_drop_the_back() {
+    let active = b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
+        Reply("GET", NEXT, 404, "", vec![]),
+        Reply("GET", "/eSCL/ScannerStatus", 200, "", active.to_vec()),
+        Reply("GET", NEXT, 200, "", b"%PDF-B".to_vec()),
+        Reply("GET", NEXT, 404, "", vec![]),
+        status("ScannerAdfEmpty"),
+        Reply("GET", NEXT, 404, "", vec![]),
+        status("ScannerAdfEmpty"),
+    ]);
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
+    assert_eq!(result.documents, [b"%PDF-A", b"%PDF-B"]);
+    assert!(result.warning.is_none());
+    server.join().unwrap();
+}
+
+#[test]
+fn cancelled_transfers_close_before_the_server_releases_headers_or_body() {
+    for (held, final_delete) in [("hold for cancel", 204), ("hold for cancel during body", 503)] {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (scanner, server) = serve_with_cancel(
+            vec![
+                create(),
+                Reply("GET", NEXT, 200, "", b"%PDF-complete".to_vec()),
+                Reply("GET", NEXT, 200, held, vec![]),
+                Reply("DELETE", JOB, 503, "", vec![]),
+                Reply("DELETE", JOB, final_delete, "", vec![]),
+            ],
+            Some(stop.clone()),
+        );
+        let (started, receiving) = std::sync::mpsc::channel();
+        let result = std::thread::scope(|scope| {
+            if held == "hold for cancel during body" {
+                let stop = stop.clone();
+                scope.spawn(move || {
+                    receiving.recv_timeout(Duration::from_secs(4)).expect("partial body must reach the client");
+                    std::thread::sleep(Duration::from_millis(100));
+                    stop.store(true, Ordering::Release);
+                });
+            }
+            scanner.acquire_with_progress(
+                &Capabilities::parse(&caps()).unwrap(),
+                duplex(),
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::Receiving { transfer: 2, .. }) {
+                        let _ = started.send(());
+                    }
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(result.documents, [b"%PDF-complete"]);
+        let warning = result.warning.unwrap();
+        assert!(warning.contains("cancelled"));
+        assert_eq!(warning.contains("Could not confirm"), final_delete == 503);
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn both_sides_arrive_in_device_order_once() {
     let (scanner, server) = serve(vec![
         create(),
         Reply("GET", NEXT, 200, "", b"%PDF-front".to_vec()),
         Reply("GET", NEXT, 200, "", b"%PDF-back".to_vec()),
+        Reply("GET", NEXT, 404, "", vec![]),
+        status("ScannerAdfEmpty"),
         Reply("GET", NEXT, 404, "", vec![]),
         status("ScannerAdfEmpty"),
     ]);
@@ -145,7 +274,7 @@ fn reports_partial_bytes_for_fixed_and_chunked_transfers_without_guessing_a_job_
     chunk.extend_from_slice(b"\r\n0\r\n\r\n");
     let (scanner, server) = serve(vec![
         create(),
-        Reply("GET", NEXT, 200, "", first.clone()),
+        Reply("GET", NEXT, 200, "hold for status", first.clone()),
         Reply("GET", NEXT, 200, "Transfer-Encoding: chunked\r\n", chunk),
         Reply("GET", NEXT, 410, "", vec![]),
         status("ScannerAdfEmpty"),
@@ -214,8 +343,10 @@ fn empty_feeder_creates_no_document() {
 #[test]
 fn cancellation_stops_the_feeder_while_next_document_is_blocked() {
     let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let (scanner, server) =
-        serve_with_cancel(vec![create(), Reply("GET", NEXT, 200, "", vec![]), Reply("DELETE", JOB, 204, "", vec![])], Some(stop.clone()));
+    let (scanner, server) = serve_with_cancel(
+        vec![create(), Reply("GET", NEXT, 200, "hold for cancel", vec![]), Reply("DELETE", JOB, 204, "", vec![])],
+        Some(stop.clone()),
+    );
     let err = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Acquire), |_| {}).unwrap_err();
     assert!(err.contains("cancelled"));
     server.join().unwrap();

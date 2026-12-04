@@ -11,6 +11,37 @@ pub(crate) struct Connection {
     native: Option<(Driver, Capabilities)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    Driver,
+    Network,
+}
+
+pub(super) fn preferred(driver: bool, network: bool) -> Option<Route> {
+    if driver {
+        Some(Route::Driver)
+    } else if network {
+        Some(Route::Network)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn after_prepare<J, T>(
+    job: Result<J, String>,
+    acquire: impl FnOnce(J) -> Result<T, String>,
+    network: Option<impl FnOnce() -> Result<T, String>>,
+) -> Result<T, String> {
+    match job {
+        Ok(job) => acquire(job),
+        Err(reason) => match network {
+            Some(scan) => scan(),
+            None => Err(reason),
+        },
+    }
+}
+
 impl Connection {
     pub(super) fn open(choice: Choice) -> Outcome {
         let mut reason = tl!("No scan service available").to_string();
@@ -72,15 +103,25 @@ impl Connection {
     }
 
     pub(super) fn scan(self, settings: Settings, cancelled: impl Fn() -> bool + Sync, report: impl Fn(ScanEvent) + Sync) -> Result<Outcome, String> {
-        let network = self.network.filter(|(_, caps)| caps.supports(settings));
+        let route =
+            preferred(self.driver_caps().is_some_and(|c| c.supports(settings)), self.network.as_ref().is_some_and(|(_, c)| c.supports(settings)));
+        let network = self.network.filter(|(_, caps)| caps.supports(settings)).map(|(scanner, caps)| {
+            let (cancelled, report) = (&cancelled, &report);
+            move || {
+                let result = scanner.acquire_with_progress(&caps, settings, cancelled, report)?;
+                report(ScanEvent::PreparingPdf);
+                Ok(Outcome::Scanned(combine(result.documents)?, result.warning))
+            }
+        });
         #[cfg(any(windows, target_os = "linux"))]
-        if let Some((driver, caps)) = self.native
-            && caps.supports(settings)
+        if route == Some(Route::Driver)
+            && let Some((driver, _)) = self.native
         {
-            match driver.prepare(settings) {
-                Ok(job) => {
+            return after_prepare(
+                driver.prepare(settings),
+                |job| {
                     // After submission an error must never cause a second physical scan.
-                    let result = job.acquire(cancelled, &report)?;
+                    let result = job.acquire(&cancelled, &report)?;
                     report(ScanEvent::PreparingPdf);
                     #[cfg(windows)]
                     if result.pdf {
@@ -98,16 +139,31 @@ impl Connection {
                     let warning = None;
                     #[cfg(target_os = "linux")]
                     let warning = result.warning;
-                    return Ok(Outcome::Scanned(pdf, warning));
-                }
-                Err(cause) if network.is_none() => return Err(cause),
-                Err(_) => {}
-            }
+                    Ok(Outcome::Scanned(pdf, warning))
+                },
+                network,
+            );
         }
-        let (scanner, caps) = network.ok_or("The scanner does not support these settings.")?;
-        let result = scanner.acquire_with_progress(&caps, settings, cancelled, &report)?;
-        report(ScanEvent::PreparingPdf);
-        let pdf = combine(result.documents)?;
-        Ok(Outcome::Scanned(pdf, result.warning))
+        if route == Some(Route::Network)
+            && let Some(scan) = network
+        {
+            return scan();
+        }
+        Err("The scanner does not support these settings.".into())
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn driver_precedence_and_single_job_submission() {
+        assert_eq!(preferred(true, true), Some(Route::Driver));
+        assert_eq!(preferred(true, false), Some(Route::Driver));
+        assert_eq!(preferred(false, true), Some(Route::Network));
+        assert_eq!(preferred(false, false), None);
+        assert_eq!(after_prepare(Err::<(), _>("prepare".into()), |_| panic!(), Some(|| Ok(2))), Ok(2));
+        assert_eq!(after_prepare(Ok(()), |_| Err::<(), _>("submitted".into()), Some(|| panic!("second job"))), Err("submitted".into()));
+        assert_eq!(after_prepare(Ok(()), |_| Ok(1), Some(|| panic!("second job"))), Ok(1));
     }
 }

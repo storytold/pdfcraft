@@ -10,6 +10,8 @@ try {
     $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::Socket, [Net.Sockets.SocketOptionName]::ReuseAddress, $true)
     $udp.Client.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Any, 5353))
     $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP, [Net.Sockets.SocketOptionName]::MulticastTimeToLive, 255)
+    $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP, [Net.Sockets.SocketOptionName]::PacketInformation, $true)
+    $buffer = [byte[]]::new(9001)
     $interfaces = @(
         foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
             if ($nic.OperationalStatus -ne 'Up' -or !$nic.SupportsMulticast -or $nic.NetworkInterfaceType -eq 'Loopback') { continue }
@@ -43,9 +45,12 @@ try {
         }
         if ($udp.Client.Poll(40000, [Net.Sockets.SelectMode]::SelectRead)) {
             $peer = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
-            $data = $udp.Receive([ref]$peer)
-            if ($peer.Port -eq 5353 -and $data.Length -ge 12 -and $data.Length -le 9000 -and ($data[2] -band 128)) {
-                [Console]::WriteLine([BitConverter]::ToString($data).Replace('-', ''))
+            $flags = [Net.Sockets.SocketFlags]::None
+            $info = [Net.Sockets.IPPacketInformation]::new()
+            try { $count = $udp.Client.ReceiveMessageFrom($buffer, 0, $buffer.Length, [ref]$flags, [ref]$peer, [ref]$info) }
+            catch [Net.Sockets.SocketException] { if ($_.Exception.SocketErrorCode -eq 'MessageSize') { continue }; throw }
+            if ($peer.Port -eq 5353 -and $count -ge 12 -and $count -le 9000 -and ($buffer[2] -band 128)) {
+                [Console]::WriteLine(('{0}:{1}' -f $info.Interface, [BitConverter]::ToString($buffer, 0, $count).Replace('-', '')))
                 $received++
             }
         }
