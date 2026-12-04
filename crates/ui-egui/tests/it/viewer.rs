@@ -155,8 +155,8 @@ fn revert_is_never_answered_by_enter_or_the_first_focus() {
     for key in [Key::Enter, Key::Space] {
         assert!(h.execute("file.revert"));
         h.run_steps(3);
-        let focused = h.query_by(|n| n.is_focused()).and_then(|n| n.accesskit_node().label());
-        assert_eq!(focused.as_deref(), Some("Cancel"), "the Revert question opens on Cancel");
+        let on_cancel = h.query_by(|n| n.is_focused() && n.label().as_deref() == Some("Cancel")).is_some();
+        assert!(on_cancel, "the Revert question opens on Cancel");
         h.key_press(key);
         h.run_steps(3);
         let s = h.state();
