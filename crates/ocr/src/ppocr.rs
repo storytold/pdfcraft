@@ -53,55 +53,56 @@ impl PpOcr {
     /// The text in `rect` (page pixels, [left, top, right, bottom]), its words joined by spaces.
     #[cfg(test)]
     pub fn recognize(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4], preferred: &str) -> Result<String, OcrError> {
-        Ok(self.words(rgb, width, height, rect, preferred)?.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join(" "))
+        Ok(self.words(rgb, width, height, Frame::PAGE, rect, preferred)?.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join(" "))
     }
 
-    /// The words in `rect` (page pixels, [left, top, right, bottom]), each with its box: from the
-    /// output column of its first letter to the one after its last, across the height of `rect`.
-    /// Words split where the model reads a space, so a piece of a line comes back as the words a
-    /// second engine finds too.
-    pub fn words(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4], preferred: &str) -> Result<Vec<(String, [f32; 4])>, OcrError> {
-        let Some(read) = self.scores(rgb, width, height, rect)? else { return Ok(Vec::new()) };
+    /// The words in `rect`, given in `frame`'s coordinates ([start, top, end, bottom] along and
+    /// across its line), each with its box in the same coordinates: from the output column of its
+    /// first letter to the one after its last, across the height of `rect`. Words split where the
+    /// model reads a space, so a piece of a line comes back as the words a second engine finds too.
+    pub fn words(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        frame: Frame,
+        rect: [f32; 4],
+        preferred: &str,
+    ) -> Result<Vec<(String, [f32; 4])>, OcrError> {
+        let Some(read) = self.scores(rgb, width, height, frame, rect)? else { return Ok(Vec::new()) };
         let letters = decode_steps(&read.values, &self.alphabet, preferred)?;
         let columns = read.values.len() / self.alphabet.len();
         Ok(word_boxes(split_words(&letters), &read, columns, rect))
     }
 
-    /// The model's scores for the crop `rect`, with where the crop lies on the page; `None` for an
-    /// empty crop.
-    fn scores(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4]) -> Result<Option<Scores>, OcrError> {
-        let [left, top, right, bottom] = rect;
+    /// The model's scores for the crop `rect` (in `frame`'s coordinates), with where the crop lies
+    /// along the line; `None` for an empty crop. The crop is cut along the line, so a slanted line
+    /// reaches the model level, as PaddleOCR rotates its line crops before reading them.
+    fn scores(&self, rgb: &[u8], width: u32, height: u32, frame: Frame, rect: [f32; 4]) -> Result<Option<Scores>, OcrError> {
         if !rect.iter().all(|x| x.is_finite()) {
             return Err(OcrError::Recognize("non-finite text box".into()));
         }
-        let left = (left.floor() - 2.0).max(0.0) as usize;
-        let top = (top.floor() - 2.0).max(0.0) as usize;
-        let right = (right.ceil() + 2.0).clamp(0.0, width as f32) as usize;
-        let bottom = (bottom.ceil() + 2.0).clamp(0.0, height as f32) as usize;
-        let (cw, ch) = (right.saturating_sub(left), bottom.saturating_sub(top));
-        if cw == 0 || ch == 0 {
+        let [start, top, end, bottom] = rect;
+        let (start, top) = ((start - 2.0).floor(), (top - 2.0).floor());
+        let (cw, ch) = ((end + 2.0).ceil() - start, (bottom + 2.0).ceil() - top);
+        if !(cw >= 1.0 && ch >= 1.0) {
             return Ok(None);
         }
-        let resized = input_width(cw, ch);
+        let resized = input_width(cw as usize, ch as usize);
         let tensor_width = resized.max(320);
         let plane = HEIGHT * tensor_width;
         let mut data = vec![0.0; 3 * plane];
+        let mut pixel = [0.0f32; 3];
         for y in 0..HEIGHT {
-            let sy = top as f64 + ((y as f64 + 0.5) * ch as f64 / HEIGHT as f64 - 0.5).max(0.0);
+            let t = top + (y as f32 + 0.5) * ch / HEIGHT as f32;
             for x in 0..resized {
-                let sx = left as f64 + ((x as f64 + 0.5) * cw as f64 / resized as f64 - 0.5).max(0.0);
-                let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
-                let (fx, fy) = ((sx - x0 as f64) as f32, (sy - y0 as f64) as f32);
+                let s = start + (x as f32 + 0.5) * cw / resized as f32;
+                let [px, py] = frame.to_page(s, t);
+                sample(rgb, width, height, px, py, &mut pixel);
                 // PaddleOCR's models read OpenCV images, blue first: the planes are B, G, R, as
                 // RapidOCR feeds them (its LoadImage turns RGB input into BGR).
                 for (out, channel) in [2usize, 1, 0].into_iter().enumerate() {
-                    let sample = |xx: usize, yy: usize| {
-                        let offset = (yy.min(bottom - 1) * width as usize + xx.min(right - 1)) * 3 + channel;
-                        rgb.get(offset).copied().unwrap_or(255) as f32
-                    };
-                    let a = sample(x0, y0) * (1.0 - fx) + sample(x0 + 1, y0) * fx;
-                    let b = sample(x0, y0 + 1) * (1.0 - fx) + sample(x0 + 1, y0 + 1) * fx;
-                    data[out * plane + y * tensor_width + x] = (a * (1.0 - fy) + b * fy) / 127.5 - 1.0;
+                    data[out * plane + y * tensor_width + x] = pixel[channel] / 127.5 - 1.0;
                 }
             }
         }
@@ -116,15 +117,110 @@ impl PpOcr {
         if shape.len() != 3 || shape.first() != Some(&1) || shape.get(2) != Some(&self.alphabet.len()) {
             return Err(OcrError::Recognize("PP-OCR output has an unexpected shape".into()));
         }
-        Ok(Some(Scores { values: output.iter().copied().collect(), crop_left: left, crop_width: cw, resized, tensor_width }))
+        Ok(Some(Scores { values: output.iter().copied().collect(), crop_start: start, crop_length: cw, resized, tensor_width }))
     }
 }
 
-/// The model's output for one crop (a score per class for every column) and where the crop was.
+/// How far a line may slant (radians, 1 degree) and still be read level: the detector's boxes on
+/// a straight page lean by a fraction of a degree, and cutting those lines along that lean only
+/// resamples them.
+const LEVEL: f32 = 0.017_453_3;
+
+/// A line's own axes on the page: `along` runs with its text, `across` down through its letters.
+/// Coordinates in a frame are (s, t) = (distance along, distance across) from the page origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Frame {
+    along: [f32; 2],
+    across: [f32; 2],
+}
+
+impl Frame {
+    /// The page's own axes: a level line.
+    pub const PAGE: Frame = Frame { along: [1.0, 0.0], across: [0.0, 1.0] };
+
+    /// The frame of a line whose words point up along `ups` ([x, y] on the page, y down): their
+    /// median slant, so one odd box (a short word, a symbol) does not tilt the line. A line within
+    /// [`LEVEL`] of level, or with no usable direction, is read level, exactly as the page lies.
+    pub fn from_up_axes(ups: impl IntoIterator<Item = [f32; 2]>) -> Frame {
+        let mut slants: Vec<f32> = ups
+            .into_iter()
+            .filter_map(|[x, y]| {
+                let length = x.hypot(y);
+                if !(length.is_finite() && length > 0.0) {
+                    return None;
+                }
+                let (mut x, mut y) = (x / length, y / length);
+                // A found box may name any of its sides as up. Text reads left to right on lines
+                // no steeper than 45 degrees, as the line finding assumes: the side nearest the
+                // page vertical is up, pointing up the page.
+                if x.abs() > y.abs() {
+                    (x, y) = (y, -x);
+                }
+                if y > 0.0 {
+                    (x, y) = (-x, -y);
+                }
+                // Clockwise slant of the line, radians.
+                Some(x.atan2(-y))
+            })
+            .collect();
+        slants.sort_by(f32::total_cmp);
+        let Some(&slant) = slants.get(slants.len() / 2) else { return Frame::PAGE };
+        if slant.abs() < LEVEL {
+            return Frame::PAGE;
+        }
+        let (sin, cos) = slant.sin_cos();
+        Frame { along: [cos, sin], across: [-sin, cos] }
+    }
+
+    /// The page point at (`s`, `t`).
+    pub fn to_page(self, s: f32, t: f32) -> [f32; 2] {
+        [self.along[0] * s + self.across[0] * t, self.along[1] * s + self.across[1] * t]
+    }
+
+    /// The bounds, [start, top, end, bottom] in this frame, of page `points`.
+    pub fn bounds(&self, points: impl IntoIterator<Item = [f32; 2]>) -> [f32; 4] {
+        let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for [x, y] in points {
+            let (s, t) = (self.along[0] * x + self.along[1] * y, self.across[0] * x + self.across[1] * y);
+            b = [b[0].min(s), b[1].min(t), b[2].max(s), b[3].max(t)];
+        }
+        b
+    }
+
+    /// The page box ([left, top, right, bottom]) around `rect`, given in this frame.
+    pub fn page_bounds(&self, rect: [f32; 4]) -> [f32; 4] {
+        let [s0, t0, s1, t1] = rect;
+        let corners = [self.to_page(s0, t0), self.to_page(s1, t0), self.to_page(s1, t1), self.to_page(s0, t1)];
+        Frame::PAGE.bounds(corners)
+    }
+}
+
+/// The colour at page point (`x`, `y`) of an RGB image, bilinear between pixel centres; paper
+/// white outside the image.
+fn sample(rgb: &[u8], width: u32, height: u32, x: f32, y: f32, out: &mut [f32; 3]) {
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let at = |xx: f32, yy: f32, c: usize| -> f32 {
+        if xx < 0.0 || yy < 0.0 || xx >= width as f32 || yy >= height as f32 {
+            return 255.0;
+        }
+        let offset = ((yy as usize) * width as usize + xx as usize) * 3 + c;
+        rgb.get(offset).copied().map_or(255.0, f32::from)
+    };
+    for (c, value) in out.iter_mut().enumerate() {
+        let a = at(x0, y0, c) * (1.0 - fx) + at(x0 + 1.0, y0, c) * fx;
+        let b = at(x0, y0 + 1.0, c) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0, c) * fx;
+        *value = a * (1.0 - fy) + b * fy;
+    }
+}
+
+/// The model's output for one crop (a score per class for every column) and where the crop lies
+/// along its line.
 struct Scores {
     values: Vec<f32>,
-    crop_left: usize,
-    crop_width: usize,
+    crop_start: f32,
+    crop_length: f32,
     resized: usize,
     tensor_width: usize,
 }
@@ -151,15 +247,15 @@ fn split_words(letters: &[(char, usize)]) -> Vec<(String, usize, usize)> {
     words
 }
 
-/// Each word's box on the page: its columns mapped back through the crop, within `rect`. The
-/// model fires a letter a column early or late, so the first word starts at `rect`'s left and
-/// the last ends at its right, where the detector measured the ink.
+/// Each word's box: its columns mapped back through the crop, within `rect` (along the line). The
+/// model fires a letter a column early or late, so the first word starts at `rect`'s start and
+/// the last ends at its end, where the detector measured the ink.
 fn word_boxes(words: Vec<(String, usize, usize)>, read: &Scores, columns: usize, rect: [f32; 4]) -> Vec<(String, [f32; 4])> {
     let [left, top, right, bottom] = rect;
     // One output column covers this many crop pixels: the tensor is `tensor_width` wide, its first
     // `resized` columns the crop scaled to the model's height.
-    let column = read.tensor_width as f32 / columns.max(1) as f32 * read.crop_width as f32 / read.resized.max(1) as f32;
-    let at = |c: usize| (read.crop_left as f32 + c as f32 * column).clamp(left, right);
+    let column = read.tensor_width as f32 / columns.max(1) as f32 * read.crop_length / read.resized.max(1) as f32;
+    let at = |c: usize| (read.crop_start + c as f32 * column).clamp(left, right);
     let last = words.len().saturating_sub(1);
     words
         .into_iter()
@@ -263,6 +359,40 @@ mod tests {
         }
     }
 
+    /// A slanted word is level in its line's frame: its box there is as tall as the word, while
+    /// on the page it spans more; reading runs left to right and the letters' tops are up the page.
+    #[test]
+    fn a_slanted_word_is_level_in_its_lines_frame() {
+        let angle = 20f32.to_radians();
+        let (along, up) = ([angle.cos(), angle.sin()], [angle.sin(), -angle.cos()]);
+        let (w, h, centre) = (200.0f32, 30.0f32, [400.0f32, 300.0f32]);
+        let corner = |a: f32, u: f32| [centre[0] + along[0] * a + up[0] * u, centre[1] + along[1] * a + up[1] * u];
+        let corners = [corner(-w / 2.0, h / 2.0), corner(w / 2.0, h / 2.0), corner(w / 2.0, -h / 2.0), corner(-w / 2.0, -h / 2.0)];
+        let frame = Frame::from_up_axes([up, up]);
+        // The same box named with another side up, or upside down, gives the same frame.
+        for other in [[up[1], -up[0]], [-up[1], up[0]], [-up[0], -up[1]]] {
+            let same = Frame::from_up_axes([other]);
+            assert!(same.along.iter().zip(frame.along).all(|(a, b)| (a - b).abs() < 1e-4), "{other:?}: {same:?} != {frame:?}");
+        }
+        let b = frame.bounds(corners);
+        assert!(((b[2] - b[0]) - w).abs() < 0.01 && ((b[3] - b[1]) - h).abs() < 0.01, "level in its frame: {b:?}");
+        let page = Frame::PAGE.bounds(corners);
+        assert!(page[3] - page[1] > 2.0 * h, "on the page the word spans more height: {page:?}");
+        let (start, end) = (frame.to_page(b[0], b[1]), frame.to_page(b[2], b[1]));
+        assert!(end[0] > start[0], "reading runs left to right");
+        let (top, bottom) = (frame.to_page(b[0], b[1]), frame.to_page(b[0], b[3]));
+        assert!(top[1] < bottom[1], "the letters' tops are up the page");
+        let back = frame.page_bounds(b);
+        assert!(back.iter().zip(page).all(|(a, b)| (a - b).abs() < 0.01), "{back:?} != {page:?}");
+        assert_eq!(Frame::from_up_axes([]), Frame::PAGE, "no direction is a level line");
+        // One odd box among the words does not tilt the line; a slight lean reads level.
+        let odd = [-(40f32.to_radians().sin()), -(40f32.to_radians().cos())];
+        let mixed = Frame::from_up_axes([up, up, odd, up, up]);
+        assert!(mixed.along.iter().zip(frame.along).all(|(a, b)| (a - b).abs() < 1e-4), "{mixed:?} != {frame:?}");
+        let lean = 0.3f32.to_radians();
+        assert_eq!(Frame::from_up_axes([[lean.sin(), -lean.cos()]]), Frame::PAGE);
+    }
+
     /// Letters split into words at the spaces the model reads; each word's box lies within the
     /// piece, after the word before it, and the first and last reach the piece's ends.
     #[test]
@@ -279,7 +409,7 @@ mod tests {
         let letters = decode_steps(&scores, &alphabet, "").unwrap();
         let words = split_words(&letters);
         assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["ab", "ba", "a"]);
-        let read = Scores { values: scores, crop_left: 100, crop_width: 260, resized: 260, tensor_width: 260 };
+        let read = Scores { values: scores, crop_start: 100.0, crop_length: 260.0, resized: 260, tensor_width: 260 };
         let rect = [100.0, 10.0, 360.0, 30.0];
         let boxes = word_boxes(words, &read, classes.len(), rect);
         assert_eq!(boxes.first().map(|b| b.1[0]), Some(rect[0]), "the first word starts where the piece does");
@@ -373,7 +503,7 @@ mod tests {
                 }
             }
         }
-        let values = ocr.scores(&rgb, w, h, [0.0, 0.0, w as f32, h as f32]).unwrap().unwrap().values;
+        let values = ocr.scores(&rgb, w, h, Frame::PAGE, [0.0, 0.0, w as f32, h as f32]).unwrap().unwrap().values;
         assert!(values.len() >= ocr.alphabet.len() && values.len().is_multiple_of(ocr.alphabet.len()), "{}", values.len());
         let row = &values[..ocr.alphabet.len()];
         let sum: f32 = row.iter().sum();

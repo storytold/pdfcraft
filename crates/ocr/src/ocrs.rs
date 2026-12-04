@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rten_imageproc::{BoundingRect, RectF, RotatedRect};
+use rten_imageproc::{RectF, RotatedRect};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -283,13 +283,16 @@ impl Ocr {
         if let Some(ppocr) = ppocr {
             let mut result = Vec::new();
             for line in lines {
-                let words: Vec<[f32; 4]> = line.iter().map(|r| r.bounding_rect()).map(|r| [r.left(), r.top(), r.right(), r.bottom()]).collect();
+                // The line is cut out along its own direction, so a slanted line reaches the model
+                // level; its word boxes are measured in that frame and come back as page boxes.
+                let frame = crate::ppocr::Frame::from_up_axes(line.iter().map(|r| [r.up_axis().x, r.up_axis().y]));
+                let words: Vec<[f32; 4]> = line.iter().map(|r| frame.bounds(r.corners().map(|c| [c.x, c.y]))).collect();
                 let word_height = median_height(&words);
                 let mut read = Vec::new();
                 for piece in line_pieces(&words) {
                     let crop = pad_piece(piece, word_height);
-                    for (text, rect) in ppocr.words(&rgb, width, height, crop, preferred)? {
-                        read.push(Word::new(text, fit_to_found(rect, &words, piece), "ppocr"));
+                    for (text, rect) in ppocr.words(&rgb, width, height, frame, crop, preferred)? {
+                        read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, piece)), "ppocr"));
                     }
                 }
                 if !read.is_empty() {
@@ -542,9 +545,9 @@ const PIECE_PAD_ACROSS: f32 = 0.03;
 const PIECE_PAD_ALONG: f32 = 0.1;
 
 /// A word's box from the recogniser's columns (`rect`) fitted to the boxes the detector found on
-/// its line (`found`): its height is theirs where it overlaps them, so a word on a slanted line
-/// is as tall as its own ink, not as the whole line; along the line it stays within them. A
-/// word over no found box keeps `rect` within `piece`.
+/// its line (`found`), all in the line's frame: its height is theirs where it overlaps them, so it
+/// is as tall as its own ink, not as the whole piece; along the line it stays within them. A word
+/// over no found box keeps `rect` within `piece`.
 fn fit_to_found(rect: [f32; 4], found: &[[f32; 4]], piece: [f32; 4]) -> [f32; 4] {
     let [l, _, r, _] = rect;
     let over = found
@@ -606,26 +609,32 @@ mod tests {
     /// without English's recognition model. Skipped without the installed models to copy.
     #[test]
     fn a_language_is_available_exactly_when_it_can_be_read() {
-        let Some(installed) = Models::find_for("de") else {
+        // The installed files, wherever and under whichever names they were found: the detector and
+        // Latin model with its dictionary, and English's recognition model when there is one.
+        let latin = Models::find_for("de");
+        let dictionary = latin.as_ref().and_then(|m| dictionary_beside(&m.recognition, LATIN_DICTIONARY));
+        let english = Models::find().map(|m| m.recognition);
+        let Some((latin, dictionary)) = latin.zip(dictionary) else {
             eprintln!("skipped: Latin OCR models not installed");
             return;
         };
-        let source = installed.detection.parent().unwrap().to_path_buf();
-        let link = |dir: &Path, name: &str| {
-            let (from, to) = (source.join(name), dir.join(name));
-            std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(|_| ())).unwrap();
-        };
-        let layouts: [&[&str]; 5] = [
-            &[DETECTION_MODEL],
-            &[DETECTION_MODEL, LATIN_MODEL],
-            &[LATIN_MODEL, LATIN_DICTIONARY],
-            &[DETECTION_MODEL, LATIN_MODEL, LATIN_DICTIONARY],
-            &[DETECTION_MODEL, RECOGNITION_MODEL],
+        let (detector, latin_model) = (Some(latin.detection), Some(latin.recognition));
+        let layouts: [&[&Option<PathBuf>]; 5] = [
+            &[&detector],
+            &[&detector, &latin_model],
+            &[&latin_model, &Some(dictionary.clone())],
+            &[&detector, &latin_model, &Some(dictionary.clone())],
+            &[&detector, &english],
         ];
         for files in layouts {
+            let Some(files) = files.iter().map(|f| (*f).clone()).collect::<Option<Vec<PathBuf>>>() else {
+                eprintln!("skipped a layout: English's recognition model is not installed");
+                continue;
+            };
             let dir = tempfile::tempdir().unwrap();
-            for name in files {
-                link(dir.path(), name);
+            for from in &files {
+                let to = dir.path().join(from.file_name().unwrap());
+                std::fs::hard_link(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())).unwrap();
             }
             let dirs = vec![dir.path().to_path_buf()];
             for language in ["en", "de"] {

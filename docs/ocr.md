@@ -50,8 +50,9 @@ never uploads a PDF or calls a cloud service.
 
 `ocr_recognize` and `ocr_recognize_files` accept `"language": "zh"`, `"language": "la"`, or a
 named language such as `"fr"` or `"es"`.
-`ocr_status` lists each language and its `available` flag. The dialogs disable a language the
-chosen engine cannot read and say why. Tesseract has a language of its own only for English,
+`ocr_status` lists each language and its `available` flag. When the chosen engine can run, the
+dialogs disable a language it cannot read and say why; when the engine cannot run at all, its
+own reason is shown and the languages stay selectable. Tesseract has a language of its own only for English,
 German, French, Spanish, Italian, Portuguese, Russian, Chinese, Japanese, Korean, Arabic and
 Dutch: for the other document languages it is refused, and Automatic reads with the built-in
 engine alone. The legacy top-level `available`

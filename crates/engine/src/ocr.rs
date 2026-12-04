@@ -411,8 +411,10 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
     }
 }
 
-/// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
-/// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
+/// Whether the built-in engine can read some document language: the English pair, or a detector
+/// beside a PP-OCR model (the rule [`available_for`] and recognition use). Remembered like the
+/// Tesseract probe (found: for the session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks
+/// do not search the disk. Which languages it reads, [`language_unavailable_reason`] says.
 #[cfg(not(target_arch = "wasm32"))]
 fn models_installed_cached() -> bool {
     static MODELS: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
@@ -422,9 +424,14 @@ fn models_installed_cached() -> bool {
     {
         return found;
     }
-    let found = Models::find().is_some();
+    let found = built_in_reads_some_language();
     *slot = Some((found, Instant::now()));
     found
+}
+
+/// Whether any offered document language has its models installed.
+fn built_in_reads_some_language() -> bool {
+    offered_languages().any(|(code, _)| pdfcraft_ocr::models_installed(code))
 }
 
 /// The web build has no model files: the models count as installed once [`install`] has
@@ -493,7 +500,7 @@ pub fn engines_status() -> Vec<EngineStatus> {
 /// takes a location, because an agent must not choose which program runs; the tools report the
 /// default settings.)
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
-    let ocrs = ocrs_loaded() || Models::find().is_some();
+    let ocrs = ocrs_loaded() || built_in_reads_some_language();
     let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -555,7 +562,9 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
-    if !cache.ocrs.as_ref().is_some_and(|r| r.reads(&settings.language)) {
+    // Loaded again only when this language's files are there: without them a load would read the
+    // English pair from disk for every job and still not read the language.
+    if !cache.ocrs.as_ref().is_some_and(|r| r.reads(&settings.language)) && pdfcraft_ocr::models_installed(&settings.language) {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
         // A recogniser that cannot read this language stays for the languages it can.
         if let Ok(found) = pdfcraft_ocr::OcrsRecognizer::find_for(&settings.language) {
@@ -646,6 +655,12 @@ pub fn language_unavailable_reason(engine: EngineChoice, language: &str) -> Opti
         EngineChoice::Tesseract => (!tesseract_reads(language)).then(tesseract_no_language),
         EngineChoice::Auto => (!tesseract_reads(language) && !built_in()).then(language_models_missing),
     }
+}
+
+/// Why a job with `settings` cannot start: its engine cannot run ([`engine_unavailable_reason`]),
+/// or it runs but cannot read the document language ([`language_unavailable_reason`]).
+pub fn job_unavailable_reason(settings: &OcrSettings) -> Option<String> {
+    engine_unavailable_reason(settings.engine).or_else(|| language_unavailable_reason(settings.engine, &settings.language))
 }
 
 /// Why the built-in engine cannot read a document language: its models are not installed.

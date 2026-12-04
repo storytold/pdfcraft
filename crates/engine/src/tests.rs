@@ -7342,6 +7342,53 @@ fn inter_scan(lines: &[&str], jpeg_quality: Option<u8>) -> Vec<u8> {
     bytes
 }
 
+/// A slanted line is read along its own direction, not as the level box around it: a German line
+/// turned 8° (no straightening) keeps its words and umlauts.
+#[test]
+fn latin_ocr_reads_a_slanted_line_along_it() {
+    if !ocr::available_for("de") {
+        eprintln!("skipped: Latin OCR models not installed");
+        return;
+    }
+    let level = inter_scan(&["Grüße aus Köln über Förderbänder"], None);
+    let level = image::load_from_memory_with_format(&level, image::ImageFormat::Png).unwrap().to_rgba8();
+    // Turned about the centre of a larger page, bilinear, white outside.
+    let (w, h) = (level.width() + 200, level.height() + 600);
+    let (sin, cos) = 8f32.to_radians().sin_cos();
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (ox, oy) = ((w - level.width()) as f32 / 2.0, (h - level.height()) as f32 / 2.0);
+    let value = |x: f32, y: f32| {
+        let (x, y) = (x - ox, y - oy);
+        if x < 0.0 || y < 0.0 || x >= level.width() as f32 || y >= level.height() as f32 {
+            255.0
+        } else {
+            level.get_pixel(x as u32, y as u32)[0] as f32
+        }
+    };
+    let mut turned = image::RgbaImage::from_pixel(w, h, image::Rgba([255; 4]));
+    for (x, y, pixel) in turned.enumerate_pixels_mut() {
+        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+        let (sx, sy) = (cos * dx + sin * dy + cx, -sin * dx + cos * dy + cy);
+        let (x0, y0) = (sx.floor(), sy.floor());
+        let (fx, fy) = (sx - x0, sy - y0);
+        let v = value(x0, y0) * (1.0 - fx) * (1.0 - fy)
+            + value(x0 + 1.0, y0) * fx * (1.0 - fy)
+            + value(x0, y0 + 1.0) * (1.0 - fx) * fy
+            + value(x0 + 1.0, y0 + 1.0) * fx * fy;
+        let v = v as u8;
+        *pixel = image::Rgba([v, v, v, 255]);
+    }
+    let mut png = Vec::new();
+    turned.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut s = Session::new();
+    let scan = s.create_from_images(&[("slanted.png".into(), png)]).unwrap();
+    let id = s.open("scan.pdf", None, scan, None).unwrap();
+    let text = s.recognize_text(id, &[], ocr::OcrSettings { language: "de".into(), ..Default::default() }).unwrap()[0].text();
+    for word in ["Grüße", "Köln", "über", "Förderbänder"] {
+        assert!(text.contains(word), "missing {word:?} in {text:?}");
+    }
+}
+
 /// #3264: the German document language, not only `la`, keeps the umlauts and ß.
 #[test]
 fn german_document_language_keeps_umlauts_and_eszett() {
