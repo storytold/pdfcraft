@@ -1673,8 +1673,8 @@ fn a_refreshed_field_takes_its_value_from_its_own_template_field() {
 </template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><x>a</x></form></xfa:data></xfa:datasets></xdp:xdp>"#;
     let (tpl, _) = parse(xml).unwrap();
     let data = parse_datasets(xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"));
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].x[1]"), Some(false), "nothing to change");
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"), "not the first x's default");
@@ -1689,8 +1689,8 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     let xml = bound_date_template("<form><page><due>20261018</due><when>2026-10-18</when></page></form>");
     let (tpl, _) = parse(&xml).unwrap();
     let data = parse_datasets(&xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-18"));
     assert_eq!(value(&live, "form[0].page[0].when[0]").as_deref(), Some("2026-10-18"));
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
@@ -2093,7 +2093,7 @@ fn huge_som_indices_are_capped_not_built() {
 fn the_form_tree_carries_values_presence_instances_and_the_events() {
     let xml = scripted_template();
     let (tpl, _) = parse(&xml).unwrap();
-    let crate::script::LiveForm { root, events, truncated } = form_tree(&tpl, None, &Overrides::default());
+    let crate::script::LiveForm { root, events, truncated, .. } = form_tree(&tpl, None, &Overrides::default());
     assert!(!truncated);
     assert_eq!((root.name.as_str(), root.som.as_str()), ("form", "form[0]"));
     let page = &root.children[0];
