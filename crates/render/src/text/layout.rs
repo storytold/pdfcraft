@@ -178,6 +178,9 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 /// numbered in that order, and word gaps are inferred per line.
 ///
 /// Heuristics (documented so they can be tuned and tested; plan/architecture.md §8):
+/// 0. *Regions:* the page is cut into regions read one after another, columns apart at their gutters, by XY-Cut++
+///    (`xycut.rs`). No segment, block or line joins one of another region, so a gutter narrower than the reach of
+///    the merges below still parts its columns (#2387).
 /// 1. *Segments:* consecutive glyphs (content order) on one baseline with no column-sized gap.
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
@@ -428,6 +431,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
+    let mut segs = placed_segments(&glyphs, &height, segs);
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
     let mut merged = true;
@@ -441,7 +445,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
                 let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
+                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode && sa.region == sb.region;
                 if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
                     let sb = segs.remove(b);
                     let a = if b < a { a - 1 } else { a };
@@ -465,6 +469,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                         sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
                             && gap < sa.h * 1.2
                             && sa.barcode == sb.barcode
+                            && sa.region == sb.region
                             && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
                     })
                     .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
@@ -497,6 +502,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 && overlap > minw * 0.3
                 && (last.h / s.h - 1.0).abs() < 0.6
                 && last.barcode == s.barcode
+                && last.region == s.region
         });
         match target {
             Some(b) => {
@@ -511,8 +517,11 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // 3. Block order.
     // A barcode drawn with a font is a picture, not text to read: it comes after the page's text
     // and does not hold up the column beside it.
-    let (mut remaining, barcodes): (Vec<usize>, Vec<usize>) =
+    let (mut text_blocks, barcodes): (Vec<usize>, Vec<usize>) =
         (0..blocks.len()).partition(|&b| blocks[b].0.first().and_then(|&s| segs.get(s)).is_none_or(|s| !s.barcode));
+    // Regions are read one after another (`xycut`), each block by block as below.
+    let region_of = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(0, |s| s.region);
+    text_blocks.sort_by_key(|&b| region_of(b));
     let mut block_order: Vec<usize> = Vec::with_capacity(blocks.len());
     // A block to the left of `cb` that shares at least half the height of the shorter one: it reads first.
     let beside_left = |cb: &[f32; 4], lb: &[f32; 4]| {
@@ -522,58 +531,63 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // The box of a block's first line. Every block is created with one segment, so the block's own box is a fallback
     // that is never used.
     let first_line = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(blocks[b].1, |s| s.bbox);
-    while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
-        // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
-        // horizontally comes next, if the gap above it is at most two and a half heights of the last line read (a
-        // footer, a footnote or a caption under a figure is further) and no other unread block
-        // - sits above it in its own horizontal span (the rest of a column above a full-width heading or footnote),
-        // - is beside it on its left, or
-        // - shares its first line: their first lines overlap by at least 30% of the taller one (a table or form row,
-        //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
-        //   only touches it, or a small superscript or footnote marker, is not a row).
-        let next_in_column = block_order.last().and_then(|&prev| {
-            let pb = blocks[prev].1;
-            // The gap is measured in the height of the block's last line, which borders it.
-            let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
-            let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
-            let c = remaining
-                .iter()
-                .copied()
-                .filter(|&c| {
-                    let cb = blocks[c].1;
-                    let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
-                    let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
-                    cb[1] >= pb[3] - tol && overlap > minw * 0.3
-                })
-                .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]))?;
-            let cb = blocks[c].1;
-            if cb[1] - pb[3] >= tol * 5.0 {
-                return None;
-            }
-            let cl = first_line(c);
-            let blocked = remaining.iter().any(|&r| {
-                if r == c {
-                    return false;
+    for region in text_blocks.chunk_by(|&a, &b| region_of(a) == region_of(b)) {
+        let mut remaining = region.to_vec();
+        // A region starts at its own top: no column of an earlier region goes on in it.
+        let region_start = block_order.len();
+        while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
+            // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
+            // horizontally comes next, if the gap above it is at most two and a half heights of the last line read (a
+            // footer, a footnote or a caption under a figure is further) and no other unread block
+            // - sits above it in its own horizontal span (the rest of a column above a full-width heading or footnote),
+            // - is beside it on its left, or
+            // - shares its first line: their first lines overlap by at least 30% of the taller one (a table or form row,
+            //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
+            //   only touches it, or a small superscript or footnote marker, is not a row).
+            let next_in_column = block_order.get(region_start..).and_then(<[usize]>::last).and_then(|&prev| {
+                let pb = blocks[prev].1;
+                // The gap is measured in the height of the block's last line, which borders it.
+                let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
+                let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
+                let c = remaining
+                    .iter()
+                    .copied()
+                    .filter(|&c| {
+                        let cb = blocks[c].1;
+                        let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
+                        let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
+                        cb[1] >= pb[3] - tol && overlap > minw * 0.3
+                    })
+                    .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]))?;
+                let cb = blocks[c].1;
+                if cb[1] - pb[3] >= tol * 5.0 {
+                    return None;
                 }
-                let rb = blocks[r].1;
-                let rl = first_line(r);
-                let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
-                let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
-                (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
+                let cl = first_line(c);
+                let blocked = remaining.iter().any(|&r| {
+                    if r == c {
+                        return false;
+                    }
+                    let rb = blocks[r].1;
+                    let rl = first_line(r);
+                    let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
+                    let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
+                    (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
+                });
+                (!blocked).then_some(c)
             });
-            (!blocked).then_some(c)
-        });
-        let pick = next_in_column.unwrap_or_else(|| {
-            let tb = blocks[top].1;
-            remaining
-                .iter()
-                .copied()
-                .filter(|c| beside_left(&tb, &blocks[*c].1))
-                .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
-                .unwrap_or(top)
-        });
-        remaining.retain(|r| *r != pick);
-        block_order.push(pick);
+            let pick = next_in_column.unwrap_or_else(|| {
+                let tb = blocks[top].1;
+                remaining
+                    .iter()
+                    .copied()
+                    .filter(|c| beside_left(&tb, &blocks[*c].1))
+                    .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
+                    .unwrap_or(top)
+            });
+            remaining.retain(|r| *r != pick);
+            block_order.push(pick);
+        }
     }
     block_order.extend(barcodes);
 
@@ -688,6 +702,94 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
 }
 
+/// Places `segs` ([`super::xycut::regions`]): each segment's glyphs are parted at gaps a gutter could fill, the
+/// pieces placed, and a segment whose pieces fall in different regions (a run drawn across a gutter) is parted there.
+/// A barcode row is in no region. Called before any segments are merged, so each one is a single run.
+fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: Vec<Seg>) -> Vec<Seg> {
+    use super::xycut::{GUTTER, Item};
+    // (segment, first glyph) of each piece, with its box.
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    for (si, s) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
+        // Measured by ink: a space glyph may be drawn across the gutter, and stays with the piece before it.
+        let run = s.first;
+        // A run of blanks only (a space drawn on its own across the gutter) takes no room.
+        let blank = [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]];
+        let (mut start, mut reach, mut ink) = (run.start, f32::NEG_INFINITY, Vec::new());
+        for i in run.start..run.end {
+            let g = glyphs[i];
+            if g.text.trim().is_empty() {
+                continue;
+            }
+            if !ink.is_empty() && g.rect[0] - reach >= GUTTER * s.h {
+                pieces.push((si, start));
+                items.push(Item { bbox: piece_box(glyphs, &ink).unwrap_or(blank), h: s.h });
+                (start, reach) = (i, f32::NEG_INFINITY);
+                ink.clear();
+            }
+            reach = reach.max(g.rect[2]);
+            ink.push(i);
+        }
+        pieces.push((si, start));
+        items.push(Item { bbox: piece_box(glyphs, &ink).unwrap_or(blank), h: s.h });
+    }
+    let regions = super::xycut::regions(&items);
+    let mut out: Vec<Seg> = Vec::with_capacity(segs.len());
+    let mut k = 0;
+    for (si, mut s) in segs.into_iter().enumerate() {
+        if s.barcode {
+            s.region = u32::MAX;
+            out.push(s);
+            continue;
+        }
+        let end = s.first.end;
+        let mut mine: Vec<(usize, u32)> = Vec::new();
+        while let Some(&(_, start)) = pieces.get(k).filter(|(owner, _)| *owner == si) {
+            mine.push((start, regions.get(k).copied().unwrap_or_default()));
+            k += 1;
+        }
+        if mine.windows(2).all(|w| w[0].1 == w[1].1) {
+            s.region = mine.first().map_or(0, |m| m.1);
+            out.push(s);
+            continue;
+        }
+        // A run across a gutter: one segment per region, built as step 1 builds a run.
+        let mut next = 0;
+        for part in mine.chunk_by(|a, b| a.1 == b.1) {
+            next += part.len();
+            let (from, region) = part[0];
+            let to = mine.get(next).map_or(end, |m| m.0);
+            let mut seg = Seg::new(Run { start: from, end: from + 1 }, glyphs[from].rect, height(from), ink_of(glyphs[from]));
+            for (i, g) in glyphs.iter().enumerate().take(to).skip(from + 1) {
+                seg.first.end = i + 1;
+                seg.extend_box(&g.rect, height(i));
+                seg.ink = seg.ink.max(ink_of(g));
+            }
+            seg.region = region;
+            out.push(seg);
+        }
+    }
+    out
+}
+
+/// Whether `g` is punctuation a justified column may hang into its margins (a hyphen at the end of a line, a
+/// quotation mark at its start), which narrows the gutter beside it to less than a word gap.
+fn hung(g: &TextGlyph) -> bool {
+    g.text.chars().all(|c| c.is_ascii_punctuation() || ('\u{2010}'..='\u{2027}').contains(&c))
+}
+
+/// The box of the ink glyphs `ink`, without the punctuation hung at either end ([`hung`]).
+fn piece_box(glyphs: &[&TextGlyph], ink: &[usize]) -> Option<[f32; 4]> {
+    let core = match (ink.iter().position(|&i| !hung(glyphs[i])), ink.iter().rposition(|&i| !hung(glyphs[i]))) {
+        (Some(a), Some(b)) => &ink[a..=b],
+        _ => ink,
+    };
+    core.iter().map(|&i| glyphs[i].rect).reduce(|mut b, r| {
+        union(&mut b, &r);
+        b
+    })
+}
+
 /// Puts the reading-order glyphs `glyphs` of segment `seg` on their line: `line`, or the line
 /// before it when `seg` continues the line of `joined` (see [`joins_line`]), with a space before
 /// its first glyph when the two are a word gap apart. Returns the line the next segment starts on.
@@ -722,5 +824,5 @@ fn joins_line(segs: &[Seg], last: Option<(usize, bool, bool)>, si: usize, first:
     }
     let (p, s) = (segs.get(p)?, segs.get(si)?);
     let label = p_alone && p.bbox[2] - p.bbox[0] < SAME_LINE_GAP * p.h;
-    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode).then_some(p)
+    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode && p.region == s.region).then_some(p)
 }

@@ -771,6 +771,7 @@ use craft_pdf::interpret::TransformExt;
 mod device;
 mod layout;
 mod order;
+mod xycut;
 
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]

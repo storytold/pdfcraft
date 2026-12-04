@@ -36,6 +36,8 @@ pub(super) struct Seg {
     pub(super) ink: f32,
     /// A row of a barcode drawn with a font (see [`mark_barcode_rows`]): it joins no other text.
     pub(super) barcode: bool,
+    /// The page region it is read in ([`super::xycut::regions`]): it joins no segment of another region.
+    pub(super) region: u32,
 }
 
 #[derive(Default)]
@@ -76,7 +78,7 @@ pub(super) fn is_script_on(host_bbox: &[f32; 4], host_h: f32, script_bbox: &[f32
 
 impl Seg {
     pub(super) fn new(first: Run, bbox: [f32; 4], h: f32, ink: f32) -> Self {
-        Seg { first, extra: None, bbox, h, ink, barcode: false }
+        Seg { first, extra: None, bbox, h, ink, barcode: false, region: 0 }
     }
 
     /// Whether this segment is a table cell padded with spaces towards `next`, the next cell on

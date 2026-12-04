@@ -1852,6 +1852,193 @@ fn a_column_reads_on_past_a_paragraph_gap() {
     assert_eq!(lines(&three), "A1\nA2\nB1\nC1\nD1\nD2\nE1\nE2\nE3\nF1");
 }
 
+/// A magazine page: three justified columns of 9 pt prose on one baseline grid, a gutter of about one em apart.
+/// Each line is a column of its own, read down the column before the next, never merged with its neighbours'
+/// lines on the same baseline into a row across the page.
+#[test]
+fn justified_columns_a_narrow_gutter_apart_keep_their_lines() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 6, NARROW, None);
+    let t = layout(v);
+    assert_eq!(
+        t.plain_text(),
+        expected.join(
+            "
+"
+        )
+    );
+    assert_eq!(t.line_rects(0..6 * expected[0].len()).len(), 6, "the left column's six lines are six highlights within it");
+}
+
+/// Two narrow-gutter columns read one after the other however they are drawn: row by row, each row one run with a
+/// space drawn across the gutter, or column by column with a hyphen hung into the gutter at the end of every other
+/// left line, which leaves less than a word gap of it empty.
+#[test]
+fn narrow_gutter_columns_read_apart_however_drawn() {
+    let (h, advance, width, gutter) = (9.0, 4.5, 162.0, 10.0);
+    for row_by_row in [true, false] {
+        let mut drawn = Vec::new();
+        let mut columns = [Vec::new(), Vec::new()];
+        for row in 0..6 {
+            let base = 100.0 + row as f32 * 11.0;
+            for (col, lines) in columns.iter_mut().enumerate() {
+                let x = 40.0 + col as f32 * (width + gutter);
+                let mut text: String = format!("c{col}r{row}").chars().chain(std::iter::repeat('m')).take((width / advance) as usize).collect();
+                let mut line: Vec<TextGlyph> = text
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let x0 = x + i as f32 * advance;
+                        em_box(&c.to_string(), x0, base - 0.8 * h, x0 + advance, base + 0.2 * h)
+                    })
+                    .collect();
+                if col == 0 && row_by_row {
+                    line.push(em_box(" ", x + width, base - 0.8 * h, x + width + gutter, base + 0.2 * h));
+                }
+                if col == 0 && !row_by_row && row % 2 == 0 {
+                    line.push(em_box("-", x + width, base - 0.8 * h, x + width + 6.0, base + 0.2 * h));
+                    text.push('-');
+                }
+                drawn.push((if row_by_row { row } else { col * 10 + row }, line));
+                lines.push(text);
+            }
+        }
+        drawn.sort_by_key(|(order, _)| *order);
+        let lines: Vec<String> =
+            layout(drawn.into_iter().flat_map(|(_, l)| l).collect()).plain_text().lines().map(|l| l.trim_end().to_owned()).collect();
+        assert_eq!(lines, columns.concat(), "row_by_row={row_by_row}");
+    }
+}
+
+/// Two articles of three narrow-gutter columns on one page, the second parted from the first by a gap of three
+/// lines (where a magazine sets a rule and a picture): each article reads column by column before the next, never
+/// down one column of both.
+#[test]
+fn narrow_gutter_articles_read_one_after_the_other() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 4, NARROW, None);
+    prose_columns(&mut v, &mut expected, "b", 170.0, 6, NARROW, None);
+    assert_eq!(
+        layout(v).plain_text(),
+        expected.join(
+            "
+"
+        )
+    );
+}
+
+/// An article of two wide columns above one of three narrow ones, its lines longer than theirs. Lines of the upper
+/// article only span the lower one's gutters from afar, so they are not across its columns: each article's columns
+/// read apart.
+#[test]
+fn wide_columns_above_narrow_ones_keep_their_own_gutter() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 4, (&[40.0, 282.0], 236.0), None);
+    prose_columns(&mut v, &mut expected, "b", 170.0, 6, NARROW, None);
+    assert_eq!(
+        layout(v).plain_text(),
+        expected.join(
+            "
+"
+        )
+    );
+}
+
+/// Two wide columns right above three narrow ones, one empty line apart: no gutter runs down the whole page and no
+/// gap parts it into bands, but the empty line parts the two column grids, and each reads apart.
+#[test]
+fn two_column_grids_a_line_apart_read_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 4, (&[40.0, 301.0], 251.0), None);
+    prose_columns(&mut v, &mut expected, "b", 155.0, 6, NARROW, None);
+    assert_eq!(
+        layout(v).plain_text(),
+        expected.join(
+            "
+"
+        )
+    );
+}
+
+/// A pull quote in a larger size set across the first gutter, mostly over the second column: each column still reads
+/// down past it before the next, and the quote reads in the left column, where it starts, at its height.
+#[test]
+fn a_pull_quote_across_narrow_gutter_columns_keeps_them_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 8, NARROW, Some((3, 13.0, 250.0)));
+    assert_eq!(
+        layout(v).plain_text(),
+        expected.join(
+            "
+"
+        )
+    );
+}
+
+/// A 7 pt caption set across the first gutter between the lines of narrow-gutter columns (a photo caption, an
+/// author's note) is not running text: the columns still read apart, and the caption reads in the left column at
+/// its height.
+#[test]
+fn a_caption_across_narrow_gutter_columns_keeps_them_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 8, NARROW, Some((3, 7.0, 150.0)));
+    assert_eq!(
+        layout(v).plain_text(),
+        expected.join(
+            "
+"
+        )
+    );
+}
+
+/// Three columns 162 pt wide, 10 pt apart: the magazine's narrow gutter, about one em of its 9 pt text.
+const NARROW: (&[f32], f32) = (&[40.0, 212.0, 384.0], 162.0);
+
+/// Justified 9 pt prose `rows` lines long on one baseline grid from `top`, in `columns` (their left edges and their
+/// width), as glyphs in `v`, with its lines in reading order in `expected`. With `across = (row, size, length)`, a
+/// line of that size and length from the middle of the first column across the first gutter takes the place of the
+/// first two columns' lines `row` and `row + 1`.
+fn prose_columns(
+    v: &mut Vec<TextGlyph>,
+    expected: &mut Vec<String>,
+    tag: &str,
+    top: f32,
+    rows: usize,
+    columns: (&[f32], f32),
+    across: Option<(usize, f32, f32)>,
+) {
+    let ((lefts, width), h, advance) = (columns, 9.0, 4.5);
+    let mut glyphs = |text: &str, x: f32, base: f32, h: f32, advance: f32| {
+        for (i, c) in text.chars().enumerate() {
+            let x0 = x + i as f32 * advance;
+            v.push(em_box(&c.to_string(), x0, base - 0.8 * h, x0 + advance, base + 0.2 * h));
+        }
+    };
+    for (col, &x) in lefts.iter().enumerate() {
+        for row in 0..rows {
+            let base = top + row as f32 * 11.0;
+            if let Some((q, size, length)) = across.filter(|&(q, ..)| col < 2 && (q..q + 2).contains(&row)) {
+                if col == 0 && row == q {
+                    let text: String = "across".chars().chain(std::iter::repeat('q')).take((length / (size * 0.5)) as usize).collect();
+                    glyphs(&text, x + width / 2.0, base + 7.0, size, size * 0.5);
+                    expected.push(text);
+                }
+                continue;
+            }
+            // Every line is justified: its last letter ends at the column's right edge.
+            let text: String = format!("{tag}c{col}r{row}").chars().chain(std::iter::repeat('m')).take((width / advance) as usize).collect();
+            glyphs(&text, x, base, h, advance);
+            expected.push(text);
+        }
+    }
+}
+
 #[test]
 fn a_column_reads_on_past_a_line_that_only_touches_it() {
     // The #3658 page with a right-column paragraph whose first line touches B1's by 1 pt or 0.1 pt, or whose
