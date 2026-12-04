@@ -385,7 +385,7 @@ fn no_hebrew_font() -> EditError {
 pub(crate) fn type3_faces(text: &str, family: crate::added::Family, bold: bool) -> Result<(Vec<&'static EmbeddedFace>, bool), EditError> {
     let japanese = pdfcraft_fonts::document_japanese_fonts_for_style(family == crate::added::Family::Times, bold);
     let cjk = text.chars().any(needs_japanese);
-    let chinese = pdfcraft_fonts::CRAFT_FONTS.iter().filter(|face| cjk && face.covers("Hans"));
+    let chinese = pdfcraft_fonts::CRAFT_FONTS.iter().filter(|face| cjk && face.has_script("Hans"));
     let latin = pdfcraft_fonts::document_latin_fonts(bold);
     if !text.chars().any(crate::bidi::is_hebrew) {
         return Ok((japanese.into_iter().chain(chinese).chain(latin).collect(), false));
