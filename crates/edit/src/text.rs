@@ -26,7 +26,11 @@ mod regions;
 #[path = "text_session.rs"]
 mod session;
 pub use fallback::strip_subset_tag;
-use regions::{alignment_frame, existing_gap, group_blocks, is_centred, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step};
+use regions::{
+    LIST_REFUSED, alignment_frame, existing_gap, group_blocks, is_centred, list_indents, rewrite_changed_words, rewrite_styled_block, row_sources,
+    source_row_step,
+};
+pub use regions::{ListMarker, MAX_LIST_NUMBER, draft_wraps, has_list_items, list_marker};
 pub use session::TextSession;
 
 #[path = "text_containers.rs"]
@@ -72,7 +76,7 @@ pub(crate) use lines::{
 pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, glyph_text_lines_with_blank_clips, text_lines};
 use lines::{page_dict, word_lines};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
-use rewrite::{coincident_ops, rewrite_block_from};
+use rewrite::{coincident_ops, item_delimiters, rewrite_block_from};
 pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks};
 #[cfg(test)]
 pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};
@@ -146,6 +150,9 @@ pub struct TextLine {
     /// The `/PCEdLine` marked-content sequence a replacement mixing fonts wrote the line in
     /// (see [`fallback::continues_font`]).
     edited: Option<usize>,
+    /// The line is the row a list item opens with, as Format text's list buttons set it: the
+    /// `/PCItem` marked-content sequence it was written in (see `text_regions/lists.rs`).
+    list_item: Option<usize>,
 }
 
 impl TextLine {

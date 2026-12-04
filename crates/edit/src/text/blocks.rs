@@ -436,7 +436,16 @@ pub(crate) fn row_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{001C}'..='\u{001E}' | '\u{2028}' | '\u{2029}')
 }
 
-/// Greedy word wrapping to `width` with `advance` giving a string's width. Each `\n` starts a
+/// [`wrap_hanging`] to one `width` for every row.
+#[cfg(test)]
+pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
+    wrap_hanging(text, (width, width), 0, advance)
+}
+
+/// Greedy word wrapping with `advance` giving a string's width: to `first` for the row each line
+/// of `text` opens with and to `rest` for the rows it wraps onto (a list item's rows start further
+/// right than its marker, so they have less room). The first `glued` characters of a line stay on
+/// the row of the word after them (an item's marker and its space). Each `\n` starts a
 /// new line. A row may also end inside a word of Chinese or Japanese text ([`crate::linebreak`]);
 /// those pieces join without a space. Every white-space character is written as one space, so
 /// a run of spaces typed between, before or after words stays (#4199); only the spaces where a
@@ -445,7 +454,7 @@ pub(crate) fn row_break(c: char) -> bool {
 /// one because the next word did not fit, rather than because of a newline; the number is how
 /// many separator characters stood where that wrap fell (0 for a Chinese/Japanese word split,
 /// which has no space of its own; meaningless when the bool is false).
-pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
+pub(super) fn wrap_hanging(text: &str, (first, rest): (f64, f64), glued: usize, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
     let mut out = Vec::new();
     for row in text.split('\n') {
         let mut line = String::new();
@@ -467,7 +476,9 @@ pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec
             for (i, piece) in crate::linebreak::pieces(word).into_iter().enumerate() {
                 let candidate = if i == 0 { format!("{line}{spaces}{piece}") } else { format!("{line}{piece}") };
                 // A row holding only the spaces that indent it doesn't wrap before its first word.
-                if line.chars().any(|c| c != ' ') && advance(&candidate) > width {
+                let width = if soft { rest } else { first };
+                let marker_alone = !soft && line.chars().count() < glued;
+                if line.chars().any(|c| c != ' ') && !marker_alone && advance(&candidate) > width {
                     out.push((std::mem::take(&mut line), soft, wrap_gap));
                     soft = true;
                     // A mid-word piece (i > 0) had no separator of its own; the first piece of a
@@ -548,6 +559,11 @@ pub struct BlockStyle {
     /// How far across [`BlockStyle::cover`] may reach, whatever its padding: the edges of the words
     /// on either side that stay (user space).
     pub cover_between: Option<[f64; 2]>,
+    /// Format text's list buttons: every line of the text that opens with a list marker
+    /// ([`super::list_marker`]) is a list item, whose rows wrap onto a hanging indent under its
+    /// text. Unset, a line is one only where the page already has it as one. Refused for text that
+    /// is turned, right-to-left, centred or right-aligned.
+    pub list: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

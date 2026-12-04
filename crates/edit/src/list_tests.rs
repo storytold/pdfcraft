@@ -1,0 +1,321 @@
+//! Lists in Edit text (`text_regions/lists.rs`): an item's rows wrap under its text, a list this
+//! app set stays one paragraph and keeps its hanging indent across saves, and text that only
+//! looks like a list in a file written elsewhere is laid out as it was.
+
+use std::sync::Arc;
+
+use pdfcraft_cos::{Document, SaveOptions, write_incremental};
+
+use crate::text::{self, BlockStyle, RangeStyle, TextBlock, TextLine};
+
+/// One page drawing `content`, with Helvetica as `/F1` and, as `/F2`, a subset of Arial that has
+/// glyphs for `a` and `b` only: no bullet, digit, full stop or space.
+fn page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Arial /FirstChar 97 /LastChar 99 /Widths [500 520 0] /Encoding /WinAnsiEncoding >>"
+            .into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+fn reopen(doc: &Document) -> Document {
+    let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+    Document::open(Arc::new(bytes)).unwrap()
+}
+
+/// The page's paragraphs and lines as a saved and reopened file has them.
+fn read(doc: &Document) -> (Vec<TextBlock>, Vec<TextLine>) {
+    let doc = reopen(doc);
+    (text::text_blocks(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap())
+}
+
+/// Where each row of `block` starts and ends, left to right.
+fn edges(block: &TextBlock, lines: &[TextLine]) -> Vec<[f64; 2]> {
+    block
+        .rows
+        .iter()
+        .map(|row| {
+            let rects = || row.iter().map(|i| lines[*i].rect);
+            [rects().map(|r| r[0]).fold(f64::INFINITY, f64::min), rects().map(|r| r[2]).fold(f64::NEG_INFINITY, f64::max)]
+        })
+        .collect()
+}
+
+/// Where the text after the marker starts in the row `row` of `block`: the second word it draws.
+fn text_start(block: &TextBlock, lines: &[TextLine], row: usize) -> f64 {
+    let words: Vec<[f64; 4]> = block.rows[row].iter().flat_map(|i| lines[*i].ink.iter().copied()).collect();
+    words[1][0]
+}
+
+/// Every paragraph's rows with where each starts, for a failed assertion's message.
+fn shown(blocks: &[TextBlock], lines: &[TextLine]) -> Vec<Vec<(String, f64, f64)>> {
+    let row = |row: &Vec<usize>| {
+        let text: Vec<&str> = row.iter().map(|i| lines[*i].text.as_str()).collect();
+        (text.join("|"), lines[row[0]].rect[0], lines[row[0]].baseline()[1])
+    };
+    blocks.iter().map(|block| block.rows.iter().map(row).collect()).collect()
+}
+
+/// Whether two lists of positions are the same, to a hundredth of a point.
+fn near(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
+}
+
+/// What Format text's list buttons send.
+fn listed() -> BlockStyle {
+    BlockStyle { list: true, ..Default::default() }
+}
+
+/// A colour for the paragraph's first two characters: a range style takes the styled path
+/// (`text_regions/styled.rs`) for text the single-style path would otherwise write.
+fn ranged() -> BlockStyle {
+    let range = RangeStyle {
+        range: 0..2,
+        family: None,
+        resource: None,
+        size: None,
+        color: Some([0.5, 0.0, 0.0]),
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    };
+    BlockStyle { ranges: vec![range], ..Default::default() }
+}
+
+const THREE_ROWS: &str = "BT /F1 10 Tf 72 700 Td (First entry) Tj 0 -12 Td (Second entry, the longest of the three rows) Tj 0 -12 Td (Third) Tj ET";
+const THREE_ITEMS: &str = "• First entry\n• Second entry, the longest of the three rows, with more words than its box holds\n• Third";
+
+/// Three rows become three items, the second with more words than the paragraph's box holds.
+/// Saved and reopened, the list is still one paragraph (each item its own paragraph would leave
+/// the next ones behind when numbers change). Every item starts on the paragraph's left edge; the
+/// row the second one wraps onto starts under that item's text, right of the marker, and ends
+/// inside the box: it has the hanging indent less room.
+#[test]
+fn a_list_stays_one_paragraph_whose_items_wrap_under_their_text() {
+    let mut doc = page(THREE_ROWS);
+    let right = text::text_blocks(&doc, 0).unwrap()[0].rect[2];
+    text::rewrite_block(&mut doc, 0, 0, Some(THREE_ITEMS), &listed()).unwrap();
+    let (blocks, lines) = read(&doc);
+    assert_eq!(blocks.len(), 1, "{:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+    let block = &blocks[0];
+    assert_eq!(block.text, THREE_ITEMS.replace('\n', " "));
+    let rows: Vec<&str> = block.editor_text.split('\n').collect();
+    let items: Vec<usize> = (0..rows.len()).filter(|r| rows[*r].starts_with('•')).collect();
+    assert_eq!(items.len(), 3, "{rows:?}");
+    let edges = edges(block, &lines);
+    let wrapped: Vec<usize> = (0..rows.len()).filter(|r| !items.contains(r)).collect();
+    assert!(!wrapped.is_empty() && wrapped.iter().all(|r| *r > items[1] && *r < items[2]), "{rows:?}");
+    let under = text_start(block, &lines, items[1]);
+    assert_eq!(edges.len(), rows.len());
+    for (r, &[left, end]) in edges.iter().enumerate() {
+        if items.contains(&r) {
+            assert!((left - 72.0).abs() < 0.01, "item row {r} starts at {left}");
+        } else {
+            assert!((left - under).abs() < 0.01 && left > 73.0, "wrapped row {r} starts at {left}, the item's text at {under}");
+        }
+        assert!(end <= right + 0.5, "row {r} ends at {end}, past the box's {right}");
+    }
+    // The page has the wrapped rows as wraps, and nothing else: a line typed under them is none.
+    let draft = format!("{}\nmore", block.editor_text);
+    let wraps = text::draft_wraps(block, &lines, &draft);
+    assert_eq!(wraps.iter().map(Option::is_some).collect::<Vec<_>>(), (0..=rows.len()).map(|r| wrapped.contains(&r)).collect::<Vec<_>>());
+}
+
+/// An item of one row has no row that shows its hanging indent. Set, saved and reopened, it is
+/// made longer by an edit that asks for no list: the rows it wraps onto still start under its
+/// text, on both rewrite paths. The page's `/PCItem` marker is all that says so.
+#[test]
+fn an_item_of_one_row_wraps_under_its_text_in_a_later_edit() {
+    for (path, style) in [("single-style", BlockStyle::default()), ("styled", ranged())] {
+        let mut doc = page("BT /F1 10 Tf 72 700 Td (Short entry) Tj ET");
+        text::rewrite_block(&mut doc, 0, 0, Some("1. Short entry"), &listed()).unwrap();
+        let mut doc = reopen(&doc);
+        let longer = format!("1. Short entry{}", " and more words".repeat(12));
+        text::rewrite_block(&mut doc, 0, 0, Some(&longer), &style).unwrap();
+        let (blocks, lines) = read(&doc);
+        assert_eq!(blocks.len(), 1, "{path}");
+        let edges = edges(&blocks[0], &lines);
+        let under = text_start(&blocks[0], &lines, 0);
+        assert!(edges.len() > 1 && under > edges[0][0] + 1.0, "{path}: {edges:?}");
+        assert!(edges[1..].iter().all(|[left, _]| (left - under).abs() < 0.01), "{path}: rows {edges:?}, the item's text at {under}");
+    }
+}
+
+/// A numbered paragraph in a file written elsewhere, its second row flush with its first.
+/// Correcting a word moves no row, and a row it grows starts flush too: text that opens with
+/// `1.` is not laid out as a list item unless its own rows hang or this app set it as one.
+#[test]
+fn a_numbered_paragraph_written_elsewhere_keeps_wrapping_flush() {
+    let source = "BT /F1 10 Tf 72 700 Td (1. Introduction to the terms of this agreement) Tj 0 -12 Td (and what its wraps look like) Tj ET";
+    for (path, style) in [("plain", BlockStyle::default()), ("ranged", ranged())] {
+        let mut doc = page(source);
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replace("wraps", "wrap");
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+        let mut doc = reopen(&doc);
+        let grown = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replace("terms", "terms and all of the conditions");
+        text::rewrite_block(&mut doc, 0, 0, Some(&grown), &style).unwrap();
+        let (blocks, lines) = read(&doc);
+        let edges = edges(&blocks[0], &lines);
+        assert!(edges.len() > 2 && edges.iter().all(|[left, _]| (left - 72.0).abs() < 0.01), "{path}: {edges:?}");
+    }
+    // One row, grown until it wraps: the single-style path.
+    let mut doc = page("BT /F1 10 Tf 72 700 Td (1. Introduction) Tj ET");
+    let longer = format!("1. Introduction{}", " to all of the terms".repeat(10));
+    text::rewrite_block(&mut doc, 0, 0, Some(&longer), &BlockStyle::default()).unwrap();
+    let (blocks, lines) = read(&doc);
+    let edges = edges(&blocks[0], &lines);
+    assert!(edges.len() > 1 && edges.iter().all(|[left, _]| (left - 72.0).abs() < 0.01), "{edges:?}");
+}
+
+/// A list item as word processors write it: the bullet in a text object of its own, the text
+/// at a hanging indent 14 pt to its right, wrapped onto a second row. With more words in its
+/// first row, the new row and the row below it start at that indent. Before, rows took the
+/// place of the source row with their number, so the row pushed down went to the bullet's edge.
+#[test]
+fn a_hanging_item_written_elsewhere_wraps_new_rows_onto_its_own_indent() {
+    let mut doc = page(
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (\\225) Tj ET \
+         BT /F1 12 Tf 14.4 TL 1 0 0 1 86 700 Tm (First item of the list that wraps) Tj T* (onto a second row.) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1);
+    let draft = blocks[0].editor_text.replace("that wraps", "that wraps once a few more words are typed into it");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default()).unwrap();
+    let (blocks, lines) = read(&doc);
+    // The rows, whichever paragraphs they are read as: text set from the bullet's row is
+    // stretched to that row's width (its tab is no space), which groups its new rows apart.
+    let edges: Vec<[f64; 2]> = blocks.iter().flat_map(|block| edges(block, &lines)).collect();
+    assert!(edges.len() > 2 && (edges[0][0] - 72.0).abs() < 0.01, "{:?}", shown(&blocks, &lines));
+    assert!(edges[1..].iter().all(|[left, _]| (left - 86.0).abs() < 0.01), "{:?}", shown(&blocks, &lines));
+}
+
+/// The list buttons mark the row each paragraph opens with and leave every row a row. The box
+/// grows by the room the marker takes, so a row that filled it still fits beside its marker, and
+/// the rows stay on their baselines. Numbers in place of the bullets, which are wider, keep
+/// the rows too.
+#[test]
+fn setting_a_list_keeps_the_rows_of_a_paragraph_that_fitted() {
+    let mut doc = page(THREE_ROWS);
+    let baselines = |doc: &Document| -> Vec<f64> {
+        let (blocks, lines) = read(doc);
+        assert_eq!(blocks.len(), 1, "{:?}", shown(&blocks, &lines));
+        blocks[0].rows.iter().map(|row| lines[row[0]].baseline()[1]).collect()
+    };
+    let before = baselines(&doc);
+    for marked in [
+        "• First entry\n• Second entry, the longest of the three rows\n• Third",
+        "1. First entry\n2. Second entry, the longest of the three rows\n3. Third",
+    ] {
+        text::rewrite_block(&mut doc, 0, 0, Some(marked), &listed()).unwrap();
+        doc = reopen(&doc);
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].editor_text, marked);
+        let after = baselines(&doc);
+        assert!(near(&after, &before), "{marked:?}: rows at {after:?}, were at {before:?}");
+    }
+}
+
+/// An item typed under a list (Enter gives the text its marker; no list is asked for) is a
+/// list item like the ones above it: it follows at their row step, not half a size further
+/// down as a new paragraph does, and it stays in the list's paragraph. It is wider than the
+/// list's box, which holds two short items: its marker stays on the row of its word.
+#[test]
+fn an_item_typed_under_a_list_follows_at_the_row_step_in_the_same_paragraph() {
+    for (path, style) in [("styled", BlockStyle::default()), ("single-style", BlockStyle { bold: Some(false), ..Default::default() })] {
+        let mut doc = page("BT /F1 10 Tf 72 700 Td (One) Tj 0 -12 Td (Two) Tj ET");
+        text::rewrite_block(&mut doc, 0, 0, Some("• One\n• Two"), &listed()).unwrap();
+        let mut doc = reopen(&doc);
+        text::rewrite_block(&mut doc, 0, 0, Some("• One\n• Two\n• Three"), &style).unwrap();
+        let (blocks, lines) = read(&doc);
+        assert_eq!(blocks.len(), 1, "{path}: {:?}", shown(&blocks, &lines));
+        let baselines: Vec<f64> = blocks[0].rows.iter().map(|row| lines[row[0]].baseline()[1]).collect();
+        let steps: Vec<f64> = baselines.windows(2).map(|w| w[0] - w[1]).collect();
+        assert!(steps.len() == 2 && (steps[0] - steps[1]).abs() < 0.5, "{path}: {steps:?} {:?}", shown(&blocks, &lines));
+    }
+}
+
+/// Taking the list off (the markers gone from the rows the items open with, as the list buttons
+/// send it) brings the rows the items wrapped onto back to the paragraph's left edge, every row
+/// on the baseline it had. A later edit then wraps flush again.
+#[test]
+fn a_list_taken_off_brings_its_wrapped_rows_back_to_the_left_edge() {
+    let mut doc = page(THREE_ROWS);
+    text::rewrite_block(&mut doc, 0, 0, Some(THREE_ITEMS), &listed()).unwrap();
+    let mut doc = reopen(&doc);
+    let listed_rows = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    let baselines = |doc: &Document| -> Vec<f64> {
+        let (blocks, lines) = read(doc);
+        assert_eq!(blocks.len(), 1, "{:?}", shown(&blocks, &lines));
+        blocks[0].rows.iter().map(|row| lines[row[0]].baseline()[1]).collect()
+    };
+    let before = baselines(&doc);
+    let plain = listed_rows.editor_text.replace("• ", "");
+    text::rewrite_block(&mut doc, 0, 0, Some(&plain), &listed()).unwrap();
+    let mut doc = reopen(&doc);
+    let after = baselines(&doc);
+    assert!(near(&after, &before), "rows at {after:?}, were at {before:?}");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks[0].editor_text, plain);
+    let grown = plain.replace("First entry", "First entry that an edit makes long enough to wrap as well");
+    text::rewrite_block(&mut doc, 0, 0, Some(&grown), &BlockStyle::default()).unwrap();
+    let (blocks, lines) = read(&doc);
+    let edges = edges(&blocks[0], &lines);
+    assert!(edges.len() > 4 && edges.iter().all(|[left, _]| (left - 72.0).abs() < 0.01), "{:?}", shown(&blocks, &lines));
+}
+
+/// The paragraph's font is a subset with neither a bullet nor a digit. The marker is drawn in a
+/// substitute, which the edit reports; the words keep the paragraph's own font, and the item
+/// reads back whole. One row takes the single-style path, two rows the styled one.
+#[test]
+fn a_marker_the_font_lacks_is_substituted_and_the_words_keep_their_font() {
+    for (source, draft) in [
+        ("BT /F2 10 Tf 72 600 Td (ab) Tj ET", "• ab"),
+        ("BT /F2 10 Tf 72 600 Td (ab) Tj ET", "1. ab"),
+        ("BT /F2 10 Tf 72 600 Td (ab) Tj 0 -12 Td (ba) Tj ET", "• ab\n• ba"),
+        ("BT /F2 10 Tf 72 600 Td (ab) Tj 0 -12 Td (ba) Tj ET", "1. ab\n2. ba"),
+    ] {
+        let mut doc = page(source);
+        let edit = text::rewrite_block(&mut doc, 0, 0, Some(draft), &listed()).unwrap();
+        assert!(edit.substituted.is_some(), "{draft:?}");
+        let (blocks, lines) = read(&doc);
+        assert_eq!(blocks.iter().map(|b| b.editor_text.as_str()).collect::<Vec<_>>(), [draft]);
+        // Each row's words are still in the subset: the row is read in the font of its words.
+        for row in &blocks[0].rows {
+            let fonts: Vec<&str> = row.iter().map(|i| lines[*i].font.as_str()).collect();
+            assert!(fonts.contains(&"F2"), "{draft:?}: a row in {fonts:?}: {:?}", shown(&blocks, &lines));
+        }
+    }
+}
+
+/// A list is laid out from the left edge of upright text. Asked for in centred or right-to-left
+/// text it is refused, and the page is left as it was.
+#[test]
+fn a_list_is_refused_where_it_cannot_be_laid_out() {
+    let source = "BT /F1 10 Tf 72 700 Td (One) Tj 0 -12 Td (Two) Tj ET";
+    let centred = BlockStyle { list: true, align: Some(crate::added::Align::Center), ..Default::default() };
+    for (draft, style) in
+        [("• One\n• Two", centred.clone()), ("• One", centred), ("• \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}", listed())]
+    {
+        let mut doc = page(source);
+        let before = text::text_lines(&doc, 0).unwrap();
+        let refused = text::rewrite_block(&mut doc, 0, 0, Some(draft), &style);
+        assert!(matches!(&refused, Err(crate::EditError::Invalid(why)) if why.contains("list")), "{draft:?}: {refused:?}");
+        assert_eq!(text::text_lines(&doc, 0).unwrap(), before, "{draft:?}");
+    }
+}

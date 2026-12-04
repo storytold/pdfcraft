@@ -283,8 +283,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         let joins = blocks.last().is_some_and(|block| {
             // A bullet of its own opens a list item (#2564): such a row is a new paragraph, and
             // letting it join is what made an edit of the row above delete this item and the ones
-            // after it.
-            if starts_list_item(row, lines) {
+            // after it. An item Format text's list buttons set (`/PCItem`) was written as a row of
+            // its paragraph, so it stays one and its list stays one text box.
+            let own_item = first.list_item.is_some();
+            if starts_list_item(row, lines) && !own_item {
                 return false;
             }
             let Some(prev_row) = block.rows.last() else { return false };
@@ -296,13 +298,22 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // is at a hanging indent, so the row it wrapped onto continues it (#2564). A row at
             // the block's own left edge is already covered by the match on `pr[0]`. Both boxes are
             // in the frame, as the rest of this comparison is, so turned text matches too.
+            // An item further down its list (only one set here can be) is continued the same way.
             let hanging = frame[0] > pr[0]
                 && frame[0] - pr[0] <= tol * 3.0
-                && block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|l| opens_with_marker(l.text.trim_start()));
+                && (block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|l| opens_with_marker(l.text.trim_start()))
+                    || (prev.list_item.is_some() && opens_with_marker(prev.text.trim_start())));
+            // The next item set here starts back at the edge its list's rows start on, left of the
+            // hanging indent the row above it sits at.
+            let outdented = own_item
+                && pr[0] > frame[0]
+                && pr[0] - frame[0] <= tol * 3.0
+                && block.rows.iter().rev().take(64).filter_map(|r| frame_row_rect(r, lines)).any(|r| (r[0] - frame[0]).abs() < tol);
             let aligned = (pr[0] - frame[0]).abs() < tol
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol
-                || hanging;
+                || hanging
+                || outdented;
             // Once a paragraph has two rows, its own leading is the measured baseline gap. A
             // blank line is about twice that, so a wider gap is the next paragraph (#2517). A
             // single row uses the text object's TL when it has one: a gap equal to that TL
@@ -463,7 +474,7 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
 /// spaces — the count a `/PCSoft` marker recorded ([`TextLine::soft_gap`]), or, for a line this
 /// app did not mark (a file written elsewhere, or an older save), a single space when the
 /// geometry looks like an ordinary wrapped body line (`#2529`).
-fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
+pub(super) fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
     let line = block.rows.get(row_index).and_then(|row| row.first()).and_then(|i| lines.get(*i))?;
     if line.hard_break {
         return None;
