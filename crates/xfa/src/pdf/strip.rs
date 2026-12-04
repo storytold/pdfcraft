@@ -152,7 +152,7 @@ fn static_date(doc: &Document, d: &Dict) -> Option<(Dict, NewValues, bool)> {
     if let (Some(shown), Some(typed)) = (pattern(b"F", "AFTime_FormatEx"), pattern(b"K", "AFTime_KeystrokeEx")) {
         if [b"V".as_slice(), b"DV"]
             .iter()
-            .filter_map(|key| d.get(*key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())))
+            .filter_map(|key| d.get(key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())))
             .any(|text| crate::data::time_pattern_is_ambiguous(&text, &typed))
         {
             return None;
