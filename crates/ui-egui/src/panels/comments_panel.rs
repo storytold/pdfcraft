@@ -453,6 +453,7 @@ mod tests {
 
     use super::*;
 
+    /// Builds a minimal annotation for comments-panel tests.
     fn mock_annotation(subtype: &str, intent: Option<&str>) -> Annotation {
         Annotation {
             page: 0,
@@ -480,6 +481,7 @@ mod tests {
         }
     }
 
+    /// Checks that a freehand highlight annotation uses its localized kind label.
     #[test]
     fn comment_messages_keep_the_seconds_from_the_pdf_date() {
         let mut annotation = mock_annotation("Text", None);
