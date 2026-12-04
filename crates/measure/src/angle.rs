@@ -9,7 +9,7 @@ use crate::{Kind, Point, Reading, Result, Scale, check_points, distance, invalid
 /// The arc is drawn in steps of this many degrees, so its chord error stays bounded whatever the
 /// sweep (at a 200-point radius about 0.07 pt) and a half turn costs at most 60 segments.
 const ARC_STEP_DEGREES: f64 = 3.0;
-/// Without a point to pass through, the arc sits at this fraction of the shorter arm.
+/// Without a fourth point, the arc sits at this fraction of the shorter arm.
 pub const DEFAULT_ARC_FRACTION: f64 = 0.5;
 /// The smallest default arc radius, in user units, so short arms still get a visible arc.
 pub const MIN_ARC_RADIUS: f64 = 20.0;
@@ -85,7 +85,7 @@ pub(crate) fn reading(points: &[Point], scale: &Scale) -> Result<Reading> {
     })
 }
 
-/// Checks an angle's points: `[a, apex, b]`, or a fourth point the arc passes through.
+/// Checks an angle's points: `[a, apex, b]`, or a fourth point that sets the arc radius.
 pub(crate) fn validate(points: &[Point]) -> Result<()> {
     check_points(points)?;
     if !(3..=4).contains(&points.len()) {
@@ -96,7 +96,8 @@ pub(crate) fn validate(points: &[Point]) -> Result<()> {
     arms(points).map(|_| ())
 }
 
-/// The arc radius: through the fourth point, else half the shorter arm and at least
+/// The arc radius: the fourth point's distance from the apex (the arc stays in the smaller
+/// wedge, so it meets that point only when the point lies inside it), else half the shorter arm and at least
 /// [`MIN_ARC_RADIUS`].
 pub fn radius(points: &[Point]) -> Result<f64> {
     let [a, apex, b, rest @ ..] = points else { return Err(invalid("an angle needs three points: arm, apex, arm")) };
@@ -110,7 +111,7 @@ pub fn radius(points: &[Point]) -> Result<f64> {
     Ok(r)
 }
 
-/// The polyline drawn for `[a, apex, b, (through)]`: arm a, the apex, arm b, out (or back) along
+/// The polyline drawn for `[a, apex, b, (radius point)]`: arm a, the apex, arm b, out (or back) along
 /// arm b to the arc, the arc back to arm a, then out along arm a when the arc lies beyond it.
 /// The first three vertices are always the measured points, which is how a saved angle is read.
 pub fn path(points: &[Point]) -> Result<Vec<Point>> {
