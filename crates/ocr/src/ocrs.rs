@@ -68,9 +68,25 @@ impl Models {
     }
 
     /// Look for the models: `$PDFCRAFT_MODELS`, then `models/` beside the executable (and
-    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
+    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`, then a
+    /// verified `ocrs` pack under the add-on roots: a portable copy's own pack folder, a folder
+    /// the user chose, or the shared folder ArtCraft Launcher installs into. A build that ships
+    /// without models can read text once such a pack is installed.
     pub fn find() -> Option<Models> {
-        Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
+        Self::search_dirs().iter().find_map(|d| Self::in_dir(d)).or_else(Self::from_pack)
+    }
+
+    /// The models of the first verified `ocrs` pack ([`crate::addons::verified_for_engine`]).
+    /// The pair is still checked against the pinned digests when it loads.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn from_pack() -> Option<Models> {
+        let pack = crate::addons::verified_for_engine("ocrs", &[DETECTION_MODEL, RECOGNITION_MODEL])?;
+        Some(Models { detection: pack.file_path(DETECTION_MODEL), recognition: pack.file_path(RECOGNITION_MODEL) })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn from_pack() -> Option<Models> {
+        None
     }
 
     /// The directories [`Models::find`] looks in, in order.

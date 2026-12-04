@@ -413,12 +413,27 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
     }
 }
 
+/// The remembered answer of [`models_installed_cached`].
+#[cfg(not(target_arch = "wasm32"))]
+static MODELS_PROBE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+
+/// Sets where OCR packs are looked for ([`addons::set_pack_sources`]): a portable copy's own pack
+/// folder, a folder the user chose, and whether to read the shared folder ArtCraft Launcher
+/// installs into. A change forgets the remembered model check, so the engine choice reflects the
+/// new folders at once.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_pack_sources(sources: addons::PackSources) {
+    if addons::pack_sources() != sources {
+        addons::set_pack_sources(sources);
+        *MODELS_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
 /// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
 #[cfg(not(target_arch = "wasm32"))]
 fn models_installed_cached() -> bool {
-    static MODELS: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
-    let mut slot = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = MODELS_PROBE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((found, at)) = *slot
         && probe_fresh(found, at, Instant::now())
     {
