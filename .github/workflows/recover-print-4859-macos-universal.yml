@@ -1,0 +1,112 @@
+# Internal macOS companion to the Windows and Linux print RC builds. No publishing or notarization.
+name: Recover PdfCraft universal print RC (#4859)
+
+on:
+  push:
+    branches: [verify/pdfcraft-print-4859-macos-recover-universal]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pdfcraft-print-4859-macos-recover-universal
+  cancel-in-progress: false
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  RC_VERSION: 0.24.0-print-rc.2
+  CRAFT_PRINT_REV: befd854465a8a25dfeba0a914c752bb624d69f45
+
+jobs:
+  package:
+    name: Assemble and verify universal package
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOS_SIGN_IDENTITY: "-"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 185f5696b111008017385662381d1839fea00913
+      - name: Export the app's build variables
+        uses: storytold/craft-common-actions/actions/export-app-build-env@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          app-name: pdfcraft
+          version: ${{ env.RC_VERSION }}
+          date: "2026-12-03"
+      - name: Preserve the original build revision
+        run: echo "PDFCRAFT_BUILD_SHA=185f5696b111008017385662381d1839fea00913" >> "$GITHUB_ENV"
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@94c8262155ee5424556db4e4983fe80ef9e779ba
+        with:
+          targets: aarch64-apple-darwin
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: pdfcraft-print-rc-binaries-*
+          path: handoff
+          github-token: ${{ github.token }}
+          run-id: 47283922297
+      - name: Verify both native outputs before assembling
+        run: |
+          set -euo pipefail
+          for slice in arm64 x86_64; do
+            target="$slice-apple-darwin"
+            if [[ "$slice" == arm64 ]]; then target=aarch64-apple-darwin; fi
+            incoming="$PWD/handoff/pdfcraft-print-rc-binaries-$slice"
+            [[ "$(cat "$incoming/source-revision")" == "185f5696b111008017385662381d1839fea00913" ]]
+            (cd "$incoming" && shasum -a 256 -c SHA256SUMS)
+            [[ "$(tar -tf "$incoming/binaries.tar")" == $'pdfcraft\npdfcraft-cli' ]]
+            release="$CARGO_TARGET_DIR/$target/release"
+            mkdir -p "$release"
+            tar -xf "$incoming/binaries.tar" -C "$release"
+            for bin in pdfcraft pdfcraft-cli; do
+              [[ -x "$release/$bin" ]]
+              [[ "$(lipo -archs "$release/$bin")" == "$slice" ]]
+            done
+          done
+      - name: Package without recompiling the applications
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: bash packaging/macos/package.sh --arch universal --skip-build
+      - name: Verify the packaged binaries and hash the artifacts
+        run: |
+          set -euo pipefail
+          dmg="dist/release/pdfcraft-$RC_VERSION-macos-universal.dmg"
+          zip="dist/release/pdfcraft-cli-$RC_VERSION-macos-universal.zip"
+          mountpoint="$(mktemp -d)"
+          extracted="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint" >/dev/null' EXIT
+          app="$mountpoint/PdfCraft.app/Contents/MacOS/PdfCraft"
+          archs="$(lipo -archs "$app")"
+          [[ "$archs" == "arm64 x86_64" || "$archs" == "x86_64 arm64" ]]
+          codesign --verify --deep --strict "$mountpoint/PdfCraft.app"
+          version="$("$app" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft $RC_VERSION" ]]
+          ditto -x -k "$zip" "$extracted"
+          cli="$extracted/pdfcraft-cli-$RC_VERSION-macos-universal/pdfcraft-cli"
+          archs="$(lipo -archs "$cli")"
+          [[ "$archs" == "arm64 x86_64" || "$archs" == "x86_64 arm64" ]]
+          version="$("$cli" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft-cli $RC_VERSION" ]]
+          (cd dist/release && shasum -a 256 ./*.dmg ./*.zip) > dist/release/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdfcraft-0.24.0-print-rc.2-macos-universal
+          path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
