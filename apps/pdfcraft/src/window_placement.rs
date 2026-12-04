@@ -202,7 +202,10 @@ mod tests {
         let work = RECT { left: 0, top: 0, right: 1600, bottom: 1000 };
         let small = RECT { left: 20, top: 30, right: 284, bottom: 183 };
         let healthy = RECT { left: 20, top: 30, right: 1100, bottom: 740 };
-        assert_eq!(repaired_normal_floor(small, frame, work, 1.5), Some(RECT { left: 20, top: 30, right: 1460, bottom: 930 }));
+        assert_eq!(
+            repaired_normal_floor(small, frame, work, 1.5).map(|rect| [rect.left, rect.top, rect.right, rect.bottom]),
+            Some([20, 30, 1460, 930])
+        );
         assert!(repaired_normal_floor(healthy, frame, work, 1.5).is_none());
     }
 
