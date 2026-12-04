@@ -974,7 +974,7 @@ fn a_timestamp_request_answered_outside_the_app_attaches_and_validates() {
     // What an authority sends back, and the bare token in it, as some clients save the reply.
     let response = tsa.timestamp(&request).unwrap();
     let token = pdfcraft_sign::timestamp::reply_token(&response).unwrap().raw;
-    let trust = TrustStore { certs: vec![tsa.id.certificate.clone()] };
+    let trust = TrustStore { certs: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
     for reply in [&response, &token] {
         let stamped = pdfcraft_sign::attach_document_timestamp(&doc, reply).unwrap();
         assert!(stamped.starts_with(&fixture()), "an incremental update");
