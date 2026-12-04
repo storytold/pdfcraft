@@ -138,9 +138,9 @@ impl OcrModel {
     /// were checked: 0 for a bare folder or a manifest without digests.
     ///
     /// Each file must be one `allowed` accepts, a plain file reached without a link, at most
-    /// [`MAX_VERIFY_FILE_BYTES`] and within what is left of `budget`. It is opened once, without
-    /// following a link at its name, and the open handle must still be the plain file of the size
-    /// seen before opening (see the module docs for what is checked on each system).
+    /// [`MAX_VERIFY_FILE_BYTES`] and within what is left of `budget`. It is opened once, and the
+    /// open handle must still be the plain file of the size seen before opening (see the module
+    /// docs for what is checked on each system).
     ///
     /// # Errors
     ///
