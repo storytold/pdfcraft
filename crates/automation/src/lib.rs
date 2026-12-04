@@ -107,6 +107,10 @@ pub struct Automation {
     calling: bool,
     /// What the PDF/A gate's results have already said, by document.
     reported: pdfa_gate::Reported,
+    /// The header and footer ids handed out, by document (see `documents::HeaderFooterIds`).
+    header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
+    /// The last serial a header and footer id was given; none is given twice.
+    last_header_footer: u64,
 }
 
 impl Default for Automation {
@@ -130,6 +134,8 @@ impl Automation {
             objects_clipboard: None,
             calling: false,
             reported: pdfa_gate::Reported::default(),
+            header_footer_ids: HashMap::new(),
+            last_header_footer: 0,
         }
     }
 
