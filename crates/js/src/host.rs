@@ -263,6 +263,18 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 /// Apply `change` to field `name`. In an XFA form's script the change goes to the XFA field,
 /// and the field keeps what the form took of it ([`xfa::field_written`]).
 pub(crate) fn write(ctx: &mut Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
+    write_index(ctx, name, change).map(|_| ())
+}
+
+/// [`write`] a new value, which the field shows through its Format script, as it shows a
+/// calculated one.
+pub(crate) fn write_value(ctx: &mut Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
+    let i = write_index(ctx, name, |f| f.value = vals)?;
+    host(ctx)?.borrow_mut().formatted.insert(i);
+    Ok(())
+}
+
+fn write_index(ctx: &mut Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<usize> {
     let i = field_index(ctx, name)?;
     if host(ctx)?.borrow().xfa {
         let before = read(ctx, name)?;
@@ -273,13 +285,13 @@ pub(crate) fn write(ctx: &mut Context, name: &FieldKey, change: impl FnOnce(&mut
         let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
         *field = now;
         h.changed.insert(i);
-        return Ok(());
+        return Ok(i);
     }
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
     change(field);
     h.changed.insert(i);
-    Ok(())
+    Ok(i)
 }
 
 pub(crate) fn value_of(f: &FieldState, ctx: &mut Context) -> JsValue {
