@@ -1166,6 +1166,22 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("0/1/form1[0].page1[0].details[0].note[0]"));
     }
 
+    /// A script's bare `_name` reaches the instance manager of an optional, single subform
+    /// too, as FormCalc's does: a "clear" button can say `_page1.setInstances(0)` (#8890).
+    #[test]
+    fn a_bare_name_reaches_an_optional_subforms_instance_manager() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "_page1.setInstances(0); var gone = [_page1.count, _page1.min, _page1.max].join(':');              _page1.setInstances(1); [gone, _page1.count].join('/')",
+            &ev,
+            &XfaDoc::default(),
+            &optional_page_form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0:0:1/1"));
+    }
+
     /// `xfa.host`, `xfa.layout`, `xfa.event` and `app` calls become effects, and messages keep
     /// their details.
     #[test]
@@ -1491,6 +1507,41 @@ mod formcalc {
         );
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("0:0:1/1/1"));
+    }
+
+    /// A bare `_details` is the nearest manager of that name even once a script removed every
+    /// instance there: a live `details` further out doesn't take the name over, so adding one
+    /// back adds it where it was removed.
+    #[test]
+    fn formcalc_keeps_the_nearest_manager_once_its_instances_are_gone() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let mut f = super::xfa_model::optional_page_form();
+        let details = &mut f.children[0].children[3];
+        assert_eq!(details.name, "details");
+        (details.occur_min, details.occur_max) = (0, Some(1));
+        let mut outer = details.clone();
+        outer.som = "form1[0].details[0]".into();
+        outer.children[0].som = "form1[0].details[0].note[0]".into();
+        f.children.push(outer);
+        let o = run_formcalc(
+            "_details.setInstances(0)
+var gone = _details.count
+_details.setInstances(1)
+Concat(gone, \"/\", _details.count, \"/\", xfa.form.form1._details.count)",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0/1/1"));
+        assert_eq!(
+            o.effects,
+            vec![
+                XfaEffect::RemoveInstance { som: "form1[0].page1[0].details[0]".into() },
+                XfaEffect::AddInstance { som: "form1[0].page1[0].details[0]".into() },
+            ]
+        );
     }
 
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.

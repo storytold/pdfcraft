@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::host::host;
 use super::instances::instance_manager;
-use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
+use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, XfaKind, clip, payload, reset_names};
 use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
 use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
@@ -385,20 +385,32 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     ];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
+        // A subform scripts add and remove instances of: a repeating one, or an optional one
+        // (`occur min="0"`), which a script can remove the only instance of and add back
+        // through `_name` (#8890), as FormCalc's bare `_name` already does.
         let kids: Vec<(usize, String, bool)> = {
             let h = host(ctx)?.borrow();
             h.nodes
                 .get(scope)
-                .map(|n| n.children.iter().filter_map(|&c| h.nodes.get(c).map(|k| (c, k.name.to_string(), k.repeatable && !k.gone))).collect())
+                .map(|n| {
+                    n.children
+                        .iter()
+                        .filter_map(|&c| {
+                            h.nodes
+                                .get(c)
+                                .map(|k| (c, k.name.to_string(), !k.gone && (k.repeatable || (k.kind == XfaKind::Subform && k.occur_min == 0))))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default()
         };
-        for (c, name, repeatable) in kids {
+        for (c, name, managed) in kids {
             if !is_identifier(&name) || defined.contains(&name) {
                 continue;
             }
             let obj = node_object(ctx, c)?;
             ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
-            if repeatable {
+            if managed {
                 let im = instance_manager(ctx, scope, &name)?;
                 ctx.register_global_property(JsString::from(format!("_{name}").as_str()), im, rw)?;
             }
