@@ -44,13 +44,13 @@ impl ListMarker {
 
 /// The list marker `line` opens with, and how many bytes it takes with the white space after it:
 /// a bullet, or digits and a full stop, followed by a white-space character or the line's end.
-/// `1.5`, `1.Text` and a line that opens with spaces have none.
+/// `1.5`, `1.Text`, `0.`, `01.` and a line that opens with spaces have none.
 pub fn list_marker(line: &str) -> Option<(ListMarker, usize)> {
     let (marker, len) = if line.starts_with('•') {
         (ListMarker::Bullet, '•'.len_utf8())
     } else {
         let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-        let number = line.get(..digits).filter(|d| (1..=6).contains(&d.len()))?.parse().ok()?;
+        let number = line.get(..digits).filter(|d| (1..=6).contains(&d.len()) && !d.starts_with('0'))?.parse().ok()?;
         if line.as_bytes().get(digits) != Some(&b'.') {
             return None;
         }
@@ -127,6 +127,10 @@ pub(crate) struct LineIndent {
     /// How many characters the line opens with that stay on the row of the word after them: an
     /// item's marker and its space, so a narrow box never leaves a marker alone on its row.
     pub glued: usize,
+    /// The line is a row the item above wrapped onto, which the page has as a wrap that took the
+    /// place of this many separator characters: it is written as a wrap again (`/PCSoft`), so the
+    /// next edit, and the list buttons, still see it as that item's row.
+    pub wrap: Option<usize>,
 }
 
 impl LineIndent {
@@ -162,8 +166,9 @@ enum Above {
 /// is laid out as any paragraph.
 ///
 /// A line that opens with a list marker ([`list_marker`]) is an item this app set when `set` says
-/// so (Format text's list buttons), when the row it starts on the page is one (`/PCItem`), or
-/// when it is a new line in a paragraph that has such items. Its first row stays where it is, and
+/// so for it (Format text's list buttons, one entry per line), when the row it starts on the page
+/// is one (`/PCItem`), or when it is a new line in a paragraph that has such items. A row the
+/// page has as a wrap of an item stays that item's row, whatever it opens with. Its first row stays where it is, and
 /// the rows it wraps onto start under its text: right of it by `marker_width`, which measures the
 /// marker and the space after it (a range of the draft's characters). An item of a list written
 /// elsewhere hangs by what its own rows show, and not at all when they show nothing. A line
@@ -173,7 +178,7 @@ pub(crate) fn list_indents(
     block: &TextBlock,
     lines: &[TextLine],
     draft: &str,
-    set: bool,
+    set: &[bool],
     mut marker_width: impl FnMut(Range<usize>) -> Result<f64, EditError>,
 ) -> Result<Option<ListLayout>, EditError> {
     let rows = draft_lines(draft);
@@ -181,8 +186,10 @@ pub(crate) fn list_indents(
     let first_run = |row: usize| block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i));
     let left = |row: usize| block.rows.get(row).and_then(|r| row_rect(r, lines)).map(|r| r[0] - block.rect[0]);
     let source_left = |line: usize| sources.get(line).copied().flatten().and_then(left);
-    // Whether the page has the break before line `line` as a wrap the draft left alone.
-    let wrapped = |line: usize| sources.get(line).copied().flatten().filter(|row| *row > 0).is_some_and(|row| break_gap(block, lines, row).is_some());
+    // The separators the wrap before line `line` took the place of, when the page has that break
+    // as a wrap the draft left alone.
+    let wrap_gap = |line: usize| sources.get(line).copied().flatten().filter(|row| *row > 0).and_then(|row| break_gap(block, lines, row));
+    let wrapped = |line: usize| wrap_gap(line).is_some();
     // How far in the text after the marker starts in source row `row`, when that row opens with one.
     let old_hang = |row: usize| {
         let run = first_run(row)?;
@@ -196,13 +203,27 @@ pub(crate) fn list_indents(
     let mut above: Option<Above> = None;
     for (i, (range, text)) in rows.iter().enumerate() {
         let source = sources.get(i).copied().flatten();
-        let plain = |first: f64| LineIndent { first, rest: first, item: false, listed: false, glued: 0 };
+        let plain = |first: f64| LineIndent { first, rest: first, item: false, listed: false, glued: 0, wrap: None };
+        // A row the item above wrapped onto stays that item's row, under its text, even when it
+        // opens like an item ("3. Oktober" carried onto the next row). For a row that opens like
+        // one, only a wrap this app wrote (`/PCSoft`) says so: a short item under a full one can
+        // look like a wrap.
+        if let Some(Above::Item { rest, .. }) = above
+            && let Some(gap) = wrap_gap(i)
+            && (list_marker(text).is_none() || source.and_then(first_run).is_some_and(|run| run.soft_break))
+        {
+            out.push(LineIndent { first: rest, rest, item: false, listed: true, glued: 0, wrap: Some(gap) });
+            continue;
+        }
+        let set_here = set.get(i).copied().unwrap_or(false);
         let Some((_, marker)) = list_marker(text) else {
             // A row the paragraph above wrapped onto: under an item's text, and back at the edge
-            // of a paragraph that was an item. Any other paragraph's rows stay where they are.
+            // of a paragraph that was an item. Any other paragraph's rows stay where they are. It
+            // stays a wrap, so taking the list off and setting it again leaves it the row it was.
+            let continues = above.is_some() && wrapped(i);
             let indent = match above.filter(|_| wrapped(i)) {
                 Some(Above::Item { rest, .. }) => {
-                    out.push(LineIndent { first: rest, rest, item: false, listed: true, glued: 0 });
+                    out.push(LineIndent { first: rest, rest, item: false, listed: true, glued: 0, wrap: wrap_gap(i) });
                     continue;
                 }
                 Some(Above::Plain { first, was_item: true }) => first,
@@ -214,7 +235,7 @@ pub(crate) fn list_indents(
                         && source.is_some_and(|row| row > 0)
                         && source_left(i).is_some_and(|l| l - first > 0.5)
                     {
-                        out.push(LineIndent { first: rest, rest, item: false, listed: true, glued: 0 });
+                        out.push(LineIndent { first: rest, rest, item: false, listed: true, glued: 0, wrap: None });
                         continue;
                     }
                     let first = source_left(i).unwrap_or(0.0);
@@ -223,7 +244,7 @@ pub(crate) fn list_indents(
                     first
                 }
             };
-            out.push(plain(indent));
+            out.push(LineIndent { wrap: wrap_gap(i).filter(|_| continues), ..plain(indent) });
             continue;
         };
         let glued = text.get(..marker).map_or(0, |m| m.chars().count());
@@ -235,13 +256,13 @@ pub(crate) fn list_indents(
             _ => None,
         };
         let first = source_left(i).or(under.map(|(first, ..)| first)).unwrap_or(0.0);
-        let item = if set || on_page || (typed && had_items) {
+        let item = if set_here || on_page || (typed && had_items) {
             let hang = marker_width(range.start..range.start.saturating_add(glued))?;
             if !hang.is_finite() {
                 return Err(EditError::Invalid("the list marker's width can't be measured".into()));
             }
             let hang = hang.max(0.0);
-            if set && let Some(row) = source {
+            if set_here && let Some(row) = source {
                 grow = grow.max(hang - old_hang(row).unwrap_or(0.0));
             }
             Some(Above::Item { first, rest: first + hang, marked: true })
@@ -257,14 +278,14 @@ pub(crate) fn list_indents(
                 .map(|l| Above::Item { first, rest: l, marked: false })
         };
         match item {
-            Some(Above::Item { first, rest, marked }) => out.push(LineIndent { first, rest, item: marked, listed: true, glued }),
+            Some(Above::Item { first, rest, marked }) => out.push(LineIndent { first, rest, item: marked, listed: true, glued, wrap: None }),
             _ => out.push(plain(first)),
         }
         above = item.or(Some(Above::Plain { first, was_item: false }));
     }
     // A paragraph that had items and has none now is laid out here too: its rows come back from
     // their hanging indents.
-    Ok((set || had_items || out.iter().any(|line| line.listed)).then_some(ListLayout { lines: out, grow: grow.max(0.0) }))
+    Ok((set.iter().any(|on| *on) || had_items || out.iter().any(|line| line.listed)).then_some(ListLayout { lines: out, grow: grow.max(0.0) }))
 }
 
 #[cfg(test)]
@@ -282,7 +303,9 @@ mod tests {
         assert_eq!(list_marker("•\u{a0}Item"), Some((ListMarker::Bullet, 5)));
         // Prose that opens with a number, text set against the marker, an indented line, and a
         // number of more digits than a marker has.
-        for prose in ["1.5 litres", "1.Text", "•Item", " • Item", "1) Item", "a. Item", "- Item", "1234567. Item", ". Item", ""] {
+        for prose in
+            ["1.5 litres", "1.Text", "•Item", " • Item", "1) Item", "a. Item", "- Item", "1234567. Item", ". Item", "", "0. Null", "01. Eins"]
+        {
             assert_eq!(list_marker(prose), None, "{prose:?}");
         }
         // Every marker reads back as written.

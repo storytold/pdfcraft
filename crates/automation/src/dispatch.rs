@@ -650,7 +650,7 @@ impl Automation {
                     char_spacing: a.opt_num("char_spacing")?,
                     scale: a.opt_num("scale")?,
                     width,
-                    list: a.opt_bool("list")?.unwrap_or(false),
+                    list: list_lines(&a, &text)?,
                     ..Default::default()
                 };
                 let (dx, dy) = (a.opt_num("dx")?, a.opt_num("dy")?);
@@ -1025,19 +1025,44 @@ impl Automation {
             (block.editor_text.clone(), wraps)
         };
         let range = editor_range(a, &text)?;
-        let listed = set(&text, &wraps, range.as_ref(), kind).ok_or_else(|| {
+        let (listed, lines) = set(&text, &wraps, range.as_ref(), kind).ok_or_else(|| {
             ToolError::InvalidArgs(match kind {
-                Some(_) => format!("nothing to change: the paragraphs are already a {name} list"),
-                None => "nothing to change: no paragraph is a list item".to_owned(),
+                Some(_) => format!("nothing to change: the paragraphs touched are blank, or {name} list items already"),
+                None => "nothing to change: no paragraph touched is a list item".to_owned(),
             })
         })?;
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": listed, "list": true });
+        // Only the lines the paragraphs touched open with are set as list items: another line
+        // that only opens like one ("3. Oktober: Tagung") stays as it is.
+        let lines: Vec<usize> = lines.iter().enumerate().filter(|(_, on)| **on).map(|(line, _)| line).collect();
+        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": listed, "list": lines });
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),
         };
         out["list"] = json!(name);
         Ok(out)
+    }
+}
+
+/// `text_edit`'s `list` for a paragraph's `text`: `true` sets every line of it as a list item
+/// where it opens with a marker, an array the lines it names (0-based, between line breaks);
+/// `false` or nothing, none ([`pdfcraft_engine::BlockStyle::list`]).
+fn list_lines(a: &Args, text: &str) -> Result<Vec<bool>> {
+    let count = text.split('\n').count();
+    match a.get("list") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Bool(on)) => Ok(vec![*on; count]),
+        Some(_) => {
+            let mut lines = vec![false; count];
+            for n in a.opt_ints("list")?.unwrap_or_default() {
+                let line = usize::try_from(n).ok().and_then(|n| lines.get_mut(n));
+                let Some(line) = line else {
+                    return Err(ToolError::InvalidArgs(format!("list names line {n}, but the text has {count} lines (0-based)")));
+                };
+                *line = true;
+            }
+            Ok(lines)
+        }
     }
 }
 

@@ -374,7 +374,8 @@ fn choose_rewrite_path(
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
     // A list too: a marker the paragraph's font lacks is then substituted alone, and the words
     // keep their font. A family or weight chosen with it draws all of it, marker included.
-    let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some() || (style.list && style.family.is_none() && style.bold.is_none());
+    let explicit_styled_text =
+        !style.ranges.is_empty() || style.resource.is_some() || (style.sets_list() && style.family.is_none() && style.bold.is_none());
     Ok(RewriteDispatch {
         upright,
         use_styled_path: upright
@@ -1197,7 +1198,7 @@ pub(crate) fn rewrite_block_from(
     // List items wrap onto a hanging indent (see `text_regions/lists.rs`). Asked for where they
     // can't be set, they are refused before anything is written.
     let listable = upright && !rtl && !centred && !matches!(align, Some(crate::added::Align::Center | crate::added::Align::Right));
-    if style.list && !listable {
+    if style.sets_list() && !listable {
         return Err(EditError::Invalid(LIST_REFUSED.into()));
     }
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
@@ -1232,7 +1233,9 @@ pub(crate) fn rewrite_block_from(
     };
     let right_edge = if anchored_right { right_edge } else { width };
     let layout = if listable {
-        list_indents(&b, &lines, &text, style.list, |marker| Ok(advance.of(&text.chars().skip(marker.start).take(marker.len()).collect::<String>())))?
+        list_indents(&b, &lines, &text, &style.list, |marker| {
+            Ok(advance.of(&text.chars().skip(marker.start).take(marker.len()).collect::<String>()))
+        })?
     } else {
         None
     };
@@ -1247,7 +1250,13 @@ pub(crate) fn rewrite_block_from(
         |paragraph: usize, wrapped: bool| listed_line(paragraph).map_or((0.0, false), |line| (line.of(wrapped) - base, line.item && !wrapped));
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
     let room = |paragraph: usize| (listed(paragraph, false).0, listed(paragraph, true).0, listed_line(paragraph).map_or(0, |line| line.glued));
-    let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, room, |s| advance.of(s));
+    let (mut wrapped, starts) = wrap_paragraphs(&text, width + 0.5, room, |s| advance.of(s));
+    // A line that continues an item as a wrap the page has is written as a wrap again (`/PCSoft`).
+    for (row, start) in wrapped.iter_mut().zip(&starts) {
+        if let Some(gap) = start.and_then(|paragraph| indents?.get(paragraph)?.wrap) {
+            (row.1, row.2) = (true, gap);
+        }
+    }
     let font = choose_font(
         &FontInputs {
             source: source_metrics,

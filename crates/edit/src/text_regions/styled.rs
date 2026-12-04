@@ -1821,6 +1821,21 @@ fn push_whole_paragraph_marker(block_ops: &mut Vec<Op>, marked: bool, op: &str) 
     block_ops.push(Op::new(op, operands));
 }
 
+/// The markers between rows ([`push_row_break_marker`]): the rows' own wraps, and a line that
+/// continues a list item as a wrap the page has, which is written as a wrap again (`/PCSoft`)
+/// though it is laid out as a line of its own. `row_lines` names each row's line of the draft.
+fn row_break_marks(row_soft: &[bool], row_gap: &[usize], row_lines: &[usize], indents: Option<&[LineIndent]>) -> (Vec<bool>, Vec<usize>) {
+    let (mut soft, mut gaps) = (row_soft.to_vec(), row_gap.to_vec());
+    for row in 1..row_lines.len() {
+        let line = row_lines.get(row).copied();
+        let continues = line.filter(|l| row_lines.get(row - 1) != Some(l)).and_then(|l| indents?.get(l)?.wrap);
+        if let (Some(gap), Some(soft), Some(at)) = (continues, soft.get_mut(row), gaps.get_mut(row)) {
+            (*soft, *at) = (true, gap);
+        }
+    }
+    (soft, gaps)
+}
+
 /// An empty marker between two rows of one rewrite. `/PCHard` is a newline that was already in
 /// the text. `/PCSoft` is a wrap and rejoins when the box widens, with `/N` the exact number of
 /// separator characters it consumed (0 for a Chinese, Japanese or Thai word split), so a rejoin restores
@@ -1939,7 +1954,7 @@ pub(crate) fn rewrite_styled_block(
     // Asked for where they can't be set, they are refused before anything is written.
     let listable =
         !centered && !crate::bidi::rtl_base(draft) && !matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
-    if style.list && !listable {
+    if style.sets_list() && !listable {
         return Err(EditError::Invalid(LIST_REFUSED.into()));
     }
     let prepared = CharacterPreparation {
@@ -2030,7 +2045,7 @@ pub(crate) fn rewrite_styled_block(
     let layout = if listable {
         // The rows are counted in the prepared characters, where every row break is a `\n`.
         let listed: String = chars.iter().map(|c| c.0).collect();
-        list_indents(block, lines, &listed, style.list, |marker| measure(chars.get(marker).unwrap_or_default()))?
+        list_indents(block, lines, &listed, &style.list, |marker| measure(chars.get(marker).unwrap_or_default()))?
     } else {
         None
     };
@@ -2038,6 +2053,7 @@ pub(crate) fn rewrite_styled_block(
     // Markers the list buttons add take room the rows did not have: the box grows by it.
     let width = width + layout.as_ref().filter(|_| style.width.is_none()).map_or(0.0, |layout| layout.grow);
     let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, indents, measure)?;
+    let (marked_soft, marked_gap) = row_break_marks(&row_soft, &row_gap, &row_lines, indents);
     // Where a row of a paragraph with list items starts, and whether it opens an item set here.
     let listed_row = |row: usize| {
         let line = indents?.get(*row_lines.get(row)?)?;
@@ -2144,7 +2160,7 @@ pub(crate) fn rewrite_styled_block(
             continue;
         }
         if !row.is_empty() && row_index > 0 {
-            push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
+            push_row_break_marker(&mut block_ops, &marked_soft, &marked_gap, row_index);
         }
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.

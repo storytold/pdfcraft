@@ -284,9 +284,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // A bullet of its own opens a list item (#2564): such a row is a new paragraph, and
             // letting it join is what made an edit of the row above delete this item and the ones
             // after it. An item Format text's list buttons set (`/PCItem`) was written as a row of
-            // its paragraph, so it stays one and its list stays one text box.
+            // its list, so it joins a block that has items of that list, and no other: the list
+            // stays one text box, apart from the paragraph above it. A row this app wrote as a
+            // wrap of the row above (`/PCSoft`) continues it, even when it opens like an item
+            // ("am 3." carried onto "Oktober" is fine, "3. Oktober" carried onto a row is too).
             let own_item = first.list_item.is_some();
-            if starts_list_item(row, lines) && !own_item {
+            let in_list = own_item && block.rows.iter().flatten().filter_map(|i| lines.get(*i)).any(|line| line.list_item.is_some());
+            if starts_list_item(row, lines) && !in_list && !first.soft_break {
                 return false;
             }
             let Some(prev_row) = block.rows.last() else { return false };

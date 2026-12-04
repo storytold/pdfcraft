@@ -100,11 +100,15 @@ pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelect
 pub(crate) fn toggle_list(ed: &mut LineEditor, kind: pdfcraft_engine::text_list::ListKind) -> bool {
     let wraps = ed.wraps_of(&ed.text);
     let range = ed.selection.as_ref().map(|s| selected_bytes(&ed.text, s));
-    let Some(toggled) = pdfcraft_engine::text_list::toggle(&ed.text, &wraps, range.as_ref(), kind) else { return false };
+    let Some((toggled, lines)) = pdfcraft_engine::text_list::toggle(&ed.text, &wraps, range.as_ref(), kind) else { return false };
     ed.selection =
         ed.selection.map(|s| TextSelection::new(follow_line_starts(&ed.text, &toggled, s.anchor), follow_line_starts(&ed.text, &toggled, s.caret)));
     ed.text = toggled;
-    ed.list = true;
+    // The lines this press set, with any an earlier press set since the paragraph was applied.
+    ed.list.resize(ed.list.len().max(lines.len()), false);
+    for (set, on) in ed.list.iter_mut().zip(lines) {
+        *set |= on;
+    }
     true
 }
 
@@ -332,9 +336,10 @@ pub struct LineEditor {
     extras0: Extras,
     /// The box's own Undo and Redo, which starts from the text the page has.
     pub(crate) history: TypingHistory,
-    /// A list button was pressed since the paragraph was last applied: every line that opens with a
-    /// list marker is set as a list item ([`pdfcraft_engine::BlockStyle::list`]).
-    pub(crate) list: bool,
+    /// The lines a list button was pressed on since the paragraph was last applied, one entry per
+    /// line of `text`: such a line that opens with a list marker is set as a list item
+    /// ([`pdfcraft_engine::BlockStyle::list`]).
+    pub(crate) list: Vec<bool>,
 }
 
 /// Two editors are equal when they hold the same paragraph in the same state: the history is a
@@ -454,7 +459,7 @@ impl LineEditor {
             paragraph_spacing: (self.extras.paragraph_spacing != self.extras0.paragraph_spacing).then_some(self.extras.paragraph_spacing),
             char_spacing: (self.extras.char_spacing != self.extras0.char_spacing).then_some(self.extras.char_spacing),
             scale: (self.extras.scale != self.extras0.scale).then_some(self.extras.scale),
-            list: self.list,
+            list: self.list.clone(),
             ..Default::default()
         };
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
@@ -498,7 +503,7 @@ impl LineEditor {
         self.size_chosen = false;
         self.font_resource = None;
         self.family_chosen = false;
-        self.list = false;
+        self.list.clear();
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
         self.original = self.text.clone();
@@ -912,7 +917,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         size_chosen: false,
         extras: Extras::default(),
         extras0: Extras::default(),
-        list: false,
+        list: Vec::new(),
     });
 }
 
@@ -1667,7 +1672,7 @@ mod tests {
             extras: Extras::default(),
             extras0: Extras::default(),
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
-            list: false,
+            list: Vec::new(),
         };
         (app, ed)
     }
@@ -1928,7 +1933,7 @@ mod tests {
             extras: Extras { line_spacing: 1.33, underline: true, ..Default::default() },
             extras0: Extras::default(),
             history: TypingHistory::new(Typed::of("Paragraph text".into(), None, Vec::new())),
-            list: false,
+            list: Vec::new(),
         };
         let style = ed.style();
         assert_eq!(style.line_spacing, Some(1.33));

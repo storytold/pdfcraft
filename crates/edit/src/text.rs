@@ -156,6 +156,12 @@ pub struct TextLine {
 }
 
 impl TextLine {
+    /// Whether the line is the row a list item opens with, as Format text's list buttons set it
+    /// (`/PCItem`).
+    pub fn is_list_item(&self) -> bool {
+        self.list_item.is_some()
+    }
+
     /// Refuses editing a line whose font's writing mode couldn't be read (§9.7.4.3).
     fn ensure_editable(&self) -> Result<(), EditError> {
         self.unreadable_mode.as_ref().map_or(Ok(()), |why| Err(EditError::Invalid(why.clone())))

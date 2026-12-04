@@ -559,11 +559,20 @@ pub struct BlockStyle {
     /// How far across [`BlockStyle::cover`] may reach, whatever its padding: the edges of the words
     /// on either side that stay (user space).
     pub cover_between: Option<[f64; 2]>,
-    /// Format text's list buttons: every line of the text that opens with a list marker
-    /// ([`super::list_marker`]) is a list item, whose rows wrap onto a hanging indent under its
-    /// text. Unset, a line is one only where the page already has it as one. Refused for text that
-    /// is turned, right-to-left, centred or right-aligned.
-    pub list: bool,
+    /// Format text's list buttons, one entry for each line of the text (between line breaks): a
+    /// line set here that opens with a list marker ([`super::list_marker`]) is a list item, whose
+    /// rows wrap onto a hanging indent under its text. A line not set here is one only where the
+    /// page already has it as one, or where it is typed into a list. Lines past the entries are
+    /// not set. With any line set, refused for text that is turned, right-to-left, centred or
+    /// right-aligned.
+    pub list: Vec<bool>,
+}
+
+impl BlockStyle {
+    /// Whether the list buttons set any line ([`BlockStyle::list`]).
+    pub(crate) fn sets_list(&self) -> bool {
+        self.list.iter().any(|on| *on)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

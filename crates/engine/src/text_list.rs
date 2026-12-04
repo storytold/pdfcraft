@@ -152,22 +152,34 @@ pub fn kind_in(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>
     kinds.all(|kind| kind == Some(first)).then_some(first)
 }
 
+/// Whether a numbered paragraph numbered `n` counts on from the numbered paragraph `above` it
+/// (`None`: none above, where a list starts at 1). Only such a paragraph is an item of the list
+/// above: "3. Oktober" under a plain paragraph is a date, and keeps its number.
+fn counts_on_from(above: Option<u32>, n: u32) -> bool {
+    above.map_or(n == 1, |above| n == next(above))
+}
+
 /// Makes the paragraphs of `text` that `range` touches items of a `kind` of list, or takes their
 /// markers off for `None`. `range` is UTF-8 bytes of `text`: an empty one is a caret, in one
 /// paragraph; with none, every paragraph is touched. Only the line a paragraph opens with
 /// changes: the rows it wraps onto stay its rows, and the rewrite moves them to the hanging
 /// indent or back. Numbers go on from a numbered item right above, and the numbered items right
-/// below go on from the touched ones, also when those leave the numbering. Blank paragraphs stay
-/// blank. Returns the new text, or `None` when nothing changes.
-pub fn set(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, kind: Option<ListKind>) -> Option<String> {
+/// below go on from the touched ones, also when those leave the numbering, as long as they
+/// counted on in `text` ([`counts_on_from`]). Blank paragraphs stay blank. Returns the new text
+/// and, for each of its lines, whether it opens a touched paragraph (what the rewrite sets as a
+/// list item, [`crate::BlockStyle::list`]); `None` when nothing changes.
+pub fn set(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, kind: Option<ListKind>) -> Option<(String, Vec<bool>)> {
     let rows = Rows::new(text, wraps);
     let paragraphs = rows.paragraphs();
     let touched = touched(&rows, &paragraphs, text, range);
     let mut out: Vec<String> = Vec::with_capacity(rows.lines.len());
+    let mut lines = vec![false; rows.lines.len()];
     // The number of the numbered item right above, and whether the items above changed their
     // place in the numbering, so the numbered items that follow them count on from there.
     let mut above: Option<u32> = None;
     let mut renumber = false;
+    // The number the numbered paragraph right above had in `text`.
+    let mut was_above: Option<u32> = None;
     for (paragraph, touched) in paragraphs.iter().zip(touched) {
         let first = rows.lines.get(paragraph.start).copied().unwrap_or_default();
         let number = match list_marker(first) {
@@ -188,17 +200,25 @@ pub fn set(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, ki
             if let Some(ListMarker::Number(n)) = marker {
                 above = Some(n);
             }
+            if number.is_some() {
+                was_above = number;
+            }
+            if let Some(line) = lines.get_mut(out.len()) {
+                *line = true;
+            }
             out.push(remarked(first, marker));
             out.extend(rest);
         } else {
             match number {
-                Some(_) if renumber => {
-                    let n = above.map_or(1, next);
-                    above = Some(n);
-                    out.push(remarked(first, Some(ListMarker::Number(n))));
+                Some(n) if renumber && counts_on_from(was_above, n) => {
+                    let renumbered = above.map_or(1, next);
+                    above = Some(renumbered);
+                    out.push(remarked(first, Some(ListMarker::Number(renumbered))));
                 }
+                // A number that didn't count on is the text's own: it stays, and the numbering
+                // goes on from it.
                 Some(n) => {
-                    above = Some(n);
+                    (above, renumber) = (Some(n), false);
                     out.push(first.to_owned());
                 }
                 // A paragraph that is no numbered item ends the numbering above it.
@@ -207,33 +227,38 @@ pub fn set(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, ki
                     out.push(first.to_owned());
                 }
             }
+            was_above = number;
             out.extend(rest);
         }
     }
     let new = out.join("\n");
-    (new != text).then_some(new)
+    (new != text).then_some((new, lines))
 }
 
 /// The list buttons: the touched paragraphs become items of `kind`, or plain paragraphs again
 /// when every one of them already is such an item ([`kind_in`], [`set`]).
-pub fn toggle(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, kind: ListKind) -> Option<String> {
+pub fn toggle(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, kind: ListKind) -> Option<(String, Vec<bool>)> {
     let on = kind_in(text, wraps, range) != Some(kind);
     set(text, wraps, range, on.then_some(kind))
 }
 
 /// The numbered items after line `after` of `lines`, numbered on from `n`: up to the first
-/// paragraph that is no numbered item. `wrapped` says which lines continue the one above.
-fn renumber_after(lines: &mut [String], wrapped: &[bool], after: usize, mut n: u32) {
+/// paragraph that is no numbered item, or whose number didn't count on from the one above it
+/// ([`counts_on_from`]); `from` is the number the items below counted on from, `None` when they
+/// are known to count on. `wrapped` says which lines continue the one above.
+fn renumber_after(lines: &mut [String], wrapped: &[bool], after: usize, mut n: u32, mut from: Option<u32>) {
     for line in after.saturating_add(1)..lines.len() {
         if wrapped.get(line).copied().unwrap_or(false) {
             continue;
         }
         let Some(text) = lines.get_mut(line) else { break };
-        if !matches!(list_marker(text), Some((ListMarker::Number(_), _))) {
+        let Some((ListMarker::Number(own), _)) = list_marker(text) else { break };
+        if from.is_some_and(|from| !counts_on_from(Some(from), own)) {
             break;
         }
         *text = remarked(text, Some(ListMarker::Number(n)));
         n = next(n);
+        from = from.map(|_| own);
     }
 }
 
@@ -259,10 +284,14 @@ pub fn enter(text: &str, wraps: &[Option<usize>], caret: usize) -> Option<(Strin
     if alone && first.get(len..).is_some_and(|body| body.trim().is_empty()) {
         *lines.get_mut(item)? = String::new();
         if let ListMarker::Number(n) = marker {
-            renumber_after(&mut lines, &wrapped, item, n);
+            renumber_after(&mut lines, &wrapped, item, n, Some(n));
         }
         return Some((lines.join("\n"), start));
     }
+    let own = match marker {
+        ListMarker::Number(n) => Some(n),
+        ListMarker::Bullet => None,
+    };
     let marker = match marker {
         ListMarker::Bullet => ListMarker::Bullet,
         ListMarker::Number(n) => ListMarker::Number(next(n)),
@@ -273,8 +302,8 @@ pub fn enter(text: &str, wraps: &[Option<usize>], caret: usize) -> Option<(Strin
     let caret = caret.saturating_add(1).saturating_add(opened.len());
     lines.insert(line.saturating_add(1), format!("{opened}{tail}"));
     wrapped.insert(line.saturating_add(1), false);
-    if let ListMarker::Number(n) = marker {
-        renumber_after(&mut lines, &wrapped, line.saturating_add(1), next(n));
+    if let (ListMarker::Number(n), Some(own)) = (marker, own) {
+        renumber_after(&mut lines, &wrapped, line.saturating_add(1), next(n), Some(own));
     }
     Some((lines.join("\n"), caret))
 }
@@ -299,7 +328,7 @@ pub fn backspace(text: &str, wraps: &[Option<usize>], caret: usize) -> Option<(S
     let item = lines.get_mut(line)?;
     *item = remarked(item, None);
     if let ListMarker::Number(n) = marker {
-        renumber_after(&mut lines, &wrapped, line, n);
+        renumber_after(&mut lines, &wrapped, line, n, Some(n));
     }
     Some((lines.join("\n"), start))
 }
@@ -337,12 +366,13 @@ pub fn counts_on(text: &str, wraps: &[Option<usize>]) -> bool {
 /// A deletion (Backspace, Delete, Cut) at byte `caret` turned `before` into `text`, each with the
 /// line wraps of its own: the numbered items count on again, the one the caret is in from a
 /// numbered item right above it, or from the number the item the deletion started in had, and
-/// the ones below from it. Only a list whose numbers counted on before the deletion is
-/// renumbered: numbers with gaps are the document's, and a correction leaves them as they are.
+/// the ones below from it. Only a deletion that took a line break with it (a row or an item
+/// deleted, two joined) renumbers, and only a list whose numbers counted on before it: numbers
+/// with gaps are the document's, and a digit deleted inside a marker is a correction of it.
 /// Returns the text and where the caret is in it, or `None` when nothing changes.
 pub fn renumber_after_delete(before: (&str, &[Option<usize>]), text: &str, wraps: &[Option<usize>], caret: usize) -> Option<(String, usize)> {
     let (old, old_wraps) = before;
-    if !counts_on(old, old_wraps) {
+    if old.matches('\n').count() <= text.matches('\n').count() || !counts_on(old, old_wraps) {
         return None;
     }
     renumber_at(text, wraps, caret, number_at(old, old_wraps, caret))
@@ -374,7 +404,8 @@ fn renumber_at(text: &str, wraps: &[Option<usize>], caret: usize, first: Option<
         caret.min(start.saturating_add(renumbered.len()))
     };
     *lines.get_mut(item)? = renumbered;
-    renumber_after(&mut lines, &wrapped, item, next(n));
+    // Only reached for a list that counted on before the deletion: the run below goes on.
+    renumber_after(&mut lines, &wrapped, item, next(n), None);
     let new = lines.join("\n");
     (new != text).then_some((new, caret))
 }
@@ -382,6 +413,16 @@ fn renumber_at(text: &str, wraps: &[Option<usize>], caret: usize, first: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::set`]'s text.
+    fn set(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, kind: Option<ListKind>) -> Option<String> {
+        super::set(text, wraps, range, kind).map(|(text, _)| text)
+    }
+
+    /// [`super::toggle`]'s text.
+    fn toggle(text: &str, wraps: &[Option<usize>], range: Option<&Range<usize>>, kind: ListKind) -> Option<String> {
+        super::toggle(text, wraps, range, kind).map(|(text, _)| text)
+    }
 
     /// `text` with a `|` where the caret is, as the text and the caret's byte.
     fn at(marked: &str) -> (String, usize) {
@@ -430,6 +471,11 @@ mod tests {
         // One that reaches into it does.
         let both = set(text, &wraps, Some(&(caret..ends + 1)), Some(ListKind::Numbered)).unwrap();
         assert_eq!(both, "1. A paragraph that\nwraps onto a\nthird row\n2. Another one");
+        // The rewrite sets the line the touched paragraph opens with as an item, and no other.
+        assert_eq!(
+            super::set(text, &wraps, Some(&(caret..caret)), Some(ListKind::Bulleted)).map(|(_, lines)| lines),
+            Some(vec![true, false, false, false])
+        );
         // Its wrapped rows don't count as paragraphs of their own, with or without the kind.
         assert_eq!(kind_in(&both, &wraps, None), Some(ListKind::Numbered));
         assert_eq!(set(&both, &wraps, None, None).as_deref(), Some(text));
@@ -525,6 +571,28 @@ mod tests {
         assert_eq!(delete("1. Scope\n3. Termss", "1. Scope\n3. Terms|"), None);
         // A row an item wrapped onto is no item, even when it opens like one.
         assert!(counts_on("1. A that wraps onto\n3. rows\n2. B", &[None, Some(1), None]) && !counts_on("1. A\n3. B", &[]));
+    }
+
+    /// Text that only opens like a numbered item ("3. Oktober: Tagung") is no item: setting a
+    /// list above it, or Enter in the list above it, leaves its number alone. "0." and numbers
+    /// with a leading zero are no markers.
+    #[test]
+    fn numbers_that_did_not_count_on_are_left_alone() {
+        let numbered = set("Apples\n3. Oktober: Tagung", &[], Some(&(0..0)), Some(ListKind::Numbered));
+        assert_eq!(numbered.as_deref(), Some("1. Apples\n3. Oktober: Tagung"));
+        let (text, caret) = at("1. A|\n2. B\n5. Mai: Fest");
+        assert_eq!(enter(&text, &[], caret).map(shown).as_deref(), Some("1. A\n2. |\n3. B\n5. Mai: Fest"));
+        for not_a_marker in ["0. Null", "01. Eins", "007. Agent"] {
+            assert_eq!(list_marker(not_a_marker), None, "{not_a_marker}");
+        }
+    }
+
+    /// Backspace inside a marker ("10." to "1.") is a correction of the number, not a deleted
+    /// item: the number stays as typed.
+    #[test]
+    fn a_deletion_inside_a_marker_is_not_renumbered() {
+        let (text, caret) = at("9. Nine\n1|. Ten");
+        assert_eq!(renumber_after_delete(("9. Nine\n10. Ten", &[]), &text, &[], caret), None);
     }
 
     #[test]

@@ -736,15 +736,15 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
         Target::Paragraph(mut ed) => {
             let before = (ed.text.clone(), ed.selection);
             if apply_paragraph(ctx, app, &mut ed, &changes) {
-                let listed = ed.list.then(|| (ed.text.clone(), ed.selection));
+                let listed = ed.list.iter().any(|on| *on).then(|| (ed.text.clone(), ed.selection));
                 app.apply_line_format(ctx, view, *ed);
                 if let Some((text, selection)) = listed
                     && let Some(open) = app.views.get_mut(view).and_then(|v| v.session.line_editor.as_mut())
                 {
-                    if open.list {
+                    if open.list.iter().any(|on| *on) {
                         // Refused (the failure is shown): the markers don't stay behind as typed text.
                         (open.text, open.selection) = before;
-                        open.list = false;
+                        open.list.clear();
                     } else if open.text == text {
                         // Only the starts of lines changed: the caret stays in the text it was in.
                         open.selection = selection;
