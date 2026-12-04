@@ -45,6 +45,10 @@ fn main() {
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
+                    // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
+                    if query_flag("embedded") {
+                        app.embedded = true;
+                    }
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
                     if let Some(url) = query_param("file") {
                         let opens = opens.clone();
@@ -131,6 +135,13 @@ fn install_runtime(cc: &eframe::CreationContext<'_>, lang: pdfcraft_ui_egui::i18
 fn query_param(key: &str) -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
     web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(key)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn query_flag(key: &str) -> bool {
+    let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else { return false };
+    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else { return false };
+    params.has(key) && params.get(key).as_deref() != Some("0") && params.get(key).as_deref() != Some("false")
 }
 
 #[cfg(target_arch = "wasm32")]
