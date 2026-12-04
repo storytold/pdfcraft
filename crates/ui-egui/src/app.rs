@@ -373,6 +373,8 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             at_exit: None,
+            #[cfg(target_os = "windows")]
+            save_window_placement: None,
             startup_time: None,
             show_secured_notice: true,
             text_links: true,
@@ -523,6 +525,7 @@ impl PdfCraftApp {
             startup_superseded: false,
             startup_files: Vec::new(),
             community_card_closed: false,
+            embedded: false,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
@@ -741,6 +744,10 @@ impl eframe::App for PdfCraftApp {
 
     /// The preferences go to the settings store, which writes them when they changed.
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        #[cfg(target_os = "windows")]
+        if let Some(save) = &self.save_window_placement {
+            save(_storage);
+        }
         self.save_settings();
     }
 

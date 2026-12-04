@@ -181,7 +181,7 @@ fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node), a separate global `event` whose
 /// target is a document offering `exportDataObject`, `app`, `console`, `util`, and the nodes in
-/// scope by name, with `_name` for each repeatable one's instance manager.
+/// scope by name, with `_name` for the instance manager of each repeatable or optional (occur min 0) one.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
@@ -410,9 +410,13 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             }
             let obj = node_object(ctx, c)?;
             ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
-            if managed {
+            // The instance manager's name is resolved nearest first too: a nearer `_name`
+            // keeps it, and a farther one doesn't replace it.
+            let alias = format!("_{name}");
+            if managed && !defined.contains(&alias) {
                 let im = instance_manager(ctx, scope, &name)?;
-                ctx.register_global_property(JsString::from(format!("_{name}").as_str()), im, rw)?;
+                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
+                defined.insert(alias);
             }
             defined.insert(name);
         }
