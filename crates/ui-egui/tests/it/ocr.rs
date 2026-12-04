@@ -95,7 +95,7 @@ fn dialog_with_language(pdf: Vec<u8>, label: &str, code: &str) -> Option<Harness
     h.run_steps(4);
     assert!(h.execute("ocr.recognize"));
     h.run_steps(2);
-    h.get_by_value("English").click();
+    h.get_by_label("Document language").click();
     h.run_steps(2);
     h.get_by_label(label).click();
     // The menu closes on the following frame. A click before that hits the menu.
