@@ -124,10 +124,9 @@ pub fn steps(path: &str) -> Option<Vec<(&str, usize)>> {
     Some(out)
 }
 
-/// A measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` in points; bare numbers are
-/// points. `None` for anything else (including `em`). The template reader reads measurements
-/// with it (`pdfcraft_xfa::parse::measure`).
-pub fn measure(s: &str) -> Option<f64> {
+/// Read a measurement `s` such as `12.7mm`, `72pt`, `1in`, `2.54cm` in points, scaling a
+/// bare number (no unit) by `bare_scale`. `None` for anything else (including `em` and `%`).
+fn parse_measure(s: &str, bare_scale: f64) -> Option<f64> {
     let s = s.trim();
     let split = s.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
@@ -136,7 +135,8 @@ pub fn measure(s: &str) -> Option<f64> {
         return None;
     }
     let k = match unit.trim() {
-        "" | "pt" => 1.0,
+        "" => bare_scale,
+        "pt" => 1.0,
         "mm" => 72.0 / 25.4,
         "cm" => 72.0 / 2.54,
         "in" => 72.0,
@@ -145,6 +145,21 @@ pub fn measure(s: &str) -> Option<f64> {
         _ => return None,
     };
     Some((v * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// An XFA template measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` in points; a bare
+/// number with no unit is in inches (XFA 3.3 §Measurements, pp. 36–38). `None` for anything
+/// else (including `em` and `%`). The template reader reads measurements with it
+/// (`pdfcraft_xfa::parse::measure`).
+pub fn measure(s: &str) -> Option<f64> {
+    parse_measure(s, 72.0)
+}
+
+/// A rich-text XHTML/CSS measurement (such as `font-size`) in points; unlike a template
+/// attribute, a bare number with no unit is in points. `None` for anything else (including
+/// `em` and `%`). The rich-text reader reads it (`pdfcraft_xfa::parse::measure_css`).
+pub fn measure_css(s: &str) -> Option<f64> {
+    parse_measure(s, 1.0)
 }
 
 /// The three components of a colour `r,g,b` (0-255, read as numbers; more than three are
@@ -217,13 +232,15 @@ mod tests {
         assert!(color_components("NaN,0,0").is_some_and(|c| c[0].is_nan()));
     }
 
-    /// Measurements read in points, in every unit XFA 3.3 names; non-finite numbers, `em`,
-    /// exponents and unknown units are refused, and huge values are clamped.
+    /// Measurements read in points, in every unit XFA 3.3 names (a bare number in inches, in
+    /// rich-text CSS in points); non-finite numbers, `em`, exponents and unknown units are
+    /// refused, and huge values are clamped.
     #[test]
     fn measurements_read_in_points_and_refuse_what_is_not_one() {
         assert_eq!(measure("72pt"), Some(72.0));
         assert_eq!(measure("1in"), Some(72.0));
-        assert_eq!(measure(" 12 "), Some(12.0));
+        assert_eq!(measure(" 12 "), Some(864.0), "a bare number is in inches");
+        assert_eq!(measure_css(" 12 "), Some(12.0), "in rich-text CSS a bare number is in points");
         assert_eq!(measure("2pc"), Some(24.0));
         assert!(measure("25.4mm").is_some_and(|v| (v - 72.0).abs() < 1e-9));
         assert!(measure("2.54cm").is_some_and(|v| (v - 72.0).abs() < 1e-9));

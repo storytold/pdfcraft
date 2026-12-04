@@ -26,10 +26,19 @@ const MAX_TEXT: usize = 1 << 20;
 /// which `next_area` walks before starting a new page, costs time quadratic in the paragraphs.
 const MAX_CONTENT_AREAS: usize = 128;
 
-/// Parse a measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points. Bare numbers are
-/// points. `None` for anything else (including `em`).
+/// Parse an XFA template measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points.
+/// Per XFA 3.3 §Measurements (p. 36–38), a bare number with no unit means inches (`72pt`).
+/// `None` for anything else (including `em` and `%`). The rule lives in
+/// [`crate::prop_rules::measure`], which script writes are checked with too.
 pub fn measure(s: &str) -> Option<f64> {
     crate::prop_rules::measure(s)
+}
+
+/// Parse a rich-text XHTML/CSS measurement (such as `font-size`) into points. Unlike XFA
+/// template attributes, a bare number with no unit is treated as points (`1pt`). `None` for
+/// anything else (including `em` and `%`).
+pub(crate) fn measure_css(s: &str) -> Option<f64> {
+    crate::prop_rules::measure_css(s)
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -539,7 +548,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
+                "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
                 _ => {}
             }
