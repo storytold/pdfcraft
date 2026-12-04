@@ -1893,6 +1893,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .border(border)
                 .pasteboard(surround)
                 .keep(&keep)
+                .pixel_aligned_pages()
+                .turn_per_line_event(cfg!(target_os = "windows"))
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
                 .fill_screen(fill_screen)

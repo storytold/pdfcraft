@@ -956,6 +956,52 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
 }
 
 #[test]
+fn the_wheel_reveals_overflowing_document_tabs_without_switching_documents() {
+    use egui::accesskit::Role;
+    const COUNT: usize = 20;
+    let name = |i: usize| format!("Statement {i:02} for the office records, scanned.pdf");
+    let mut h = harness(move |app| {
+        for i in 0..COUNT {
+            app.open_bytes(&egui::Context::default(), &name(i), None, FIXTURE.to_vec()).unwrap();
+        }
+    });
+    h.get_by_role_and_label(Role::Tab, &name(0)).click();
+    h.run_steps(4);
+    let active = h.state().views[0].id;
+    let visible = |h: &Harness<'static, PdfCraftApp>| -> Vec<usize> {
+        (0..COUNT).filter(|&i| h.query_by_role_and_label(Role::Tab, &name(i)).is_some()).collect()
+    };
+    let before = visible(&h);
+    assert!(before.contains(&0) && before.len() < COUNT);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs");
+    let over = h.get_by_role_and_label(Role::Tab, &name(0)).rect().center();
+    h.hover_at(over);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(4);
+    let after = visible(&h);
+    assert!(!after.contains(&0), "the active document's tab can move out of sight");
+    let revealed = after.into_iter().find(|i| !before.contains(i)).expect("a previously hidden tab is visible");
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs").click();
+    h.run_steps(3);
+    h.get_by_label(&name(0)); // The active document still appears in the overflow menu.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let expected = h.state().views[revealed].id;
+    h.get_by_role_and_label(Role::Tab, &name(revealed)).click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(expected));
+}
+
+#[test]
 fn garbage_input_is_rejected_without_panicking() {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
@@ -2159,6 +2205,41 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.run_steps(3);
     // The watermark question is open on the dialog host: its Cancel is on screen.
     h.get_by_label("Cancel");
+}
+
+/// #8989: the editable page label is centred in its rail field without changing navigation,
+/// and the page-size hint has room for its whole text inside the document area.
+#[test]
+fn page_rail_value_is_centred_and_page_size_hint_fits() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let page_field = |h: &Harness<'static, PdfCraftApp>| h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    let check = |h: &Harness<'static, PdfCraftApp>, value: &str| {
+        let field = page_field(h);
+        let text = painted_text(h).into_iter().find(|(s, _, r)| s == value && field.contains_rect(*r)).expect("the page value is painted");
+        assert!(!text.1 && (text.2.center().x - field.center().x).abs() <= 3.0, "{text:?} in {field:?}");
+        assert!((text.2.center().y - field.center().y).abs() <= 2.0, "{text:?} in {field:?}");
+    };
+    check(&h, "1");
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).type_text("2");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 1, "the centred field still navigates");
+    check(&h, "2");
+
+    let area = h.state().views[0].viewport_rect();
+    let size = {
+        let app = h.state();
+        let p = &app.session.get(app.views[0].id).unwrap().info.pages[1];
+        app.units.size(f64::from(p.width), f64::from(p.height))
+    };
+    h.event(egui::Event::PointerMoved(area.left_bottom() + egui::vec2(80.0, -80.0)));
+    h.run_steps(3);
+    let text = painted_text(&h).into_iter().find(|(s, _, _)| s == &size).expect("the page size is painted");
+    assert!(!text.1 && area.contains_rect(text.2), "whole size {text:?} inside {area:?}");
 }
 
 /// #3282: in a short window the rail's panel buttons scroll above the page navigation instead of
