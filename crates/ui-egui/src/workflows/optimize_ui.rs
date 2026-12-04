@@ -5,6 +5,7 @@
 //! queue and shows its progress in a notice with a bar and a Cancel button; the copy is saved once
 //! it is done.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
@@ -490,12 +491,17 @@ impl DisplayOrder<usize> for AuditRows<'_> {
 
 impl ItemSource<usize> for AuditRows<'_> {}
 
-/// The audit's explanation over its table, read from `rows` each pass. No rows show until the measure result arrives.
-fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>) -> Param {
+/// The audit's explanation over its table, read from `rows` each pass. While `pending`, the table is empty and says it is measuring,
+/// so no other document's or earlier edit's figures pass for the active document's.
+fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>, pending: Arc<AtomicBool>) -> Param {
     Param::custom("space-audit", tl!("Space Audit"), move |ui, _fields, _cx| {
-        let lines = audit_lines(&rows.read().unwrap_or_else(PoisonError::into_inner));
+        let pending = pending.load(Ordering::Acquire);
+        let lines = if pending { Vec::new() } else { audit_lines(&rows.read().unwrap_or_else(PoisonError::into_inner)) };
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("What takes up the space in this file, by kind of content.")).show(ui);
+            if pending {
+                Text::new(tl!("Measuring…")).show(ui);
+            }
             let columns = vec![
                 ColumnSpec::new(DESCRIPTION, tl!("Description"), ColumnWidth::Content),
                 ColumnSpec::new(BYTES, tl!("Bytes"), ColumnWidth::Content).numeric(),
@@ -525,16 +531,16 @@ fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>) -> Param {
 /// result each pass. It starts no measure, so a dialog may build it every pass; `properties.rs` runs `measure_space_audit`
 /// when Properties ▸ Space Audit opens and again after an edit.
 pub(crate) fn space_audit_param(app: &PdfCraftApp) -> Param {
-    audit_row(app.space_audit.clone())
+    audit_row(app.space_audit.clone(), app.space_audit_pending.clone())
 }
 
 /// Opens the audit dialog: over the Optimizer when `from_optimizer`, so its values survive, else alone.
 pub(crate) fn open_space_audit(app: &mut PdfCraftApp, ctx: &egui::Context, from_optimizer: bool) {
     app.measure_space_audit();
     let key = if from_optimizer { OPTIMIZER_AUDIT_KEY } else { SPACE_AUDIT_KEY };
-    let rows = app.space_audit.clone();
+    let (rows, pending) = (app.space_audit.clone(), app.space_audit_pending.clone());
     let dialog = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
-        ParamDialog::new(key, tl!("Space Audit"), vec![audit_row(rows.clone())]).read_only(true).values(Bind::bound(fields))
+        ParamDialog::new(key, tl!("Space Audit"), vec![audit_row(rows.clone(), pending.clone())]).read_only(true).values(Bind::bound(fields))
     });
     if from_optimizer {
         crate::dialogs::host::open_over(app, dialog.instance(AUDIT_INSTANCE));
@@ -565,9 +571,25 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     #[cfg(target_arch = "wasm32")]
     app.space_audit_jobs.run_inline(1);
+    let current = app.active_ids().and_then(|(_, id)| app.session.get(id).map(|doc| (id, doc.edit_generation())));
     while let Some(done) = app.space_audit_jobs.try_recv() {
+        // A late audit of another document, or of this one before a later edit, is not the audit to show.
+        if current.as_ref() != Some(&done.key) {
+            continue;
+        }
         *app.space_audit.write().unwrap_or_else(PoisonError::into_inner) = done.result;
         app.space_audit_of = Some(done.key);
+        app.space_audit_pending.store(false, Ordering::Release);
+    }
+    // An edit that landed before the first measure finished made that result stale and it was dropped above: nothing else starts
+    // the audit again for these dialogs (Properties does it for its own tab), so they would stay on "Measuring…". Start it for the
+    // current edit, once.
+    if let Some(key) = current.as_ref()
+        && app.space_audit_pending.load(Ordering::Acquire)
+        && app.space_audit_of.as_ref() != Some(key)
+        && !app.space_audit_jobs.contains(key)
+    {
+        app.measure_space_audit();
     }
 }
 
@@ -659,10 +681,17 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else {
             self.space_audit.write().unwrap_or_else(PoisonError::into_inner).clear();
             self.space_audit_of = None;
+            self.space_audit_pending.store(false, Ordering::Release);
             return;
         };
         let Some(doc) = self.session.get(id) else { return };
         let key = (id, doc.edit_generation());
+        // The rows held are another document's or an earlier edit's: drop them and say it is measuring until this audit arrives.
+        if self.space_audit_of != Some(key) {
+            self.space_audit.write().unwrap_or_else(PoisonError::into_inner).clear();
+            self.space_audit_of = None;
+            self.space_audit_pending.store(true, Ordering::Release);
+        }
         let job = doc.space_audit_job();
         self.space_audit_jobs.submit(key, Priority::BACKGROUND, move |_| job.run());
     }

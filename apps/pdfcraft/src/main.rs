@@ -55,6 +55,8 @@ mod reopen;
 mod single_instance;
 mod startup;
 #[cfg(target_os = "windows")]
+mod window_frame;
+#[cfg(target_os = "windows")]
 mod window_placement;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
@@ -676,6 +678,9 @@ fn app_creator<'a>(
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
     let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    // Whether the app's own bar is the title bar, so the window is undecorated.
+    #[cfg(target_os = "windows")]
+    let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
     Box::new(move |cc| {
         started.set(true);
         startup_stage(startup_time, "renderer ready, installing fonts and runtime");
@@ -724,6 +729,11 @@ fn app_creator<'a>(
                     window_placement::save(&window, storage);
                 }
             }));
+            // The undecorated window must stay borderless, or the caption and border the toolkit gives it
+            // offset the drawn content from the pointer on some systems (#8845, #8793).
+            if integrated {
+                app.window_frame = window_frame::guard(window);
+            }
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());

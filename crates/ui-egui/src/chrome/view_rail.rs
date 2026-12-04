@@ -5,7 +5,7 @@ use craft::behavior::kurbo::Size;
 use craft::behavior::{DockSide, IconId};
 use craft::pages::PageDisplay;
 use craft::theme::TypeRole;
-use craft::ui::buttons::IconButton;
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
 use craft::ui::menu::{Menu, MenuItem};
@@ -17,6 +17,10 @@ use crate::PdfCraftApp;
 
 /// Shows the rail's view cluster; nothing without an active document or a current page to view.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui));
+}
+
+fn controls(app: &mut PdfCraftApp, ui: &mut Ui) {
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let page_count = doc.info.pages.len();
@@ -39,6 +43,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     let (field_rect, _) = ui.allocate_exact_size(field_size, egui::Sense::hover());
     let edit = TextField::new("Current page", Bind::bound(&mut view.page_input))
         .id(input_id)
+        .centred()
         .select_on_focus()
         .select_all(reselect)
         .submits()
@@ -87,7 +92,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
 
     IconButton::command(IconId::new("zoom_in"), "view.zoom.in").show(ui);
     IconButton::command(IconId::new("zoom_out"), "view.zoom.out").show(ui);
-    IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").show(ui);
+    ToggleButton::command("view.full_screen").icon(IconId::new("monitor")).icon_only().show(ui);
+    IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").label(crate::commands::control_label("view.fit_toggle")).show(ui);
     IconButton::command(IconId::new("rotate_cw"), "view.rotate.cw").show(ui);
 
     // The rows' marks come from the commands' checked state (the catalog), not from here.
