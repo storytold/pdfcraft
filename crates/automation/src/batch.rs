@@ -17,10 +17,15 @@ const MAX_INPUT: u64 = 512 * 1024 * 1024;
 struct Recipe<'a> {
     steps: Vec<&'a str>,
     images: optimize::ImageSettings,
+    mono: optimize::MonoSettings,
     ocr: ocr::OcrSettings,
+    /// The calling session's JavaScript preference, carried into each file's own session.
+    javascript: bool,
 }
 
 impl<'a> Recipe<'a> {
+    /// Read and validate `doc_batch`'s steps and settings, taking the JavaScript preference from
+    /// `auto`'s session.
     fn parse(auto: &Automation, args: &'a Args) -> Result<Self> {
         let steps = args.strs("steps")?;
         if steps.is_empty() || steps.len() > 3 {
@@ -38,12 +43,17 @@ impl<'a> Recipe<'a> {
             }
         }
         let mut images = optimize::ImageSettings::REDUCE;
+        let mut mono = optimize::MonoSettings::REDUCE;
         if let Some(ppi) = args.opt_num("ppi")? {
             if !(9.0..=1600.0).contains(&ppi) {
                 return Err(Args::wrong("ppi", "9 to 1600"));
             }
             images.target_ppi = ppi;
             images.above_ppi = ppi * 1.5;
+            // Black-and-white images keep Reduce File Size's higher resolution, at which text
+            // stays legible, and are never taken below a higher `ppi` asked for.
+            mono.target_ppi = mono.target_ppi.max(ppi);
+            mono.above_ppi = mono.target_ppi * 1.5;
         }
         if let Some(q) = args.opt_int("quality")? {
             if !(1..=100).contains(&q) {
@@ -54,32 +64,37 @@ impl<'a> Recipe<'a> {
         if args.opt_num("dpi")?.is_some_and(|dpi| !(72.0..=600.0).contains(&dpi)) {
             return Err(Args::wrong("dpi", "72 to 600"));
         }
-        Ok(Self { steps, images, ocr: auto.ocr_settings(args)? })
+        Ok(Self { steps, images, mono, ocr: auto.ocr_settings(args)?, javascript: auto.session.javascript() })
     }
 
     fn accepts(&self, path: &Path) -> bool {
-        let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let extension = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
         extension == "pdf" || (self.steps.contains(&"convert") && pdfcraft_engine::CONVERTIBLE.contains(&extension.as_str()))
     }
 
+    /// Run the recipe's steps on the file at `path` in a fresh session; returns the output bytes
+    /// and a report entry per step.
     fn process(&self, path: &Path) -> Result<(Arc<Vec<u8>>, Vec<Value>)> {
         // A fresh session per file bounds retained document state and never touches caller tabs.
+        // It keeps the caller's JavaScript preference, set before any open runs open-time scripts.
         let mut session = Session::new();
+        session.set_javascript(self.javascript);
         let mut input = Vec::new();
         std::fs::File::open(path).map_err(failed)?.take(MAX_INPUT + 1).read_to_end(&mut input).map_err(failed)?;
         if input.len() as u64 > MAX_INPUT {
             return Err(failed("input exceeds 512 MiB"));
         }
-        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| failed("input name is not UTF-8"))?;
+        let name = path.file_name().and_then(std::ffi::OsStr::to_str).ok_or_else(|| failed("input name is not UTF-8"))?;
         let mut bytes = Arc::new(input);
         let mut log = Vec::new();
         for step in &self.steps {
             let before = bytes.len();
             match *step {
-                "convert" => bytes = session.convert_to_pdf(name, &bytes)?.1,
+                "convert" => bytes = session.convert_to_pdf(name, &bytes).map_err(|e| failed(format!("convert: {e}")))?.1,
                 "ocr" => {
-                    let engine = ocr::engine().map_err(failed)?;
-                    let result = ocr::recognize_file(name, bytes, None, self.ocr.clone(), &engine, |_, _| true).map_err(failed)?;
+                    let recognizers = ocr::recognizers(&self.ocr).map_err(|e| failed(format!("ocr: {e}")))?;
+                    let result = ocr::recognize_file(name, bytes, None, self.ocr.clone(), &recognizers, self.javascript, |_, _| true)
+                        .map_err(|e| failed(format!("ocr: {e}")))?;
                     log.push(
                         json!({"step":"ocr","words":result.words(),"skipped_pages":result.pages.iter().filter(|p| p.skipped.is_some()).count()}),
                     );
@@ -87,9 +102,9 @@ impl<'a> Recipe<'a> {
                     continue;
                 }
                 "optimize" => {
-                    let id = session.open(name, None, bytes.clone(), None).map_err(failed)?;
-                    let settings = optimize::Settings { color: self.images, gray: self.images, ..Default::default() };
-                    let (candidate, _) = session.optimized_bytes(id, &settings, &[])?;
+                    let id = session.open(name, None, bytes.clone(), None).map_err(|e| failed(format!("optimize: {e}")))?;
+                    let settings = optimize::Settings { color: self.images, gray: self.images, mono: self.mono, ..Default::default() };
+                    let (candidate, _) = session.optimized_bytes(id, &settings, &[]).map_err(|e| failed(format!("optimize: {e}")))?;
                     session.close(id);
                     if candidate.len() < bytes.len() {
                         bytes = candidate;
@@ -179,6 +194,7 @@ impl Automation {
         let recipe = Recipe::parse(self, args)?;
         let recursive = args.opt_bool("recursive")?.unwrap_or(false);
         let stop = args.opt_bool("stop_on_error")?.unwrap_or(false);
+        let dry_run = args.opt_bool("dry_run")?.unwrap_or(false);
         let paths = args.strs("paths")?;
         if paths.is_empty() || paths.len() > 1000 {
             return Err(Args::wrong("paths", "1 to 1000 files or folders"));
@@ -205,9 +221,39 @@ impl Automation {
         let mut files = discovery.skipped;
         let (mut completed, mut failed_count) = (0, 0);
         let mut stopped = false;
+        let mut planned_outputs: HashSet<PathBuf> = HashSet::new();
         for (path, relative) in discovery.files {
             if stopped || !recipe.accepts(&path) {
                 files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":if stopped {"stopped after error"} else {"unsupported input extension"}}));
+                continue;
+            }
+            if dry_run {
+                let planned: Result<PathBuf> = (|| {
+                    let target = out.join(&relative).with_extension("pdf");
+                    let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
+                    if !target.starts_with(&out) {
+                        return Err(failed("output path leaves out_dir"));
+                    }
+                    let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+                    let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy().into_owned();
+                    for n in 1..=10_000 {
+                        let candidate = if n == 1 { target.clone() } else { dir.join(format!("{stem} ({n}).pdf")) };
+                        if candidate.symlink_metadata().is_ok() || planned_outputs.contains(&candidate) {
+                            continue;
+                        }
+                        planned_outputs.insert(candidate.clone());
+                        return Ok(candidate);
+                    }
+                    Err(failed("all 10000 output names are occupied"))
+                })();
+                match planned {
+                    Ok(target) => files.push(json!({"path":path.to_string_lossy(),"status":"planned","output":target.to_string_lossy().replace('\\', "/"),"steps":recipe.steps})),
+                    Err(e) => {
+                        failed_count += 1;
+                        files.push(json!({"path":path.to_string_lossy(),"status":"error","error":e.to_string()}));
+                        stopped = stop;
+                    }
+                }
                 continue;
             }
             // Recheck confinement and links before reading a discovered file.
@@ -238,13 +284,48 @@ impl Automation {
                 }
             }
         }
-        let skipped = files.len().saturating_sub(completed + failed_count);
-        Ok(json!({"completed":completed,"failed":failed_count,"skipped":skipped,"stopped":stopped,"files":files}))
+        let skipped = files.iter().filter(|file| file["status"] == "skipped").count();
+        let escape = |text: &str| text.replace('\\', "\\\\").replace('\r', "\\r").replace('\n', "\\n");
+        let mut lines = Vec::new();
+        for f in &files {
+            let (Some(path), Some(status)) = (f.get("path").and_then(|v| v.as_str()), f.get("status").and_then(|v| v.as_str())) else {
+                continue;
+            };
+            let path = escape(path);
+            match status {
+                "error" => lines.push(format!("{path}: error: {}", escape(f.get("error").and_then(|v| v.as_str()).unwrap_or("")))),
+                "skipped" => lines.push(format!("{path}: skipped: {}", escape(f.get("reason").and_then(|v| v.as_str()).unwrap_or("")))),
+                "ok" => {
+                    let output = escape(f.get("output").and_then(|v| v.as_str()).unwrap_or(""));
+                    let steps = f.get("steps").map(|v| escape(&v.to_string())).unwrap_or_default();
+                    lines.push(format!("{path}: ok: output: {output} steps: {steps}"));
+                }
+                "planned" => {
+                    let output = escape(f.get("output").and_then(|v| v.as_str()).unwrap_or(""));
+                    let steps = f.get("steps").map(|v| escape(&v.to_string())).unwrap_or_default();
+                    lines.push(format!("{path}: planned: output: {output} steps: {steps}"));
+                }
+                _ => lines.push(path),
+            }
+        }
+        lines.push(format!("completed: {completed}, failed: {failed_count}, skipped: {skipped}"));
+        let log = lines.join("\n");
+        Ok(json!({"dry_run":dry_run,"completed":completed,"failed":failed_count,"skipped":skipped,"stopped":stopped,"files":files,"log":log}))
+    }
+}
+
+impl Automation {
+    /// Resolve `path` through this instance's configured root confinement.
+    ///
+    /// This is the same resolver used for tool paths, so callers such as the CLI's `--log`
+    /// handling cannot bypass `--root` by writing directly.
+    pub fn resolve_path(&self, path: &str, write: bool) -> Result<PathBuf> {
+        self.resolve(path, write)
     }
 }
 
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
-fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
+pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
     std::fs::create_dir_all(dir).map_err(failed)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
@@ -272,5 +353,117 @@ mod tests {
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, 0).unwrap_err().to_string().contains("10000"));
         discovery.visited = 0;
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, MAX_DEPTH + 1).unwrap_err().to_string().contains("64"));
+    }
+
+    #[test]
+    fn doc_batch_dry_run_lists_outputs_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("input")).unwrap();
+        let pdf = Session::new().create_from_text("Doc", "Hello").unwrap();
+        std::fs::write(dir.path().join("input/a.pdf"), &*pdf).unwrap();
+        let auto = Automation::new().with_root(dir.path()).unwrap();
+        let report = auto.doc_batch(&Args(&json!({"paths":["input"],"steps":["optimize"],"out_dir":"out","dry_run":true}))).unwrap();
+        assert_eq!(report["dry_run"], true, "{report}");
+        assert_eq!(report["completed"], 0, "{report}");
+        assert_eq!(report["failed"], 0, "{report}");
+        assert_eq!(report["files"][0]["status"], "planned", "{report}");
+        assert!(report["files"][0]["output"].as_str().unwrap().ends_with("out/a.pdf"), "{report}");
+        assert!(!dir.path().join("out").exists());
+    }
+
+    #[test]
+    fn batch_log_names_failed_file_step_and_reason() {
+        let recipe = Recipe {
+            steps: vec!["optimize"],
+            images: optimize::ImageSettings::REDUCE,
+            mono: optimize::MonoSettings::REDUCE,
+            ocr: ocr::OcrSettings::default(),
+            javascript: false,
+        };
+
+        let input_dir = tempfile::tempdir().expect("input dir");
+        let out_dir = tempfile::tempdir().expect("out dir");
+        let input = input_dir.path().join("broken.pdf");
+        std::fs::write(&input, b"broken").expect("broken input");
+        let input_str = input.to_str().expect("input path is UTF-8");
+        let out_str = out_dir.path().to_str().expect("out path is UTF-8");
+
+        let process_result = recipe.process(&input);
+        let process_error = match process_result {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        };
+        assert!(process_error.contains("optimize"), "step error should name the failed step: {process_error}");
+
+        let automation = Automation::new();
+        let args_value = json!({"steps":["optimize"],"paths":[input_str],"out_dir":out_str});
+        let args = Args(&args_value);
+        let result = automation.doc_batch(&args).expect("batch should return a report even when a file fails");
+        let Some(log) = result.get("log").and_then(|value| value.as_str()) else {
+            panic!("batch result should carry a plain-text per-file log: {result}");
+        };
+        assert!(log.contains("broken.pdf"), "log should name the failed file: {log}");
+        assert!(log.contains("optimize"), "log should name the failed step: {log}");
+        assert!(log.contains(&process_error), "log should give the failure reason: {log}");
+    }
+    #[test]
+    fn batch_log_reports_success_error_and_escaped_paths() {
+        let pdf_bytes = Session::new().create_from_text("Original", "Original text").expect("pdf fixture").as_ref().clone();
+
+        let input_dir = tempfile::tempdir().expect("input dir");
+        let out_dir = tempfile::tempdir().expect("out dir");
+        let good = input_dir.path().join("good.pdf");
+        std::fs::write(&good, &pdf_bytes).expect("good input");
+        let good_str = good.to_str().expect("input path is UTF-8");
+        let out_str = out_dir.path().to_str().expect("out path is UTF-8");
+        let automation = Automation::new();
+        let args_value = json!({"steps":["optimize"],"paths":[good_str],"out_dir":out_str});
+        let args = Args(&args_value);
+        let result = automation.doc_batch(&args).expect("batch should succeed for a valid pdf");
+        let Some(log) = result.get("log").and_then(|value| value.as_str()) else {
+            panic!("batch result should carry a plain-text per-file log: {result}");
+        };
+        let published = out_dir.path().join("good.pdf").canonicalize().expect("published output");
+        let published = published.to_str().expect("published path is UTF-8");
+        let out_escaped = published.replace('\\', "\\\\").replace('\r', "\\r").replace('\n', "\\n");
+        assert!(log.contains(&format!(": ok: output: {out_escaped} steps:")), "log should name the published output: {log}");
+        assert!(log.contains("optimize"), "log should report the successful step result: {log}");
+        assert!(log.contains("ok"), "log should mark the successful file: {log}");
+        let lower = log.to_ascii_lowercase();
+        assert!(lower.contains("completed"), "log should report final completed count: {log}");
+        assert!(lower.contains("failed"), "log should report final failed count: {log}");
+        assert!(lower.contains("skipped"), "log should report final skipped count: {log}");
+
+        let broken = input_dir.path().join("broken.pdf");
+        std::fs::write(&broken, b"broken").expect("broken input");
+        let broken_str = broken.to_str().expect("input path is UTF-8");
+        let args_value = json!({"steps":["optimize"],"paths":[broken_str],"out_dir":out_str});
+        let args = Args(&args_value);
+        let result = automation.doc_batch(&args).expect("batch should return a report even when a file fails");
+        let Some(log) = result.get("log").and_then(|value| value.as_str()) else {
+            panic!("batch result should carry a plain-text per-file log: {result}");
+        };
+        assert!(log.contains("error"), "log should explicitly mark the failed file as an error: {log}");
+
+        // Newlines are valid in POSIX filenames but Windows rejects control
+        // characters in filenames, so the escaped-path check only runs there.
+        if cfg!(unix) {
+            let escaped = input_dir.path().join("a\nb.pdf");
+            std::fs::write(&escaped, b"broken").expect("escaped input");
+            let escaped_str = escaped.to_str().expect("input path is UTF-8");
+            // A literal backslash followed by n must not log the same as a newline.
+            let literal = input_dir.path().join(r"a\nb.pdf");
+            std::fs::write(&literal, b"broken").expect("literal backslash input");
+            let literal_str = literal.to_str().expect("input path is UTF-8");
+            let args_value = json!({"steps":["optimize"],"paths":[escaped_str, literal_str],"out_dir":out_str});
+            let args = Args(&args_value);
+            let result = automation.doc_batch(&args).expect("batch should return a report for a newline path");
+            let Some(log) = result.get("log").and_then(|value| value.as_str()) else {
+                panic!("batch result should carry a plain-text per-file log: {result}");
+            };
+            assert!(log.contains(r"a\nb.pdf: error"), "log should escape newlines in paths: {log}");
+            assert!(log.contains(r"a\\nb.pdf: error"), "log should escape a literal backslash: {log}");
+            assert!(!log.contains("a\nb.pdf"), "log should not contain a raw newline in a path: {log}");
+        }
     }
 }
