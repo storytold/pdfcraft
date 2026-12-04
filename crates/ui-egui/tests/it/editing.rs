@@ -840,6 +840,8 @@ fn quitting_with_unsaved_changes_still_remembers_every_file() {
             app.open_path(f);
         })
     });
+    // The files open off the UI thread: wait for both tabs instead of counting frames.
+    support::wait_until(&mut h, "both files", |app| app.views.len() == 2);
     for tab in 0..2 {
         h.state_mut().active = Some(tab);
         h.state_mut().views[tab].select_pages(&[0]);
@@ -911,11 +913,12 @@ fn opening_the_same_path_again_focuses_its_tab() {
 fn opening_a_missing_file_fails_and_tells_the_user() {
     let mut h = session_harness(|_| {});
     let missing = std::env::temp_dir().join(format!("pdfcraft-no-such-file-{}.pdf", std::process::id()));
-    // The open is queued; its failure is reported once the read fails.
+    // The open is queued; its failure is reported once the read fails, which is not a fixed number
+    // of frames away on a loaded runner, so wait for the notice.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
-    h.run_steps(4);
+    let reported = support::step_until(&mut h, |h| support::shown_notice(h).is_some());
+    assert!(reported, "the failure is still reported to the user");
     assert!(h.state().views.is_empty());
-    assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
 
 #[test]
@@ -4310,6 +4313,21 @@ fn the_edit_panel_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down()
     assert_edit_text_put_down_and_the_paragraph_applied(h.state());
 }
 
+/// Choosing Select from the toolbar (or its key or command) applies the paragraph open in the
+/// editor as leaving Edit does; it stayed open, with the document unmodified.
+#[test]
+fn choosing_select_applies_an_open_paragraph() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    open_the_first_line(&mut h);
+    assert!(h.execute("view.select_tool"));
+    h.run_steps(3);
+    assert_edit_text_put_down_and_the_paragraph_applied(h.state());
+    let s = h.state();
+    assert!(s.session.get(s.views[0].id).unwrap().dirty, "the document is modified");
+}
+
 /// Organize pages, opened under the Edit tab, leaves Edit the same way through its own back arrow.
 #[test]
 fn the_organize_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down() {
@@ -5117,6 +5135,40 @@ fn the_format_panel_restyles_the_paragraph_being_edited() {
     let doc = s.session.get(s.views[0].id).unwrap();
     assert_eq!(doc.text_blocks(0)[0].base_font, "Helvetica-Bold");
     assert!(s.views[0].session.line_editor.as_ref().is_some_and(|e| e.extras.underline));
+}
+
+/// Bold on a selected word keeps the word selected, as Acrobat does, so the next letter typed
+/// replaces it rather than landing after the paragraph's last character.
+#[test]
+fn bold_keeps_the_selection_it_was_applied_to() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let at = egui::pos2(r.left() + 40.0 / 200.0 * r.width(), r.top() + (300.0 - 158.0) / 300.0 * r.height());
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(3);
+    let selected = craft::text::ui::editor::TextSelection::new(0, 4);
+    let ed = h.state_mut().views[0].session.line_editor.as_mut().expect("editing");
+    assert_eq!(ed.text, "Page 1");
+    ed.selection = Some(selected);
+    ed.focus = true;
+    h.run_steps(1);
+
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().text_blocks(0)[0].base_font, "Helvetica-Bold");
+    let ed = s.views[0].session.line_editor.as_ref().expect("still editing");
+    assert_eq!(ed.selection, Some(selected), "the word stays selected after Bold");
+
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().expect("still editing").text, "X 1", "typing replaces the selected word");
 }
 
 #[test]
@@ -10578,6 +10630,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
     assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
 
+    // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
+    // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Helvetica"), "initial font is Helvetica");
 
@@ -10588,7 +10643,14 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     h.query_all_by_label("Times").next().expect("the Times row").click();
     h.run_steps(4);
 
-    // Font combo box for the whole block is now Mixed because Heading is Helvetica and Paragraph is Times
+    // The word stays selected, so the panel shows its new font.
+    let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
+    assert_eq!(font_node.value().as_deref(), Some("Times"), "the selected word is Times");
+
+    // With the selection collapsed to a caret the panel shows the whole block: Mixed, because
+    // Heading is Helvetica and Paragraph is Times.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.run_steps(2);
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
 
