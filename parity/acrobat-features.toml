@@ -4697,8 +4697,8 @@ milestone = "M6"
 status = "shipped"
 commands = ["form.fields"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/forms.rs::tabbing_into_a_filled_field_selects_it_so_typing_replaces"]
-notes = "Tab / Shift+Tab move between text and choice fields in field order; entering with Tab selects the value"
+evidence = ["crates/ui-egui/tests/it/forms.rs::tabbing_into_a_filled_field_selects_it_so_typing_replaces", "crates/ui-egui/tests/it/forms.rs::a_push_button_takes_the_focus_on_a_click_and_as_a_tab_stop"]
+notes = "Tab / Shift+Tab move between the fields that take the focus (text, choice and push button fields) in field order; entering with Tab selects the value; a click focuses a push button, and Space or Enter presses it"
 
 [[feature]]
 id = "form.appearance-regeneration"
