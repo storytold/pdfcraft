@@ -783,13 +783,13 @@ fn image_stream(
     d.set(b"Height".to_vec(), Object::Int(h as i64));
     d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
     let use_jpeg = match compression {
-        Compression::Jpeg(_) => true,
+        Compression::Jpeg(_) | Compression::JpegOnly(_) => true,
         Compression::Flate => false,
         Compression::Retain => was_dct,
     };
     if use_jpeg {
         let q = match compression {
-            Compression::Jpeg(q) => q,
+            Compression::Jpeg(q) | Compression::JpegOnly(q) => q,
             _ => 80,
         };
         let data = jpeg(px, n, w, h, q)?;
@@ -835,13 +835,18 @@ fn process(
         return None;
     }
     let was_dct = is_dct(s)?;
+    // Print keeps lossless samples and the alignment of every image with its mask.
+    let recompress = match settings.compression {
+        Compression::JpegOnly(_) if !was_dct || d.contains(b"SMask") || d.contains(b"Mask") => return None,
+        Compression::Jpeg(_) | Compression::JpegOnly(_) => true,
+        Compression::Flate => was_dct || predictor != FlatePredictor::Off,
+        Compression::Retain => false,
+    };
     let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
     if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
         return None;
     }
     let resize = settings.downsample && ppi.is_finite() && ppi > settings.above_ppi && settings.target_ppi > 0.0 && settings.target_ppi.is_finite();
-    let to_flate = matches!(settings.compression, Compression::Flate) && (was_dct || predictor != FlatePredictor::Off);
-    let recompress = matches!(settings.compression, Compression::Jpeg(_)) || to_flate;
     let (nw, nh) = if resize {
         // Downsampling never enlarges: a target above the image's own resolution (or a hostile
         // settings value) must not size a buffer from the setting.

@@ -1147,6 +1147,30 @@ fn closing_while_still_typing_in_a_field_asks_to_save() {
 }
 
 #[test]
+fn reduce_quality_chooser_keeps_form_typing() {
+    let dir = scratch("reduce-quality");
+    let out = dir.join("reduced.pdf");
+    let (mut h, files) = scripted_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec(), "150", &out);
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Typed before reducing".into()));
+    h.run_steps(2);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    h.run_steps(2);
+    assert!(files.requests().is_empty());
+    assert!(h.state().optimize_run.is_none());
+
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, "name"), ["Typed before reducing"]);
+    assert_eq!(files.requests().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn close_all_saves_text_typed_in_a_tab_that_is_no_longer_active() {
     let dir = scratch("close-all");
     let out = dir.join("first.pdf");
