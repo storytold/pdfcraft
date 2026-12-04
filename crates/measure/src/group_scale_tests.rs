@@ -289,6 +289,23 @@ fn a_member_the_scale_cant_measure_refuses_the_edit_and_is_named() {
 }
 
 #[test]
+fn a_kept_member_does_not_refuse_a_scale_its_page_cant_hold() {
+    let mut d = doc("/UserUnit 2");
+    let foreign = measure(&mut d, 10.0);
+    let r = annot(&d, foreign).0;
+    d.update_dict(r, |x| {
+        x.remove(b"PCMeasureValue");
+    })
+    .unwrap();
+    let before = annot(&d, foreign).1;
+    let g = group(&mut d, "Plan", vec![foreign]);
+    // Past the scale limit on this page, but nothing in the group is measured with it.
+    apply(&mut d, &GroupEdit::SetScale { group: g, scale: calibrated(1e12, Unit::Metre) }, &meta()).unwrap();
+    assert_eq!(annot(&d, foreign).1, before);
+    assert_eq!(listed(&d, g).kept, 1);
+}
+
+#[test]
 fn a_stored_setting_of_the_wrong_type_is_unreadable_not_defaulted() {
     let d = doc("");
     let mut places_as_name = Dict::new();

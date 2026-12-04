@@ -431,6 +431,10 @@ fn remeasure(doc: &mut Document, record: &Record, members: &[(ObjRef, At, u32)],
     for (r, at, group) in members {
         let stored = *scales.entry(*group).or_insert_with(|| scale_of(doc, record, *group));
         let (Some(stored), Some(&user_unit)) = (stored, user_units.get(at.page)) else { continue };
+        // A member kept as drawn never takes this scale, so a scale its page can't hold doesn't refuse it.
+        if group_scale::redrawable(doc, *r).is_none() {
+            continue;
+        }
         let done = stored.scale(user_unit).and_then(|scale| match scale {
             Some(scale) => {
                 // Checking a member's geometry is quadratic for an area: one bound for the change.
