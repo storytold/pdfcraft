@@ -67,12 +67,20 @@ pub(super) struct ParagraphCover<'a> {
     room: f32,
     /// The measured extent of this paragraph's draft on screen, once the textless page has measured it.
     draft_rect: Option<Rect>,
-    cover: bool,
+    /// Cover the source, in the colours the page shows.
+    cover: Option<pdfcraft_render::ReadingColors>,
     laid: Option<Laid>,
 }
 
 impl<'a> ParagraphCover<'a> {
-    pub(super) fn new(doc: &'a pdfcraft_engine::Document, ed: &'a LineEditor, scale: f32, room: f32, draft_rect: Option<Rect>, cover: bool) -> Self {
+    pub(super) fn new(
+        doc: &'a pdfcraft_engine::Document,
+        ed: &'a LineEditor,
+        scale: f32,
+        room: f32,
+        draft_rect: Option<Rect>,
+        cover: Option<pdfcraft_render::ReadingColors>,
+    ) -> Self {
         ParagraphCover { common: Common::new(), doc, ed, scale, room, draft_rect, cover, laid: None }
     }
 
@@ -129,14 +137,12 @@ impl Component for ParagraphCover<'_> {
         let laid = self.lay_out(cx, &cx.response.ctx);
         let live = laid.live;
         self.laid = Some(laid);
-        if !self.cover {
-            return;
-        }
+        let Some(colors) = self.cover else { return };
         // White, unless the text is too pale to read on white (white text from a coloured banner, #913): then a dark
         // box. An unchanged paragraph is the page's own text, and a changed one has the textless page under it; until
         // that is ready, a cover over the entire source box, including lines the draft no longer occupies, so
         // shrinking the text never exposes a copy.
-        let fill = editor_fill(color32(self.ed.look.color));
+        let fill = crate::page_colors::line_art(colors, editor_fill(color32(self.ed.look.color)));
         ui.content_painter(cx).data_shapes([Shape::rect_filled(self.ed.rect.expand(1.0).union(live), CornerRadius::ZERO, fill)]);
     }
 

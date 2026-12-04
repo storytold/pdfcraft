@@ -1698,10 +1698,10 @@ area = "B"
 tier = "P1"
 milestone = "M3"
 status = "shipped"
-commands = ["view.theme", "view.theme.light", "view.theme.dark"]
-tools = []
-evidence = ["crates/ui-egui/tests/it/theme.rs::toolbar_and_view_menu_share_three_state_preferences"]
-notes = "Toolbar and Display theme share three choices and a preference setter; manual choices exit system mode. Every text colour meets WCAG AA (4.5:1) on every surface in both themes; glyphs are pixel-aligned for sharper text at 100–150 % scaling."
+commands = ["view.theme", "view.theme.light", "view.theme.dark", "view.dark_pages"]
+tools = ["view_dark_pages"]
+evidence = ["crates/ui-egui/tests/it/theme.rs::toolbar_and_view_menu_share_three_state_preferences", "crates/ui-egui/tests/it/reading_colors.rs::dark_pdf_pages_toggle_applies_to_every_document_and_is_saved", "crates/automation/tests/it/automation.rs::dark_pages_through_tools_preserve_documents_and_reading_presets", "crates/render/src/raster/tests.rs::dark_pages_recolour_images_with_transparency_and_keep_opaque_ones", "crates/render/src/raster/tests.rs::dark_pages_draw_a_multiply_highlight_as_a_light_band_under_light_text", "crates/engine/src/tests.rs::dark_pages_are_drawn_by_the_renderer_and_leave_the_document_alone"]
+notes = "Toolbar and Display theme share three choices and a preference setter; manual choices exit system mode. Every text colour meets WCAG AA (4.5:1) on every surface in both themes; glyphs are pixel-aligned for sharper text at 100–150 % scaling. Dark PDF pages is a separate, saved, display-only switch beside the theme button and in View ▸ Display theme: every document's pages, thumbnails and live text and stroke previews are shown in a palette (soft dark, black, sepia) with hues kept, and images are kept, kept only when opaque, or recoloured (Preferences ▸ Appearance). An explicit reading-colours preset wins; files, exports and printouts keep their colours. view_dark_pages sets it per open document for page_render. Form fields and Fill & Sign text being typed stay black on white."
 
 [[feature]]
 id = "view.theme-system"

@@ -33,7 +33,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 #[cfg(test)]
 use hayro::{RenderSettings, render_into};
 
-use crate::{Pixels, ReadingColors};
+use crate::{DarkPages, Pixels, ReadingColors};
 
 mod pool;
 
@@ -86,6 +86,11 @@ pub struct RenderConfig {
     /// View ▸ Reading colours: solid text and line-art paints are remapped for readability and
     /// the page clears to the setting's background. Display only; the document never changes.
     pub reading_colors: ReadingColors,
+    /// Dark PDF pages, drawn as `dark_style` says while `reading_colors` is off (an explicit preset
+    /// wins). Display only; the document never changes and print previews ignore it.
+    pub dark_pages: bool,
+    /// How dark pages are drawn: the palette, and what happens to images.
+    pub dark_style: DarkPages,
     /// The page clears to transparent instead of white (or the reading background): for a page
     /// holding only what is laid over another raster, such as a comment while it is dragged.
     pub transparent: bool,
@@ -108,6 +113,16 @@ pub struct RenderConfig {
 }
 
 impl RenderConfig {
+    /// How pages are shown in dark: `None` while dark pages are off or a reading preset is on.
+    pub fn dark(&self) -> Option<DarkPages> {
+        (self.dark_pages && self.reading_colors.params.is_none()).then_some(self.dark_style)
+    }
+
+    /// The colours this configuration shows solid paints in: its reading preset, or the dark pages'.
+    pub fn shown_colors(&self) -> ReadingColors {
+        self.dark().map_or(self.reading_colors, DarkPages::reading_colors)
+    }
+
     /// This configuration for a raster that is only shown on screen (the viewer, Combine
     /// thumbnails, figure previews): installed CJK faces may draw fonts the PDF doesn't embed.
     /// Never use it for anything that can be saved, printed, recognised or returned to an agent
@@ -241,10 +256,14 @@ pub struct RenderRequest {
 /// Installed-font fallback is also disabled, matching the output's font policy.
 pub const PRINT_TAG: u64 = 1 << 60;
 
-/// The reading colours a request renders with: print previews ([`PRINT_TAG`]) ignore the
-/// document's setting and render with reading colours off.
+/// The reading colours a request renders with: the document's setting, or dark pages that keep
+/// images. Print previews ([`PRINT_TAG`]) ignore both and render with reading colours off.
 fn request_reading(config: &RenderConfig, req: &RenderRequest) -> ReadingColors {
-    if req.tag & PRINT_TAG != 0 { ReadingColors::default() } else { config.reading_colors }
+    if req.tag & PRINT_TAG != 0 || config.dark().is_some_and(|dark| !dark.renderer_draws()) {
+        ReadingColors::default()
+    } else {
+        config.shown_colors()
+    }
 }
 
 /// What a render that panicked or overran the watchdog is remembered by: its page and kind. Not
@@ -496,6 +515,10 @@ fn render_page<'a>(
             shared_raster::Error::BackendPanic => (format!("renderer crashed on page {}", req.page.saturating_add(1)), true),
             other => (other.to_string(), false),
         })?;
+        // Dark pages that recolour images too filter what was drawn.
+        if let Some(dark) = config.dark().filter(|dark| !print && !dark.renderer_draws()) {
+            crate::reading::darken_pixels(pixels.bytes_mut(), dark.palette);
+        }
         Ok((w, h, pixels, None))
     }));
     match result {

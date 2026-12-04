@@ -17135,3 +17135,45 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+/// Dark pages are a view setting: the renderer draws them, a reading preset wins over them, a
+/// reload keeps them, and the document and its history stay as they are.
+#[test]
+fn dark_pages_are_drawn_by_the_renderer_and_leave_the_document_alone() {
+    use pdfcraft_render::{DarkImages, DarkPages, DarkPalette};
+    let corner = |s: &Session, id: DocId| {
+        let doc = s.get(id).unwrap();
+        doc.renderer.set_queue(vec![pdfcraft_render::RenderRequest { scale: 1.0, ..Default::default() }]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Some(page) = doc.renderer.try_recv() {
+                break page.rgba.as_chunks::<4>().0[0];
+            }
+            assert!(std::time::Instant::now() < deadline, "page render did not finish");
+            std::thread::yield_now();
+        }
+    };
+    let (mut s, id) = session_with(1);
+    let white = corner(&s, id);
+    let bytes = s.get(id).unwrap().bytes.clone();
+    for images in DarkImages::ALL {
+        let style = DarkPages { palette: DarkPalette::Sepia, images };
+        let generation = s.get(id).unwrap().edit_generation();
+        assert!(s.set_dark_pages(id, true, style) && !s.set_dark_pages(id, true, style));
+        assert!(s.get(id).unwrap().edit_generation() > generation, "cached rasters are dropped");
+        assert_eq!(corner(&s, id)[..3], DarkPalette::Sepia.paper(), "{images:?}");
+    }
+    let style = DarkPages { palette: DarkPalette::Sepia, images: DarkImages::KeepOpaque };
+    s.set_dark_pages(id, true, style);
+    let doc = s.get(id).unwrap();
+    assert!(Arc::ptr_eq(&bytes, &doc.bytes) && !doc.dirty && doc.can_undo().is_none());
+    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert_eq!(s.dark_pages(id), Some((true, style)));
+    assert_eq!(corner(&s, id)[..3], DarkPalette::Sepia.paper(), "and still does after a reload");
+    assert!(s.set_reading_colors(id, ReadingColors::WHITE_ON_BLACK));
+    assert_eq!(corner(&s, id), [0, 0, 0, 255], "an explicit preset wins");
+    assert!(!s.set_dark_pages(id, false, style), "nothing changes while the preset is on");
+    assert!(s.set_reading_colors(id, ReadingColors::default()));
+    assert_eq!(corner(&s, id), white, "off draws the page as the file does");
+    assert!(!s.set_dark_pages(DocId(u64::MAX), true, style));
+}

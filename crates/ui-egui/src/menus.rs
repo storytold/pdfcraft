@@ -162,6 +162,7 @@ const DISPLAY: &[&str] = &[
     "view.fit_one_page",
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
+const DARK_PAGES: &[&str] = &["view.dark_pages"];
 const SHOW_HIDE: &[&str] = &["view.rulers"];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
@@ -243,6 +244,7 @@ pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
         (PANE_COMMANDS, &["View"]),
         (MODES, &["View"]),
         (THEMES, &["View", "Display theme"]),
+        (DARK_PAGES, &["View", "Display theme"]),
         (&["view.palette"], &["View"]),
     ];
     if id == SEP {
@@ -405,7 +407,10 @@ impl PdfCraftApp {
         view.extend(list(PANE_COMMANDS, &mut used));
         view.push(Node::Separator);
         view.extend(list(MODES, &mut used));
-        view.push(Node::submenu(tl!("Display theme"), list(THEMES, &mut used)));
+        let mut themes = list(THEMES, &mut used);
+        themes.push(Node::Separator);
+        themes.extend(list(DARK_PAGES, &mut used));
+        view.push(Node::submenu(tl!("Display theme"), themes));
         view.push(Node::Separator);
         view.push(Node::submenu(tl!("Tools"), self.tools_menu(&used, mac)));
         view.extend(list(&["view.palette"], &mut used));

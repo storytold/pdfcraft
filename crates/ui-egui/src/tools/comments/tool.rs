@@ -48,6 +48,7 @@ pub(crate) struct CommentsTool<'a> {
     pressed: &'a mut bool,
     quick: QuickTool,
     prefs: Option<&'a CommentPrefs>,
+    colors: pdfcraft_render::ReadingColors,
     allowed: bool,
     hidden: bool,
     caret: Option<CaretSnap>,
@@ -76,6 +77,7 @@ impl<'a> CommentsTool<'a> {
             pressed,
             quick: QuickTool::Select,
             prefs: None,
+            colors: Default::default(),
             allowed: false,
             hidden: false,
             caret: None,
@@ -93,6 +95,13 @@ impl<'a> CommentsTool<'a> {
     /// hidden.
     pub(crate) fn settings(mut self, quick: QuickTool, prefs: &'a CommentPrefs, allowed: bool, hidden: bool) -> Self {
         (self.quick, self.prefs, self.allowed, self.hidden) = (quick, Some(prefs), allowed, hidden);
+        self
+    }
+
+    /// The colours the page shows: what is being drawn is previewed in them. The comment itself takes
+    /// the preference's colour.
+    pub(crate) fn shown_colors(mut self, colors: pdfcraft_render::ReadingColors) -> Self {
+        self.colors = colors;
         self
     }
 
@@ -207,7 +216,9 @@ impl CanvasTool for CommentsTool<'_> {
         let mut eraser_width = 2.0;
         if let (Some(prefs), QuickTool::Comment(comment)) = (self.prefs, self.quick) {
             let style = prefs.style(comment);
-            self.annotate.color = rgb8(style.color);
+            let [r, g, b] = rgb8(style.color);
+            let [r, g, b, _] = self.colors.map_line_art([r, g, b, 255]);
+            self.annotate.color = [r, g, b];
             self.annotate.highlight_color = rgb8(prefs.style(CommentTool::Highlight).color);
             self.annotate.width = style.width;
             if comment == CommentTool::Eraser {

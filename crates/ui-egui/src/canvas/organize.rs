@@ -223,7 +223,7 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     // own selection stays empty until a click changes it.
     let seeded = view.selected.items.is_empty() && current < n;
     let mut shown = if seeded { Selection::new(vec![current], Some(current), Some(current)) } else { view.selected.clone() };
-    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut shown, current, DataColor::new(egui::Color32::WHITE))
+    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut shown, current, DataColor::new(crate::page_colors::paper(view.session.shown_colors)))
         .id(id)
         .arrangement(ThumbnailArrangement::Organize)
         .editable(editable)

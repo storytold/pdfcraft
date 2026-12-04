@@ -266,6 +266,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-05 (M3, dark PDF pages):** A saved, display-only switch beside the theme button and in View ▸ Display theme shows every document's pages, thumbnails and live text and stroke previews dark, in three palettes (soft dark, black, sepia) with hues kept; photos and scans keep their colours by default, and Preferences ▸ Appearance can keep or recolour every image. Highlights light the dark paper. Reading-colour presets win; files, exports and printouts are unchanged. `view_dark_pages` does it headlessly. Estimates unchanged.
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
 - **2026-10-16 (M4, Insert from File):** Catalog attachments come along with inserted pages in the same undo step. Existing attachments and destination name trees stay; duplicate UTF-16 keys keep their encoding. Generated engine regressions cover save/undo/redo and failed-batch rollback. Estimates unchanged.

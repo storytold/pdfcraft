@@ -44,13 +44,14 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let reveal = (!dragging && (view.panel_followed != Some(current) || view.panel_zoom_followed != before)).then_some(current);
     view.panel_followed = Some(current);
     view.panel_zoom_followed = before;
-    let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
-        .id(grid_id)
-        .picks_beside_current(true)
-        .editable(editable)
-        .reveal(reveal)
-        .size(&mut zoom)
-        .show(ui);
+    let output =
+        PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(crate::page_colors::paper(view.session.shown_colors)))
+            .id(grid_id)
+            .picks_beside_current(true)
+            .editable(editable)
+            .reveal(reveal)
+            .size(&mut zoom)
+            .show(ui);
     let zoom = zoom as f32;
     if zoom != before {
         view.set_thumbnail_zoom(zoom);
