@@ -45,6 +45,9 @@ impl Device {
 struct Service {
     instance: String,
     kind: String,
+    ptr_until: Option<Instant>,
+    srv_until: Option<Instant>,
+    txt_until: Option<Instant>,
     target: Option<(String, u16)>,
     txt: Option<BTreeMap<String, String>>,
 }
@@ -60,6 +63,7 @@ impl Service {
 struct Address {
     received: Instant,
     expires: Instant,
+    withdrawing: bool,
 }
 
 #[derive(Default)]
@@ -94,6 +98,21 @@ fn instance(fullname: &str, service: &str) -> Option<String> {
 
 impl Catalog {
     fn expire(&mut self, now: Instant) {
+        self.services.retain(|_, service| {
+            if service.ptr_until.is_some_and(|end| end <= now) {
+                service.ptr_until = None;
+                service.instance.clear();
+            }
+            if service.srv_until.is_some_and(|end| end <= now) {
+                service.srv_until = None;
+                service.target = None;
+            }
+            if service.txt_until.is_some_and(|end| end <= now) {
+                service.txt_until = None;
+                service.txt = None;
+            }
+            service.ptr_until.is_some() || service.target.is_some() || service.txt.is_some()
+        });
         self.hosts.retain(|_, addresses| {
             addresses.retain(|_, entry| entry.expires > now);
             !addresses.is_empty()
@@ -103,17 +122,22 @@ impl Catalog {
     fn update(&mut self, link: u32, record: Record, now: Instant) {
         let owner = record.name.to_ascii_lowercase();
         let expired = record.ttl == 0;
+        let until = now + Duration::from_secs(u64::from(record.ttl));
         match record.data {
             Data::Pointer(full) => {
                 let Some(ty) = kind(&owner) else { return };
                 let Some(display) = instance(&full, ty) else { return };
                 let key = (link, full.to_ascii_lowercase());
                 if expired {
-                    self.services.remove(&key);
+                    if let Some(service) = self.services.get_mut(&key) {
+                        service.ptr_until = None;
+                        service.instance.clear();
+                    }
                     return;
                 }
                 if self.services.len() < 256 || self.services.contains_key(&key) {
                     let service = self.services.entry(key).or_default();
+                    service.ptr_until = Some(until);
                     service.instance = display;
                     service.kind = ty.into();
                 }
@@ -132,15 +156,17 @@ impl Catalog {
                     for (other, entry) in ips.iter_mut() {
                         if other.is_ipv4() == ip.is_ipv4() && now.duration_since(entry.received) >= Duration::from_secs(1) {
                             entry.expires = entry.expires.min(grace);
+                            entry.withdrawing = true;
                         }
                     }
                 }
                 if expired {
                     if let Some(entry) = ips.get_mut(&ip) {
                         entry.expires = entry.expires.min(grace);
+                        entry.withdrawing = true;
                     }
-                } else if ips.len() < 16 || ips.contains_key(&ip) {
-                    ips.insert(ip, Address { received: now, expires: now + Duration::from_secs(u64::from(record.ttl)) });
+                } else if ips.contains_key(&ip) || (ips.len() < 32 && ips.values().filter(|a| !a.withdrawing).count() < 16) {
+                    ips.insert(ip, Address { received: now, expires: until, withdrawing: false });
                 }
             }
             other => {
@@ -148,20 +174,34 @@ impl Catalog {
                     return;
                 }
                 let key = (link, owner);
-                if self.services.len() >= 256 && !self.services.contains_key(&key) {
+                if (expired || self.services.len() >= 256) && !self.services.contains_key(&key) {
                     return;
                 }
                 let service = self.services.entry(key).or_default();
                 match other {
                     Data::Service { host, port } => {
-                        service.target =
-                            (!expired && port > 0 && host.to_ascii_lowercase().ends_with(".local")).then(|| (host.to_ascii_lowercase(), port))
+                        let host = host.to_ascii_lowercase();
+                        if expired && !service.target.as_ref().is_some_and(|(h, p)| *h == host && *p == port) {
+                            return;
+                        }
+                        service.srv_until = (!expired).then_some(until);
+                        service.target = (!expired && port > 0 && host.ends_with(".local")).then_some((host, port));
                     }
-                    Data::Text(txt) => service.txt = (!expired).then_some(txt),
+                    Data::Text(txt) => {
+                        if expired && service.txt.as_ref() != Some(&txt) {
+                            return;
+                        }
+                        service.txt_until = (!expired).then_some(until);
+                        service.txt = (!expired).then_some(txt);
+                    }
                     _ => {}
                 }
             }
         }
+    }
+
+    fn withdrawals_pending(&self) -> bool {
+        self.hosts.values().flat_map(|ips| ips.values()).any(|a| a.withdrawing)
     }
 
     fn missing(&self) -> Vec<(String, u16)> {
@@ -375,9 +415,15 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
     let mut catalog = Catalog::default();
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
-    for _ in 0..3 {
-        if cancelled() || questions.is_empty() {
+    for round in 0..4 {
+        if cancelled() {
             break;
+        }
+        if round == 3 || questions.is_empty() {
+            if !catalog.withdrawals_pending() {
+                break;
+            }
+            questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
         let packets = questions.into_iter().filter_map(|(s, k)| dns::question(&s, k)).collect::<Vec<_>>();
         transport::exchange(&packets, &cancelled, |link, packet| {
@@ -398,6 +444,10 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
     }
     if !cancelled() {
         catalog.expire(Instant::now());
+        // At the bounded browse deadline a record already being withdrawn is not a usable endpoint.
+        for ips in catalog.hosts.values_mut() {
+            ips.retain(|_, address| !address.withdrawing);
+        }
         catalog.settled = true;
         let current = catalog.devices();
         if current != last {

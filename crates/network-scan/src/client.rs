@@ -248,7 +248,11 @@ impl Scanner {
                     }
                 });
             }
-            let result = transfer.receive(&job, feeder, &mut output, cancelled, progress);
+            let mut limits = TransferLimits::default();
+            if feeder && caps.model.split(|c: char| c.is_whitespace() || c == ',').any(|word| word.eq_ignore_ascii_case("MFC-L2710DW")) {
+                limits.inter_document = Duration::from_secs(1);
+            }
+            let result = transfer.receive_with_limits(&job, feeder, &mut output, cancelled, progress, limits);
             drop(status_done);
             drop(finished);
             (result, monitor.join().expect("cancellation monitor panicked"))
@@ -291,13 +295,14 @@ impl Scanner {
         false
     }
 
-    fn receive(
+    fn receive_with_limits(
         &self,
         job: &Url,
         feeder: bool,
         output: &mut Acquisition,
         cancelled: &impl Fn() -> bool,
         progress: &impl Fn(ScanEvent),
+        limits: TransferLimits,
     ) -> Result<(), String> {
         let next = format!("{}/NextDocument", job.as_str());
         let mut bytes: u64 = 0;
@@ -307,19 +312,38 @@ impl Scanner {
             if cancelled() {
                 return Err("Scan cancelled.".into());
             }
-            let timeout = retry_until.map_or(Duration::from_secs(300), |end| end.saturating_duration_since(Instant::now()));
+            let timeout = retry_until.map_or(limits.headers, |end| end.saturating_duration_since(Instant::now()));
             if timeout.is_zero() {
                 return Err("The scanner did not finish the active transfer in time.".into());
             }
-            let mut res = self
+            let response = self
                 .agent
                 .get(&next)
                 .header("Accept-Encoding", "identity")
                 .config()
-                .timeout_global(Some(timeout))
+                .timeout_global(None)
+                .timeout_recv_response(Some(timeout))
+                .timeout_recv_body(Some(limits.body))
                 .build()
-                .call()
-                .map_err(|e| format!("The scanner transfer stopped: {e}"))?;
+                .call();
+            let mut res = match response {
+                Ok(response) => response,
+                Err(ureq::Error::Timeout(_)) if !cancelled() => {
+                    let state = self.job_status(job, feeder);
+                    if let Some(error) = state.problem {
+                        return Err(error);
+                    }
+                    if state.completed && !output.documents.is_empty() {
+                        return Ok(());
+                    }
+                    if !state.processing {
+                        return Err("The scanner timed out waiting for a document.".into());
+                    }
+                    retry_until.get_or_insert_with(|| Instant::now() + limits.retry);
+                    continue;
+                }
+                Err(e) => return Err(format!("The scanner transfer stopped: {e}")),
+            };
             if cancelled() {
                 return Err("Scan cancelled.".into());
             }
@@ -328,12 +352,12 @@ impl Scanner {
                     if output.documents.len() >= MAX_DOCUMENTS {
                         return Err("The scan reached the document limit.".into());
                     }
-                    let limit = PDF_LIMIT.min(JOB_LIMIT - bytes);
+                    let limit = limits.pdf_bytes.min(JOB_LIMIT - bytes);
                     // The header measures wire bytes; the reader may yield decoded bytes.
                     let identity = res.headers().get("Content-Encoding").is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"));
                     let body = res.body_mut();
                     let length = body.content_length().filter(|n| *n > 0 && identity);
-                    let mut reader = body.with_config().limit(limit).reader();
+                    let mut reader = body.with_config().limit(limit + 1).reader();
                     let mut buffer = [0; 32 * 1024];
                     let mut pdf = Vec::new();
                     loop {
@@ -343,6 +367,9 @@ impl Scanner {
                         let n = reader.read(&mut buffer).map_err(|e| format!("Could not read the scanned PDF: {e}"))?;
                         if n == 0 {
                             break;
+                        }
+                        if pdf.len() as u64 + n as u64 > limit {
+                            return Err("The scanned PDF exceeds the transfer size limit.".into());
                         }
                         pdf.extend_from_slice(&buffer[..n]);
                         progress(ScanEvent::Receiving { transfer: output.documents.len() + 1, bytes: pdf.len() as u64, length });
@@ -358,28 +385,37 @@ impl Scanner {
                     bytes += pdf.len() as u64;
                     output.documents.push(pdf);
                     progress(ScanEvent::Received(output.documents.len()));
+                    let ready = Instant::now() + limits.inter_document;
+                    while Instant::now() < ready {
+                        if cancelled() {
+                            return Err("Scan cancelled.".into());
+                        }
+                        std::thread::sleep(ready.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
+                    }
                     retry_until = None;
                     confirm_end = false;
                 }
                 status @ (404 | 410 | 503) => {
-                    let state = self
-                        .xml_with_timeout("ScannerStatus", Duration::from_secs(2))
-                        .ok()
-                        .map(|xml| read_status(&xml, Some(job), feeder))
-                        .unwrap_or_default();
+                    let state = self.job_status(job, feeder);
                     if let Some(error) = state.problem {
                         return Err(error);
                     }
                     let have_pages = !output.documents.is_empty();
-                    if have_pages && (status == 410 || state.completed || (status == 404 && !state.processing && (!feeder || confirm_end))) {
+                    if have_pages
+                        && ((status == 410 && !state.processing)
+                            || state.completed
+                            || (status == 404 && !state.processing && (!feeder || confirm_end)))
+                    {
                         return Ok(());
                     }
                     if state.empty && output.documents.is_empty() && !state.processing {
                         return Err("The document feeder is empty.".into());
                     }
-                    if !state.completed && (status == 503 || (feeder && status == 404 && (state.processing || have_pages))) {
+                    if !state.completed
+                        && (status == 503 || (status == 410 && state.processing) || (feeder && status == 404 && (state.processing || have_pages)))
+                    {
                         confirm_end = status == 404 && !state.processing;
-                        retry_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(40));
+                        retry_until.get_or_insert_with(|| Instant::now() + limits.retry);
                         for _ in 0..7 {
                             if cancelled() {
                                 return Err("Scan cancelled.".into());
@@ -399,6 +435,10 @@ impl Scanner {
         }
     }
 
+    fn job_status(&self, job: &Url, feeder: bool) -> State {
+        self.xml_with_timeout("ScannerStatus", Duration::from_secs(2)).ok().map(|xml| read_status(&xml, Some(job), feeder)).unwrap_or_default()
+    }
+
     fn explain(&self, status: u16, job: Option<&Url>, feeder: bool) -> String {
         if let Ok(xml) = self.xml("ScannerStatus") {
             let state = read_status(&xml, job, feeder);
@@ -412,6 +452,26 @@ impl Scanner {
         match status {
             409 | 503 => format!("The scanner is busy or needs attention (HTTP {status})."),
             _ => format!("The scanner rejected the request (HTTP {status})."),
+        }
+    }
+}
+
+struct TransferLimits {
+    inter_document: Duration,
+    headers: Duration,
+    body: Duration,
+    retry: Duration,
+    pdf_bytes: u64,
+}
+
+impl Default for TransferLimits {
+    fn default() -> Self {
+        Self {
+            inter_document: Duration::ZERO,
+            headers: Duration::from_secs(300),
+            body: Duration::from_secs(300),
+            retry: Duration::from_secs(40),
+            pdf_bytes: PDF_LIMIT,
         }
     }
 }
@@ -430,13 +490,16 @@ fn read_status(xml: &str, job: Option<&Url>, feeder: bool) -> State {
     let nodes = doc.root_element().descendants();
     let adf = nodes.clone().find(|n| n.tag_name().name() == "AdfState").and_then(|n| n.text()).unwrap_or("");
     let mut state = State { empty: feeder && adf == "ScannerAdfEmpty", ..State::default() };
-    if feeder && (adf.contains("Jam") || adf.contains("DoorOpen") || adf.contains("CoverOpen")) {
+    if feeder && (adf.contains("Jam") || adf.contains("DoorOpen") || adf.contains("CoverOpen") || adf == "ScannerAdfHatchOpen") {
         state.problem = Some(format!("The feeder needs attention ({adf})."));
     }
     if let Some(job) = job {
         for info in nodes.filter(|n| n.tag_name().name() == "JobInfo") {
             let value = |name: &str| info.children().find(|n| n.tag_name().name() == name).and_then(|n| n.text());
-            if !value("JobUri").is_some_and(|u| job.join(u).is_ok_and(|v| v.path() == job.path())) {
+            if !value("JobUri").is_some_and(|u| {
+                job.path().rsplit_once("/ScanJobs/").is_some_and(|(_, id)| u.strip_prefix("/ScanJobs/") == Some(id))
+                    || job.join(u).is_ok_and(|v| v == *job)
+            }) {
                 continue;
             }
             state.images = value("ImagesCompleted").and_then(|v| v.trim().parse().ok());
@@ -449,4 +512,87 @@ fn read_status(xml: &str, job: Option<&Url>, feeder: bool) -> State {
         }
     }
     state
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn header_timeout_checks_job_and_retry_has_its_own_body_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+        let job = scanner.job_location("one").unwrap();
+        let server = std::thread::spawn(move || {
+            let mut held = None;
+            for (path, response) in [
+                ("NextDocument", "hold"),
+                ("ScannerStatus", "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>"),
+                ("NextDocument", "slow"),
+                ("NextDocument", "gone"),
+                ("ScannerStatus", "<ScannerStatus/>"),
+            ] {
+                listener.set_nonblocking(true).unwrap();
+                let end = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((s, _)) => break s,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
+                        Err(e) => panic!("waiting for {path}: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.contains(&format!("/{path} HTTP/")));
+                for line in reader.lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                match response {
+                    "hold" => held = Some(stream),
+                    "slow" => {
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n").unwrap();
+                        std::thread::sleep(Duration::from_millis(600));
+                        stream.write_all(b"%PDF-B").unwrap();
+                    }
+                    "gone" => stream.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
+                    xml => write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len()).unwrap(),
+                }
+            }
+            drop(held);
+        });
+        let mut output = Acquisition { documents: vec![b"%PDF-A".to_vec()], warning: None };
+        let result = scanner.receive_with_limits(
+            &job,
+            true,
+            &mut output,
+            &|| false,
+            &|_| {},
+            TransferLimits {
+                inter_document: Duration::ZERO,
+                headers: Duration::from_millis(180),
+                retry: Duration::from_millis(400),
+                body: Duration::from_secs(3),
+                pdf_bytes: 6,
+            },
+        );
+        server.join().unwrap();
+        result.unwrap();
+        assert_eq!(output.documents, [b"%PDF-A", b"%PDF-B"]);
+    }
+
+    #[test]
+    fn hatch_open_and_short_job_uri_refer_to_the_correct_job() {
+        let job = Url::parse("http://scanner.local/custom/ScanJobs/one").unwrap();
+        let xml = "<ScannerStatus><AdfState>ScannerAdfHatchOpen</AdfState><JobInfo><JobUri>/ScanJobs/two</JobUri><ImagesCompleted>77</ImagesCompleted></JobInfo><JobInfo><JobUri>/ScanJobs/one</JobUri><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
+        let status = read_status(xml, Some(&job), true);
+        assert_eq!(status.images, Some(2));
+        assert!(status.problem.unwrap().contains("HatchOpen"));
+    }
 }

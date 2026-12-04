@@ -17,8 +17,10 @@ pub(super) enum Route {
     Network,
 }
 
-pub(super) fn preferred(driver: bool, network: bool) -> Option<Route> {
-    if driver {
+pub(super) fn preferred(duplex: bool, driver: bool, network: bool) -> Option<Route> {
+    if duplex && network {
+        Some(Route::Network)
+    } else if driver {
         Some(Route::Driver)
     } else if network {
         Some(Route::Network)
@@ -91,6 +93,10 @@ impl Connection {
         }
     }
 
+    pub(super) fn network_caps(&self) -> Option<&Capabilities> {
+        self.network.as_ref().map(|(_, caps)| caps)
+    }
+
     pub(super) fn driver_caps(&self) -> Option<&Capabilities> {
         #[cfg(any(windows, target_os = "linux"))]
         {
@@ -103,8 +109,11 @@ impl Connection {
     }
 
     pub(super) fn scan(self, settings: Settings, cancelled: impl Fn() -> bool + Sync, report: impl Fn(ScanEvent) + Sync) -> Result<Outcome, String> {
-        let route =
-            preferred(self.driver_caps().is_some_and(|c| c.supports(settings)), self.network.as_ref().is_some_and(|(_, c)| c.supports(settings)));
+        let route = preferred(
+            settings.source == pdfcraft_network_scan::Source::Duplex,
+            self.driver_caps().is_some_and(|c| c.supports(settings)),
+            self.network.as_ref().is_some_and(|(_, c)| c.supports(settings)),
+        );
         let network = self.network.filter(|(_, caps)| caps.supports(settings)).map(|(scanner, caps)| {
             let (cancelled, report) = (&cancelled, &report);
             move || {
@@ -158,10 +167,11 @@ mod tests {
     use super::*;
     #[test]
     fn driver_precedence_and_single_job_submission() {
-        assert_eq!(preferred(true, true), Some(Route::Driver));
-        assert_eq!(preferred(true, false), Some(Route::Driver));
-        assert_eq!(preferred(false, true), Some(Route::Network));
-        assert_eq!(preferred(false, false), None);
+        assert_eq!(preferred(false, true, true), Some(Route::Driver));
+        assert_eq!(preferred(true, true, true), Some(Route::Network));
+        assert_eq!(preferred(true, true, false), Some(Route::Driver));
+        assert_eq!(preferred(true, false, true), Some(Route::Network));
+        assert_eq!(preferred(true, false, false), None);
         assert_eq!(after_prepare(Err::<(), _>("prepare".into()), |_| panic!(), Some(|| Ok(2))), Ok(2));
         assert_eq!(after_prepare(Ok(()), |_| Err::<(), _>("submitted".into()), Some(|| panic!("second job"))), Err("submitted".into()));
         assert_eq!(after_prepare(Ok(()), |_| Ok(1), Some(|| panic!("second job"))), Ok(1));

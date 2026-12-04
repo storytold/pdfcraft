@@ -11,7 +11,13 @@ use nix::sys::socket::{AddressFamily, ControlMessageOwned, MsgFlags, SockFlag, S
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 
 fn listener() -> io::Result<UdpSocket> {
-    let fd = socket(AddressFamily::Inet, SockType::Datagram, SockFlag::empty(), None)?;
+    #[cfg(target_vendor = "apple")]
+    let flags = SockFlag::empty();
+    #[cfg(not(target_vendor = "apple"))]
+    let flags = SockFlag::SOCK_CLOEXEC;
+    let fd = socket(AddressFamily::Inet, SockType::Datagram, flags, None)?;
+    #[cfg(target_vendor = "apple")]
+    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
     setsockopt(&fd, sockopt::ReuseAddr, &true)?;
     bind(fd.as_raw_fd(), &SockaddrIn::new(0, 0, 0, 0, 5353)).or_else(|_| bind(fd.as_raw_fd(), &SockaddrIn::new(0, 0, 0, 0, 0)))?;
     #[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple", target_os = "netbsd"))]
@@ -77,13 +83,16 @@ pub(in crate::discovery) fn exchange(
     let start = Instant::now();
     let mut repeated = false;
     let mut bytes = [0; 9000];
-    let mut control = [0; 128];
+    #[repr(C, align(16))]
+    struct Control([u8; 128]);
+    const { assert!(align_of::<Control>() >= align_of::<nix::libc::cmsghdr>()) };
+    let mut control = Control([0; 128]);
     while !cancelled() && start.elapsed() < Duration::from_millis(1700) {
         if !repeated && start.elapsed() >= Duration::from_secs(1) {
             send();
             repeated = true;
         }
-        match packet(&socket, &mut bytes, &mut control) {
+        match packet(&socket, &mut bytes, &mut control.0) {
             Ok(Some((link, n))) => receive(link, &bytes[..n]),
             Ok(None) => {}
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => receive(0, &[]),
@@ -92,4 +101,14 @@ pub(in crate::discovery) fn exchange(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn multicast_descriptor_closes_on_exec() {
+        let socket = listener().unwrap();
+        assert!(rustix::io::fcntl_getfd(&socket).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
+    }
 }

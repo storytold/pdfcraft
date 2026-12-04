@@ -162,16 +162,21 @@ fn square_resolutions(range: Node<'_, '_>, values: &mut Vec<u32>) {
     }
 }
 
-fn profile_dpi(profile: Node<'_, '_>) -> Vec<u32> {
+fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> Vec<u32> {
+    let applies = |n: &Node<'_, '_>| {
+        let Some(group) = n.ancestors().find(|g| scan_node(*g, "SupportedResolutions")) else { return true };
+        let mut modes = group.children().filter(|m| scan_node(*m, "ColorMode")).peekable();
+        modes.peek().is_none() || modes.any(|m| m.text().map(str::trim) == Some(colour.wire()))
+    };
     let mut values: Vec<_> = profile
         .descendants()
-        .filter(|n| scan_node(*n, "DiscreteResolution"))
+        .filter(|n| scan_node(*n, "DiscreteResolution") && applies(n))
         .filter_map(|n| {
             let x = number(n, "XResolution")?;
             (x > 0 && number(n, "YResolution") == Some(x)).then_some(x)
         })
         .collect();
-    for range in profile.descendants().filter(|n| scan_node(*n, "ResolutionRange")) {
+    for range in profile.descendants().filter(|n| scan_node(*n, "ResolutionRange") && applies(n)) {
         square_resolutions(range, &mut values);
     }
     values.sort_unstable();
@@ -219,10 +224,12 @@ impl Capabilities {
                         .into_iter()
                         .filter(|c| profile.descendants().any(|n| scan_node(n, "ColorMode") && n.text().map(str::trim) == Some(c.wire())))
                         .collect();
-                    let resolutions = profile_dpi(profile);
                     let min = (number(source, "MinWidth").unwrap_or(1), number(source, "MinHeight").unwrap_or(1));
-                    if !colours.is_empty() && !resolutions.is_empty() && width >= min.0.max(1) && height >= min.1.max(1) {
-                        profiles.push(Profile { mode, min, max: (width, height), colours, resolutions });
+                    for colour in colours {
+                        let resolutions = profile_dpi(profile, colour);
+                        if !resolutions.is_empty() && width >= min.0.max(1) && height >= min.1.max(1) {
+                            profiles.push(Profile { mode, min, max: (width, height), colours: vec![colour], resolutions });
+                        }
                     }
                 }
             }

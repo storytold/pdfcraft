@@ -219,3 +219,55 @@ fn a_flush_expires_only_old_siblings_on_the_same_link_and_family() {
     assert!(ips(&c, 1).contains(&IpAddr::from([192, 168, 1, 2])));
     assert_eq!(ips(&c, 2).len(), 3);
 }
+
+#[test]
+fn a_full_cache_accepts_an_entire_replacement_set_during_grace() {
+    let mut c = Catalog::default();
+    let start = Instant::now();
+    let record = |i| Record { name: "scan.local".into(), data: Data::Address(IpAddr::from([192, 168, 0, i])), ttl: 120, cache_flush: true };
+    for i in 1..=16 {
+        c.update(1, record(i), start);
+    }
+    let flush = start + Duration::from_secs(2);
+    for i in 17..=32 {
+        c.update(1, record(i), flush);
+    }
+    assert!(c.withdrawals_pending());
+    let key = (1, "scan.local".to_owned());
+    assert_eq!(c.hosts[&key].len(), 32);
+    c.expire(flush + Duration::from_secs(1));
+    assert!(!c.withdrawals_pending());
+    assert!((17..=32).all(|i| c.hosts[&key].contains_key(&IpAddr::from([192, 168, 0, i]))));
+}
+
+#[test]
+fn service_records_expire_and_refresh_independently() {
+    let mut c = Catalog::default();
+    let start = Instant::now();
+    let full = format!("Desk.{}", SERVICES[0]);
+    let put = |c: &mut Catalog, name: &str, data, ttl, sec| {
+        c.update(1, Record { name: name.into(), data, ttl, cache_flush: false }, start + Duration::from_secs(sec))
+    };
+    put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 4, 0);
+    let srv = Data::Service { host: "x.local".into(), port: 80 };
+    put(&mut c, &full, srv.clone(), 2, 0);
+    put(&mut c, &full, Data::Text(BTreeMap::from([("rs".into(), "custom".into())])), 1, 0);
+    assert_eq!(c.devices()[0].addresses, ["http://x.local/custom"]);
+    c.expire(start + Duration::from_secs(1));
+    assert!(c.devices()[0].addresses.is_empty());
+    assert!(c.missing().contains(&(full.to_lowercase(), TXT)));
+    c.expire(start + Duration::from_secs(2));
+    assert!(c.devices().is_empty());
+    put(&mut c, &full, srv, 6, 2);
+    c.settled = true;
+    assert_eq!(c.devices()[0].addresses, ["http://x.local/eSCL"]);
+    c.expire(start + Duration::from_secs(4));
+    assert!(c.devices().is_empty());
+    put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 5, 4);
+    assert_eq!(c.devices().len(), 1);
+    put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 0, 5);
+    assert!(c.devices().is_empty());
+    put(&mut c, SERVICES[0], Data::Pointer(full.clone()), 5, 5);
+    put(&mut c, &full, Data::Service { host: "old.local".into(), port: 9000 }, 0, 5);
+    assert_eq!(c.devices()[0].addresses, ["http://x.local/eSCL"]);
+}

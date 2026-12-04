@@ -123,5 +123,4 @@ xattr = "1.6"
 # Restart to Update screen tests.
 craft-update = { workspace = true, features = ["screen-testing"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3.27"

@@ -111,10 +111,14 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context) {
     crate::dialogs::host::open(app, dialog);
 }
 
-fn options(app: &mut PdfCraftApp, ctx: &egui::Context, caps: Capabilities, driver: Option<Capabilities>) {
+fn options(app: &mut PdfCraftApp, ctx: &egui::Context, caps: Capabilities, driver: Option<Capabilities>, network: Option<Capabilities>) {
     let dialog = HostedParamDialog::new(ctx, OPTIONS, DialogFields::new(), move |f| {
         let (settings, mut params) = settings_form(f, &caps);
-        let connection = match device::preferred(driver.as_ref().is_some_and(|c| c.supports(settings)), caps.supports(settings)) {
+        let connection = match device::preferred(
+            settings.source == Source::Duplex,
+            driver.as_ref().is_some_and(|c| c.supports(settings)),
+            network.as_ref().is_some_and(|c| c.supports(settings)),
+        ) {
             Some(device::Route::Driver) if cfg!(target_os = "linux") => tl!("Linux scanner driver (SANE)"),
             Some(device::Route::Driver) => tl!("Windows scanner driver"),
             Some(device::Route::Network) => tl!("Direct network"),
@@ -173,8 +177,9 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 app.scanner_address = Some(address);
                 app.save_settings();
                 let driver = scanner.driver_caps().cloned();
+                let network = scanner.network_caps().cloned();
                 app.network_scan.connected = Some((scanner, caps.clone()));
-                options(app, ctx, caps, driver);
+                options(app, ctx, caps, driver, network);
             }
             Ok(Outcome::ConnectionFailed { address, manual, reason }) => {
                 let address = if manual { address } else { app.scanner_address.clone().unwrap_or_default() };

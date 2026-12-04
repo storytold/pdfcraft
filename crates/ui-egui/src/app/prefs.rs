@@ -357,7 +357,9 @@ impl PdfCraftApp {
             self.text_links = on;
         }
         self.pinned.restore(&parsed(&s.pinned_folders).unwrap_or(serde_json::Value::Null));
-        self.scanner_address = s.scanner_address.clone();
+        if let Some(address) = &s.scanner_address {
+            self.scanner_address = Some(address.clone());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(value) = s.scanner_address.as_deref().and_then(|raw| serde_json::from_str::<String>(raw).ok()) {
             let driver_id = value.strip_prefix("wia:").or_else(|| value.strip_prefix("sane:"));

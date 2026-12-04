@@ -28,6 +28,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
         let mut held_transfer = None;
+        let mut last_pdf = None::<Instant>;
         let mut replies = replies.into_iter().peekable();
         let mut waiting_for_poll: Option<(std::net::TcpStream, Vec<u8>)> = None;
         while let Some(Reply(method, path, ..)) = replies.peek() {
@@ -101,6 +102,15 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 held_transfer = Some(stream);
                 continue;
             }
+            let headers = if headers == "after feeder pause" {
+                assert!(last_pdf.expect("previous document").elapsed() >= Duration::from_secs(1));
+                ""
+            } else {
+                headers
+            };
+            if path == NEXT && status == 200 {
+                last_pdf = Some(Instant::now());
+            }
             let hold_for_poll = headers == "hold for status";
             let headers = if hold_for_poll { "" } else { headers };
             let length = if headers.contains("Transfer-Encoding: chunked") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
@@ -146,6 +156,42 @@ fn capabilities_do_not_feed_paper_or_mix_source_settings() {
     assert_eq!(caps.resolutions(Source::Duplex, Colour::Gray), [300]);
     assert!(caps.resolutions(Source::Duplex, Colour::Colour).is_empty());
     assert!(caps.ticket(Settings { dpi: 100, ..duplex() }).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn resolution_groups_do_not_leak_across_colour_modes() {
+    fn group(colour: &str, min: u32, max: u32) -> String {
+        let axes = ["X", "Y"]
+            .map(|axis| format!("<s:{axis}ResolutionRange><s:Min>{min}</s:Min><s:Max>{max}</s:Max><s:Step>100</s:Step></s:{axis}ResolutionRange>"))
+            .join("");
+        format!("<s:SupportedResolutions><s:ColorMode>{colour}</s:ColorMode><s:ResolutionRange>{axes}</s:ResolutionRange></s:SupportedResolutions>")
+    }
+    let xml = caps().replace(
+        "<s:ColorMode>Grayscale8</s:ColorMode>",
+        &format!("<s:ColorMode>Grayscale8</s:ColorMode>{}{}", group("RGB24", 300, 600), group("Grayscale8", 100, 200)),
+    );
+    let caps = Capabilities::parse(&xml).unwrap();
+    assert_eq!(caps.resolutions(Source::Duplex, Colour::Gray), [100, 200, 300]);
+    assert!(caps.ticket(Settings { dpi: 600, ..duplex() }).is_err());
+    assert!(caps.ticket(Settings { dpi: 600, colour: Colour::Colour, ..duplex() }).is_ok());
+}
+
+#[test]
+fn active_gone_response_keeps_both_feeder_documents() {
+    let active=b"<ScannerStatus><AdfState>ScannerAdfEmpty</AdfState><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>";
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
+        Reply("GET", NEXT, 410, "", vec![]),
+        Reply("GET", "/eSCL/ScannerStatus", 200, "", active.to_vec()),
+        Reply("GET", NEXT, 200, "", b"%PDF-B".to_vec()),
+        Reply("GET", NEXT, 410, "", vec![]),
+        status("ScannerAdfEmpty"),
+    ]);
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
+    assert_eq!(result.documents, [b"%PDF-A", b"%PDF-B"]);
+    assert!(result.warning.is_none());
     server.join().unwrap();
 }
 
@@ -367,4 +413,20 @@ fn last_sheet_can_be_processing_after_the_tray_empties() {
     assert_eq!(result.documents, [b"%PDF-last"]);
     assert!(result.warning.is_none());
     server.join().unwrap();
+}
+
+#[test]
+fn affected_brother_feeder_waits_before_asking_for_the_back() {
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-A".to_vec()),
+        Reply("GET", NEXT, 200, "after feeder pause", b"%PDF-B".to_vec()),
+        Reply("GET", NEXT, 410, "", vec![]),
+        status("ScannerAdfEmpty"),
+    ]);
+    let caps = Capabilities::parse(&caps().replace("Office scanner", "Brother MFC-L2710DW series")).unwrap();
+    let scan = scanner.acquire(&caps, duplex(), || false, |_| {}).unwrap();
+    server.join().unwrap();
+    assert_eq!(scan.documents, [b"%PDF-A", b"%PDF-B"]);
+    assert!(scan.warning.is_none());
 }
