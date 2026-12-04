@@ -785,3 +785,31 @@ fn an_angle_saves_reopens_and_lists_with_its_three_points() {
     assert!(add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0], [100.0, 100.0]]), &meta).is_err());
     assert!(list(&d).measurements.is_empty());
 }
+#[test]
+fn an_angle_is_saved_without_a_scale() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]), &meta).unwrap();
+    let (_, dict) = annot(&d, 0, 0).unwrap();
+    assert_eq!((dict.get(b"Measure"), dict.name(b"PCMeasureKind")), (None, Some(&b"Angle"[..])));
+}
+#[test]
+fn an_angle_saved_without_a_scale_reads_back_in_degrees() {
+    // A polyline marked as an angle and carrying no `/Measure`, as another writer saves one.
+    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle         /Vertices [200 100 100 100 100 200 120 100 100 120] >>";
+    let d = fixture("", "/Annots [5 0 R]", &[angle]);
+    let listing = list(&d);
+    assert_eq!(listing.unsupported, vec![]);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!((m.reading.kind, &m.points), (Kind::Angle, &vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]));
+    close(m.reading.value, 90.0);
+}
+#[test]
+fn an_angle_saved_without_a_scale_keeps_its_points() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]), &meta).unwrap();
+    let moved = pdfcraft_annot::set_points(&mut d, 0, 0, &[[0.0, 0.0], [10.0, 10.0]], &meta);
+    assert!(moved.is_err(), "{moved:?}");
+    close(list(&d).measurements[0].reading.value, 90.0);
+}

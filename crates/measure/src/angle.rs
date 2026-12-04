@@ -3,7 +3,8 @@
 //!
 //! An angle does not change with the drawing's scale (30° on a 1:50 plan is 30°), so the scale's
 //! factors and units never touch it; only its decimal mark is used. ISO 32000-2 §12.5.6.9 names no
-//! angle intent, so the annotation carries no `/IT` and is recognised by `/PCMeasureKind /Angle`.
+//! angle intent, so the annotation carries no `/IT` and is recognised by `/PCMeasureKind /Angle`. It
+//! carries no `/Measure` either; read back, it takes its decimal mark from the scale at its first point.
 use crate::{Kind, Point, Reading, Result, Scale, check_points, distance, invalid};
 
 /// The arc is drawn in steps of this many degrees, so its chord error stays bounded whatever the

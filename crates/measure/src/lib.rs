@@ -490,7 +490,11 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         Some(it) => d.set(b"IT".to_vec(), Object::name(it)),
         None => d.set(angle::KIND_KEY.to_vec(), Object::name(angle::KIND_VALUE)),
     }
-    d.set(b"Measure".to_vec(), Object::Dict(new.scale.dictionary()?));
+    // An angle has no length, so it carries no scale: a reader applying one to its vertices would
+    // show a length.
+    if new.kind != Kind::Angle {
+        d.set(b"Measure".to_vec(), Object::Dict(new.scale.dictionary()?));
+    }
     d.set(b"Subj".to_vec(), PdfString::text(new.kind.name()));
     d.set(b"PCMeasureLabel".to_vec(), PdfString::text(&new.label));
     d.set(b"PCMeasureValue".to_vec(), PdfString::text(&info.label));
@@ -568,7 +572,9 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
 }
 
 fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
-    let scale = scale_of(doc, d, scales)?;
+    // An angle saved without `/Measure` takes its decimal mark from the scale at its first point,
+    // as it was given when drawn.
+    let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
     let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
     let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
     let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
@@ -582,6 +588,10 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
         points.truncate(3);
     }
     validate_geometry(kind, &points)?;
+    let scale = match saved {
+        Some(scale) => scale,
+        None => points.first().and_then(|at| scale_at(doc, page, *at).ok()).unwrap_or_default(),
+    };
     let reading = reading(kind, &points, &scale)?;
     Ok(Measurement {
         page,
@@ -646,6 +656,9 @@ pub fn list(doc: &Document) -> Listing {
                     continue;
                 }
                 work = work.saturating_add(n.saturating_mul(n));
+            } else if kind == Kind::Angle && !d.contains(b"Measure") {
+                // Its scale is looked up among the page's viewports.
+                work = work.saturating_add(n.max(1)).saturating_add(MAX_VIEWPORTS);
             } else {
                 work = work.saturating_add(n.max(1));
             }
