@@ -2172,6 +2172,47 @@ fn added_mixed_hebrew_greek_text_draws_greek_with_the_embedded_face() {
     assert!(tounicode.contains("039A") || tounicode.contains("03B1"), "the face maps its codes to Greek: {tounicode}");
 }
 
+/// The base font of each `PCFull*` resource on page 0, by resource name.
+fn embedded_faces_by_resource(doc: &Document) -> std::collections::BTreeMap<String, String> {
+    let p = &pdfcraft_model::pages(doc)[0];
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    fonts
+        .iter()
+        .filter(|(k, _)| k.starts_with(b"PCFull"))
+        .map(|(k, v)| {
+            let font = doc.resolve(v).as_dict().unwrap().clone();
+            (String::from_utf8_lossy(k).into_owned(), String::from_utf8_lossy(font.name(b"BaseFont").unwrap_or(b"")).into_owned())
+        })
+        .collect()
+}
+
+/// #9016 review: a second added item that needs the embedded face must not take the resource name
+/// of the first one's face and repoint it, so the first item keeps its own glyphs.
+#[test]
+fn a_second_greek_item_does_not_repoint_the_first_items_embedded_face() {
+    let mut doc = fixture();
+    if pdfcraft_fonts::document_latin_fonts(false).is_empty() {
+        eprintln!("skipping: built without a craft-fonts Latin face (set CRAFT_FONTS_DIR)");
+        return;
+    }
+    let first = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Καλημέρα".into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(first)).unwrap();
+    let before = embedded_faces_by_resource(&reopen(&doc));
+    assert!(!before.is_empty(), "the first item embeds a face");
+    let second = AddedText { rect: [72.0, 400.0, 400.0, 500.0], text: "Привет".into(), size: 14.0, bold: true, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(second)).unwrap();
+    let after = embedded_faces_by_resource(&reopen(&doc));
+    for (name, base) in &before {
+        assert_eq!(after.get(name), Some(base), "the first item's /{name} still resolves to its own face: {before:?} -> {after:?}");
+    }
+    let regular = pdfcraft_fonts::document_latin_fonts(false).into_iter().next().map(|f| f.bytes);
+    let bold = pdfcraft_fonts::document_latin_fonts(true).into_iter().next().map(|f| f.bytes);
+    if regular != bold {
+        assert_eq!(after.len(), before.len() + 1, "a different face gets its own resource: {before:?} -> {after:?}");
+    }
+}
+
 #[test]
 fn odd_hebrew_text_never_panics() {
     let mut doc = fixture();

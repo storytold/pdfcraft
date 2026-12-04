@@ -79,6 +79,7 @@ pub(super) fn draw_laid_shaped(
     let inter: Option<(String, pdfcraft_fonts::pdf::Metrics)> = if needs {
         match pdfcraft_fonts::document_latin_fonts(t.bold).into_iter().next() {
             Some(face) => {
+                seed_full_fonts(fonts, taken);
                 let name = pdfcraft_fonts::embedding::embed(doc, fonts, face.bytes, face.family).map_err(EditError::Invalid)?;
                 let font = fonts.reference(name.as_bytes()).ok_or_else(|| EditError::Invalid("the bundled face could not be added".into()))?;
                 let dict = doc.dict(&Object::Ref(font)).ok_or_else(|| EditError::Invalid("the bundled face could not be read".into()))?;
@@ -111,7 +112,8 @@ pub(super) fn draw_laid_shaped(
                     // A run WinAnsi cannot encode (Greek or Cyrillic) is drawn with the bundled Inter
                     // face; every other run stays on the standard font as before.
                     let inter_pick = inter.as_ref().filter(|_| piece_needs_inter_face(s));
-                    let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(s));
+                    // The face has no soft hyphen: draw it as a hyphen, as `draw_inter_face` does.
+                    let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(&s.replace('\u{ad}', "-")));
                     if let (Some((name, metrics)), Some(encoded)) = (inter_pick, encoded) {
                         out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
                         for &b in &encoded {
@@ -238,15 +240,26 @@ fn piece_needs_inter_face(s: &str) -> bool {
     s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
 }
 
+/// Copy the page's own `PCFull*` fonts into `fonts` before the bundled face is embedded. `embed`
+/// names a new resource by looking only at the dict it is given, so an empty dict always yields
+/// `PCFull0`, which `write` would then set over a different font the page already has under that
+/// name. Seeded, it picks a free name, or reuses an identical face already on the page.
+fn seed_full_fonts(fonts: &mut Dict, taken: &Dict) {
+    for (key, value) in taken.iter().filter(|(key, _)| key.starts_with(b"PCFull")) {
+        fonts.set(key.to_vec(), value.clone());
+    }
+}
+
 /// Draw `t` with the bundled Inter face, embedded: its real outlines, for the Latin, Greek and
 /// Cyrillic letters WinAnsiEncoding lacks. A soft hyphen is drawn as a hyphen, as the face has
 /// no glyph for it.
-fn draw_inter_face(doc: &mut Document, t: &AddedText, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
+fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
     let face = pdfcraft_fonts::document_latin_fonts(t.bold)
         .into_iter()
         .next()
         .ok_or_else(|| EditError::Invalid("this build has no bundled Latin, Greek and Cyrillic face".into()))?;
     let mut fonts = Dict::new();
+    seed_full_fonts(&mut fonts, taken);
     let name = pdfcraft_fonts::embedding::embed(doc, &mut fonts, face.bytes, face.family).map_err(EditError::Invalid)?;
     let font = fonts.reference(name.as_bytes()).ok_or_else(|| EditError::Invalid("the bundled face could not be added".into()))?;
     let dict = doc.dict(&Object::Ref(font)).ok_or_else(|| EditError::Invalid("the bundled face could not be read".into()))?;
@@ -400,7 +413,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 return Ok(DrawnItem { stream: out, resources: res, custom_rect: None });
             }
             if needs_inter_face(t) {
-                return draw_inter_face(doc, t, out);
+                return draw_inter_face(doc, t, taken, out);
             }
             res.set(b"Font".to_vec(), Object::Dict(fonts));
             let r = text_rect(t);
