@@ -1,0 +1,27 @@
+name: CLI model archives
+
+on:
+  push:
+    branches: [fredapps/1050-cli-model-archives]
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    name: Synthetic CLI archive (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: macos-latest
+            platform: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash packaging/tests/cli-models.sh ${{ matrix.platform }}
