@@ -123,7 +123,7 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::HostDirtyFn;
+pub use hooks::{HostDirtyFn, HostSaveFn};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
@@ -353,6 +353,8 @@ pub struct PdfCraftApp {
     pub reading_colors: pdfcraft_render::ReadingColors,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
+    /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.
+    pub show_rulers: bool,
     /// How far a mouse-wheel notch scrolls.
     pub scroll_speed: scroll_speed::ScrollSpeed,
     /// Preferences ▸ Invert middle-button drag: the middle button's pan or auto-scroll moves the
@@ -552,6 +554,8 @@ pub struct PdfCraftApp {
     pub unlock_prompt: Option<UnlockPrompt>,
     /// Standard, full screen with the menu bar, or full screen.
     pub screen_mode: craft::ui::shell::ScreenMode,
+    /// Saves documents through a connected embedding page instead of the browser picker.
+    pub host_save: Option<HostSaveFn>,
     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).
     pub host_dirty: Option<HostDirtyFn>,
     /// Requests from the operating system, polled at the start of every frame's logic (macOS Apple
