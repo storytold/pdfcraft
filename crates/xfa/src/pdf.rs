@@ -1129,11 +1129,6 @@ fn page_list(doc: &Document, pages: ObjRef) -> Result<Vec<ObjRef>, XfaError> {
     let mut seen: HashSet<ObjRef> = HashSet::new();
     let mut stack = vec![pages];
     while let Some(r) = stack.pop() {
-        if out.len() >= MAX_PAGES_SEARCHED {
-            return Err(XfaError::TooLarge(format!(
-                "the document's page tree holds more than {MAX_PAGES_SEARCHED} pages; its bookmarks and named destinations would not be remapped"
-            )));
-        }
         if !seen.insert(r) {
             return Err(XfaError::Malformed("the document's page tree lists a node twice".into()));
         }
@@ -1147,6 +1142,13 @@ fn page_list(doc: &Document, pages: ObjRef) -> Result<Vec<ObjRef>, XfaError> {
                 stack.push(k);
             }
         } else {
+            // The bound counts pages accepted, so a tree of exactly the bound followed by an
+            // empty node is still walked.
+            if out.len() >= MAX_PAGES_SEARCHED {
+                return Err(XfaError::TooLarge(format!(
+                    "the document's page tree holds more than {MAX_PAGES_SEARCHED} pages; its bookmarks and named destinations would not be remapped"
+                )));
+            }
             out.push(r);
         }
     }
@@ -1294,8 +1296,10 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
 /// layout dropped is pointed at the last page written (the form shrank). A destination that
 /// named a page the layout left alone, or a target that is not a page, is left alone.
 /// A bookmark list or name tree past [`MAX_PAGES_SEARCHED`], or a destination or name tree
-/// that refers to itself, is an error before anything is replaced. Returns whether `catalog`
-/// itself changed (a direct `/Dests` or `/Names`).
+/// that refers to itself, is an error. The bookmark walk is checked before anything is written,
+/// but a name or destination walk can fail after earlier ones were written, so the document may
+/// be partly remapped: a caller on a live document must treat an error as a failed layout.
+/// Returns whether `catalog` itself changed (a direct `/Dests` or `/Names`).
 fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], new: &[ObjRef]) -> Result<bool, XfaError> {
     if old.is_empty() {
         return Ok(false);
@@ -1335,14 +1339,15 @@ fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], ne
         let mut seen: HashSet<ObjRef> = HashSet::new();
         let mut stack = vec![first];
         while let Some(r) = stack.pop() {
+            // Listed twice (its /Kids and /First both name it): remapped once, and not
+            // counted against the bound again.
+            if !seen.insert(r) {
+                continue;
+            }
             if items.len() >= MAX_PAGES_SEARCHED {
                 return Err(XfaError::TooLarge(format!(
                     "the document's bookmarks hold more than {MAX_PAGES_SEARCHED} items; they would not all be remapped"
                 )));
-            }
-            // Listed twice (its /Kids and /First both name it): remapped once.
-            if !seen.insert(r) {
-                continue;
             }
             items.push(r);
             if let Some(next) = doc.get(r).as_dict().and_then(|d| d.get(b"Next")).and_then(Object::as_ref) {
@@ -2030,5 +2035,107 @@ mod tests {
         let obj = doc.get(names);
         let arr = obj.as_array().unwrap();
         assert_eq!(arr.get(1).and_then(Object::as_ref), Some(new), "the /Pages entry follows the page");
+    }
+
+    /// `old_n` old pages mapped onto `new_n` new ones, each old page named by a bookmark, a
+    /// `/Dests` entry and a `/Names` `Dests` entry; returns the page each of the three ended up on.
+    fn remap_every_kind(old_n: usize, new_n: usize) -> (Vec<ObjRef>, Vec<[Option<ObjRef>; 3]>) {
+        let mut doc = Document::new_empty();
+        let old: Vec<ObjRef> = (0..old_n).map(|_| doc.add(Object::Dict(Dict::new()))).collect();
+        let new: Vec<ObjRef> = (0..new_n).map(|_| doc.add(Object::Dict(Dict::new()))).collect();
+        let dest = |page: ObjRef| Object::Array(vec![Object::Ref(page), Object::name("Fit")]);
+        let items: Vec<ObjRef> = old
+            .iter()
+            .map(|o| {
+                let mut d = Dict::new();
+                d.set(b"Dest".to_vec(), dest(*o));
+                doc.add(Object::Dict(d))
+            })
+            .collect();
+        for (a, b) in items.iter().zip(items.iter().skip(1)) {
+            let mut d = doc.get(*a).as_dict().cloned().unwrap();
+            d.set(b"Next".to_vec(), Object::Ref(*b));
+            doc.set(*a, Object::Dict(d));
+        }
+        let mut outlines = Dict::new();
+        outlines.set(b"First".to_vec(), Object::Ref(items[0]));
+        let mut dests = Dict::new();
+        let mut names = Vec::new();
+        for (i, o) in old.iter().enumerate() {
+            dests.set(format!("d{i}").into_bytes(), dest(*o));
+            names.push(Object::String(PdfString::literal(format!("n{i}"))));
+            names.push(dest(*o));
+        }
+        let mut tree = Dict::new();
+        tree.set(b"Names".to_vec(), Object::Array(names));
+        let mut names_cat = Dict::new();
+        names_cat.set(b"Dests".to_vec(), Object::Dict(tree));
+        let mut catalog = Dict::new();
+        catalog.set(b"Outlines".to_vec(), Object::Dict(outlines));
+        catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+        catalog.set(b"Names".to_vec(), Object::Dict(names_cat));
+        remap_destinations(&mut doc, &mut catalog, &old, &new).unwrap();
+        let first = |o: &Object| o.as_array().and_then(|a| a.first()).and_then(Object::as_ref);
+        let got = (0..old_n)
+            .map(|i| {
+                let bookmark = doc.get(items[i]).as_dict().and_then(|d| d.get(b"Dest")).and_then(first);
+                let named = catalog.get(b"Dests").and_then(Object::as_dict).and_then(|d| d.get(format!("d{i}").as_bytes())).and_then(first);
+                let tree = catalog.get(b"Names").and_then(Object::as_dict).and_then(|d| d.get(b"Dests")).and_then(Object::as_dict);
+                let in_tree = tree.and_then(|t| t.get(b"Names")).and_then(Object::as_array).and_then(|a| a.get(i * 2 + 1)).and_then(first);
+                [bookmark, named, in_tree]
+            })
+            .collect();
+        (new, got)
+    }
+
+    #[test]
+    fn a_shrinking_layout_sends_the_dropped_pages_destinations_to_the_last_page() {
+        // #9027: 3 old pages, 2 new: page 0 and 1 follow by position, and page 2 (dropped)
+        // lands on the last new page, for a bookmark, a /Dests entry and a /Names entry alike.
+        let (new, got) = remap_every_kind(3, 2);
+        assert_eq!(got[0], [Some(new[0]); 3]);
+        assert_eq!(got[1], [Some(new[1]); 3]);
+        assert_eq!(got[2], [Some(new[1]); 3]);
+    }
+
+    #[test]
+    fn a_growing_layout_keeps_each_destination_on_its_own_position() {
+        // #9027: 2 old pages, 3 new: each follows its position; the extra new page is unnamed.
+        let (new, got) = remap_every_kind(2, 3);
+        assert_eq!(got[0], [Some(new[0]); 3]);
+        assert_eq!(got[1], [Some(new[1]); 3]);
+    }
+
+    #[test]
+    fn a_page_tree_of_exactly_the_bound_then_an_empty_node_is_still_walked() {
+        // The bound counts pages accepted, not nodes popped: an empty /Pages node after a
+        // full tree is not a page.
+        let mut doc = Document::new_empty();
+        let full = page_tree(&mut doc, MAX_PAGES_SEARCHED, false);
+        let empty = page_tree(&mut doc, 0, false);
+        let mut root = Dict::new();
+        root.set(b"Type".to_vec(), Object::name("Pages"));
+        root.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(full), Object::Ref(empty)]));
+        let root = doc.add(Object::Dict(root));
+        assert_eq!(page_list(&doc, root).unwrap().len(), MAX_PAGES_SEARCHED);
+    }
+
+    #[test]
+    fn a_bookmark_listed_twice_at_the_bound_is_not_a_new_item() {
+        // The item bound is for distinct items: with exactly the bound of them, the first
+        // named again by the last item's /Kids is a repeat and does not make the list too large.
+        let mut doc = Document::new_empty();
+        let old = doc.add(Object::Dict(Dict::new()));
+        let new = doc.add(Object::Dict(Dict::new()));
+        let mut catalog = bookmark_chain(&mut doc, MAX_PAGES_SEARCHED);
+        let first = catalog.get(b"Outlines").and_then(Object::as_dict).and_then(|o| o.get(b"First")).and_then(Object::as_ref).unwrap();
+        let mut last = first;
+        while let Some(next) = doc.get(last).as_dict().and_then(|d| d.get(b"Next")).and_then(Object::as_ref) {
+            last = next;
+        }
+        let mut d = doc.get(last).as_dict().cloned().unwrap();
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(first)]));
+        doc.set(last, Object::Dict(d));
+        assert!(remap_destinations(&mut doc, &mut catalog, &[old], &[new]).is_ok());
     }
 }
