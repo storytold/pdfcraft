@@ -28,9 +28,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     let Some(page) = doc.info.pages.get(current) else { return };
     let page_size = Size::new(f64::from(page.width.max(1.0)), f64::from(page.height.max(1.0)));
 
-    let field_size = {
+    let (field_size, caption_size) = {
         let env = Env::of(ui);
-        egui::vec2(env.tokens.size.rail.button, env.tokens.size.control.md)
+        // The page box takes the rail's whole width, as the zoom field does, so a four-digit page number fits.
+        (egui::vec2(ui.available_width(), env.tokens.size.control.md), env.tokens.typography.caption.size)
     };
     // Taken once, in the pass that shows the field, also while the field is not focused.
     let reselect = std::mem::take(&mut view.page_input_reselect);
@@ -64,7 +65,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     // Out of range (an empty document) reads "Page 0 of 0", never past the end.
     let shown = if current < page_count { current + 1 } else { page_count };
     let of = crate::i18n::fmt(crate::i18n::t("Page {p} of {n}"), &[("p", &shown.to_string()), ("n", &page_count.to_string())]);
-    Text::new(super::page_position(current, page_count, label)).role(TypeRole::Caption).tooltip(of).show(ui);
+    let position = super::page_position(current, page_count, label);
+    // "1488/1500" has no space to wrap at and is wider than the rail: it breaks after the slash instead.
+    let one_line =
+        ui.fonts_mut(|fonts| fonts.layout_no_wrap(position.clone(), egui::FontId::proportional(caption_size), egui::Color32::PLACEHOLDER).size().x);
+    let position = if one_line > ui.available_width() { position.replacen('/', "/\n", 1) } else { position };
+    ui.vertical_centered(|ui| Text::new(position).role(TypeRole::Caption).tooltip(of).show(ui));
 
     IconButton::command(IconId::new("chevron_left"), "view.previous_view").show(ui);
     IconButton::command(IconId::new("chevron_right"), "view.next_view").show(ui);
@@ -81,7 +87,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
 
     IconButton::command(IconId::new("zoom_in"), "view.zoom.in").show(ui);
     IconButton::command(IconId::new("zoom_out"), "view.zoom.out").show(ui);
-    IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").show(ui);
+    IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").label(crate::commands::control_label("view.fit_toggle")).show(ui);
     IconButton::command(IconId::new("rotate_cw"), "view.rotate.cw").show(ui);
 
     // The rows' marks come from the commands' checked state (the catalog), not from here.

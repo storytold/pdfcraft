@@ -6,9 +6,9 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout, Margin, Node,
-    Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke, Subform,
-    Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
+    Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -819,12 +819,14 @@ fn validate_script_of(validate_el: Option<XmlNode>) -> Option<Script> {
 
 /// Whether a subform starts on a new page (`breakBefore`, or the deprecated `break` element's
 /// `before`, to a page or content area) and whether it ends its page (`breakAfter`, or `break`'s
-/// `after`), with the page or content area each break names, if any.
+/// `after`), with the page or content area each break names, if any, and how each moves on.
 struct PageBreaks {
     before: bool,
     after: bool,
     before_target: Option<String>,
     after_target: Option<String>,
+    before_mode: BreakMode,
+    after_mode: BreakMode,
 }
 
 fn page_breaks(n: XmlNode) -> PageBreaks {
@@ -832,11 +834,28 @@ fn page_breaks(n: XmlNode) -> PageBreaks {
     // A break to a page or content area. With no targetType, the default is `auto`: "layout
     // continues using the current layout container" (XFA 3.3 p. 638), so no break.
     let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
-    let break_target = |name: &str, break_attr: &str, target_attr: &str| -> Option<String> {
-        children(n, name)
-            .filter(|b| is_page_target(b.attribute("targetType")))
-            .find_map(|b| non_empty(b.attribute("target")))
-            .or_else(|| child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))))
+    // The break element of kind `name` that applies: the first to a page or content area. Its
+    // target and its mode are read from it together, so neither comes from another element.
+    let break_el = |name: &'static str| {
+        children(n, name).find(|b| match b.attribute("targetType") {
+            Some(t) => t == "pageArea" || t == "contentArea",
+            None => non_empty(b.attribute("target")).is_some(),
+        })
+    };
+    let break_target = |name: &'static str, break_attr: &str, target_attr: &str| -> Option<String> {
+        match break_el(name) {
+            Some(b) => non_empty(b.attribute("target")),
+            None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+        }
+    };
+    // How the break element the flags read moves on.
+    let break_mode = |name: &'static str, legacy: &str| -> BreakMode {
+        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
+        match break_el(name) {
+            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
+            None => child(n, "break")
+                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
+        }
     };
     // The deprecated `break` element says both in its `before` and `after` attributes (pp. 632-633).
     let legacy = |side: &str| child(n, "break").is_some_and(|b| b.attribute(side).is_some_and(|v| v == "pageArea" || v == "contentArea"));
@@ -847,6 +866,8 @@ fn page_breaks(n: XmlNode) -> PageBreaks {
         after: break_to_page("breakAfter") || after_target.is_some() || legacy("after"),
         before_target,
         after_target,
+        before_mode: break_mode("breakBefore", "before"),
+        after_mode: break_mode("breakAfter", "after"),
     }
 }
 
@@ -996,6 +1017,7 @@ pub(crate) fn restyle_from(node: &mut Node, x: XmlNode, touched: &dyn Fn(&str) -
                 let breaks = page_breaks(x);
                 (s.break_before_page, s.break_after_page) = (breaks.before, breaks.after);
                 (s.break_before_target, s.break_after_target) = (breaks.before_target, breaks.after_target);
+                (s.break_before_mode, s.break_after_mode) = (breaks.before_mode, breaks.after_mode);
             }
         }
         Node::Area(_) | Node::Draw(_) => {}
@@ -1137,6 +1159,10 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
             })
             .take(MAX_CONTENT_AREAS + 1)
             .collect();
+        let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
+            .take(MAX_CONTENT_AREAS)
+            .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
+            .collect();
         if content.len() > MAX_CONTENT_AREAS {
             content.truncate(MAX_CONTENT_AREAS);
             // Said once however many warnings came before: other warnings fill the shared cap of
@@ -1162,6 +1188,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
             width,
             height,
             content,
+            content_names,
             items,
             occur_max,
             occur_min,
@@ -1215,6 +1242,8 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         set: false,
         column_widths,
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
+        break_before_mode: breaks.before_mode,
+        break_after_mode: breaks.after_mode,
     }
 }
 
