@@ -61,7 +61,8 @@ fn kind_of(id: &str) -> CommandKind {
         | "view.side_panel"
         | "view.tools_pane"
         | "view.split"
-        | "view.rulers" => CommandKind::Toggle,
+        | "view.rulers"
+        | "view.loupe" => CommandKind::Toggle,
         _ => CommandKind::Command,
     }
 }
@@ -255,6 +256,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.side_panel" => app.right().is_some(),
         "view.tools_pane" => app.left_open(),
         "view.split" => app.panes.split.is_some(),
+        "view.loupe" => app.loupe.is_some(),
         "view.theme.system" => app.theme_preference == ModeChoice::System,
         "view.theme.light" => app.theme_preference == ModeChoice::Light,
         "view.theme.dark" => app.theme_preference == ModeChoice::Dark,
