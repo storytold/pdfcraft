@@ -1015,6 +1015,30 @@ pub fn shell(xdp: &str) -> Vec<u8> {
     assemble(objs)
 }
 
+/// [`shell`] with bookmarks and named destinations that name the placeholder page: a
+/// `/Outlines` item with a `/Dest`, one with a `GoTo` action, a `/Dests` entry, and a
+/// `/Names` tree entry, all at the page.
+pub fn dests_shell(xdp: &str) -> Vec<u8> {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA 5 0 R /Fields [] >> /Outlines 6 0 R /Dests 7 0 R /Names 8 0 R >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+        b"<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 700 Td (Please wait...) Tj ET\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+        b"<< /Type /Outlines /Count 2 /First 9 0 R /Last 10 0 R >>".to_vec(),
+        b"<< /top 11 0 R >>".to_vec(),
+        b"<< /Dests 12 0 R >>".to_vec(),
+        b"<< /Title (Top) /Parent 6 0 R /Next 10 0 R /Dest [3 0 R /Fit] >>".to_vec(),
+        b"<< /Title (Go) /Parent 6 0 R /Prev 9 0 R /A 13 0 R >>".to_vec(),
+        b"[3 0 R /Fit]".to_vec(),
+        b"<< /Names [(end) 14 0 R] >>".to_vec(),
+        b"<< /S /GoTo /D [3 0 R /Fit] >>".to_vec(),
+        b"[3 0 R /Fit]".to_vec(),
+    ];
+    assemble(objs)
+}
+
 /// [`shell`] with usage rights: the catalog's `/Perms` holds a `/UR3` signature (a stand-in
 /// dictionary, nothing verifies it), beside `others` (`/DocMDP 6 0 R`, say: object 6 is a
 /// signature dictionary too). `indirect` puts `/Perms` in an object of its own.

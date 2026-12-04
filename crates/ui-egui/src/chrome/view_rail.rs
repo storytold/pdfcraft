@@ -17,6 +17,10 @@ use crate::PdfCraftApp;
 
 /// Shows the rail's view cluster; nothing without an active document or a current page to view.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui));
+}
+
+fn controls(app: &mut PdfCraftApp, ui: &mut Ui) {
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let page_count = doc.info.pages.len();
@@ -39,6 +43,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     let (field_rect, _) = ui.allocate_exact_size(field_size, egui::Sense::hover());
     let edit = TextField::new("Current page", Bind::bound(&mut view.page_input))
         .id(input_id)
+        .centred()
         .select_on_focus()
         .select_all(reselect)
         .submits()
