@@ -14,6 +14,7 @@ use crate::text::{Face, Family, Span};
 
 mod common;
 mod strip;
+mod widgets;
 
 pub use common::jpeg_size;
 pub(crate) use common::rounded;
@@ -1138,6 +1139,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
             r
         }
     };
+    let kept_widgets = widgets::capture(doc, &catalog, pages_ref);
     // Pictures embedded by earlier passes, from the pages this pass replaces.
     let images = earlier_images(doc, pages_ref);
     let (signed, taken) = existing_fields(doc, &catalog);
@@ -1182,7 +1184,8 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     for (node, kids) in nodes {
         em.doc.update_dict(node, |d| d.set(b"Kids".to_vec(), Object::Array(kids.iter().map(|r| Object::Ref(*r)).collect())))?;
     }
-    let Emitter { doc, fields, field_count, warnings, groups, used, .. } = em;
+    let Emitter { doc, fields, field_count, mut warnings, groups, used, .. } = em;
+    kept_widgets.restore(doc, &kids, &mut warnings)?;
     let drawn: Vec<ObjRef> = groups.iter().zip(used).filter(|(_, u)| *u).filter_map(|(g, _)| *g).collect();
     if !drawn.is_empty() {
         catalog_changed |= register_groups(doc, &mut catalog, &groups, used)?;
