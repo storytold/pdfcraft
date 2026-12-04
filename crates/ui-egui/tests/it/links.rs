@@ -22,8 +22,12 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 #[test]
 fn home_community_card_closes_for_this_run() {
     let mut h = harness(|_| {});
-    h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community");
-    h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community").get_by_label("Close").click();
+    let card = h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community");
+    let close = card.get_by_label("Close");
+    let close_rect = close.rect();
+    let end_gap = card.rect().right() - close_rect.right();
+    assert!(end_gap >= 0.0 && end_gap < close_rect.width(), "Close sits just inside the card's trailing edge");
+    close.click();
     h.run_steps(2);
     assert!(h.state().community_card_closed);
     assert!(h.query_by_label("Join the ArtCraft community").is_none());
