@@ -20,7 +20,7 @@ use craft::platform::autosave::Autosave;
 use craft::platform::autosave::RecoveryStore;
 use craft::platform::clipboard::Clipboard;
 use craft::platform::open::FileIntake;
-use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::runtime::env::{RootEnv, Scale, WheelSpeed};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::shell::embed;
 
@@ -309,7 +309,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
-            window_narrow: false,
+            default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
             right_panel_closed: false,
@@ -328,6 +328,7 @@ impl PdfCraftApp {
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
+            show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,
@@ -377,6 +378,8 @@ impl PdfCraftApp {
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
+            #[cfg(target_os = "windows")]
+            window_frame: None,
             startup_time: None,
             show_secured_notice: true,
             text_links: true,
@@ -414,6 +417,7 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            host_save: None,
             host_dirty: None,
             os_events: None,
             close_guard: None,
@@ -593,11 +597,16 @@ impl PdfCraftApp {
             .mode(self.theme_preference)
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
-            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
+            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
+            // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
+            .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
         if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
+        // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.
+        #[cfg(windows)]
+        root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document

@@ -21,14 +21,11 @@ pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfc
         return;
     }
     let text = units.size(f64::from(page.width), f64::from(page.height));
-    // PLAN: a card notice is the framework's floating label with no interaction; its own surface padding is the inset.
-    // Shrink-wrapped to its text, a little in from the corner, as production's pill sits.
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let wide = ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x + 40.0;
-    let corner = egui::Rect::from_min_max(
-        egui::pos2(body.rect.min.x + 10.0, body.rect.min.y),
-        egui::pos2(body.rect.min.x + 10.0 + wide, body.rect.max.y - 10.0),
-    );
+    // The card measures its own text and surface padding in the active theme. Give it the
+    // available document width instead of guessing that width with egui's unrelated Body font.
+    let left = (body.rect.min.x + 10.0).min(body.rect.max.x);
+    let right = (body.rect.max.x - 10.0).max(left);
+    let corner = egui::Rect::from_min_max(egui::pos2(left, body.rect.min.y), egui::pos2(right, (body.rect.max.y - 10.0).max(body.rect.min.y)));
     let builder = egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::bottom_up(egui::Align::Min)).sense(egui::Sense::hover());
     ui.scope_builder(builder, |ui| {
         Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
