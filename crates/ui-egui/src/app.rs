@@ -32,6 +32,8 @@ mod frame;
 mod input;
 mod keys;
 mod links;
+#[cfg(any(target_os = "macos", test))]
+mod metal_fullscreen;
 pub(crate) mod picks;
 mod prefs;
 // Reloading a document whose file changed on disk; the web watches no files.
@@ -39,6 +41,8 @@ mod prefs;
 pub(crate) mod reload;
 pub mod settings;
 mod window;
+#[cfg(target_os = "macos")]
+pub(crate) use metal_fullscreen::MetalFullscreen;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use files::same_file;
@@ -309,7 +313,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
-            window_narrow: false,
+            default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
             right_panel_closed: false,
@@ -381,6 +385,8 @@ impl PdfCraftApp {
             #[cfg(target_os = "windows")]
             window_frame: None,
             startup_time: None,
+            #[cfg(target_os = "macos")]
+            metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -604,6 +610,9 @@ impl PdfCraftApp {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
+        // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.
+        #[cfg(windows)]
+        root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document
@@ -787,6 +796,8 @@ impl eframe::App for PdfCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
+        #[cfg(target_os = "macos")]
+        self.metal_fullscreen.apply(ui.ctx(), frame);
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
