@@ -44,6 +44,26 @@ fn home_shows_welcome_and_tools() {
     assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
 }
 
+#[test]
+fn open_lines_up_with_the_document_tab_strip() {
+    let h = harness(|_| {});
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let strip = h.get_by_label("Documents").rect();
+    assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+}
+
+#[test]
+fn open_lines_up_with_the_document_tab_when_a_file_is_open() {
+    let h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let strip = h.get_by_label("Documents").rect();
+    let tab = h.get_by_role_and_label(egui::accesskit::Role::Tab, "fixture.pdf").rect();
+    assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+    assert!((open.center().y - tab.center().y).abs() <= 1.0, "Open {open:?} is off the tab {tab:?}");
+}
+
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
 #[test]
 fn app_start_registers_its_icons() {
@@ -56,6 +76,22 @@ fn app_start_registers_its_icons() {
 /// A side string of the control state's `side_panels` (`tools_side`, `rail_side`).
 fn side(h: &mut Harness<'static, PdfCraftApp>, key: &str) -> String {
     pdfcraft_ui_egui::side_panels::state(h.state())[key].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn page_controls_full_screen_button_enters_full_screen() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.run_steps(3);
+    let zoom_out = h.get_by_label("Zoom out").rect();
+    let full_screen = h.get_by_label("Full screen mode");
+    assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
+    // The pinned icon toggle omits the AccessKit property in its unpressed state.
+    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    full_screen.click();
+    h.run_steps(2);
+    assert!(h.state().full_screen());
+    // Full-screen reading shows the document body alone, so the rail is hidden while on.
+    assert!(h.query_by_label("Full screen mode").is_none());
 }
 
 /// The side panel the workspace has open, as `ui.state` reports it (`side_panel`).
@@ -184,6 +220,180 @@ fn home_removes_one_recent_file_or_clears_them_all() {
     assert!(h.state().recent.is_empty(), "Clear empties the list");
     h.get_by_label_contains("Files you open in PdfCraft appear here");
     assert!(h.query_by_label("Clear Recent Files").is_none(), "and goes away with nothing left to clear");
+}
+
+fn tools_dock(height: f32) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "tools.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    h.set_size(egui::vec2(1400.0, height));
+    h.run_steps(4);
+    h
+}
+
+fn tool_row<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by(move |node| {
+        node.role() == egui::accesskit::Role::ListItem
+            && node.label().is_some_and(|name| name == label || name.strip_prefix(label).is_some_and(|tail| tail.starts_with(',')))
+    })
+}
+
+#[test]
+fn tool_details_return_to_all_tools_by_keyboard_and_accessibility() {
+    use pdfcraft_ui_egui::{LeftPanel, Mode};
+    let mut h = tools_dock(900.0);
+    for accessibility in [false, true] {
+        tool_row(&h, "Add a stamp").click();
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::Tool("stamp")));
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+        let back = h.get_by_label("Back to all tools");
+        if accessibility {
+            back.click_accesskit();
+        } else {
+            back.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::AllTools));
+        tool_row(&h, "Add a stamp");
+    }
+    // The workspace tabs already provide the route out of their own tool panels.
+    for mode in ["edit", "convert", "sign"] {
+        h.set_option("mode", mode).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 0, "{mode} workspace");
+    }
+}
+
+fn tools_dock_rect(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+    let header = h.get_by_label("Close All tools").rect();
+    let first = tool_row(h, "Export a PDF").rect();
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape) if shape.rect.contains_rect(first) && shape.rect.contains_rect(header) => Some(shape.rect),
+            _ => None,
+        })
+        .min_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the Tools dock surface around its header and first row")
+}
+
+/// The framework paints scrollbar parts, so find the narrow, rounded vertical bar on the end of the dock.
+fn tools_scrollbar(h: &Harness<'static, PdfCraftApp>, dock: egui::Rect) -> Option<egui::Rect> {
+    let header = h.get_by_label("Close All tools").rect();
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape)
+                if shape.corner_radius.ne > 0
+                    && shape.rect.height() > shape.rect.width() * 5.0
+                    && shape.rect.width() > 1.0
+                    && shape.rect.left() >= header.right()
+                    && shape.rect.top() >= header.bottom()
+                    && dock.contains_rect(shape.rect) =>
+            {
+                Some(shape.rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+}
+
+fn wheel_down_tools(h: &mut Harness<'static, PdfCraftApp>, over: egui::Pos2, distance: f32) {
+    support::input::one_frame(
+        h,
+        [
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -distance),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ],
+    );
+    h.run_steps(3);
+}
+
+#[test]
+fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let header = h.get_by_label("Close All tools").rect();
+    let row = tool_row(&h, "Export a PDF").rect();
+    let over = row.center();
+    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
+    let collapsed_row = tool_row(&h, "Use a certificate").rect();
+    let collapsed_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the collapsed list's overflow");
+    assert!(collapsed_row.right() <= collapsed_bar.left(), "the collapsed row clears the scrollbar");
+
+    h.get_by_label("View more").click();
+    h.run_steps(4);
+    assert!(h.state().all_tools_expanded);
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    let last_tool = pdfcraft_engine::catalog::TOOL_GROUPS.last().unwrap().label;
+    let last = tool_row(&h, last_tool).rect();
+    assert!(dock.contains_rect(last) && dock.contains_rect(h.get_by_label("View less").rect()), "the wheel reaches the end of the expanded list");
+    let expanded_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the expanded list's overflow");
+    assert!(last.right() <= expanded_bar.left(), "the last row clears the scrollbar");
+    assert_eq!(h.get_by_label("Close All tools").rect(), header, "the dock header stays fixed");
+
+    h.get_by_label("View less").click();
+    h.run_steps(4);
+    assert!(!h.state().all_tools_expanded);
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "collapsing clamps the scroll position to the shorter list");
+}
+
+#[test]
+fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
+    let target = "Redact a PDF";
+    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    tool_row(&h, first).focus();
+    h.run_steps(2);
+    assert!(tool_row(&h, first).is_focused());
+    let list_focus = h.ctx.memory(|m| m.focused()).expect("the list owns egui keyboard focus");
+    for group in pdfcraft_engine::catalog::TOOL_GROUPS.iter().skip(1) {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        if group.label == target {
+            break;
+        }
+    }
+    // Craft gives keyboard focus to the list and delegates its accessible focus to the current row.
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(list_focus));
+    assert!(tool_row(&h, target).is_focused(), "the keys move focus to the target row");
+    assert!(dock.contains_rect(tool_row(&h, target).rect()), "keyboard focus brings the row into view");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("redact"));
+}
+
+#[test]
+fn tall_tools_dock_keeps_even_margins_without_a_scrollbar() {
+    let mut h = tools_dock(1200.0);
+    let dock = tools_dock_rect(&h);
+    let first_row = tool_row(&h, "Export a PDF").rect();
+    let left = first_row.left() - dock.left();
+    let right = dock.right() - first_row.right();
+    assert!((left - right).abs() <= 1.0, "a fitting list has even side margins");
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()));
+    assert!(tools_scrollbar(&h, dock).is_none(), "a fitting collapsed list has no scrollbar");
+    h.get_by_label("View more").click();
+    h.run_steps(4);
+    assert!(h.state().all_tools_expanded);
+    assert!(dock.contains_rect(h.get_by_label("View less").rect()));
+    assert!(tools_scrollbar(&h, dock).is_none(), "a fitting expanded list has no scrollbar");
+    assert_eq!(tool_row(&h, "Export a PDF").rect(), first_row, "expanding a fitting list leaves its first row in place");
 }
 
 #[test]
@@ -743,6 +953,52 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
     let open = h.get_by_label("Open…").rect();
     let discord = h.get_by_label("Discord").rect();
     assert!(open.left() > 0.0 && open.right() <= discord.left(), "Open {open:?} stays in sight left of Discord {discord:?}");
+}
+
+#[test]
+fn the_wheel_reveals_overflowing_document_tabs_without_switching_documents() {
+    use egui::accesskit::Role;
+    const COUNT: usize = 20;
+    let name = |i: usize| format!("Statement {i:02} for the office records, scanned.pdf");
+    let mut h = harness(move |app| {
+        for i in 0..COUNT {
+            app.open_bytes(&egui::Context::default(), &name(i), None, FIXTURE.to_vec()).unwrap();
+        }
+    });
+    h.get_by_role_and_label(Role::Tab, &name(0)).click();
+    h.run_steps(4);
+    let active = h.state().views[0].id;
+    let visible = |h: &Harness<'static, PdfCraftApp>| -> Vec<usize> {
+        (0..COUNT).filter(|&i| h.query_by_role_and_label(Role::Tab, &name(i)).is_some()).collect()
+    };
+    let before = visible(&h);
+    assert!(before.contains(&0) && before.len() < COUNT);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs");
+    let over = h.get_by_role_and_label(Role::Tab, &name(0)).rect().center();
+    h.hover_at(over);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(4);
+    let after = visible(&h);
+    assert!(!after.contains(&0), "the active document's tab can move out of sight");
+    let revealed = after.into_iter().find(|i| !before.contains(i)).expect("a previously hidden tab is visible");
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs").click();
+    h.run_steps(3);
+    h.get_by_label(&name(0)); // The active document still appears in the overflow menu.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let expected = h.state().views[revealed].id;
+    h.get_by_role_and_label(Role::Tab, &name(revealed)).click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(expected));
 }
 
 #[test]
@@ -1951,6 +2207,41 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.get_by_label("Cancel");
 }
 
+/// #8989: the editable page label is centred in its rail field without changing navigation,
+/// and the page-size hint has room for its whole text inside the document area.
+#[test]
+fn page_rail_value_is_centred_and_page_size_hint_fits() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let page_field = |h: &Harness<'static, PdfCraftApp>| h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    let check = |h: &Harness<'static, PdfCraftApp>, value: &str| {
+        let field = page_field(h);
+        let text = painted_text(h).into_iter().find(|(s, _, r)| s == value && field.contains_rect(*r)).expect("the page value is painted");
+        assert!(!text.1 && (text.2.center().x - field.center().x).abs() <= 3.0, "{text:?} in {field:?}");
+        assert!((text.2.center().y - field.center().y).abs() <= 2.0, "{text:?} in {field:?}");
+    };
+    check(&h, "1");
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).type_text("2");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 1, "the centred field still navigates");
+    check(&h, "2");
+
+    let area = h.state().views[0].viewport_rect();
+    let size = {
+        let app = h.state();
+        let p = &app.session.get(app.views[0].id).unwrap().info.pages[1];
+        app.units.size(f64::from(p.width), f64::from(p.height))
+    };
+    h.event(egui::Event::PointerMoved(area.left_bottom() + egui::vec2(80.0, -80.0)));
+    h.run_steps(3);
+    let text = painted_text(&h).into_iter().find(|(s, _, _)| s == &size).expect("the page size is painted");
+    assert!(!text.1 && area.contains_rect(text.2), "whole size {text:?} inside {area:?}");
+}
+
 /// #3282: in a short window the rail's panel buttons scroll above the page navigation instead of
 /// being drawn under the page number field.
 #[test]
@@ -2205,14 +2496,24 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
 
 #[test]
 fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Windows);
+}
+
+#[test]
+fn unused_document_tab_space_moves_and_zooms_the_macos_inset_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Mac);
+}
+
+fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::policy::Os) {
     use craft::ui::testing::windows::set_os;
-    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
+    use craft::window::policy::{self, Backend, Desktop, Runtime, TitleBarPref, WindowKind};
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
-        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let frame = policy::decide(os, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        assert!(os != policy::Os::Mac || matches!(frame.frame, policy::Frame::Inset(_)), "macOS draws an inset title bar");
         let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
         craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
-        set_os(&cc.egui_ctx, Os::Windows);
+        set_os(&cc.egui_ctx, os);
         crate::control::new_app()
     });
     h.run_steps(6);
@@ -2236,4 +2537,38 @@ fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
     support::input::one_frame(&mut h, [button(true)]);
     support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
     assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::StartDrag));
+}
+
+/// #8999: the reader, rather than the zoom spin button, gets keys after a click beside a page.
+#[test]
+fn clicking_blank_page_view_returns_keyboard_from_zoom() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "50").unwrap();
+    });
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "zoom keeps intentional focus without a click");
+    let (area, pages) = {
+        let app = h.state();
+        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
+    };
+    let p = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the pasteboard click leaves the zoom editor");
+    let before = h.state().views[0].view.zoom;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].view.zoom, before, "reader keys do not edit zoom");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").is_focused(), "other controls retain intentional focus");
 }
