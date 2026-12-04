@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use roxmltree::Node;
 
 const SCAN: &str = "http://schemas.hp.com/imaging/escl/2011/05/03";
@@ -58,7 +61,7 @@ pub(crate) struct Profile {
     pub(crate) min: (u32, u32),
     pub(crate) max: (u32, u32),
     pub(crate) colours: Vec<Colour>,
-    pub(crate) resolutions: Vec<u32>,
+    pub(crate) resolutions: Arc<[u32]>,
 }
 
 impl Profile {
@@ -213,10 +216,16 @@ impl Capabilities {
             .filter(|n| scan_node(*n, "SettingProfile"))
             .filter_map(|n| n.attribute("name").or_else(|| n.attribute("id")).map(|id| (id, n)))
             .collect();
+        let mut parsed = HashMap::new();
         let mut profiles = Vec::new();
         for (name, mode) in [("PlatenInputCaps", Source::Glass), ("AdfSimplexInputCaps", Source::Feeder), ("AdfDuplexInputCaps", Source::Duplex)] {
             for source in root.descendants().filter(|n| scan_node(*n, name)) {
                 let (Some(width), Some(height)) = (number(source, "MaxWidth"), number(source, "MaxHeight")) else { continue };
+                let min = (number(source, "MinWidth").unwrap_or(1), number(source, "MinHeight").unwrap_or(1));
+                if width < min.0.max(1) || height < min.1.max(1) {
+                    continue;
+                }
+                let mut seen = HashSet::new();
                 for profile in source.descendants().filter(|n| scan_node(*n, "SettingProfile")) {
                     let profile = if let Some(id) = profile.attribute("ref") {
                         let Some(target) = named.get(id) else { continue };
@@ -224,23 +233,28 @@ impl Capabilities {
                     } else {
                         profile
                     };
-                    let pdf = profile.descendants().any(|n| {
-                        (n.has_tag_name((PWG, "DocumentFormat")) || scan_node(n, "DocumentFormatExt"))
-                            && n.text().map(str::trim) == Some("application/pdf")
-                    });
-                    if !pdf {
+                    if !seen.insert(profile.id()) {
                         continue;
                     }
-                    let colours: Vec<_> = [Colour::Colour, Colour::Gray, Colour::Mono]
-                        .into_iter()
-                        .filter(|c| profile.descendants().any(|n| scan_node(n, "ColorMode") && n.text().map(str::trim) == Some(c.wire())))
-                        .collect();
-                    let min = (number(source, "MinWidth").unwrap_or(1), number(source, "MinHeight").unwrap_or(1));
-                    for colour in colours {
-                        let resolutions = profile_dpi(profile, colour);
-                        if !resolutions.is_empty() && width >= min.0.max(1) && height >= min.1.max(1) {
-                            profiles.push(Profile { mode, min, max: (width, height), colours: vec![colour], resolutions });
+                    let settings = parsed.entry(profile.id()).or_insert_with(|| {
+                        let pdf = profile.descendants().any(|n| {
+                            (n.has_tag_name((PWG, "DocumentFormat")) || scan_node(n, "DocumentFormatExt"))
+                                && n.text().map(str::trim) == Some("application/pdf")
+                        });
+                        if !pdf {
+                            return Vec::new();
                         }
+                        [Colour::Colour, Colour::Gray, Colour::Mono]
+                            .into_iter()
+                            .filter(|c| profile.descendants().any(|n| scan_node(n, "ColorMode") && n.text().map(str::trim) == Some(c.wire())))
+                            .filter_map(|colour| {
+                                let dpi = profile_dpi(profile, colour);
+                                (!dpi.is_empty()).then(|| (colour, Arc::<[u32]>::from(dpi)))
+                            })
+                            .collect()
+                    });
+                    for (colour, dpi) in settings.iter() {
+                        profiles.push(Profile { mode, min, max: (width, height), colours: vec![*colour], resolutions: dpi.clone() });
                     }
                 }
             }

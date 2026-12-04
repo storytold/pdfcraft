@@ -133,7 +133,13 @@ impl WindowsScanner {
             [Colour::Colour, Colour::Gray, Colour::Mono].into_iter().filter(|c| cfg.IsColorModeSupported(color(*c)).unwrap_or(false)).collect();
         let min = extent(cfg.MinScanArea()?);
         let max = extent(cfg.MaxScanArea()?);
-        Ok((!colours.is_empty() && !resolutions.is_empty() && max.0 > 0 && max.1 > 0).then_some(Profile { mode, min, max, colours, resolutions }))
+        Ok((!colours.is_empty() && !resolutions.is_empty() && max.0 > 0 && max.1 > 0).then_some(Profile {
+            mode,
+            min,
+            max,
+            colours,
+            resolutions: resolutions.into(),
+        }))
     }
 
     fn configure(&self, s: Settings) -> Result<(ImageScannerScanSource, ImageScannerFormat, f64), String> {
@@ -289,16 +295,13 @@ impl WindowsJob {
             }
             std::thread::sleep(Duration::from_millis(60));
         }
-        if stopping && !scan.files.is_empty() {
-            return Ok(scan);
-        }
-        match job.GetResults() {
-            Ok(result) => {
-                let ordered = result.ScannedFiles().map_err(|e| e.to_string())?;
-                let count = ordered.Size().map_err(|e| e.to_string())?;
+        match job.GetResults().and_then(|r| r.ScannedFiles()).and_then(|list| Ok((list.Size()?, list))) {
+            Ok((count, ordered)) => {
                 report(ScanEvent::WindowsTransfer { files: count, bytes: last.1 });
                 if count > 0 {
-                    // A completed operation supplies the driver's authoritative file order.
+                    // Windows completed before cancellation. Replace the provisional snapshot in driver order.
+                    scan.files.clear();
+                    scan.warning = None;
                     if count > 512 {
                         scan.warning = Some("The scan reached the file limit.".into());
                     }

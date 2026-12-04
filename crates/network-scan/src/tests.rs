@@ -157,7 +157,22 @@ fn named_profile_keeps_the_referring_duplex_area() {
     let xml = xml
         .replace(&xml[start..end], "<s:SettingProfile ref=\"shared\"/>")
         .replace("</s:ScannerCapabilities>", &format!("{definition}</s:ScannerCapabilities>"));
-    assert!(Capabilities::parse(&xml).unwrap().supports(duplex()));
+    let xml = xml.replace(
+        "<s:AdfDuplexInputCaps><s:MaxWidth>2550</s:MaxWidth><s:MaxHeight>4200",
+        "<s:AdfDuplexInputCaps><s:MaxWidth>2600</s:MaxWidth><s:MaxHeight>4400",
+    );
+    let reference = "<s:SettingProfile ref=\"shared\"/>";
+    let xml = xml.replace(reference, &reference.repeat(3)).replacen("</s:SettingProfiles>", &format!("{reference}</s:SettingProfiles>"), 1);
+    let caps = Capabilities::parse(&xml).unwrap();
+    let mut duplex_profiles = caps.profiles.iter().filter(|p| p.mode == Source::Duplex);
+    let duplex_dpi = &duplex_profiles.next().unwrap().resolutions;
+    assert!(duplex_profiles.next().is_none());
+    assert!(caps.profiles.iter().any(|p| p.mode == Source::Glass && std::sync::Arc::ptr_eq(duplex_dpi, &p.resolutions)));
+    let ticket = caps.ticket(Settings { paper: Paper::Full, ..duplex() }).unwrap();
+    let doc = roxmltree::Document::parse(&ticket).unwrap();
+    for (name, expected) in [("Width", "2600"), ("Height", "4400")] {
+        assert!(doc.descendants().any(|n| n.tag_name().name() == name && n.text() == Some(expected)));
+    }
 }
 
 #[test]
@@ -260,6 +275,14 @@ fn temporary_missing_document_during_active_feeder_does_not_drop_the_back() {
         status("ScannerAdfEmpty"),
         Reply("GET", NEXT, 404, "", vec![]),
         status("ScannerAdfEmpty"),
+        Reply("GET", NEXT, 404, "", vec![]),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
     ]);
     let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(result.documents, [b"%PDF-A", b"%PDF-B"]);
@@ -321,6 +344,14 @@ fn both_sides_arrive_in_device_order_once() {
         status("ScannerAdfEmpty"),
         Reply("GET", NEXT, 404, "", vec![]),
         status("ScannerAdfEmpty"),
+        Reply("GET", NEXT, 404, "", vec![]),
+        Reply(
+            "GET",
+            "/eSCL/ScannerStatus",
+            200,
+            "",
+            b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec(),
+        ),
     ]);
     let complete = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
     assert_eq!(complete.documents, [b"%PDF-front".to_vec(), b"%PDF-back".to_vec()]);

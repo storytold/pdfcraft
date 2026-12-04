@@ -129,7 +129,7 @@ impl Mode {
         let units = |mm: f64| (mm * 300.0 / 25.4).round() as u32;
         // A driver without cropping offers Full only. It receives no geometry arguments.
         let (min, max) = area.map_or(((0, 0), (0, 0)), |[w, h]| ((units(w.0), units(h.0)), (units(w.1), units(h.1))));
-        Some(Self { profile: Profile { mode: source, min, max, colours: vec![colour], resolutions }, args, dpi_flags, area })
+        Some(Self { profile: Profile { mode: source, min, max, colours: vec![colour], resolutions: resolutions.into() }, args, dpi_flags, area })
     }
 }
 

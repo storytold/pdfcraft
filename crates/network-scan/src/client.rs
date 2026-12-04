@@ -40,6 +40,11 @@ pub struct Scanner {
     agent: Agent,
 }
 
+struct JobLocation {
+    endpoint: Url,
+    reported: Url,
+}
+
 /// A feeder can jam after delivering documents. Keep the complete transfers and explain how the job ended.
 #[derive(Debug, Default)]
 pub struct Acquisition {
@@ -137,8 +142,8 @@ impl Scanner {
         Capabilities::parse(&self.xml("ScannerCapabilities")?)
     }
 
-    fn job_location(&self, location: &str) -> Result<Url, String> {
-        let jobs = self.endpoint("ScanJobs/")?;
+    fn job_location(&self, location: &str) -> Result<JobLocation, String> {
+        let mut jobs = self.endpoint("ScanJobs/")?;
         let url = if location.trim().is_empty() {
             return Err("The scanner returned an empty job location.".into());
         } else if !location.contains('/') && !location.contains(':') {
@@ -159,7 +164,8 @@ impl Scanner {
             return Err("The scanner returned a job location outside its scan service.".into());
         }
         // Only the validated identifier is used, even if the device reported a different hostname.
-        jobs.join(suffix).map_err(|e| e.to_string())
+        jobs.path_segments_mut().map_err(|_| "Invalid scan service.")?.pop_if_empty().push(suffix);
+        Ok(JobLocation { endpoint: jobs, reported: url })
     }
 
     /// Never retry creation: a timed out POST might already be feeding the first sheet.
@@ -225,8 +231,9 @@ impl Scanner {
         let transfer =
             Self { base: self.base.clone(), agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver) };
         let released = std::sync::OnceLock::new();
-        let release = || *released.get_or_init(|| self.release(&job));
+        let release = || *released.get_or_init(|| self.release(&job.endpoint));
         let faulty = std::sync::atomic::AtomicBool::new(false);
+        let accepting_status = std::sync::atomic::AtomicBool::new(true);
         let (result, cleanup) = std::thread::scope(|scope| {
             let (finished, stop) = mpsc::channel::<()>();
             let (current, stopped) = (&job, &cancelled);
@@ -245,6 +252,7 @@ impl Scanner {
             let (status_done, status_stop) = mpsc::channel::<()>();
             let status_interrupt = transfer.agent.clone();
             let fault = &faulty;
+            let active = &accepting_status;
             let status_worker = image_count.map(|report| {
                 scope.spawn(move || {
                     let mut last = 0;
@@ -252,6 +260,9 @@ impl Scanner {
                         if let Ok(xml) = self.xml_with_timeout("ScannerStatus", Duration::from_millis(1200)) {
                             let state = read_status(&xml, Some(current), feeder);
                             if let Some(message) = state.problem {
+                                if !active.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                                    break;
+                                }
                                 fault.store(true, std::sync::atomic::Ordering::Release);
                                 status_interrupt.shutdown();
                                 return Some((message, release()));
@@ -273,6 +284,7 @@ impl Scanner {
             }
             let stopped = || cancelled() || faulty.load(std::sync::atomic::Ordering::Acquire);
             let result = transfer.receive_with_limits(&job, feeder, &mut output, &stopped, progress, limits);
+            accepting_status.store(false, std::sync::atomic::Ordering::Release);
             drop(status_done);
             drop(finished);
             let fault = status_worker.and_then(|w| w.join().ok()).flatten();
@@ -322,17 +334,17 @@ impl Scanner {
 
     fn receive_with_limits(
         &self,
-        job: &Url,
+        job: &JobLocation,
         feeder: bool,
         output: &mut Acquisition,
         cancelled: &impl Fn() -> bool,
         progress: &impl Fn(ScanEvent),
         limits: TransferLimits,
     ) -> Result<(), String> {
-        let next = format!("{}/NextDocument", job.as_str());
+        let next = format!("{}/NextDocument", job.endpoint.as_str());
         let mut bytes: u64 = 0;
         let mut retry_until = None::<Instant>;
-        let mut confirm_end = false;
+
         loop {
             if cancelled() {
                 return Err("Scan cancelled.".into());
@@ -438,7 +450,6 @@ impl Scanner {
                         std::thread::sleep(ready.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
                     }
                     retry_until = None;
-                    confirm_end = false;
                 }
                 status @ (404 | 410 | 503) => {
                     let state = self.job_status(job, feeder);
@@ -446,14 +457,13 @@ impl Scanner {
                         return Err(error);
                     }
                     let have_pages = !output.documents.is_empty();
-                    if have_pages && (state.completed || (status == 404 && !state.processing && (!feeder || confirm_end))) {
+                    if have_pages && (state.completed || (!feeder && status == 404 && !state.processing)) {
                         return Ok(());
                     }
                     if state.empty && output.documents.is_empty() && !state.processing {
                         return Err("The document feeder is empty.".into());
                     }
                     if !state.completed && (status == 503 || status == 410 || (feeder && status == 404 && (state.processing || have_pages))) {
-                        confirm_end = status == 404 && !state.processing;
                         retry_until.get_or_insert_with(|| Instant::now() + limits.retry);
                         for _ in 0..7 {
                             if cancelled() {
@@ -474,11 +484,11 @@ impl Scanner {
         }
     }
 
-    fn job_status(&self, job: &Url, feeder: bool) -> State {
+    fn job_status(&self, job: &JobLocation, feeder: bool) -> State {
         self.xml_with_timeout("ScannerStatus", Duration::from_secs(2)).ok().map(|xml| read_status(&xml, Some(job), feeder)).unwrap_or_default()
     }
 
-    fn explain(&self, status: u16, job: Option<&Url>, feeder: bool) -> String {
+    fn explain(&self, status: u16, job: Option<&JobLocation>, feeder: bool) -> String {
         if let Ok(xml) = self.xml("ScannerStatus") {
             let state = read_status(&xml, job, feeder);
             if let Some(reason) = state.problem {
@@ -524,7 +534,7 @@ struct State {
     problem: Option<String>,
 }
 
-fn read_status(xml: &str, job: Option<&Url>, feeder: bool) -> State {
+fn read_status(xml: &str, job: Option<&JobLocation>, feeder: bool) -> State {
     let Ok(doc) = roxmltree::Document::parse(xml) else { return State::default() };
     let nodes = doc.root_element().descendants();
     let adf = nodes.clone().find(|n| n.tag_name().name() == "AdfState").and_then(|n| n.text()).unwrap_or("");
@@ -550,8 +560,8 @@ fn read_status(xml: &str, job: Option<&Url>, feeder: bool) -> State {
         for info in nodes.filter(|n| n.tag_name().name() == "JobInfo") {
             let value = |name: &str| info.children().find(|n| n.tag_name().name() == name).and_then(|n| n.text());
             if !value("JobUri").is_some_and(|u| {
-                job.path().rsplit_once("/ScanJobs/").is_some_and(|(_, id)| u.strip_prefix("/ScanJobs/") == Some(id))
-                    || job.join(u).is_ok_and(|v| v == *job)
+                job.endpoint.path().rsplit_once("/ScanJobs/").is_some_and(|(_, id)| u.strip_prefix("/ScanJobs/") == Some(id))
+                    || job.endpoint.join(u).is_ok_and(|v| v == job.endpoint || v == job.reported)
             }) {
                 continue;
             }
@@ -578,7 +588,12 @@ mod transfer_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
         let job = scanner.job_location("one").unwrap();
-        assert_eq!(scanner.job_location("https://alias.local/eSCL/ScanJobs/one").unwrap(), job);
+        let alias = scanner.job_location("https://alias.local/eSCL/ScanJobs/one").unwrap();
+        assert_eq!(alias.endpoint, job.endpoint);
+        assert!(read_status("<ScannerStatus><JobInfo><JobUri>https://alias.local/eSCL/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>", Some(&alias), true).processing);
+        let literal = scanner.job_location("/eSCL/ScanJobs/device:one").unwrap();
+        assert_eq!(literal.endpoint.origin(), scanner.base.origin());
+        assert_eq!(literal.endpoint.path(), "/eSCL/ScanJobs/device:one");
         assert!(scanner.job_location("https://alias.local/elsewhere/one").is_err());
         let server = std::thread::spawn(move || {
             let mut held = None;
@@ -644,7 +659,7 @@ mod transfer_tests {
 
     #[test]
     fn hatch_open_and_short_job_uri_refer_to_the_correct_job() {
-        let job = Url::parse("http://scanner.local/custom/ScanJobs/one").unwrap();
+        let job = Scanner::new("http://scanner.local/custom").unwrap().job_location("one").unwrap();
         let xml = "<ScannerStatus><AdfState>ScannerAdfHatchOpen</AdfState><JobInfo><JobUri>/ScanJobs/two</JobUri><ImagesCompleted>77</ImagesCompleted></JobInfo><JobInfo><JobUri>/ScanJobs/one</JobUri><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
         let status = read_status(xml, Some(&job), true);
         assert_eq!(status.images, Some(2));
