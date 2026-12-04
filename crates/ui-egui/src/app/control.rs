@@ -90,6 +90,13 @@ impl PdfCraftApp {
             ("default-mode", _) => {
                 self.default_mode = Mode::parse(value).ok_or("default-mode must be all, read, edit, convert or sign")?;
             }
+            ("form-reminder", _) => {
+                self.show_form_field_reminder = match value {
+                    "on" | "true" => true,
+                    "off" | "false" => false,
+                    _ => return Err("form-reminder must be on or off".to_string()),
+                };
+            }
             ("date-format", _) => {
                 self.session.set_date_format(value)?;
                 self.sync_open_date_format();
@@ -321,6 +328,13 @@ impl PdfCraftApp {
                 }
             }
             ("notice", Some(v)) => v.notice_dismissed = value == "off",
+            ("embedded", _) => {
+                self.embedded = match value {
+                    "true" | "on" | "1" => true,
+                    "false" | "off" | "0" => false,
+                    _ => return Err("embedded must be true or false".into()),
+                };
+            }
             ("quick", _) => {
                 // `--quick select|hand|note|freetext|highlight|underline|strikeout|ink|line|arrow|square|circle`
                 self.quick_tool = match value {
