@@ -12,10 +12,11 @@ use craft::ui::runtime::env::Label;
 
 use super::{Certificate, SignatureInfo, SignatureStatus, sign};
 
-/// The message bar for signed documents: (icon, tone, template, argument).
+/// The message bar for signed documents: (icon, tone, template, argument, dismissal key).
 /// The template renders through [`crate::i18n::tr_fmt`] at the call site, so the bar follows
-/// the UI language; names inside `argument` stay as they are.
-pub(crate) fn banner(sigs: &[SignatureInfo]) -> Option<(&'static str, Tone, &'static str, String)> {
+/// the UI language; names inside `argument` stay as they are. The key identifies the state
+/// behind the message, so a dismissed bar returns when that state changes (#8637).
+pub(crate) fn banner(sigs: &[SignatureInfo]) -> Option<(&'static str, Tone, &'static str, String, String)> {
     let signed: Vec<&SignatureInfo> = sigs.iter().filter(|s| s.signed).collect();
     if signed.is_empty() {
         return None;
@@ -25,24 +26,44 @@ pub(crate) fn banner(sigs: &[SignatureInfo]) -> Option<(&'static str, Tone, &'st
     if let Some(c) = signed.iter().find(|s| s.certify.is_some())
         && signed.iter().all(|s| s.status == SignatureStatus::Valid)
     {
-        let by = c.certificate.as_ref().map(|x| {
-            let org = x.subject.organization().map(|o| format!(", {o}")).unwrap_or_default();
-            let who = format!("{}{org}", x.display_name());
-            let (template, issuer) = match x.issuer.common_name() {
-                Some(issuer) => ("{who}, certificate issued by {issuer}.", issuer),
-                None => ("{who}, certificate issued by an unknown issuer.", ""),
-            };
-            crate::i18n::fmt(tl!(template), &[("who", &who), ("issuer", issuer)])
-        });
-        return Some(("badge-check", Tone::Info, "Certified by {by}", by.unwrap_or_default()));
+        let by = c
+            .certificate
+            .as_ref()
+            .map(|x| {
+                let org = x.subject.organization().map(|o| format!(", {o}")).unwrap_or_default();
+                let who = format!("{}{org}", x.display_name());
+                let (template, issuer) = match x.issuer.common_name() {
+                    Some(issuer) => ("{who}, certificate issued by {issuer}.", issuer),
+                    None => ("{who}, certificate issued by an unknown issuer.", ""),
+                };
+                crate::i18n::fmt(tl!(template), &[("who", &who), ("issuer", issuer)])
+            })
+            .unwrap_or_default();
+        return Some(("badge-check", Tone::Info, "Certified by {by}", by.clone(), state_key(&signed, &by)));
     }
+    let key = state_key(&signed, "");
     Some(if signed.iter().any(|s| s.status == SignatureStatus::Invalid) {
-        ("circle-x", Tone::Bad, "At least one signature is invalid.", String::new())
+        ("circle-x", Tone::Bad, "At least one signature is invalid.", String::new(), key)
     } else if signed.iter().all(|s| s.status == SignatureStatus::Valid) {
-        ("circle-check", Tone::Good, "Signed and all signatures are valid.", String::new())
+        ("circle-check", Tone::Good, "Signed and all signatures are valid.", String::new(), key)
     } else {
-        ("triangle-alert", Tone::Warn, "At least one signature has problems.", String::new())
+        ("triangle-alert", Tone::Warn, "At least one signature has problems.", String::new(), key)
     })
+}
+
+/// A fingerprint of the signature state behind the bar: every signed signature's verdict
+/// plus the message's argument. Adding a second broken signature or changing one's verdict
+/// gives a different key, so a dismissed bar returns (#8637).
+fn state_key(signed: &[&SignatureInfo], arg: &str) -> String {
+    let verdicts: String = signed
+        .iter()
+        .map(|s| match s.status {
+            SignatureStatus::Valid => 'V',
+            SignatureStatus::Unknown => 'U',
+            SignatureStatus::Invalid => 'I',
+        })
+        .collect();
+    format!("{verdicts}|{arg}")
 }
 
 /// One look per signature verdict, shared by the Signatures panel and the page badges so
