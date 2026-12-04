@@ -3,9 +3,8 @@
 //! person then addresses and sends; nothing is sent from here and nothing goes over the network.
 
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
 
-use pdfcraft_platform::attachment::{file_holds, remove_copy, subject_for, write_private_copy};
+use pdfcraft_platform::attachment::{remove_copy, subject_for, write_private_copy, write_private_copy_in};
 use pdfcraft_platform::mail::{self, Answer, Compose, MailError, Why};
 use serde_json::{Value, json};
 
@@ -18,9 +17,6 @@ pub type MailSender = fn(Compose, Box<dyn FnOnce() + Send>) -> std::result::Resu
 pub(crate) fn real_sender(compose: Compose, wake: Box<dyn FnOnce() + Send>) -> std::result::Result<Receiver<Answer>, MailError> {
     mail::send(compose, wake)
 }
-
-/// A little over the longest wait the mail module itself allows an email program.
-const ANSWER_LIMIT: Duration = Duration::from_secs(mail::ANSWER_SECONDS + 30);
 
 /// `why` as the tool names it, and the program's own words when it has them.
 fn why_code(why: &Why) -> (&'static str, Option<&str>) {
@@ -54,29 +50,36 @@ impl Automation {
         let subject = a.opt_str("subject")?.map_or_else(|| subject_for(&name), str::to_string);
         let body = a.opt_str("body")?.unwrap_or_default().to_string();
 
-        // What the open document is now (its own bytes when it has no unsaved edits). The file
-        // goes as it is only when it holds exactly that; one with edits, or whose file was
-        // replaced on disk since it was opened, goes as a copy of the open version, so the open
-        // file is left alone and the message holds what the document shows.
+        // Capture the open version once. The mail client receives a private snapshot.
         let bytes = self.session.save_bytes(id)?;
-        let mut copy = None;
-        let attach = match path.filter(|p| !dirty && file_holds(std::path::Path::new(p), &bytes)) {
-            Some(p) => p.into(),
-            None => {
-                // The copy goes to the system's temp folder, outside any folder this session is
-                // confined to, so a confined session sends only a file it has saved.
-                if self.root.is_some() || self.roots.as_ref().is_some_and(|r| r.write_root().is_some()) {
-                    return Err(ToolError::InvalidArgs(
-                        "the document has unsaved edits (or its file changed on disk since it was opened), and this session only writes inside its write root, so a copy for the email program can't be made; save the document first (doc_save)"
-                            .into(),
-                    ));
-                }
-                let target = write_private_copy(&name, &bytes).map_err(|e| failed(format!("the copy to attach couldn't be written: {e}")))?;
-                copy = Some(target.clone());
-                target
-            }
+        let confined = self.root.is_some() || self.roots.is_some();
+        if confined && (dirty || path.is_none()) {
+            return Err(ToolError::InvalidArgs("save the document first (doc_save) inside the allowed directory before attaching it".into()));
+        }
+        // Every route gets the bytes from the open document, never a pathname which another
+        // application can replace after validation. Confined sessions stage inside their write
+        // root; a read-only session has no permission to create either a PDF or an .eml.
+        let attach = if confined {
+            let parent = self
+                .roots
+                .as_ref()
+                .and_then(|r| r.write_root())
+                .or(self.root.as_deref())
+                .ok_or_else(|| ToolError::InvalidArgs("attaching a document requires an automation write root".into()))?;
+            let parent = self.resolve(&parent.to_string_lossy(), true)?;
+            write_private_copy_in(&parent, &name, &bytes)
+        } else {
+            write_private_copy(&name, &bytes)
+        }
+        .map_err(|e| failed(format!("the copy to attach couldn't be written: {e}")))?;
+        let copy = Some(attach.clone());
+        let compose = Compose {
+            staging: attach.parent().map(std::path::Path::to_path_buf),
+            path: attach.clone(),
+            subject: subject.clone(),
+            body,
+            to: to.clone(),
         };
-        let compose = Compose { path: attach.clone(), subject: subject.clone(), body, to: to.clone() };
         let rx = match (self.mail_sender)(compose.clone(), Box::new(|| {})) {
             Ok(rx) => rx,
             Err(e) => {
@@ -89,7 +92,7 @@ impl Automation {
                 });
             }
         };
-        let answer = rx.recv_timeout(ANSWER_LIMIT).map_err(|_| failed("the email program gave no answer"))?;
+        let answer = rx.recv().map_err(|_| failed("the email program gave no answer"))?;
         let sent = json!({ "attached": attach, "copy": copy.is_some(), "subject": subject, "to": to });
         let mut out = sent.as_object().cloned().unwrap_or_default();
         match answer {

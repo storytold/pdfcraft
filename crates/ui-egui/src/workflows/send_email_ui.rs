@@ -3,7 +3,7 @@
 //! Nothing is sent from here and nothing goes over the network: the message opens in the email app
 //! for the person to address and send.
 //!
-//! An unchanged file goes as it is; one with unsaved edits goes as a copy with those edits,
+//! Every document goes as a private snapshot, including unsaved edits,
 //! written to a new folder of its own under the temp folder, so nobody is asked to save first and
 //! the open file stays as it was. While the email app is asked, a notice says so (and a second
 //! request only says it is still waiting). When the file can't be attached (a webmail site or
@@ -12,13 +12,13 @@
 //! by hand. A document with redaction marks that aren't applied asks first: the marks hide nothing
 //! in the file, so what is under them would go with it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use craft::ui::dialog::{DialogId, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::notices::PostedNotice;
 use craft::ui::runtime::toast::ToastId;
-use pdfcraft_platform::attachment::{file_holds, remove_copy, subject_for, write_private_copy};
+use pdfcraft_platform::attachment::{remove_copy, subject_for, write_private_copy};
 use pdfcraft_platform::mail::{self, Answer, Compose, MailError, Why};
 
 use crate::PdfCraftApp;
@@ -60,7 +60,7 @@ pub struct SendEmailState {
     pub open_address: AddressOpener,
     waiting: Option<Waiting>,
     /// A `mailto:` address the email app is being asked to open, until it answers.
-    opening: Option<(String, Receiver<Option<Why>>)>,
+    opening: Vec<(String, Receiver<Option<Why>>)>,
     /// The file that couldn't be attached, for the dialog.
     pub problem: Option<Problem>,
     /// The "couldn't attach" dialog on the host, while it is open.
@@ -78,7 +78,7 @@ impl Default for SendEmailState {
             reveal,
             open_address,
             waiting: None,
-            opening: None,
+            opening: Vec::new(),
             problem: None,
             problem_prompt: None,
             send_with_marks: None,
@@ -135,12 +135,8 @@ impl PdfCraftApp {
             self.ask_send_with_marks(id);
             return;
         }
-        let (name, path, dirty) = (doc.name.clone(), doc.path.clone(), doc.dirty);
-        let mut copy = None;
-        // What the person sees: the open document as it is now (its own bytes when it has no
-        // unsaved edits). The file on disk goes only when it is exactly that; a clean document
-        // whose file was replaced since it was opened (automatic reload off) goes as a copy of
-        // the open version, never as the replacement.
+        let name = doc.name.clone();
+        // Capture the open version once. The source path is never handed to the mail client.
         let bytes = match self.session.save_bytes(id) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -148,20 +144,23 @@ impl PdfCraftApp {
                 return;
             }
         };
-        let attach = match path.filter(|p| !dirty && file_holds(Path::new(p), &bytes)) {
-            Some(p) => PathBuf::from(p),
-            None => match write_private_copy(&name, &bytes) {
-                Ok(target) => {
-                    copy = Some(target.clone());
-                    target
-                }
-                Err(e) => {
-                    self.notify_fmt("The copy to attach couldn't be written: {e}", &[("e", &e.to_string())]);
-                    return;
-                }
-            },
+        // Always hand off a private snapshot, including clean documents: a saved pathname can
+        // be replaced between comparison and the email client's read.
+        let attach = match write_private_copy(&name, &bytes) {
+            Ok(target) => target,
+            Err(e) => {
+                self.notify_fmt("The copy to attach couldn't be written: {e}", &[("e", &e.to_string())]);
+                return;
+            }
         };
-        let compose = Compose { path: attach, subject: subject_for(&name), body: String::new(), to: Vec::new() };
+        let copy = Some(attach.clone());
+        let compose = Compose {
+            staging: attach.parent().map(Path::to_path_buf),
+            path: attach,
+            subject: subject_for(&name),
+            body: String::new(),
+            to: Vec::new(),
+        };
         let wake = self.wake.clone();
         let wake: Box<dyn FnOnce() + Send> = Box::new(move || wake.wake());
         match (self.send_email.sender)(compose.clone(), wake) {
@@ -173,7 +172,7 @@ impl PdfCraftApp {
             // Refused before anything was asked: the copy was never handed over, so it goes.
             Err(MailError::Unsupported) => {
                 remove_copy(copy.as_deref());
-                self.notify_tr("Sending by email isn't available in the browser");
+                self.notify_tr("Sending by email isn't available on this system");
             }
             Err(e) => {
                 remove_copy(copy.as_deref());
@@ -302,7 +301,7 @@ impl PdfCraftApp {
         let wake = Box::new(move || wake.wake());
         match (self.send_email.open_address)(url, wake) {
             Ok(rx) => {
-                self.send_email.opening = Some((url.to_string(), rx));
+                self.send_email.opening.push((url.to_string(), rx));
             }
             Err(_) => self.open_url(url),
         }
@@ -311,15 +310,16 @@ impl PdfCraftApp {
     /// The email app's answer to [`Self::open_email_address`]: nothing to do when it opened;
     /// otherwise the address opens as a web link.
     fn poll_open_address(&mut self) {
-        let Some((url, rx)) = &self.send_email.opening else { return };
-        let failed = match rx.try_recv() {
+        let mut failed = Vec::new();
+        self.send_email.opening.retain(|(url, rx)| match rx.try_recv() {
+            Err(TryRecvError::Empty) => true,
             Ok(None) => false,
-            Ok(Some(_)) | Err(TryRecvError::Disconnected) => true,
-            Err(TryRecvError::Empty) => return,
-        };
-        let url = url.clone();
-        self.send_email.opening = None;
-        if failed {
+            Ok(Some(_)) | Err(TryRecvError::Disconnected) => {
+                failed.push(url.clone());
+                false
+            }
+        });
+        for url in failed {
             self.open_url(&url);
         }
     }
@@ -366,9 +366,16 @@ fn file_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn problem(why: Why, program: Option<&str>) -> Problem {
-        let compose = Compose { path: PathBuf::from("/x/Factura 26340.pdf"), subject: "Factura 26340".into(), body: String::new(), to: Vec::new() };
+        let compose = Compose {
+            staging: None,
+            path: PathBuf::from("/x/Factura 26340.pdf"),
+            subject: "Factura 26340".into(),
+            body: String::new(),
+            to: Vec::new(),
+        };
         Problem { program: program.map(str::to_string), why, fallback: mail::fallback(&compose), compose }
     }
 

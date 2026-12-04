@@ -8,7 +8,7 @@ use pdfcraft_platform::mail::{Compose, MailError, check};
 /// A file that exists, so the check gets as far as the recipients.
 fn compose_to(to: &[&str]) -> Compose {
     let path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
-    Compose { path, subject: String::new(), body: String::new(), to: to.iter().map(|a| a.to_string()).collect() }
+    Compose { staging: None, path, subject: String::new(), body: String::new(), to: to.iter().map(|a| a.to_string()).collect() }
 }
 
 #[test]

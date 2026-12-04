@@ -12,10 +12,15 @@ use std::path::{Path, PathBuf};
 /// they are a day old ([`crate::mail::LEFT_FOR`]): the email app took the file into its message
 /// when it opened, and Windows clears no temp folder by itself.
 pub fn write_private_copy(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    write_private_copy_in(&std::env::temp_dir(), name, bytes)
+}
+
+/// Stage the open document inside a caller-validated writable directory. Confined automation
+/// uses its allowed write root; each copy still gets an exclusively created private folder.
+pub fn write_private_copy_in(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
-    let temp = std::env::temp_dir();
-    crate::mail::prune(&temp, COPY_PREFIX, crate::mail::LEFT_FOR);
-    let dir = new_copy_dir(&temp)?;
+    crate::mail::prune(parent, COPY_PREFIX, crate::mail::LEFT_FOR);
+    let dir = new_copy_dir(parent)?;
     let target = dir.join(attachment_name(name));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -81,6 +86,14 @@ fn new_copy_dir(parent: &Path) -> std::io::Result<PathBuf> {
 /// pieces, so a file that differs is not read whole).
 pub fn file_holds(path: &Path, bytes: &[u8]) -> bool {
     use std::io::Read;
+    // A FIFO can replace a regular file before open. Never wait for its writer.
+    #[cfg(unix)]
+    let Ok(mut file) =
+        rustix::fs::open(path, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK, rustix::fs::Mode::empty()).map(std::fs::File::from)
+    else {
+        return false;
+    };
+    #[cfg(not(unix))]
     let Ok(mut file) = std::fs::File::open(path) else { return false };
     if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64) {
         return false;
@@ -102,9 +115,16 @@ pub fn attachment_name(name: &str) -> String {
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '\0' | '?' | '*' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
         .collect();
-    let base = base.trim().trim_start_matches('.');
+    let base = base.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
     let base = if base.trim().is_empty() { "Document" } else { base };
-    if base.to_ascii_lowercase().ends_with(".pdf") { base.to_string() } else { format!("{base}.pdf") }
+    let stem = base.split('.').next().unwrap_or_default().trim_end();
+    let upper = stem.to_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            upper.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        });
+    let safe = if device { format!("_{base}") } else { base.to_string() };
+    if safe.to_ascii_lowercase().ends_with(".pdf") { safe } else { format!("{safe}.pdf") }
 }
 
 /// The message's subject: the document's name without its extension.
@@ -122,7 +142,8 @@ mod tests {
 
     #[test]
     fn a_file_holds_the_open_version_only_when_every_byte_matches() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-file-holds-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.pdf");
         let long: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
@@ -142,12 +163,13 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn copies_from_earlier_sends_go_once_a_day_old() {
+        let temp = tempfile::tempdir().unwrap();
         let day = crate::mail::LEFT_FOR + std::time::Duration::from_secs(60);
-        let old = write_private_copy("old.pdf", b"old").unwrap();
-        let recent = write_private_copy("recent.pdf", b"recent").unwrap();
+        let old = write_private_copy_in(temp.path(), "old.pdf", b"old").unwrap();
+        let recent = write_private_copy_in(temp.path(), "recent.pdf", b"recent").unwrap();
         let dir = old.parent().unwrap().to_path_buf();
         std::fs::File::open(&dir).unwrap().set_modified(std::time::SystemTime::now() - day).unwrap();
-        let new = write_private_copy("new.pdf", b"new").unwrap();
+        let new = write_private_copy_in(temp.path(), "new.pdf", b"new").unwrap();
         assert!(!dir.exists(), "the day-old copy is gone");
         assert!(recent.exists() && new.exists());
         remove_copy(Some(&recent));
@@ -156,6 +178,8 @@ mod tests {
 
     #[test]
     fn names_and_subjects() {
+        assert_eq!(attachment_name("CON.pdf"), "_CON.pdf");
+        assert_eq!(attachment_name("lpt¹.pdf"), "_lpt¹.pdf");
         assert_eq!(attachment_name("Invoice 26340.pdf"), "Invoice 26340.pdf");
         assert_eq!(attachment_name("Invoice 26340"), "Invoice 26340.pdf");
         assert_eq!(attachment_name("a/b:c.PDF"), "a_b_c.PDF");

@@ -1,6 +1,6 @@
 //! File ▸ Attach to email… in the real shell (egui_kittest). The email app is never asked: a
 //! stand-in takes the request and answers when the test says, and another stands in for the file
-//! manager. Its temporary files are named after the process and the test.
+//! manager. Each fixture has an exclusive temporary root with automatic cleanup.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -52,7 +52,20 @@ fn notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 
 const PDF: &[u8] = include_bytes!("../data/form.pdf");
 
+#[derive(Default)]
+struct TestFiles {
+    roots: Vec<tempfile::TempDir>,
+    copies: Vec<PathBuf>,
+}
+impl Drop for TestFiles {
+    fn drop(&mut self) {
+        for path in &self.copies {
+            pdfcraft_platform::attachment::remove_copy(Some(path));
+        }
+    }
+}
 thread_local! {
+    static FILES: RefCell<TestFiles> = RefCell::new(TestFiles::default());
     /// What the stand-in was asked to attach, and how to answer it.
     static SENT: RefCell<Vec<Compose>> = const { RefCell::new(Vec::new()) };
     static REPLY: RefCell<Option<Sender<Answer>>> = const { RefCell::new(None) };
@@ -80,6 +93,7 @@ fn opened_as_web_link(h: &Harness<'static, PdfCraftApp>, url: &str) -> bool {
 
 fn stand_in(compose: Compose, _wake: Box<dyn FnOnce() + Send>) -> Result<Receiver<Answer>, MailError> {
     let (tx, rx) = channel();
+    FILES.with(|f| f.borrow_mut().copies.push(compose.path.clone()));
     SENT.with(|s| s.borrow_mut().push(compose));
     REPLY.with(|r| *r.borrow_mut() = Some(tx));
     Ok(rx)
@@ -100,8 +114,9 @@ fn sent() -> Vec<Compose> {
 
 /// A document opened from its own file, which this test writes.
 fn harness(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-send-email-test-{}-{test}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_path_buf();
+    FILES.with(|f| f.borrow_mut().roots.push(temp));
     let path = dir.join(format!("{test}.pdf"));
     std::fs::write(&path, PDF).unwrap();
     let p = path.to_string_lossy().into_owned();
@@ -133,7 +148,8 @@ fn an_email_app_that_cant_take_the_file_gets_a_message_and_the_file_is_shown() {
 
     let asked = sent();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].path, path, "the file itself, unchanged");
+    assert_ne!(asked[0].path, path, "a private snapshot even for an unchanged document");
+    assert_eq!(std::fs::read(&asked[0].path).unwrap(), PDF);
     assert_eq!((asked[0].subject.as_str(), asked[0].to.len()), ("unchanged", 0));
     assert!(h.state().send_email.waiting());
     assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("Attaching unchanged.pdf to a new email message…"));
@@ -166,7 +182,7 @@ fn an_email_app_that_cant_take_the_file_gets_a_message_and_the_file_is_shown() {
     h.run_steps(3);
     assert!(!crate::support::dialog_open(&h));
     assert_eq!(ADDRESSES.with(|a| a.borrow().clone()), ["mailto:?subject=unchanged"], "the email app opens it, not the browser");
-    assert_eq!(REVEALED.with(|r| r.borrow().clone()), vec![path.clone()]);
+    assert_eq!(REVEALED.with(|r| r.borrow().clone()), vec![asked[0].path.clone()]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -311,8 +327,9 @@ fn every_failure_is_said_and_close_closes() {
 
 /// A document with a typed-in field, on screen whole, opened from its own file.
 fn form_harness(test: &str, pdf: &[u8]) -> (Harness<'static, PdfCraftApp>, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-send-email-test-{}-{test}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_path_buf();
+    FILES.with(|f| f.borrow_mut().roots.push(temp));
     let path = dir.join(format!("{test}.pdf"));
     std::fs::write(&path, pdf).unwrap();
     let (p, bytes) = (path.to_string_lossy().into_owned(), pdf.to_vec());
@@ -370,7 +387,7 @@ fn text_still_being_typed_into_a_field_is_in_the_attachment() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-/// A value the field's script refuses is not sent: the field stays open and nothing is asked.
+/// A value the field's script refuses stops the handoff and leaves the valid value unchanged.
 #[test]
 fn a_refused_field_value_sends_nothing() {
     let (mut h, path) = form_harness("refused", &validated_form());
@@ -382,8 +399,13 @@ fn a_refused_field_value_sends_nothing() {
     h.run_steps(3);
     assert!(sent().is_empty(), "the stand-in was never asked");
     assert!(!h.state().send_email.waiting());
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the refused field stays open");
-    assert_eq!(focus.name, "qty");
+    let shown = crate::support::shown_notice(&h);
+    assert!(shown.as_deref().is_some_and(|text| text.contains("At most 100")), "the script's message is shown: {shown:?}");
+    assert!(h.state().views[0].session.forms.focus.is_none(), "main drops a rejected validation value");
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    let field = doc.form.iter().find(|field| field.name == "qty").unwrap();
+    assert_eq!(field.value, ["4"], "the field keeps its valid value");
+    assert!(!doc.dirty && doc.can_undo().is_none(), "the rejected value creates no edit");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -512,4 +534,23 @@ fn an_allowed_email_link_opens_in_the_email_app_and_falls_back_to_a_web_link() {
 /// The dialog's Close button: on Linux the in-window File menu holds a hidden "Close" of its own.
 fn close_button<'a>(h: &'a Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'a> {
     h.get_by(|n| n.role() == egui::accesskit::Role::Button && !n.is_hidden() && n.label().as_deref() == Some("Close"))
+}
+
+#[test]
+fn overlapping_email_links_keep_each_requests_fallback() {
+    let (mut h, _path) = harness("overlapping-links");
+    let first = "mailto:first@example.org";
+    let second = "mailto:second@example.org";
+    let allow = |h: &mut Harness<'static, PdfCraftApp>, url: &str| {
+        h.state_mut().pending_link = Some(PendingLink { url: url.into(), origin: LinkOrigin::Link });
+        h.state_mut().resolve_pending_link(true);
+    };
+    allow(&mut h, first);
+    let reply1 = ADDRESS_REPLY.with(|r| r.borrow().as_ref().unwrap().clone());
+    allow(&mut h, second);
+    let reply2 = ADDRESS_REPLY.with(|r| r.borrow().as_ref().unwrap().clone());
+    reply1.send(Some(Why::NoAnswer)).unwrap();
+    reply2.send(Some(Why::NoAnswer)).unwrap();
+    h.step();
+    assert!(opened_as_web_link(&h, first) && opened_as_web_link(&h, second));
 }

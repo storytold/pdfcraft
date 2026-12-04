@@ -82,6 +82,8 @@ pub const MAX_MESSAGE_FILE_BYTES: u64 = 150 * 1024 * 1024;
 /// What to put in the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Compose {
+    /// Validated writable staging directory; `None` uses the system temp folder.
+    pub staging: Option<PathBuf>,
     /// The file to attach.
     pub path: PathBuf,
     pub subject: String,
@@ -218,7 +220,11 @@ pub fn check(compose: &Compose) -> Result<(), MailError> {
         return Err(MailError::NoFile(compose.path.clone()));
     }
     let is_mailto = |a: &str| a.trim_start().get(.."mailto:".len()).is_some_and(|head| head.eq_ignore_ascii_case("mailto:"));
-    if let Some(bad) = compose.to.iter().find(|a| a.trim().is_empty() || a.starts_with('-') || is_mailto(a) || a.chars().any(char::is_control)) {
+    if let Some(bad) = compose
+        .to
+        .iter()
+        .find(|a| a.trim().is_empty() || a.trim().len() > 990 || a.starts_with('-') || is_mailto(a) || a.chars().any(char::is_control))
+    {
         return Err(MailError::BadRecipient(bad.clone()));
     }
     Ok(())
@@ -287,7 +293,10 @@ pub fn plan_with_root(os: &str, default: &DefaultMail, compose: &Compose, system
         }
         ("windows", DefaultMail::NewOutlook(olk)) => Ok(Plan {
             program: Some("Outlook".into()),
-            route: Route::MessageFile { program: olk.clone(), message: message_dir().join(message_name(&compose.path)) },
+            route: Route::MessageFile {
+                program: olk.clone(),
+                message: compose.staging.clone().unwrap_or_else(message_dir).join(message_name(&compose.path)),
+            },
         }),
         ("windows", DefaultMail::Mapi(name)) => match system_program(system_root, "WindowsPowerShell\\v1.0\\powershell.exe") {
             Some(command) => Ok(Plan {
@@ -672,14 +681,34 @@ fn run_within(program: &Path, args: &[String], stdin: Option<&str>, watch: Watch
             let _ = input.write_all(script.as_bytes());
         });
     }
+    // Drain while the helper runs: waiting first can deadlock on a full stderr pipe. Retain
+    // only a bounded diagnostic, but keep consuming all output until EOF.
+    let diagnostic = child.stderr.take().map(|mut stderr| {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut retained = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                retained.extend_from_slice(&chunk[..n]);
+                if retained.len() > 4096 {
+                    retained.drain(..retained.len() - 4096);
+                }
+            }
+            let _ = tx.send(retained);
+        });
+        rx
+    });
     match watch {
         Watch::Exit => match wait(&mut child, limits.answer) {
             Some(true) => None,
             Some(false) => {
-                let mut said = String::new();
-                if let Some(err) = child.stderr.take() {
-                    let _ = err.take(4096).read_to_string(&mut said);
-                }
+                // A descendant can inherit the pipe after the helper exits; do not wait for
+                // that unrelated process. The actual helper's output normally ends at exit.
+                let raw = diagnostic.and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok()).unwrap_or_default();
+                let said = String::from_utf8_lossy(&raw);
                 let said = said.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("it stopped with an error");
                 Some(Why::Failed(said.to_string()))
             }
@@ -794,8 +823,10 @@ fn mapi_answer(line: &str) -> Option<Option<Why>> {
     if let Some(code) = line.strip_prefix("code ") {
         let code: i64 = code.trim().parse().ok()?;
         return Some(match code {
-            // SUCCESS_SUCCESS and MAPI_USER_ABORT: the message was shown (and sent or closed).
-            0 | 1 => None,
+            // A cancellation can be the logon dialog, before compose ever opened. A confirmed
+            // compose was already returned by the reader on its earlier `opened` line.
+            0 => None,
+            1 => Some(Why::Failed("the email request was canceled before a compose window was confirmed".into())),
             3 => Some(Why::LogonFailed),
             11 => Some(Why::Failed("the file to attach was not found".into())),
             n => Some(Why::Failed(format!("the email program answered MAPI error {n}"))),
@@ -828,7 +859,10 @@ fn open_message_file_within(olk: &Path, message: &Path, compose: &Compose, limit
     command.arg(&message).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return Some(Why::Failed(format!("{} could not be started: {e}", olk.display()))),
+        Err(e) => {
+            crate::attachment::remove_copy(Some(&message));
+            return Some(Why::Failed(format!("{} could not be started: {e}", olk.display())));
+        }
     };
     // Outlook that stops with an error at once did not open the message; one still running at the
     // settle time (starting up) or stopped without one (handed to a running Outlook) did.
@@ -986,7 +1020,22 @@ fn unsent_message(compose: &Compose, name: &str, file: &[u8]) -> String {
     let kind = if name.to_ascii_lowercase().ends_with(".pdf") { "application/pdf" } else { "application/octet-stream" };
     let mut lines = Vec::new();
     if !compose.to.is_empty() {
-        lines.push(format!("To: {}", compose.to.iter().map(|a| a.trim()).collect::<Vec<_>>().join(", ")));
+        let mut header = String::from("To: ");
+        let mut column = header.len();
+        for (i, address) in compose.to.iter().map(|a| a.trim()).enumerate() {
+            if i > 0 {
+                if column + 2 + address.len() > 78 {
+                    header.push_str(",\r\n ");
+                    column = 1;
+                } else {
+                    header.push_str(", ");
+                    column += 2;
+                }
+            }
+            header.push_str(address);
+            column += address.len();
+        }
+        lines.push(header);
     }
     // An empty subject has no encoded-word (RFC 2047 wants at least one character in it).
     lines.push(if compose.subject.is_empty() { "Subject:".to_string() } else { format!("Subject: {}", subject_words(&compose.subject)) });
@@ -1289,7 +1338,13 @@ mod tests {
     use super::*;
 
     fn compose() -> Compose {
-        Compose { path: PathBuf::from("/tmp/Invoice \"26340\".pdf"), subject: "Invoice 26340".into(), body: String::new(), to: Vec::new() }
+        Compose {
+            staging: None,
+            path: PathBuf::from("/tmp/Invoice \"26340\".pdf"),
+            subject: "Invoice 26340".into(),
+            body: String::new(),
+            to: Vec::new(),
+        }
     }
 
     fn run_of(plan: &Plan) -> (&Path, &[String], Option<&str>, Watch) {
@@ -1311,7 +1366,7 @@ mod tests {
     #[test]
     fn a_hostile_file_name_stays_data() {
         let (path, subject) = ("/tmp/a\"b$(x).pdf", "s\"; do shell script \"x");
-        let c = Compose { path: PathBuf::from(path), subject: subject.into(), body: String::new(), to: Vec::new() };
+        let c = Compose { staging: None, path: PathBuf::from(path), subject: subject.into(), body: String::new(), to: Vec::new() };
 
         for default in [DefaultMail::AppleMail, DefaultMail::Outlook] {
             let p = plan_for("macos", &default, &c).unwrap();
@@ -1513,7 +1568,8 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_restricted_is_never_used() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-private-dir-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("fixture");
         // The user can't be told: nothing is created, and the caller gets the error.
         let made = std::cell::Cell::new(false);
         let err = create_private_dir_with(
@@ -1545,7 +1601,8 @@ mod tests {
     #[test]
     fn an_unsent_message_folder_is_for_its_owner_alone() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("pdfcraft-mail-private-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fixture");
         let _ = std::fs::remove_dir_all(&root);
         let file = write_message(&root.join("Invoice.eml"), b"x").unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -1555,11 +1612,43 @@ mod tests {
     }
 
     #[test]
+    fn outlook_staging_stays_inside_the_supplied_root_and_failed_start_removes_the_message() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("snapshot.pdf");
+        std::fs::write(&path, b"verified snapshot").unwrap();
+        let c = Compose { staging: Some(root.path().to_path_buf()), path: path.clone(), ..compose() };
+        let missing = root.path().join("no-such-mail-client");
+        let plan = plan_for("windows", &DefaultMail::NewOutlook(missing.clone()), &c).unwrap();
+        let Route::MessageFile { message, .. } = plan.route else { panic!("expected a message file") };
+        assert_eq!(message.parent(), Some(root.path()));
+        assert!(matches!(open_message_file(&missing, &message, &c), Some(Why::Failed(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"verified snapshot");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1, "no abandoned message or private folder");
+    }
+
+    #[test]
+    fn a_long_recipient_list_is_folded_without_changing_addresses() {
+        let c = Compose { to: (0..60).map(|i| format!("person{i}@example.org")).collect(), ..compose() };
+        let message = unsent_message(&c, "a.pdf", b"pdf");
+        let header = message.split("\r\nSubject:").next().unwrap();
+        assert!(header.lines().all(|line| line.len() <= 998));
+        assert_eq!(header.replace("\r\n ", " "), format!("To: {}", c.to.join(", ")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_with_more_stderr_than_a_pipe_can_hold_reports_its_error() {
+        let script = "i=0; while [ $i -lt 20000 ]; do echo diagnostic-output >&2; i=$((i+1)); done; echo final-error >&2; exit 1";
+        let reason = run_within(Path::new("/bin/sh"), &["-c".into(), script.into()], None, Watch::Exit, LIMITS);
+        assert!(matches!(reason, Some(Why::Failed(ref text)) if text == "final-error"), "{reason:?}");
+    }
+
+    #[test]
     fn the_mapi_scripts_answers_are_read() {
         assert_eq!(mapi_answer("opened"), Some(None));
         assert_eq!(mapi_answer("hung"), Some(Some(Why::NoAnswer)));
         assert_eq!(mapi_answer("code 0"), Some(None));
-        assert_eq!(mapi_answer(" code 1 \r"), Some(None), "closed by the person: shown, so not a failure");
+        assert!(matches!(mapi_answer(" code 1 \r"), Some(Some(Why::Failed(_)))), "canceling logon is not a confirmed compose window");
         assert_eq!(mapi_answer("code 3"), Some(Some(Why::LogonFailed)));
         assert!(matches!(mapi_answer("code 2"), Some(Some(Why::Failed(_)))));
         assert_eq!(mapi_answer("failed Access denied"), Some(Some(Why::Failed("Access denied".into()))));
@@ -1660,7 +1749,8 @@ mod tests {
         assert!(WINDOWS_OPEN_ADDRESS.contains("Start-Process -FilePath ([Console]::In.ReadLine())"));
         assert!(address_route("windows", url, None, None).is_none(), "no SystemRoot, no PowerShell to ask");
         // Linux and the BSDs: xdg-open from PATH, or nothing to ask.
-        let dir = std::env::temp_dir().join(format!("pdfcraft-mail-open-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("xdg-open"), b"#!/bin/sh\n").unwrap();
         #[cfg(unix)]
@@ -1763,7 +1853,8 @@ mod tests {
             assert_eq!(&args[args.len() - 2..], ["ap@example.org", "billing@example.org"]);
             assert_eq!(fallback_of(&plan_for(os, &DefaultMail::Nothing, &c).unwrap()).0, &Why::NoProgram);
         }
-        let dir = std::env::temp_dir().join(format!("pdfcraft-mail-path-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("xdg-email"), b"#!/bin/sh\n").unwrap();
         #[cfg(unix)]
@@ -1786,17 +1877,19 @@ mod tests {
     fn a_missing_file_or_a_bad_recipient_is_refused_before_anything_runs() {
         let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = woke.clone();
-        let c = Compose { path: PathBuf::from("/definitely/not/here.pdf"), subject: String::new(), body: String::new(), to: Vec::new() };
+        let c =
+            Compose { staging: None, path: PathBuf::from("/definitely/not/here.pdf"), subject: String::new(), body: String::new(), to: Vec::new() };
         assert!(matches!(send(c, move || flag.store(true, std::sync::atomic::Ordering::SeqCst)), Err(MailError::NoFile(_))));
         assert!(!woke.load(std::sync::atomic::Ordering::SeqCst), "nothing started");
 
-        let file = std::env::temp_dir().join(format!("pdfcraft-mail-check-{}.pdf", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("check.pdf");
         std::fs::write(&file, b"%PDF-1.7\n").unwrap();
         for bad in ["", "  ", "--attach", "a@example.org\r\nBcc: b@example.org", "a\u{0}@example.org"] {
-            let c = Compose { path: file.clone(), subject: String::new(), body: String::new(), to: vec![bad.into()] };
+            let c = Compose { staging: None, path: file.clone(), subject: String::new(), body: String::new(), to: vec![bad.into()] };
             assert_eq!(send(c, || {}).err(), Some(MailError::BadRecipient(bad.into())), "{bad:?}");
         }
-        let c = Compose { path: file.clone(), subject: String::new(), body: String::new(), to: vec!["a@example.org".into()] };
+        let c = Compose { staging: None, path: file.clone(), subject: String::new(), body: String::new(), to: vec!["a@example.org".into()] };
         assert_eq!(check(&c), Ok(()));
         let _ = std::fs::remove_file(&file);
     }
@@ -1945,7 +2038,8 @@ mod tests {
     #[cfg(unix)]
     fn the_new_outlook_failing_at_startup_is_reported() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("pdfcraft-mail-olk-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
         let fake = |name: &str, body: &str| {
             let path = dir.join(name);
@@ -1970,7 +2064,8 @@ mod tests {
     #[cfg(unix)]
     fn a_file_that_cannot_be_run_is_not_the_program() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("pdfcraft-mail-runnable-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("fixture");
         let (first, second) = (base.join("a"), base.join("b"));
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
@@ -1983,9 +2078,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    fn set_directory_modified(path: &Path, time: std::time::SystemTime) {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.access_mode(0x100).custom_flags(0x02000000);
+        }
+        options.open(path).unwrap().set_modified(time).unwrap();
+    }
+
     #[test]
     fn unsent_messages_never_share_or_overwrite_a_path() {
-        let root = std::env::temp_dir().join(format!("pdfcraft-mail-test-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("fixture");
         let _ = std::fs::remove_dir_all(&root);
         let wanted = root.join("Invoice.eml");
         let first = write_message(&wanted, b"one").unwrap();
@@ -2003,10 +2110,17 @@ mod tests {
         std::fs::create_dir(&other).unwrap();
         prune(&root, "", LEFT_FOR);
         assert!(first.exists() && second.exists(), "new folders stay");
-        prune(&root, "pdfcraft-", Duration::ZERO);
+        let cutoff = Duration::from_secs(3600);
+        let old = std::time::SystemTime::now() - cutoff * 2;
+        for file in [&first, &second] {
+            let directory = file.parent().unwrap();
+            // FileTimes works on directories on Unix. Windows uses a backup-semantics handle.
+            set_directory_modified(directory, old);
+        }
+        prune(&root, "pdfcraft-", cutoff);
         assert!(first.exists() && other.exists(), "only names with the prefix");
-        prune(&root, "", Duration::ZERO);
-        assert!(!first.exists() && !second.exists() && !other.exists());
+        prune(&root, "", cutoff);
+        assert!(!first.exists() && !second.exists() && other.exists());
         assert!(wanted.exists(), "a file, not a folder, is not pruned");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2021,7 +2135,8 @@ mod tests {
         c.body = "Line one\nLine \"two\"".into();
         let plan = plan_for("macos", &DefaultMail::AppleMail, &c).unwrap();
         let script = run_of(&plan).2.unwrap().to_string();
-        let out = std::env::temp_dir().join(format!("pdfcraft-mail-{}.scpt", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("mail.scpt");
         let mut child = Command::new("/usr/bin/osacompile").arg("-o").arg(&out).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let done = child.wait_with_output().unwrap();

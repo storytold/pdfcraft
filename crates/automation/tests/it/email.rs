@@ -10,7 +10,21 @@ use pdfcraft_automation::{Automation, Content, ToolError};
 use pdfcraft_platform::mail::{self, Answer, Compose, MailError, Why};
 use serde_json::{Value, json};
 
+#[derive(Default)]
+struct TestFiles {
+    roots: Vec<tempfile::TempDir>,
+    copies: Vec<PathBuf>,
+}
+impl Drop for TestFiles {
+    fn drop(&mut self) {
+        for path in &self.copies {
+            pdfcraft_platform::attachment::remove_copy(Some(path));
+        }
+    }
+}
 thread_local! {
+    static FILES: RefCell<TestFiles> = RefCell::new(TestFiles::default());
+    static REPLACE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// What the stand-in was asked to attach, and what it answers next.
     static SENT: RefCell<Vec<Compose>> = const { RefCell::new(Vec::new()) };
     static ANSWER: RefCell<Option<Result<Answer, ()>>> = const { RefCell::new(None) };
@@ -19,6 +33,10 @@ thread_local! {
 }
 
 fn stand_in(compose: Compose, _wake: Box<dyn FnOnce() + Send>) -> Result<Receiver<Answer>, MailError> {
+    if let Some(path) = REPLACE.with(|p| p.borrow_mut().take()) {
+        std::fs::write(path, b"replacement after validation").unwrap();
+    }
+    FILES.with(|f| f.borrow_mut().copies.push(compose.path.clone()));
     let (tx, rx) = channel();
     let next = ANSWER.with(|a| a.borrow_mut().take());
     let reply = match next {
@@ -59,9 +77,9 @@ fn session(test: &str) -> (Automation, PathBuf) {
 /// The same, confined to the folder or not (a copy for the email program goes to the system's
 /// temp folder, which a confined session may not write to).
 fn session_with(test: &str, confined: bool) -> (Automation, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-automation-email-{test}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::Builder::new().prefix(test).tempdir().unwrap();
+    let dir = temp.path().to_path_buf();
+    FILES.with(|f| f.borrow_mut().roots.push(temp));
     let path = dir.join("Invoice 26340.pdf");
     std::fs::write(&path, pdf()).unwrap();
     let path = dir.canonicalize().unwrap().join("Invoice 26340.pdf");
@@ -87,11 +105,13 @@ fn call(a: &mut Automation, tool: &str, args: Value) -> Value {
 fn an_unchanged_file_goes_as_it_is() {
     let (mut a, path) = session("unchanged");
     let r = call(&mut a, "doc_email", json!({ "doc": 1, "to": ["ap@example.org"], "body": "Attached." }));
-    assert_eq!((r["opened"].clone(), r["program"].clone(), r["copy"].clone()), (json!(true), json!("Stand-in Mail"), json!(false)));
+    assert_eq!((r["opened"].clone(), r["program"].clone(), r["copy"].clone()), (json!(true), json!("Stand-in Mail"), json!(true)));
     assert_eq!(r["subject"], "Invoice 26340", "the document's name");
     let asked = sent();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].path, path, "the file itself");
+    assert_ne!(asked[0].path, path, "a private snapshot");
+    assert!(asked[0].path.starts_with(path.parent().unwrap()));
+    assert_eq!(std::fs::read(&asked[0].path).unwrap(), std::fs::read(&path).unwrap());
     assert_eq!((asked[0].to.clone(), asked[0].body.as_str()), (vec!["ap@example.org".to_string()], "Attached."));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
@@ -143,8 +163,10 @@ fn a_confined_session_sends_only_a_saved_file() {
     assert!(sent().is_empty());
     call(&mut a, "doc_save", json!({ "doc": 1 }));
     let r = call(&mut a, "doc_email", json!({ "doc": 1 }));
-    assert_eq!((r["opened"].clone(), r["copy"].clone()), (json!(true), json!(false)));
-    assert_eq!(sent()[0].path, path, "the saved file itself");
+    assert_eq!((r["opened"].clone(), r["copy"].clone()), (json!(true), json!(true)));
+    assert_ne!(sent()[0].path, path, "a snapshot inside the allowed root");
+    assert!(sent()[0].path.starts_with(path.parent().unwrap()));
+    assert_eq!(std::fs::read(&sent()[0].path).unwrap(), std::fs::read(&path).unwrap());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -155,12 +177,12 @@ fn a_program_that_cant_take_the_file_says_why_and_what_to_offer() {
     answer_with(Ok(Answer::NotAttached {
         program: Some("Firefox".into()),
         why: Why::CantAttach,
-        fallback: mail::fallback(&Compose { path: PathBuf::new(), subject: String::new(), body: String::new(), to: Vec::new() }),
+        fallback: mail::fallback(&Compose { staging: None, path: PathBuf::new(), subject: String::new(), body: String::new(), to: Vec::new() }),
     }));
     let r = call(&mut a, "doc_email", json!({ "doc": 1 }));
     assert_eq!((r["opened"].clone(), r["why"].clone(), r["program"].clone()), (json!(false), json!("cant_attach"), json!("Firefox")));
     assert_eq!(r["mailto"], "mailto:?subject=Invoice%2026340");
-    assert_eq!(r["reveal"], json!(path));
+    assert_eq!(r["reveal"], json!(sent()[0].path));
 
     answer_with(Ok(Answer::NotAttached { program: None, why: Why::Failed("MAPI error 2".into()), fallback: mail::fallback(&sent()[0]) }));
     let r = call(&mut a, "doc_email", json!({ "doc": 1 }));
@@ -218,4 +240,29 @@ fn the_command_runs_through_command_run() {
     let row = listed["commands"].as_array().unwrap().iter().find(|c| c["id"] == "file.send_email").expect("listed");
     assert_eq!(row["tool"], "doc_email");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn replacing_the_saved_path_during_handoff_cannot_change_the_attachment() {
+    let (mut a, source) = session_with("late-replacement", false);
+    let verified = std::fs::read(&source).unwrap();
+    REPLACE.with(|p| *p.borrow_mut() = Some(source.clone()));
+    call(&mut a, "doc_email", json!({ "doc": 1 }));
+    assert_eq!(std::fs::read(&sent()[0].path).unwrap(), verified);
+    assert_ne!(std::fs::read(&source).unwrap(), verified);
+}
+
+#[test]
+fn read_only_roots_refuse_clean_and_edited_documents_before_any_send() {
+    use pdfcraft_automation::file_access::AutomationRoots;
+    let (a, source) = session_with("read-only-email", false);
+    let root = source.parent().unwrap();
+    let roots = AutomationRoots::new(Some(root), None).unwrap();
+    let mut a = a.with_automation_roots(roots);
+    let before = std::fs::read_dir(root).unwrap().count();
+    assert!(a.call("doc_email", &json!({"doc": 1})).is_err());
+    call(&mut a, "page_rotate", json!({ "doc": 1, "pages": [1], "degrees": 90 }));
+    assert!(a.call("doc_email", &json!({"doc": 1})).is_err());
+    assert!(sent().is_empty());
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), before);
 }

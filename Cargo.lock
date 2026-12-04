@@ -6537,6 +6537,7 @@ dependencies = [
  "futures-lite",
  "log",
  "rustix 1.1.6",
+ "tempfile",
  "zbus",
 ]
 
