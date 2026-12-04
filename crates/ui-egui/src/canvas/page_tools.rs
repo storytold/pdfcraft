@@ -600,11 +600,16 @@ pub(crate) fn edit_text_press(
                         let edit_on_click = matches!(tool, QuickTool::AddText | QuickTool::EditText);
                         crate::tools::content_ui::added_press(session, doc, pages, &forwarded, edit_on_click)
                     }
+                    // An inline vector graphic has no tool of its own to open: it stays selected as an object.
+                    pdfcraft_engine::ObjectKind::Graphic => {
+                        session.objects.select_graphic(doc, press.page, target.index);
+                        None
+                    }
                 };
             }
             crate::tools::object_ui::objects_press(session, doc, info, press, geo)
         }
-        Owner::Frame { .. } => crate::tools::object_ui::objects_press(session, doc, info, press, geo),
+        Owner::Frame { .. } | Owner::Graphic { .. } => crate::tools::object_ui::objects_press(session, doc, info, press, geo),
         Owner::Paragraph { .. } => crate::tools::edit_text_ui::paragraph_press(session, doc, press, geo),
         Owner::Added { .. } => {
             let edit_on_click = matches!(tool, QuickTool::AddText | QuickTool::EditText);

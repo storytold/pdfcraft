@@ -41,6 +41,9 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             Text::new(crate::i18n::trn(crate::i18n::current(), count as u64, "{n} object selected", "{n} objects selected")).show(ui);
             Text::new(tl!("Drag the selection to move it. Esc clears the selection.").to_string()).show(ui);
         }
+        // Manage levels: always shown, its four buttons enabled while Edit text & images has one
+        // object or a group selected (a paragraph opened for editing too).
+        levels_section(app, ui);
         // Format text at the top while text is selected or being added.
         let formatting = format_section(app, ui);
 
@@ -422,4 +425,63 @@ impl PdfCraftApp {
         }
         self.views[index].session.line_editor = Some(ed);
     }
+}
+
+/// Manage levels: Bring to front, Bring forward, Send backward and Send to back for what Edit text
+/// & images has selected, as one restack edit of the page's painting order. Disabled (still drawn)
+/// while nothing that can move between levels is selected; the selection stays, so the buttons can
+/// be pressed again to move it several levels.
+fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let levels = app
+        .active_ids()
+        .filter(|_| app.quick_tool == crate::QuickTool::EditText)
+        .and_then(|(i, _)| level_targets(app, i).map(|(page, objects)| (i, page, objects)));
+    let mut restack = None;
+    Section::fixed(tl!("Manage levels").to_string()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            for (icon, label, direction) in [
+                ("arrow-up-from-line", "Bring to front", pdfcraft_engine::Restack::Front),
+                ("chevron-up", "Bring forward", pdfcraft_engine::Restack::Forward),
+                ("chevron-down", "Send backward", pdfcraft_engine::Restack::Backward),
+                ("arrow-down-from-line", "Send to back", pdfcraft_engine::Restack::Back),
+            ] {
+                if IconButton::new(IconId::new(icon)).label(tl!(label).to_owned()).enabled(levels.is_some()).show(ui).clicked() {
+                    restack = Some(direction);
+                }
+            }
+        });
+    });
+    if let (Some(direction), Some((i, page, objects))) = (restack, levels) {
+        let edit = if let [object] = objects.as_slice() {
+            pdfcraft_engine::Edit::RestackObject { page, object: *object, direction }
+        } else {
+            pdfcraft_engine::Edit::RestackObjects { page, objects, direction }
+        };
+        app.views[i].session.pending_edit = Some(edit);
+    }
+}
+
+/// The page and references Manage levels can restack: the objects selected together first, then
+/// the one added item, picture or paragraph opened for editing. Added text being typed, or a
+/// paragraph with unsaved typing, has none until it is applied.
+fn level_targets(app: &PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft_engine::ObjectTarget>)> {
+    use pdfcraft_engine::{ObjectKind, ObjectTarget};
+    let session = &app.views.get(i)?.session;
+    if session.content.draft.is_some() || session.pending_edit.is_some() {
+        return None;
+    }
+    if let Some(targets) = session.objects.selection() {
+        return Some(targets);
+    }
+    if let Some((page, index)) = session.content.selected {
+        return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
+    }
+    if let Some(selection) = &session.image_selection {
+        return Some((selection.page, vec![ObjectTarget { kind: ObjectKind::Image, index: selection.index }]));
+    }
+    session
+        .line_editor
+        .as_ref()
+        .filter(|editor| !editor.has_changes())
+        .map(|editor| (editor.page, vec![ObjectTarget { kind: ObjectKind::Text, index: editor.block }]))
 }
