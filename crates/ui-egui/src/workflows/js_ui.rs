@@ -120,6 +120,24 @@ impl PdfCraftApp {
                         self.views[i].go_to_page(p);
                     }
                 }
+                Request::GoToNamedDest(name) => {
+                    if let Some(i) = view {
+                        self.script_named_destination(i, name);
+                    }
+                }
+                Request::Scroll { page, x, y } => {
+                    if let Some(i) = view
+                        && let Some(doc) = self.session.get(id)
+                    {
+                        let (x, y) = (x as f32, y as f32);
+                        self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
+                    }
+                }
+                Request::ViewHistory { forward } => {
+                    if let Some(i) = view {
+                        self.views[i].view_history(forward);
+                    }
+                }
                 Request::OpenDoc(path) => self.request_script_document(id, &path),
                 Request::LaunchUrl(u) => self.request_document_url(&u, crate::LinkOrigin::Script),
                 Request::Submit(u) => self.notify_fmt(

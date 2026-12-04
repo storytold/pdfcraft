@@ -58,8 +58,11 @@ Undo/Redo and completed Save As, without reinitializing script globals.
   its resources, including transparency, instead of rasterizing a signature/background. The
   existing button appearance generator draws it. Other icon faces are refused.
 - `getPageBox` reads effective/inherited page boxes in rotated user space. `zoom`,
-  `app.runtimeHighlight` and `setFocus()` communicate with the native viewer. Automation
-  reports viewer requests and does not open an external application or change a real viewer.
+  `app.runtimeHighlight` and `setFocus()` communicate with the native viewer, as do
+  `gotoNamedDest` (looked up as a link's named destination; an unknown name is said on the
+  console), `scroll(x, y)` (that point of the page the script has shown, centred) and
+  `app.goBack()`/`app.goForward()` (View ▸ Page navigation). Automation reports viewer requests
+  and does not open an external application or change a real viewer.
 
 ## Native menus and input
 
@@ -187,7 +190,8 @@ widget's Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur JavaScript
 queues them from the pointer and the focus, and `js_event` runs them headlessly. A check
 box's or radio button's Mouse Up runs after its click has stored the new value (#247).
 Scripts that run unasked (open, Will Save, Will Print, pointer over, focus) may only ask for
-highlighting, zoom, focus or a page.
+highlighting, zoom, focus or the page shown (a page, a named destination, a point, the previous
+or next view).
 
 The lexical preflight recognizes unambiguous top-level and block-body ASI boundaries before identifiers, including declarations and assignments separated by line breaks or comments. It preserves counters after operators and member access, and across binary keyword operators. It distinguishes control-statement parentheses for regexp literals; inside expression parentheses, array/object literals and template interpolations it remains conservative; this is not a complete ECMAScript parser or ASI implementation.
 

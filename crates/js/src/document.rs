@@ -490,6 +490,28 @@ pub(crate) fn page_num_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     Ok(JsValue::undefined())
 }
 
+/// `this.gotoNamedDest(cName)`: ask the viewer to show the named destination `cName`. The viewer
+/// looks it up and says on the console when the document has no such name.
+pub(crate) fn goto_named_dest(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let name = text(&arg(args, 0), ctx)?;
+    host(ctx)?.borrow_mut().request(Request::GoToNamedDest(name));
+    Ok(JsValue::undefined())
+}
+
+/// `this.scroll(nX, nY)`: ask the viewer to bring the point (`nX`, `nY`) in user space of the
+/// page the script has shown to the middle of the view.
+pub(crate) fn scroll(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let x = arg(args, 0).to_number(ctx)?;
+    let y = arg(args, 1).to_number(ctx)?;
+    if !x.is_finite() || !y.is_finite() {
+        return Err(error("scroll needs a finite point"));
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    let page = h.doc.page;
+    h.request(Request::Scroll { page, x, y });
+    Ok(JsValue::undefined())
+}
+
 // ── page templates (#1429) ──────────────────────────────────────────────────────────────────
 
 /// A Template object (`this.getTemplate(name)`): its `name`, whether it is `hidden` (setting it
