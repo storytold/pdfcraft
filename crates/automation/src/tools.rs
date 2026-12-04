@@ -1794,8 +1794,17 @@ pub fn tools() -> Vec<ToolDef> {
                     "dy": { "type": "number", "description": "Paragraph only: move up by this many points (negative: down)." },
                     "width": { "type": "number", "description": "Paragraph only: rewrap to this width in points (dragging the box's edge)." },
                     "char_spacing": { "type": "number", "description": "Points." },
-                    "scale": { "type": "number", "description": "Horizontal scale in percent." } }),
+                    "scale": { "type": "number", "description": "Horizontal scale in percent." },
+                    "list": { "type": "boolean", "description": "Paragraph only: every line of text that opens with a list marker (• or a number and a full stop, then a space) is a list item, its wrapped rows at a hanging indent under its text (text_list sets this). Unset, only the items the page already has as list items, and lines typed under them, are." } }),
                 &["doc", "page"],
+            )),
+        t("text_list", "Bulleted or numbered list", "Format text ▸ Bulleted list or Numbered list on one paragraph box (paragraph, from text_paragraphs): each of its paragraphs (lines of editor_text, the rows a line wraps onto excluded) becomes a list item, or, with range [start, end) (UTF-8 byte offsets of its editor_text), each one the range touches. list: bulleted (• and a space), numbered (1. 2. 3., counting on from a numbered item right above and renumbering the numbered items right below) or none (the markers taken off). The rows an item wraps onto start under its text, right of the marker; the box grows by the marker's width so rows that fitted keep their place. A marker the paragraph's font cannot draw is drawn in a substitute font; the words keep theirs. Blank lines stay blank. One level only: no nested lists, and no L/LI structure tags are written for tagged PDF. Refused for centred, right-aligned, right-to-left or turned text, and when nothing would change. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Undoable as one step.")
+            .cmd("edit.edit_text")
+            .with(schema(
+                json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "paragraph": { "type": "integer", "minimum": 1 },
+                    "list": { "type": "string", "enum": ["bulleted", "numbered", "none"] },
+                    "range": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2, "description": "UTF-8 byte offsets [start, end) of the paragraph's editor_text; every paragraph of it when omitted." } }),
+                &["doc", "page", "paragraph", "list"],
             )),
         t("text_script", "Superscript or subscript", "Format text ▸ Superscript or Subscript on one paragraph (paragraph, from text_paragraphs), or on range [start, end): UTF-8 byte offsets of its editor_text. The characters take the Unicode superscript or subscript forms (2 → ², 2 → ₂; the font must have those glyphs, and extracted text contains them); text already in that script goes back to plain characters. Characters Unicode has no such form for (q, a space) stay unchanged and do not determine the selection's script state. Mixed plain and target-script characters normalize to that script, then to plain text on the next call (H₂2 → H₂₂ → H22); a second toggle does not reconstruct the original mixture. Use Undo to restore the exact prior text. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Refused when no character would change. Undoable. Mathematical minus U+2212 has its own script mapping; ASCII hyphen-minus stays unchanged.")
             .cmd("edit.edit_text")

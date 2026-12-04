@@ -650,6 +650,7 @@ impl Automation {
                     char_spacing: a.opt_num("char_spacing")?,
                     scale: a.opt_num("scale")?,
                     width,
+                    list: a.opt_bool("list")?.unwrap_or(false),
                     ..Default::default()
                 };
                 let (dx, dy) = (a.opt_num("dx")?, a.opt_num("dy")?);
@@ -718,6 +719,7 @@ impl Automation {
                 out
             }
             "text_script" => self.text_script(&a)?,
+            "text_list" => self.text_list(&a)?,
             "doc_audit_space" => {
                 let rows: Vec<Value> = self
                     .doc(&a)?
@@ -986,25 +988,7 @@ impl Automation {
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
             blocks.get(index).map(|b| b.editor_text.clone()).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?
         };
-        let range = match a.opt_ints("range")? {
-            None => None,
-            Some(r) => {
-                let bounds = match r.as_slice() {
-                    [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
-                    _ => None,
-                };
-                let range = bounds
-                    .map(|(start, end)| start..end)
-                    .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-                let Some(range) = range else {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "range must be [start, end]: UTF-8 byte offsets of the paragraph's editor_text (from text_paragraphs) with start < end <= {}, on character boundaries",
-                        text.len()
-                    )));
-                };
-                Some(range)
-            }
-        };
+        let range = editor_range(a, &text)?;
         let (toggled, _) = toggle(&text, range.as_ref(), script)
             .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
         let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled });
@@ -1014,6 +998,66 @@ impl Automation {
         };
         out["script"] = json!(name);
         Ok(out)
+    }
+
+    /// `text_list`: Format text ▸ Bulleted list or Numbered list on the paragraphs (lines between
+    /// line breaks that are no wrap) of one paragraph box, or on the ones a byte range of its
+    /// editor text touches, written as `text_edit` writes the paragraph, with the list's items laid
+    /// out at a hanging indent.
+    fn text_list(&mut self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::text_list::{ListKind, draft_wraps, set};
+        let name = a.str("list")?;
+        let kind = match name {
+            "bulleted" => Some(ListKind::Bulleted),
+            "numbered" => Some(ListKind::Numbered),
+            "none" => None,
+            other => return Err(ToolError::InvalidArgs(format!("unknown list {other:?} (bulleted, numbered, none)"))),
+        };
+        let page = self.page(a)?;
+        let k = a.int("paragraph")?;
+        let (text, wraps) = {
+            let doc = self.doc(a)?;
+            let blocks = doc.text_blocks(page);
+            let index = self.paragraph_index(doc.id, page, k, &blocks)?;
+            let block = blocks.get(index).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+            // The editor text has a line for every row: the rows a paragraph wraps onto get no marker.
+            let wraps = draft_wraps(block, &doc.text_lines(page), &block.editor_text);
+            (block.editor_text.clone(), wraps)
+        };
+        let range = editor_range(a, &text)?;
+        let listed = set(&text, &wraps, range.as_ref(), kind).ok_or_else(|| {
+            ToolError::InvalidArgs(match kind {
+                Some(_) => format!("nothing to change: the paragraphs are already a {name} list"),
+                None => "nothing to change: no paragraph is a list item".to_owned(),
+            })
+        })?;
+        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": listed, "list": true });
+        let mut out = match self.call("text_edit", &args)?.into_iter().next() {
+            Some(Content::Json(out)) => out,
+            _ => json!({}),
+        };
+        out["list"] = json!(name);
+        Ok(out)
+    }
+}
+
+/// The optional `range` argument: UTF-8 byte offsets `[start, end)` of a paragraph's editor
+/// `text`, on character boundaries and not empty.
+fn editor_range(a: &Args, text: &str) -> Result<Option<std::ops::Range<usize>>> {
+    let Some(r) = a.opt_ints("range")? else { return Ok(None) };
+    let bounds = match r.as_slice() {
+        [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
+        _ => None,
+    };
+    let range = bounds
+        .map(|(start, end)| start..end)
+        .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+    match range {
+        Some(range) => Ok(Some(range)),
+        None => Err(ToolError::InvalidArgs(format!(
+            "range must be [start, end]: UTF-8 byte offsets of the paragraph's editor_text (from text_paragraphs) with start < end <= {}, on character boundaries",
+            text.len()
+        ))),
     }
 }
 

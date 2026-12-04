@@ -5001,6 +5001,56 @@ fn editing_existing_text_through_tools() {
     assert_eq!(p["lines"].as_array().map(Vec::len), Some(2), "{p}");
 }
 
+/// Format text ▸ Numbered list without the GUI, on a paragraph box with two paragraphs, the first
+/// wrapped onto more rows: each paragraph gets a number and the rows it wraps onto none, the list
+/// survives saving and reopening, taking it off is one Undo step, and centred text is refused
+/// with its text left as it was.
+#[test]
+fn a_list_through_tools_numbers_paragraphs_not_their_wrapped_rows() {
+    use pdfcraft_engine::text_list::{ListMarker, list_marker};
+    let dir = workdir("text-list");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let rows = |a: &mut Automation, doc: u64| -> Vec<String> {
+        let p = ok(a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+        p["paragraphs"][0]["editor_text"].as_str().unwrap().split('\n').map(str::to_owned).collect()
+    };
+    let numbers = |rows: &[String]| -> Vec<Option<u32>> {
+        rows.iter()
+            .map(|row| match list_marker(row) {
+                Some((ListMarker::Number(n), _)) => Some(n),
+                _ => None,
+            })
+            .collect()
+    };
+    let text = "Apples, pears and plums from the market on the square\nBread";
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": text, "width": 120 }));
+    let plain = rows(&mut a, doc);
+    assert!(plain.len() > 2 && plain.last().is_some_and(|row| row == "Bread"), "{plain:?}");
+    let listed = ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "numbered" }));
+    assert_eq!(listed["list"], "numbered");
+    let numbered = rows(&mut a, doc);
+    let mut expected = vec![None; numbered.len()];
+    expected[0] = Some(1);
+    expected[numbered.len() - 1] = Some(2);
+    assert_eq!(numbers(&numbered), expected, "{numbered:?}");
+    // Saved and reopened, the items are still items: taking the list off finds their markers.
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "listed.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "listed.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(rows(&mut a, reopened), numbered);
+    ok(&mut a, "text_list", json!({ "doc": reopened, "page": 1, "paragraph": 1, "list": "none" }));
+    assert!(numbers(&rows(&mut a, reopened)).iter().all(Option::is_none));
+    ok(&mut a, "edit_undo", json!({ "doc": reopened }));
+    assert_eq!(rows(&mut a, reopened), numbered);
+    // Centred text has no left edge for the hanging indent: one paragraph of several rows of
+    // different widths, so the page shows it centred.
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "A much longer row of centred words", "align": "center" }));
+    let centred = rows(&mut a, doc);
+    assert!(centred.len() > 1, "{centred:?}");
+    assert!(a.call("text_list", &json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "bulleted" })).is_err());
+    assert_eq!(rows(&mut a, doc), centred);
+}
+
 /// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space
 /// (which has no superscript form), each one undo step; refusals change nothing.
 #[test]
