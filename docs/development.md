@@ -126,6 +126,12 @@ reach this retry instead of the uncaptured-error panic handler. This does not fi
 driver's shader compilation, and explicit `PDFCRAFT_RENDERER=wgpu` still disables the retry.
 `PDFCRAFT_RENDERER` skips it or chooses OpenGL from the start.
 
+## Back up or recover preferences on Windows
+
+Close PdfCraft before copying its settings. For an installed copy, paste `%APPDATA%\PdfCraft` into File Explorer and back up `config.toml`. For a portable copy, back up `PdfCraftData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen PdfCraft. Settings may contain recent paths, comment authors and other personal information.
+
+To recover a 0.22 setup after preferences reset in 0.23.0, first close the app and make a backup of the current `config.toml`. In an installed copy, check for the old `%APPDATA%\PdfCraft\data\app.ron`. In a portable copy, check `PdfCraftData\app.ron`. Keep a backup of this file too. Move the current `config.toml` to a backup name and open PdfCraft 0.23.1. It imports the older profile if its PdfCraft settings are still present. To return to settings you already changed in 0.23, close PdfCraft and restore your backed-up `config.toml`.
+
 ## Preferences
 
 Linux and FreeBSD store `app.ron` in `$XDG_CONFIG_HOME/pdfcraft/`, or
@@ -137,6 +143,19 @@ logs, crash recovery and digital IDs stay in their data locations. If migration 
 the app logs the failure and continues using the original preferences folder.
 The existing PrintCraft-to-PdfCraft migration runs first. macOS, Windows and portable
 copies retain their current preferences locations.
+
+Preferences ▸ Documents and view ▸ **Show form field reminder** controls the ordinary
+"This document contains … interactive form fields" notice. Closing that notice turns the
+preference off for all open and future documents, including after a restart. Turn the checkbox
+back on to restore it immediately. Older settings default to showing the reminder; malformed
+values are ignored. This does not change field highlighting or hide security, repair, signature
+or XFA notices, and it does not modify the PDF.
+Secured forms retain their combined form/security notice and field-highlighting controls with
+either reminder preference. Closing that security notice dismisses it only for the current view.
+
+The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|off`; the same
+option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
+reports the persistent choice even with no document open.
 
 ## Environment variables
 
