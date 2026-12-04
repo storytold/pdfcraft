@@ -621,11 +621,20 @@ fn the_save_prompt_answers_to_the_keyboard() {
 /// platform (Save first on Windows; Don't Save, Cancel, Save elsewhere).
 #[test]
 fn the_save_prompt_names_the_actions_in_the_platform_order() {
-    let h = dirty_prompt();
-    let x = |label: &str| h.query_all_by_label(label).last().unwrap_or_else(|| panic!("no {label} button")).rect().center().x;
-    let (dont, cancel, save) = (x(dont_save()), x("Cancel"), x(save_answer()));
-    let platform_order = if cfg!(windows) { save < dont && dont < cancel } else { dont < cancel && cancel < save };
-    assert!(platform_order, "Don't Save {dont}, Cancel {cancel}, Save {save}");
+    use craft::host::target::Os;
+    // The footer orders by the shell's OS, not the machine running the test, so each OS is set explicitly. The prompt
+    // opens first (the close key follows the OS too); the order is laid out again every frame.
+    let others = [dont_save(), "Cancel", save_answer()];
+    for (os, order) in [(Os::Mac, others), (Os::Linux, others), (Os::Windows, [save_answer(), dont_save(), "Cancel"])] {
+        let mut h = dirty_prompt();
+        craft::ui::testing::windows::set_os(&h.ctx, os);
+        h.run_steps(3);
+        let x = |label: &str| h.query_all_by_label(label).last().unwrap_or_else(|| panic!("no {label} button")).rect().center().x;
+        let mut shown = [dont_save(), "Cancel", save_answer()];
+        shown.sort_by(|a, b| x(a).total_cmp(&x(b)));
+        let (dont, cancel, save) = (x(dont_save()), x("Cancel"), x(save_answer()));
+        assert_eq!(shown, order, "{os:?}: Don't Save {dont}, Cancel {cancel}, Save {save}");
+    }
 }
 
 /// An organize harness with a dirty document and the unsaved-changes prompt open.
