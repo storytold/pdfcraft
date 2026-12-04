@@ -4135,6 +4135,15 @@ fn measured_resolutions_says_whether_every_form_was_read() {
     assert!(!res.images[&direct].in_form);
     assert_eq!(effective_resolutions(&damaged, &[p_both]).get(&direct).copied(), Some(f64::INFINITY));
     assert_eq!(image_measurements(&damaged, &[p_both]).get(&direct).map(|m| m.ppi), Some(f64::INFINITY));
+
+    // Bytes the content parser skips may have held a drawing or a matrix change: the walk is not
+    // complete, though the image drawn after them is still measured.
+    let mut skipped = Document::new_empty();
+    let img = image(&mut skipped, 720, 720, 1, false, None);
+    let p = page(&mut skipped, &[("Im", img)], "q 72 0 0 72 0 0 cm ) ] /Im Do Q");
+    let res = measured_resolutions(&skipped, &[p]);
+    assert!(!res.complete);
+    assert_eq!(res.images.get(&img).map(|m| m.ppi), Some(720.0));
 }
 
 /// An image may be drawn larger past the damage in a page's or a form's content, so no image is

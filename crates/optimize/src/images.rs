@@ -126,7 +126,13 @@ impl Walk<'_> {
             }
         }
         let mut stack = vec![ctm];
-        for op in pdfcraft_content::parse(data).ops {
+        let parsed = pdfcraft_content::parse(data);
+        // Unreadable bytes the parser skipped may have held a drawing or a matrix change, so the
+        // images measured here may not be all of them, or not at their real size
+        if parsed.skipped > 0 {
+            self.complete = false;
+        }
+        for op in parsed.ops {
             let top = stack.last().copied().unwrap_or(ctm);
             match op.op.as_slice() {
                 b"q" => stack.push(top),
