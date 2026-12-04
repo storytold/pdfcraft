@@ -8,6 +8,8 @@
 //! hasn't reached yet, or can't tell about (the mount answers with an error), stays listed and can
 //! be opened or removed by hand. A job stuck on a dead mount stays stuck, but nothing waits for it.
 
+use std::collections::HashMap;
+
 use craft::host::queue::{JobQueue, Priority};
 
 use crate::PdfCraftApp;
@@ -17,20 +19,32 @@ pub struct RecentCheck {
     /// Paths restored from settings, submitted on the next frame.
     unchecked: Vec<String>,
     /// One job per path; its answer is whether the file is known to be gone.
-    checks: JobQueue<String, bool>,
+    checks: JobQueue<String, (u64, bool)>,
+    // The most recent submission for each path. A running job can finish after being superseded.
+    submitted: HashMap<String, u64>,
+    generation: u64,
     /// Paths opened while a check was pending: the file is there now, whatever the job found.
     opened: Vec<String>,
 }
 
 impl RecentCheck {
     /// A check whose jobs run on `checks`.
-    pub(crate) fn new(checks: JobQueue<String, bool>) -> Self {
-        Self { unchecked: Vec::new(), checks, opened: Vec::new() }
+    pub(crate) fn new(checks: JobQueue<String, (u64, bool)>) -> Self {
+        Self { unchecked: Vec::new(), checks, submitted: HashMap::new(), generation: 0, opened: Vec::new() }
     }
 
     /// Settings just restored these recent files: check them once the window is up.
     pub(crate) fn restored(&mut self, paths: Vec<String>) {
         self.unchecked = paths;
+    }
+
+    /// A tab was reused without reading its file. Check that it still exists on disk.
+    pub(crate) fn focused(&mut self, path: &str) {
+        self.opened.retain(|opened| opened != path);
+        self.submitted.remove(path);
+        if !self.unchecked.iter().any(|queued| queued == path) {
+            self.unchecked.push(path.to_owned());
+        }
     }
 
     /// Whether a job is waiting, running or has an answer not yet taken.
@@ -61,12 +75,21 @@ impl PdfCraftApp {
         if !cfg!(target_arch = "wasm32") {
             for path in paths {
                 let asked = path.clone();
-                self.recent_check.checks.submit(path, Priority::BACKGROUND, move |_| gone(&asked));
+                let check = &mut self.recent_check;
+                check.generation = check.generation.wrapping_add(1);
+                let generation = check.generation;
+                check.submitted.insert(path.clone(), generation);
+                check.checks.submit(path, Priority::BACKGROUND, move |_| (generation, gone(&asked)));
             }
         }
         while let Some(answer) = self.recent_check.checks.try_recv() {
+            let (generation, missing) = answer.result;
+            if self.recent_check.submitted.get(&answer.key) != Some(&generation) {
+                continue;
+            }
+            self.recent_check.submitted.remove(&answer.key);
             // A file opened since the check began is there, whatever the job found.
-            if answer.result && !self.recent_check.opened.contains(&answer.key) {
+            if missing && !self.recent_check.opened.contains(&answer.key) {
                 self.recent.retain(|r| r.path != answer.key);
             }
         }
@@ -107,6 +130,26 @@ mod tests {
         app.recent_check.checks.run_inline(10);
         app.check_restored_recent();
         assert!(app.recent.is_empty());
+    }
+
+    #[test]
+    fn a_focused_row_waits_for_its_own_check() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let queue = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions { lanes: 0, ..QueueOptions::default() });
+        app.recent_check = RecentCheck::new(queue);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.pdf").to_string_lossy().into_owned();
+        app.recent = vec![crate::state::RecentFile { name: "recent.pdf".into(), path: path.clone(), pages: 1, size: 0 }];
+        app.recent_check.restored(vec![path.clone()]);
+        app.check_restored_recent();
+        app.recent_check.opened(&path);
+        assert_eq!(app.recent_check.checks.run_inline(1), 1);
+        app.recent_check.focused(&path);
+        app.check_restored_recent();
+        assert_eq!(app.recent.len(), 1, "ignore the older missing result");
+        assert_eq!(app.recent_check.checks.run_inline(1), 1);
+        app.check_restored_recent();
+        assert!(app.recent.is_empty(), "the newest check still finds the file missing");
     }
 
     #[test]
