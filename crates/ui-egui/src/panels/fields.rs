@@ -171,7 +171,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             };
             let mut list_row = ListRow::new(field.name.clone()).icon(IconSpec::svg(kind_icon(&field.kind))).tooltip(field_tip(field));
             if let Some(value) = &field.value {
-                list_row = list_row.optional(value.clone());
+                list_row = list_row.optional(value_preview(value));
             }
             if preparing && field.page.is_some() {
                 // Each arrow names the field it moves.
@@ -234,6 +234,24 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         }
     }
     result
+}
+
+/// The most of a field's value a row shows. A longer value, or one of several lines, shows this much of its first
+/// line and then "…", as in v0.22.0: the row drops a value too wide for it, so a whole paragraph showed nothing (#9248).
+const PREVIEW_CHARS: usize = 18;
+
+/// A Fields panel row's value: its first line, cut to [`PREVIEW_CHARS`] with "…" when the value goes on.
+fn value_preview(value: &str) -> String {
+    // A multiline field's lines end with CR, LF or both (PDF 32000 12.7.4.3).
+    let first = value.split(['\r', '\n']).next().unwrap_or_default();
+    let more_lines = value[first.len()..].chars().any(|c| !c.is_whitespace());
+    if first.chars().count() > PREVIEW_CHARS {
+        format!("{}…", first.chars().take(PREVIEW_CHARS - 1).collect::<String>())
+    } else if more_lines {
+        format!("{first}…")
+    } else {
+        first.to_string()
+    }
 }
 
 /// A Fields panel row's tooltip: the field's kind, its own tooltip and whether it has scripts.
@@ -342,5 +360,78 @@ mod field_rows_tests {
                 (Some(1), vec![("b", key("b")), ("twin", key("twin")), ("twin", key("twin"))]),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod value_preview_tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::value_preview;
+    use crate::{PdfCraftApp, RightPanel};
+
+    #[test]
+    fn a_long_or_multiline_value_shows_its_start() {
+        assert_eq!(value_preview("Ada"), "Ada");
+        assert_eq!(value_preview("eighteen chars ok!"), "eighteen chars ok!");
+        assert_eq!(value_preview("PdfCraft renders forms well"), "PdfCraft renders …");
+        assert_eq!(value_preview("First line\rSecond line"), "First line…");
+        assert_eq!(value_preview("First line\r\nSecond"), "First line…");
+        assert_eq!(value_preview("Only line\n"), "Only line");
+        assert_eq!(value_preview(""), "");
+        // Characters, not bytes: a cut never splits one.
+        assert_eq!(value_preview("ÄÖÜäöüßÄÖÜäöüßÄÖÜäöü"), "ÄÖÜäöüßÄÖÜäöüßÄÖÜ…");
+    }
+
+    /// A one-page document with a multiline text field holding a paragraph (#9248).
+    fn multiline_pdf() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>".to_string(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (comments) /Rect [10 10 290 120] /P 3 0 R \
+             /V (PdfCraft renders every page of the document\rand keeps the form's fields as they were.) >>"
+                .to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for o in offsets {
+            out.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
+        out
+    }
+
+    #[test]
+    fn the_fields_list_shows_a_multiline_values_start() {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.open_bytes(&cc.egui_ctx, "form.pdf", None, multiline_pdf()).unwrap();
+            app.choose_right_panel(Some(RightPanel::Fields));
+            app
+        });
+        h.run_steps(8);
+        assert!(h.query_by_label("comments").is_some(), "the field's row is listed");
+        // The row's value is painted text, not an accessible node of its own.
+        let row = h.get_by_label("comments").rect();
+        let painted: Vec<String> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if row.contains(text.visual_bounding_rect().center()) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(painted.iter().any(|t| t == "PdfCraft renders …"), "the row shows the start of the field's value: {painted:?}");
     }
 }
