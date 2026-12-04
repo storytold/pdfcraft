@@ -80,6 +80,155 @@ fn crop_middle_half(h: &mut Harness<'static, PdfCraftApp>) {
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Crop page"));
 }
 
+/// The gap the dialog keeps between its body and its footer at the app's density; the body is clipped above it.
+const FOOTER_GAP: f32 = 16.0;
+
+/// A 1920x1080 window.
+const FULL_HD: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+
+/// Opens Set Page Boxes in a `window` (points), at the interface size `scale` when one is given.
+fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut h = page_boxes_ready(window, scale);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(4);
+    h
+}
+
+/// The app in a `window` with the fixture loaded, before Set Page Boxes opens.
+fn page_boxes_ready(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(window).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        if let Some(scale) = scale {
+            app.set_option(&egui::Context::default(), "ui-scale", scale).unwrap();
+        }
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app
+    });
+    h.run_steps(6);
+    h
+}
+
+/// The dialog, its preview's slot and its OK button.
+fn preview_rects(h: &Harness<'static, PdfCraftApp>) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Set Page Boxes").rect();
+    let preview = h.get_by_role_and_label(Role::Image, "Page 1").rect();
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+    (dialog, preview, ok)
+}
+
+/// Drags the dialog's edge grip at `edge` by `by`, in steps, as a pointer moves.
+fn drag_edge(h: &mut Harness<'static, PdfCraftApp>, edge: egui::Pos2, by: egui::Vec2) {
+    h.hover_at(edge);
+    h.run_steps(1);
+    h.drag_at(edge);
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.hover_at(edge + by * (k as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.drop_at(edge + by);
+    h.run_steps(4);
+}
+
+/// The preview's slot is as wide as the dialog's body and runs down to the body's end, a footer gap above the OK
+/// button, so the whole page shows. The rect is the preview's own, not clipped by the body, so a body that overflows
+/// and would scroll fails the first bound.
+#[track_caller]
+fn assert_preview_fills_the_room(h: &mut Harness<'static, PdfCraftApp>) {
+    let (dialog, preview, ok) = preview_rects(h);
+    assert!(preview.width() > dialog.width() * 0.8, "the preview fills the dialog's width: {preview:?} in {dialog:?}");
+    assert!(dialog.contains_rect(preview), "the preview is inside the dialog: {preview:?} in {dialog:?}");
+    let end = ok.top() - FOOTER_GAP;
+    assert!(preview.bottom() <= end, "the preview ends above the footer's gap: {preview:?}, OK {ok:?}");
+    assert!(preview.bottom() > end - 2.0, "the preview takes the room down to the footer's gap: {preview:?}, OK {ok:?}");
+}
+
+/// At its default size the dialog fits the window and the preview fills the room under the fields.
+#[test]
+fn set_page_boxes_preview_fills_the_dialog_at_its_default_size() {
+    let mut h = open_page_boxes(FULL_HD, None);
+    let (dialog, preview, _) = preview_rects(&h);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, FULL_HD);
+    assert!(window.contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+    assert!(preview.height() > 300.0, "the preview is not a thumbnail at the default size: {preview:?}");
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// #9076: on first open the preview has no footer measurement yet; with no input after the command, the frames the
+/// app asks for itself must bring it to the room under the fields. The footer step's own request is pinned by
+/// `a_new_body_end_asks_for_the_pass_that_reads_it`, since here the window's first-show frame also asks for one.
+#[test]
+fn set_page_boxes_preview_fills_the_room_on_first_open_without_input() {
+    let mut h = page_boxes_ready(FULL_HD, None);
+    assert!(h.execute("page.boxes"));
+    h.run();
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// At 150% the slot starts between pixels, so this catches a slot height rounded rather than floored, which runs a
+/// fraction past the body's end. The footer is the same height in points at any interface size.
+#[test]
+fn set_page_boxes_preview_ends_at_the_body_at_another_interface_size() {
+    let mut h = open_page_boxes(FULL_HD, Some("150"));
+    assert!((h.ctx.pixels_per_point() - 1.5).abs() < 0.01, "the interface is drawn at 150%");
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// Resizing the dialog by its edges resizes the preview with it, down to the least size, where the whole preview
+/// still shows with "Pages from" chosen.
+#[test]
+fn set_page_boxes_preview_follows_the_dialog_down_to_its_least_size() {
+    let mut h = open_page_boxes(FULL_HD, None);
+    let (dialog, preview, _) = preview_rects(&h);
+    // The bottom edge pulled up 160: the slot is shorter.
+    drag_edge(&mut h, egui::pos2(dialog.center().x, dialog.bottom() - 1.0), egui::vec2(0.0, -160.0));
+    let (shorter, low, _) = preview_rects(&h);
+    assert!(shorter.height() < dialog.height() - 100.0, "the dialog's bottom edge shortens it: {dialog:?} -> {shorter:?}");
+    assert!(low.height() < preview.height() - 100.0, "the preview shrinks with the dialog: {preview:?} -> {low:?}");
+    assert_preview_fills_the_room(&mut h);
+    // The right edge pulled out 240: the slot is wider.
+    drag_edge(&mut h, egui::pos2(shorter.right() - 1.0, shorter.center().y), egui::vec2(240.0, 0.0));
+    let (wider, wide, _) = preview_rects(&h);
+    assert!(wider.width() > shorter.width() + 100.0, "the dialog's right edge widens it: {shorter:?} -> {wider:?}");
+    assert!(wide.width() > low.width() + 100.0, "the preview grows with the dialog: {low:?} -> {wide:?}");
+    assert_preview_fills_the_room(&mut h);
+    // Both edges pulled in as far as they go: the least size.
+    drag_edge(&mut h, egui::pos2(wider.right() - 1.0, wider.center().y), egui::vec2(-600.0, 0.0));
+    let (narrow, ..) = preview_rects(&h);
+    drag_edge(&mut h, egui::pos2(narrow.center().x, narrow.bottom() - 1.0), egui::vec2(0.0, -600.0));
+    let (least, ..) = preview_rects(&h);
+    assert!(least.width() < 430.0 && least.height() < 650.0, "the edges pull the dialog in to its least size: {least:?}");
+    assert_preview_fills_the_room(&mut h);
+    // "Pages from" enables the From and To fields on the range's line.
+    h.get_by_role_and_label(Role::RadioButton, "Pages from").click();
+    h.run_steps(3);
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// In a window shorter than the dialog's least height the dialog fits the window with its footer, the preview keeps
+/// its least height below the body's end, and dragging the body's scroll bar down brings the preview's foot into view
+/// above the footer.
+#[test]
+fn set_page_boxes_scrolls_its_body_in_a_short_window() {
+    let window = egui::vec2(1920.0, 560.0);
+    let mut h = open_page_boxes(window, None);
+    let (dialog, preview, ok) = preview_rects(&h);
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+    assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
+    assert!(preview.height() >= 120.0, "the preview keeps its least height: {preview:?}");
+    let end = ok.top() - FOOTER_GAP;
+    assert!(preview.bottom() > end, "the preview runs past the body's end: {preview:?}, OK {ok:?}");
+    // The scroll bar runs down the body's right side; its thumb starts at the body's top.
+    drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
+    h.run_steps(4);
+    let (_, scrolled, _) = preview_rects(&h);
+    assert!(scrolled.top() < preview.top() - 20.0, "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
+    assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
+}
+
 #[test]
 fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     let mut h = harness();

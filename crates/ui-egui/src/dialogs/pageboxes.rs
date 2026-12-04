@@ -6,13 +6,14 @@
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::dialog_id;
 use craft::ui::display::{Picture, PictureSize};
-use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::ThumbAspect;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind};
 use craft::ui::primitives::StrokeWidth;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use egui::{CornerRadius, Rect, Stroke, pos2, vec2};
 use pdfcraft_engine::{BoxSpec, Edit, PageBox};
 
@@ -153,6 +154,55 @@ fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, m
     }
 }
 
+/// The dialog's size when it first opens, and the least it can be resized to; the window may make it smaller, and
+/// then the body scrolls. At 420 wide the title and fields take 445 above the preview and the footer 58 below it, so
+/// 640 leaves the preview its least height with a little to spare.
+const DIALOG_SIZE: egui::Vec2 = vec2(560.0, 860.0);
+const DIALOG_LEAST: egui::Vec2 = vec2(420.0, 640.0);
+
+/// The least height of the preview: under it the dialog's body scrolls instead.
+const PREVIEW_LEAST: f32 = 120.0;
+
+/// Where the dialog's body ends on screen, as the footer of the last pass found it: the top of the footer's content
+/// less the section gap the dialog keeps above it. Kept in the context's memory under the dialog's layer, so the
+/// preview, which is laid out before the footer, reads it in the next pass; until then the preview takes its least
+/// height.
+fn body_end_id(layer: egui::LayerId) -> egui::Id {
+    layer.id.with("page.boxes.body_end")
+}
+
+/// The footer step of the dialog: records where its body ends for the preview's next pass, and asks for that pass
+/// when the end moved, so the preview takes the room on first open and after a resize without waiting for input.
+fn note_body_end(ui: &egui::Ui, footer_top: f32) {
+    if ui.is_sizing_pass() || !footer_top.is_finite() {
+        return;
+    }
+    let end = footer_top - Env::of(ui).tokens.space.gap.section;
+    let id = body_end_id(ui.layer_id());
+    let before = ui.ctx().data_mut(|d| {
+        let before = d.get_temp::<f32>(id);
+        d.insert_temp(id, end);
+        before
+    });
+    if body_end_moved(before, end) {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Whether the body's end moved from `before` by enough to change the preview's slot, which is in whole points.
+fn body_end_moved(before: Option<f32>, end: f32) -> bool {
+    before.is_none_or(|before| (before - end).abs() >= 0.5)
+}
+
+/// The preview's slot: `width` wide and as tall as the body has `left` under the fields, at least `PREVIEW_LEAST`.
+/// The painter fits the page inside it.
+fn preview_slot(width: f32, left: f32) -> ThumbAspect {
+    let height = if left.is_finite() { left.max(PREVIEW_LEAST) } else { PREVIEW_LEAST };
+    // Down to whole points, so a slot that starts between pixels doesn't run past the body's end and scroll it.
+    let side = |v: f32| if v.is_finite() { v.floor().clamp(1.0, 65535.0) as u16 } else { 1 };
+    ThumbAspect::new(side(width), side(height))
+}
+
 /// The rows of the dialog for a document of `count` pages with `current` on screen; `media` is the current page's
 /// media box and `page_unit` its `/UserUnit`.
 fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64) -> Vec<Param> {
@@ -182,14 +232,24 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
     rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
     if let Some(media) = media {
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
-        let aspect =
-            ThumbAspect::new((media[2] - media[0]).round().clamp(1.0, 65535.0) as u16, (media[3] - media[1]).round().clamp(1.0, 65535.0) as u16);
         rows.push(
             Param::custom("preview", "", move |ui, fields, _| {
                 let margins = margins_of(fields);
-                Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
-                    .extent(PictureSize::Sample(ThumbSize::Large))
-                    .show(ui)
+                // The row gives a picture no width to fill; a stack across the row does.
+                let label = label.clone();
+                Stack::new()
+                    .fill_width()
+                    .show(ui, move |ui, _| {
+                        // A row is laid out at the size it measured, so the room left is read from where the footer
+                        // of the last pass found the body's end.
+                        let end = ui.ctx().data(|d| d.get_temp::<f32>(body_end_id(ui.layer_id())));
+                        let left = end.map_or(f32::INFINITY, |end| end - ui.cursor().top());
+                        let aspect = preview_slot(ui.available_width(), left);
+                        Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
+                            .extent(PictureSize::Fill)
+                            .show(ui);
+                    })
+                    .output
             })
             .full_width(),
         );
@@ -226,7 +286,13 @@ impl PdfCraftApp {
         fields.set("range", PageRangeOptions::field_value(&d.range));
         let media = page.map(|b| b[0]);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
-            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields))
+            // Resizable, so the preview, which fills the room under the fields, grows with it.
+            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields)).shaped(|dialog| {
+                dialog
+                    .resizable(true)
+                    .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
+                    .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
+            })
         });
         crate::dialogs::host::open(self, dialog);
     }
@@ -260,6 +326,38 @@ impl PdfCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One pass that runs the footer step with the footer at `footer_top`; whether that pass asked for another at once.
+    fn footer_pass(ctx: &egui::Context, footer_top: f32) -> bool {
+        pass(ctx, |ui| note_body_end(ui, footer_top))
+    }
+
+    /// One pass of `ui_fn` on a bare context; whether that pass asked for another at once.
+    fn pass(ctx: &egui::Context, ui_fn: impl FnMut(&mut egui::Ui)) -> bool {
+        let mut out = ctx.run_ui(egui::RawInput::default(), ui_fn);
+        // No painter takes the font atlas here; a delta left in the output fails egui's drop check.
+        out.textures_delta.clear();
+        out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero())
+    }
+
+    /// #9076: the preview reads the body end a pass late, so storing a new one must ask for that pass; with no input
+    /// after a first open, nothing else may.
+    #[test]
+    fn a_new_body_end_asks_for_the_pass_that_reads_it() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            footer_pass(&ctx, 500.0);
+        }
+        assert!(!footer_pass(&ctx, 500.0), "an unchanged end asks for nothing");
+        pass(&ctx, |ui| ui.ctx().data_mut(|d| d.remove::<f32>(body_end_id(ui.layer_id()))));
+        assert!(footer_pass(&ctx, 500.0), "the first end, as on first open, asks for the pass that reads it");
+        // egui carries a request into the pass after it as well; the one after that is quiet again.
+        footer_pass(&ctx, 500.0);
+        assert!(!footer_pass(&ctx, 500.0), "the end read, nothing more is asked for");
+        assert!(footer_pass(&ctx, 400.0), "a moved end, as after a resize, asks again");
+        footer_pass(&ctx, 400.0);
+        assert!(!footer_pass(&ctx, 400.2), "a fraction of a point does not");
+    }
 
     #[test]
     fn zero_margins_remove_the_box_except_for_the_media_box() {
