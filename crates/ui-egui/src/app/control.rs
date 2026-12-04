@@ -328,6 +328,13 @@ impl PdfCraftApp {
                 }
             }
             ("notice", Some(v)) => v.notice_dismissed = value == "off",
+            ("embedded", _) => {
+                self.embedded = match value {
+                    "true" | "on" | "1" => true,
+                    "false" | "off" | "0" => false,
+                    _ => return Err("embedded must be true or false".into()),
+                };
+            }
             ("quick", _) => {
                 // `--quick select|hand|note|freetext|highlight|underline|strikeout|ink|line|arrow|square|circle`
                 self.quick_tool = match value {
@@ -391,6 +398,14 @@ impl PdfCraftApp {
                     "false" => false,
                     _ => return Err("hide-empty-highlight-hover must be true or false".into()),
                 };
+            }
+            ("page-boxes", _) => {
+                self.show_page_boxes = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("page-boxes must be on or off".into()),
+                };
+                self.sync_open_show_page_boxes();
             }
             ("text-links", _) => {
                 self.text_links = match value {
