@@ -483,16 +483,19 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
     let mut page_of = std::collections::HashMap::new();
     let mut annot_index = std::collections::HashMap::new();
     let mut by_parent: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
-    // Each page's `/Annots`, taken from the object the walk read to find the page and kept for
-    // `adopt_page_fields`: reading every page again for them, here and there, read each page
-    // three times (#5873).
-    let page_annots: Vec<(ObjRef, Option<std::sync::Arc<Object>>)> =
-        page_walk(doc).map(|(page, obj)| (page, obj.as_dict().and_then(|d| d.get(b"Annots")).map(|a| doc.resolve(a)))).collect();
-    for (i, (_, annots)) in page_annots.iter().enumerate() {
-        for (k, e) in annots.as_deref().and_then(Object::as_array).into_iter().flatten().enumerate() {
-            if let Some(r) = e.as_ref()
-                && let std::collections::hash_map::Entry::Vacant(slot) = page_of.entry(r)
-            {
+    // Each page's `/Annots` is read from the object the walk read to find the page: reading every
+    // page again for them, here and in `adopt_page_fields`, read each page three times (#5873).
+    // Only the references are kept, in page-annotation order, so each page's array (and its
+    // inline entries) is released before the walk reads the next page.
+    let mut pages = Vec::new();
+    let mut annot_refs = Vec::new();
+    for (i, (page, obj)) in page_walk(doc).enumerate() {
+        pages.push(page);
+        let Some(annots) = obj.as_dict().and_then(|d| d.get(b"Annots")).map(|a| doc.resolve(a)) else { continue };
+        for (k, e) in annots.as_array().into_iter().flatten().enumerate() {
+            let Some(r) = e.as_ref() else { continue };
+            annot_refs.push(r);
+            if let std::collections::hash_map::Entry::Vacant(slot) = page_of.entry(r) {
                 slot.insert(i);
                 annot_index.insert(r, k);
                 if let Some(parent) = widget_parent(doc, r) {
@@ -543,9 +546,8 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
         walk(doc, r, &base, &page_of, &mut seen, &mut out, 0);
     }
     let listed = out.len();
-    adopt_page_fields(doc, &page_annots, &base, &page_of, &mut seen, &mut out);
+    adopt_page_fields(doc, &annot_refs, &base, &page_of, &mut seen, &mut out);
     let adopted = out.len() - listed;
-    let pages: Vec<ObjRef> = page_annots.iter().map(|(page, _)| *page).collect();
     rank_tabs(doc, &pages, &annot_index, &mut out);
     (out, adopted)
 }
@@ -556,30 +558,26 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
 /// field. Tree-listed fields keep their order first; the rest follow in page-annotation order.
 fn adopt_page_fields(
     doc: &Document,
-    page_annots: &[(ObjRef, Option<std::sync::Arc<Object>>)],
+    annot_refs: &[ObjRef],
     base: &Inherited,
     page_of: &std::collections::HashMap<ObjRef, usize>,
     seen: &mut Seen,
     out: &mut Vec<Field>,
 ) {
-    for (_, annots) in page_annots {
-        let Some(annots) = annots.as_deref().and_then(Object::as_array) else { continue };
-        for e in annots {
-            let Some(r) = e.as_ref() else { continue };
-            if seen.fields.contains(&r) || seen.widgets.contains(&r) {
-                continue;
-            }
-            let obj = doc.get(r);
-            let Some(d) = obj.as_dict() else { continue };
-            if d.name(b"Subtype") != Some(b"Widget") {
-                continue;
-            }
-            if !d.contains(b"FT") && !d.contains(b"T") && !d.contains(b"Parent") {
-                continue;
-            }
-            if let Some(root) = unlisted_root(doc, r, &seen.fields) {
-                walk(doc, root, base, page_of, seen, out, 0);
-            }
+    for &r in annot_refs {
+        if seen.fields.contains(&r) || seen.widgets.contains(&r) {
+            continue;
+        }
+        let obj = doc.get(r);
+        let Some(d) = obj.as_dict() else { continue };
+        if d.name(b"Subtype") != Some(b"Widget") {
+            continue;
+        }
+        if !d.contains(b"FT") && !d.contains(b"T") && !d.contains(b"Parent") {
+            continue;
+        }
+        if let Some(root) = unlisted_root(doc, r, &seen.fields) {
+            walk(doc, root, base, page_of, seen, out, 0);
         }
     }
 }
