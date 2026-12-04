@@ -11515,6 +11515,40 @@ fn hostile_group_scale_arguments_are_refused_and_change_nothing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A locked member refuses its group's scale change as a whole: the member measured before it and
+/// the group's stored scale are as they were.
+#[test]
+fn a_scale_refused_by_a_locked_second_member_changes_nothing_before_it() {
+    let dir = workdir("measure-group-locked");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let at = |i: usize| json!({"page": list["measurements"][i]["page"], "index": list["measurements"][i]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[at(0), at(1)]}));
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    let mut lock = at(1);
+    lock["doc"] = json!(doc);
+    ok(&mut a, "comment_lock", lock);
+    let state = |a: &mut Automation| (ok(a, "measure_groups", json!({"doc":doc})), ok(a, "measure_list", json!({"doc":doc}))["measurements"].clone());
+    let before = state(&mut a);
+    assert_eq!(before.0["kept_incomplete"], false, "{}", before.0);
+    let refused = a.call("measure_group_scale", &json!({"doc":doc,"group":group,"units_per_point":3.0,"unit":"m"}));
+    let why = match refused {
+        Err(e) => format!("{e:?}"),
+        Ok(v) => panic!("a locked member let the scale through: {v:?}"),
+    };
+    assert!(why.contains("measurement 2 on page 1 is locked"), "{why}");
+    let after = state(&mut a);
+    assert_eq!(after.1[0], before.1[0], "the first member was measured again");
+    assert_eq!(after.0, before.0, "the group's stored scale changed");
+    assert_eq!(after, before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measurements_calibrate_draw_save_reopen_and_export() {
     let dir = workdir("measurements");
