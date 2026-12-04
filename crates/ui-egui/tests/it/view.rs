@@ -996,6 +996,48 @@ fn clicking_a_link_goes_to_its_destination() {
     assert!((target.min.y - vp.min.y).abs() < 40.0, "page 3 is scrolled to the top: {target:?} in {vp:?}");
 }
 
+/// With link previews on (the default), a link to a page shows that page's picture rather than a "Go to page" tip;
+/// turning them off in Preferences brings the tip back.
+#[test]
+fn link_previews_replace_the_go_to_page_tip_until_turned_off() {
+    let mut h = harness(&[]);
+    h.run_steps(4);
+    assert!(h.state().link_previews, "on by default");
+    let r = rect(&h, 0).expect("page 1");
+    // The link spans x 50..250, y 300..350 in PDF space (y up) on a 300×400 page, and goes to page 3.
+    let at = egui::pos2(r.min.x + r.width() * (150.0 / 300.0), r.min.y + r.height() * (1.0 - 325.0 / 400.0));
+    h.hover_at(at);
+    h.run_steps(4);
+    assert!(h.query_by_label("Go to page 3").is_none(), "the preview stands in for the tip");
+    // The picture of page 3 shows once drawn (pictures arrive between frames), inside the window and clear of the
+    // pointer.
+    let mut shown = None;
+    for _ in 0..600 {
+        h.run_steps(1);
+        shown = h.state().views[0].session.link_preview;
+        if shown.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (page, preview) = shown.expect("the preview is drawn");
+    assert_eq!(page, 2, "it shows page 3");
+    let window = h.state().views[0].viewport_rect();
+    assert!(window.contains_rect(preview), "{preview:?} inside {window:?}");
+    assert!(!preview.contains(at), "{preview:?} leaves the link under the pointer in sight");
+
+    h.hover_at(egui::pos2(r.min.x + 5.0, r.min.y + 5.0));
+    h.run_steps(2);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    choose_in_documents_preferences(&mut h, "Preview where a link goes when the pointer rests on it");
+    assert!(!h.state().link_previews, "turned off");
+    h.hover_at(at);
+    h.run_steps(4);
+    assert!(h.query_by_label("Go to page 3").is_some(), "the tip is back");
+    assert!(h.state().views[0].session.link_preview.is_none(), "and no preview");
+}
+
 /// Bookmarks and a link with positioned destinations (ISO 32000-2 §12.3.2.2). Page 2's crop box
 /// is away from the origin (x 50..350, y 100..500), so its user-space y 420 is 20% down the page.
 const DESTS: &[u8] = b"%PDF-1.7
