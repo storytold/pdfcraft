@@ -230,6 +230,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                     item("Strikethrough", "text_strikethrough", "comment.strikeout", Ready),
                     item("Squiggly underline", "spline", "comment.squiggly", Ready),
                     item("Text box", "type", "comment.freetext", Ready),
+                    item("Attach file", "paperclip", "comment.attach", Ready),
                 ],
             },
             ToolSection {
@@ -326,7 +327,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
             items: &[
                 item("Reduce file size", "file-down", "optimize.reduce", Ready),
                 item("Advanced optimization", "settings-2", "optimize.advanced", Ready),
-                item("Audit space usage", "gauge", "optimize.audit", Planned("M11")),
+                item("Audit space usage", "gauge", "optimize.audit", Ready),
             ],
         }],
     },
