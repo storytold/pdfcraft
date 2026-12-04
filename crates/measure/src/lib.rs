@@ -573,6 +573,13 @@ fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
     validate_geometry(kind, &points)?;
     Ok(points)
 }
+/// The work [`vertices`] does on `d`, charged before it runs: an area's boundary check compares
+/// every pair of edges; other kinds read their vertices once.
+pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
+    let vertices = d.get(if kind == Kind::Distance { b"L".as_slice() } else { b"Vertices" }).map(|v| doc.resolve(v));
+    let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
+    if kind == Kind::Area { n.saturating_mul(n) } else { n.max(1) }
+}
 /// Every measurement annotation. One that can't be read is reported in `unsupported`
 /// rather than failing the whole list.
 pub fn list(doc: &Document) -> Listing {
@@ -608,23 +615,16 @@ pub fn list(doc: &Document) -> Listing {
                 _ => continue,
             };
             // An area's boundary check compares every pair of edges: charge it before reading the
-            // vertices, so a listing stops at its work bound rather than at a stall. Other kinds
-            // read their vertices once.
-            let vertices = d.get(if kind == Kind::Distance { b"L".as_slice() } else { b"Vertices" }).map(|v| doc.resolve(v));
-            let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
-            // An area's boundary check compares every pair of edges: charge it before reading the
             // vertices, so a listing stops at its work bound rather than at a stall. The scale is
             // resolved first, as `read_measurement` reads it: one that is rejected reads nothing at
             // all, so it must not spend the work that later, valid measurements need.
-            if kind == Kind::Area {
-                if let Err(e) = scale_of(doc, d, &mut scales) {
-                    out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
-                    continue;
-                }
-                work = work.saturating_add(n.saturating_mul(n));
-            } else {
-                work = work.saturating_add(n.max(1));
+            if kind == Kind::Area
+                && let Err(e) = scale_of(doc, d, &mut scales)
+            {
+                out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
+                continue;
             }
+            work = work.saturating_add(geometry_work(doc, d, kind));
             if work > MAX_LISTED_WORK {
                 out.truncated = true;
                 return out;

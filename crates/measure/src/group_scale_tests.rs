@@ -1,6 +1,6 @@
 use super::*;
 use crate::groups::{At, DEFAULT_GROUP, GroupEdit, apply, groups};
-use crate::{NewMeasurement, add, list};
+use crate::{MAX_POINTS, NewMeasurement, add, list};
 use pdfcraft_annot::Style;
 use pdfcraft_cos::{SaveOptions, write_full};
 use pdfcraft_testkit::Pdf;
@@ -286,4 +286,76 @@ fn a_member_the_scale_cant_measure_refuses_the_edit_and_is_named() {
     let refused = apply(&mut d, &GroupEdit::SetScale { group: g, scale: huge }, &meta());
     let message = refused.map(|_| String::new()).unwrap_or_else(|e| e.to_string());
     assert!(message.contains("measurement 1 on page 1"), "{message}");
+}
+
+#[test]
+fn a_stored_setting_of_the_wrong_type_is_unreadable_not_defaulted() {
+    let d = doc("");
+    let mut places_as_name = Dict::new();
+    places_as_name.set(b"Places".to_vec(), Object::name("three"));
+    let mut denominator_as_text = Dict::new();
+    denominator_as_text.set(b"Frac".to_vec(), Object::name("fraction"));
+    denominator_as_text.set(b"Denom".to_vec(), PdfString::text("8"));
+    for stored in [places_as_name, denominator_as_text] {
+        assert_eq!(GroupScale::read(&d, &stored), None, "{stored:?}");
+    }
+    let mut absent = Dict::new();
+    absent.set(b"Frac".to_vec(), Object::name("fraction"));
+    assert!(GroupScale::read(&d, &absent).is_some(), "an absent setting still takes its default");
+}
+
+#[test]
+fn a_locked_member_refuses_the_scale_and_is_named() {
+    let mut d = doc("");
+    let (a, locked) = (measure(&mut d, 10.0), measure(&mut d, 20.0));
+    let r = annot(&d, locked).0;
+    d.update_dict(r, |x| x.set(b"F".to_vec(), Object::Int(4 | 128))).unwrap();
+    let g = group(&mut d, "Plan", vec![a, locked]);
+    let before = annot(&d, locked).1;
+    let refused = apply(&mut d, &GroupEdit::SetScale { group: g, scale: calibrated(0.5, Unit::Metre) }, &meta());
+    let message = refused.map(|_| String::new()).unwrap_or_else(|e| e.to_string());
+    assert!(message.contains("measurement 2 on page 1") && message.contains("locked"), "{message}");
+    assert_eq!(annot(&d, locked).1, before, "the locked measurement is not rewritten");
+}
+
+/// A convex `MAX_POINTS`-gon area measured on page 1: its boundary check costs every pair of edges.
+fn big_area(d: &mut Document) -> At {
+    let n = MAX_POINTS;
+    let points = (0..n)
+        .map(|i| {
+            let a = i as f64 / n as f64 * std::f64::consts::TAU;
+            [300.0 + 100.0 * a.cos(), 400.0 + 100.0 * a.sin()]
+        })
+        .collect();
+    let m = NewMeasurement {
+        page: 0,
+        kind: Kind::Area,
+        points,
+        scale: Scale::new(2.0, "m", 2).unwrap(),
+        style: Style::default(),
+        label: String::new(),
+        author: "A".into(),
+    };
+    At { page: 0, index: add(d, &m, &meta()).unwrap() }
+}
+
+/// 13 maximal areas are 54 million edge pairs: past the listing's bound, so the kept count stops
+/// and says so, and a scale that would check them all is refused.
+#[test]
+fn the_kept_count_and_a_scale_change_are_bounded_by_the_work_they_do() {
+    let mut d = doc("");
+    let areas: Vec<At> = (0..13).map(|_| big_area(&mut d)).collect();
+    let g = group(&mut d, "Plan", areas.clone());
+    let listed_groups = groups(&d);
+    assert!(listed_groups.kept_incomplete);
+    let plan = listed_groups.groups.into_iter().find(|l| l.id == g).unwrap();
+    assert_eq!(plan.members.len(), areas.len(), "every member is still listed");
+    assert_eq!(plan.kept, 0);
+    let refused = apply(&mut d, &GroupEdit::SetScale { group: g, scale: calibrated(0.5, Unit::Metre) }, &meta());
+    assert!(refused.is_err());
+    let mut few = doc("");
+    let one = big_area(&mut few);
+    let small = group(&mut few, "Plan", vec![one]);
+    assert!(!groups(&few).kept_incomplete, "one area is well inside the bound");
+    set(&mut few, small, calibrated(0.5, Unit::Metre));
 }

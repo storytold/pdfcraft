@@ -17,6 +17,10 @@ fn members(a: &Args) -> Result<Vec<At>> {
     let arr = a.get("members").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("members must be a list of {page, index}".into()))?;
     arr.iter()
         .map(|m| {
+            // A misspelt key would otherwise leave the other one to choose a measurement alone.
+            if let Some(k) = m.as_object().and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "page" | "index"))) {
+                return Err(ToolError::InvalidArgs(format!("each member takes only page and index, not {k:?}")));
+            }
             let n = |k: &str| m.get(k).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).filter(|v| *v >= 1).map(|v| v.saturating_sub(1));
             match (n("page"), n("index")) {
                 (Some(page), Some(index)) => Ok(At { page, index }),
@@ -102,7 +106,7 @@ impl Automation {
                 json!({"id": g.id, "name": g.name, "count": members.len(), "members": members, "scale": scale, "kept": g.kept})
             })
             .collect();
-        Ok(json!({"groups": groups, "read_only": listed.read_only}))
+        Ok(json!({"groups": groups, "read_only": listed.read_only, "kept_incomplete": listed.kept_incomplete}))
     }
     pub(crate) fn measurement_group_edit(&mut self, a: &Args, tool: &str) -> Result<Value> {
         let edit = match tool {
@@ -144,6 +148,7 @@ impl Automation {
                 // Members another application drew keep their own value: say so rather than
                 // reporting every member measured again.
                 out["kept"] = json!(g.kept);
+                out["kept_incomplete"] = json!(groups.kept_incomplete);
             }
         }
         Ok(out)

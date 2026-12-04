@@ -11505,6 +11505,8 @@ fn hostile_group_scale_arguments_are_refused_and_change_nothing() {
         ("measure_group_calibrate", scale(json!({"unit":"m","page":9,"points":[[1,1],[1,9]],"distance":5}))),
         ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9],[3,3]],"distance":5}))),
         ("measure_group_calibrate", scale(json!({"unit":"m"}))),
+        // A misspelt member key must not leave page alone to pick the measurement.
+        ("measure_group_assign", json!({"doc":doc,"group":0,"members":[{"page":1,"index":1,"indx":1}]})),
     ];
     for (tool, args) in hostile {
         assert!(a.call(tool, &args).is_err(), "{tool} {args} was accepted");

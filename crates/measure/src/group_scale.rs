@@ -144,7 +144,8 @@ impl GroupScale {
     pub fn read(doc: &Document, d: &Dict) -> Option<Self> {
         let get = |k: &[u8]| d.get(k).map(|v| doc.resolve(v));
         let name = |k: &[u8]| get(k).and_then(|v| v.as_name().map(<[u8]>::to_vec));
-        let int = |k: &[u8]| get(k).and_then(|v| v.as_int());
+        // An absent setting takes its default; one that is there but not an integer is unreadable.
+        let int = |k: &[u8], default: i64| get(k).map_or(Some(default), |v| v.as_int());
         let mut out = Self::default();
         if let Some(u) = get(b"Unit") {
             out.unit = Unit::from_token(&u.as_string()?.to_text())?;
@@ -156,9 +157,9 @@ impl GroupScale {
             Some(_) => return None,
         };
         out.fraction = match name(b"Frac").as_deref() {
-            None | Some(b"decimal") => Fraction::Decimal { places: u8::try_from(int(b"Places").unwrap_or(2)).ok().filter(|p| *p <= MAX_PLACES)? },
+            None | Some(b"decimal") => Fraction::Decimal { places: u8::try_from(int(b"Places", 2)?).ok().filter(|p| *p <= MAX_PLACES)? },
             Some(b"fraction") => {
-                let denominator = u32::try_from(int(b"Denom").unwrap_or(16)).ok().filter(|v| (1..=MAX_DENOMINATOR).contains(v))?;
+                let denominator = u32::try_from(int(b"Denom", 16)?).ok().filter(|v| (1..=MAX_DENOMINATOR).contains(v))?;
                 Fraction::Fraction { denominator, reduce: matches!(get(b"Reduce").as_deref(), Some(Object::Bool(true))) }
             }
             Some(_) => return None,
@@ -367,6 +368,15 @@ fn kind_of(doc: &Document, d: &Dict) -> Option<Kind> {
     }
 }
 
+/// The work [`redrawable`] does on `r`, as a listing charges it (see [`crate::geometry_work`]).
+pub(crate) fn redraw_work(doc: &Document, r: ObjRef) -> usize {
+    let o = doc.get(r);
+    match o.as_dict() {
+        Some(d) if d.contains(b"PCMeasureValue") => kind_of(doc, d).map_or(1, |k| super::geometry_work(doc, d, k)),
+        _ => 1,
+    }
+}
+
 /// The kind and points of `r` when PdfCraft drew it and can draw it again with a group's scale.
 /// Another application's measurement, or one whose geometry can't be read, keeps its own scale
 /// and appearance.
@@ -380,12 +390,29 @@ pub(crate) fn redrawable(doc: &Document, r: ObjRef) -> Option<(Kind, Vec<Point>)
     Some((kind, vertices(doc, d, kind).ok()?))
 }
 
+/// The annotation flag that forbids changing or deleting an annotation (ISO 32000-2 §12.5.3).
+const FLAG_LOCKED: i64 = 1 << 7;
+
+/// What [`remeasure`] did with a member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Remeasured {
+    Done,
+    /// Not [`redrawable`]: it keeps its own scale and value.
+    Kept,
+    /// Redrawable but locked: nothing was changed, and the caller refuses the edit.
+    Locked,
+}
+
 /// Measure `r` again with `scale`: its `/Measure`, its value, its `/Contents` when that was the
-/// value, and its appearance. Returns false, changing nothing, when it isn't [`redrawable`].
-pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, scale: &Scale, meta: &Meta) -> Result<bool> {
-    let Some((kind, points)) = redrawable(doc, r) else { return Ok(false) };
+/// value, and its appearance. Changes nothing when it isn't [`redrawable`] or is locked.
+pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, scale: &Scale, meta: &Meta) -> Result<Remeasured> {
+    let Some((kind, points)) = redrawable(doc, r) else { return Ok(Remeasured::Kept) };
     let o = doc.get(r);
-    let Some(mut d) = o.as_dict().cloned() else { return Ok(false) };
+    let Some(mut d) = o.as_dict().cloned() else { return Ok(Remeasured::Kept) };
+    let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
+    if flags & FLAG_LOCKED != 0 {
+        return Ok(Remeasured::Locked);
+    }
     let label = reading(kind, &points, scale)?.label;
     let old = d.get(b"PCMeasureValue").map(|v| doc.resolve(v));
     let contents = d.get(b"Contents").map(|v| doc.resolve(v));
@@ -400,7 +427,7 @@ pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, scale: &Scale, meta: &Met
     widen_for(&mut d, &label);
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
     pdfcraft_annot::set_appearance(doc, r).map_err(MeasureError::from)?;
-    Ok(true)
+    Ok(Remeasured::Done)
 }
 
 /// Widen `/Rect` so a longer value still fits above the geometry, as [`crate::add`] sizes it.
