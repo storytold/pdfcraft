@@ -46,9 +46,9 @@ struct Annot {
     unmarked: Option<Vec<u8>>,
 }
 
-/// Whether `d` is an annotation a layout writes: a widget (every field's widget is generated
-/// again from the template), or a link `Emitter::text_link` wrote over rich text, which carries
-/// [`LINK_KEY`].
+/// Whether `d` is an annotation a layout writes or carries itself: a widget (the template's
+/// fields get new widgets, and `write_form` moves the ordinary AcroForm widgets to the new pages),
+/// or a link `Emitter::text_link` wrote over rich text, which carries [`LINK_KEY`].
 fn written_by_layout(d: &Dict) -> bool {
     match d.name(b"Subtype") {
         Some(b"Widget") => true,

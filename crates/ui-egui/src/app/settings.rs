@@ -84,6 +84,7 @@ pub struct Behavior {
     /// Esc leaves full screen (off leaves it to âŒ˜L / Ctrl+L only).
     pub full_screen_escape_exits: Option<bool>,
     pub units: Option<crate::units::Unit>,
+    pub show_page_boxes: Option<bool>,
     pub always_default_view: Option<bool>,
     pub show_form_field_reminder: Option<bool>,
     pub highlight_fields: Option<bool>,
@@ -661,6 +662,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             full_screen_fill: r.bool("full_screen_fill"),
             full_screen_escape_exits: r.bool("full_screen_escape_exits"),
             units: r.typed("units"),
+            show_page_boxes: r.bool("show_page_boxes"),
             always_default_view: r.bool("always_default_view"),
             show_form_field_reminder: r.bool("show_form_field_reminder"),
             highlight_fields: r.bool("highlight_fields"),
