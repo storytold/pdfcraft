@@ -42,7 +42,7 @@ pub(crate) struct Pending {
 }
 
 /// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
-fn document_name(name: &str) -> String {
+pub(crate) fn document_name(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .take(160)

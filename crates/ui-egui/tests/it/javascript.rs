@@ -320,6 +320,40 @@ fn a_failing_button_script_says_so_with_a_way_to_the_console() {
     assert!(h.query_all_by_label_contains("nosuchfunction").next().is_some(), "the console shows the error");
 }
 
+/// The failure retains its originating document after another tab becomes active, and the
+/// console action still reaches the shared log containing the original error.
+#[test]
+fn a_waiting_failure_names_its_document_after_switching_tabs() {
+    let mut h = failing_harness();
+    let (id, ctx) = (h.state().views[0].id, h.ctx.clone());
+    let out = pdfcraft_engine::js::JsOutput {
+        alerts: vec![pdfcraft_engine::js::Message::plain("First message")],
+        errors: vec!["ReferenceError: source failed".into()],
+        ..Default::default()
+    };
+    h.state_mut().handle_js(&ctx, id, out);
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["First message"]);
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, form()).unwrap();
+    h.run_steps(3);
+    assert_ne!(h.state().active_ids().unwrap().1, id);
+    // Closing the source after the error was queued must not change its captured label.
+    let source_index = h.state().views.iter().position(|v| v.id == id);
+    h.state_mut().active = source_index;
+    assert!(h.execute("file.close"));
+    h.run_steps(3);
+    assert!(h.state().views.iter().all(|v| v.id != id));
+    dismiss_all(&mut h);
+    let failures = failure_cards(&h);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].0.contains("failing.pdf"), "{failures:?}");
+    assert!(!failures[0].0.contains("other.pdf"));
+    h.get_by_label("JavaScript Console").click();
+    h.run_steps(3);
+    assert_eq!(h.state().js_dialog, Some(JsDialog::Console));
+    assert!(h.state().js_console.log.iter().any(|line| line.contains("source failed")));
+}
+
 /// While the console is open its log shows the error, so no notice says it again.
 #[test]
 fn no_failure_notice_while_the_console_is_open() {
@@ -353,7 +387,7 @@ fn a_document_script_error_raises_no_failure_notice_of_its_own() {
     h.run_steps(3);
     // The document script's own notice (main's) is still on screen, so the one failure notice waits behind it.
     let waiting = h.state().script_failure.clone();
-    assert!(waiting.is_some_and(|e| e.contains("x is not defined")), "{:?}", cards(&h));
+    assert!(waiting.is_some_and(|failure| failure.error.contains("x is not defined")), "{:?}", cards(&h));
 }
 
 /// Scripts that only print to the console or show a message raise no failure notice: the line
@@ -376,7 +410,7 @@ fn a_script_that_only_prints_or_shows_a_message_raises_no_failure_notice() {
     // A failure waits for the message to go, then is shown.
     click_button(&mut h, "broken");
     assert_eq!(texts(&h), ["Noted"]);
-    assert!(h.state().script_failure.as_deref().is_some_and(|e| e.contains("nosuchfunction")), "{:?}", h.state().script_failure);
+    assert!(h.state().script_failure.as_ref().is_some_and(|failure| failure.error.contains("nosuchfunction")), "{:?}", h.state().script_failure);
     dismiss_all(&mut h);
     assert!(failure_cards(&h).len() == 1, "{:?}", cards(&h));
 }

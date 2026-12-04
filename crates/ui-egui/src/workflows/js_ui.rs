@@ -16,6 +16,13 @@ pub struct JsConsole {
     pub log: Vec<String>,
 }
 
+/// One queued form-script failure, with the document label captured at enqueue time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptFailure {
+    pub error: String,
+    document: String,
+}
+
 /// Most form script messages that wait for a notice; past it, more are left out and counted, and
 /// a notice says how many once the rest have been shown. One run shows at most this many (the
 /// script engine's own limit), so only runs in quick succession reach it.
@@ -193,7 +200,8 @@ impl PdfCraftApp {
             && self.js_dialog != Some(crate::JsDialog::Console)
             && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e))
         {
-            self.note_script_failure(ctx, e);
+            let document = self.session.get(id).map(|d| crate::script_dialog::document_name(&d.name)).unwrap_or_default();
+            self.note_script_failure(ctx, e, document);
         }
     }
 
@@ -201,8 +209,8 @@ impl PdfCraftApp {
     /// console. It waits, like a script message, for the one on screen and the messages ahead of it; one waits at
     /// most, the latest action's. When a failure notice is on screen and nothing waits, this one takes its place, so
     /// failures in a row are one notice.
-    pub fn note_script_failure(&mut self, ctx: &egui::Context, error: &str) {
-        self.script_failure = Some(clip_error(error));
+    pub fn note_script_failure(&mut self, ctx: &egui::Context, error: &str, document: String) {
+        self.script_failure = Some(ScriptFailure { error: clip_error(error), document });
         if let Some(ScriptShown::Failure(shown)) = self.script_shown
             && self.script_messages.is_empty()
             && self.script_messages_dropped == 0
@@ -273,11 +281,17 @@ impl PdfCraftApp {
         let Some(m) = self.script_messages.pop_front() else {
             // Every message the queue held has been shown: say how many it had no room for.
             if self.script_messages_dropped == 0 {
-                let Some(error) = self.script_failure.take() else { return false };
-                let notice = PostedNotice::new(failure_notice(&error)).tone(Tone::Bad).action(tl!("JavaScript Console"));
+                let Some(failure) = self.script_failure.take() else { return false };
+                let text = failure_notice(&failure.error);
+                let text = if failure.document.is_empty() {
+                    text
+                } else {
+                    crate::i18n::fmt(tl!("{notice} — Document: {name}"), &[("notice", &text), ("name", &failure.document)])
+                };
+                let notice = PostedNotice::new(text).tone(Tone::Bad).action(tl!("JavaScript Console"));
                 let Some(id) = self.notices.post(ctx, &notice, &[]) else { return false };
                 self.script_shown = Some(ScriptShown::Failure(id));
-                self.script_failure_shown = Some(error);
+                self.script_failure_shown = Some(failure);
                 return true;
             }
             let n = std::mem::take(&mut self.script_messages_dropped);
@@ -317,8 +331,8 @@ impl PdfCraftApp {
         self.script_shown = None;
         let failure = self.script_failure_shown.take();
         // A failure notice the card limit dropped before its time waits again, unless a newer one does.
-        if let (ScriptShown::Failure(_), NoticeEnd::Dropped(_), Some(error)) = (shown, end, failure.clone()) {
-            self.script_failure.get_or_insert(error);
+        if let (ScriptShown::Failure(_), NoticeEnd::Dropped(_), Some(failure)) = (shown, end, failure) {
+            self.script_failure.get_or_insert(failure);
         }
         if matches!((shown, end), (ScriptShown::Failure(_), NoticeEnd::Action(_))) {
             crate::workflows::js_dialogs::open_console(self);
