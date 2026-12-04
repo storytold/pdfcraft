@@ -3861,6 +3861,23 @@ fn check_box_redraw_keeps_down_states_it_still_draws() {
     assert!(!d.contains(b"Gone"), "a state the box no longer draws");
 }
 
+/// A script that sets a check box keeps its on and off appearances: only text and combo boxes are
+/// redrawn through a Format script.
+#[test]
+fn a_check_box_a_script_sets_keeps_its_state_appearances() {
+    let mut doc = one_page();
+    add_field(&mut doc, 0, [10.0, 40.0, 30.0, 60.0], &NewField::CheckBox, Some("agree")).unwrap();
+    let change = FieldChange { name: "agree".into(), value: Some(vec!["Yes".into()]), formatted: true, ..Default::default() };
+    apply_script_changes(&mut doc, &[change], &mut NoScripts).unwrap();
+
+    let widget = fields(&doc).into_iter().find(|f| f.name == "agree").unwrap().widgets[0].obj;
+    let d = doc.get(widget).as_dict().unwrap().clone();
+    assert_eq!(d.name(b"AS"), Some(b"Yes".as_slice()), "the box is drawn checked");
+    let ap = d.get(b"AP").map(|a| doc.resolve(a)).unwrap();
+    let normal = ap.as_dict().unwrap().get(b"N").map(|n| doc.resolve(n)).unwrap();
+    assert!(normal.as_dict().is_some_and(|n| n.contains(b"Yes") && n.contains(b"Off")), "{normal:?}");
+}
+
 #[test]
 /// A calculation side effect on a checkbox is visible to following calculated fields.
 fn recalc_chain_where_script_changes_checkbox() {
