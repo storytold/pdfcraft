@@ -4,7 +4,7 @@ use pdfcraft_engine::{
     Edit,
     measure::{
         Point,
-        centre::{self, Geometry, Mark, MarkSize, NewCentre, ParallelPolicy, PickedLine, Standard},
+        centre::{self, Geometry, Mark, MarkSize, NewCentre, ParallelPolicy, PickedLine, Relation, Standard},
     },
 };
 use serde_json::{Value, json};
@@ -72,6 +72,11 @@ impl Automation {
         out["centre_line"]["to"] = json!(doc.measurement_to_view(page, fit.to).map_err(failed)?);
         out["centre_line"]["dash"] = json!(dash);
         out["centre_line"]["overlap"] = json!(fit.overlap * unit);
+        match fit.relation {
+            Relation::Parallel { distance } => out["centre_line"]["distance"] = json!(distance * unit),
+            Relation::Angled { apex, .. } => out["centre_line"]["apex"] = json!(doc.measurement_to_view(page, apex).map_err(failed)?),
+            Relation::Collinear => {}
+        }
         Ok(out)
     }
     pub(crate) fn centre_mark_add(&mut self, a: &Args) -> Result<Value> {

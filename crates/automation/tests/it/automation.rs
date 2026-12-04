@@ -11759,15 +11759,20 @@ fn centre_lengths_are_points_on_a_user_unit_page() {
     let fit = &line["centre_line"];
     assert!((fit["from"][0].as_f64().unwrap() - 51.0).abs() < 1e-6, "{fit}");
     assert!((fit["overlap"].as_f64().unwrap() - 160.0).abs() < 1e-6, "{fit}");
+    // The lines are 40 points apart, and crossing lines meet where they are drawn.
+    assert!((fit["distance"].as_f64().unwrap() - 40.0).abs() < 1e-6, "{fit}");
+    let crossing = ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,600],[220,600]],[[20,600],[220,700]]]}));
+    let apex = &crossing["centre_line"]["apex"];
+    assert!((apex[0].as_f64().unwrap() - 20.0).abs() < 1e-6 && (apex[1].as_f64().unwrap() - 600.0).abs() < 1e-6, "{crossing}");
     ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[150,250],"radius":40}));
     let centre = ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].clone();
     // Half the 10-point text height, listed in points like the centre beside it.
-    assert!((centre[1]["arm"].as_f64().unwrap() - 5.0).abs() < 1e-6, "{centre}");
-    assert_eq!(centre[1]["points"][0], json!([150.0, 250.0]));
+    assert!((centre[2]["arm"].as_f64().unwrap() - 5.0).abs() < 1e-6, "{centre}");
+    assert_eq!(centre[2]["points"][0], json!([150.0, 250.0]));
     // A fixed arm is in points too, and listed as given.
     ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[300,250],"radius":40,"size":"fixed:10"}));
     let centre = ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].clone();
-    assert!((centre[2]["arm"].as_f64().unwrap() - 10.0).abs() < 1e-6, "{centre}");
+    assert!((centre[3]["arm"].as_f64().unwrap() - 10.0).abs() < 1e-6, "{centre}");
     // So is the radius: a 10-point arm and gap leave no room within 1 point past a 15-point
     // rim, though 15 units would (30 points); past a 40-point one they are drawn.
     let mark = |r: u32| json!({"doc":doc,"page":1,"centre":[300,400],"radius":r,"size":"fixed:10","extension":"fixed:1","extension_lines":true});
