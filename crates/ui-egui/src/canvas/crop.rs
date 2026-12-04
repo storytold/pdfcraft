@@ -1,12 +1,12 @@
-//! The Crop tool (Acrobat: Edit ▸ Crop pages): drag a rectangle on a page to crop it to that
-//! rectangle; double-click a page to open Set Page Boxes for it.
+//! The Crop tool (Acrobat: Edit ▸ Crop pages): drag a rectangle on a page and Set Page Boxes
+//! opens with its margins taken from that rectangle, to adjust before anything is cropped
+//! (#5695); double-click a page to open Set Page Boxes for it as it is.
 
 use craft::behavior::{CancelReason, Cursor, CursorIcon};
 use craft::pages::ui::PlacedPage;
 use craft::ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolPath, ToolPointer, paint_outside};
 use craft::ui::primitives::Draw;
 use craft::ui::style::DataColor;
-use pdfcraft_engine::{BoxSpec, Edit, PageBox};
 use pdfcraft_render::DocInfo;
 
 use super::page_box_drag::{PageBoxDrag, page_under};
@@ -22,13 +22,13 @@ pub(crate) struct CropResult {
     pub(crate) view_rect: [f32; 4],
 }
 
-/// The edit that crops `done.page` to its rectangle, in user space.
-pub(crate) fn crop_edit(info: &DocInfo, done: &CropResult) -> Option<Edit> {
+/// The page `done` was drawn on and its rectangle there, in user space: what Set Page Boxes opens
+/// seeded from (#5695). Nothing is cropped until it is confirmed.
+pub(crate) fn crop_rect(info: &DocInfo, done: &CropResult) -> Option<(usize, [f64; 4])> {
     let page = info.pages.get(done.page)?;
     let [x0, y0, x1, y1] = done.view_rect;
     let (a, b) = (to_user(page, x0, y0), to_user(page, x1, y1));
-    let rect = [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])];
-    Some(Edit::SetPageBox { pages: vec![done.page], which: PageBox::Crop, spec: BoxSpec::Rect(rect) })
+    Some((done.page, [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]))
 }
 
 fn to_user(page: &pdfcraft_render::PageInfo, vx: f32, vy: f32) -> [f64; 2] {
