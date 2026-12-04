@@ -1172,7 +1172,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
+    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -1745,4 +1745,84 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// Reverse pages belongs to the printer, as a stack that comes out face up does: the printer
+/// printed to with it on has it on when Print opens again, in the same session, on choosing the
+/// printer in the dialog and after a restart, while a printer printed to without it, a printer
+/// never printed to and Save as PDF stay in order.
+#[test]
+fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
+    use pdfcraft_engine::print::spool::Job;
+    let listed = ["Office", "Stacker", "Spare"];
+    let sent: Arc<Mutex<Vec<Job>>> = Arc::default();
+    let attach = |h: &mut Rig| {
+        h.state_mut().printer_source = Some(Arc::new(move || listed.iter().map(|name| printer(name, *name == "Office")).collect()));
+        h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+        h.state_mut().default_paper_source = Some(Arc::new(|_| None));
+        let log = sent.clone();
+        h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &Job| {
+            log.lock().unwrap().push(job.clone());
+            Ok(String::new())
+        }));
+    };
+    let print = |h: &mut Rig| {
+        let before = sent.lock().unwrap().len();
+        h.settle();
+        h.ok();
+        h.run_print();
+        assert!(sent.lock().unwrap().len() > before, "the job reached the spooler");
+    };
+    let reversed = |h: &Rig| (h.destination(), h.state().print_draft.reverse);
+    let to = |name: &str| Destination::Printer(name.into());
+
+    let mut h = harness();
+    attach(&mut h);
+    h.open();
+    h.settle();
+    h.pick(Some("Stacker"));
+    h.set("reverse", json!(true));
+    print(&mut h);
+    h.reopen();
+    h.pick(Some("Office"));
+    h.set("reverse", json!(false));
+    print(&mut h);
+
+    // The dialog opens on the printer it had, in order; the printer that stacks face up brings
+    // its choice back when it is chosen, and the office printer's goes with it.
+    h.reopen();
+    assert_eq!(reversed(&h), (to("Office"), false));
+    h.pick(Some("Stacker"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Stacker"), true), "the printer's own choice, not the last one's");
+    // A printer never printed to prints in order, whatever the last one stacked; so does Save as
+    // PDF. Going back to the printer that stacks face up brings its choice back.
+    h.pick(Some("Spare"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Spare"), false), "Reverse pages doesn't follow the last printer");
+    h.pick(Some("Stacker"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Stacker"), true));
+    h.pick(None);
+    h.settle();
+    assert!(!h.state().print_draft.reverse, "Save as PDF prints in order");
+    h.pick(Some("Stacker"));
+    h.settle();
+    // Cancelled, then opened on the same printer again: still the printer's.
+    h.reopen();
+    assert_eq!(reversed(&h), (to("Stacker"), true), "the same printer, opened again");
+    h.pick(Some("Office"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Office"), false));
+
+    // After a restart: the printer printed to last, then the other.
+    let saved = h.state().settings_snapshot();
+    let mut r = harness_restarted(saved);
+    attach(&mut r);
+    r.open();
+    r.settle();
+    assert_eq!(reversed(&r), (to("Office"), false));
+    r.pick(Some("Stacker"));
+    r.settle();
+    assert_eq!(reversed(&r), (to("Stacker"), true));
 }
