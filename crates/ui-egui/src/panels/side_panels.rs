@@ -637,7 +637,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     app.dock_specs = specs;
     app.dock_shown = shown;
     let before = right_of(&app.dock);
-    let actions: Vec<_> = output.actions.into_iter().chain(output.requested).collect();
+    let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
     if !actions.is_empty() {
         let dock = Arc::make_mut(&mut app.dock);
         for action in actions {
@@ -651,6 +651,16 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     }
     if let Some(panel) = open_side(&app.dock).and_then(PanelId::side) {
         app.last_right = panel;
+    }
+}
+
+/// A side panel's close collapses the rail to its icons instead of taking panels out of the layout, which would drop
+/// their rail icons and leave no way back to them; Close Others in the rail's group closes nothing.
+fn keep_rail_icons(action: Action<PanelId>) -> Option<Action<PanelId>> {
+    match action {
+        Action::Close { panel, .. } | Action::CloseGroup { panel, .. } if SIDE.contains(&panel) => Some(Action::set_iconic(panel, true)),
+        Action::CloseOthers { panel, .. } if SIDE.contains(&panel) => None,
+        action => Some(action),
     }
 }
 
@@ -1231,5 +1241,18 @@ mod tests {
         let snapshot = moved.state().settings_snapshot();
         let restored = harness(move |app| app.apply_settings(&snapshot));
         assert!(tools_x(&restored) > 700.0);
+    }
+
+    /// A side panel closed from its tab, its group's menu or Close Others keeps every rail icon to reopen it by.
+    #[test]
+    fn closing_a_side_panel_keeps_the_rail_icons() {
+        for close in [Action::close(PanelId::Bookmarks), Action::close_group(PanelId::Bookmarks), Action::close_others(PanelId::Bookmarks)] {
+            let mut workspace = default_workspace(DockSide::End);
+            set_shown(&mut workspace, PanelId::Bookmarks, true).unwrap();
+            if let Some(action) = keep_rail_icons(close.clone()) {
+                workspace.apply(action, false, permissions).unwrap();
+            }
+            assert!(SIDE.iter().all(|panel| workspace.layout().contains(panel)), "{close:?} dropped a rail icon");
+        }
     }
 }
