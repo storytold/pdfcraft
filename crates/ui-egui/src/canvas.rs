@@ -221,6 +221,8 @@ pub struct DocView {
     pub full_screen_fill: bool,
     /// Cut pages whose notice the reader dismissed: a page cut later shows it again.
     cut_notice_dismissed: std::collections::BTreeSet<usize>,
+    /// Warned pages whose notice the reader dismissed: a page warned later shows it again.
+    warn_notice_dismissed: std::collections::BTreeSet<usize>,
     pub find: Option<Find>,
     page_count: usize,
     /// Page sizes (width, height) in points (view space, unrotated by the view), for the page transforms.
@@ -626,6 +628,7 @@ impl DocView {
             presentation: None,
             full_screen_fill: true,
             cut_notice_dismissed: Default::default(),
+            warn_notice_dismissed: Default::default(),
             find: None,
             page_count: info.pages.len(),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
@@ -697,6 +700,7 @@ impl DocView {
         fresh.thumbnail_zoom = self.thumbnail_zoom;
         fresh.notice_dismissed = self.notice_dismissed;
         fresh.cut_notice_dismissed = std::mem::take(&mut self.cut_notice_dismissed);
+        fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
         fresh.snapshot = self.snapshot.clone();
         fresh.close_requested = self.close_requested;
         // What the document asked to hide, and what is hidden now (F8), belong to the tab.
@@ -783,6 +787,7 @@ fn apply_notice(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, notice
             }
         }
         Some(Notice::Signatures) => crate::side_panels::set_panel_visible(app, RightPanel::Signatures.into(), true),
+        Some(Notice::DismissFormReminder) => app.show_form_field_reminder = false,
         Some(Notice::FieldHighlights(on)) => app.highlight_fields = on,
         Some(Notice::Console) => crate::js_dialogs::open_console(app),
         // Back on in Preferences ▸ General.
@@ -809,13 +814,10 @@ fn close_requested_tab(ctx: &egui::Context, app: &mut PdfCraftApp, index: usize)
     true
 }
 
-/// Follows the link, or the bookmark's action, that was clicked. A link to another file comes
-/// back, to be opened once the document is no longer borrowed.
-pub(crate) fn follow_link(
-    app: &mut PdfCraftApp,
-    index: usize,
-    target: Option<LinkTarget>,
-) -> Option<(pdfcraft_engine::DocId, String, pdfcraft_render::RemoteDestination)> {
+/// Follows the link, or the bookmark's action, that was clicked. A link to another file, or to a
+/// PDF attached to this one, comes back, to be opened once the document is no longer borrowed
+/// ([`open_link`]).
+pub(crate) fn follow_link(app: &mut PdfCraftApp, index: usize, target: Option<LinkTarget>) -> Option<LinkOpen> {
     let view_id = app.views[index].id;
     match target? {
         LinkTarget::Page(p, dest) => {
@@ -826,7 +828,8 @@ pub(crate) fn follow_link(
         }
         LinkTarget::Uri(u) => app.request_document_url(&u, crate::LinkOrigin::Link),
         LinkTarget::SetLayers { changes, preserve_rb } => set_layers(app, index, &changes, preserve_rb),
-        LinkTarget::RemoteGoTo { file, destination, .. } => return Some((view_id, file, destination)),
+        LinkTarget::RemoteGoTo { file, destination, .. } => return Some(LinkOpen::Remote(view_id, file, destination)),
+        LinkTarget::EmbeddedGoTo { source, destination, .. } => return Some(LinkOpen::Embedded(view_id, source, destination)),
         // Run by `PdfCraftApp::run_link_script`, which needs the link's page and index.
         LinkTarget::JavaScript(_) => {}
         LinkTarget::Other(s) => app.notify_fmt("This PDF uses the unsupported {s} action.", &[("s", &s)]),
@@ -986,8 +989,9 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
     }
     if cx.editing_content {
         if cx.tool == QuickTool::EditText && cx.can_modify {
+            let pointer = ui.input(|i| i.pointer.latest_pos());
             for placed in body.pages {
-                parts.extend(crate::edit_text_ui::picture_parts(session, cx.doc, placed.page, placed, geo));
+                parts.extend(crate::edit_text_ui::picture_parts(session, cx.doc, placed.page, placed, geo, pointer));
             }
         }
         // A picture being cropped holds every press on its page: its paragraphs and added text take none there.
@@ -1672,7 +1676,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();
-    let notice = notices(view, doc, secured, repaired, lock_offer, crate::sign_ui::banner(&doc.signatures), ui);
+    let notice = notices(
+        view,
+        doc,
+        bars::NoticeFlags { show_form_field_reminder: app.show_form_field_reminder, secured, repaired, lock_offer },
+        crate::sign_ui::banner(&doc.signatures),
+        ui,
+    );
     // The notice bars' height keeps the floating toolbar below them (the dock's top inset, next pass).
     let inset = (ui.available_rect_before_wrap().top() - bars_top).max(0.0);
     if (inset - app.notice_inset).abs() > 0.5 {
@@ -1784,6 +1794,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
         text_style: &app.text_style,
+        text_font_page: app.text_font_page,
         allowed,
         can_modify,
         can_crop: can_modify,
@@ -1849,6 +1860,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
+                .floating_scrollbars()
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
@@ -2042,7 +2054,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some((page, area)) = body_out.snapshot {
         app.finish_marquee(ui.ctx(), index, (page, area));
     }
-    let remote_open = follow_link(app, index, clicked_link);
+    let link_open = follow_link(app, index, clicked_link);
     if let Some((page, link)) = javascript_link {
         app.run_link_script(ui.ctx(), doc_id, page, link);
     }
@@ -2057,7 +2069,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         form_notice,
         copy_selected: body_out.copy_selected,
         recolour,
-        remote_open,
+        link_open,
         open_table: prepare.table,
         open_boxes: body_out.open_boxes,
         open_signature: body_out.open_signature,
@@ -2079,7 +2091,7 @@ struct FrameRequests {
     copy_selected: bool,
     /// A colour picked for every selected comment (Colour in the page's menu).
     recolour: Option<pdfcraft_engine::Rgb>,
-    remote_open: Option<(pdfcraft_engine::DocId, String, pdfcraft_render::RemoteDestination)>,
+    link_open: Option<LinkOpen>,
     /// A table drawn with the prepare tool: its page and user-space rectangle.
     open_table: Option<(usize, [f64; 4])>,
     /// The Crop tool's double-click: open Set Page Boxes on the current page.
@@ -2102,7 +2114,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         form_notice,
         copy_selected,
         recolour,
-        remote_open,
+        link_open,
         open_table,
         open_boxes,
         open_signature,
@@ -2323,9 +2335,25 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some(notice) = app.views[index].session.comments.notice.take() {
         app.notify_tr(notice);
     }
-    if let Some((source, file, destination)) = remote_open {
-        app.open_remote_link(source, file, destination);
+    if let Some(open) = link_open {
+        open_link(app, ctx, open);
     }
+}
+
+/// Open the document a followed link or bookmark leads to ([`follow_link`]).
+pub(crate) fn open_link(app: &mut PdfCraftApp, ctx: &egui::Context, open: LinkOpen) {
+    match open {
+        LinkOpen::Remote(source, file, destination) => app.open_remote_link(source, file, destination),
+        LinkOpen::Embedded(doc, source, destination) => app.open_embedded_link(ctx, doc, source, destination),
+    }
+}
+
+/// A clicked link or bookmark that opens another document once the frame no longer borrows this one.
+pub(crate) enum LinkOpen {
+    /// A GoToR or Launch link: the document it is in, the file, and where in it to go.
+    Remote(pdfcraft_engine::DocId, String, pdfcraft_render::RemoteDestination),
+    /// A GoToE link: the document it is in, its attachment, and where in it to go.
+    Embedded(pdfcraft_engine::DocId, pdfcraft_render::AttachmentSource, pdfcraft_render::RemoteDestination),
 }
 
 pub(crate) mod page_box_drag;
