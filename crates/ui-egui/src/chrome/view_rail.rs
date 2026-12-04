@@ -5,7 +5,7 @@ use craft::behavior::kurbo::Size;
 use craft::behavior::{DockSide, IconId};
 use craft::pages::PageDisplay;
 use craft::theme::TypeRole;
-use craft::ui::buttons::IconButton;
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
 use craft::ui::menu::{Menu, MenuItem};
@@ -87,7 +87,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
 
     IconButton::command(IconId::new("zoom_in"), "view.zoom.in").show(ui);
     IconButton::command(IconId::new("zoom_out"), "view.zoom.out").show(ui);
-    IconButton::command(IconId::new("monitor"), "view.full_screen").show(ui);
+    ToggleButton::command("view.full_screen").icon(IconId::new("monitor")).icon_only().show(ui);
     IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").label(crate::commands::control_label("view.fit_toggle")).show(ui);
     IconButton::command(IconId::new("rotate_cw"), "view.rotate.cw").show(ui);
 
