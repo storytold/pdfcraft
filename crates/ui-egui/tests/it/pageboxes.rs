@@ -1,0 +1,493 @@
+//! Crop tool and Set Page Boxes in the real shell (egui_kittest).
+
+use crate::support::AppHarness as _;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use pdfcraft_engine::{Edit, PageBox};
+use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
+
+const FIXTURE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+fn harness() -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    h
+}
+
+fn size(h: &Harness<'static, PdfCraftApp>, page: usize) -> (f32, f32) {
+    let s = h.state();
+    let p = &s.session.get(s.views[0].id).unwrap().info.pages[page];
+    (p.width, p.height)
+}
+
+/// Whether Set Page Boxes is open.
+fn boxes_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+    h.query_by_role_and_label(Role::Dialog, "Set Page Boxes").is_some()
+}
+
+/// Drags from `a` to `b` with the primary button, in steps.
+fn drag(h: &mut Harness<'static, PdfCraftApp>, a: egui::Pos2, b: egui::Pos2) {
+    h.hover_at(a);
+    h.run_steps(1);
+    h.drag_at(a);
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.hover_at(a + (b - a) * (k as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.drop_at(b);
+    h.run_steps(4);
+}
+
+/// Types `value` into the margin row labelled `side`.
+fn type_margin(h: &mut Harness<'static, PdfCraftApp>, side: &str, value: &str) {
+    h.get_by_label(side).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label(side).type_text(value);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+}
+
+#[test]
+fn the_crop_tool_crops_to_the_dragged_rectangle_then_returns_to_select() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    assert_eq!(h.state().quick_tool, QuickTool::Crop);
+    h.run_steps(2);
+    crop_middle_half(&mut h);
+}
+
+#[test]
+fn quick_toolbar_crop_is_hidden_on_home_and_in_read_mode() {
+    let mut h = harness();
+    h.execute("view.read_mode");
+    h.run_steps(3);
+    assert!(h.query_by_label("Crop pages").is_none());
+    h.execute("view.read_mode");
+    h.run_steps(3);
+    h.get_by_label("Crop pages");
+    h.state_mut().active = None;
+    h.run_steps(3);
+    assert!(h.query_by_label("Crop pages").is_none());
+}
+
+/// Draws a rectangle over the middle half of page 0 and confirms Set Page Boxes with OK.
+fn crop_middle_half(h: &mut Harness<'static, PdfCraftApp>) {
+    drag_middle_half(h);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(!boxes_open(h), "OK closes the dialog");
+    let (w, hh) = size(h, 0);
+    assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "{w}×{hh}");
+    assert_eq!(size(h, 1), (300.0, 400.0));
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Crop page"));
+}
+
+/// Drags a crop rectangle over the middle half of page 0 and checks that Set Page Boxes opens with its margins, for
+/// that page alone, and that nothing is cropped yet (#5695).
+fn drag_middle_half(h: &mut Harness<'static, PdfCraftApp>) {
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    // The middle half of the page in both directions.
+    let (a, b) = (r.min + r.size() * 0.25, r.min + r.size() * 0.75);
+    drag(h, a, b);
+    assert!(boxes_open(h), "a drawn rectangle opens Set Page Boxes");
+    assert_eq!(size(h, 0), (300.0, 400.0), "nothing is cropped before OK");
+    assert_eq!(h.state().quick_tool, QuickTool::Select, "one rectangle, then back to Select");
+    let d = &h.state().boxes_draft;
+    assert_eq!(d.drawn.map(|d| d.page), Some(0), "the dialog is for the page drawn on");
+    assert_eq!(d.which, PageBox::Crop);
+    assert_eq!(d.range.pages(2, 0, &[]), [0], "that page alone, of the two");
+    // Left, bottom, right, top: a quarter of the 300 × 400 page in from each side.
+    for (m, want) in d.margins.iter().zip([75.0, 100.0, 75.0, 100.0]) {
+        assert!((m - want).abs() < 2.0, "{:?}", d.margins);
+    }
+}
+
+/// The gap the dialog keeps between its body and its footer at the app's density; the body is clipped above it.
+const FOOTER_GAP: f32 = 16.0;
+
+/// A 1920x1080 window.
+const FULL_HD: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+
+/// Opens Set Page Boxes in a `window` (points), at the interface size `scale` when one is given.
+fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut h = page_boxes_ready(window, scale);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(4);
+    h
+}
+
+/// The app in a `window` with the fixture loaded, before Set Page Boxes opens.
+fn page_boxes_ready(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(window).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        if let Some(scale) = scale {
+            app.set_option(&egui::Context::default(), "ui-scale", scale).unwrap();
+        }
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app
+    });
+    h.run_steps(6);
+    h
+}
+
+/// The dialog, its preview's slot and its OK button.
+fn preview_rects(h: &Harness<'static, PdfCraftApp>) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Set Page Boxes").rect();
+    let preview = h.get_by_role_and_label(Role::Image, "Page 1").rect();
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+    (dialog, preview, ok)
+}
+
+/// Drags the dialog's edge grip at `edge` by `by`, in steps, as a pointer moves.
+fn drag_edge(h: &mut Harness<'static, PdfCraftApp>, edge: egui::Pos2, by: egui::Vec2) {
+    h.hover_at(edge);
+    h.run_steps(1);
+    h.drag_at(edge);
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.hover_at(edge + by * (k as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.drop_at(edge + by);
+    h.run_steps(4);
+}
+
+/// The preview's slot is as wide as the dialog's body and runs down to the body's end, a footer gap above the OK
+/// button, so the whole page shows. The rect is the preview's own, not clipped by the body, so a body that overflows
+/// and would scroll fails the first bound.
+#[track_caller]
+fn assert_preview_fills_the_room(h: &mut Harness<'static, PdfCraftApp>) {
+    let (dialog, preview, ok) = preview_rects(h);
+    assert!(preview.width() > dialog.width() * 0.8, "the preview fills the dialog's width: {preview:?} in {dialog:?}");
+    assert!(dialog.contains_rect(preview), "the preview is inside the dialog: {preview:?} in {dialog:?}");
+    let end = ok.top() - FOOTER_GAP;
+    assert!(preview.bottom() <= end, "the preview ends above the footer's gap: {preview:?}, OK {ok:?}");
+    assert!(preview.bottom() > end - 2.0, "the preview takes the room down to the footer's gap: {preview:?}, OK {ok:?}");
+}
+
+/// At its default size the dialog fits the window and the preview fills the room under the fields.
+#[test]
+fn set_page_boxes_preview_fills_the_dialog_at_its_default_size() {
+    let mut h = open_page_boxes(FULL_HD, None);
+    let (dialog, preview, _) = preview_rects(&h);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, FULL_HD);
+    assert!(window.contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+    assert!(preview.height() > 300.0, "the preview is not a thumbnail at the default size: {preview:?}");
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// #9076: on first open the preview has no footer measurement yet; with no input after the command, the frames the
+/// app asks for itself must bring it to the room under the fields. The footer step's own request is pinned by
+/// `a_new_body_end_asks_for_the_pass_that_reads_it`, since here the window's first-show frame also asks for one.
+#[test]
+fn set_page_boxes_preview_fills_the_room_on_first_open_without_input() {
+    let mut h = page_boxes_ready(FULL_HD, None);
+    assert!(h.execute("page.boxes"));
+    h.run();
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// At 150% the slot starts between pixels, so this catches a slot height rounded rather than floored, which runs a
+/// fraction past the body's end. The footer is the same height in points at any interface size.
+#[test]
+fn set_page_boxes_preview_ends_at_the_body_at_another_interface_size() {
+    let mut h = open_page_boxes(FULL_HD, Some("150"));
+    assert!((h.ctx.pixels_per_point() - 1.5).abs() < 0.01, "the interface is drawn at 150%");
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// Resizing the dialog by its edges resizes the preview with it, down to the least size, where the whole preview
+/// still shows with "Pages from" chosen.
+#[test]
+fn set_page_boxes_preview_follows_the_dialog_down_to_its_least_size() {
+    let mut h = open_page_boxes(FULL_HD, None);
+    let (dialog, preview, _) = preview_rects(&h);
+    // The bottom edge pulled up 160: the slot is shorter.
+    drag_edge(&mut h, egui::pos2(dialog.center().x, dialog.bottom() - 1.0), egui::vec2(0.0, -160.0));
+    let (shorter, low, _) = preview_rects(&h);
+    assert!(shorter.height() < dialog.height() - 100.0, "the dialog's bottom edge shortens it: {dialog:?} -> {shorter:?}");
+    assert!(low.height() < preview.height() - 100.0, "the preview shrinks with the dialog: {preview:?} -> {low:?}");
+    assert_preview_fills_the_room(&mut h);
+    // The right edge pulled out 240: the slot is wider.
+    drag_edge(&mut h, egui::pos2(shorter.right() - 1.0, shorter.center().y), egui::vec2(240.0, 0.0));
+    let (wider, wide, _) = preview_rects(&h);
+    assert!(wider.width() > shorter.width() + 100.0, "the dialog's right edge widens it: {shorter:?} -> {wider:?}");
+    assert!(wide.width() > low.width() + 100.0, "the preview grows with the dialog: {low:?} -> {wide:?}");
+    assert_preview_fills_the_room(&mut h);
+    // Both edges pulled in as far as they go: the least size.
+    drag_edge(&mut h, egui::pos2(wider.right() - 1.0, wider.center().y), egui::vec2(-600.0, 0.0));
+    let (narrow, ..) = preview_rects(&h);
+    drag_edge(&mut h, egui::pos2(narrow.center().x, narrow.bottom() - 1.0), egui::vec2(0.0, -600.0));
+    let (least, ..) = preview_rects(&h);
+    assert!(least.width() < 430.0 && least.height() < 650.0, "the edges pull the dialog in to its least size: {least:?}");
+    assert_preview_fills_the_room(&mut h);
+    // "Pages from" enables the From and To fields on the range's line.
+    h.get_by_role_and_label(Role::RadioButton, "Pages from").click();
+    h.run_steps(3);
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// In a window shorter than the dialog's least height the dialog fits the window with its footer, the preview keeps
+/// its least height below the body's end, and dragging the body's scroll bar down brings the preview's foot into view
+/// above the footer.
+#[test]
+fn set_page_boxes_scrolls_its_body_in_a_short_window() {
+    let window = egui::vec2(1920.0, 560.0);
+    let mut h = open_page_boxes(window, None);
+    let (dialog, preview, ok) = preview_rects(&h);
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
+    assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
+    assert!(preview.height() >= 120.0, "the preview keeps its least height: {preview:?}");
+    let end = ok.top() - FOOTER_GAP;
+    assert!(preview.bottom() > end, "the preview runs past the body's end: {preview:?}, OK {ok:?}");
+    // The scroll bar runs down the body's right side; its thumb starts at the body's top.
+    drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
+    h.run_steps(4);
+    let (_, scrolled, _) = preview_rects(&h);
+    assert!(scrolled.top() < preview.top() - 20.0, "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
+    assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
+}
+
+#[test]
+fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
+    let mut h = harness();
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Set Page Boxes");
+    // One inch off every side (the units default to inches).
+    for side in ["Top", "Bottom", "Left", "Right"] {
+        type_margin(&mut h, side, "1");
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Set Page Boxes").is_none(), "OK closes the dialog");
+    assert_eq!(size(&h, 0), (156.0, 256.0));
+    assert_eq!(size(&h, 1), (156.0, 256.0), "All pages by default");
+    // Set to zero resets the box.
+    h.execute("page.boxes");
+    h.run_steps(3);
+    h.get_by_label("Set to zero").click();
+    h.run_steps(1);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(size(&h, 0), (300.0, 400.0));
+}
+
+#[test]
+fn the_crop_tool_leaves_the_page_grid_so_a_page_can_be_cropped() {
+    let mut h = harness();
+    // The Organize panel's thumbnail grid is on screen for this view: choosing
+    // "Crop pages" from it must leave the grid so the canvas handles a drag on
+    // a page instead of returning early to organize_grid.
+    h.state_mut().views[0].organize = true;
+    assert!(h.execute("page.crop"));
+    assert_eq!(h.state().quick_tool, QuickTool::Crop);
+    assert!(!h.state().views[0].organize, "\"page.crop\" must clear view.organize");
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "{w}×{hh}");
+    assert_eq!(size(&h, 1), (300.0, 400.0));
+}
+
+#[test]
+fn a_drawn_crop_rectangle_can_be_fine_tuned_before_it_is_applied() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    // Keep the left edge: a zero margin leaves it at the media box (#5695).
+    type_margin(&mut h, "Left", "0");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((w - 225.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "{w}×{hh}");
+    assert_eq!(size(&h, 1), (300.0, 400.0), "only the page the rectangle was drawn on");
+}
+
+#[test]
+fn a_crop_rectangle_drawn_on_a_page_mostly_scrolled_away_crops_that_page() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    // Scroll until only a strip of page 0's bottom is left at the top of the view, so page 1
+    // fills most of it and is current.
+    let middle = h.state().views[0].page_screen_rect(0).unwrap().center();
+    for _ in 0..60 {
+        let top = h.state().views[0].viewport_rect().top();
+        if h.state().views[0].page_screen_rect(0).is_some_and(|r| r.max.y <= top + 150.0) {
+            break;
+        }
+        h.hover_at(middle);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert_eq!(h.state().views[0].current(), 1, "scrolled to page 1");
+    // A strip across the bottom of page 0, the part of it left on screen.
+    let r0 = h.state().views[0].page_screen_rect(0).unwrap();
+    assert!(r0.max.y - 40.0 > h.state().views[0].viewport_rect().top(), "the strip is on screen");
+    let a = egui::pos2(r0.min.x + r0.width() * 0.25, r0.max.y - 40.0);
+    let b = egui::pos2(r0.min.x + r0.width() * 0.75, r0.max.y - 10.0);
+    // Pressing a page makes it current (as clicking one does); the dialog is bound to the page
+    // drawn on either way, not to whichever page is current when it is answered.
+    drag(&mut h, a, b);
+    assert!(boxes_open(&h));
+    assert_eq!(h.state().boxes_draft.drawn.map(|d| d.page), Some(0), "the dialog is for the page the rectangle was drawn on");
+    assert_eq!(h.state().boxes_draft.seeded, Some((0, PageBox::Crop)), "and keeps its margins");
+    // Moving to another page edits nothing: the dialog stays open and still crops page 0.
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].current(), 1);
+    assert!(boxes_open(&h), "navigating does not close it");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(size(&h, 1), (300.0, 400.0), "the current page is left alone");
+    // The middle half across and a strip of the bottom: page 0, not the page shown most.
+    let (w, hh) = size(&h, 0);
+    assert!((w - 150.0).abs() < 2.0 && (5.0..=25.0).contains(&hh), "page 0 is cropped to the strip: {w}×{hh}");
+}
+
+#[test]
+fn set_page_boxes_closed_with_escape_after_a_drawn_rectangle_forgets_its_page() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!boxes_open(&h), "Escape closes it");
+    assert_eq!(h.state().boxes_draft.drawn, None, "opened again by any route, it is for the current page");
+    assert_eq!(size(&h, 0), (300.0, 400.0), "and nothing is cropped");
+}
+
+#[test]
+fn cancelling_set_page_boxes_after_a_drawn_rectangle_crops_nothing() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(!boxes_open(&h));
+    assert_eq!(size(&h, 0), (300.0, 400.0));
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), None);
+    assert_eq!(h.state().quick_tool, QuickTool::Select, "Cancel goes back to Select too");
+    // Set Page Boxes opened afterwards starts from the page's own box, not the old rectangle.
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    assert_eq!(h.state().boxes_draft.margins, [0.0; 4]);
+    assert_eq!(h.state().boxes_draft.drawn, None);
+}
+
+/// A crop rectangle drawn on page 1, then the pages reordered while Set Page Boxes is still open (as an automation tool
+/// or the control channel can): index 0 now names the other page, so the dialog closes rather than crop it, and OK can
+/// no longer reach either page.
+#[test]
+fn a_crop_rectangle_draft_closes_when_its_page_moves() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, Edit::MovePages { pages: vec![0], to: 1 }));
+    h.run_steps(4);
+    assert!(!boxes_open(&h), "the draft for the page drawn on closes");
+    assert_eq!(h.state().boxes_draft.drawn, None);
+    // Were it still open, its OK would crop whichever page is at index 0 now.
+    if let Some(ok) = h.query_by_label("OK") {
+        ok.click();
+        h.run_steps(4);
+    }
+    assert_eq!(size(&h, 0), (300.0, 400.0), "the page now first is not cropped");
+    assert_eq!(size(&h, 1), (300.0, 400.0), "nor the page drawn on");
+    assert_ne!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Crop page"));
+}
+
+/// A crop rectangle drawn in one document, then another document already open in a tab coming forward (the system
+/// opening that file again, which focuses its tab) while Set Page Boxes is still open: the draft is the first
+/// document's alone, so the dialog closes and neither document is cropped. Its margins never reach the page of the
+/// same number in the other document.
+#[test]
+fn a_crop_rectangle_draft_closes_when_another_document_comes_forward() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-pageboxes-tabs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = (dir.join("first.pdf"), dir.join("second.pdf"));
+    for path in [&first, &second] {
+        std::fs::write(path, FIXTURE).unwrap();
+    }
+    let (first_path, second_path) = (first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned());
+    let (a, b) = (first_path.clone(), second_path.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let ctx = egui::Context::default();
+        let mut app = crate::control::new_app();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "second.pdf", Some(b), FIXTURE.to_vec()).unwrap();
+        app.open_bytes(&ctx, "first.pdf", Some(a), FIXTURE.to_vec()).unwrap();
+        app.set_option(&ctx, "left", "closed").unwrap();
+        app.set_option(&ctx, "zoom", "150").unwrap();
+        app
+    });
+    h.run_steps(6);
+    let view_of = |h: &Harness<'static, PdfCraftApp>, name: &str| {
+        h.state().views.iter().position(|v| h.state().session.get(v.id).is_some_and(|d| d.name == name)).unwrap()
+    };
+    let size_in = |h: &Harness<'static, PdfCraftApp>, name: &str| {
+        let s = h.state();
+        let p = &s.session.get(s.views[view_of(h, name)].id).unwrap().info.pages[0];
+        (p.width, p.height)
+    };
+    let first_view = view_of(&h, "first.pdf");
+    assert_eq!(h.state().active, Some(first_view), "the document opened last is in front");
+
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    let r = h.state().views[first_view].page_screen_rect(0).unwrap();
+    drag(&mut h, r.min + r.size() * 0.25, r.min + r.size() * 0.75);
+    assert!(boxes_open(&h), "the rectangle opens Set Page Boxes");
+
+    // The other file, opened again from the system, comes forward with the dialog still open.
+    assert_eq!(h.state_mut().open_path(&second_path), pdfcraft_ui_egui::OpenOutcome::Focused);
+    h.run_steps(4);
+    assert_eq!(h.state().active, Some(view_of(&h, "second.pdf")));
+    assert!(!boxes_open(&h), "the first document's draft closes");
+    if let Some(ok) = h.query_by_label("OK") {
+        ok.click();
+        h.run_steps(4);
+    }
+    assert_eq!(size_in(&h, "second.pdf"), (300.0, 400.0), "the other document's page is not cropped");
+    assert_eq!(size_in(&h, "first.pdf"), (300.0, 400.0), "nothing was applied to the first either");
+    let _ = std::fs::remove_dir_all(&dir);
+}
