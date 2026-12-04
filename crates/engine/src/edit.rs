@@ -161,6 +161,8 @@ pub enum Edit {
     },
     /// Add a calibrated distance, perimeter or area annotation.
     AddMeasurement(measure::NewMeasurement),
+    /// Add a centre line or centre mark (drafting construction geometry; measures nothing).
+    AddCentreGeometry(measure::centre::NewCentre),
     /// Store a drawing scale for a rectangular viewport (PDF user space).
     SetMeasurementScale {
         page: usize,
