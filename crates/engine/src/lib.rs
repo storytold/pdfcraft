@@ -14,6 +14,8 @@
 
 pub mod actions;
 pub mod autotag;
+mod bates_files;
+pub use bates_files::{BATES_AFFIX_CHARS, BATES_MAX_BYTES, BATES_MAX_DIGITS, BATES_MAX_FILES, BatesError, BatesFormat, BatesSpan};
 mod bookmarks;
 pub mod build_info;
 pub mod camera;
@@ -34,10 +36,12 @@ pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
 mod history;
+mod image_alpha;
 pub mod js;
 mod layers;
 pub mod links;
 mod live_scripts;
+mod mark_picture;
 pub mod model3d;
 mod object_clip;
 pub mod ocr;
@@ -78,6 +82,7 @@ pub use links::{
     MAX_REMOTE_DOCUMENT_BYTES, RemoteDocumentPathError, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
 };
 pub use live_scripts::{MAX_TIMER_RUNS, ScriptRun};
+pub use mark_picture::{MAX_MARK_PICTURE_SIDE, MarkPicture, mark_picture};
 pub use pdfcraft_edit::strip_subset_tag;
 pub use rich_copy::RichCopy;
 pub use signature_image::{ImageSignaturePreview, SignatureImage};
@@ -97,7 +102,7 @@ pub use pdfcraft_organize::view::{InitialView, Layout as InitialLayout, Magnific
 
 pub use pdfcraft_cos::{Algorithm, civil_from_days};
 pub use pdfcraft_create::{
-    CONVERTIBLE, CreateError, IMAGE_EXTENSIONS, ImageResolution, OFFICE_EXTENSIONS, SourceKind, TEXT_EXTENSIONS, decode_text, source_kind,
+    CONVERTIBLE, CreateError, IMAGE_EXTENSIONS, ImagePage, ImageResolution, OFFICE_EXTENSIONS, SourceKind, TEXT_EXTENSIONS, decode_text, source_kind,
 };
 pub use pdfcraft_edit::added::{
     CHAR_SPACING_LIMIT as ADDED_CHAR_SPACING_LIMIT, paste_place as added_paste_place, paste_rect as added_paste_rect, text_rect as added_text_rect,

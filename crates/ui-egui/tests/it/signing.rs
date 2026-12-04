@@ -22,6 +22,20 @@ endstream endobj
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// [`FIXTURE`] with a text field to fill in, clear of where the tests sign: an ordinary
+/// interactive form.
+const FORM_FIXTURE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >> endobj
+4 0 obj << /Length 45 >> stream
+BT /F1 14 Tf 20 150 Td (Please sign below) Tj ET
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (Company) /Rect [230 5 290 25] /P 3 0 R /F 4 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
 /// A fresh folder per call: tests run in parallel and must not remove each other's files.
 fn dir() -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -33,6 +47,10 @@ fn dir() -> std::path::PathBuf {
 }
 
 fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
+    harness_with(dir, FIXTURE)
+}
+
+fn harness_with(dir: std::path::PathBuf, pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
     // Each signing asks where to save once: the file picker answers `contract_signed.pdf` in `dir`.
     let answers = std::iter::repeat_with(|| Picked::Paths(vec![dir.join("contract_signed.pdf")])).take(8);
     let files = Arc::new(ScriptedFiles::answering(answers));
@@ -41,7 +59,7 @@ fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
         {
             let mut app = crate::control::app_with_files(files);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "contract.pdf", None, FIXTURE.to_vec()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "contract.pdf", None, pdf.to_vec()).expect("opens");
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app
         }
@@ -537,6 +555,17 @@ fn a_signature_badge_says_its_verdict_with_any_tool() {
     assert_eq!(hover(&mut h, stamp, p + egui::vec2(1.0, 0.0)), (egui::CursorIcon::Crosshair, true), "so does a stamp, beside its crosshair");
 }
 
+fn open_xfa_signing_form(h: &mut Harness<'static, PdfCraftApp>) {
+    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "events.pdf", None, bytes).unwrap();
+    // Only the visible tab consumes its render results. The hidden contract may still have
+    // a pending page, so waiting for every document here can never finish.
+    crate::support::wait_until(h, "the XFA page in the active tab", |app| {
+        app.active == Some(1) && app.views.get(1).is_some_and(|view| view.page_screen_rect(0).is_some() && !view.render_pending())
+    });
+}
+
 /// Signing a dynamic form's signature box in the app runs its XFA preSign script as signing begins,
 /// so its notice and the value it sets show before the signer confirms, and that value is in the
 /// signed file; its postSign script runs once signed, its change left to save.
@@ -545,11 +574,7 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
     let dir = dir().join("xfa-events");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = harness(dir.clone());
-    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
-    let ctx_h = h.ctx.clone();
-    h.state_mut().open_bytes(&ctx_h, "events.pdf", None, bytes).unwrap();
-    h.state_mut().active = Some(1);
-    crate::support::settle(&mut h);
+    open_xfa_signing_form(&mut h);
     let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
         let s = h.state();
         s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
@@ -604,11 +629,7 @@ fn cancelling_signing_takes_back_the_presign_scripts_changes() {
     let dir = dir().join("xfa-events-cancel");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = harness(dir.clone());
-    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
-    let ctx_h = h.ctx.clone();
-    h.state_mut().open_bytes(&ctx_h, "events.pdf", None, bytes).unwrap();
-    h.state_mut().active = Some(1);
-    crate::support::settle(&mut h);
+    open_xfa_signing_form(&mut h);
     let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
         let s = h.state();
         s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
@@ -913,4 +934,120 @@ fn signing_preserves_destination_opening_attributes() {
     assert_eq!(xattr::get(&dest, "com.apple.LaunchServices.OpenWith").unwrap(), Some(b"existing binding".to_vec()));
     assert_eq!(xattr::get(&dest, "com.apple.quarantine").unwrap(), Some(b"0082;1234;Preview;".to_vec()));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The signature problem banner ("At least one signature has problems.") gets a Dismiss button
+/// (#8637): the reader can hide it instead of it taking up screen space for good.
+#[test]
+fn the_signature_problem_banner_can_be_dismissed() {
+    let dir = dir().join("dismiss-banner");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature's verdict is Unknown, so the problem banner shows.
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner can be dismissed");
+    // A redraw doesn't bring it back.
+    h.state_mut().views[0].invalidate_content();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the dismissed signature banner stays dismissed");
+}
+
+/// When the signature verdict changes after dismissal, the banner reappears with
+/// the new verdict (#8637).
+#[test]
+fn the_signature_banner_reappears_when_the_verdict_changes() {
+    let dir = dir().join("dismiss-banner-verdict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature's verdict is Unknown, so the problem banner shows.
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner can be dismissed");
+    // Trust the signer: the verdict changes from Unknown to Valid, clearing the
+    // dismissal so a new banner shows. Click the signature's row in the panel.
+    {
+        use egui::accesskit::Role;
+        h.query_all_by_label_contains("Signed by Grace Hopper")
+            .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::Row))
+            .expect("the signature's row in the Signatures panel")
+            .click();
+    }
+    h.run_steps(2);
+    h.get_by_label("Add to trusted certificates").click();
+    h.run_steps(3);
+    h.get_by_label("Signed and all signatures are valid.");
+}
+
+/// A dismissal survives a reload of the same signed document (#8637): replacing the
+/// document keeps the key, and the frames around the reload still show a signature bar,
+/// so the bar's "no signature" branch doesn't clear it.
+#[test]
+fn the_signature_dismissal_survives_a_reload() {
+    let dir = dir().join("dismiss-banner-reload");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the banner is dismissed");
+    // Replace the document in place with the same signed bytes, as a file-change reload does.
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    let info = h.state().session.get(id).unwrap().info.clone();
+    h.state_mut().views[0].document_replaced(&ctx, &info);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "a reload of the same signed document keeps the dismissal");
+}
+
+/// Dismissing the signature banner of a signed form hides that banner alone (#8637): the form
+/// notice it stood in front of shows, with Highlight fields, and a changed verdict still brings
+/// the signature banner back.
+#[test]
+fn dismissing_the_signature_banner_of_a_signed_form_reveals_the_form_notice() {
+    let dir = dir().join("dismiss-banner-form");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness_with(dir.clone(), FORM_FIXTURE);
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature banner stands in front of the form notice.
+    assert!(h.query_by_label_contains("interactive form fields").is_none(), "one notice bar at a time");
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner is dismissed");
+    h.get_by_label_contains("interactive form fields");
+    // The bar's field-highlight toggle, whichever way it is set.
+    assert!(
+        h.query_by_label("Highlight fields").is_some() || h.query_by_label("Hide field highlights").is_some(),
+        "the form notice keeps its field-highlight control"
+    );
+    // It stays that way on later frames.
+    h.state_mut().views[0].invalidate_content();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the dismissal holds");
+    h.get_by_label_contains("interactive form fields");
+    // Trusting the signer changes the verdict: the signature banner is back in front.
+    {
+        use egui::accesskit::Role;
+        h.query_all_by_label_contains("Signed by Grace Hopper")
+            .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::Row))
+            .expect("the signature's row in the Signatures panel")
+            .click();
+    }
+    h.run_steps(2);
+    h.get_by_label("Add to trusted certificates").click();
+    h.run_steps(3);
+    h.get_by_label("Signed and all signatures are valid.");
+    assert!(h.query_by_label_contains("interactive form fields").is_none(), "the signature banner is in front again");
 }
