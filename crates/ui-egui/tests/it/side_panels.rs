@@ -119,3 +119,28 @@ fn f4_toggles_the_side_panel_and_shift_f4_the_tools_panel() {
     h.run_steps(3);
     h.get_by_label("Expand all tools");
 }
+
+/// The Open… button on the tab strip names the command by its `@id` row, in the interface
+/// language (the way the menus do), not by the English command label (#8960).
+#[test]
+fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
+    if crate::support::skip_without_catalogs("the_open_button_on_the_tab_strip_is_in_the_interface_language") {
+        return;
+    }
+    let de = pdfcraft_ui_egui::i18n::Lang::from_code("de").unwrap();
+    let expected = {
+        pdfcraft_ui_egui::i18n::set_current(de);
+        let expected = pdfcraft_ui_egui::i18n::menu_label("file.open", "Open…");
+        pdfcraft_ui_egui::i18n::set_current(pdfcraft_ui_egui::i18n::Lang::EN);
+        expected
+    };
+    if expected == "Open…" {
+        eprintln!("skipping: German has no @id row for file.open");
+        return;
+    }
+    let mut h = harness(|_| {});
+    h.set_option("language", "de").unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label(&expected).is_some(), "the Open… button is in the interface language: {expected:?}");
+    assert!(h.query_by_label("Open…").is_none(), "the Open… button is not in English when the translation exists");
+}

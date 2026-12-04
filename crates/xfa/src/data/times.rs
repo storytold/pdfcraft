@@ -4,6 +4,8 @@
 
 use super::Field;
 use crate::model::Ui;
+pub(crate) use pdfcraft_model::time_picture::pattern_to_canonical;
+use pdfcraft_model::time_picture::time_tokens;
 
 /// The pattern a time field without a time picture shows and is typed in: the canonical form.
 pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
@@ -58,26 +60,6 @@ fn is_time_picture(picture: &str) -> bool {
 /// the canonical one.
 pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
-}
-
-/// The tokens of an Acrobat time pattern: runs of `H`, `h`, `M`, `s` or `t`, or a literal
-/// character.
-fn time_tokens(pattern: &str) -> Vec<String> {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let mut j = i + 1;
-        if "HhMst".contains(c) {
-            while j < chars.len() && chars[j] == c {
-                j += 1;
-            }
-        }
-        out.push(chars[i..j].iter().collect());
-        i = j;
-    }
-    out
 }
 
 /// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`, with
@@ -138,95 +120,6 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
     out
 }
 
-/// A time typed in `pattern` as the canonical `HH:MM:SS`, or `None` when it doesn't match. The
-/// hour letters say whether it is a 12-hour (`h`, with `tt`) or a 24-hour (`H`) hour. A pattern
-/// with more than one hour, minute, second or AM/PM isn't read: a time has one of each, and the
-/// pattern can come from a file (`AFTime_KeystrokeEx`), where repeats would make reading it slow.
-pub(crate) fn pattern_to_canonical(text: &str, pattern: &str) -> Option<String> {
-    let tokens = time_tokens(pattern);
-    let kind = |t: &String| match t.chars().next() {
-        Some('H' | 'h') => Some('H'),
-        Some(c @ ('M' | 's' | 't')) => Some(c),
-        _ => None,
-    };
-    for k in ['H', 'M', 's', 't'] {
-        if tokens.iter().filter(|t| kind(t) == Some(k)).count() > 1 {
-            return None;
-        }
-    }
-    let (h, m, s) = read_tokens(&tokens, text.trim(), Read::default())?;
-    Some(format!("{h:02}:{m:02}:{s:02}"))
-}
-
-/// What [`read_tokens`] has read so far.
-#[derive(Clone, Copy, Default)]
-struct Read {
-    hour: Option<u32>,
-    minute: u32,
-    second: u32,
-    twelve: bool,
-    pm: bool,
-}
-
-/// `rest` read against `tokens` as hours, minutes and seconds. A one-letter number (`H`, `M`, …)
-/// takes two digits or one, whichever lets the rest match, so `905` reads in `HMM` as 9:05. Only
-/// a number tries more than one way, so with one of each the search is at most eight ways deep
-/// and three calls down, however long the literal text between them.
-fn read_tokens(mut tokens: &[String], mut rest: &str, mut r: Read) -> Option<(u32, u32, u32)> {
-    loop {
-        let Some((t, more)) = tokens.split_first() else {
-            if !rest.is_empty() {
-                return None;
-            }
-            let mut h = r.hour?;
-            if r.twelve {
-                if !(1..=12).contains(&h) {
-                    return None;
-                }
-                h = h % 12 + if r.pm { 12 } else { 0 };
-            }
-            return (h < 24 && r.minute < 60 && r.second < 60).then_some((h, r.minute, r.second));
-        };
-        tokens = more;
-        match t.as_str() {
-            "HH" | "H" | "hh" | "h" | "MM" | "M" | "ss" | "s" => {
-                let digits = rest.chars().take_while(char::is_ascii_digit).count();
-                let widths: &[usize] = if t.len() == 2 { &[2] } else { &[2, 1] };
-                return widths.iter().filter(|&&w| w <= digits).find_map(|&w| {
-                    let v: u32 = rest[..w].parse().ok()?;
-                    let mut r = r;
-                    match t.as_bytes()[0] {
-                        b'H' => r.hour = Some(v),
-                        b'h' => (r.hour, r.twelve) = (Some(v), true),
-                        b'M' => r.minute = v,
-                        _ => r.second = v,
-                    }
-                    read_tokens(tokens, &rest[w..], r)
-                });
-            }
-            "tt" | "t" => {
-                let upper = rest.to_ascii_uppercase();
-                let (pm, len) = if upper.starts_with("AM") {
-                    (false, 2)
-                } else if upper.starts_with("PM") {
-                    (true, 2)
-                } else if upper.starts_with('A') {
-                    (false, 1)
-                } else if upper.starts_with('P') {
-                    (true, 1)
-                } else {
-                    return None;
-                };
-                r.pm = pm;
-                rest = &rest[len..];
-            }
-            // A space in the pattern matches any run of spaces, or none before AM/PM.
-            " " => rest = rest.trim_start(),
-            lit => rest = rest.strip_prefix(lit)?,
-        }
-    }
-}
-
 /// Whether a time field showing `text` in `pattern` still holds the data value `old`: `old` is a
 /// canonical time and shows as `text`. Then `old` stays in the data as it is, with the seconds,
 /// fraction or zone the pattern doesn't show.
@@ -244,6 +137,12 @@ mod tests {
         assert_eq!(time_letters("time{HH:MM:SS}").as_deref(), Some("HH:MM:ss"));
         assert_eq!(time_letters("time{hh.MM}").as_deref(), Some("hh.MM"));
         assert_eq!(time_letters("time{HH:MM}|time{HHMM}").as_deref(), Some("HH:MM"), "the first alternative");
+        // The general pattern parser accepts these literals, but XFA picture conversion does not
+        // emit them as widget formats: unsupported pictures fall back to the canonical pattern.
+        assert_eq!(pattern_to_canonical("09m05S30", "HHmMMSss").as_deref(), Some("09:05:30"));
+        assert_eq!(time_letters("time{HHmMMSss}"), None);
+        let unsupported = Field { picture: Some("time{HHmMMSss}".into()), ..Field::default() };
+        assert_eq!(time_pattern(&unsupported), CANONICAL_TIME);
         // Symbols this doesn't read, and pictures that aren't time pictures.
         for p in ["time{HH:MM:SS.FFF}", "time{k:MM}", "time{HH:MM Z}", "date{YYYY-MM-DD}", "time{MM:SS}", "HH:MM", "date{YYYYMMDD}|time{HH:MM}"] {
             assert_eq!(time_letters(p), None, "{p}");
