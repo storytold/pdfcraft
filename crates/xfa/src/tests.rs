@@ -1613,6 +1613,61 @@ fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
 }
 
+/// A synthetic form with room for a PDF417 symbol at one point per module.
+fn pdf417_fixture(value: &str, picture: &str, sizing: &str) -> Form {
+    layout_xml(&format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea><contentArea w="500pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <field name="code" w="400pt" h="200pt">
+  <value><text>{value}</text></value>{picture}
+  <ui><barcode type="pdf417" errorCorrectionLevel="0" moduleWidth="1pt" moduleHeight="3pt" {sizing}/></ui>
+ </field>
+</subform></template>"#
+    ))
+    .unwrap()
+}
+
+fn pdf417_symbol(form: &Form) -> Option<&crate::barcode::Pdf417Symbol> {
+    form.pages[0].items.iter().find_map(|item| if let Item::Barcode(symbol) = item { Some(symbol.as_ref()) } else { None })
+}
+
+#[test]
+fn pdf417_follows_fixed_columns_and_pads_to_an_explicit_ratio() {
+    // Compare each sizing rule with an explicitly sized symbol carrying the same payload.
+    for (sizing, columns, rows) in [
+        (r#"dataColumnCount="4""#, 4, 3),
+        (r#"dataColumnCount="4" dataRowCount="11" rowColumnRatio="10""#, 4, 11),
+        (r#"rowColumnRatio="10""#, 1, 10),
+        (r#"dataColumnCount="2" rowColumnRatio="10""#, 2, 20),
+    ] {
+        let form = pdf417_fixture("ABCDEF", "", sizing);
+        let reference = pdf417_fixture("ABCDEF", "", &format!(r#"dataColumnCount="{columns}" dataRowCount="{rows}""#));
+        let expected = pdf417_symbol(&reference).expect("the explicitly sized barcode was drawn");
+        assert!(pdf417_symbol(&form) == Some(expected), "{sizing} should produce {rows} rows and {columns} columns");
+    }
+}
+
+#[test]
+fn pdf417_requires_display_pictures_to_format_the_value_before_encoding() {
+    let unsupported = pdf417_fixture("2025550142", "<format><picture>text{999.999.9999}</picture></format>", "");
+    assert!(pdf417_symbol(&unsupported).is_none());
+    assert!(texts(&unsupported.pages[0]).iter().any(|text| text == "2025550142"));
+    assert!(unsupported.warnings.iter().any(|w| w.contains("PDF417 barcode value could not be formatted")));
+    for (picture, expected) in [
+        ("date{YYYYMMDD}", "20261020"),
+        ("date{YYYY-MM-DD}", "2026-10-20"),
+        ("date{ YYYYMMDD}", " 20261020"),
+        ("date{YYYYMMDD }", "20261020 "),
+        ("date{  YYYYMMDD }", "  20261020 "),
+    ] {
+        let form = pdf417_fixture("2026-10-20", &format!("<format><picture>{picture}</picture></format>"), "");
+        let reference = pdf417_fixture(expected, "", "");
+        let expected_barcode = pdf417_symbol(&reference).expect("the reference barcode was drawn");
+        assert!(pdf417_symbol(&form) == Some(expected_barcode), "{picture} should encode {expected}");
+    }
+}
+
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
 /// picture; a field without one has none.
 #[test]

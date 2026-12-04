@@ -1,6 +1,6 @@
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::data::{data_date_letters, data_to_iso, date_letters_from_body, fields_with_ids};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -136,6 +136,7 @@ pub(super) fn solid_extent(item: &Item) -> Option<(f64, f64)> {
     match item {
         Item::Text(s) => Some((s.baseline - s.face.size * 0.8, s.baseline + s.face.size * 0.2)),
         Item::Image { rect, .. } => Some((rect.y, rect.bottom())),
+        Item::Barcode(symbol) => Some((symbol.rect.y, symbol.rect.bottom())),
         Item::Widget(w) => Some((w.rect.y, w.rect.bottom())),
         Item::Turned(t) => Some(t.extent),
         Item::Fill { .. } | Item::Line { .. } | Item::Rounded(_) => None,
@@ -268,6 +269,10 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
             r.rect.x += dx;
             r.rect.y += dy;
         }
+        Item::Barcode(symbol) => {
+            symbol.rect.x += dx;
+            symbol.rect.y += dy;
+        }
         Item::Line { from, to, .. } => {
             *from = (from.0 + dx, from.1 + dy);
             *to = (to.0 + dx, to.1 + dy);
@@ -311,11 +316,27 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     if !rest.starts_with(['{', '(']) {
         return None;
     }
-    let pattern = date_pattern(Some(first));
+    format_numeric_date(&date_pattern(Some(first)), raw).filter(|shown| shown != raw)
+}
+
+/// Barcodes need a fully supported picture before encoding. A supported picture may leave the
+/// value unchanged.
+pub(super) fn format_barcode_display_date(picture: &str, raw: &str) -> Option<String> {
+    let first = picture.split('|').next()?.trim();
+    let rest = first.strip_prefix("date")?;
+    let rest = if let Some(locale) = rest.strip_prefix('(') { locale.split_once(')')?.1 } else { rest };
+    let inner = rest.strip_prefix('{')?.strip_suffix('}')?;
+    if inner.contains(['E', 'J', '{', '}']) {
+        return None;
+    }
+    format_numeric_date(&date_letters_from_body(inner)?, raw)
+}
+
+fn format_numeric_date(pattern: &str, raw: &str) -> Option<String> {
     // A picture with parts this can't show yet (month or weekday names, `MMM` or `EEE`) would
     // leave them as letters: the raw value stands then.
     let shows = |t: &String| !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d");
-    if !crate::data::date_tokens(&pattern).iter().all(shows) {
+    if !crate::data::date_tokens(pattern).iter().all(shows) {
         return None;
     }
     // Only the ISO date's own shape (`2026-10-20`): `2026-1-2` is not one, and stands.
@@ -324,8 +345,7 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     if !iso {
         return None;
     }
-    let shown = iso_to_pattern(raw, &pattern);
-    (shown != raw).then_some(shown)
+    Some(iso_to_pattern(raw, pattern))
 }
 
 /// The native PDF action a button's click script amounts to (a reset, print, save or link),
