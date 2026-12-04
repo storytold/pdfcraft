@@ -12,6 +12,12 @@ use crate::packets::{MAX_XDP, MAX_XDP_NODES, decode, encode};
 /// The namespace of the `xmpmeta` element (XMP Specification Part 1, §7.3.2).
 const XMP_META_NS: &str = "adobe:ns:meta/";
 
+/// Whether `doc` holds a signature: an approval or certification signature, a document timestamp
+/// and usage rights all are dictionaries with a `/ByteRange`.
+fn holds_signature(doc: &Document) -> bool {
+    doc.scan_objects().any(|(_, o)| o.as_dict().is_some_and(|d| d.contains(b"ByteRange")))
+}
+
 /// Where the form keeps its XMP packet: the stream, and whether that stream is the whole XDP (the
 /// packet is the `xmpmeta` child of its root) rather than the `xmpmeta` item of an `/XFA` array.
 /// The array is read in (name, stream) pairs, as the datasets writer reads it.
@@ -62,11 +68,16 @@ fn xmpmeta_range(text: &str, whole_xdp: bool) -> Option<Range<usize>> {
 /// `<?xpacket?>` wrappers around it, the other packets of a whole XDP) stays as it was, in the
 /// stream's own encoding. Nothing changes when the form has no such packet, when it can't be read
 /// exactly (not UTF-8 or UTF-16, decoding to more than 64 MB, not well-formed), when the edited
-/// stream would no longer be well-formed, or when the packet is the catalog's own metadata stream
-/// (`/Root /Metadata`), which the caller edits as the document's metadata.
+/// stream would no longer be well-formed, when the packet is the catalog's own metadata stream
+/// (`/Root /Metadata`), which the caller edits as the document's metadata, or when the document
+/// is signed: rewriting the form's stream is a change no signature allows, unlike the catalog's
+/// metadata, which every signature does, so syncing the packet would invalidate them.
 pub fn edit_xmp_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> bool {
     let Some((r, whole_xdp)) = packet_stream(doc) else { return false };
     if doc.root().and_then(|root| doc.get(root).as_dict().and_then(|c| c.reference(b"Metadata"))) == Some(r) {
+        return false;
+    }
+    if holds_signature(doc) {
         return false;
     }
     let obj = doc.get(r);
