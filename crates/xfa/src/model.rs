@@ -662,6 +662,9 @@ pub struct Field {
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
     /// page made from it (XFA 3.3, "Page Background").
     pub data_shared: bool,
+    /// The names of an explicit data reference relative to the field's scope: `$.A.B` is
+    /// `["A", "B"]`. Empty for any other bind.
+    pub data_ref: Vec<String>,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
@@ -880,6 +883,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// Where fields with an explicit data reference bind, by the names of the data path they would
+    /// have without it: how many of its segments are kept, and the names that follow them.
+    pub data_refs: std::collections::BTreeMap<Vec<String>, (usize, Vec<String>)>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

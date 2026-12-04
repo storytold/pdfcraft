@@ -2013,6 +2013,61 @@ fn xfa_bytes(doc: &Document) -> Vec<u8> {
 /// Writing field values into the datasets keeps every data node no field binds to as written,
 /// changes the bound values in place and adds a missing one beside them. Writing the same values
 /// again changes nothing, and a field bound to structured content is reported, not flattened.
+/// A form whose root `data` holds `template` in a subform `DemoPage`, and whose data root holds `data`.
+fn data_ref_form(template: &str, data: &str) -> Document {
+    let xdp = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="data"><subform name="DemoPage">{template}</subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><data>{data}</data></xfa:data></xfa:datasets></xdp:xdp>"##
+    );
+    Document::open(Arc::new(shell(&xdp))).unwrap()
+}
+
+fn demo_field(name: &str, text: &str) -> Vec<FieldDatum> {
+    vec![FieldDatum { obj: pdfcraft_cos::ObjRef::new(9000, 0), name: format!("data[0].DemoPage[0].{name}[0]"), data: FieldData::Text(text.into()) }]
+}
+
+/// #5442: `$.A.B` in a subform without data of its own is read and written where the data has it,
+/// also after another field gave that subform a data node.
+#[test]
+fn an_explicit_data_reference_binds_above_a_subform_without_data() {
+    let template = r#"<field name="Line"><ui><textEdit/></ui><bind match="dataRef" ref="$.GV_LINE1"/></field><field name="Request"><ui><textEdit/></ui><bind match="dataRef" ref="$.IS_CREATE_VENDOR.REQUEST_ID"/></field><field name="Other"><ui><textEdit/></ui></field>"#;
+    let mut doc = data_ref_form(template, "<GV_LINE1>abc</GV_LINE1><IS_CREATE_VENDOR><REQUEST_ID>9000000123</REQUEST_ID></IS_CREATE_VENDOR>");
+    let read = |doc: &Document, name: &str| read_values(doc, &demo_field(name, "")).into_iter().map(|(_, value)| value).next();
+    assert_eq!(read(&doc, "Line"), Some(FieldData::Text("abc".into())));
+    assert_eq!(read(&doc, "Request"), Some(FieldData::Text("9000000123".into())));
+    for (name, text) in [("Line", "xyz"), ("Other", "new")] {
+        assert!(write_datasets(&mut doc, &demo_field(name, text)).unwrap().written);
+    }
+    assert_eq!(read(&doc, "Line"), Some(FieldData::Text("xyz".into())));
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&som_to_path("data.GV_LINE1")), Some("xyz"));
+    assert_eq!(data.text_at(&som_to_path("data.DemoPage.Other")), Some("new"));
+    assert!(data.get(&som_to_path("data.DemoPage.Line")).is_none());
+}
+
+/// A field without a reference keeps its own scope, and a node several fields name is left alone.
+#[test]
+fn data_references_do_not_mix_up_fields() {
+    let field = |name: &str, bind: &str| format!(r#"<field name="{name}"><ui><textEdit/></ui>{bind}</field>"#);
+    let to_name = r#"<bind match="dataRef" ref="$.Name"/>"#;
+    for template in [field("Name", ""), field("A", to_name) + &field("B", to_name)] {
+        let mut doc = data_ref_form(&template, "<Name>Ann</Name>");
+        let name = if template.contains("dataRef") { "A" } else { "Name" };
+        assert!(read_values(&doc, &demo_field(name, "")).is_empty());
+        assert!(write_datasets(&mut doc, &demo_field(name, "Bea")).unwrap().written);
+        assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("data.Name")), Some("Ann"));
+    }
+}
+
+/// A password bound by reference is found and cleared before saving.
+#[test]
+fn a_password_bound_by_reference_is_cleared() {
+    let template = r#"<field name="Secret"><ui><passwordEdit/></ui><bind match="dataRef" ref="$.PW"/></field>"#;
+    let mut doc = data_ref_form(template, "<PW>hunter2</PW>");
+    assert!(crate::has_password_values(&doc));
+    crate::clear_password_values(&mut doc).unwrap();
+    assert!(!String::from_utf8(xfa_bytes(&doc)).unwrap().contains("hunter2"));
+}
+
 #[test]
 fn writing_values_keeps_the_data_no_field_binds_to() {
     // Regression: the data element was rebuilt from the fields alone, dropping everything else.

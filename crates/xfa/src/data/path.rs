@@ -105,7 +105,52 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
             }
         }
     }
+    if !tpl.data_refs.is_empty() {
+        let names: Vec<String> = out.iter().map(|(name, _)| name.clone()).collect();
+        // Only the first instance of a repeating subform binds above it: the others would share its node.
+        if let Some((keep, rest)) = tpl.data_refs.get(&names)
+            && out.iter().skip(*keep).all(|(_, index)| *index == 0)
+        {
+            out.truncate(*keep);
+            out.extend(rest.iter().map(|name| (name.clone(), 0)));
+        }
+    }
     out
+}
+
+/// Where the fields with an explicit data reference bind in the datasets of `xdp`
+/// ([`Template::data_refs`]). `$` is the data node of the nearest subform that has one, so a
+/// subform without data of its own is passed over (#5442). A reference to a node the data doesn't
+/// have, or that another field binds to, is left out: the field keeps its default path.
+pub(crate) fn resolve_data_refs(tpl: &Template, xdp: &str) -> std::collections::BTreeMap<Vec<String>, (usize, Vec<String>)> {
+    let objects = data_objects(tpl);
+    let has_ref = |node: &Node| matches!(node, Node::Field(f) if !f.data_ref.is_empty());
+    if !objects.iter().any(|(_, node)| has_ref(node)) {
+        return Default::default();
+    }
+    let Some(data) = parse_datasets(xdp) else { return Default::default() };
+    let exists = |names: &[String]| !data.paths_named(names, 1).is_empty();
+    // How many objects bind to each path, by default or by reference.
+    let mut bound = std::collections::HashMap::<Vec<String>, usize>::new();
+    let mut found = Vec::new();
+    for (som, node) in &objects {
+        let names: Vec<String> = data_path(tpl, som).into_iter().map(|(name, _)| name).collect();
+        *bound.entry(names.clone()).or_default() += 1;
+        let Node::Field(f) = node else { continue };
+        if f.data_ref.is_empty() || exists(&names) {
+            continue;
+        }
+        let target = (1..names.len()).rev().find_map(|keep| {
+            let target: Vec<String> = names.iter().take(keep).chain(&f.data_ref).cloned().collect();
+            exists(&target).then_some((keep, target))
+        });
+        if let Some((keep, target)) = target {
+            *bound.entry(target.clone()).or_default() += 1;
+            found.push((names, keep, target, f.data_ref.clone()));
+        }
+    }
+    let alone = |names: &Vec<String>| bound.get(names) == Some(&1);
+    found.into_iter().filter(|(names, _, target, _)| alone(names) && alone(target)).map(|(names, keep, _, rest)| (names, (keep, rest))).collect()
 }
 
 /// For a SOM path that starts at a page area (`Area[n].…`), the index its first segment takes in
@@ -221,12 +266,23 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     named_at(children, last, *last_index, 0)
 }
 
-/// Every field with an `id`, with the SOM path the layout gives it: the root subform's
+/// Every field with an `id` ([`data_objects`]).
+pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
+    data_objects(tpl)
+        .into_iter()
+        .filter_map(|(som, node)| match node {
+            Node::Field(f) => Some((f.common.id.as_deref()?, som, f.as_ref())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every field and exclusion group, with the SOM path the layout gives it: the root subform's
 /// fields under the root, a page area's under the area (as master pages lay them out), each
 /// named object adding its name and its number among its siblings (repeating subforms as their
 /// first instance). Bounded by [`MAX_DEPTH`].
-pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(&'a str, String, &'a Field)>, depth: usize) {
+fn data_objects(tpl: &Template) -> Vec<(String, &Node)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Node)>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -238,11 +294,7 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
                 None => som.to_string(),
             };
             match n {
-                Node::Field(f) => {
-                    if let Some(id) = &f.common.id {
-                        out.push((id.as_str(), here, f));
-                    }
-                }
+                Node::Field(_) | Node::ExclGroup(_) => out.push((here, n)),
                 Node::Subform(s) => {
                     walk(&s.children, &here, out, depth + 1);
                     if let Some(ps) = &s.page_set {
@@ -252,7 +304,7 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
                     }
                 }
                 Node::Area(a) => walk(&a.children, &here, out, depth + 1),
-                Node::ExclGroup(_) | Node::Draw(_) => {}
+                Node::Draw(_) => {}
             }
         }
     }

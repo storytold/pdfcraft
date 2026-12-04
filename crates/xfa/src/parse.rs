@@ -870,6 +870,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
+        data_ref: child(n, "bind").map(relative_data_ref).unwrap_or_default(),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
@@ -879,6 +880,17 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
+}
+
+/// The names in a `<bind match="dataRef" ref="$.A.B">`; empty for other binds and for references
+/// with indices, predicates or escapes.
+fn relative_data_ref(bind: XmlNode) -> Vec<String> {
+    if bind.attribute("match").is_none_or(|m| m.trim() != "dataRef") {
+        return Vec::new();
+    }
+    let Some(names) = bind.attribute("ref").and_then(|r| r.trim().strip_prefix("$.")) else { return Vec::new() };
+    let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    if names.split('.').all(plain) { names.split('.').map(str::to_string).collect() } else { Vec::new() }
 }
 
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
@@ -1362,7 +1374,15 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        data_refs: Default::default(),
+        cache: Default::default(),
+    };
+    tpl.data_refs = crate::data::resolve_data_refs(&tpl, xml);
     let paths = crate::data::fields_with_ids(&tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))

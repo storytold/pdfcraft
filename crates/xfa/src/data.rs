@@ -5,7 +5,8 @@
 //! Binding is the default "normal" one: a field's data node is named after the field and nested
 //! under nodes named after its named ancestor subforms, repeated instances as repeated sibling
 //! elements. Areas are named in SOM expressions but are not data scopes, so their contents bind
-//! under the area's parent ([`data_path`]). Explicit `bind ref` expressions are not followed.
+//! under the area's parent ([`data_path`]). Of explicit `bind ref` expressions, only a field's
+//! `$.A.B` is followed, to a node the data already has.
 
 use std::collections::HashMap;
 
@@ -35,7 +36,7 @@ pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use passwords::{clear_password_values, has_password_values};
 pub use path::{data_path, parse_datasets, som_to_path};
-pub(crate) use path::{fields_with_ids, template_field, template_object};
+pub(crate) use path::{fields_with_ids, resolve_data_refs, template_field, template_object};
 pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with};
 #[cfg(test)]
 pub(crate) use write::ENSURED;
