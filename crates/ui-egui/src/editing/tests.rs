@@ -74,6 +74,41 @@ fn one_page_pdf() -> Vec<u8> {
     out
 }
 
+/// #9005: a pathless host document sends the changed PDF to the page and keeps no invented path.
+#[test]
+fn host_save_delivers_pathless_document_and_preserves_failures() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "sample.pdf", None, one_page_pdf()).unwrap();
+    let id = app.views[0].id;
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert!(app.session.get(id).unwrap().dirty);
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), None, "unhosted saves still use the browser picker");
+    app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
+    assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
+    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let sink = received.clone();
+    app.host_save = Some(Box::new(move |name, bytes, as_copy| {
+        sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
+        Ok(())
+    }));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
+    assert!(!app.session.get(id).unwrap().dirty);
+    assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::As), Some(true));
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::Copy), Some(true));
+    assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
+    let saved = received.lock().unwrap();
+    assert_eq!(saved.len(), 3);
+    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
+    let mut reopened = pdfcraft_engine::Session::new();
+    let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
+    assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
