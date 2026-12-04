@@ -1,5 +1,5 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{data_path, parse_datasets, som_to_path};
+use super::path::{data_path, parse_datasets, som_to_path, template_field};
 use super::{DataPath, Dict, Document, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
@@ -178,6 +178,12 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// Whether the template field at `som` takes no part in data binding (`<bind match="none"/>`):
+/// what it holds is not written to the data, and a data node of the same name is not its value.
+fn unbound(tpl: Option<&Template>, som: &str) -> bool {
+    tpl.and_then(|t| template_field(t, som)).is_some_and(|f| !f.binds_data())
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
@@ -185,7 +191,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
-        if path.is_empty() {
+        if path.is_empty() || unbound(tpl, &som) {
             continue;
         }
         let text = match &f.data {
@@ -229,6 +235,9 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
+        if unbound(tpl, &som) {
+            continue;
+        }
         let path = path_of(tpl, &som);
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();

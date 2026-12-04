@@ -66,6 +66,9 @@ impl Layouter<'_> {
                 format!("{}.{}[{sib}]", fctx.som, f.common.name.as_deref().unwrap_or("field"))
             }
         };
+        // A nameless or `match="none"` field takes no part in data binding: whatever it shows
+        // is the template's, even when the data has a node of the same name.
+        let bound = self.data.filter(|_| f.binds_data());
         match f.ui {
             Ui::Unknown => {
                 self.warn_once("a field of an unknown kind is left blank");
@@ -74,8 +77,7 @@ impl Layouter<'_> {
             Ui::ImageEdit => {
                 // The picture the data holds (base64, as Designer saves it) or the template's.
                 let field_name = f.common.name.clone().unwrap_or_else(|| "an image field".into());
-                let text: Vec<u8> = self
-                    .data
+                let text: Vec<u8> = bound
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(|t| t.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
                     .unwrap_or_default();
@@ -108,8 +110,7 @@ impl Layouter<'_> {
             Ui::Barcode => {
                 // The value as text, where the bars would be.
                 self.warn_once("barcode fields show their value as text, not as bars");
-                let value = self
-                    .data
+                let value = bound
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
@@ -124,14 +125,40 @@ impl Layouter<'_> {
             _ => {}
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
-            // Shown as text, not as a field.
-            return self.draw_value_text(&f.value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            // Shown as text, not as a field, but still bound to the data: the data's value wins
+            // over the template's default, and a date shows in the field's pattern as its widget
+            // would show it, and a list shows the label of the item its saved value names. Other
+            // kinds keep the template's value: an image field's data is the picture drawn above,
+            // and a password's data must not be drawn in the clear.
+            let data_value = matches!(f.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+                .then(|| bound.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
+                .flatten()
+                .filter(|t| !t.trim().is_empty())
+                .map(|v| match f.ui {
+                    Ui::DateTimeEdit => {
+                        Value::Text(iso_to_pattern(&data_to_iso(v.trim(), data_date_letters(f).as_deref()), &date_pattern(f.picture.as_deref())))
+                    }
+                    Ui::ChoiceList => Value::Text(
+                        v.lines()
+                            .map(|one| {
+                                // A saved value that matches as written wins over one that
+                                // matches only once the spaces around the data are dropped.
+                                let at = f.item_values.iter().position(|s| s == one).or_else(|| f.item_values.iter().position(|s| s == one.trim()));
+                                at.and_then(|i| f.items.get(i)).map_or(one, String::as_str)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                    _ => Value::Text(v.to_string()),
+                });
+            let value = data_value.as_ref().unwrap_or(&f.value);
+            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
             let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+                bound.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -162,7 +189,7 @@ impl Layouter<'_> {
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
         let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+            bound.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());

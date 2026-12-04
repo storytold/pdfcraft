@@ -678,12 +678,21 @@ pub struct Field {
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
     /// page made from it (XFA 3.3, "Page Background").
     pub data_shared: bool,
+    /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
+    /// (XFA 3.3 p. 194).
+    pub data_unbound: bool,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
 }
 
 impl Field {
+    /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
+    /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
+    pub(crate) fn binds_data(&self) -> bool {
+        self.common.name.is_some() && !self.data_unbound
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
