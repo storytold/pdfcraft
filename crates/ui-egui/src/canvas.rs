@@ -1298,8 +1298,10 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     let parts = page_parts_of(ui, body, session, cx);
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
-    // what was typed is committed, as clicking elsewhere would, never discarded.
+    // what was typed is committed, as clicking elsewhere would, never discarded. While another edit is
+    // queued this pass the field holds on: committing now would replace that edit, so it commits next pass.
     if !session.forms.refocus
+        && session.pending_edit.is_none()
         && session.pending_page.is_none()
         && let Some(Owner::Field { field, widget }) = focus
         && let Some(page) = cx.form.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page)
