@@ -393,6 +393,29 @@ fn the_output_profile_is_a_printer_profile_the_level_allows() {
     }
 }
 
+/// The output profile is decoded within a size cap: one that inflates past it is reported as no
+/// valid profile instead of being decoded whole.
+#[test]
+fn the_output_profile_is_decoded_within_a_size_cap() {
+    for (size, valid) in [(4096, true), (crate::MAX_ICC_PROFILE + 1, false)] {
+        let mut profile = icc(b"prtr", b"CMYK", &[b"desc", b"A2B1"]);
+        profile.resize(size, 0);
+        let mut dict = Dict::new();
+        dict.set(b"N".to_vec(), Object::Int(4));
+        let mut doc = Fixture::new(Level::X4).doc();
+        doc.set(ObjRef::new(10, 0), Object::Stream(pdfcraft_cos::Stream::flate(dict, &profile)));
+        let found = findings(&doc, Level::X4);
+        if valid {
+            assert!(found.is_empty(), "a {size}-byte profile: {found:#?}");
+        } else {
+            assert!(
+                found.iter().any(|f| f.pattern == "The output intent's profile isn't a valid ICC profile" && f.object == Some(10)),
+                "a {size}-byte profile: {found:#?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn page_boxes_nest() {
     let boxes = |level: Level, boxes: &str| {

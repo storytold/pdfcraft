@@ -501,7 +501,9 @@ fn output_intent(doc: &Document, level: Level, f: &mut Findings) -> Option<Inten
         Object::Stream(s) => Some(s.clone()),
         _ => None,
     };
-    let Some(profile) = stream.as_ref().and_then(|s| read_profile(&s.decoded().ok()?)) else {
+    // Decoded within the cap PDF/A verification uses: a profile that inflates past it is no real
+    // one, and decoding it whole could exhaust memory.
+    let Some(profile) = stream.as_ref().and_then(|s| read_profile(&s.decoded_within(crate::MAX_ICC_PROFILE).ok()?)) else {
         f.add(OUTPUT_PROFILE, "The output intent's profile isn't a valid ICC profile", None, None, at);
         return Some(Intent { family: None, embedded: true });
     };
