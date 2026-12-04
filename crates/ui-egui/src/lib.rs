@@ -365,6 +365,8 @@ pub struct PdfCraftApp {
     pub language: String,
     /// Preferences ▸ Interface size as a factor, or `None` for the usual size.
     pub ui_scale: Option<f32>,
+    /// The current graphics driver requires native decorations to keep pointer and paint coordinates aligned.
+    pub requires_native_frame: bool,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
     /// The title-bar choice last handed to the window host, so the frame policy runs only when the
