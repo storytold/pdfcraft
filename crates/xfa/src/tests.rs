@@ -1975,6 +1975,27 @@ fn a_leading_form_step_names_the_form_dom_unless_it_is_the_root_subform() {
     // `Customer` is only on the root: `form.form.Customer` is the Form DOM, the root and its field.
     assert_eq!(picture(&nested, "form.form.Customer").as_deref(), Some("root"));
     assert_eq!(crate::data::data_path(&nested, "form.form.Customer"), som_to_path("form[0].Customer[0]"));
+    // An explicit `$form` is the Form DOM already: `$form.form.form.Customer` names the child
+    // `form`'s field, which isn't there, and never the root's.
+    assert_eq!(picture(&nested, "$form.form.form.Customer"), None);
+    assert_eq!(crate::data::data_path(&nested, "$form.form.form.Customer"), som_to_path("form[0].form[0].Customer[0]"));
+    assert_eq!(crate::data::data_path(&nested, "$form.form.Customer"), som_to_path("form[0].Customer[0]"));
+    assert_eq!(picture(&nested, "$form.form.form.x").as_deref(), Some("inner"));
+    // Reading and writing it don't touch the root's `Customer` either.
+    let tpl_xml = xml(
+        r#"<subform name="form"><subform name="form"><field name="x"/></subform><field name="Customer"/></subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><form><x/></form><Customer>root</Customer></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let mut doc = Document::open(Arc::new(crate::fixtures::shell(&tpl_xml))).unwrap();
+    let explicit = FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "$form.form.form.Customer".into(), data: FieldData::Text(String::new()) };
+    assert_eq!(read_values(&doc, std::slice::from_ref(&explicit)), vec![], "the root's value is not this field's");
+    assert!(write_datasets(&mut doc, &[FieldDatum { data: FieldData::Text("Grace".into()), ..explicit }]).unwrap().written);
+    let d = parse_datasets(&String::from_utf8(xfa_bytes(&doc)).unwrap()).unwrap();
+    assert_eq!(d.text_at(&som_to_path("form[0].Customer[0]")), Some("root"));
+    assert_eq!(d.text_at(&som_to_path("form[0].form[0].Customer[0]")), Some("Grace"));
     // Likewise `xfa.form`: a root subform named `xfa` holding a subform `form` keeps both steps.
     let (xfa_root, _) =
         parse(&xml(r#"<subform name="xfa"><subform name="form"><field name="x"><bind><picture>kept</picture></bind></field></subform></subform>"#))

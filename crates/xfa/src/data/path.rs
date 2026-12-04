@@ -102,6 +102,11 @@ fn som_steps(som: &str) -> Vec<String> {
 /// steps are kept if the root holds an object the next step names.
 fn form_path(tpl: &Template, som: &str) -> DataPath {
     let mut path = som_to_path(som);
+    // `$form` already named the Form DOM, so the steps after it start at the root subform:
+    // `$form.form.form.Customer` is the root `form`'s child `form`'s field, never the root's.
+    if som_steps(som).first().is_some_and(|s| s.trim() == "$form") {
+        return path;
+    }
     let root = tpl.root.common.name.as_deref();
     let name = |i: usize| path.get(i).map(|(n, _)| n.as_str());
     let prefix = match (name(0), name(1)) {
